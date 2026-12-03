@@ -42,7 +42,7 @@ struct StreamState {
     e_done: bool,
     od: StreamDecoder,
     ed: StreamDecoder,
-    spill: Option<tokio::fs::File>,
+    spill: Option<crate::projection::SpillWriter>,
     merge: bool,
 }
 
@@ -84,13 +84,13 @@ async fn emit_stdout_chunk(
     lua: &Lua,
     ectx: &Option<Table>,
     ob: &mut HeadTail,
-    spill: &mut Option<tokio::fs::File>,
+    spill: &mut Option<crate::projection::SpillWriter>,
     on_output: Option<&Function>,
     text: &str,
 ) -> mlua::Result<()> {
     ob.push(text.as_bytes());
-    if let Some(f) = spill.as_mut() {
-        let _ = f.write_all(text.as_bytes()).await;
+    if let Some(s) = spill.as_mut() {
+        s.write(text.as_bytes()).await;
     }
     if let Some(f) = on_output {
         let _ = mare_shared::exec_ctx::call_in::<()>(lua, ectx.clone(), f.clone(), lua.create_string(text)?).await;
@@ -232,14 +232,21 @@ async fn drain_after_stop(st: &mut StreamState) {
                 let n = r.unwrap_or(0);
                 let text = if n == 0 { st.o_done = true; st.od.finish() } else { st.od.push(&st.obuf[..n]) };
                 st.ob.push(text.as_bytes());
-                if let Some(f) = st.spill.as_mut() {
-                    let _ = f.write_all(text.as_bytes()).await;
+                if let Some(s) = st.spill.as_mut() {
+                    s.write(text.as_bytes()).await;
                 }
             }
             r = st.err.read(&mut st.ebuf), if !st.e_done => {
                 let n = r.unwrap_or(0);
                 let text = if n == 0 { st.e_done = true; st.ed.finish() } else { st.ed.push(&st.ebuf[..n]) };
-                if st.merge { st.ob.push(text.as_bytes()) } else { st.eb.push(text.as_bytes()) }
+                if st.merge {
+                    st.ob.push(text.as_bytes());
+                    if let Some(s) = st.spill.as_mut() {
+                        s.write(text.as_bytes()).await;
+                    }
+                } else {
+                    st.eb.push(text.as_bytes());
+                }
             }
             _ = tokio::time::sleep_until(until) => break,
         }
@@ -334,7 +341,7 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     let mut cmd = build(&lua, &ro.spawn, &cwd)?;
     let sandbox = ro.spawn.prepared.take();
     let spill = open_spill(&lua, ro.spill.as_deref(), ro.spill_prefix.as_deref(), sandbox.as_ref())?
-        .map(tokio::fs::File::from_std);
+        .map(|f| crate::projection::SpillWriter::new(&lua, f));
     let (mut child, monitor) = spawn_monitored(&mut cmd, sandbox.as_ref(), "spawn")?;
     let pid = child.id();
     // registered until the tree is gone: a run abandoned midway (its task aborted,
@@ -375,8 +382,10 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     if outcome.timed_out || outcome.cancelled {
         drain_after_stop(&mut streams).await;
     }
-    if let Some(f) = streams.spill.as_mut() {
-        let _ = f.flush().await;
+    if !outcome.background_left
+        && let Some(s) = streams.spill.as_mut()
+    {
+        s.finish().await;
     }
     // Prefer completing ordinary cleanup before returning, but never tie a finished
     // command to procfs availability. On timeout the independent monitor still owns

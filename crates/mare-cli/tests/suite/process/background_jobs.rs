@@ -906,3 +906,90 @@ async fn reload_preserves_running_background_jobs_and_delivers_completion() {
     })
     .await
 }
+
+/// Regression for #789: disabling `jobs` across `/reload` (`reload_config`) must not leave
+/// retained background job processes alive as orphans without their registry.
+#[cfg(unix)]
+#[tokio::test]
+async fn disabling_jobs_across_reload_terminates_running_background_process() {
+    fn pid_gone(pid: i32) -> bool {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+    }
+
+    fn find_marker_pids(marker: &str) -> Vec<i32> {
+        let mut pids = Vec::new();
+        let Ok(entries) = std::fs::read_dir("/proc") else { return pids };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Ok(pid) = name.parse::<i32>() else { continue };
+            if pid_gone(pid) {
+                continue;
+            }
+            if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
+                && cmdline.windows(marker.len()).any(|w| w == marker.as_bytes())
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("jobs", { enabled = true })"#).unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+
+        let marker = format!("MARE_BG_RELOAD_789_{}", std::process::id());
+        let started = call_tool(
+            &h,
+            "bash",
+            json!({
+                "description": "long job before jobs disable",
+                "command": format!("sh -c 'echo READY_789; sleep 60; true' _ {marker}"),
+                "run_in_background": true
+            }),
+        )
+        .await;
+        let jid = job_id(&content(&started));
+
+        wait_until(WAIT_SECS, "background job emits READY_789", || {
+            let hc = h.clone();
+            let jid = jid.clone();
+            async move {
+                let out = call_tool(&hc, "job_output", json!({ "job_id": jid })).await;
+                content(&out).contains("READY_789")
+            }
+        })
+        .await;
+
+        let pids = find_marker_pids(&marker);
+        assert!(!pids.is_empty(), "expected live host process for marker {marker}");
+
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("jobs", { enabled = false })"#).unwrap();
+        h.reload_config().await.unwrap();
+
+        let (active, disabled): (bool, bool) =
+            eval(&h, "local s = mare.plugins.status('jobs') return s.active, s.disabled").await;
+        assert_eq!((active, disabled), (false, true), "jobs plugin must be inactive and disabled after reload");
+
+        wait_until(WAIT_SECS, "orphaned background process terminates after jobs disabled", || {
+            let pids = pids.clone();
+            async move { pids.into_iter().all(pid_gone) }
+        })
+        .await;
+        assert!(
+            pids.iter().copied().all(pid_gone),
+            "background processes {pids:?} survived disabling jobs across reload"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -1,23 +1,46 @@
 //! Independent bounded literal projection. Retain max(value UTF-8 length)-1 bytes so no
 //! incomplete known value can start in the emitted prefix. Never operates on encoded JSON.
-use super::{Registry, State, error, snapshot_if_nonempty, state};
+use super::{Registry, State, error, state};
 use mare_shared::lua::reg;
+use mare_shared::wire_projection::{WireByteStream, hook as wire_hook};
 use mlua::{Lua, Table, UserData, UserDataMethods};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio::io::AsyncWriteExt;
 
 pub(super) struct ByteStream {
     registry: Arc<Mutex<Registry>>,
+    has_entries: Option<Arc<AtomicBool>>,
     pending: Vec<u8>,
 }
 
 impl ByteStream {
     pub(super) fn new(registry: Arc<Mutex<Registry>>) -> Self {
-        Self { registry, pending: Vec::new() }
+        Self { registry, has_entries: None, pending: Vec::new() }
     }
 
-    fn take(&mut self, finish: bool) -> Vec<u8> {
-        let Some(snapshot) = snapshot_if_nonempty(&self.registry) else {
-            return std::mem::take(&mut self.pending);
+    pub(super) fn with_active_flag(registry: Arc<Mutex<Registry>>, has_entries: Arc<AtomicBool>) -> Self {
+        Self { registry, has_entries: Some(has_entries), pending: Vec::new() }
+    }
+
+    fn try_snapshot_if_nonempty(&self) -> Result<Option<Registry>, ()> {
+        if self.has_entries.as_ref().is_some_and(|flag| !flag.load(Ordering::Acquire)) {
+            return Ok(None);
+        }
+        let guard = self.registry.lock().map_err(|_| ())?;
+        Ok((!guard.entries.is_empty()).then(|| guard.clone()))
+    }
+
+    fn try_take(&mut self, finish: bool) -> Result<Vec<u8>, ()> {
+        let snapshot = match self.try_snapshot_if_nonempty() {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => return Ok(std::mem::take(&mut self.pending)),
+            Err(()) => {
+                self.pending.clear();
+                return Err(());
+            }
         };
         let longest = snapshot.entries.iter().map(|e| e.value.len()).max().unwrap_or(1);
         let raw_limit =
@@ -58,18 +81,91 @@ impl ByteStream {
             pos = pos_inv + invalid.len();
         }
         self.pending.drain(..consumed);
-        out
+        Ok(out)
+    }
+
+    pub(super) fn try_push(&mut self, chunk: &[u8]) -> Result<Vec<u8>, ()> {
+        self.pending.extend_from_slice(chunk);
+        self.try_take(false)
+    }
+
+    pub(super) fn try_finish(&mut self) -> Result<Vec<u8>, ()> {
+        self.try_take(true)
     }
 }
 
 impl mare_shared::wire_projection::ByteStreamProjector for ByteStream {
     fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-        self.pending.extend_from_slice(chunk);
-        self.take(false)
+        self.try_push(chunk).expect("projection registry unavailable")
     }
 
     fn finish(&mut self) -> Vec<u8> {
-        self.take(true)
+        self.try_finish().expect("projection registry unavailable")
+    }
+}
+
+enum SpillProjector {
+    Stream(ByteStream),
+    Wire(WireByteStream),
+}
+
+/// Async spill-file writer routed through streaming projection bound to the VM's registry.
+/// Suppresses raw unprojected writes if projection fails.
+pub(crate) struct SpillWriter {
+    file: tokio::fs::File,
+    projector: Option<SpillProjector>,
+    failed: bool,
+}
+
+impl SpillWriter {
+    pub(crate) fn new(lua: &Lua, file: std::fs::File) -> Self {
+        let projector = if let Some(state) = lua.app_data_ref::<State>() {
+            Some(SpillProjector::Stream(ByteStream::with_active_flag(Arc::clone(&state.0), Arc::clone(&state.2))))
+        } else {
+            wire_hook(lua).map(|h| SpillProjector::Wire(WireByteStream::new(Some(h))))
+        };
+        Self { file: tokio::fs::File::from_std(file), projector, failed: false }
+    }
+
+    pub(crate) async fn write(&mut self, chunk: &[u8]) {
+        if self.failed || chunk.is_empty() {
+            return;
+        }
+        let projected = match &mut self.projector {
+            Some(SpillProjector::Stream(stream)) => match stream.try_push(chunk) {
+                Ok(bytes) => bytes,
+                Err(()) => {
+                    self.failed = true;
+                    return;
+                }
+            },
+            Some(SpillProjector::Wire(wire)) => wire.push(chunk),
+            None => chunk.to_vec(),
+        };
+        if !projected.is_empty() {
+            let _ = self.file.write_all(&projected).await;
+        }
+    }
+
+    pub(crate) async fn finish(&mut self) {
+        if !self.failed
+            && let Some(projector) = &mut self.projector
+        {
+            let tail = match projector {
+                SpillProjector::Stream(stream) => match stream.try_finish() {
+                    Ok(bytes) => bytes,
+                    Err(()) => {
+                        self.failed = true;
+                        Vec::new()
+                    }
+                },
+                SpillProjector::Wire(wire) => wire.finish(),
+            };
+            if !self.failed && !tail.is_empty() {
+                let _ = self.file.write_all(&tail).await;
+            }
+        }
+        let _ = self.file.flush().await;
     }
 }
 
@@ -212,5 +308,54 @@ mod tests {
         out.extend(bs.push(b"AL"));
         out.extend(bs.finish());
         assert!(!String::from_utf8_lossy(&out).contains("FAKE_SECRET_VAL"));
+    }
+
+    #[tokio::test]
+    async fn spill_writer_projects_split_secrets_and_suppresses_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let spill_path = dir.path().join("spill.log");
+
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::super::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        let ref_val: String = lua
+            .load("_keep = mare.projection.register('SPILL_SPLIT_SECRET_99'); return _keep.reference")
+            .eval()
+            .unwrap();
+
+        let file = std::fs::File::create(&spill_path).unwrap();
+        let mut writer = SpillWriter::new(&lua, file);
+        writer.write(b"head SPILL_SPLIT_").await;
+        writer.write(b"SECRET_99 tail").await;
+        writer.finish().await;
+
+        let body = std::fs::read_to_string(&spill_path).unwrap();
+        assert!(!body.contains("SPILL_SPLIT_SECRET_99"), "spill leaked raw secret: {body}");
+        assert!(body.contains(&ref_val), "spill missing projected reference {ref_val}: {body}");
+
+        // Poison the projection registry mutex and confirm SpillWriter suppresses raw writes.
+        let fail_path = dir.path().join("spill-fail.log");
+        let fail_file = std::fs::File::create(&fail_path).unwrap();
+        let mut fail_writer = {
+            let fail_lua = Lua::new();
+            let mare = fail_lua.create_table().unwrap();
+            super::super::install(&fail_lua, &mare).unwrap();
+            fail_lua.globals().set("mare", mare).unwrap();
+            fail_lua.load("_keep = mare.projection.register('SPILL_SPLIT_SECRET_99')").exec().unwrap();
+            let reg = Arc::clone(&state(&fail_lua).0);
+            let writer = SpillWriter::new(&fail_lua, fail_file);
+            drop(fail_lua);
+            let _ = std::thread::spawn(move || {
+                let _guard = reg.lock().unwrap();
+                panic!("poison projection registry");
+            })
+            .join();
+            writer
+        };
+        fail_writer.write(b"RAW_SHOULD_NOT_BE_WRITTEN_SPILL_SPLIT_SECRET_99").await;
+        fail_writer.finish().await;
+        let fail_body = std::fs::read_to_string(&fail_path).unwrap();
+        assert!(fail_body.is_empty(), "failed projection must suppress raw spill write: {fail_body:?}");
     }
 }

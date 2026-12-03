@@ -1417,9 +1417,12 @@ async fn start_prepared(
     let (parent_policy, config, carried) = apply_inheritance(lua, &mut spec, caller.active_policy)?;
     let (history_model, history_effort) = validate_and_resolve_history_model(lua, &spec, seed.as_ref())?;
     let inherited_projection = mare_binding::projection::snapshot_for_child(lua)?;
-    if let Some(projector) = mare_shared::wire_projection::active_projector(lua) {
+    let active_projector = mare_shared::wire_projection::active_projector(lua);
+    if let Some(projector) = active_projector.as_ref() {
         prompt = projector.project_str(&prompt);
-        for key in ["label", "task", "agent_label", "system", "messages"] {
+        for key in
+            ["label", "name", "task", "description", "phase", "agent_label", "agent_type", "type", "system", "messages"]
+        {
             if let Some(value) = spec.get_mut(key) {
                 projector.project_json(value);
             }
@@ -1444,13 +1447,19 @@ async fn start_prepared(
         caller.run_cancel.as_ref(),
     )?;
     let prepared_transcript = match &parent_session {
-        Some(parent) if parent.children_dir.is_some() => Some(crate::child_transcript::Transcript::prepare(
-            parent.children_dir.as_deref().unwrap(),
-            &parent.id,
-            &cwd,
-            &spec,
-            seed.as_ref(),
-        )?),
+        Some(parent) if parent.children_dir.is_some() => {
+            let mut prepared = crate::child_transcript::Transcript::prepare(
+                parent.children_dir.as_deref().unwrap(),
+                &parent.id,
+                &cwd,
+                &spec,
+                seed.as_ref(),
+            )?;
+            if let Some(projector) = active_projector.as_ref() {
+                prepared.project_entries(projector);
+            }
+            Some(prepared)
+        }
         _ => None,
     };
     let _ = seed.take();
@@ -1493,6 +1502,9 @@ async fn start_prepared(
     let agent_id = format!("agent-{child_id}");
     let agent_type = spec.get("agent_type").or_else(|| spec.get("type")).and_then(|v| v.as_str()).map(str::to_string);
     let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
+    let public_name = requested_name
+        .as_deref()
+        .map(|name| active_projector.as_ref().map_or_else(|| name.to_string(), |p| p.project_str(name)));
     let run_id = spec.get("run_id").and_then(|v| v.as_str()).map(str::to_string);
     let seq = spec.get("seq").and_then(|v| v.as_u64());
     let mut origin = origin_of(child_id, &session_id, &spec);
@@ -1503,7 +1515,7 @@ async fn start_prepared(
             subagent_id: session_id.clone(),
             agent_id: agent_id.clone(),
             agent_type: agent_type.clone(),
-            name: requested_name.clone(),
+            name: public_name.clone(),
             label: label.clone(),
             run_id: run_id.clone(),
             seq,
@@ -1533,7 +1545,7 @@ async fn start_prepared(
     let entry_info = AgentInfo {
         subagent_id: session_id.clone(),
         agent_type: agent_type.clone(),
-        name: requested_name.clone(),
+        name: public_name,
         label: label.clone(),
         run_id: run_id.clone(),
         seq,

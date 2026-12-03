@@ -37,8 +37,8 @@ return function(D)
 		if type(s) ~= "string" or s == "" or not (mare.projection and mare.projection.project) then
 			return s
 		end
-		local ok, out = pcall(mare.projection.project, s)
-		return ok and type(out) == "string" and out or s
+		local ok, out = pcall(mare.projection.project, s, { preserve_invalid = true })
+		return ok and type(out) == "string" and out or ""
 	end
 	local own_start = mare.proc.start_time and mare.proc.start_time()
 	local function new_spill()
@@ -188,13 +188,77 @@ return function(D)
 	local function new_output_acc(cap)
 		local half = math.max(1, cap // 2)
 		local o = { head = "", tail = "", total = 0 }
+		---@type mare.ProjectionStream|nil
+		local proj_stream = nil
+		local proj_failed = false
+		local function has_stream_api()
+			return type(mare.projection) == "table" and type(mare.projection.stream) == "function"
+		end
+		local function write_spill(chunk, append)
+			if chunk == "" and append then
+				return
+			end
+			pcall(mare.proc.spill_write, SPILL, o.spill, chunk, append)
+		end
+		local function open_spill(initial)
+			o.spill = new_spill()
+			if has_stream_api() then
+				local ok_s, stream = pcall(mare.projection.stream)
+				if ok_s and stream then
+					proj_stream = stream
+					local ok_p, projected = pcall(stream.push, stream, initial)
+					if ok_p and type(projected) == "string" then
+						write_spill(projected, false)
+					else
+						proj_failed = true
+						pcall(stream.close, stream)
+						proj_stream = nil
+					end
+				else
+					proj_failed = true
+				end
+			else
+				write_spill(project_text(initial), false)
+			end
+		end
+		local function append_spill(chunk)
+			if proj_failed then
+				return
+			end
+			if proj_stream then
+				local ok_p, projected = pcall(proj_stream.push, proj_stream, chunk)
+				if ok_p and type(projected) == "string" then
+					write_spill(projected, true)
+				else
+					proj_failed = true
+					pcall(proj_stream.close, proj_stream)
+					proj_stream = nil
+				end
+			elseif not has_stream_api() then
+				write_spill(project_text(chunk), true)
+			end
+		end
+		local function finish_spill()
+			if not o.spill or proj_failed or not proj_stream then
+				return
+			end
+			local stream = proj_stream
+			proj_stream = nil
+			local ok_f, tail_chunk = pcall(stream.finish, stream)
+			if ok_f and type(tail_chunk) == "string" then
+				write_spill(tail_chunk, true)
+			else
+				proj_failed = true
+				pcall(stream.close, stream)
+			end
+		end
 		function o:push(s)
 			if s == "" then
 				return
 			end
 			self.total = self.total + #s
 			if self.spill then
-				pcall(mare.proc.spill_write, SPILL, self.spill, project_text(s), true)
+				append_spill(s)
 			end
 			if #self.head < half then
 				local take = string.sub(s, 1, half - #self.head)
@@ -203,8 +267,7 @@ return function(D)
 			end
 			self.tail = self.tail .. s
 			if not self.spill and self.total > cap then
-				self.spill = new_spill()
-				pcall(mare.proc.spill_write, SPILL, self.spill, project_text(self.head .. self.tail))
+				open_spill(self.head .. self.tail)
 			end
 			if #self.tail > cap then
 				local start = utf8_align_start(self.tail, #self.tail - half + 1)
@@ -220,6 +283,7 @@ return function(D)
 			return string.sub(src, utf8_align_start(src, #src - n + 1))
 		end
 		function o:result()
+			finish_spill()
 			local kept = #self.head + #self.tail
 			if kept == self.total then
 				return { out = self.head .. self.tail, spill = self.spill }

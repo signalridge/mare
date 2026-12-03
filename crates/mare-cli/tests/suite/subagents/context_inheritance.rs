@@ -1004,3 +1004,81 @@ return {{
     })
     .await;
 }
+
+/// #790: Child transcript header assembly (`label` fallback from `name`, `task` fallback from
+/// `description`, and `phase`) must project parent-registered secrets before writing `.jsonl`.
+#[tokio::test]
+async fn child_transcript_header_projects_name_description_and_phase_fallbacks_on_disk() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let sec_name = "CHILD_HDR_NAME_SECRET_790";
+        let sec_desc = "CHILD_HDR_DESC_SECRET_790";
+        let sec_phase = "CHILD_HDR_PHASE_SECRET_790";
+        let model =
+            ScriptedModel::start(Wire::Responses, vec![Step::Reply(vec![Part::Text("child-done".into())])]).await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let mut b =
+            env.host().builtins(SUBAGENT_BUILTINS).config(model.host_config()).args(json!({ "trust": "trusted" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_HDR_1 = mare.projection.register({sec_name:?})
+                _G.KEEP_HDR_2 = mare.projection.register({sec_desc:?})
+                _G.KEEP_HDR_3 = mare.projection.register({sec_phase:?})
+                local child = mare.subagent.start({{
+                    prompt = "hello child",
+                    cwd = mare.cwd,
+                    name = "worker-" .. {sec_name:?},
+                    description = "task-" .. {sec_desc:?},
+                    phase = "phase-" .. {sec_phase:?},
+                }})
+                local res = child:wait({{ timeout_ms = 15000 }})
+                assert(res.text == "child-done", mare.json.encode(res))
+                local files = S:children()
+                assert(#files == 1, "expected 1 child transcript file, got " .. tostring(#files))
+                local body = assert(mare.fs.read(files[1].path))
+                return mare.json.encode({{
+                    path = files[1].path,
+                    body = body,
+                    ref_name = _G.KEEP_HDR_1.reference,
+                    ref_desc = _G.KEEP_HDR_2.reference,
+                    ref_phase = _G.KEEP_HDR_3.reference,
+                }})
+                "#
+            ),
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let path = out["path"].as_str().unwrap();
+        let disk_body = std::fs::read_to_string(path).unwrap();
+        for (label, secret) in [("name", sec_name), ("description", sec_desc), ("phase", sec_phase)] {
+            assert!(!disk_body.contains(secret), "child .jsonl leaked raw {label} secret:\n{disk_body}");
+        }
+        let first_line = disk_body.lines().next().expect("session header line in child .jsonl");
+        let header: Value = serde_json::from_str(first_line).expect("valid JSON header");
+        assert_eq!(header["type"], "session");
+        assert!(
+            header["label"].as_str().is_some_and(|s| s.contains(out["ref_name"].as_str().unwrap())),
+            "header label fallback from name must be projected: {header}"
+        );
+        assert!(
+            header["meta"]["task"].as_str().is_some_and(|s| s.contains(out["ref_desc"].as_str().unwrap())),
+            "header meta.task fallback from description must be projected: {header}"
+        );
+        assert!(
+            header["meta"]["phase"].as_str().is_some_and(|s| s.contains(out["ref_phase"].as_str().unwrap())),
+            "header meta.phase must be projected: {header}"
+        );
+
+        model.finish();
+        h.shutdown().await;
+    })
+    .await;
+}
