@@ -488,9 +488,17 @@ return {
 				provider = "host",
 				async = true,
 				access = "peer",
-				params = object({ session_id = string, expected_epoch = string }, { "session_id" }),
+				params = object({
+					session_id = string,
+					expected_epoch = string,
+					if_unused = boolean,
+				}, { "session_id" }),
 				order = { "session_id", "..." },
-				result = object({}),
+				result = object({
+					closed = boolean,
+					reason = { type = "string", enum = { "in_use" } },
+				}),
+				lua_result = '{closed?: boolean, reason?: "in_use", [string]: any}',
 			},
 			rewind = {
 				doc = "Move the active session leaf back before an item (optionally summarizing or restoring files).",

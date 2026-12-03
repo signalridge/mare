@@ -256,15 +256,25 @@ pub(super) async fn handle_ui_attach(
         snapshot
     };
 
-    if wants_responder {
+    let host_key = Arc::as_ptr(&rt.host) as usize;
+    let responder = wants_responder
+        && rt.host.shell.is_responder(conn.id)
+        && conn.is_answerer_on(&rt.host)
+        && !conn.ui_revoked_on(host_key)
+        && rt.host.answerer.has_saved_ui(conn.id)
+        && access::authorize(conn, &rt.host, access::Op::Answerer).is_allowed();
+
+    if responder {
         super::queue_ui_ready_for_conn(conn, &rt.host, activations);
         activations.push(super::PendingActivation::ResumeAnswerer(responder_reply_hold));
+    } else {
+        drop(responder_reply_hold);
     }
 
     Ok(serde_json::to_value(proto::UiAttachResult {
         session_id: rt.session_id.clone(),
         session_epoch: identity.session_epoch,
-        responder: wants_responder,
+        responder,
         takeover: accepted_takeover,
         snapshot,
     })

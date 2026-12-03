@@ -67,8 +67,8 @@ function M:claim_operation(identity, cancel) end
 
 --- Unload the active session runtime and release its lock without exiting the host.
 ---@param session_id string
----@param opts? {expected_epoch?: string}
----@return table
+---@param opts? {expected_epoch?: string, if_unused?: boolean}
+---@return {closed?: boolean, reason?: "in_use", [string]: any}
 ---@async
 function M:close(session_id, opts) end
 

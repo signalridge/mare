@@ -75,7 +75,6 @@ pub struct UiAttachment {
     pub viewport: Option<UiViewport>,
 }
 
-#[derive(Default)]
 struct Inner {
     attachments: HashMap<ConnId, UiAttachment>,
     viewport_seq: u64,
@@ -86,6 +85,7 @@ struct Inner {
     editor_config: Option<UiEditorConfigParams>,
     editor_hint: Option<String>,
     overlay: Option<UiOverlayParams>,
+    overlay_incarnation: String,
     overlay_seq: u64,
     flags: BTreeMap<String, bool>,
     editor_text: String,
@@ -101,6 +101,38 @@ struct Inner {
     external_editor_owner: Option<ConnId>,
     callback_editor_active: bool,
     mirror_installed: bool,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        let mut inc = uuid::Uuid::new_v4().simple().to_string();
+        inc.truncate(12);
+        Self {
+            attachments: HashMap::new(),
+            viewport_seq: 0,
+            viewport_order: HashMap::new(),
+            widgets: BTreeMap::new(),
+            statuses: BTreeMap::new(),
+            working: None,
+            editor_config: None,
+            editor_hint: None,
+            overlay: None,
+            overlay_incarnation: inc,
+            overlay_seq: 0,
+            flags: BTreeMap::new(),
+            editor_text: String::new(),
+            editor_cursor: 0,
+            editor_shell_mode: false,
+            editor_image_markers: Vec::new(),
+            editor_attachments: Vec::new(),
+            pending_submitted_drafts: HashMap::new(),
+            next_submit_seq: 0,
+            editor_revision: 0,
+            external_editor_owner: None,
+            callback_editor_active: false,
+            mirror_installed: false,
+        }
+    }
 }
 
 impl Inner {
@@ -356,7 +388,7 @@ impl UiShellState {
         guard.overlay_seq = guard.overlay_seq.wrapping_add(1);
         let mut stored = params.clone();
         if stored.opening_id.is_none() {
-            stored.opening_id = Some(format!("ov-{}", guard.overlay_seq));
+            stored.opening_id = Some(format!("ov-{}-{}", guard.overlay_incarnation, guard.overlay_seq));
         }
         guard.overlay = Some(stored.clone());
         stored
@@ -887,5 +919,20 @@ mod tests {
         assert_eq!(closed.title, "Status");
         assert_eq!(closed.opening_id.as_deref(), Some(status_id.as_str()));
         assert!(shell.snapshot_if_attached(ConnId(1), Some("s1")).unwrap().overlays.is_empty());
+
+        // Separate UiShellState incarnations (e.g. closing and reopening a saved session)
+        // must not collide on initial overlay opening_id values.
+        let reopened_shell = UiShellState::new();
+        let reopened_help = reopened_shell.set_overlay(&UiOverlayParams {
+            session_id: Some("s1".into()),
+            title: "Help".into(),
+            node: Some(serde_json::json!({"type":"text","text":"help"})),
+            open: true,
+            context: None,
+            opening_id: None,
+        });
+        let reopened_help_id = reopened_help.opening_id.expect("reopened overlay must assign opening_id");
+        assert!(reopened_help_id.starts_with("ov-") && reopened_help_id.ends_with("-1"), "{reopened_help_id}");
+        assert_ne!(help_id, reopened_help_id);
     }
 }

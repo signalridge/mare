@@ -12,9 +12,9 @@ use crate::{
     ToolResultContent, UiAttachParams, UiAttachResult, UiCloseOverlayParams, UiCloseOverlayResult,
     UiComponentUpdateParams, UiConfirmParams, UiConfirmResult, UiDetachParams, UiDetachResult, UiEditorConfigParams,
     UiEditorHintParams, UiEditorParams, UiEditorStateParams, UiInputParams, UiNotifyParams, UiOverlayParams,
-    UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams, UiSelectParams, UiSelectResult, UiSelectUpdateParams,
-    UiSetEditorParams, UiStatusParams, UiTextPromptResult, UiWidgetParams, WebserverAssetsChangedParams,
-    WebserverPanelsChangedParams, events, headless, methods, services,
+    UiQuestionsParams, UiQuestionsResult, UiResponderChangedParams, UiSelectCloseParams, UiSelectParams,
+    UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiTextPromptResult, UiWidgetParams,
+    WebserverAssetsChangedParams, WebserverPanelsChangedParams, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -264,6 +264,7 @@ pub fn schema() -> Value {
             UI_OVERLAY: s::<UiOverlayParams>(),
             UI_COMPONENT_UPDATE: s::<UiComponentUpdateParams>(),
             UI_EDITOR_STATE: s::<UiEditorStateParams>(),
+            UI_RESPONDER_CHANGED: s::<UiResponderChangedParams>(),
             MARKDOWN_CHANGED: s::<MarkdownPresentation>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
             FS_CHANGED: s::<FsChangedNotification>(),

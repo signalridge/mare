@@ -1082,8 +1082,25 @@ impl RpcRuntime {
         exclude_conn: Option<mare_host::ConnId>,
         cancel: Option<&tokio_util::sync::CancellationToken>,
     ) -> Option<(Rc<Conn>, u64)> {
+        self.wait_for_reattached_answerer_with_close(kind, host, sid, identity, exclude_conn, cancel, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn wait_for_reattached_answerer_with_close(
+        self: &Rc<Self>,
+        kind: AnswererWaitKind,
+        host: &Arc<Host>,
+        sid: &str,
+        identity: &(Option<String>, String),
+        exclude_conn: Option<mare_host::ConnId>,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+        select_close: Option<(&Cell<bool>, &tokio::sync::Notify)>,
+    ) -> Option<(Rc<Conn>, u64)> {
         let grace = self.approval_reconnect_grace.get();
         if grace.is_zero() {
+            return None;
+        }
+        if select_close.is_some_and(|(open, _)| !open.get()) {
             return None;
         }
         struct WaitDropGuard {
@@ -1109,25 +1126,36 @@ impl RpcRuntime {
             }
             if entry.aborted.get()
                 || cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                || select_close.is_some_and(|(open, _)| !open.get())
                 || host.kernel.event_log().session_identity() != *identity
             {
                 return None;
             }
             let sleep = tokio::time::sleep_until(entry.deadline);
             tokio::pin!(sleep);
-            if let Some(c) = cancel {
-                tokio::select! {
-                    biased;
-                    _ = c.cancelled() => return None,
-                    _ = &mut sleep => return None,
-                    _ = entry.notify.notified() => {}
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    _ = &mut sleep => return None,
-                    _ = entry.notify.notified() => {}
-                }
+            let close_notified = select_close.map(|(_, n)| n.notified());
+            tokio::pin!(close_notified);
+            if select_close.is_some_and(|(open, _)| !open.get()) {
+                return None;
+            }
+            tokio::select! {
+                biased;
+                _ = async {
+                    if let Some(c) = cancel {
+                        c.cancelled().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => return None,
+                _ = async {
+                    if let Some(f) = close_notified.as_pin_mut() {
+                        f.await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => return None,
+                _ = &mut sleep => return None,
+                _ = entry.notify.notified() => {}
             }
         }
     }
@@ -1896,7 +1924,9 @@ impl Conn {
             self.id,
             Box::new(move |reason| {
                 if let Some(c) = weak.upgrade() {
+                    let mut was_shell_responder = false;
                     let host_replacing = weak_host.upgrade().is_some_and(|h| {
+                        was_shell_responder = h.shell.is_responder(c.id);
                         h.shell.clear_responder(c.id);
                         h.answerer.is_replacing()
                     });
@@ -1919,6 +1949,16 @@ impl Conn {
                         .and_then(|h| h.kernel.event_log().session_identity().0)
                         .filter(|sid| !sid.is_empty())
                         .unwrap_or_else(|| sid_for_revoke.clone());
+                    if was_shell_responder && !c.closed.get() && !c.transport_dropped.get() && !sid.is_empty() {
+                        c.notify(
+                            methods::UI_RESPONDER_CHANGED,
+                            serde_json::to_value(proto::UiResponderChangedParams {
+                                session_id: sid.clone(),
+                                responder: false,
+                            })
+                            .unwrap_or(J::Null),
+                        );
+                    }
                     c.cancel_answerer_pending_for_session(&sid, reason);
                 }
             }),

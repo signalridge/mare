@@ -5097,3 +5097,527 @@ async fn status_reports_working_compacting_during_manual_compact_and_returns_to_
         })
         .await;
 }
+
+#[tokio::test]
+async fn select_handle_update_before_live_handover_delivers_updated_items_to_second_tab() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": { "remote_admin": true }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+            rpc.set_approval_reconnect_grace(Duration::from_secs(3));
+
+            let cmds = rt.host.service_table("commands").unwrap();
+            rt.host.lua().globals().set("TEST_CMDS", cmds).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    TEST_CMDS:register("ask-updated", {
+                        run = function()
+                            local idx, _, key, _, item_id = mare.ui.select({
+                                title = "Pick item",
+                                items = {
+                                    { item_id = "old-1", label = "Old One" },
+                                    { item_id = "old-2", label = "Old Two" },
+                                },
+                                on_open = function(sel)
+                                    _G.TEST_SEL_HANDLE = sel
+                                end,
+                            })
+                            return { idx = idx, key = key, item_id = item_id }
+                        end,
+                    })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+            let spawn_conn = |rpc: &Rc<RpcRuntime>, owns_lifecycle: bool| {
+                let (client, server) = tokio::io::duplex(131072);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner { remote_admin: true },
+                    owns_lifecycle,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, cw) = tokio::io::split(client);
+                (task, BufReader::new(cr), cw)
+            };
+
+            let (task_ctrl, mut cr_ctrl, mut cw_ctrl) = spawn_conn(&rpc, true);
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr_ctrl, 1).await["error"].is_null());
+
+            let (task1, mut cr1, mut cw1) = spawn_conn(&rpc, false);
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 2).await["error"].is_null());
+
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":10,"method":"commands.run","params":{"session_id":sid,"line":"/ask-updated"}}),
+            )
+            .await;
+            let sel_req1 = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr1).await;
+                    if m["method"] == "ui.select" {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab1 must receive initial ui.select");
+            assert_eq!(sel_req1["params"]["items"][0]["item_id"], "old-1");
+
+            // Update items via handle:update(...) while Tab 1 holds the select, then verify live update.
+            let updated: bool = rt
+                .host
+                .lua()
+                .load(
+                    r#"return _G.TEST_SEL_HANDLE:update({
+                        items = {
+                            { item_id = "new-1", label = "New One" },
+                            { item_id = "new-2", label = "New Two" },
+                        }
+                    })"#,
+                )
+                .eval()
+                .unwrap();
+            assert!(updated, "handle:update must return true while open");
+            let upd_note = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr1).await;
+                    if m["method"] == "ui/select-updated" {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab1 must receive ui/select-updated");
+            assert_eq!(upd_note["params"]["items"][1]["item_id"], "new-2");
+
+            // Hand over live to Tab 2: Tab 2 must receive the updated items, not the stale original items.
+            let (task2, mut cr2, mut cw2) = spawn_conn(&rpc, false);
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 2).await["error"].is_null());
+
+            let sel_req2 = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let m = rpc_read(&mut cr2).await;
+                    if m["method"] == "ui.select" {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab2 must receive transferred ui.select");
+            assert_eq!(sel_req2["params"]["items"].as_array().unwrap().len(), 2, "{sel_req2}");
+            assert_eq!(sel_req2["params"]["items"][0]["item_id"], "new-1", "{sel_req2}");
+            assert_eq!(sel_req2["params"]["items"][1]["item_id"], "new-2", "{sel_req2}");
+
+            // Also verify handle:update while parked (after Tab 2 disconnects transiently, before Tab 3 attaches).
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+            let parked_upd: bool = rt
+                .host
+                .lua()
+                .load(
+                    r#"return _G.TEST_SEL_HANDLE:update({
+                        items = {
+                            { item_id = "parked-1", label = "Parked One" },
+                            { item_id = "parked-2", label = "Parked Two" },
+                        }
+                    })"#,
+                )
+                .eval()
+                .unwrap();
+            assert!(parked_upd, "handle:update while parked must succeed");
+
+            let (task3, mut cr3, mut cw3) = spawn_conn(&rpc, false);
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr3, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr3, 2).await["error"].is_null());
+            let sel_req3 = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let m = rpc_read(&mut cr3).await;
+                    if m["method"] == "ui.select" {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab3 must receive re-offered ui.select with parked update");
+            assert_eq!(sel_req3["params"]["items"][0]["item_id"], "parked-1", "{sel_req3}");
+            assert_eq!(sel_req3["params"]["items"][1]["item_id"], "parked-2", "{sel_req3}");
+
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":sel_req3["id"],"result":{"index":1,"item_id":"parked-2"}}),
+            )
+            .await;
+            let cmd_res = tokio::time::timeout(Duration::from_secs(2), read_reply(&mut cr_ctrl, 10)).await.unwrap();
+            assert!(cmd_res["error"].is_null(), "{cmd_res}");
+            assert_eq!(cmd_res["result"]["result"]["idx"], 2, "{cmd_res}");
+            assert_eq!(cmd_res["result"]["result"]["item_id"], "parked-2", "{cmd_res}");
+
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            drop((cw3, cr3));
+            tokio::time::timeout(Duration::from_secs(2), task3).await.unwrap().unwrap();
+            drop((cw_ctrl, cr_ctrl));
+            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn select_handle_close_wakes_parked_select_immediately() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": { "remote_admin": true }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+            rpc.set_approval_reconnect_grace(Duration::from_secs(5));
+
+            let cmds = rt.host.service_table("commands").unwrap();
+            rt.host.lua().globals().set("TEST_CMDS", cmds).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    TEST_CMDS:register("ask-park-close", {
+                        run = function()
+                            local idx, reason = mare.ui.select({
+                                title = "Parked close",
+                                items = { "One", "Two" },
+                                on_open = function(sel)
+                                    _G.PARKED_SEL_HANDLE = sel
+                                end,
+                            })
+                            return { idx = idx, reason = reason }
+                        end,
+                    })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+            let (c_ctrl, s_ctrl) = tokio::io::duplex(131072);
+            let (sr_ctrl, sw_ctrl) = tokio::io::split(s_ctrl);
+            let task_ctrl = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr_ctrl,
+                sw_ctrl,
+                Principal::Owner { remote_admin: true },
+                true,
+                None,
+                std::future::pending(),
+            ));
+            let (cr_ctrl, mut cw_ctrl) = tokio::io::split(c_ctrl);
+            let mut cr_ctrl = BufReader::new(cr_ctrl);
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr_ctrl, 1).await["error"].is_null());
+
+            let (c1, s1) = tokio::io::duplex(131072);
+            let (sr1, sw1) = tokio::io::split(s1);
+            let task1 = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr1,
+                sw1,
+                Principal::Owner { remote_admin: true },
+                false,
+                None,
+                std::future::pending(),
+            ));
+            let (cr1, mut cw1) = tokio::io::split(c1);
+            let mut cr1 = BufReader::new(cr1);
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 2).await["error"].is_null());
+
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":10,"method":"commands.run","params":{"session_id":sid,"line":"/ask-park-close"}}),
+            )
+            .await;
+            let _sel_req = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr1).await;
+                    if m["method"] == "ui.select" {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab1 must receive ui.select");
+
+            // Drop Tab 1 so select parks waiting for reconnect grace (5s).
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+
+            // Calling handle:close() while parked must resolve immediately with reason="cancelled".
+            let started = std::time::Instant::now();
+            let closed: bool = rt.host.lua().load("return _G.PARKED_SEL_HANDLE:close()").eval().unwrap();
+            assert!(closed, "handle:close() must return true");
+
+            let cmd_res = tokio::time::timeout(Duration::from_millis(500), read_reply(&mut cr_ctrl, 10))
+                .await
+                .expect("parked ui.select must wake immediately on handle:close() instead of waiting for grace expiry");
+            assert!(started.elapsed() < Duration::from_millis(500), "elapsed {:?}", started.elapsed());
+            assert!(cmd_res["error"].is_null(), "{cmd_res}");
+            assert!(cmd_res["result"]["result"]["idx"].is_null(), "{cmd_res}");
+            assert_eq!(cmd_res["result"]["result"]["reason"], "cancelled", "{cmd_res}");
+
+            drop((cw_ctrl, cr_ctrl));
+            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ui_attach_viewport_await_race_returns_responder_false_and_emits_revocation_notice() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": { "remote_admin": true }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+
+            // Pause `ui/resize` inside `apply_viewport` so Tab 2 can supersede Tab 1 mid-await.
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+            let entered_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(entered_tx)));
+            let release_cell = std::rc::Rc::new(std::cell::RefCell::new(Some(release_rx)));
+            let hold_fn = mare_shared::lua::reg::test_async_fn(rt.host.lua(), move |_, _ev: mlua::Value| {
+                let entered = entered_cell.borrow_mut().take();
+                let release = release_cell.borrow_mut().take();
+                async move {
+                    if let Some(tx) = entered {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release {
+                        let _ = rx.await;
+                    }
+                    Ok(true)
+                }
+            })
+            .unwrap();
+            rt.host.lua().load("local f = ...; mare.on('ui/resize', f)").call::<()>(hold_fn).unwrap();
+
+            let spawn_tab = |rpc: &Rc<RpcRuntime>| {
+                let (client, server) = tokio::io::duplex(131072);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner { remote_admin: true },
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, cw) = tokio::io::split(client);
+                (task, BufReader::new(cr), cw)
+            };
+
+            let (task1, mut cr1, mut cw1) = spawn_tab(&rpc);
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 1).await["error"].is_null());
+
+            // Tab 1 starts ui.attach(responder=true, viewport=...) and pauses inside apply_viewport.
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true,"viewport":{"width":111,"height":33}}}),
+            )
+            .await;
+            tokio::time::timeout(Duration::from_secs(2), entered_rx).await.unwrap().unwrap();
+
+            // While Tab 1 is awaiting ui/resize, Tab 2 claims responder via ui.attach(responder=true).
+            let (task2, mut cr2, mut cw2) = spawn_tab(&rpc);
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            let attach2 = read_reply(&mut cr2, 2).await;
+            assert!(attach2["error"].is_null(), "{attach2}");
+            assert_eq!(attach2["result"]["responder"], true, "{attach2}");
+
+            // Unblock Tab 1's apply_viewport. Tab 1 must observe revocation notice AND responder=false in its reply.
+            let _ = release_tx.send(());
+            let mut saw_revoked_note = false;
+            let attach1 = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr1).await;
+                    if m["method"] == "ui.responder_changed" {
+                        assert_eq!(m["params"]["session_id"], sid, "{m}");
+                        assert_eq!(m["params"]["responder"], false, "{m}");
+                        saw_revoked_note = true;
+                    }
+                    if m.get("method").is_none() && m["id"] == 2 {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab1 must receive ui.attach reply");
+            assert!(saw_revoked_note, "tab1 must receive ui.responder_changed(responder=false)");
+            assert!(attach1["error"].is_null(), "{attach1}");
+            assert_eq!(
+                attach1["result"]["responder"], false,
+                "superseded tab1 must receive responder=false instead of stale wants_responder: {attach1}"
+            );
+
+            // Tab 2 still owns responder and receives ui.responder_changed when Tab 3 takes over.
+            let (task3, mut cr3, mut cw3) = spawn_tab(&rpc);
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr3, 1).await["error"].is_null());
+            rpc_send(
+                &mut cw3,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            let attach3 = read_reply(&mut cr3, 2).await;
+            assert_eq!(attach3["result"]["responder"], true, "{attach3}");
+
+            let tab2_revoked = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let m = rpc_read(&mut cr2).await;
+                    if m["method"] == "ui.responder_changed" {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("tab2 must receive ui.responder_changed when superseded by tab3");
+            assert_eq!(tab2_revoked["params"]["session_id"], sid, "{tab2_revoked}");
+            assert_eq!(tab2_revoked["params"]["responder"], false, "{tab2_revoked}");
+
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(2), task1).await.unwrap().unwrap();
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(2), task2).await.unwrap().unwrap();
+            drop((cw3, cr3));
+            tokio::time::timeout(Duration::from_secs(2), task3).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

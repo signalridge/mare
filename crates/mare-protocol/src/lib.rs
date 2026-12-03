@@ -476,6 +476,7 @@ pub mod methods {
     pub const UI_ATTACH: &str = "ui.attach";
     pub const UI_DETACH: &str = "ui.detach";
     pub const UI_CLOSE_OVERLAY: &str = "ui.close_overlay";
+    pub const UI_RESPONDER_CHANGED: &str = "ui.responder_changed";
     /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
@@ -1203,6 +1204,14 @@ pub struct UiCloseOverlayResult {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_id: Option<String>,
+}
+
+/// `ui.responder_changed` notification (mare → host): emitted when an attached UI
+/// connection loses responder status on a session (for example, superseded by another tab).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct UiResponderChangedParams {
+    pub session_id: String,
+    pub responder: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
