@@ -327,7 +327,7 @@ impl UserData for LuaSessionFile {
                 return Err(rt_err("injected journal append failure"));
             }
             let (mut j, lossy) = lua_to_json_lossy_bounded(lua, v, HISTORY_LOSSLESS_MAX_NODES)?;
-            crate::projection::JsonProjector::from_lua(lua)?.project_json_checked(&mut j)?;
+            crate::projection::JsonProjector::from_lua(lua)?.project_journal_entry_checked(&mut j)?;
             this.write(vec![j], opts)?;
             Ok((true, lossy))
         });
@@ -345,7 +345,7 @@ impl UserData for LuaSessionFile {
                 .sequence_values::<Value>()
                 .map(|v| {
                     let (mut j, entry_lossy) = lua_to_json_lossy_bounded(lua, v?, HISTORY_LOSSLESS_MAX_NODES)?;
-                    projector.project_json_checked(&mut j)?;
+                    projector.project_journal_entry_checked(&mut j)?;
                     lossy |= entry_lossy;
                     Ok(j)
                 })
@@ -370,7 +370,7 @@ impl UserData for LuaSessionFile {
                         .sequence_values::<Value>()
                         .map(|v| {
                             let (mut j, entry_lossy) = lua_to_json_lossy_bounded(&lua, v?, HISTORY_LOSSLESS_MAX_NODES)?;
-                            projector.project_json_checked(&mut j)?;
+                            projector.project_journal_entry_checked(&mut j)?;
                             lossy |= entry_lossy;
                             Ok(j)
                         })

@@ -199,6 +199,20 @@ const MESSAGE_SCHEMA_KEYS: &[&str] = &[
     "summary",
     "is_error",
     "error",
+    "error_kind",
+    "error_code",
+    "error_data",
+    "original_error_kind",
+    "raw_stop_reason",
+    "stop_reason",
+    "raw_code",
+    "raw_type",
+    "request_id",
+    "provider",
+    "model",
+    "image_unsupported",
+    "code",
+    "message",
     "notification",
     "meta",
     "data",
@@ -206,7 +220,15 @@ const MESSAGE_SCHEMA_KEYS: &[&str] = &[
     "media_type",
     "mime_type",
     "url",
+    "title",
+    "start_index",
+    "end_index",
+    "citations",
+    "redacted",
+    "hosted",
+    "result",
     "cache_control",
+    "ttl",
     "timestamp",
     "created_at_ms",
     "status",
@@ -214,30 +236,167 @@ const MESSAGE_SCHEMA_KEYS: &[&str] = &[
     "provenance",
     "path",
     "detail",
+    "details",
+    "display",
+    "display_text",
+    "custom_type",
     "mime",
+    "attachment",
+    "width",
+    "height",
+    "sha256",
+    "spill_id",
+    "size",
+    "retrieval_hint",
+    "backend",
+    "duration_secs",
+    "transcription",
     "provider_id",
     "model_id",
+    "route",
     "native",
     "remote",
     "items",
+    "usage",
+    "cache_read",
+    "cache_write",
+    "cache_write_1h",
+    "reasoning",
+    "cost",
+    "cost_unknown",
+    "total",
     "compaction",
+    "pruned",
+    "preserved",
+    "interrupted",
+    "subscription",
+    "branch_summary",
+    "files",
     "turn_id",
+    "input_id",
+    "input_attempt_id",
+    "input_source",
+    "client_id",
+    "transition_id",
+    "peer_message",
+    "context_disclosure",
+    "shell",
+    "turn_aborted",
     "label",
     "task",
     "phase",
     "input_context",
     "image_markers",
+    "offset",
+    "delta",
+    "names",
+    "action",
 ];
 
-fn is_message_schema_key(key: &str) -> bool {
+const JOURNAL_ENTRY_SCHEMA_KEYS: &[&str] = &[
+    "type",
+    "version",
+    "session_id",
+    "parent_session_id",
+    "run_id",
+    "seq",
+    "label",
+    "cwd",
+    "created_at_ms",
+    "entry_id",
+    "parent_entry_id",
+    "message",
+    "state",
+    "ok",
+    "kind",
+    "provenance",
+    "data",
+    "meta",
+    "model",
+    "effort",
+    "at_entry_id",
+    "leaf_entry_id",
+    "target_entry_id",
+    "target_entry_ids",
+    "summary",
+    "tokens_before",
+    "tokens_after",
+    "token_basis",
+    "first_kept_entry_id",
+    "from_entry_id",
+    "from_hook",
+    "details",
+    "custom_type",
+    "display",
+    "tool_call_id",
+    "tool_name",
+    "status",
+    "phase",
+    "error",
+    "result",
+    "reason",
+    "usage",
+    "cost",
+    "input",
+    "output",
+    "name",
+    "id",
+    "path",
+    "dir",
+    "from",
+    "to",
+    "timestamp",
+    "turn_id",
+    "input_id",
+    "transition_id",
+    "image_markers",
+    "source_session_id",
+    "source_leaf_entry_id",
+    "inherited_through_entry_id",
+    "is_error",
+    "content",
+    "text",
+    "archived",
+    "method",
+    "range",
+    "preserved",
+    "remote",
+    "projections",
+    "files",
+    "side_effect",
+    "idempotent",
+    "scope",
+];
+
+const JOURNAL_ENTRY_TYPES: &[&str] = &[
+    "session",
+    "state",
+    "message",
+    "model",
+    "thinking",
+    "compaction",
+    "branch_summary",
+    "custom",
+    "custom_message",
+    "label",
+    "leaf",
+    "tool_state",
+    "usage",
+    "session_info",
+    "name",
+    "archive",
+    "prune",
+];
+
+pub fn is_message_schema_key(key: &str) -> bool {
     MESSAGE_SCHEMA_KEYS.contains(&key)
 }
 
-fn is_protocol_role(role: &str) -> bool {
-    matches!(role, "user" | "assistant" | "tool_result" | "system" | "developer")
+pub fn is_protocol_role(role: &str) -> bool {
+    matches!(role, "user" | "assistant" | "tool_result" | "system" | "developer" | "custom" | "tool")
 }
 
-fn is_protocol_block_type(kind: &str) -> bool {
+pub fn is_protocol_block_type(kind: &str) -> bool {
     matches!(
         kind,
         "text"
@@ -257,7 +416,34 @@ fn is_protocol_block_type(kind: &str) -> bool {
             | "output_text"
             | "file"
             | "refusal"
+            | "audio"
+            | "video"
+            | "hosted"
+            | "summary_text"
+            | "text_delta"
+            | "reasoning_delta"
+            | "tool_call_start"
+            | "tool_call_delta"
+            | "hosted_tool_start"
+            | "hosted_tool_update"
+            | "hosted_tool_done"
+            | "annotation"
+            | "tools_selected"
+            | "ephemeral"
+            | "base64"
     )
+}
+
+pub fn is_journal_entry_schema_key(key: &str) -> bool {
+    JOURNAL_ENTRY_SCHEMA_KEYS.contains(&key)
+}
+
+pub fn is_journal_entry_type(kind: &str) -> bool {
+    JOURNAL_ENTRY_TYPES.contains(&kind)
+}
+
+pub fn is_journal_state_value(state: &str) -> bool {
+    matches!(state, "running" | "closed")
 }
 
 fn insert_unique_key(map: &mut serde_json::Map<String, Value>, key: String, value: Value) {
@@ -291,6 +477,18 @@ fn walk_message_content(projector: &WireProjector, value: &mut Value) {
     }
 }
 
+fn walk_message_nested(projector: &WireProjector, value: &mut Value) {
+    match value {
+        Value::Object(map) => walk_message_obj(projector, map),
+        Value::Array(items) => {
+            for item in items {
+                walk_message_nested(projector, item);
+            }
+        }
+        other => projector.project_json_with_keys(other),
+    }
+}
+
 fn walk_message_obj(projector: &WireProjector, map: &mut serde_json::Map<String, Value>) {
     let old = std::mem::take(map);
     let mut extra = Vec::new();
@@ -310,7 +508,10 @@ fn walk_message_obj(projector: &WireProjector, map: &mut serde_json::Map<String,
                     projector.project_json_with_keys(&mut v);
                 }
             }
-            "content" => walk_message_content(projector, &mut v),
+            "content" | "items" | "summary" => walk_message_content(projector, &mut v),
+            "remote" | "source" | "cache_control" | "error_data" | "usage" | "citations" => {
+                walk_message_nested(projector, &mut v);
+            }
             _ => projector.project_json_with_keys(&mut v),
         }
         map.insert(k, v);
@@ -617,6 +818,80 @@ mod tests {
         assert_eq!(msgs[1]["model_id"], "model-[R_SEC]");
         assert_eq!(msgs[1]["compaction"], true);
         assert_eq!(msgs[1]["native"]["k"], "[R_SEC]");
+        assert_eq!(msgs[1]["remote"]["items"][0]["type"], "compaction");
         assert_eq!(msgs[1]["remote"]["items"][0]["text"], "remote [R_SEC]");
+    }
+
+    #[test]
+    fn schema_tables_have_no_duplicates_and_preserve_custom_and_tool_roles_and_journal_helpers() {
+        let assert_unique = |slice: &[&str], name: &str| {
+            let mut seen = std::collections::HashSet::new();
+            for item in slice {
+                assert!(seen.insert(*item), "duplicate entry {item:?} in {name}");
+            }
+        };
+        assert_unique(MESSAGE_SCHEMA_KEYS, "MESSAGE_SCHEMA_KEYS");
+        assert_unique(JOURNAL_ENTRY_SCHEMA_KEYS, "JOURNAL_ENTRY_SCHEMA_KEYS");
+        assert_unique(JOURNAL_ENTRY_TYPES, "JOURNAL_ENTRY_TYPES");
+
+        assert!(is_protocol_role("custom"));
+        assert!(is_protocol_role("tool"));
+        assert!(!is_protocol_role("arbitrary"));
+        assert!(is_journal_state_value("running"));
+        assert!(is_journal_state_value("closed"));
+        assert!(!is_journal_state_value("started"));
+        assert!(is_journal_entry_type("session"));
+        assert!(is_journal_entry_type("message"));
+        assert!(is_journal_entry_type("session_info"));
+        assert!(is_journal_entry_schema_key("entry_id"));
+        assert!(is_journal_entry_schema_key("inherited_through_entry_id"));
+
+        let flag = Arc::new(AtomicBool::new(true));
+        let redact = |s: &str| {
+            s.replace("role", "[R_ROLE]")
+                .replace("custom", "[R_CUSTOM]")
+                .replace("tool", "[R_TOOL]")
+                .replace("provider", "[R_PROVIDER]")
+                .replace("SECRET", "[R_SEC]")
+        };
+        let proj = WireProjector::new(
+            flag,
+            Arc::new(|_| {}),
+            Arc::new(redact),
+            Arc::new(|b| b.to_vec()),
+            Arc::new(|| Box::new(TestStream(Vec::new()))),
+        );
+
+        let mut msgs = serde_json::json!([
+            {
+                "role": "custom",
+                "custom_type": "note/custom",
+                "display": true,
+                "details": { "role": "inner" },
+                "content": [{ "type": "text", "text": "custom role payload SECRET", "citations": [{ "url": "https://SECRET", "title": "custom" }] }]
+            },
+            {
+                "role": "tool",
+                "error_kind": "server",
+                "error_code": "llm.server",
+                "error_data": { "provider": "SECRET", "raw_code": "tool-SECRET" },
+                "usage": { "cache_read": 10, "cost_unknown": false },
+                "content": "tool role SECRET"
+            }
+        ]);
+        proj.project_message_json(&mut msgs);
+        assert_eq!(msgs[0]["role"], "custom");
+        assert_eq!(msgs[0]["custom_type"], "note/[R_CUSTOM]");
+        assert_eq!(msgs[0]["details"]["[R_ROLE]"], "inner");
+        assert_eq!(msgs[0]["content"][0]["type"], "text");
+        assert_eq!(msgs[0]["content"][0]["text"], "[R_CUSTOM] [R_ROLE] payload [R_SEC]");
+        assert_eq!(msgs[0]["content"][0]["citations"][0]["url"], "https://[R_SEC]");
+        assert_eq!(msgs[0]["content"][0]["citations"][0]["title"], "[R_CUSTOM]");
+
+        assert_eq!(msgs[1]["role"], "tool");
+        assert_eq!(msgs[1]["error_data"]["provider"], "[R_SEC]");
+        assert_eq!(msgs[1]["error_data"]["raw_code"], "[R_TOOL]-[R_SEC]");
+        assert_eq!(msgs[1]["usage"]["cache_read"], 10);
+        assert_eq!(msgs[1]["content"], "[R_TOOL] [R_ROLE] [R_SEC]");
     }
 }
