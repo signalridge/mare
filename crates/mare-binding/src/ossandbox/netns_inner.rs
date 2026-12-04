@@ -112,8 +112,15 @@ fn spawn_bridge(listener: TcpListener, uds: PathBuf) -> std::io::Result<()> {
     }
     drop(listener);
     let mut status = 0;
-    // SAFETY: waiting for our own child
-    if unsafe { libc::waitpid(mid, &mut status, 0) } < 0 || !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+    let waited = loop {
+        // SAFETY: waiting for our own child
+        let rc = unsafe { libc::waitpid(mid, &mut status, 0) };
+        if rc < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+            continue;
+        }
+        break rc;
+    };
+    if waited < 0 || !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
         return Err(std::io::Error::other("the bridge process did not start"));
     }
     Ok(())

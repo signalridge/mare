@@ -112,7 +112,7 @@ async fn connect(
     tokio::select! {
         biased;
         _ = mare_shared::cancel::cancel_or_pending(cancel) => Err("aborted".to_string()),
-        _ = tokio::time::sleep(timeout) => Err(format!("websocket: connect timed out after {} ms", timeout.as_millis())),
+        _ = tokio::time::sleep(timeout.min(Duration::from_millis(MAX_TIMEOUT_MS))) => Err(format!("websocket: connect timed out after {} ms", timeout.as_millis())),
         res = fut => res,
     }
 }
@@ -120,12 +120,20 @@ async fn connect(
 static PING_SEQ: AtomicU64 = AtomicU64::new(1);
 const DEFAULT_PING_TIMEOUT_MS: u64 = 1_500;
 const DEFAULT_CLOSE_TIMEOUT_MS: u64 = 1_500;
+const MAX_TIMEOUT_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
 fn parse_timeout_ms(opts: &Option<Table>, field: &str) -> Option<Duration> {
     opts.as_ref()
         .and_then(|o| o.get::<Option<f64>>(field).ok().flatten())
         .filter(|ms| ms.is_finite() && *ms >= 0.0)
-        .map(|ms| Duration::from_millis(ms as u64))
+        .map(|ms| Duration::from_millis(ms.min(MAX_TIMEOUT_MS as f64) as u64))
+}
+
+fn deadline_after(d: Duration) -> tokio::time::Instant {
+    let clamped = d.min(Duration::from_millis(MAX_TIMEOUT_MS));
+    tokio::time::Instant::now()
+        .checked_add(clamped)
+        .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(1))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +199,7 @@ impl UserData for Ws {
         reg::async_method(m, "mare.WebSocket", "send", |lua, this, (text, opts): (String, Option<Table>)| async move {
             crate::exec_gate::check_unpoisoned(&lua)?;
             let tok: Option<CancellationToken> = opt_token(&opts);
-            let deadline = parse_timeout_ms(&opts, "timeout_ms").map(|d| tokio::time::Instant::now() + d);
+            let deadline = parse_timeout_ms(&opts, "timeout_ms").map(deadline_after);
             if tok.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(rt_err("aborted"));
             }
@@ -245,7 +253,7 @@ impl UserData for Ws {
             if this.closed.load(Ordering::Acquire) {
                 return Ok((None, Some("websocket is closed".to_string())));
             }
-            let lock_deadline = idle.map(|d| tokio::time::Instant::now() + d);
+            let lock_deadline = idle.map(deadline_after);
             let mut g = match await_bounded(this.inner.lock(), tok.as_ref(), &this.close_token, lock_deadline).await {
                 Ok(g) => g,
                 Err(BoundErr::Cancelled) => return Err(rt_err("aborted")),
@@ -260,7 +268,7 @@ impl UserData for Ws {
                     this.mark_closed();
                     return Ok((None, Some("websocket is closed".to_string())));
                 };
-                let frame_deadline = idle.map(|d| tokio::time::Instant::now() + d);
+                let frame_deadline = idle.map(deadline_after);
                 let msg = match await_bounded(s.next(), tok.as_ref(), &this.close_token, frame_deadline).await {
                     Ok(m) => m,
                     Err(BoundErr::Cancelled) => return Err(rt_err("aborted")),
@@ -339,7 +347,7 @@ impl UserData for Ws {
             if this.closed.load(Ordering::Acquire) {
                 return Ok((false, Some("websocket is closed".to_string())));
             }
-            let deadline = tokio::time::Instant::now() + timeout;
+            let deadline = deadline_after(timeout);
             let mut g = match await_bounded(this.inner.lock(), tok.as_ref(), &this.close_token, Some(deadline)).await {
                 Ok(g) => g,
                 Err(BoundErr::Cancelled) => return Err(rt_err("aborted")),
@@ -454,7 +462,7 @@ impl UserData for Ws {
             this.mark_closed();
             let timeout = parse_timeout_ms(&opts, "timeout_ms")
                 .unwrap_or_else(|| Duration::from_millis(DEFAULT_CLOSE_TIMEOUT_MS));
-            let deadline = tokio::time::Instant::now() + timeout;
+            let deadline = deadline_after(timeout);
             let stream = tokio::select! {
                 biased;
                 _ = tokio::time::sleep_until(deadline) => None,
@@ -493,7 +501,8 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
         async move {
             barrier?;
             let url = entry?;
-            let timeout = Duration::from_millis(opts.get::<Option<u64>>("timeout_ms")?.unwrap_or(15_000));
+            let timeout =
+                parse_timeout_ms(&Some(opts.clone()), "timeout_ms").unwrap_or_else(|| Duration::from_millis(15_000));
             let tok: Option<CancellationToken> = opt_token(&Some(opts.clone()));
             let mut headers = vec![("user-agent".to_string(), concat!("mare/", env!("CARGO_PKG_VERSION")).to_string())];
             if let Some(h) = opts.get::<Option<Table>>("headers")? {
@@ -878,6 +887,60 @@ mod tests {
                 let is_closed_fn: mlua::Function = ud.get("is_closed").unwrap();
                 assert!(is_closed_fn.call_async::<bool>(&ud).await.unwrap());
 
+                srv.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn ws_clamps_extreme_timeouts_without_panicking() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let srv = tokio::spawn(async move {
+                    let (tcp, _) = listener.accept().await.unwrap();
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if matches!(msg, Message::Text(_)) {
+                            let _ = ws.send(msg).await;
+                        }
+                    }
+                });
+
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                let http = lua.create_table().unwrap();
+                crate::task::install(&lua, &mare).unwrap();
+                install(&lua, &http).unwrap();
+                mare.set("http", http).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let (echo, alive, recv_ok, recv_err): (Option<String>, bool, bool, String) = lua
+                    .load(format!(
+                        r#"
+                        local c = mare.http.websocket({{ url = "ws://127.0.0.1:{port}/", timeout_ms = 1e20 }})
+                        c:send("hi", {{ timeout_ms = 1e20 }})
+                        local echo = c:recv({{ idle_ms = 1e20 }})
+                        local alive = c:ping({{ timeout_ms = 1e20 }})
+                        local tok = mare.task.token()
+                        local t = mare.task.spawn(function()
+                            mare.task.sleep(20)
+                            tok:cancel()
+                        end)
+                        local recv_ok, recv_err = pcall(c.recv, c, {{ idle_ms = 1e20, cancel = tok }})
+                        t:wait()
+                        c:close({{ timeout_ms = 1e20 }})
+                        return echo, alive, recv_ok, tostring(recv_err)
+                        "#
+                    ))
+                    .eval_async()
+                    .await
+                    .unwrap();
+
+                assert_eq!(echo.as_deref(), Some("hi"));
+                assert!(alive);
+                assert!(!recv_ok && recv_err.contains("aborted"), "expected aborted, got {recv_err}");
                 srv.abort();
             })
             .await;
