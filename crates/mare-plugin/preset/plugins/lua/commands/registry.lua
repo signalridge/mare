@@ -85,7 +85,6 @@ function M.create(ctx)
 	local cordis = require("cordis")
 	local mare_lib = require("mare_lib")
 	local await_by_co = setmetatable({}, { __mode = "k" })
-	local await_stack = {}
 
 	local function with_command_await(flag, fn)
 		local co = coroutine.running()
@@ -93,19 +92,10 @@ function M.create(ctx)
 			return fn()
 		end
 		local prev = await_by_co[co]
-		local val = flag == true
-		await_by_co[co] = val
-		local entry = { flag = val }
-		await_stack[#await_stack + 1] = entry
+		await_by_co[co] = flag == true
 		local _restore <close> = setmetatable({}, {
 			__close = function()
 				await_by_co[co] = prev
-				for i = #await_stack, 1, -1 do
-					if await_stack[i] == entry then
-						table.remove(await_stack, i)
-						break
-					end
-				end
 			end,
 		})
 		return fn()
@@ -361,11 +351,7 @@ function M.create(ctx)
 
 	function Commands:awaiting_async()
 		local co = coroutine.running()
-		if co ~= nil and await_by_co[co] ~= nil then
-			return await_by_co[co] == true
-		end
-		local top = await_stack[#await_stack]
-		return top ~= nil and top.flag == true
+		return co ~= nil and await_by_co[co] == true
 	end
 
 	function Commands:run(line, input, opts)

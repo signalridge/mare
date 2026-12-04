@@ -148,14 +148,16 @@ return function(prims)
 				end
 			elseif owner ~= nil then
 				-- caught inside the owner switch: a raised value (a coded table) crossing the Rust
-				-- call would arrive as its string
+				-- call would arrive as its string. `lua_sync` methods stay on the caller's exact
+				-- coroutine via `enter_sync` instead of spawning an async `enter` wrapper.
+				local enter_fn = guard.lua_sync and p.owner.enter_sync or p.owner.enter
 				local ok, inner
 				if args then
-					ok, inner = pcall(p.owner.enter, owner, function()
+					ok, inner = pcall(enter_fn, owner, function()
 						return table.pack(pcall(impl, svc, table.unpack(args, 1, args.n)))
 					end)
 				else
-					ok, inner = pcall(p.owner.enter, owner, function(...)
+					ok, inner = pcall(enter_fn, owner, function(...)
 						return table.pack(pcall(impl, ...))
 					end, svc, ...)
 				end

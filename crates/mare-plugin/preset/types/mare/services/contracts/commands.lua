@@ -126,6 +126,7 @@ return {
 			awaiting_async = {
 				doc = "Whether the active command handler was invoked by a yieldable caller expecting async completion.",
 				expose = "lua",
+				lua_sync = true,
 				params = object({}),
 				order = {},
 				result = boolean,

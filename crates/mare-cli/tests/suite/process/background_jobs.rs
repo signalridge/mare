@@ -1087,6 +1087,7 @@ async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process
 
         let pid = observed_pid.load(std::sync::atomic::Ordering::Relaxed);
         assert!(pid > 0 && !pid_gone(pid), "expected live background process for pid {pid}");
+        let gen_before = h.kernel.reload_generation();
 
         std::fs::write(
             env.config_dir().join("init.lua"),
@@ -1108,10 +1109,26 @@ async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process
         }
         assert!(!pid_gone(pid), "retained background job {pid} should remain alive while reload is mid-flight");
 
-        // Confirm `jobs` disposal already completed (`jobs.active == false`), yet the retained
-        // process keeps advancing its heartbeat file rather than sitting mid-SIGTERM/SIGKILL.
+        // Confirm `jobs` disposal already completed (`jobs.active == false`), the retained handle
+        // holds `jid` under the exact in-flight reload generation, and the process keeps advancing
+        // its heartbeat file rather than sitting mid-SIGTERM/SIGKILL.
         let jobs_active: bool = eval(&h, "return mare.plugins.status('jobs').active").await;
         assert!(!jobs_active, "expected jobs plugin to be inactive after disposal");
+        let in_flight_gen = h.kernel.reload_generation();
+        assert!(
+            in_flight_gen > gen_before,
+            "expected reload_generation to advance during in-flight reload (before={gen_before}, now={in_flight_gen})"
+        );
+        let (retained_gen, retained_ids) = mare_binding::job::retained_jobs_for_test(h.lua())
+            .expect("expected retained job handles while reload is paused after jobs disposal");
+        assert_eq!(
+            retained_gen, in_flight_gen,
+            "retained job handle generation {retained_gen} must equal in-flight reload generation {in_flight_gen}"
+        );
+        assert!(
+            retained_ids.contains(&jid),
+            "expected retained handles {retained_ids:?} to contain job {jid}"
+        );
         let lines_after_disposal = count_hb_lines(&hb_path);
         wait_until(WAIT_SECS, "retained background job keeps emitting heartbeats after jobs disposal", || {
             let hb_path = hb_path.clone();
@@ -1123,6 +1140,10 @@ async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process
         // Abort the reload future mid-way after `jobs` relinquished & retained handles.
         reload_task.abort();
         let _ = (&mut reload_task).await;
+        assert!(
+            mare_binding::job::retained_jobs_for_test(h.lua()).is_none(),
+            "expected retained handles to be dropped after aborted reload"
+        );
 
         wait_until(
             WAIT_SECS,

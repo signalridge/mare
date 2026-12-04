@@ -449,14 +449,35 @@ mod tests {
                 local value, err = g.leave(table.pack("ok"))
                 local bad_value, bad = g.leave(table.pack(7))
                 return table.concat({{ table.concat(prims.contracts.methods(handle), ","), tostring(g.passthrough),
-                    tostring(g.enter("hi")), tostring(refused.code), tostring(value), tostring(err), tostring(bad.code),
-                    tostring(prims.contracts.method_guard(gh, "nope")) }}, "|")
+                    tostring(g.lua_sync), tostring(g.enter("hi")), tostring(refused.code), tostring(value),
+                    tostring(err), tostring(bad.code), tostring(prims.contracts.method_guard(gh, "nope")) }}, "|")
                 "#
             ))
             .eval_async()
             .await
             .unwrap();
-        assert_eq!(seen, "echo|false|nil|invalid_arguments|ok|nil|invalid_result|nil");
+        assert_eq!(seen, "echo|false|nil|nil|invalid_arguments|ok|nil|invalid_result|nil");
+
+        let sync_contract = r#"{ contract = { methods = {
+            who = { doc = "caller coroutine", expose = "lua", lua_sync = true,
+                params = { type = "object", additionalProperties = false }, order = {}, result = { type = "boolean" } }
+        } } }"#;
+        let lua_sync_flag: bool = k
+            .lua()
+            .load(format!(
+                r#"
+                local id = prims.owner.open("probe-sync", "user")
+                local impl = {{ who = function() return true end }}
+                local handle = prims.owner.enter(id, prims.contracts.admit, "probe-sync-svc", impl, {sync_contract})
+                local gh = prims.contracts.guard_handle(handle)
+                local g = prims.contracts.method_guard(gh, "who")
+                return g.lua_sync == true
+                "#
+            ))
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(lua_sync_flag, "method_guard must export lua_sync = true when declared");
     }
 
     #[tokio::test]

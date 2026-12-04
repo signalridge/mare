@@ -473,6 +473,7 @@ mod static_contracts {
         pub history_result: bool,
         pub lua_kind_errors: bool,
         pub lua_async: bool,
+        pub lua_sync: bool,
     }
 
     pub(super) struct StaticEventProjection {
@@ -610,6 +611,7 @@ mod static_contracts {
                             history_result: m.history_result,
                             lua_kind_errors: m.lua_kind_errors,
                             lua_async: m.lua_async,
+                            lua_sync: m.lua_sync,
                         },
                     )
                 })

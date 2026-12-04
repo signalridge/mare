@@ -424,6 +424,7 @@ fn emit_static_contracts(parsed: &std::collections::BTreeMap<String, mare_kernel
             let _ = writeln!(contracts_code, "                history_result: {},", m.history_result);
             let _ = writeln!(contracts_code, "                lua_kind_errors: {},", m.lua_kind_errors);
             let _ = writeln!(contracts_code, "                lua_async: {},", m.lua_async);
+            let _ = writeln!(contracts_code, "                lua_sync: {},", m.lua_sync);
             contracts_code.push_str("            }),\n");
         }
         contracts_code.push_str("        ],\n");
