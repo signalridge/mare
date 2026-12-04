@@ -38,10 +38,13 @@ async fn side_conversation_renders_streamed_and_nonstreamed_answers_once() {
             24,
         )
         .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
         expose(&t.vt.host);
 
         t.submit("seed parent turn").await;
         t.idle().await;
+        t.vt.dismiss_notices();
 
         // 1. Streaming `/side <question>` renders the answer once.
         t.submit("/side explain this").await;

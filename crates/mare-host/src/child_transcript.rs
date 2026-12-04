@@ -921,8 +921,8 @@ mod tests {
         )
         .unwrap();
 
-        let rel = transcript.path().strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
-        let sib_rel = sibling.path().strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        let rel = transcript.path().strip_prefix(dir.path()).unwrap().to_string_lossy().replace('\\', "/");
+        let sib_rel = sibling.path().strip_prefix(dir.path()).unwrap().to_string_lossy().replace('\\', "/");
         assert!(!rel.contains("RUN_SECRET_42"), "raw run_id secret leaked into disk path: {rel}");
         assert!(rel.starts_with("agents/run-"), "expected deterministic run-<hex> directory: {rel}");
         assert_eq!(
@@ -1113,7 +1113,7 @@ mod tests {
         let spec_span = json!({ "run_id": "rel_span_run", "seq": 1 });
         let prep1 = Transcript::prepare(root, "parent-1", dir.path(), &spec_span, None, Some(&p_span)).unwrap();
         let prep2 = Transcript::prepare(root, "parent-1", dir.path(), &spec_span, None, Some(&p_span)).unwrap();
-        let rel1 = prep1.path.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        let rel1 = prep1.path.strip_prefix(dir.path()).unwrap().to_string_lossy().replace('\\', "/");
         assert!(!rel1.contains("agents/rel_span_run"), "relative path leaked registered span: {rel1}");
         assert!(rel1.starts_with("agents/run-"), "expected run-<hex16> fallback: {rel1}");
         assert_eq!(prep1.path.parent(), prep2.path.parent(), "siblings must share hashed run dir");
@@ -1129,7 +1129,7 @@ mod tests {
             Some(&p_base),
         )
         .unwrap();
-        let rel_base = prep_base.path.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        let rel_base = prep_base.path.strip_prefix(dir.path()).unwrap().to_string_lossy().replace('\\', "/");
         assert!(!rel_base.contains("001-"), "basename leaked registered prefix: {rel_base}");
 
         // 3. Exhausting dir_run fallbacks fails closed before create_new.

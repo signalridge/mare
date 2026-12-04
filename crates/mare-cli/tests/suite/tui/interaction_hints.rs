@@ -69,6 +69,8 @@ async fn fallback_completion_footer_follows_rebound_keys() {
 async fn completion_navigation_respects_keymap_conditions() {
     local(async {
         let mut t = Term::new(json!([]), 140, 24).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
         expose(&t.vt.host);
         exec(
             &t.vt.host,

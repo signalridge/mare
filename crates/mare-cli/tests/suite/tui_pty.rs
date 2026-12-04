@@ -2142,6 +2142,7 @@ fn issue296_ssh_with_term_screen_only_emits_raw_osc52_pty() {
     assert!(p.wait_exit(15), "timed out waiting for PTY child to exit");
 }
 
+#[cfg(unix)]
 #[test]
 fn issue219_229_250_287_pty_tui_enhancements() {
     use std::sync::Arc;
@@ -2411,7 +2412,7 @@ return {
     // 1) Unreported reasoning stays omitted in `/usage` with fixed cost $0.0002.
     p.prompt("turn1", "reas turn 1 usage", |t| t.contains("150/100k"));
     p.wait_screen("turn 1 settled", |s| s.contains("PTY_REAS_OMIT_444") && s.contains("Ask mare anything"));
-    p.send(b"/usage\r");
+    p.prompt("/usage", "/usage omits unreported reasoning", |t| t.contains("$0.0002"));
     p.wait_screen("/usage omits unreported reasoning", |s| {
         s.contains("Usage") && s.contains("$0.0002") && s.contains("output")
     });
@@ -2423,7 +2424,7 @@ return {
     // 2) Explicit 0 reasoning appears as `100 (0 reasoning)` with fixed cost $0.0004.
     p.prompt("turn2", "reas turn 2 usage", |t| t.contains("150/100k") && t.contains("PTY_REAS_ZERO_444"));
     p.wait_screen("turn 2 settled", |s| s.contains("PTY_REAS_ZERO_444") && s.contains("Ask mare anything"));
-    p.send(b"/usage\r");
+    p.prompt("/usage", "/usage shows explicit zero reasoning", |t| t.contains("100 (0 reasoning)"));
     p.wait_screen("/usage shows explicit zero reasoning", |s| {
         s.contains("Usage") && s.contains("100 (0 reasoning)") && s.contains("$0.0004")
     });
@@ -2433,7 +2434,7 @@ return {
     // 3) Positive reasoning accumulates to `150 (30 reasoning)` with fixed cost $0.0006.
     p.prompt("turn3", "reas turn 3 usage", |t| t.contains("PTY_REAS_POS_444"));
     p.wait_screen("turn 3 settled", |s| s.contains("PTY_REAS_POS_444") && s.contains("Ask mare anything"));
-    p.send(b"/usage\r");
+    p.prompt("/usage", "/usage shows positive reasoning and fixed cost", |t| t.contains("150 (30 reasoning)"));
     p.wait_screen("/usage shows positive reasoning and fixed cost", |s| {
         s.contains("Usage") && s.contains("150 (30 reasoning)") && s.contains("$0.0006")
     });
@@ -2579,16 +2580,14 @@ fn issue446_empty_session_btw_and_compact_side_pty() {
             { "text": "## Summary\nCompacted summary text." },
             { "text": "SIDE_AFTER_COMPACT_PTY_446" }
         ]))
-        .setup("plugins = { compact = { keep_recent_tokens = 100, recent_user_tokens = 0 } }")
+        .setup("plugins = { permissions = { enabled = false }, compact = { keep_recent_tokens = 100, recent_user_tokens = 0 } }")
         .no_term_probe()
         .pty(100, 30);
 
     p.wait_screen("startup UI", |s| s.contains(INPUT_BOX));
 
     // 1. Brand-new empty session `/btw` succeeds and exits back cleanly on Esc.
-    p.prompt("/btw hello from empty", "empty-session /btw rendered", |t| {
-        t.contains("SIDE") && t.contains("EMPTY_BTW_PTY_446")
-    });
+    p.prompt("/btw hello from empty", "empty-session /btw rendered", |t| t.contains("EMPTY_BTW_PTY_446"));
     p.wait_screen("empty-session /btw header settled", |s| {
         s.contains("SIDE · Esc / /side back") && s.contains("EMPTY_BTW_PTY_446")
     });
@@ -2601,10 +2600,10 @@ fn issue446_empty_session_btw_and_compact_side_pty() {
     p.prompt(&long_u2, "second main reply", |s| s.contains("MAIN_TWO_PTY_446"));
     p.wait_screen("second turn settled", |s| s.contains("MAIN_TWO_PTY_446") && s.contains("Ask mare anything"));
 
-    p.send(b"/compact\r");
+    p.prompt("/compact", "compaction completed", |t| t.contains("Compacted"));
     p.wait_screen("compaction completed", |s| s.contains("Compacted"));
 
-    p.send(b"/side What happened?\r");
+    p.prompt("/side What happened?", "/side after compact rendered", |t| t.contains("SIDE_AFTER_COMPACT_PTY_446"));
     p.wait_screen("/side after compact rendered", |s| {
         s.contains("SIDE · Esc / /side back") && s.contains("SIDE_AFTER_COMPACT_PTY_446")
     });
@@ -2951,10 +2950,11 @@ fn issue622_pty_stacked_zellij_and_tmux_caps_and_setup_are_consistent() {
     assert_eq!(caps["images"], "none", "stacked mux must disable images: {caps}");
     assert_eq!(caps["hyperlinks"], false, "stacked mux must disable hyperlinks: {caps}");
     p.wait_screen("startup", |s| s.contains(INPUT_BOX));
-    p.prompt("/lua mare.ui.notify_os('stacked_mux_check', { protocol = 'osc9' })", "notify_os emitted", |s| {
-        s.contains(INPUT_BOX)
-    });
-    p.wait_text("direct OSC 9 notification without DCS tmux", |s| s.contains("\x1b]9;mare: stacked_mux_check\x07"));
+    p.prompt(
+        "/lua mare.ui.notify_os('stacked_mux_check', { protocol = 'osc9' })",
+        "direct OSC 9 notification without DCS tmux",
+        |s| s.contains("\x1b]9;mare: stacked_mux_check\x07"),
+    );
     let raw = p.text();
     assert!(!raw.contains("\x1b[>4;2m"), "stacked ZELLIJ+TMUX must not emit tmux modifyOtherKeys:\n{raw:?}");
     assert!(!raw.contains("\x1bPtmux;"), "stacked ZELLIJ+TMUX must not wrap notify in DCS tmux:\n{raw:?}");

@@ -625,6 +625,7 @@ async fn post_turn_child_approval_and_queued_main_isolation_427() {
                     "permissions": {
                         "enabled": true,
                         "preset": "read-only",
+                        "network": true,
                         "rules": [{ "argv": ["python3"], "decision": "allow" }]
                     }
                 }
@@ -654,6 +655,7 @@ async fn post_turn_child_approval_and_queued_main_isolation_427() {
                             ["permissions"] = {{
                                 enabled = true,
                                 preset = "read-only",
+                                network = true,
                                 rules = {{ {{ argv = {{ "python3" }}, decision = "allow" }} }},
                             }},
                         }},
