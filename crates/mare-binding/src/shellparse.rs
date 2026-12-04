@@ -1285,12 +1285,23 @@ mod tests {
             "env -vS'sh -c id'",
             "nohup env -S 'sh -c id'",
             "timeout 5 env -iS 'sh -c id'",
+            "env --s 'sh -c id'",
+            "env --split 'sh -c id'",
+            "env --sp='sh -c id'",
+            "nohup env --s 'sh -c id'",
         ] {
             let p = bash(cmd);
             assert!(!p.analyzable, "{cmd}: {p:?}");
             assert!(p.reason.as_deref().is_some_and(|r| r.contains("env -S")), "{cmd}: {p:?}");
         }
-        for ok in ["env -uS ls", "env FOO=1 ls -S"] {
+        for ok in [
+            "env -uS ls",
+            "env FOO=1 ls -S",
+            "env --u FOO ls",
+            "env --ch /tmp ls",
+            "env --a custom ls",
+            "env --u=FOO ls -S",
+        ] {
             let p = bash(ok);
             assert!(p.analyzable, "{ok}: {p:?}");
         }

@@ -677,6 +677,7 @@ async fn run_mode(
                     Err(msg) => {
                         eprintln!("mare: {msg}");
                         let _ = rpc.manager.shutdown_all().await;
+                        rpc.run_peer_cleanup();
                         return Ok(2);
                     }
                 }
@@ -696,6 +697,7 @@ async fn run_mode(
             if let Some(srv) = web_server.as_mut() {
                 srv.shutdown().await;
             }
+            rpc.run_peer_cleanup();
             Ok(code)
         }
         Mode::Acp => {

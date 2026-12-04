@@ -255,7 +255,15 @@ return function(D)
 				if not decoder.body then
 					error({ message = label .. ": unexpected non-streaming response", kind = "malformed_response" }, 0)
 				end
-				decoder.body(resp:text(), resp.headers or {})
+				local MAX_NON_STREAM_BODY_BYTES = 64 * 1024 * 1024
+				local body, truncated = resp:text({ max_bytes = MAX_NON_STREAM_BODY_BYTES })
+				if truncated then
+					error({
+						message = label .. ": non-streaming response exceeded 64 MiB limit",
+						kind = "malformed_response",
+					}, 0)
+				end
+				decoder.body(body, resp.headers or {})
 			else
 				local bus, waterfall = ctx.bus, ctx.bus.waterfall
 				local is_progress = type(spec.is_progress) == "function" and spec.is_progress or nil

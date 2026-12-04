@@ -715,6 +715,16 @@ fn is_command_query(rest: &[String]) -> bool {
     false
 }
 
+fn env_long_flag_matches(flag: &str, full: &str) -> bool {
+    flag.starts_with("--") && flag.len() >= 3 && full.starts_with(flag)
+}
+
+fn env_long_flag_takes_value(flag: &str) -> bool {
+    env_long_flag_matches(flag, "--unset")
+        || env_long_flag_matches(flag, "--chdir")
+        || env_long_flag_matches(flag, "--argv0")
+}
+
 /// Index of the wrapped command in a wrapper's arguments: its options, the values of options
 /// that take one, `NAME=value` (env) and the duration (timeout) are skipped. Returns `None` when
 /// the invocation is not a command-execution wrapper (e.g. `command -v` / `command -V`).
@@ -728,7 +738,7 @@ fn wrapped_start(wrapper: &str, rest: &[String]) -> Option<usize> {
     let takes_value: &[&str] = match wrapper {
         "sudo" => &["-u", "-g", "-U", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "--user", "--group"],
         "doas" => &["-u", "-C"],
-        "env" => &["-u", "--unset", "-C", "--chdir", "-P", "-a"],
+        "env" => &["-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"],
         "nice" => &["-n", "--adjustment"],
         "timeout" => &["-s", "--signal", "-k", "--kill-after"],
         "xargs" => &["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--delimiter", "--max-args"],
@@ -741,7 +751,7 @@ fn wrapped_start(wrapper: &str, rest: &[String]) -> Option<usize> {
         if a == "--" {
             return Some(i + 1);
         }
-        if takes_value.contains(&a.as_str()) {
+        if takes_value.contains(&a.as_str()) || (wrapper == "env" && env_long_flag_takes_value(a)) {
             i += 2;
         } else if a.starts_with('-') && a.len() > 1 {
             i += 1;
@@ -756,11 +766,12 @@ fn wrapped_start(wrapper: &str, rest: &[String]) -> Option<usize> {
     Some(i)
 }
 
-/// Inspect leading `env` options for `-S` / `--split-string` (including bundled short flags such
-/// as `-iS` or `-vS...`, while ignoring non-`-S` value-taking flags like `-uS` and stopping at
-/// `--` or the first operand/`NAME=VAL`). Returns `Some(Some(payload))` when an explicit payload
-/// is present, `Some(None)` when `-S`/`--split-string` appears without a payload, or `None` when
-/// no split-string option precedes the wrapped command.
+/// Inspect leading `env` options for `-S` / `--split-string` (including GNU long-option prefix
+/// abbreviations such as `--s` / `--split` and bundled short flags such as `-iS` or `-vS...`,
+/// while ignoring non-`-S` value-taking flags like `-uS` or `--unset` and stopping at `--` or the
+/// first operand/`NAME=VAL`). Returns `Some(Some(payload))` when an explicit payload is present,
+/// `Some(None)` when `-S`/`--split-string` appears without a payload, or `None` when no
+/// split-string option precedes the wrapped command.
 pub(crate) fn env_split_string(rest: &[String]) -> Option<Option<String>> {
     let mut i = 0;
     while i < rest.len() {
@@ -768,21 +779,30 @@ pub(crate) fn env_split_string(rest: &[String]) -> Option<Option<String>> {
         if raw == "--" {
             return None;
         }
-        if raw == "--split-string" {
-            return Some(rest.get(i + 1).map(|s| script_operand(s).to_string()).filter(|s| !s.is_empty()));
-        }
-        if let Some(inline) = raw.strip_prefix("--split-string=") {
-            return Some((!inline.is_empty()).then(|| inline.to_string()));
-        }
-        if matches!(raw, "-u" | "--unset" | "-C" | "--chdir" | "-P" | "-a") {
-            i += 2;
-            continue;
-        }
         if raw.starts_with("--") {
+            let (flag, inline) = match raw.split_once('=') {
+                Some((f, v)) => (f, Some(v)),
+                None => (raw, None),
+            };
+            if env_long_flag_matches(flag, "--split-string") {
+                return if let Some(v) = inline {
+                    Some((!v.is_empty()).then(|| v.to_string()))
+                } else {
+                    Some(rest.get(i + 1).map(|s| script_operand(s).to_string()).filter(|s| !s.is_empty()))
+                };
+            }
+            if inline.is_none() && env_long_flag_takes_value(flag) {
+                i += 2;
+                continue;
+            }
             i += 1;
             continue;
         }
         if raw.starts_with('-') && raw.len() > 1 {
+            if matches!(raw, "-u" | "-C" | "-P" | "-a") {
+                i += 2;
+                continue;
+            }
             let short = &raw[1..];
             for (byte_idx, ch) in short.char_indices() {
                 if matches!(ch, 'u' | 'C' | 'P' | 'a') {
@@ -2227,12 +2247,22 @@ mod tests {
 
     #[test]
     fn env_split_string_handles_bundled_short_flags_and_stops_at_operands() {
-        for cmd in ["env -iS 'rm -rf /'", "env -vS'rm -rf /'", "nohup env -iS 'rm -rf /'"] {
+        for cmd in [
+            "env -iS 'rm -rf /'",
+            "env -vS'rm -rf /'",
+            "nohup env -iS 'rm -rf /'",
+            "env --s 'rm -rf /'",
+            "env --split 'rm -rf /'",
+            "env --sp='rm -rf /'",
+            "nohup env --s 'rm -rf /'",
+        ] {
             assert_eq!(dangerous(cmd, false, false), Some(Match::ForcedRm), "{cmd}");
         }
         assert_eq!(env_split_string_payload(&["-uS".into(), "ls".into()]), None);
         assert_eq!(env_split_string_payload(&["FOO=1".into(), "ls".into(), "-S".into()]), None);
         assert_eq!(dangerous("env -uS ls", false, false), None);
         assert_eq!(dangerous("env FOO=1 ls -S", false, false), None);
+        assert_eq!(dangerous("env --u FOO ls", false, false), None);
+        assert_eq!(dangerous("env --u=FOO ls -S", false, false), None);
     }
 }

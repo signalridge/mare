@@ -9,6 +9,13 @@ return {
 		local lib = require("mare_lib")
 		local stacks = {} -- custom_type -> list of spec entries
 		local volatile_receipts = {} -- gen_key -> { request_id -> { fingerprint, result } }
+		local function prune_stale_volatile_receipts(keep_gen)
+			for k in pairs(volatile_receipts) do
+				if k ~= keep_gen then
+					volatile_receipts[k] = nil
+				end
+			end
+		end
 
 		local function fail_invalid(msg)
 			lib.fail("invalid_arguments", msg)
@@ -315,6 +322,7 @@ return {
 				ctx.agent:queue_custom(canonical, "next_turn")
 				res = { status = "queued", message = canonical }
 				if request_id and identity and gen_key then
+					prune_stale_volatile_receipts(gen_key)
 					volatile_receipts[gen_key] = volatile_receipts[gen_key] or {}
 					volatile_receipts[gen_key][request_id] = {
 						fingerprint = identity.fingerprint,
@@ -340,6 +348,7 @@ return {
 					ctx.agent:queue_custom(canonical, "pending")
 					res = { status = "deferred", message = canonical }
 					if request_id and identity and gen_key then
+						prune_stale_volatile_receipts(gen_key)
 						volatile_receipts[gen_key] = volatile_receipts[gen_key] or {}
 						volatile_receipts[gen_key][request_id] = {
 							fingerprint = identity.fingerprint,

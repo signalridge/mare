@@ -501,8 +501,14 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
         async move {
             barrier?;
             let url = entry?;
-            let timeout =
-                parse_timeout_ms(&Some(opts.clone()), "timeout_ms").unwrap_or_else(|| Duration::from_millis(15_000));
+            let timeout = match opts.get::<Value>("timeout_ms")? {
+                Value::Nil => Duration::from_millis(15_000),
+                Value::Integer(n) if n >= 0 => Duration::from_millis((n as u64).min(MAX_TIMEOUT_MS)),
+                Value::Number(ms) if ms.is_finite() && ms >= 0.0 => {
+                    Duration::from_millis(ms.min(MAX_TIMEOUT_MS as f64) as u64)
+                }
+                _ => return Err(rt_err("websocket: timeout_ms must be a non-negative finite number")),
+            };
             let tok: Option<CancellationToken> = opt_token(&Some(opts.clone()));
             let mut headers = vec![("user-agent".to_string(), concat!("mare/", env!("CARGO_PKG_VERSION")).to_string())];
             if let Some(h) = opts.get::<Option<Table>>("headers")? {
@@ -916,9 +922,17 @@ mod tests {
                 mare.set("http", http).unwrap();
                 lua.globals().set("mare", mare).unwrap();
 
-                let (echo, alive, recv_ok, recv_err): (Option<String>, bool, bool, String) = lua
+                let (echo, alive, recv_ok, recv_err, bad_ok, bad_err): (
+                    Option<String>,
+                    bool,
+                    bool,
+                    String,
+                    bool,
+                    String,
+                ) = lua
                     .load(format!(
                         r#"
+                        local bad_ok, bad_err = pcall(mare.http.websocket, {{ url = "ws://127.0.0.1:{port}/", timeout_ms = "bad" }})
                         local c = mare.http.websocket({{ url = "ws://127.0.0.1:{port}/", timeout_ms = 1e20 }})
                         c:send("hi", {{ timeout_ms = 1e20 }})
                         local echo = c:recv({{ idle_ms = 1e20 }})
@@ -931,7 +945,7 @@ mod tests {
                         local recv_ok, recv_err = pcall(c.recv, c, {{ idle_ms = 1e20, cancel = tok }})
                         t:wait()
                         c:close({{ timeout_ms = 1e20 }})
-                        return echo, alive, recv_ok, tostring(recv_err)
+                        return echo, alive, recv_ok, tostring(recv_err), bad_ok, tostring(bad_err)
                         "#
                     ))
                     .eval_async()
@@ -941,6 +955,7 @@ mod tests {
                 assert_eq!(echo.as_deref(), Some("hi"));
                 assert!(alive);
                 assert!(!recv_ok && recv_err.contains("aborted"), "expected aborted, got {recv_err}");
+                assert!(!bad_ok && bad_err.contains("timeout_ms"), "expected invalid timeout_ms error, got {bad_err}");
                 srv.abort();
             })
             .await;

@@ -8944,3 +8944,41 @@ async fn two_tabs_sequentially_detaching_and_switching_away_allows_if_unused_clo
         })
         .await;
 }
+
+#[tokio::test]
+async fn start_peer_manager_does_not_pin_rpc_runtime_with_strong_cycle() {
+    use std::rc::Rc;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _lock = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _hg = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "peer": { "name": "cycle-check" },
+                    "plugins": { "permissions": { "enabled": false }, "onboarding": { "plugins": false } }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
+            let started = crate::peer::start_manager(rpc.clone(), &rt.host).expect("start peer manager");
+            assert!(started, "expected peer manager to start");
+            let weak_rpc = Rc::downgrade(&rpc);
+            let _ = rpc.manager.shutdown_all().await;
+            drop(rt);
+            drop(rpc);
+            tokio::task::yield_now().await;
+            assert_eq!(weak_rpc.strong_count(), 0, "peer manager tasks must not pin RpcRuntime via Rc cycle");
+        })
+        .await;
+}

@@ -427,6 +427,12 @@ impl RpcRuntime {
         }
     }
 
+    pub(crate) fn run_peer_cleanup(&self) {
+        if let Some(cleanup) = self.peer_cleanup.borrow_mut().take() {
+            cleanup();
+        }
+    }
+
     pub(super) async fn from_host(host: &Arc<Host>) -> Rc<Self> {
         let manager = HostManager::new_single(host);
         let (ev_id, _) = host.kernel.event_log().session_identity();
