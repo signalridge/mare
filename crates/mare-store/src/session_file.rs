@@ -569,6 +569,51 @@ impl SessionFile {
         Ok(true)
     }
 
+    /// Remove an empty, unwritten session file and its lock sidecars while still holding
+    /// the exclusive session lock (`_lock`) and open file handle. Returns `Ok(true)` if
+    /// removed, or `Ok(false)` otherwise.
+    pub fn remove_if_empty_unwritten(&mut self) -> Result<bool> {
+        if self.len != 0
+            || self.dirty
+            || self.torn_at.is_some()
+            || self.identity_lost
+            || self.pending_rollback.is_some()
+        {
+            return Ok(false);
+        }
+        if !self.matches_path_checked(&self.path)? {
+            return Ok(false);
+        }
+        if self.file.metadata()?.len() != 0 {
+            return Ok(false);
+        }
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.identity_lost = true;
+                return Ok(false);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        self.identity_lost = true;
+        let remove_sidecar = |p: &Path| -> std::io::Result<()> {
+            match std::fs::remove_file(p) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        };
+        remove_sidecar(&crate::lock::commit_path(&self.path))?;
+        remove_sidecar(&crate::lock::rollback_path(&self.path))?;
+        remove_sidecar(&crate::lock_path(&self.path))?;
+        if let Some(parent) = self.path.parent()
+            && parent.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("agents"))
+        {
+            let _ = std::fs::remove_dir(parent);
+        }
+        Ok(true)
+    }
+
     fn cleanup_pending_rollback_on_drop(&mut self) {
         let Some(target) = self.pending_rollback else {
             return;
@@ -1134,5 +1179,63 @@ mod independent_snapshot_tests {
         let entries = crate::read_fork_snapshot(&path, Some("s")).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1]["kind"], "test/after_restore");
+    }
+
+    #[test]
+    fn remove_if_empty_unwritten_removes_empty_child_and_refuses_written_or_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("agents/r1");
+        let child = run_dir.join("001-empty.jsonl");
+        let mut writer = SessionFile::create_new(&child).unwrap();
+        assert!(child.exists());
+        assert!(crate::lock_path(&child).exists());
+        assert!(crate::lock::commit_path(&child).exists());
+
+        // Refusing an oversized first batch leaves len == 0; cleanup removes child, lock sidecars, and empty run_dir.
+        let oversized = serde_json::json!({
+            "type": "session",
+            "version": crate::CURRENT_VERSION,
+            "session_id": "s-big",
+            "pad": "x".repeat(70 * 1024),
+        });
+        assert!(writer.append_batch(&[oversized], true).is_err());
+        assert!(writer.remove_if_empty_unwritten().unwrap());
+        assert!(!writer.remove_if_empty_unwritten().unwrap(), "second call must be an inert no-op");
+        assert!(!child.exists());
+        assert!(!crate::lock_path(&child).exists());
+        assert!(!crate::lock::commit_path(&child).exists());
+        assert!(!crate::lock::rollback_path(&child).exists());
+        assert!(!run_dir.exists(), "empty child run_dir should be removed");
+        drop(writer);
+
+        // Recreating the same path succeeds after lock release.
+        let mut recreated = SessionFile::create_new(&child).unwrap();
+        recreated
+            .append(&serde_json::json!({"type":"session", "version":crate::CURRENT_VERSION, "session_id":"s-ok"}), true)
+            .unwrap();
+        assert!(!recreated.remove_if_empty_unwritten().unwrap(), "non-empty file must never be removed");
+        assert!(child.exists());
+        drop(recreated);
+
+        // Sibling files in the same run_dir stay intact.
+        let shared_run = dir.path().join("agents/r_shared");
+        let keep = shared_run.join("001-keep.jsonl");
+        std::fs::create_dir_all(&shared_run).unwrap();
+        std::fs::write(&keep, "keep").unwrap();
+        let empty_sibling = shared_run.join("002-empty.jsonl");
+        let mut sibling_writer = SessionFile::create_new(&empty_sibling).unwrap();
+        assert!(sibling_writer.remove_if_empty_unwritten().unwrap());
+        drop(sibling_writer);
+        assert!(!empty_sibling.exists());
+        assert!(keep.exists());
+        assert!(shared_run.exists());
+
+        // Replaced path on disk must not be removed.
+        let replaced = dir.path().join("agents/r_rep/001-replaced.jsonl");
+        let mut rep_writer = SessionFile::create_new(&replaced).unwrap();
+        std::fs::remove_file(&replaced).unwrap();
+        std::fs::write(&replaced, "foreign").unwrap();
+        assert!(!rep_writer.remove_if_empty_unwritten().unwrap(), "foreign replaced inode must be left untouched");
+        assert_eq!(std::fs::read_to_string(&replaced).unwrap(), "foreign");
     }
 }

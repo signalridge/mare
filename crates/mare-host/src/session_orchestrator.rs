@@ -219,7 +219,7 @@ impl std::fmt::Display for OrchestratorError {
 impl std::error::Error for OrchestratorError {}
 
 async fn read_header_async(path: PathBuf) -> Option<J> {
-    tokio::task::spawn_blocking(move || mare_store::read_header(&path)).await.ok().flatten()
+    tokio::task::spawn_blocking(move || mare_store::read_reopen_header(&path)).await.ok().flatten()
 }
 
 /// Frontend / transport extension hooks for [`SessionOrchestrator`].
@@ -4241,6 +4241,91 @@ mod tests {
                 let _ = orch.shutdown_all().await;
                 let _ = std::fs::remove_file(mare_store::lock_path(&path));
                 let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn project_scoped_load_accepts_legacy_70kib_header_matching_cwd_and_rejects_outside_cwd() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let dir_in = std::env::temp_dir().join(format!("mare-orch-70k-in-{ts}"));
+                let dir_out = std::env::temp_dir().join(format!("mare-orch-70k-out-{ts}"));
+                std::fs::create_dir_all(&dir_in).unwrap();
+                std::fs::create_dir_all(&dir_out).unwrap();
+
+                let sid_in = "ffff8888-0000-0000-0000-000000000008";
+                let path_in = dir_in.join("legacy-70k-in.jsonl");
+                std::fs::write(
+                    &path_in,
+                    format!(
+                        "{}\n",
+                        json!({
+                            "type": "session",
+                            "version": 3,
+                            "session_id": sid_in,
+                            "cwd": dir_in,
+                            "meta": { "blob": "m".repeat(70 * 1024) },
+                        })
+                    ),
+                )
+                .unwrap();
+
+                let sid_out = "ffff9999-0000-0000-0000-000000000009";
+                let path_out = dir_in.join("legacy-70k-out.jsonl");
+                std::fs::write(
+                    &path_out,
+                    format!(
+                        "{}\n",
+                        json!({
+                            "type": "session",
+                            "version": 3,
+                            "session_id": sid_out,
+                            "cwd": dir_out,
+                            "meta": { "blob": "m".repeat(70 * 1024) },
+                        })
+                    ),
+                )
+                .unwrap();
+
+                let orch = SessionOrchestrator::new_multi();
+                orch.set_project_cwd(&dir_in);
+                let ext = Rc::new(StubLifecycleExt::new(dir_in.clone()));
+                ext.selectors.borrow_mut().insert(sid_in.to_owned(), path_in.clone());
+                ext.selectors.borrow_mut().insert(sid_out.to_owned(), path_out.clone());
+                orch.set_ext(ext);
+
+                let anchor = Host::new(test_opts(dir_in.clone())).await.unwrap();
+                let restricted = OrchestratorCaller {
+                    receipt_scope: "peer:70k".into(),
+                    ctx_id: Some(7),
+                    conn_id: None,
+                    unrestricted: false,
+                    may_list: true,
+                    allow_path: false,
+                    is_admin: false,
+                };
+
+                let denied = orch
+                    .load(&restricted, &anchor, &json!({ "session_id": sid_out }))
+                    .await
+                    .expect_err("project-scoped session.load must reject 70 KiB session whose cwd is outside project");
+                assert_eq!(denied.code, "invalid_arguments", "{denied:?}");
+                assert!(orch.session(sid_out).is_err());
+
+                let loaded = orch
+                    .load(&restricted, &anchor, &json!({ "session_id": sid_in }))
+                    .await
+                    .expect("project-scoped session.load must read 70 KiB legacy header matching project cwd");
+                assert_eq!(loaded["session_id"], json!(sid_in));
+
+                anchor.shutdown().await;
+                let _ = orch.shutdown_all().await;
+                let _ = std::fs::remove_file(mare_store::lock_path(&path_in));
+                let _ = std::fs::remove_file(mare_store::lock_path(&path_out));
+                let _ = std::fs::remove_dir_all(&dir_in);
+                let _ = std::fs::remove_dir_all(&dir_out);
             })
             .await;
     }

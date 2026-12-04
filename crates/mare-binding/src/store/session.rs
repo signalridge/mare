@@ -128,6 +128,16 @@ pub(super) fn finish_close_file(
     checkpoint: bool,
     close_tx: &watch::Sender<bool>,
 ) {
+    let _ = finish_close_with(file, root, checkpoint, false, close_tx);
+}
+
+fn finish_close_with(
+    file: Option<SessionFile>,
+    root: &Path,
+    checkpoint: bool,
+    remove_if_empty: bool,
+    close_tx: &watch::Sender<bool>,
+) -> anyhow::Result<()> {
     struct CloseDone(watch::Sender<bool>);
     impl Drop for CloseDone {
         fn drop(&mut self) {
@@ -135,7 +145,7 @@ pub(super) fn finish_close_file(
         }
     }
     let _done = CloseDone(close_tx.clone());
-    {
+    let remove_res = {
         let mut file = file;
         #[cfg(test)]
         if checkpoint
@@ -143,13 +153,23 @@ pub(super) fn finish_close_file(
         {
             hook();
         }
+        let remove_res = if remove_if_empty {
+            Some(match file.as_mut() {
+                Some(f) => f.remove_if_empty_unwritten().map(|_| ()),
+                None => Err(anyhow::anyhow!("session file is closed")),
+            })
+        } else {
+            None
+        };
         if let Some(f) = file.as_mut()
             && checkpoint
             && !matches!(record_checkpoint(f, root), Ok(true))
         {
             let _ = f.flush();
         }
-    }
+        remove_res
+    };
+    remove_res.transpose().map(|_| ())
 }
 
 impl SessionState {
@@ -225,13 +245,28 @@ impl SessionState {
         }
     }
 
+    pub(super) fn discard_removing_if_empty(self: &Arc<Self>) -> anyhow::Result<()> {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            anyhow::bail!("session file is closed");
+        }
+        let file = self.file.lock().unwrap_or_else(|e| e.into_inner()).take();
+        finish_close_with(file, &self.root, false, true, &self.close_tx)
+    }
+
     pub(super) async fn close_async(self: &Arc<Self>, checkpoint: bool) {
+        let _ = self.close_async_with(checkpoint, false).await;
+    }
+
+    async fn close_async_with(self: &Arc<Self>, checkpoint: bool, remove_if_empty: bool) -> anyhow::Result<()> {
         let mut rx = self.close_rx.clone();
         if self.closed.swap(true, Ordering::AcqRel) {
             if !*rx.borrow() {
                 let _ = rx.wait_for(|done| *done).await;
             }
-            return;
+            if remove_if_empty {
+                anyhow::bail!("session file is closed");
+            }
+            return Ok(());
         }
         self.register_pending_close();
         let state = Arc::clone(self);
@@ -241,28 +276,37 @@ impl SessionState {
                 hook();
             }
             let file = state.file.lock().unwrap_or_else(|e| e.into_inner()).take();
-            finish_close_file(file, &state.root, checkpoint, &state.close_tx);
+            finish_close_with(file, &state.root, checkpoint, remove_if_empty, &state.close_tx)
         });
-        if let Err(error) = spawn_res {
-            tracing::error!("session close_async after blocking scope shutdown: {error}");
-            match self.file.try_lock() {
-                Ok(mut guard) => {
-                    let file = guard.take();
-                    drop(guard);
-                    finish_close_file(file, &self.root, checkpoint, &self.close_tx);
-                }
-                Err(std::sync::TryLockError::Poisoned(e)) => {
-                    let file = e.into_inner().take();
-                    finish_close_file(file, &self.root, checkpoint, &self.close_tx);
-                }
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    // Contended while the blocking scope is closed: keep close_tx unsignaled
-                    // until SessionState drops rather than waiting on a dead pool or signaling early.
-                    return;
+        match spawn_res {
+            Ok(handle) => {
+                let res = handle.await?;
+                let _ = rx.wait_for(|done| *done).await;
+                res
+            }
+            Err(error) => {
+                tracing::error!("session close_async after blocking scope shutdown: {error}");
+                match self.file.try_lock() {
+                    Ok(mut guard) => {
+                        let file = guard.take();
+                        drop(guard);
+                        finish_close_with(file, &self.root, checkpoint, remove_if_empty, &self.close_tx)
+                    }
+                    Err(std::sync::TryLockError::Poisoned(e)) => {
+                        let file = e.into_inner().take();
+                        finish_close_with(file, &self.root, checkpoint, remove_if_empty, &self.close_tx)
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        // Contended while the blocking scope is closed: keep close_tx unsignaled
+                        // until SessionState drops rather than waiting on a dead pool or signaling early.
+                        if remove_if_empty {
+                            anyhow::bail!("session discard_async contended during blocking scope shutdown");
+                        }
+                        Ok(())
+                    }
                 }
             }
         }
-        let _ = rx.wait_for(|done| *done).await;
     }
 }
 
@@ -482,22 +526,27 @@ impl UserData for LuaSessionFile {
             }
         });
         // A prepared target never became the active journal; do not write its checkpoint.
-        reg::sync_method(m, "mare.SessionFile", "discard", |lua, this, ()| {
+        reg::sync_method(m, "mare.SessionFile", "discard", |lua, this, opts: Option<Table>| {
             host_only(lua, "close")?;
+            let remove_if_empty = parse_discard_remove_if_empty(opts, this.created_new)?;
             #[cfg(debug_assertions)]
             if crate::exec_gate::take_discard_before_release_failure(lua) {
                 return Err(rt_err("injected discard failure before release"));
             }
             this.journal.release();
-            this.file.close(false);
+            if remove_if_empty {
+                this.file.discard_removing_if_empty().map_err(rt_err)?;
+            } else {
+                this.file.close(false);
+            }
             #[cfg(debug_assertions)]
             if crate::exec_gate::take_close_failure(lua) {
                 return Err(rt_err("injected target discard failure"));
             }
             Ok(())
         });
-        reg::async_method(m, "mare.SessionFile", "discard_async", |lua, this, ()| {
-            let allowed = host_only(&lua, "close");
+        reg::async_method(m, "mare.SessionFile", "discard_async", |lua, this, opts: Option<Table>| {
+            let parsed = host_only(&lua, "close").and_then(|()| parse_discard_remove_if_empty(opts, this.created_new));
             #[cfg(debug_assertions)]
             let before_fail = crate::exec_gate::take_discard_before_release_failure(&lua);
             #[cfg(not(debug_assertions))]
@@ -507,15 +556,19 @@ impl UserData for LuaSessionFile {
             #[cfg(not(debug_assertions))]
             let close_fail = false;
             let file = Arc::clone(&this.file);
-            if allowed.is_ok() && !before_fail {
+            if parsed.is_ok() && !before_fail {
                 this.journal.release();
             }
             async move {
-                allowed?;
+                let remove_if_empty = parsed?;
                 if before_fail {
                     return Err(rt_err("injected discard failure before release"));
                 }
-                file.close_async(false).await;
+                if remove_if_empty {
+                    file.close_async_with(false, true).await.map_err(rt_err)?;
+                } else {
+                    file.close_async(false).await;
+                }
                 if close_fail {
                     return Err(rt_err("injected target discard failure"));
                 }
@@ -619,6 +672,15 @@ impl UserData for LuaSessionFile {
                 .map_err(rt_err)
         });
     }
+}
+
+fn parse_discard_remove_if_empty(opts: Option<Table>, created_new: bool) -> mlua::Result<bool> {
+    let remove_if_empty =
+        opts.as_ref().map(|o| o.get::<Option<bool>>("remove_if_empty")).transpose()?.flatten().unwrap_or(false);
+    if remove_if_empty && !created_new {
+        return Err(rt_err("discard: remove_if_empty requires a handle opened with create_new = true"));
+    }
+    Ok(remove_if_empty)
 }
 
 impl LuaSessionFile {
@@ -925,4 +987,99 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             .map(|path| path.to_string_lossy().into_owned()))
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mlua::ObjectLike;
+
+    fn new_lua_handle(
+        lua: &Lua,
+        writer: SessionFile,
+        root: &Path,
+        created_new: bool,
+    ) -> mlua::Result<mlua::AnyUserData> {
+        let file = Arc::new(SessionState::new(writer, root.to_path_buf(), crate::blocking::scope(lua)));
+        lua.create_userdata(LuaSessionFile {
+            file,
+            journal: crate::exec_gate::JournalHold::new(lua, true, false)?,
+            created_new,
+        })
+    }
+
+    #[tokio::test]
+    async fn discard_and_discard_async_support_remove_if_empty_opt_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let lua = Lua::new();
+
+        // 1. Existing 0-arg discard() and discard_async() leave empty created_new file on disk.
+        let keep_sync = dir.path().join("keep-sync.jsonl");
+        let h_keep_sync = new_lua_handle(&lua, SessionFile::create_new(&keep_sync).unwrap(), dir.path(), true).unwrap();
+        h_keep_sync.call_method::<()>("discard", ()).unwrap();
+        assert!(keep_sync.exists(), "0-arg discard() must keep file on disk");
+
+        let keep_async = dir.path().join("keep-async.jsonl");
+        let h_keep_async =
+            new_lua_handle(&lua, SessionFile::create_new(&keep_async).unwrap(), dir.path(), true).unwrap();
+        h_keep_async.call_async_method::<()>("discard_async", ()).await.unwrap();
+        assert!(keep_async.exists(), "0-arg discard_async() must keep file on disk");
+
+        // 2. discard({ remove_if_empty = true }) and discard_async({ remove_if_empty = true })
+        //    remove unwritten empty files, lock sidecars, and empty agents run_dir.
+        let child_sync = dir.path().join("agents/r_sync/001-empty.jsonl");
+        let h_child_sync =
+            new_lua_handle(&lua, SessionFile::create_new(&child_sync).unwrap(), dir.path(), true).unwrap();
+        let opts_sync = lua.create_table().unwrap();
+        opts_sync.set("remove_if_empty", true).unwrap();
+        h_child_sync.call_method::<()>("discard", opts_sync).unwrap();
+        assert!(!child_sync.exists());
+        assert!(!mare_store::lock_path(&child_sync).exists());
+        assert!(!mare_store::commit_path(&child_sync).exists());
+        assert!(!child_sync.parent().unwrap().exists());
+
+        let child_async = dir.path().join("agents/r_async/001-empty.jsonl");
+        let h_child_async =
+            new_lua_handle(&lua, SessionFile::create_new(&child_async).unwrap(), dir.path(), true).unwrap();
+        let opts_async = lua.create_table().unwrap();
+        opts_async.set("remove_if_empty", true).unwrap();
+        h_child_async.call_async_method::<()>("discard_async", opts_async).await.unwrap();
+        assert!(!child_async.exists());
+        assert!(!mare_store::lock_path(&child_async).exists());
+        assert!(!mare_store::commit_path(&child_async).exists());
+        assert!(!child_async.parent().unwrap().exists());
+
+        // 3. Non-empty created_new file is preserved and closed cleanly.
+        let non_empty = dir.path().join("agents/r_nonempty/001-written.jsonl");
+        let mut w_non_empty = SessionFile::create_new(&non_empty).unwrap();
+        w_non_empty
+            .append(
+                &serde_json::json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"s-ne"}),
+                true,
+            )
+            .unwrap();
+        let h_non_empty = new_lua_handle(&lua, w_non_empty, dir.path(), true).unwrap();
+        let opts_ne = lua.create_table().unwrap();
+        opts_ne.set("remove_if_empty", true).unwrap();
+        h_non_empty.call_async_method::<()>("discard_async", opts_ne).await.unwrap();
+        assert!(non_empty.exists(), "non-empty file must never be removed by remove_if_empty");
+        SessionFile::open_existing(&non_empty, None).expect("lock must be released after discard_async");
+
+        // 4. created_new = false refuses remove_if_empty = true in both sync and async paths.
+        let existing_path = dir.path().join("existing-empty.jsonl");
+        drop(SessionFile::create_new(&existing_path).unwrap());
+        let h_existing =
+            new_lua_handle(&lua, SessionFile::open_with(&existing_path, None).unwrap(), dir.path(), false).unwrap();
+        let opts_err1 = lua.create_table().unwrap();
+        opts_err1.set("remove_if_empty", true).unwrap();
+        assert!(h_existing.call_method::<()>("discard", opts_err1).is_err());
+        let opts_err2 = lua.create_table().unwrap();
+        opts_err2.set("remove_if_empty", true).unwrap();
+        assert!(h_existing.call_async_method::<()>("discard_async", opts_err2).await.is_err());
+        assert!(existing_path.exists());
+        h_existing.call_async_method::<()>("discard_async", ()).await.unwrap();
+
+        crate::blocking::close_and_wait(&lua).await;
+        let _ = mare_store::index::close_idle(dir.path());
+    }
 }

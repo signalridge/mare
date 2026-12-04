@@ -149,16 +149,28 @@ pub fn read_header_calls() -> usize {
     READ_HEADER_CALLS.with(std::cell::Cell::get)
 }
 
-/// Read only the first entry (session header) cheaply.
-pub fn read_header(path: &Path) -> Option<Value> {
+fn read_header_bounded(path: &Path, max_bytes: usize) -> Option<Value> {
     #[cfg(any(test, feature = "test-support"))]
     READ_HEADER_CALLS.with(|c| c.set(c.get() + 1));
     let resolved = crate::compression::resolve_read_path(path);
     let mut f = File::open(resolved.as_ref()).ok()?;
-    let line =
-        crate::compression::read_header_from_file(&mut f, crate::compression::is_compressed_path(resolved.as_ref()))
-            .ok()?;
+    let line = crate::compression::read_header_from_file_bounded(
+        &mut f,
+        crate::compression::is_compressed_path(resolved.as_ref()),
+        max_bytes,
+    )
+    .ok()?;
     serde_json::from_str(&line).ok()
+}
+
+/// Read only the first entry (session header) cheaply.
+pub fn read_header(path: &Path) -> Option<Value> {
+    read_header_bounded(path, crate::compression::MAX_HEADER_LINE_BYTES)
+}
+
+/// Read the first entry (session header) up to the reopen header limit (8 MiB).
+pub fn read_reopen_header(path: &Path) -> Option<Value> {
+    read_header_bounded(path, crate::compression::MAX_REOPEN_HEADER_LINE_BYTES)
 }
 
 /// Read and strictly validate only the first complete line (session header) without parsing body records.
@@ -607,5 +619,56 @@ mod fork_snapshot_tests {
         FORK_READ_HOOK.with(|h| *h.borrow_mut() = None);
         assert_eq!(after_materialize.len(), 2, "must succeed across materialization without leaking uncommitted m2");
         assert!(plain.is_file() && !gz.exists());
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use serde_json::json;
+    use std::io::Write;
+
+    #[test]
+    fn read_reopen_header_reads_70kib_plain_and_gzip_while_checked_header_stays_64kib() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = json!({
+            "type": "session",
+            "version": crate::CURRENT_VERSION,
+            "session_id": "legacy-reopen-70k",
+            "cwd": dir.path(),
+            "meta": { "blob": "m".repeat(70 * 1024) },
+        });
+        let content = format!("{header}\n");
+
+        let plain = dir.path().join("legacy-70k.jsonl");
+        std::fs::write(&plain, &content).unwrap();
+        assert!(read_header(&plain).is_none(), "read_header must remain capped at 64 KiB");
+        assert!(read_checked_header(&plain).is_err(), "read_checked_header must remain capped at 64 KiB");
+        let reopened = read_reopen_header(&plain).expect("read_reopen_header must read valid 70 KiB plain header");
+        assert_eq!(reopened["session_id"], "legacy-reopen-70k");
+        assert_eq!(reopened["cwd"], dir.path().to_string_lossy().as_ref());
+
+        let gz = dir.path().join("legacy-70k-gz.jsonl.gz");
+        {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(content.as_bytes()).unwrap();
+            std::fs::write(&gz, enc.finish().unwrap()).unwrap();
+        }
+        assert!(read_header(&gz).is_none(), "gzip read_header must remain capped at 64 KiB");
+        assert!(read_checked_header(&gz).is_err(), "gzip read_checked_header must remain capped at 64 KiB");
+        let reopened_gz = read_reopen_header(&gz).expect("read_reopen_header must read valid 70 KiB gzip header");
+        assert_eq!(reopened_gz["session_id"], "legacy-reopen-70k");
+        assert_eq!(reopened_gz["cwd"], dir.path().to_string_lossy().as_ref());
+
+        let over_8mib = dir.path().join("over-8mib.jsonl");
+        {
+            let mut f = File::create(&over_8mib).unwrap();
+            f.write_all(b"{\"type\":\"session\",\"version\":3,\"pad\":\"").unwrap();
+            f.write_all(&vec![b'z'; crate::compression::MAX_REOPEN_HEADER_LINE_BYTES]).unwrap();
+            f.write_all(b"\"}\n").unwrap();
+        }
+        assert!(read_reopen_header(&over_8mib).is_none(), "read_reopen_header must still reject >8 MiB headers");
     }
 }

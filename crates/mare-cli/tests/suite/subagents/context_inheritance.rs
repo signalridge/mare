@@ -2294,3 +2294,92 @@ async fn session_child_oversized_meta_fails_without_orphan_files() {
     })
     .await;
 }
+
+/// Regression: `session:child` validates the complete `agents/<dir_run>/<basename>` relative path
+/// against the projection registry, hashing `dir_run` when a registered literal spans `agents/` +
+/// run name and failing closed with `PROJECTION_INVALID` before opening/creating files when the
+/// complete relative path still overlaps after all fallbacks.
+#[tokio::test]
+async fn session_child_validates_complete_agents_relative_path_and_fails_closed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            r#"
+            -- 1. Registered literal spanning "agents/" + run_id forces dir_run hashing.
+            _G.KEEP_AGENTS_RUN = assert(mare.projection.register("agents/rel_span_run"))
+            local ok1, h1 = pcall(S.child, S, { run_id = "rel_span_run", seq = 1, label = "worker" })
+            local p1 = ok1 and h1.path or nil
+            if ok1 and h1 then
+                h1.close()
+            end
+
+            -- 2. Registering agents/r_triple + agents/run- + agents/r- exhausts dir_run fallbacks
+            --    and must still fail closed on the complete relative path check before open_fn.
+            _G.KEEP_TRIPLE_1 = assert(mare.projection.register("agents/r_triple"))
+            _G.KEEP_TRIPLE_RUN = assert(mare.projection.register("agents/run-"))
+            _G.KEEP_TRIPLE_R = assert(mare.projection.register("agents/r-"))
+            local ok_triple, err_triple = pcall(S.child, S, { run_id = "r_triple", seq = 2, label = "worker" })
+
+            -- 3. Registering "agents/" causes every fallback under agents/<dir>/<file> to still
+            --    overlap, so session:child must fail closed with PROJECTION_INVALID before open_fn.
+            _G.KEEP_AGENTS_PREFIX = assert(mare.projection.register("agents/"))
+            local ok2, err2 = pcall(S.child, S, { run_id = "blocked_run", seq = 3, label = "worker" })
+            local info = S:info()
+            local blocked_entries = mare.json.array()
+            for _, e in ipairs(mare.fs.list(info.children_dir .. "/agents/blocked_run") or {}) do
+                blocked_entries[#blocked_entries + 1] = e.name
+            end
+            local agents_entries = mare.json.array()
+            for _, e in ipairs(mare.fs.list(info.children_dir .. "/agents") or {}) do
+                agents_entries[#agents_entries + 1] = e.name
+            end
+
+            return mare.json.encode({
+                ok1 = ok1,
+                p1 = p1,
+                ok_triple = ok_triple,
+                err_triple = tostring(err_triple),
+                ok2 = ok2,
+                err2 = tostring(err2),
+                blocked_entries = blocked_entries,
+                agents_entries = agents_entries,
+            })
+            "#,
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(out["ok1"], true, "spanning agents/<run> literal should hash dir_run cleanly: {out}");
+        let p1 = out["p1"].as_str().unwrap();
+        assert!(!p1.contains("agents/rel_span_run"), "path leaked registered agents/rel_span_run literal: {p1}");
+        assert!(p1.contains("/agents/run-"), "expected run-<hex> fallback in path: {p1}");
+
+        assert_eq!(out["ok_triple"], false, "exhausted dir_run fallbacks must fail closed: {out}");
+        let err_triple = out["err_triple"].as_str().unwrap();
+        assert!(
+            err_triple.contains("PROJECTION_INVALID"),
+            "expected PROJECTION_INVALID error after exhausting dir_run fallbacks: {err_triple}"
+        );
+
+        assert_eq!(out["ok2"], false, "unresolvable agents/ overlap must fail closed: {out}");
+        let err2 = out["err2"].as_str().unwrap();
+        assert!(
+            err2.contains("PROJECTION_INVALID"),
+            "expected PROJECTION_INVALID error on unresolvable relative path overlap: {err2}"
+        );
+        assert!(
+            out["blocked_entries"].as_array().unwrap().is_empty(),
+            "fail-closed path overlap must not create files under agents/blocked_run: {out}"
+        );
+        // Only the first valid child's run-* directory should exist under agents/.
+        let agents_entries = out["agents_entries"].as_array().unwrap();
+        assert_eq!(agents_entries.len(), 1, "fail-closed child must leave no extra directory: {agents_entries:?}");
+
+        h.shutdown().await;
+    })
+    .await;
+}

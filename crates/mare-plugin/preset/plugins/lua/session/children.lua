@@ -69,28 +69,35 @@ return function(D)
 			local file_label = (needs_hash(raw_label) or needs_hash(label)) and ("lbl-" .. label_digest():sub(1, 16))
 				or label
 			local basename = ("%03d-%s.jsonl"):format(seq, file_label)
-			if needs_hash(basename) or needs_hash(dir_run .. "/" .. basename) then
+			local function rel_path()
+				return ("agents/%s/%s"):format(dir_run, basename)
+			end
+			if needs_hash(basename) or needs_hash(dir_run .. "/" .. basename) or needs_hash(rel_path()) then
 				file_label = "lbl-" .. label_digest():sub(1, 16)
 				basename = ("%03d-%s.jsonl"):format(seq, file_label)
 				if needs_hash(basename) then
 					basename = "c-" .. label_digest():sub(1, 20) .. ".jsonl"
 				end
-				if needs_hash(dir_run .. "/" .. basename) and dir_run == run_id then
+				if needs_hash(rel_path()) and dir_run == run_id then
 					dir_run = "run-" .. run_digest():sub(1, 16)
 				end
-				if needs_hash(dir_run .. "/" .. basename) then
+				if needs_hash(rel_path()) then
 					basename = "c-" .. label_digest():sub(1, 20) .. ".jsonl"
-					if needs_hash(dir_run) then
+					if needs_hash(dir_run) or needs_hash("agents/" .. dir_run) or needs_hash(rel_path()) then
 						dir_run = "r-" .. run_digest("\0dir"):sub(1, 16)
 					end
-					if needs_hash(basename) then
+					if needs_hash(rel_path()) then
 						basename = label_digest():sub(1, 24) .. ".jsonl"
 					end
 				end
 			end
+			local rel = rel_path()
+			if needs_hash(rel) then
+				error("PROJECTION_INVALID: child transcript path overlaps registered value", 0)
+			end
 			local projected_cwd = (mare.projection.project(mare.cwd))
 			local projected_label = original_label ~= nil and (mare.projection.project(original_label)) or nil
-			local path = ("%s/agents/%s/%s"):format(dir, dir_run, basename)
+			local path = ("%s/%s"):format(dir, rel)
 			local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
 			local ok_open, file = pcall(open_fn, path, { auxiliary = true, create_new = true })
 			if not ok_open then
@@ -108,7 +115,11 @@ return function(D)
 				local has_discard = type(file.discard_async) == "function" or type(file.discard) == "function"
 				local close_fn = has_discard and load_helpers.session_io_fn(file, file.discard_async, file.discard)
 					or load_helpers.session_io_fn(file, file.close_async, file.close)
-				pcall(close_fn, file)
+				if has_discard then
+					pcall(close_fn, file, { remove_if_empty = true })
+				else
+					pcall(close_fn, file)
+				end
 				local st = mare.fs.stat(path)
 				if
 					st
@@ -120,19 +131,11 @@ return function(D)
 					pcall(mare.store.delete, path)
 				end
 				local run_dir = ("%s/agents/%s"):format(dir, dir_run)
-				for _, target in ipairs({
-					path,
-					path .. ".lock.commit",
-					path .. ".lock.rollback",
-					path .. ".lock",
-					run_dir,
-				}) do
-					if mare.fs.stat(target) ~= nil then
-						if coroutine.isyieldable() and mare.fs and type(mare.fs.remove) == "function" then
-							pcall(mare.fs.remove, target)
-						else
-							pcall(os.remove, target)
-						end
+				if mare.fs.stat(run_dir) ~= nil then
+					if coroutine.isyieldable() and mare.fs and type(mare.fs.remove) == "function" then
+						pcall(mare.fs.remove, run_dir)
+					else
+						pcall(os.remove, run_dir)
 					end
 				end
 			end
