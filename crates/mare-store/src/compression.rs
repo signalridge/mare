@@ -232,6 +232,7 @@ pub(crate) fn read_header_from_file_bounded(file: &mut File, is_gzip: bool, max_
 }
 
 /// Read the first line (session header) from an open handle, transparently gunzipping `.jsonl.gz`.
+#[cfg(test)]
 pub(crate) fn read_header_from_file(file: &mut File, is_gzip: bool) -> io::Result<String> {
     read_header_from_file_bounded(file, is_gzip, MAX_HEADER_LINE_BYTES)
 }
