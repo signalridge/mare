@@ -548,6 +548,12 @@ impl RpcRuntime {
             && !self.active_sessions().iter().any(|rt| Arc::ptr_eq(&rt.host, &h))
         {
             h.shutdown().await;
+            let queued = services::REQUEST_ACTIVATIONS
+                .try_with(|list| list.borrow_mut().push(PendingActivation::TeardownHostLua(h.clone())))
+                .is_ok();
+            if !queued {
+                mare_host::session_orchestrator::teardown_closed_host_lua(&h);
+            }
         }
     }
 
@@ -892,6 +898,16 @@ impl RpcRuntime {
     pub(super) fn on_session_closed(&self, session_id: &str) {
         if self.anchor_session_id.borrow().as_deref() == Some(session_id) {
             *self.anchor_session_id.borrow_mut() = None;
+        }
+        let active = self.active_sessions();
+        if !active.is_empty() {
+            let clear_fallback = self.fallback_host.borrow().as_ref().is_some_and(|h| {
+                h.kernel.event_log().session_identity().0.as_deref() == Some(session_id)
+                    || !active.iter().any(|rt| Arc::ptr_eq(&rt.host, h))
+            });
+            if clear_fallback {
+                *self.fallback_host.borrow_mut() = None;
+            }
         }
         self.cancel_parked_waits_for_session(session_id);
         self.release_relays_for_closed_session(session_id);
@@ -1458,6 +1474,7 @@ enum PendingActivation {
         session_id: String,
     },
     RegistrationNotes(PendingRegistrationDelivery),
+    TeardownHostLua(Arc<Host>),
 }
 
 /// Owns a pending registration + buffered initial notifications from pre-invocation through reply
@@ -1792,11 +1809,28 @@ impl Conn {
     }
 
     fn on_session_closed(&self, session_id: &str) {
-        self.session_ctxs.borrow_mut().remove(session_id);
+        let closed_host_key = self
+            .session_ctxs
+            .borrow_mut()
+            .remove(session_id)
+            .and_then(|(w, _)| w.upgrade())
+            .map(|h| Arc::as_ptr(&h) as usize)
+            .or_else(|| {
+                self.subscriptions
+                    .borrow()
+                    .get(session_id)
+                    .and_then(|s| s.host.upgrade())
+                    .map(|h| Arc::as_ptr(&h) as usize)
+            });
         self.explicit_sessions.borrow_mut().remove(session_id);
         self.suppressed_subscriptions.borrow_mut().remove(session_id);
         self.subscriptions.borrow_mut().remove(session_id);
         self.tracking_failures.borrow_mut().remove(session_id);
+        if let Some(key) = closed_host_key {
+            self.approvals_revoked_hosts.borrow_mut().remove(&key);
+            self.ui_revoked_hosts.borrow_mut().remove(&key);
+            self.replaced_hosts.borrow_mut().remove(&key);
+        }
         self.global_registrations.borrow_mut().on_session_closed(session_id);
         self.cancel_answerer_pending_for_session(session_id, "session closed");
         self.sub_wake.notify_one();
@@ -2170,9 +2204,10 @@ impl Conn {
                         if narrow_to_session {
                             self.default_subscribe_all.set(false);
                             let mut explicit = self.explicit_sessions.borrow_mut();
+                            explicit.clear();
                             explicit.insert(session_id.clone());
                             subs.retain(|k, old| {
-                                let keep = k == &session_id || explicit.contains(k);
+                                let keep = k == &session_id;
                                 if !keep && let Some(h) = old.host.upgrade() {
                                     touched_hosts.push(h);
                                 }
@@ -2209,9 +2244,10 @@ impl Conn {
                         if let Some(ref target_sid) = narrow_to_session {
                             self.default_subscribe_all.set(false);
                             let mut explicit = self.explicit_sessions.borrow_mut();
+                            explicit.clear();
                             explicit.insert(target_sid.clone());
                             subs.retain(|k, old| {
-                                let keep = k == target_sid || explicit.contains(k);
+                                let keep = k == target_sid;
                                 if !keep && let Some(h) = old.host.upgrade() {
                                     touched_hosts.push(h);
                                 }
@@ -2240,6 +2276,9 @@ impl Conn {
                         self.rpc.resume_parked_answerers(self.id);
                     }
                     PendingActivation::UiAttach { .. } => {}
+                    PendingActivation::TeardownHostLua(host) => {
+                        mare_host::session_orchestrator::teardown_closed_host_lua(&host);
+                    }
                     PendingActivation::RegistrationNotes(mut delivery) => {
                         let superseded = std::mem::take(&mut delivery.superseded);
                         let targets = std::mem::take(&mut delivery.targets);
@@ -3180,26 +3219,53 @@ async fn apply_capabilities_on_session(
 ) -> Result<(), proto::RpcError> {
     let ctx_id = conn.ensure_session_ctx(session_id, host).await?;
     forward_ui::install_shell_mirror_on(&conn.rpc, session_id, host).map_err(|e| failure(e.into()))?;
-    let can_answer = access::authorize(conn, host, access::Op::Answerer).is_allowed();
-    let ui = (caps.ui || host.shell.is_responder(conn.id)) && can_answer;
-    let approvals = caps.approvals && can_answer;
-    let elicitation = caps.elicitation && can_answer;
-    let approval_relay = if approvals {
-        let relay = conn.rpc.ensure_approval_relay(host).await?;
-        if conn.closed.get() {
-            if relay.releases.borrow().is_empty() && !relay.has_target() && relay.active_approvals.get() == 0 {
-                relay.release_now(&conn.rpc);
+    // Never displace an existing live answerer holder across unrelated active sessions in
+    // multi-session mode, or an attached UI responder in single-host mode (`ui.attach` handles
+    // explicit UI handover); unattached passive fallback slots on single-host RPC may still rotate.
+    let should_preserve_holder = |h: &Arc<Host>| {
+        h.answerer.holder().is_some_and(|holder_id| {
+            holder_id != conn.id && (conn.rpc.attached_host.is_none() || h.shell.is_responder(holder_id))
+        })
+    };
+    if !should_preserve_holder(host) {
+        let can_answer = access::authorize(conn, host, access::Op::Answerer).is_allowed();
+        let ui = (caps.ui || host.shell.is_responder(conn.id)) && can_answer;
+        let approvals = caps.approvals && can_answer;
+        let elicitation = caps.elicitation && can_answer;
+        let approval_relay = if approvals {
+            let relay = conn.rpc.ensure_approval_relay(host).await?;
+            if conn.closed.get() {
+                if relay.releases.borrow().is_empty() && !relay.has_target() && relay.active_approvals.get() == 0 {
+                    relay.release_now(&conn.rpc);
+                }
+                return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
             }
+            Some(relay)
+        } else {
+            None
+        };
+        if conn.closed.get() {
             return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
         }
-        Some(relay)
-    } else {
-        None
-    };
-    if conn.closed.get() {
-        return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+        if !should_preserve_holder(host) {
+            install_answerer_leases_on(
+                conn,
+                session_id,
+                host,
+                ctx_id,
+                approval_relay.as_ref(),
+                ui,
+                approvals,
+                elicitation,
+            )?;
+        } else if let Some(relay) = approval_relay
+            && relay.releases.borrow().is_empty()
+            && !relay.has_target()
+            && relay.active_approvals.get() == 0
+        {
+            relay.release_now(&conn.rpc);
+        }
     }
-    install_answerer_leases_on(conn, session_id, host, ctx_id, approval_relay.as_ref(), ui, approvals, elicitation)?;
     host.kernel.set_callback_channel(ctx_id, caps.callbacks.then(|| services::callback_channel(conn, session_id)));
     Ok(())
 }

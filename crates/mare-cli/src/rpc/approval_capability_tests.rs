@@ -1929,3 +1929,206 @@ async fn ui_attach_takeover_mid_approval_cancels_old_tab_and_redelivers_after_at
         })
         .await;
 }
+
+#[tokio::test]
+async fn second_client_initialize_and_session_load_preserves_first_client_responder_and_pending_approval() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = super::rpc_harness::EnvGuard::set("MARE_HOME", home.path());
+            let dir_a = tempfile::tempdir().unwrap();
+            let dir_b = tempfile::tempdir().unwrap();
+            let script_a = json!([
+                turn("sess_a_approved"),
+                { "text": "done a" }
+            ]);
+            let script_b = json!([
+                { "text": "seeded b" },
+                { "text": "done b" }
+            ]);
+            let base_opts = mare_host::HostOptions {
+                cwd: dir_a.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "preset": "read-only" },
+                        "provider-faux": { "script_json": script_a.to_string() }
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt_a = manager.create_session(base_opts.clone()).await.unwrap();
+            let s_a = rt_a.session_id.clone();
+
+            // Seed a persisted session B and close it so Client B can load it via `session.load`.
+            let opts_b = mare_host::HostOptions {
+                cwd: dir_b.path().to_owned(),
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "preset": "read-only" },
+                        "provider-faux": { "script_json": script_b.to_string() }
+                    }
+                }),
+                ..base_opts.clone()
+            };
+            let rt_b_seed = manager.create_session(opts_b).await.unwrap();
+            let s_b = rt_b_seed.session_id.clone();
+            let rpc = RpcRuntime::new(manager.clone(), base_opts, rt_a.host.clone(), Some(s_a.clone()), false);
+
+            let spawn_tab = |rpc: &Rc<RpcRuntime>| {
+                let (c, s) = tokio::io::duplex(1 << 20);
+                let (sr, sw) = tokio::io::split(s);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner { remote_admin: true },
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, cw) = tokio::io::split(c);
+                (task, BufReader::new(cr), cw)
+            };
+
+            let (task_a, mut cr_a, mut cw_a) = spawn_tab(&rpc);
+            rpc_send(
+                &mut cw_a,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true,"approvals":true}}}),
+            )
+            .await;
+            assert!(next(&mut cr_a, "client A init").await["error"].is_null());
+
+            // Persist B and close it cleanly before triggering pending approval on A.
+            rpc_send(
+                &mut cw_a,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":s_b,"input":"seed b"}}),
+            )
+            .await;
+            let p_b = loop {
+                let m = next(&mut cr_a, "seed b prompt").await;
+                if m["id"] == 2 {
+                    break m;
+                }
+            };
+            let b_turn = p_b["result"]["turn_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw_a,
+                json!({"jsonrpc":"2.0","id":3,"method":"agent.wait","params":{"session_id":s_b,"turn_id":b_turn}}),
+            )
+            .await;
+            while next(&mut cr_a, "seed b wait").await["id"] != 3 {}
+            rpc_send(&mut cw_a, json!({"jsonrpc":"2.0","id":4,"method":"session.close","params":{"session_id":s_b}}))
+                .await;
+            while next(&mut cr_a, "close seeded b").await["id"] != 4 {}
+
+            // Client A attaches UI as responder to Session A and leaves an approval pending on A.
+            rpc_send(
+                &mut cw_a,
+                json!({"jsonrpc":"2.0","id":5,"method":"ui.attach","params":{"session_id":s_a,"responder":true}}),
+            )
+            .await;
+            let att_a = loop {
+                let m = next(&mut cr_a, "client A ui.attach").await;
+                if m["id"] == 5 {
+                    break m;
+                }
+            };
+            assert_eq!(att_a["result"]["responder"], true, "{att_a}");
+            let conn_a = rt_a.host.answerer.holder().expect("client A holds Session A answerer");
+            assert!(rt_a.host.shell.is_responder(conn_a));
+
+            rpc_send(
+                &mut cw_a,
+                json!({"jsonrpc":"2.0","id":6,"method":"agent.prompt","params":{"session_id":s_a,"input":"run touch"}}),
+            )
+            .await;
+            let ask_a = loop {
+                let m = next(&mut cr_a, "client A pending approval.request").await;
+                if m["method"] == "approval.request" {
+                    assert_eq!(m["params"]["session_id"], s_a, "{m}");
+                    break m;
+                }
+            };
+
+            // Client B connects (`initialize`) and loads Session B (`session.load`):
+            // MUST NOT displace Client A's responder, AnswererSlot, or pending approval on Session A!
+            let (task_b, mut cr_b, mut cw_b) = spawn_tab(&rpc);
+            rpc_send(
+                &mut cw_b,
+                json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":true}}}),
+            )
+            .await;
+            let init_b = loop {
+                let m = next(&mut cr_b, "client B init").await;
+                if m["id"] == 10 {
+                    break m;
+                }
+            };
+            assert!(init_b["error"].is_null(), "{init_b}");
+            assert_eq!(
+                rt_a.host.answerer.holder(),
+                Some(conn_a),
+                "Client B initialize must not displace Client A AnswererSlot on Session A"
+            );
+            assert!(
+                rt_a.host.shell.is_responder(conn_a),
+                "Client B initialize must not displace Client A UI responder on Session A"
+            );
+
+            rpc_send(
+                &mut cw_b,
+                json!({"jsonrpc":"2.0","id":11,"method":"session.load","params":{"session_id":s_b}}),
+            )
+            .await;
+            let loaded_b = loop {
+                let m = next(&mut cr_b, "client B session.load B").await;
+                if m["id"] == 11 {
+                    break m;
+                }
+            };
+            assert!(loaded_b["error"].is_null(), "{loaded_b}");
+            let rt_b = rpc.manager.session(&s_b).expect("Session B loaded");
+            let conn_b = rt_b.host.answerer.holder().expect("Client B holds Session B answerer");
+            assert_ne!(conn_a, conn_b);
+            assert_eq!(
+                rt_a.host.answerer.holder(),
+                Some(conn_a),
+                "loading Session B must keep Client A as Session A answerer"
+            );
+            assert!(
+                rt_a.host.shell.is_responder(conn_a),
+                "loading Session B must keep Client A as Session A responder"
+            );
+
+            // Client A approves its still-pending approval on Session A without any $/cancel_request.
+            rpc_send(&mut cw_a, json!({"jsonrpc":"2.0","id":ask_a["id"],"result":{"decision":"allow"}})).await;
+            loop {
+                let m = next(&mut cr_a, "Session A turn end after Client A approval").await;
+                assert_ne!(
+                    m["method"], "$/cancel_request",
+                    "Session A approval must NOT have been cancelled by Client B initialize/load: {m}"
+                );
+                if m["method"] == "event"
+                    && m["params"]["type"] == "turn/completed"
+                    && m["params"]["session_id"] == s_a
+                {
+                    break;
+                }
+            }
+            assert!(dir_a.path().join("sess_a_approved").exists(), "approved write on Session A must execute");
+
+            drop((cw_a, cr_a, cw_b, cr_b));
+            tokio::time::timeout(Duration::from_secs(5), task_a).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), task_b).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
