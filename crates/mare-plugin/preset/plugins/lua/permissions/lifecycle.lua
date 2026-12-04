@@ -364,6 +364,7 @@ return function(D)
 		if #lines > 0 then
 			mare.ui.notify(table.concat(lines, "\n"), level)
 		end
+		notice_partial()
 	end
 	start()
 	ctx:on("ui/prepare", emit_first_launch_notice)

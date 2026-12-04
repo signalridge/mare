@@ -283,19 +283,17 @@ fn append_journal_record(j: &mut Journal, rec: &J) -> std::io::Result<()> {
     Ok(())
 }
 
-struct TempBlobGuard(Option<PathBuf>);
-impl TempBlobGuard {
-    fn new(path: PathBuf) -> Self {
-        Self(Some(path))
-    }
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
+struct StagedTempBlob {
+    file: Option<std::fs::File>,
+    path: PathBuf,
+    armed: bool,
 }
-impl Drop for TempBlobGuard {
+
+impl Drop for StagedTempBlob {
     fn drop(&mut self) {
-        if let Some(p) = &self.0 {
-            let _ = std::fs::remove_file(p);
+        drop(self.file.take());
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -372,13 +370,11 @@ fn stream_hash_and_maybe_put_blob(mut file: std::fs::File, blobs_dir: Option<&Pa
         }
         let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp_path = blobs.join(format!(".blob.{}.{seq}.tmp", std::process::id()));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        let tmp_file = match mare_shared::private::open(&mut opts, &tmp_path) {
+        let tmp_file = match mare_shared::private::create_new(&tmp_path) {
             Ok(f) => f,
             Err(_) => return BoundedStream::Io,
         };
-        Some((tmp_file, tmp_path.clone(), TempBlobGuard::new(tmp_path)))
+        Some(StagedTempBlob { file: Some(tmp_file), path: tmp_path, armed: true })
     } else {
         None
     };
@@ -398,7 +394,8 @@ fn stream_hash_and_maybe_put_blob(mut file: std::fs::File, blobs_dir: Option<&Pa
                 }
                 total = next_total;
                 hasher.update(&buf[..n]);
-                if let Some((ref mut tf, _, _)) = stage
+                if let Some(ref mut staged) = stage
+                    && let Some(ref mut tf) = staged.file
                     && tf.write_all(&buf[..n]).is_err()
                 {
                     return BoundedStream::Io;
@@ -411,18 +408,22 @@ fn stream_hash_and_maybe_put_blob(mut file: std::fs::File, blobs_dir: Option<&Pa
 
     let hash = hex::encode(hasher.finalize());
     let mut new_blob_bytes = 0u64;
-    if let (Some(blobs), Some((mut tf, tmp_path, mut guard))) = (blobs_dir, stage) {
+    if let (Some(blobs), Some(mut staged)) = (blobs_dir, stage) {
         let target = blobs.join(&hash);
         if !target.exists() {
-            if tf.flush().and_then(|()| tf.sync_all()).is_err() {
+            if let Some(tf) = staged.file.as_mut()
+                && tf.flush().and_then(|()| tf.sync_all()).is_err()
+            {
                 return BoundedStream::Io;
             }
-            drop(tf);
-            if mare_shared::paths::rename_retry(&tmp_path, &target).is_err() {
+            drop(staged.file.take());
+            if mare_shared::paths::rename_retry(&staged.path, &target).is_err() {
                 return BoundedStream::Io;
             }
-            guard.disarm();
+            staged.armed = false;
             new_blob_bytes = total;
+        } else {
+            drop(staged.file.take());
         }
     }
     BoundedStream::Ok { hash, new_blob_bytes }

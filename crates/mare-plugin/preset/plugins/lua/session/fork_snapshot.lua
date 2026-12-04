@@ -262,12 +262,31 @@ return function(D)
 			end
 			local resolved = (not S.file and S.path) and mare.store.resolve_path(mare.fs.resolve(S.path)) or nil
 			if S.file then
-				if S.file.flush then
-					pcall(S.file.flush, S.file)
-				end
 				source_path = S.path or S.planned
 				expected_id = S.id
-				entries = mare.store.read_snapshot(S.file)
+				for attempt = 1, 3 do
+					if not S.file then
+						break
+					end
+					if S.file.flush then
+						pcall(S.file.flush, S.file)
+					end
+					local ok, snap_or_err = pcall(mare.store.read_snapshot, S.file)
+					if ok then
+						entries = snap_or_err
+						break
+					end
+					if
+						attempt == 3
+						or not tostring(snap_or_err):find("session source file changed while it was read", 1, true)
+					then
+						error(snap_or_err, 0)
+					end
+					mare.task.sleep(20)
+				end
+				if not entries then
+					lib.fail("session.no_history", "source session has no persisted history")
+				end
 			elseif resolved then
 				source_path = resolved
 				expected_id = S.id

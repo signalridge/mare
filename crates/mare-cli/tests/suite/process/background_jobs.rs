@@ -907,32 +907,72 @@ async fn reload_preserves_running_background_jobs_and_delivers_completion() {
     .await
 }
 
+#[cfg(unix)]
+fn unix_pid_gone(pid: i32) -> bool {
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().is_ok_and(|out| {
+            !out.status.success() || {
+                let stat = String::from_utf8_lossy(&out.stdout);
+                let trimmed = stat.trim();
+                trimmed.is_empty() || trimmed.starts_with('Z')
+            }
+        })
+    }
+}
+
 /// Regression for #789: disabling `jobs` across `/reload` (`reload_config`) must not leave
 /// retained background job processes alive as orphans without their registry.
 #[cfg(unix)]
 #[tokio::test]
 async fn disabling_jobs_across_reload_terminates_running_background_process() {
-    fn pid_gone(pid: i32) -> bool {
-        if unsafe { libc::kill(pid, 0) } != 0 {
-            return true;
-        }
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
-    }
+    let pid_gone = unix_pid_gone;
 
     fn find_marker_pids(marker: &str) -> Vec<i32> {
         let mut pids = Vec::new();
-        let Ok(entries) = std::fs::read_dir("/proc") else { return pids };
-        for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
-            let Ok(pid) = name.parse::<i32>() else { continue };
-            if pid_gone(pid) {
-                continue;
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(entries) = std::fs::read_dir("/proc") else { return pids };
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+                let Ok(pid) = name.parse::<i32>() else { continue };
+                if unix_pid_gone(pid) {
+                    continue;
+                }
+                if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
+                    && cmdline.windows(marker.len()).any(|w| w == marker.as_bytes())
+                {
+                    pids.push(pid);
+                }
             }
-            if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
-                && cmdline.windows(marker.len()).any(|w| w == marker.as_bytes())
-            {
-                pids.push(pid);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let Ok(out) = std::process::Command::new("ps").args(["-axo", "pid=,command="]).output() else {
+                return pids;
+            };
+            if !out.status.success() {
+                return pids;
+            }
+            let own_pid = std::process::id() as i32;
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let trimmed = line.trim_start();
+                let Some((pid_str, cmd)) = trimmed.split_once(char::is_whitespace) else { continue };
+                let Ok(pid) = pid_str.parse::<i32>() else { continue };
+                if pid == own_pid || unix_pid_gone(pid) {
+                    continue;
+                }
+                if cmd.contains(marker) {
+                    pids.push(pid);
+                }
             }
         }
         pids
@@ -999,13 +1039,7 @@ async fn disabling_jobs_across_reload_terminates_running_background_process() {
 #[cfg(unix)]
 #[tokio::test]
 async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process() {
-    fn pid_gone(pid: i32) -> bool {
-        if unsafe { libc::kill(pid, 0) } != 0 {
-            return true;
-        }
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
-    }
+    let pid_gone = unix_pid_gone;
 
     local(async {
         let env = TestEnv::new().await;

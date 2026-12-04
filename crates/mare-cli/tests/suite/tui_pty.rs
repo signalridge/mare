@@ -2849,8 +2849,14 @@ fn issue621_pty_non_regular_fifo_image_renders_without_blocking() {
     p.wait_screen("FIFO ui.image placeholder without blocking", |s| {
         s.contains("FifoCheck") && s.contains("[image: pipe.png]")
     });
-    p.send(b"\x1b");
-    p.wait_screen("overlay closed", |s| !s.contains("[image: pipe.png]") && s.contains(INPUT_BOX));
+    let close_mark = p.bytes().len();
+    p.send(b"q");
+    p.wait_raw("overlay closed frame", |raw| {
+        raw.len() > close_mark && raw[close_mark..].windows(8).any(|w| w == b"\x1b[?2026l")
+    });
+    p.wait_screen("overlay closed", |s| {
+        !s.contains("╭─ FifoCheck") && !s.contains("[image: pipe.png]") && s.contains(INPUT_BOX)
+    });
     p.send(b"\x04");
     assert!(p.wait_exit(15));
 }
