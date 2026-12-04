@@ -1793,3 +1793,237 @@ async fn children_filter_matches_header_run_id_without_directory_collision() {
     })
     .await;
 }
+
+/// Regression: public `session:child` hashes secret-bearing `run_id` and `label` in filesystem
+/// paths, projects header `run_id`/`label`, preserves `session.already_exists` on duplicate calls,
+/// rejects secret/reserved `entry_id` before appending, and indexes only by projected `run_id`.
+#[tokio::test]
+async fn session_child_projects_secrets_from_paths_headers_and_rejects_secret_entry_ids() {
+    local(async {
+        let env = TestEnv::new().await;
+        let sec_run = "CHILDPATHSECRET42";
+        let sec_label = "CHILDLABELSECRET99";
+
+        let h = env.host().builtins(SUBAGENT_BUILTINS).build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_CHILD_RUN = assert(mare.projection.register({sec_run:?}))
+                _G.KEEP_CHILD_LABEL = assert(mare.projection.register({sec_label:?}))
+
+                local handle = assert(S:child({{
+                    run_id = {sec_run:?},
+                    seq = 1,
+                    label = {sec_label:?},
+                }}))
+
+                local ok_eid_secret, err_eid_secret = pcall(handle.append, {{
+                    entry_id = {sec_run:?},
+                    type = "message",
+                    message = {{ role = "assistant", content = "never-written-secret-eid" }},
+                }})
+
+                local ok_eid_ref, err_eid_ref = pcall(handle.append, {{
+                    entry_id = _G.KEEP_CHILD_RUN.reference,
+                    type = "message",
+                    message = {{ role = "assistant", content = "never-written-ref-eid" }},
+                }})
+
+                handle.append({{
+                    type = "message",
+                    message = {{ role = "assistant", content = "safe-child-msg" }},
+                }})
+                handle.close()
+
+                local ok_dup, err_dup = pcall(S.child, S, {{
+                    run_id = {sec_run:?},
+                    seq = 1,
+                    label = {sec_label:?},
+                }})
+
+                local by_projected = S:children(_G.KEEP_CHILD_RUN.reference)
+                local by_secret = S:children({sec_run:?})
+                local all_children = S:children()
+
+                return mare.json.encode({{
+                    path = handle.path,
+                    child_dir = S:info().children_dir,
+                    ref_run = _G.KEEP_CHILD_RUN.reference,
+                    ref_label = _G.KEEP_CHILD_LABEL.reference,
+                    ok_dup = ok_dup,
+                    dup_code = type(err_dup) == "table" and err_dup.code or nil,
+                    err_dup = tostring(err_dup),
+                    ok_eid_secret = ok_eid_secret,
+                    err_eid_secret = tostring(err_eid_secret),
+                    ok_eid_ref = ok_eid_ref,
+                    err_eid_ref = tostring(err_eid_ref),
+                    by_projected = by_projected,
+                    by_secret = by_secret,
+                    all_children = all_children,
+                }})
+                "#
+            ),
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let path = out["path"].as_str().unwrap();
+        let child_dir = out["child_dir"].as_str().unwrap();
+        let ref_run = out["ref_run"].as_str().unwrap();
+        let ref_label = out["ref_label"].as_str().unwrap();
+
+        assert!(!path.contains(sec_run), "handle.path leaked raw run_id secret: {path}");
+        assert!(!path.contains(sec_label), "handle.path leaked raw label secret: {path}");
+        assert!(path.contains("/agents/run-"), "expected deterministic run-<hex> dir in handle.path: {path}");
+        assert!(path.contains("/001-lbl-"), "expected deterministic lbl-<hex> filename in handle.path: {path}");
+
+        // Walk `<child_dir>/agents/` recursively and ensure no path/dir/file name leaks either secret.
+        let agents_root = std::path::Path::new(child_dir).join("agents");
+        let mut stack = vec![agents_root];
+        let mut visited_jsonl = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let entry = entry.unwrap();
+                let entry_path = entry.path();
+                let s = entry_path.to_string_lossy();
+                assert!(!s.contains(sec_run), "agents tree leaked raw run_id secret: {s}");
+                assert!(!s.contains(sec_label), "agents tree leaked raw label secret: {s}");
+                if entry.file_type().unwrap().is_dir() {
+                    stack.push(entry_path);
+                } else if entry_path.extension().is_some_and(|ext| ext == "jsonl") {
+                    visited_jsonl += 1;
+                }
+            }
+        }
+        assert_eq!(visited_jsonl, 1, "expected exactly 1 .jsonl file under agents tree");
+
+        assert_eq!(out["ok_dup"], false, "duplicate session:child must fail: {out}");
+        assert_eq!(out["dup_code"], "session.already_exists", "{out}");
+        let err_dup = out["err_dup"].as_str().unwrap();
+        assert!(!err_dup.contains(sec_run) && !err_dup.contains(sec_label), "duplicate error leaked secret: {err_dup}");
+
+        assert_eq!(out["ok_eid_secret"], false, "secret entry_id must be rejected: {out}");
+        assert!(
+            out["err_eid_secret"].as_str().is_some_and(|s| s.contains("PROJECTION_INVALID")),
+            "expected PROJECTION_INVALID on secret entry_id: {out}"
+        );
+        assert_eq!(out["ok_eid_ref"], false, "reserved reference entry_id must be rejected: {out}");
+        assert!(
+            out["err_eid_ref"].as_str().is_some_and(|s| s.contains("PROJECTION_INVALID")),
+            "expected PROJECTION_INVALID on reserved reference entry_id: {out}"
+        );
+
+        let disk_body = std::fs::read_to_string(path).unwrap();
+        assert!(!disk_body.contains(sec_run), "disk transcript leaked raw run_id:\n{disk_body}");
+        assert!(!disk_body.contains(sec_label), "disk transcript leaked raw label:\n{disk_body}");
+        assert!(
+            !disk_body.contains("never-written-secret-eid") && !disk_body.contains("never-written-ref-eid"),
+            "rejected entry_id append must not write to disk:\n{disk_body}"
+        );
+        assert!(disk_body.contains("safe-child-msg"), "valid append should succeed:\n{disk_body}");
+
+        let header: Value = serde_json::from_str(disk_body.lines().next().unwrap()).unwrap();
+        assert_eq!(header["type"], "session");
+        assert_eq!(header["run_id"], ref_run, "header run_id must be projected: {header}");
+        assert_eq!(header["label"], ref_label, "header label must be projected: {header}");
+
+        let by_projected = out["by_projected"].as_array().unwrap();
+        assert_eq!(by_projected.len(), 1, "S:children(projected_run) must find the child: {by_projected:?}");
+        assert_eq!(by_projected[0]["path"], path);
+        assert_eq!(by_projected[0]["run_id"], ref_run);
+
+        let by_secret = out["by_secret"].as_array().unwrap();
+        assert!(by_secret.is_empty(), "S:children(raw_secret) must return empty: {by_secret:?}");
+
+        let all_children = out["all_children"].as_array().unwrap();
+        assert_eq!(all_children.len(), 1, "{all_children:?}");
+        assert_eq!(all_children[0]["path"], path);
+        assert_eq!(all_children[0]["run_id"], ref_run);
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: `session:children` skips empty/corrupt/invalid-header files instead of falling
+/// back to the directory name, while still falling back to the directory name for valid legacy
+/// v3 headers that omit `run_id`.
+#[tokio::test]
+async fn session_children_skips_empty_and_corrupt_files_and_keeps_legacy_fallback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).build().await;
+        expose(&h);
+
+        let info_raw: String = eval(
+            &h,
+            r#"
+            S:create()
+            assert(S:prepare_children(), "parent session must save before inspecting children")
+            local info = S:info()
+            return mare.json.encode({ children_dir = info.children_dir, session_id = info.session_id })
+            "#,
+        )
+        .await;
+        let info: Value = serde_json::from_str(&info_raw).unwrap();
+        let child_dir = info["children_dir"].as_str().unwrap();
+        let parent_sid = info["session_id"].as_str().unwrap();
+
+        let agents_dir = std::path::Path::new(child_dir).join("agents");
+        let deadbeef_dir = agents_dir.join("run-deadbeef");
+        std::fs::create_dir_all(&deadbeef_dir).unwrap();
+        std::fs::write(deadbeef_dir.join("001-empty.jsonl"), "").unwrap();
+        std::fs::write(deadbeef_dir.join("002-corrupt.jsonl"), "{not-valid-json\n").unwrap();
+        std::fs::write(deadbeef_dir.join("003-invalid-header.jsonl"), "{\"type\":\"message\",\"version\":3}\n")
+            .unwrap();
+
+        let legacy_dir = agents_dir.join("legacy-run");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_path = legacy_dir.join("001-legacy.jsonl");
+        let legacy_header = json!({
+            "type": "session",
+            "version": 3,
+            "session_id": "legacy-child-1",
+            "cwd": env.cwd.to_string_lossy(),
+            "created_at_ms": 1000,
+            "parent_session_id": parent_sid,
+        });
+        std::fs::write(&legacy_path, format!("{legacy_header}\n")).unwrap();
+
+        let raw: String = eval(
+            &h,
+            r#"
+            return mare.json.encode({
+                by_deadbeef = S:children("run-deadbeef"),
+                by_legacy = S:children("legacy-run"),
+                all = S:children(),
+            })
+            "#,
+        )
+        .await;
+        let out: Value = serde_json::from_str(&raw).unwrap();
+
+        let by_deadbeef = out["by_deadbeef"].as_array().unwrap();
+        assert!(
+            by_deadbeef.is_empty(),
+            "empty and corrupt files must never fall back to directory name: {by_deadbeef:?}"
+        );
+
+        let by_legacy = out["by_legacy"].as_array().unwrap();
+        assert_eq!(by_legacy.len(), 1, "valid legacy header without run_id must fall back to dir name: {by_legacy:?}");
+        assert_eq!(by_legacy[0]["run_id"], "legacy-run");
+        assert_eq!(by_legacy[0]["name"], "001-legacy.jsonl");
+        assert_eq!(std::path::Path::new(by_legacy[0]["path"].as_str().unwrap()), legacy_path.as_path());
+
+        let all = out["all"].as_array().unwrap();
+        assert_eq!(all.len(), 1, "unfiltered S:children() must skip empty/corrupt files and return legacy: {all:?}");
+        assert_eq!(all[0]["run_id"], "legacy-run");
+        assert_eq!(all[0]["name"], "001-legacy.jsonl");
+
+        h.shutdown().await;
+    })
+    .await;
+}

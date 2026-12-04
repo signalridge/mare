@@ -36,6 +36,7 @@ return function(D)
 		assert(seq >= 0 and seq <= 999999 and seq % 1 == 0, "session:child seq must be a nonnegative integer")
 		local label = tostring(spec.label or "agent"):gsub("[^%w%-_.]", "-")
 		local original_label = spec.label ~= nil and tostring(spec.label) or nil
+		local raw_label = original_label or "agent"
 		local meta = D.store.copy_from_tool(spec.meta)
 		local owner = { id = S.id, generation = S.generation }
 		local dir = D.child_dir()
@@ -49,7 +50,28 @@ return function(D)
 			if valid and not valid() then
 				return nil, "session writer request was cancelled or its owner changed"
 			end
-			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, run_id, seq, label)
+			local projected_run = (mare.projection.project(run_id))
+			local dir_run = run_id
+			if projected_run ~= run_id or run_id:find("[[mare-value:", 1, true) then
+				dir_run = "run-" .. mare.crypto.sha256(owner.id .. "\0" .. run_id):sub(1, 16)
+			end
+			local projected_raw = (mare.projection.project(raw_label))
+			local projected_sanitized = (mare.projection.project(label))
+			local file_label = label
+			if
+				projected_raw ~= raw_label
+				or projected_sanitized ~= label
+				or raw_label:find("[[mare-value:", 1, true)
+				or label:find("[[mare-value:", 1, true)
+			then
+				file_label = "lbl-"
+					.. mare.crypto
+						.sha256(owner.id .. "\0" .. run_id .. "\0" .. tostring(seq) .. "\0" .. raw_label)
+						:sub(1, 16)
+			end
+			local projected_cwd = (mare.projection.project(mare.cwd))
+			local projected_label = original_label ~= nil and (mare.projection.project(original_label)) or nil
+			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, dir_run, seq, file_label)
 			local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
 			local ok_open, file = pcall(open_fn, path, { auxiliary = true, create_new = true })
 			if not ok_open then
@@ -68,11 +90,11 @@ return function(D)
 				type = "session",
 				version = mare.store.format_version,
 				session_id = id,
-				cwd = mare.cwd,
+				cwd = projected_cwd,
 				created_at_ms = lib.to_epoch_ms(mare.task.now()),
 				parent_session_id = owner.id,
-				run_id = run_id,
-				label = original_label,
+				run_id = projected_run,
+				label = projected_label,
 				meta = meta,
 			}
 			local running_entry =
@@ -102,6 +124,12 @@ return function(D)
 							"child entry id must be a nonempty string"
 						)
 						assert(not seen[entry.entry_id], "duplicate child entry id: " .. entry.entry_id)
+						if
+							entry.entry_id:find("[[mare-value:", 1, true)
+							or (mare.projection.project(entry.entry_id)) ~= entry.entry_id
+						then
+							error("PROJECTION_INVALID: sensitive or reserved child transcript entry_id", 0)
+						end
 					else
 						local eid
 						repeat
@@ -218,10 +246,10 @@ return function(D)
 		if mare.store and type(mare.store.read_header) == "function" then
 			local ok, hdr = pcall(mare.store.read_header, path)
 			if ok and type(hdr) == "table" then
-				return hdr
+				return true, hdr
 			end
 		end
-		return nil
+		return false, nil
 	end
 
 	--- children(run_id?) -> { {path, run_id, name} } sub-session files (newest run first)
@@ -234,17 +262,17 @@ return function(D)
 				for _, f in ipairs(mare.fs.list(root .. "/" .. r.name) or {}) do
 					if f.name:match("%.jsonl$") or f.name:match("%.jsonl%.gz$") then
 						local path = root .. "/" .. r.name .. "/" .. f.name
-						local header = read_child_header(path)
-						local has_header_run_id = type(header) == "table"
-							and type(header.run_id) == "string"
-							and header.run_id ~= ""
-						local effective_run_id = has_header_run_id and header.run_id or r.name
-						if not run_id or effective_run_id == run_id then
-							out[#out + 1] = {
-								path = path,
-								run_id = effective_run_id,
-								name = f.name,
-							}
+						local ok_header, header = read_child_header(path)
+						if ok_header and type(header) == "table" then
+							local has_header_run_id = type(header.run_id) == "string" and header.run_id ~= ""
+							local effective_run_id = has_header_run_id and header.run_id or r.name
+							if not run_id or effective_run_id == run_id then
+								out[#out + 1] = {
+									path = path,
+									run_id = effective_run_id,
+									name = f.name,
+								}
+							end
 						end
 					end
 				end

@@ -205,18 +205,23 @@ pub(crate) fn resolve_read_path(path: &Path) -> Cow<'_, Path> {
     }
 }
 
+pub(crate) const MAX_HEADER_LINE_BYTES: usize = 64 * 1024;
+
 /// Read the first line (session header) from an open handle, transparently gunzipping `.jsonl.gz`.
 pub(crate) fn read_header_from_file(file: &mut File, is_gzip: bool) -> io::Result<String> {
     file.seek(SeekFrom::Start(0))?;
-    let mut line = String::new();
+    let mut buf = Vec::new();
+    let limit = (MAX_HEADER_LINE_BYTES + 1) as u64;
     if is_gzip {
-        let mut reader = BufReader::new(GzDecoder::new(file));
-        reader.read_line(&mut line)?;
+        let decoder = GzDecoder::new(file.take(crate::bounded::MAX_BYTES));
+        BufReader::new(decoder.take(limit)).read_until(b'\n', &mut buf)?;
     } else {
-        let mut reader = BufReader::new(file);
-        reader.read_line(&mut line)?;
+        BufReader::new(file.take(limit)).read_until(b'\n', &mut buf)?;
     }
-    Ok(line)
+    if buf.len() > MAX_HEADER_LINE_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "session header exceeds 64 KiB limit"));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// Stream complete `\n`-terminated lines from a gzip-compressed session file handle up to `end`
@@ -809,4 +814,86 @@ fn cleanup_stale_temps(root: &Path, stale_after: Duration) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_header_from_file_rejects_oversized_plain_and_gzip_headers_without_newline() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Plain `.jsonl` with > 64 KiB and no newline.
+        let plain = dir.path().join("oversized.jsonl");
+        std::fs::write(&plain, vec![b'a'; 256 * 1024]).unwrap();
+        let mut f = File::open(&plain).unwrap();
+        let err = read_header_from_file(&mut f, false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("64 KiB"), "{err}");
+        assert!(crate::read_checked_header(&plain).is_err());
+        assert!(crate::read_header(&plain).is_none());
+
+        // Compressed `.jsonl.gz` bomb (2 MiB of 'a' without newline) stops at the 64 KiB cap.
+        let gz = dir.path().join("oversized.jsonl.gz");
+        {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+            let chunk = vec![b'a'; 64 * 1024];
+            for _ in 0..32 {
+                enc.write_all(&chunk).unwrap();
+            }
+            std::fs::write(&gz, enc.finish().unwrap()).unwrap();
+        }
+        let mut gzf = File::open(&gz).unwrap();
+        let gz_err = read_header_from_file(&mut gzf, true).unwrap_err();
+        assert_eq!(gz_err.kind(), io::ErrorKind::InvalidData);
+        assert!(gz_err.to_string().contains("64 KiB"), "{gz_err}");
+        assert!(crate::read_checked_header(&gz).is_err());
+        assert!(crate::read_header(&gz).is_none());
+    }
+
+    #[test]
+    fn read_header_from_file_accepts_exact_64kib_and_rejects_64kib_plus_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = format!("{{\"type\":\"session\",\"version\":{},\"pad\":\"", crate::CURRENT_VERSION);
+        let suffix = "\"}\n";
+        let exact_pad_len = MAX_HEADER_LINE_BYTES - prefix.len() - suffix.len();
+        let exact_line = format!("{prefix}{}{suffix}", "x".repeat(exact_pad_len));
+        assert_eq!(exact_line.len(), MAX_HEADER_LINE_BYTES);
+
+        let too_long_line = format!("{prefix}{}{suffix}", "x".repeat(exact_pad_len + 1));
+        assert_eq!(too_long_line.len(), MAX_HEADER_LINE_BYTES + 1);
+
+        let plain_ok = dir.path().join("exact.jsonl");
+        std::fs::write(&plain_ok, &exact_line).unwrap();
+        assert_eq!(read_header_from_file(&mut File::open(&plain_ok).unwrap(), false).unwrap(), exact_line);
+        assert!(crate::read_checked_header(&plain_ok).is_ok());
+
+        let gz_ok = dir.path().join("exact.jsonl.gz");
+        {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(exact_line.as_bytes()).unwrap();
+            std::fs::write(&gz_ok, enc.finish().unwrap()).unwrap();
+        }
+        assert_eq!(read_header_from_file(&mut File::open(&gz_ok).unwrap(), true).unwrap(), exact_line);
+        assert!(crate::read_checked_header(&gz_ok).is_ok());
+
+        let plain_bad = dir.path().join("over1.jsonl");
+        std::fs::write(&plain_bad, &too_long_line).unwrap();
+        assert_eq!(
+            read_header_from_file(&mut File::open(&plain_bad).unwrap(), false).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let gz_bad = dir.path().join("over1.jsonl.gz");
+        {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(too_long_line.as_bytes()).unwrap();
+            std::fs::write(&gz_bad, enc.finish().unwrap()).unwrap();
+        }
+        assert_eq!(
+            read_header_from_file(&mut File::open(&gz_bad).unwrap(), true).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 }
