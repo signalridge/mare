@@ -151,7 +151,7 @@ impl WireProjector {
             return;
         }
         match value {
-            Value::Object(map) => walk_message_obj(self, map),
+            Value::Object(map) => walk_message_obj(self, map, true),
             Value::Array(items) => {
                 for item in items {
                     self.project_message_json(item);
@@ -496,9 +496,7 @@ pub fn is_journal_schema_key_for_type(record_type: Option<&str>, key: &str) -> b
 pub fn is_journal_state_preserved_for_type(record_type: Option<&str>, state: &str) -> bool {
     match record_type {
         Some("state") => matches!(state, "running" | "closed"),
-        Some("tool_state") => {
-            matches!(state, "prepared" | "started" | "finished" | "completed" | "cancelled" | "failed")
-        }
+        Some("tool_state") => matches!(state, "prepared" | "started" | "completed"),
         _ => false,
     }
 }
@@ -525,7 +523,7 @@ fn walk_message_content(projector: &WireProjector, value: &mut Value) {
         Value::Array(items) => {
             for item in items {
                 match item {
-                    Value::Object(block) => walk_message_obj(projector, block),
+                    Value::Object(block) => walk_message_obj(projector, block, false),
                     other => projector.project_json_with_keys(other),
                 }
             }
@@ -536,7 +534,7 @@ fn walk_message_content(projector: &WireProjector, value: &mut Value) {
 
 fn walk_message_nested(projector: &WireProjector, value: &mut Value) {
     match value {
-        Value::Object(map) => walk_message_obj(projector, map),
+        Value::Object(map) => walk_message_obj(projector, map, false),
         Value::Array(items) => {
             for item in items {
                 walk_message_nested(projector, item);
@@ -546,7 +544,7 @@ fn walk_message_nested(projector: &WireProjector, value: &mut Value) {
     }
 }
 
-fn walk_message_obj(projector: &WireProjector, map: &mut serde_json::Map<String, Value>) {
+fn walk_message_obj(projector: &WireProjector, map: &mut serde_json::Map<String, Value>, is_top_message: bool) {
     let old = std::mem::take(map);
     let mut extra = Vec::new();
     for (k, mut v) in old {
@@ -556,7 +554,7 @@ fn walk_message_obj(projector: &WireProjector, map: &mut serde_json::Map<String,
         }
         match k.as_str() {
             "role" => {
-                if !matches!(&v, Value::String(s) if is_protocol_role(s)) {
+                if !(is_top_message && matches!(&v, Value::String(s) if is_protocol_role(s))) {
                     projector.project_json_with_keys(&mut v);
                 }
             }
@@ -566,7 +564,7 @@ fn walk_message_obj(projector: &WireProjector, map: &mut serde_json::Map<String,
                 }
             }
             "stop_reason" => {
-                if !matches!(&v, Value::String(s) if is_protocol_stop_reason(s)) {
+                if !(is_top_message && matches!(&v, Value::String(s) if is_protocol_stop_reason(s))) {
                     projector.project_json_with_keys(&mut v);
                 }
             }
@@ -905,8 +903,12 @@ mod tests {
         assert!(is_journal_state_preserved_for_type(Some("state"), "running"));
         assert!(is_journal_state_preserved_for_type(Some("state"), "closed"));
         assert!(!is_journal_state_preserved_for_type(Some("state"), "started"));
+        assert!(is_journal_state_preserved_for_type(Some("tool_state"), "prepared"));
         assert!(is_journal_state_preserved_for_type(Some("tool_state"), "started"));
         assert!(is_journal_state_preserved_for_type(Some("tool_state"), "completed"));
+        assert!(!is_journal_state_preserved_for_type(Some("tool_state"), "finished"));
+        assert!(!is_journal_state_preserved_for_type(Some("tool_state"), "cancelled"));
+        assert!(!is_journal_state_preserved_for_type(Some("tool_state"), "failed"));
         assert!(!is_journal_state_preserved_for_type(Some("tool_state"), "closed"));
         assert!(!is_journal_state_preserved_for_type(Some("plugin/example"), "closed"));
         assert!(!is_journal_state_preserved_for_type(Some("custom"), "closed"));
@@ -987,5 +989,53 @@ mod tests {
         assert_eq!(msgs[2]["role"], "assistant");
         assert_eq!(msgs[2]["stop_reason"], "filtered");
         assert_eq!(msgs[2]["raw_stop_reason"], "[R_FILTERED]");
+    }
+
+    #[test]
+    fn project_message_json_scopes_stop_reason_and_role_to_top_level_message() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let redact = |s: &str| {
+            s.replace("filtered", "[R_FILTERED]").replace("provider", "[R_PROVIDER]").replace("user", "[R_USER]")
+        };
+        let proj = WireProjector::new(
+            flag,
+            Arc::new(|_| {}),
+            Arc::new(redact),
+            Arc::new(|b| b.to_vec()),
+            Arc::new(|| Box::new(TestStream(Vec::new()))),
+        );
+
+        let mut msg = serde_json::json!({
+            "role": "assistant",
+            "stop_reason": "filtered",
+            "error_data": { "stop_reason": "filtered" },
+            "remote": {
+                "stop_reason": "filtered",
+                "items": [{ "type": "compaction", "stop_reason": "filtered" }]
+            },
+            "content": [
+                { "type": "provider.ext", "stop_reason": "filtered", "role": "user" },
+                {
+                    "type": "text",
+                    "text": "ok",
+                    "stop_reason": "filtered",
+                    "citations": [{ "url": "https://example.test", "stop_reason": "filtered" }]
+                }
+            ]
+        });
+        proj.project_message_json(&mut msg);
+
+        assert_eq!(msg["role"], "assistant");
+        assert_eq!(msg["stop_reason"], "filtered");
+        assert_eq!(msg["error_data"]["stop_reason"], "[R_FILTERED]");
+        assert_eq!(msg["remote"]["stop_reason"], "[R_FILTERED]");
+        assert_eq!(msg["remote"]["items"][0]["type"], "compaction");
+        assert_eq!(msg["remote"]["items"][0]["stop_reason"], "[R_FILTERED]");
+        assert_eq!(msg["content"][0]["type"], "[R_PROVIDER].ext");
+        assert_eq!(msg["content"][0]["stop_reason"], "[R_FILTERED]");
+        assert_eq!(msg["content"][0]["role"], "[R_USER]");
+        assert_eq!(msg["content"][1]["type"], "text");
+        assert_eq!(msg["content"][1]["stop_reason"], "[R_FILTERED]");
+        assert_eq!(msg["content"][1]["citations"][0]["stop_reason"], "[R_FILTERED]");
     }
 }

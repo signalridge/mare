@@ -25,6 +25,7 @@ pub(super) struct WalkState<'a> {
 pub(super) enum SchemaMode {
     Generic,
     Message,
+    ContentBlock,
     JournalEntry,
     FreeformWithProjectedRefs,
 }
@@ -58,7 +59,7 @@ impl Registry {
                 }
                 Ok(EntryAction::Walk { mode: SchemaMode::FreeformWithProjectedRefs, force_array_mt: false })
             }
-            SchemaMode::Message => {
+            SchemaMode::Message | SchemaMode::ContentBlock => {
                 if !mare_shared::wire_projection::is_message_schema_key(key) {
                     if !self.is_valid_freeform_key(key) {
                         return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
@@ -68,21 +69,25 @@ impl Registry {
                         force_array_mt: false,
                     });
                 }
+                let is_top_message = mode == SchemaMode::Message;
                 Ok(match key {
-                    "role" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_role) => {
+                    "role" if is_top_message && str_val.is_some_and(mare_shared::wire_projection::is_protocol_role) => {
                         EntryAction::Preserve
                     }
                     "type" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_block_type) => {
                         EntryAction::Preserve
                     }
-                    "stop_reason" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_stop_reason) => {
+                    "stop_reason"
+                        if is_top_message
+                            && str_val.is_some_and(mare_shared::wire_projection::is_protocol_stop_reason) =>
+                    {
                         EntryAction::Preserve
                     }
                     "content" | "items" | "summary" | "citations" if is_array_like => {
-                        EntryAction::Walk { mode: SchemaMode::Message, force_array_mt: true }
+                        EntryAction::Walk { mode: SchemaMode::ContentBlock, force_array_mt: true }
                     }
                     "remote" | "source" | "cache_control" | "error_data" | "usage" | "citations" if is_container => {
-                        EntryAction::Walk { mode: SchemaMode::Message, force_array_mt: false }
+                        EntryAction::Walk { mode: SchemaMode::ContentBlock, force_array_mt: false }
                     }
                     _ => EntryAction::Walk { mode: SchemaMode::FreeformWithProjectedRefs, force_array_mt: false },
                 })
@@ -154,7 +159,7 @@ impl Registry {
         let is_container = matches!(value, Value::Table(_));
         let is_array_like = match value {
             Value::Table(inner)
-                if mode == SchemaMode::Message
+                if matches!(mode, SchemaMode::Message | SchemaMode::ContentBlock)
                     && matches!(key_str.as_ref(), "content" | "items" | "summary" | "citations") =>
             {
                 is_array_like_table(lua, inner)?
