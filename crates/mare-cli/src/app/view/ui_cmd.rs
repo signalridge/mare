@@ -3,6 +3,20 @@
 use crate::app::*;
 
 impl App {
+    /// Finalize a live block's completion state and flush its streaming Markdown renderer.
+    pub(in crate::app) fn finish_block(b: &mut Block) {
+        b.finished = true;
+        b.ended.get_or_insert_with(Instant::now);
+        if let Some(md) = b.md.as_mut() {
+            md.set_finished(true);
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn block_ended(b: &Block) -> bool {
+        b.ended.is_some()
+    }
+
     pub(in crate::app) fn emit_layout_changed(&self, tasks_budget: Option<usize>) {
         let mut below = serde_json::Map::new();
         below.insert(
@@ -221,11 +235,7 @@ impl App {
             }
             UiCmd::BlockFinish { id } => {
                 if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.id == id) {
-                    b.finished = true;
-                    b.ended.get_or_insert_with(Instant::now);
-                    if let Some(md) = b.md.as_mut() {
-                        md.set_finished(true);
-                    }
+                    Self::finish_block(b);
                 }
             }
             UiCmd::BlockRemove { id } => {

@@ -10,3 +10,6 @@
 
 # synced by `just eval-sync` / `evals/run.py` from `evals/lib/mare_log.py`
 /evals/tasks/*/tests/mare_log.py
+
+# pending insta snapshot review files
+*.snap.new

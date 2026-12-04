@@ -8684,3 +8684,263 @@ async fn clone_command_preserves_invalid_arguments_containing_no_recorded_comple
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_session_close_drops_host_and_kernel_while_connection_stays_open() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, dir1, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+            let dir2 = tempfile::tempdir().unwrap();
+
+            // 1) Create s2, seed a turn so it is persisted, attach/subscribe, switch away to s1, and close s2.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session.create",
+                    "params": { "cwd": dir2.path().to_string_lossy() }
+                }),
+            )
+            .await;
+            let c2 = read_reply(&mut cr, 2).await;
+            assert!(c2.get("error").is_none(), "{c2}");
+            let s2 = c2["result"]["session_id"].as_str().unwrap().to_string();
+
+            assert!(prompt_and_wait(&mut cr, &mut cw, 20, &s2, json!("persist s2")).await.get("error").is_none());
+
+            let weak_created_host = Arc::downgrade(&rpc.manager.session(&s2).unwrap().host);
+            let weak_created_kernel = rpc.manager.session(&s2).unwrap().host.kernel.weak();
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"ui.attach","params":{"session_id":s2}})).await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{"session_id":s2}}))
+                .await;
+            assert!(read_reply(&mut cr, 4).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"ui.detach","params":{"session_id":s2}})).await;
+            assert!(read_reply(&mut cr, 5).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"ui.attach","params":{"session_id":s1}})).await;
+            assert!(read_reply(&mut cr, 6).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"events.subscribe","params":{"session_id":s1}}))
+                .await;
+            assert!(read_reply(&mut cr, 7).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":8,"method":"session.close","params":{"session_id":s2,"if_unused":true}}),
+            )
+            .await;
+            let close2 = read_reply(&mut cr, 8).await;
+            assert!(close2.get("error").is_none(), "{close2}");
+            assert_eq!(close2["result"]["closed"], json!(true), "{close2}");
+
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+
+            assert_eq!(
+                std::sync::Weak::strong_count(&weak_created_host),
+                0,
+                "created s2 Host strong ref leaked while connection stayed open (dir1={:?})",
+                dir1.path()
+            );
+            assert_eq!(
+                std::sync::Weak::strong_count(&weak_created_kernel),
+                0,
+                "created s2 KernelInner/Lua VM strong ref leaked while connection stayed open"
+            );
+
+            // 2) Reload s2 via `session.load`, visit/attach/subscribe, switch away, and close via `session.close`.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.load","params":{"session_id":s2}})).await;
+            let loaded2 = read_reply(&mut cr, 9).await;
+            assert!(loaded2.get("error").is_none(), "{loaded2}");
+            let weak_loaded_host = Arc::downgrade(&rpc.manager.session(&s2).unwrap().host);
+            let weak_loaded_kernel = rpc.manager.session(&s2).unwrap().host.kernel.weak();
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":10,"method":"ui.attach","params":{"session_id":s2}})).await;
+            assert!(read_reply(&mut cr, 10).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":11,"method":"events.subscribe","params":{"session_id":s2}}))
+                .await;
+            assert!(read_reply(&mut cr, 11).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":12,"method":"ui.detach","params":{"session_id":s2}})).await;
+            assert!(read_reply(&mut cr, 12).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":13,"method":"events.subscribe","params":{"session_id":s1}}))
+                .await;
+            assert!(read_reply(&mut cr, 13).await.get("error").is_none());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":14,"method":"session.close","params":{"session_id":s2,"if_unused":true}}),
+            )
+            .await;
+            let close_loaded = read_reply(&mut cr, 14).await;
+            assert!(close_loaded.get("error").is_none(), "{close_loaded}");
+            assert_eq!(close_loaded["result"]["closed"], json!(true), "{close_loaded}");
+
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::task::yield_now().await;
+
+            assert_eq!(
+                std::sync::Weak::strong_count(&weak_loaded_host),
+                0,
+                "loaded s2 Host strong ref leaked while connection stayed open"
+            );
+            assert_eq!(
+                std::sync::Weak::strong_count(&weak_loaded_kernel),
+                0,
+                "loaded s2 KernelInner/Lua VM strong ref leaked while connection stayed open"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn two_tabs_sequentially_detaching_and_switching_away_allows_if_unused_close() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr1, mut cw1, task1, s1) = setup_manager_rpc().await;
+
+            // Create a second session s2 for the tabs to switch to.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.create","params":{}})).await;
+            let c2 = read_reply(&mut cr1, 2).await;
+            assert!(c2["error"].is_null(), "{c2}");
+            let s2 = c2["result"]["session_id"].as_str().unwrap().to_string();
+
+            let spawn_tab = |rpc: &Rc<RpcRuntime>| {
+                let (c, s) = tokio::io::duplex(131072);
+                let (sr, sw) = tokio::io::split(s);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner { remote_admin: true },
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, cw) = tokio::io::split(c);
+                (task, BufReader::new(cr), cw)
+            };
+
+            let (task2, mut cr2, mut cw2) = spawn_tab(&rpc);
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true,"approvals":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 1).await["error"].is_null());
+
+            // Tab 1 and Tab 2 both attach UI & explicitly subscribe to shared session s1.
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"session_id":s1}}))
+                .await;
+            assert!(read_reply(&mut cr1, 3).await["error"].is_null());
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":4,"method":"ui.attach","params":{"session_id":s1,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 4).await["error"].is_null());
+
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s1}}))
+                .await;
+            assert!(read_reply(&mut cr2, 2).await["error"].is_null());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":3,"method":"ui.attach","params":{"session_id":s1,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 3).await["error"].is_null());
+
+            // Tab 1 leaves s1 cleanly (detaches UI + switches subscription/UI to s2).
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":5,"method":"ui.detach","params":{"session_id":s1}})).await;
+            assert!(read_reply(&mut cr1, 5).await["error"].is_null());
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":6,"method":"events.subscribe","params":{"session_id":s2}}))
+                .await;
+            assert!(read_reply(&mut cr1, 6).await["error"].is_null());
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":7,"method":"ui.attach","params":{"session_id":s2,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 7).await["error"].is_null());
+
+            // While Tab 2 is still on s1, `session.close({ if_unused: true })` from Tab 1 keeps s1 open.
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":8,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let still_in_use = read_reply(&mut cr1, 8).await;
+            assert_eq!(still_in_use["result"], json!({ "closed": false, "reason": "in_use" }), "{still_in_use}");
+
+            // Now Tab 2 also detaches UI and switches to s2, then closes s1 with `if_unused: true`:
+            // Tab 1's prior detach + subscription replacement MUST NOT leave stale state keeping s1 open.
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":4,"method":"ui.detach","params":{"session_id":s1}})).await;
+            assert!(read_reply(&mut cr2, 4).await["error"].is_null());
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":5,"method":"events.subscribe","params":{"session_id":s2}}))
+                .await;
+            assert!(read_reply(&mut cr2, 5).await["error"].is_null());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":6,"method":"ui.attach","params":{"session_id":s2,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 6).await["error"].is_null());
+
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":7,"method":"session.close","params":{"session_id":s1,"if_unused":true}}),
+            )
+            .await;
+            let closed_s1 = read_reply(&mut cr2, 7).await;
+            assert!(closed_s1["error"].is_null(), "{closed_s1}");
+            assert_eq!(closed_s1["result"], json!({ "closed": true }), "{closed_s1}");
+            assert!(rpc.manager.session(&s1).is_err(), "shared s1 must close once both tabs leave");
+
+            // Also verify reverse case: a tab keeping passive AnswererSlot on s2 after `ui.detach(s2)` +
+            // `events.subscribe` away must not block another tab from closing s2 with `if_unused: true`.
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":8,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":true,"approvals":true,"elicitation":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 8).await["error"].is_null());
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            assert!(rt2.host.answerer.holder().is_some(), "Tab 2 keeps passive AnswererSlot on s2 for approvals");
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":9,"method":"session.create","params":{}})).await;
+            let c3 = read_reply(&mut cr1, 9).await;
+            assert!(c3["error"].is_null(), "{c3}");
+            let s3 = c3["result"]["session_id"].as_str().unwrap().to_string();
+
+            // Both tabs detach/switch away from s2 to s3.
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":9,"method":"ui.detach","params":{"session_id":s2}})).await;
+            assert!(read_reply(&mut cr2, 9).await["error"].is_null());
+            rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":10,"method":"events.subscribe","params":{"session_id":s3}}))
+                .await;
+            assert!(read_reply(&mut cr2, 10).await["error"].is_null());
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":10,"method":"ui.detach","params":{"session_id":s2}})).await;
+            assert!(read_reply(&mut cr1, 10).await["error"].is_null());
+            rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":11,"method":"events.subscribe","params":{"session_id":s3}}))
+                .await;
+            assert!(read_reply(&mut cr1, 11).await["error"].is_null());
+
+            rpc_send(
+                &mut cw1,
+                json!({"jsonrpc":"2.0","id":12,"method":"session.close","params":{"session_id":s2,"if_unused":true}}),
+            )
+            .await;
+            let closed_s2 = read_reply(&mut cr1, 12).await;
+            assert!(closed_s2["error"].is_null(), "{closed_s2}");
+            assert_eq!(closed_s2["result"], json!({ "closed": true }), "{closed_s2}");
+            assert!(rpc.manager.session(&s2).is_err(), "s2 must close even if Tab 2 kept passive AnswererSlot");
+
+            drop((cw2, cr2, cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

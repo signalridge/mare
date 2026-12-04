@@ -304,7 +304,12 @@ impl OrchestratorExt for RpcSessionExt {
             if caller_conn_id == Some(c.id) {
                 continue;
             }
-            if host.shell.is_attached(c.id) || host.answerer.is_holder(c.id) {
+            let host_key = Arc::as_ptr(host) as usize;
+            let actively_answering_ui = host.answerer.is_holder(c.id)
+                && host.answerer.has_saved_ui(c.id)
+                && !c.ui_revoked_on(host_key)
+                && host.shell.is_responder(c.id);
+            if host.shell.is_attached(c.id) || actively_answering_ui {
                 return true;
             }
             if c.subscriptions.borrow().contains_key(session_id)

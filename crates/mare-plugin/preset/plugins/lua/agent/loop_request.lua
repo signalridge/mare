@@ -493,8 +493,11 @@ return function(D)
 			end
 		end
 		local function sink(ev)
-			D.activity.delta(ev)
 			local t = ev.type
+			if (t == "text_delta" or t == "reasoning_delta") and (ev.delta == nil or ev.delta == "") then
+				return
+			end
+			D.activity.delta(ev)
 			if t == "text_delta" or t == "reasoning_delta" or t == "tool_call_delta" then
 				local delta = ev.delta or ""
 				if not native:append(t, ev.tool_call_id, delta) then

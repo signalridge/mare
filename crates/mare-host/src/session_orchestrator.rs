@@ -660,13 +660,139 @@ fn detach_runtime_host(runtime: Rc<SessionRuntime>) -> Arc<Host> {
     host
 }
 
-async fn abort_and_shutdown(host: &Host) -> ShutdownReport {
+fn clear_lua_table(tbl: &mlua::Table) {
+    let _ = tbl.clear();
+}
+
+/// Break strong reference cycles between [`mare_kernel::Kernel`] (`Arc<KernelInner>`) and its
+/// owned `mlua::Lua` VM once [`Host::shutdown_report`] has completed and no further Lua code will
+/// execute on this host. Without this, closures captured in `_G.mare`, `package.loaded`,
+/// `mare.core_handle`, and Cordis registry tables retain `Arc<KernelInner>` indefinitely,
+/// keeping the entire per-session Lua VM and plugin graph (~33 MB) allocated after `session.close`.
+pub fn teardown_closed_host_lua(host: &Host) {
+    let lua = host.lua();
+    let globals = lua.globals();
+    if let Ok(Some(package)) = globals.get::<Option<mlua::Table>>("package")
+        && let Ok(Some(loaded)) = package.get::<Option<mlua::Table>>("loaded")
+    {
+        clear_lua_table(&loaded);
+    }
+    if let Ok(Some(mare)) = globals.get::<Option<mlua::Table>>("mare") {
+        for pair in mare.pairs::<mlua::Value, mlua::Value>() {
+            if let Ok((_, mlua::Value::Table(sub))) = pair {
+                clear_lua_table(&sub);
+            }
+        }
+        clear_lua_table(&mare);
+    }
+    // Preserve pure Lua stdlib globals (`error`, `pcall`, `table`, etc.) so any coroutine already
+    // unwinding across a Host close boundary does not hit nil-global crashes (e.g. `boot.lua:70`),
+    // while removing `mare`, `package`, and all plugin/test globals that retain VM state.
+    const STDLIB_GLOBALS: &[&str] = &[
+        "_VERSION",
+        "assert",
+        "collectgarbage",
+        "coroutine",
+        "error",
+        "getmetatable",
+        "ipairs",
+        "math",
+        "next",
+        "pairs",
+        "pcall",
+        "print",
+        "rawequal",
+        "rawget",
+        "rawlen",
+        "rawset",
+        "select",
+        "setmetatable",
+        "string",
+        "table",
+        "tonumber",
+        "tostring",
+        "type",
+        "utf8",
+        "warn",
+        "xpcall",
+    ];
+    let non_stdlib_keys: Vec<mlua::Value> = globals
+        .pairs::<mlua::Value, mlua::Value>()
+        .flatten()
+        .filter_map(|(k, _)| match &k {
+            mlua::Value::String(s) if s.to_str().is_ok_and(|name| STDLIB_GLOBALS.contains(&&*name)) => None,
+            _ => Some(k),
+        })
+        .collect();
+    for k in non_stdlib_keys {
+        let _ = globals.raw_set(k, mlua::Value::Nil);
+    }
+
+    if let Ok(Some(core)) = mare_shared::lua::core::get(lua) {
+        for ns in ["config", "keymap", "ui"] {
+            if let Ok(Some(sub)) = core.raw_get::<Option<mlua::Table>>(ns) {
+                clear_lua_table(&sub);
+            }
+        }
+        clear_lua_table(&core);
+    }
+
+    const NAMED_KEYS: &[&str] = &[
+        "mare.core_handle",
+        "mare.cordis_boot",
+        "mare.subagent_table",
+        "mare.host_methods",
+        "mare.top_level_guard",
+        "mare.purge_cancelled_leases",
+        "mare.after_builtins_started",
+        "mare.after_kernel_reload",
+        "mare.rpc_registration_ctx",
+        "mare.service_export_receiver",
+        "mare.forward_callable",
+        "mare.policy.points",
+        "mare.policy.rewrite_points",
+        "mare.policy.lists",
+        "mare.lua_cov_target",
+        "mare.cov_call_wrapper",
+        "mare.lua_api.manifest",
+        "mare.tool_schema_markers",
+        "mare.config_fns",
+        "mare.rows",
+        "mare.empty_row_config",
+        "mare.service_base",
+        "mare.EventEnvelope.mt",
+        "mare.exec_ctx",
+        "mare.exec_ctx.yield_dispatch",
+        "mare.exec_ctx.await_yield",
+        "mare.completion_callbacks",
+        "mare_test_runner",
+    ];
+    for key in NAMED_KEYS {
+        if let Ok(mlua::Value::Table(tbl)) = lua.named_registry_value::<mlua::Value>(key) {
+            clear_lua_table(&tbl);
+        }
+        let _ = lua.unset_named_registry_value(key);
+    }
+    lua.expire_registry_values();
+    let _ = lua.gc_collect();
+    lua.expire_registry_values();
+    let _ = lua.gc_collect();
+}
+
+async fn abort_and_shutdown_inner(host: &Host, teardown_lua: bool) -> ShutdownReport {
     let abort_timed_out = tokio::time::timeout(host.shutdown_grace(), host.abort()).await.is_err();
     let mut report = host.shutdown_report().await;
     if abort_timed_out && !report.unconfirmed_tasks.contains(&"abort") {
         report.unconfirmed_tasks.push("abort");
     }
+    if teardown_lua {
+        teardown_closed_host_lua(host);
+    }
     report
+}
+
+async fn abort_and_shutdown(host: &Host) -> ShutdownReport {
+    abort_and_shutdown_inner(host, true).await
 }
 
 /// Per-session shutdown result collected by [`SessionOrchestrator::shutdown_all_report`].
@@ -1238,6 +1364,7 @@ impl SessionOrchestrator {
     ) -> Result<Rc<SessionRuntime>, SessionError> {
         if self.shutting_down.get() {
             host.shutdown().await;
+            teardown_closed_host_lua(&host);
             return Err(SessionError::ShuttingDown);
         }
         if expected_session_id.is_some()
@@ -1245,12 +1372,14 @@ impl SessionOrchestrator {
         {
             let code = host_session_info_field(&host, "resume_error_code").await;
             host.shutdown().await;
+            teardown_closed_host_lua(&host);
             return Err(SessionError::ResumeFailed { code, message: err });
         }
         let actual = host_session_id(&host).await;
         let session_id = match (expected_session_id, actual) {
             (Some(expected), Some(actual_id)) if actual_id != expected => {
                 host.shutdown().await;
+                teardown_closed_host_lua(&host);
                 return Err(SessionError::SessionIdMismatch {
                     expected: expected.to_string(),
                     actual: Some(actual_id),
@@ -1258,6 +1387,7 @@ impl SessionOrchestrator {
             }
             (Some(expected), None) => {
                 host.shutdown().await;
+                teardown_closed_host_lua(&host);
                 return Err(SessionError::SessionIdMismatch { expected: expected.to_string(), actual: None });
             }
             (_, Some(id)) => id,
@@ -1268,6 +1398,7 @@ impl SessionOrchestrator {
             }
             (None, None) => {
                 host.shutdown().await;
+                teardown_closed_host_lua(&host);
                 return Err(SessionError::MissingSessionId);
             }
         };
@@ -1542,6 +1673,14 @@ impl SessionOrchestrator {
     /// Close only `session_id` synchronously (waits for `abort` + `shutdown_report`), keeping the
     /// session marked `closing` for the full `.await` duration.
     pub async fn close_session(self: &Rc<Self>, session_id: &str) -> Result<ShutdownReport, SessionError> {
+        self.close_session_inner(session_id, false).await
+    }
+
+    async fn close_session_inner(
+        self: &Rc<Self>,
+        session_id: &str,
+        defer_lua_teardown: bool,
+    ) -> Result<ShutdownReport, SessionError> {
         let runtime = self.remove_for_close(session_id)?;
         let (done_tx, _) = watch::channel(false);
         let latest_report = Rc::new(RefCell::new(None));
@@ -1551,7 +1690,13 @@ impl SessionOrchestrator {
         );
         let _closing_guard = ClosingGuard { orch: Rc::downgrade(self), sid: session_id.to_string(), done: done_tx };
         let host = detach_runtime_host(runtime);
-        let report = abort_and_shutdown(&host).await;
+        let report = abort_and_shutdown_inner(&host, !defer_lua_teardown).await;
+        if defer_lua_teardown {
+            let teardown_host = Arc::clone(&host);
+            tokio::task::spawn_local(async move {
+                teardown_closed_host_lua(&teardown_host);
+            });
+        }
         *latest_report.borrow_mut() = Some(report.clone());
         Ok(report)
     }
@@ -1583,6 +1728,7 @@ impl SessionOrchestrator {
         let handle = tokio::task::spawn_local(async move {
             let _closing_guard = ClosingGuard { orch: weak, sid: sid.clone(), done: guard_done };
             let abort_timed_out = tokio::time::timeout(host.shutdown_grace(), host.abort()).await.is_err();
+            let retry_sid = sid.clone();
             let outcome = close_with_retry(
                 retry_until_confirmed,
                 DEFAULT_CLOSE_MAX_RETRIES,
@@ -1590,7 +1736,7 @@ impl SessionOrchestrator {
                 shutdown_cancel,
                 || {
                     let host = host.clone();
-                    let sid = sid.clone();
+                    let sid = retry_sid.clone();
                     let report_slot = Rc::clone(&report_slot);
                     async move {
                         let mut report = host.shutdown_report().await;
@@ -1612,6 +1758,7 @@ impl SessionOrchestrator {
                 || {},
             )
             .await;
+            teardown_closed_host_lua(&host);
             if retry_until_confirmed && !outcome.confirmed {
                 tracing::warn!(
                     session_id = %sid,
@@ -1689,7 +1836,13 @@ impl SessionOrchestrator {
             self.workspaces.detach(&runtime.workspace, &session_id);
             let host = detach_runtime_host(runtime);
             let handle = tokio::task::spawn_local(async move {
-                if abort_first { abort_and_shutdown(&host).await } else { host.shutdown_report().await }
+                if abort_first {
+                    abort_and_shutdown(&host).await
+                } else {
+                    let report = host.shutdown_report().await;
+                    teardown_closed_host_lua(&host);
+                    report
+                }
             });
             tasks.push((session_id, handle));
         }
@@ -2421,8 +2574,8 @@ impl SessionOrchestrator {
                 Err(err) => return Err(OrchestratorError::from_session_error(err)),
             }
         }
-        let closing_self = !mare_kernel::is_direct_host_export_call(anchor.kernel.id())
-            && self.session(&target_sid).is_ok_and(|rt| Arc::ptr_eq(&rt.host, anchor));
+        let on_anchor_host = self.session(&target_sid).is_ok_and(|rt| Arc::ptr_eq(&rt.host, anchor));
+        let closing_self = !mare_kernel::is_direct_host_export_call(anchor.kernel.id()) && on_anchor_host;
         mare_kernel::mark_host_service_call_committed(anchor.kernel.id());
         let close_result = if closing_self {
             // Avoid self-deadlock or mid-shutdown cancellation when Lua inside this session (either
@@ -2430,7 +2583,7 @@ impl SessionOrchestrator {
             // detach the session now and shut down the host asynchronously after returning.
             self.begin_close(&target_sid, false, |_| {})
         } else {
-            match self.close_session(&target_sid).await {
+            match self.close_session_inner(&target_sid, on_anchor_host).await {
                 Ok(_) => Ok(()),
                 Err(SessionError::Closing(_)) => {
                     self.wait_closing(&target_sid).await;
@@ -4326,6 +4479,32 @@ mod tests {
                 let _ = std::fs::remove_file(mare_store::lock_path(&path_out));
                 let _ = std::fs::remove_dir_all(&dir_in);
                 let _ = std::fs::remove_dir_all(&dir_out);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn close_session_drops_host_and_kernel_lua_vm() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let dir = std::env::temp_dir().join(format!("mare-orch-drop-{ts}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let orch = SessionOrchestrator::new_multi();
+                let rt = orch.create_session(test_opts(dir.clone())).await.unwrap();
+                let sid = rt.session_id.clone();
+                let weak_host = Arc::downgrade(&rt.host);
+                let weak_kernel = rt.host.kernel.weak();
+                drop(rt);
+                orch.close_session(&sid).await.unwrap();
+                tokio::task::yield_now().await;
+                assert_eq!(ArcWeak::strong_count(&weak_host), 0, "Host strong ref leaked after close_session");
+                assert_eq!(
+                    ArcWeak::strong_count(&weak_kernel),
+                    0,
+                    "KernelInner/Lua VM strong ref leaked after close_session"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
             })
             .await;
     }

@@ -781,7 +781,10 @@ local function agent_prompt(s, _, _, raw_input, opts)
 			fail_settled("busy", "agent is busy")
 		end
 		if not s.A.busy and compacting(s) then
-			fail_settled("busy", "compaction in progress; retry")
+			fail_settled(
+				"busy",
+				"Cannot send message while compaction in progress; please wait until compaction finishes and try again."
+			)
 		end
 		if opts.output_schema ~= nil then
 			fail_settled(
@@ -825,7 +828,10 @@ local function agent_prompt(s, _, _, raw_input, opts)
 		session_op = nil
 	end
 	if compacting(s) then
-		fail_settled("busy", "compaction in progress; retry")
+		fail_settled(
+			"busy",
+			"Cannot send message while compaction in progress; please wait until compaction finishes and try again."
+		)
 	end
 	if when_busy == "reject" then
 		local _, _, ready_err = writable_session_state(s, false, true)
@@ -895,7 +901,10 @@ local function agent_continue(s, self, caller, opts)
 		lib.fail("busy", "agent is busy")
 	end
 	if compacting(s) then
-		lib.fail("busy", "compaction in progress; retry")
+		lib.fail(
+			"busy",
+			"Cannot continue turn while compaction in progress; please wait until compaction finishes and try again."
+		)
 	end
 	local run_opts = table.copy(opts)
 	if not self.interrupted(self, caller) then

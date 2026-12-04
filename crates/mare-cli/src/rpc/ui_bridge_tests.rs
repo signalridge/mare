@@ -5966,3 +5966,90 @@ async fn revoked_ui_attach_wakes_parked_request_on_sibling_session_immediately()
         })
         .await;
 }
+
+#[tokio::test]
+async fn tasks_cancel_confirm_dialog_shows_task_name_aligns_buttons_and_auto_dismisses_on_finish() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            let rt = rpc.manager.session(&sid).unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await["error"].is_null());
+            *rt.host.ui.transcript_view_id.write().unwrap() = Some("task:t-dlg".to_string());
+
+            // Register a cancellable task and invoke `tasks.cancel` on the open view, keeping `ui.select` open.
+            let tasks_svc = rt.host.service_table("tasks").expect("tasks service required");
+            rt.host.lua().globals().set("TEST_TASKS", tasks_svc).unwrap();
+            let cancel_fut = {
+                let host = rt.host.clone();
+                tokio::task::spawn_local(async move {
+                    host.lua()
+                        .load(
+                            r#"
+                            TEST_TASKS:register({
+                                task_id = "t-dlg",
+                                kind = "workflow",
+                                label = "deploy-check",
+                                callbacks = { cancel = function() end },
+                            })
+                            assert(TEST_TASKS:open_task("t-dlg"), "open_task must open task view")
+                            return mare.keymap.invoke("tasks.cancel", { context = "transcript" }) == true
+                            "#,
+                        )
+                        .eval_async::<bool>()
+                        .await
+                })
+            };
+
+            let mut cancel_fut = std::pin::pin!(cancel_fut);
+            let mut seen = Vec::new();
+            let req = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    tokio::select! {
+                        res = &mut cancel_fut => {
+                            panic!("cancel_fut ended before opening confirm dialog: {res:?}; seen RPC messages: {seen:?}");
+                        }
+                        m = rpc_read(&mut cr) => {
+                            if m["method"] == "ui.select" {
+                                break m;
+                            }
+                            seen.push(m);
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("tasks:cancel must open confirm dialog via ui.select; seen RPC messages: {seen:?}"));
+            assert_eq!(req["params"]["kind"], "confirm", "{req}");
+            let title = req["params"]["title"].as_str().unwrap_or("");
+            assert!(title.contains("Cancel task?"), "confirm title must keep Cancel task?: {req}");
+            assert!(title.contains("deploy-check"), "confirm title must include task name: {req}");
+            assert_eq!(req["params"]["items"][0]["label"], "Yes", "{req}");
+            assert_eq!(req["params"]["items"][1]["label"], "No", "{req}");
+
+            // Finish the task while the confirm dialog is open: dialog MUST auto-dismiss automatically.
+            rt.host.lua().load(r#"TEST_TASKS:finish("t-dlg", "completed")"#).exec().unwrap();
+
+            let cancelled_note = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let m = rpc_read(&mut cr).await;
+                    if m["method"] == "$/cancel_request" && m["params"]["id"] == req["id"] {
+                        break m;
+                    }
+                }
+            })
+            .await
+            .expect("finishing task must automatically cancel open confirm dialog");
+            assert_eq!(cancelled_note["params"]["id"], req["id"]);
+            assert!(cancel_fut.await.unwrap().unwrap());
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

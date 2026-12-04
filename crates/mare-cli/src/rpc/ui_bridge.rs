@@ -293,6 +293,24 @@ pub(super) async fn handle_ui_detach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
         return Err(denied("not authorized to detach UI"));
     }
     detach_from_runtime(conn, &rt).await;
+    conn.explicit_sessions.borrow_mut().remove(&rt.session_id);
+    if !conn.default_subscribe_all.get() {
+        let mut removed = false;
+        {
+            let mut subs = conn.subscriptions.borrow_mut();
+            subs.retain(|k, slot| {
+                let drop_slot = k == &rt.session_id || slot.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &rt.host));
+                if drop_slot {
+                    removed = true;
+                }
+                !drop_slot
+            });
+        }
+        if removed {
+            rt.host.kernel.taps_changed();
+            conn.sub_wake.notify_one();
+        }
+    }
     Ok(serde_json::to_value(proto::UiDetachResult { session_id: rt.session_id.clone() }).unwrap_or(J::Null))
 }
 

@@ -214,29 +214,20 @@ jobs:
             echo "${tools_dir}/bin"
           } >> "$GITHUB_PATH"
       - name: Check Lua public API
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          base=""
-          if [ -n "${PR_BASE_SHA:-}" ]; then
-            base=$(git merge-base "$PR_BASE_SHA" HEAD 2>/dev/null || printf '%s' "$PR_BASE_SHA")
-          elif mb=$(git merge-base origin/main HEAD 2>/dev/null || true) \
-            && [ -n "$mb" ] && [ "$mb" != "$(git rev-parse HEAD)" ]; then
-            base="$mb"
-          elif prev=$(git rev-parse --verify HEAD~1 2>/dev/null); then
-            base="$prev"
-          else
-            base=$(git rev-parse HEAD)
-          fi
           python3 scripts/check_lua_public_api.py --self-test
-          python3 scripts/check_lua_public_api.py --base "$base"
+          python3 scripts/check_lua_public_api.py
 
   test-linux:
-    name: test (ubuntu-latest)
+    name: test (ubuntu-latest, shard ${{ matrix.shard }}/4)
     needs: [start, plan]
     if: needs.plan.outputs.run_linux == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust
@@ -258,22 +249,27 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
               fh.write("MARE_TMPDIR=" + p + "\n")
           PY
-      - run: python scripts/test_nextest_test_home.py
+      - if: matrix.shard == 1
+        run: python scripts/test_nextest_test_home.py
       - name: Run planned Linux tests
         shell: bash
         env:
           PLAN_PACKAGES_ARGS: ${{ needs.plan.outputs.linux_packages_args }}
           PLAN_FILTER: ${{ needs.plan.outputs.linux_filter }}
+          SHARD: ${{ matrix.shard }}
           NEXTEST_TEST_THREADS: '4'
         run: |
           set -euo pipefail
           read -r -a pkg_args <<< "${PLAN_PACKAGES_ARGS}"
-          args=("${pkg_args[@]}" --profile ci)
+          args=("${pkg_args[@]}" --profile ci --partition "count:${SHARD}/4")
+          if [ "${SHARD}" != "1" ]; then
+            args+=(--no-tests=pass)
+          fi
           if [ -n "${PLAN_FILTER}" ]; then
             args+=(-E "${PLAN_FILTER}")
           fi
           cargo nextest run "${args[@]}"
-      - if: needs.plan.outputs.linux_doctests == 'true'
+      - if: matrix.shard == 1 && needs.plan.outputs.linux_doctests == 'true'
         run: python scripts/nextest_test_home.py --doc
       - name: Remove the private test parent
         if: always()

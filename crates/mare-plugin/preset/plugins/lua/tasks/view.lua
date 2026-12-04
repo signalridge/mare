@@ -11,6 +11,30 @@ return function(ctx, store, svc)
 	local submitted_revisions_by_view = {} -- view_id -> last accepted/inflight draft revision (retained until failure or editor clears/edits)
 	local seen_lagged = {}
 	local close_reader, draw_view
+	local open_confirm = nil -- { task_id, token, handle? }
+
+	local function close_open_confirm(task_id)
+		local cur_confirm = open_confirm
+		if not cur_confirm then
+			return
+		end
+		if task_id ~= nil and cur_confirm.task_id ~= task_id then
+			return
+		end
+		if task_id ~= nil then
+			local t = store.internal_get(task_id)
+			if t and not store.is_terminal(t.status) and store.can_cancel(t) then
+				return
+			end
+		end
+		open_confirm = nil
+		if cur_confirm.token and type(cur_confirm.token.cancel) == "function" then
+			pcall(cur_confirm.token.cancel, cur_confirm.token)
+		end
+		if cur_confirm.handle and type(cur_confirm.handle.close) == "function" then
+			pcall(cur_confirm.handle.close, cur_confirm.handle)
+		end
+	end
 
 	local parent_working_label = nil
 	local function parent_has_pending_turn()
@@ -773,17 +797,33 @@ return function(ctx, store, svc)
 			end
 			return true
 		end
+		local cancel_tok = mare.task and mare.task.token and mare.task.token() or nil
+		local confirm_state = { task_id = target_id, token = cancel_tok, handle = nil }
+		open_confirm = confirm_state
+		local task_kind = task.kind or "task"
+		local task_name = task.label or task.id
 		local pick = ui.select({
-			title = "Cancel task?",
+			title = ("Cancel task? Stop running %s %q"):format(task_kind, task_name),
 			kind = "confirm",
-			body = {
-				("Stop running %s %q?"):format(task.kind or "task", task.label or task.id),
-			},
+			accept_label = "stop",
 			items = {
-				{ label = "Cancel task", detail = "request cooperative stop" },
-				{ label = "Keep running", detail = "return without stopping" },
+				{ label = "Yes", detail = "request cooperative stop" },
+				{ label = "No", detail = "return without stopping" },
 			},
+			cancel = cancel_tok,
+			on_open = function(sel)
+				if open_confirm == confirm_state then
+					confirm_state.handle = sel
+					local latest = store.internal_get(target_id)
+					if not latest or store.is_terminal(latest.status) or not store.can_cancel(latest) then
+						close_open_confirm(nil)
+					end
+				end
+			end,
 		})
+		if open_confirm == confirm_state then
+			open_confirm = nil
+		end
 		if pick ~= 1 then
 			return true
 		end
@@ -846,6 +886,7 @@ return function(ctx, store, svc)
 
 	local function reset_view_state()
 		session_gen = session_gen + 1
+		close_open_confirm(nil)
 		local v = M.current()
 		if v then
 			close_reader(v)
@@ -864,6 +905,9 @@ return function(ctx, store, svc)
 			reset_view_state()
 			return
 		end
+		if open_confirm then
+			close_open_confirm(open_confirm.task_id)
+		end
 		local v = M.current()
 		if not v then
 			return
@@ -879,6 +923,9 @@ return function(ctx, store, svc)
 	end)
 
 	store.on_redraw(function(ev)
+		if open_confirm then
+			close_open_confirm(open_confirm.task_id)
+		end
 		if
 			type(ev) == "table"
 			and (ev.reason == "approval" or ev.reason == "approval_queue" or ev.reason == "approval_decided")
@@ -896,6 +943,7 @@ return function(ctx, store, svc)
 
 	ctx:effect(function()
 		return function()
+			close_open_confirm(nil)
 			if active_view then
 				close_reader(active_view)
 				active_view = nil
