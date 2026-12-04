@@ -1,6 +1,6 @@
 //! Lua value walking for projection, bounded lossy/preserving copies, and marker inspection.
 use mare_shared::lua::reg;
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, LuaSerdeExt, Table, Value};
 use std::collections::HashSet;
 
 use super::{PREFIX, Registry, error, registry_or_default};
@@ -21,7 +21,129 @@ pub(super) struct WalkState<'a> {
     pub(super) invalid: InvalidUtf8<'a>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SchemaMode {
+    Generic,
+    Message,
+    JournalEntry,
+    FreeformWithProjectedRefs,
+}
+
+pub(super) enum EntryAction {
+    Preserve,
+    Walk(SchemaMode),
+}
+
 impl Registry {
+    /// Classify a string-keyed field under `mode` for both Lua table walking and JSON projection.
+    pub(super) fn classify_schema_field(
+        &self,
+        mode: SchemaMode,
+        key: &str,
+        str_val: Option<&str>,
+        is_container: bool,
+        is_array_like: bool,
+    ) -> mlua::Result<EntryAction> {
+        match mode {
+            SchemaMode::Generic => {
+                if key.contains(PREFIX) || self.project(key) != key {
+                    return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
+                }
+                Ok(EntryAction::Walk(SchemaMode::Generic))
+            }
+            SchemaMode::FreeformWithProjectedRefs => {
+                if !self.is_valid_freeform_key(key) {
+                    return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
+                }
+                Ok(EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs))
+            }
+            SchemaMode::Message => {
+                if !mare_shared::wire_projection::is_message_schema_key(key) {
+                    if !self.is_valid_freeform_key(key) {
+                        return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
+                    }
+                    return Ok(EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs));
+                }
+                Ok(match key {
+                    "role" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_role) => {
+                        EntryAction::Preserve
+                    }
+                    "type" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_block_type) => {
+                        EntryAction::Preserve
+                    }
+                    "content" | "items" | "summary" if is_array_like => EntryAction::Walk(SchemaMode::Message),
+                    "remote" | "source" | "cache_control" | "error_data" | "usage" | "citations" if is_container => {
+                        EntryAction::Walk(SchemaMode::Message)
+                    }
+                    _ => EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs),
+                })
+            }
+            SchemaMode::JournalEntry => {
+                if !mare_shared::wire_projection::is_journal_entry_schema_key(key) {
+                    if !self.is_valid_freeform_key(key) {
+                        return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
+                    }
+                    return Ok(EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs));
+                }
+                Ok(match key {
+                    "type" if str_val.is_some_and(mare_shared::wire_projection::is_journal_entry_type) => {
+                        EntryAction::Preserve
+                    }
+                    "state" if str_val.is_some_and(mare_shared::wire_projection::is_journal_state_value) => {
+                        EntryAction::Preserve
+                    }
+                    "message" if is_container => EntryAction::Walk(SchemaMode::Message),
+                    _ => EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs),
+                })
+            }
+        }
+    }
+}
+
+fn is_array_like_table(lua: &Lua, t: &Table) -> mlua::Result<bool> {
+    if t.is_empty() {
+        return Ok(true);
+    }
+    if t.raw_len() == 0 && !t.metatable().is_some_and(|mt| mt == lua.array_metatable()) {
+        return Ok(false);
+    }
+    for pair in t.pairs::<Value, Value>() {
+        let (k, _) = pair?;
+        if !matches!(k, Value::Integer(i) if i > 0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+impl Registry {
+    fn classify_table_entry(
+        &self,
+        lua: &Lua,
+        key: &Value,
+        value: &Value,
+        mode: SchemaMode,
+    ) -> mlua::Result<EntryAction> {
+        let Value::String(s) = key else {
+            return Ok(EntryAction::Walk(mode));
+        };
+        let key_str = s.to_str().map_err(|_| error("PROJECTION_INVALID: expected UTF-8 key"))?;
+        let str_val = match value {
+            Value::String(vs) => vs.to_str().ok(),
+            _ => None,
+        };
+        let is_container = matches!(value, Value::Table(_));
+        let is_array_like = match value {
+            Value::Table(inner)
+                if mode == SchemaMode::Message && matches!(key_str.as_ref(), "content" | "items" | "summary") =>
+            {
+                is_array_like_table(lua, inner)?
+            }
+            _ => false,
+        };
+        self.classify_schema_field(mode, &key_str, str_val.as_deref(), is_container, is_array_like)
+    }
+
     pub(super) fn walk(
         &self,
         lua: &Lua,
@@ -29,6 +151,18 @@ impl Registry {
         restore: bool,
         depth: usize,
         state: &mut WalkState<'_>,
+    ) -> mlua::Result<Value> {
+        self.walk_mode(lua, v, restore, depth, state, SchemaMode::Generic)
+    }
+
+    pub(super) fn walk_mode(
+        &self,
+        lua: &Lua,
+        v: Value,
+        restore: bool,
+        depth: usize,
+        state: &mut WalkState<'_>,
+        mode: SchemaMode,
     ) -> mlua::Result<Value> {
         if depth > 64 {
             return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
@@ -82,13 +216,22 @@ impl Registry {
                         return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
                     }
                     let (key, value) = pair?;
-                    if let Value::String(ref s) = key {
-                        let key = s.to_str().map_err(|_| error("PROJECTION_INVALID: expected UTF-8 key"))?;
-                        if key.contains(PREFIX) || self.project(&key) != key.as_ref() {
-                            return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
+                    let projected_val = match self.classify_table_entry(lua, &key, &value, mode)? {
+                        EntryAction::Preserve => {
+                            if depth + 1 > 64 {
+                                return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
+                            }
+                            if state.budget == 0 {
+                                return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
+                            }
+                            state.budget -= 1;
+                            value
                         }
-                    }
-                    copy.raw_set(key, self.walk(lua, value, restore, depth + 1, state)?)?;
+                        EntryAction::Walk(next_mode) => {
+                            self.walk_mode(lua, value, restore, depth + 1, state, next_mode)?
+                        }
+                    };
+                    copy.raw_set(key, projected_val)?;
                 }
                 state.seen.remove(&id);
                 copy.set_metatable(t.metatable())?;
@@ -100,10 +243,11 @@ impl Registry {
     }
 }
 
-/// Project a detached copy. Non-text userdata/functions remain opaque and are not inspected.
-pub fn project(lua: &Lua, value: Value) -> mlua::Result<Value> {
-    let Some(r) = registry_or_default(lua)? else {
-        return Ok(value);
+fn project_with_mode(lua: &Lua, value: Value, mode: SchemaMode) -> mlua::Result<Value> {
+    let r = match registry_or_default(lua)? {
+        Some(r) => r,
+        None if mode == SchemaMode::Generic => return Ok(value),
+        None => Registry::default(),
     };
     // Do not hold a Rust mutex across Lua allocation: GC may close a registration lease.
     let mut state = WalkState {
@@ -111,26 +255,49 @@ pub fn project(lua: &Lua, value: Value) -> mlua::Result<Value> {
         budget: mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
         invalid: InvalidUtf8::Reject,
     };
-    r.walk(lua, value, false, 0, &mut state)
+    r.walk_mode(lua, value, false, 0, &mut state, mode)
+}
+
+fn project_lossy_bounded_with_mode(
+    lua: &Lua,
+    value: Value,
+    max_nodes: usize,
+    mode: SchemaMode,
+) -> mlua::Result<(Value, bool)> {
+    let r = registry_or_default(lua)?.unwrap_or_default();
+    let mut lossy = false;
+    let mut state = WalkState { seen: HashSet::new(), budget: max_nodes, invalid: InvalidUtf8::Replace(&mut lossy) };
+    let projected = r.walk_mode(lua, value, false, 0, &mut state, mode)?;
+    Ok((projected, lossy))
+}
+
+fn project_preserving_bounded_with_mode(
+    lua: &Lua,
+    value: Value,
+    max_nodes: usize,
+    mode: SchemaMode,
+) -> mlua::Result<Value> {
+    let r = registry_or_default(lua)?.unwrap_or_default();
+    let mut state = WalkState { seen: HashSet::new(), budget: max_nodes, invalid: InvalidUtf8::Preserve };
+    r.walk_mode(lua, value, false, 0, &mut state, mode)
+}
+
+/// Project a detached copy. Non-text userdata/functions remain opaque and are not inspected.
+pub fn project(lua: &Lua, value: Value) -> mlua::Result<Value> {
+    project_with_mode(lua, value, SchemaMode::Generic)
 }
 
 /// Project a detached copy with an explicit node budget and optional lossy UTF-8 replacement
 /// for string values (keys still require valid UTF-8).
 pub fn project_lossy_bounded(lua: &Lua, value: Value, max_nodes: usize) -> mlua::Result<(Value, bool)> {
-    let r = registry_or_default(lua)?.unwrap_or_default();
-    let mut lossy = false;
-    let mut state = WalkState { seen: HashSet::new(), budget: max_nodes, invalid: InvalidUtf8::Replace(&mut lossy) };
-    let projected = r.walk(lua, value, false, 0, &mut state)?;
-    Ok((projected, lossy))
+    project_lossy_bounded_with_mode(lua, value, max_nodes, SchemaMode::Generic)
 }
 
 /// Project a detached copy with an explicit node budget, keeping non-UTF-8 string values
 /// byte-for-byte (registered values in their valid runs are still projected). Keys still
 /// require UTF-8. Session memory uses this: replacement happens only when a file is written.
 pub fn project_preserving_bounded(lua: &Lua, value: Value, max_nodes: usize) -> mlua::Result<Value> {
-    let r = registry_or_default(lua)?.unwrap_or_default();
-    let mut state = WalkState { seen: HashSet::new(), budget: max_nodes, invalid: InvalidUtf8::Preserve };
-    r.walk(lua, value, false, 0, &mut state)
+    project_preserving_bounded_with_mode(lua, value, max_nodes, SchemaMode::Generic)
 }
 
 pub(super) fn contains_marker(lua: &Lua, v: Value) -> mlua::Result<bool> {
@@ -167,15 +334,25 @@ pub(super) fn install(lua: &Lua, api: &Table) -> mlua::Result<()> {
         if lossy && preserve {
             return Err(error("PROJECTION_INVALID: lossy and preserve_invalid are exclusive"));
         }
+        let schema = match opts.as_ref().map(|t| t.get::<Value>("schema")).transpose()? {
+            None | Some(Value::Nil) => SchemaMode::Generic,
+            Some(Value::String(s)) => match s.to_str().ok().as_deref() {
+                Some("message") => SchemaMode::Message,
+                Some("journal_entry") => SchemaMode::JournalEntry,
+                _ => return Err(error("PROJECTION_INVALID: unknown projection schema")),
+            },
+            Some(_) => return Err(error("PROJECTION_INVALID: unknown projection schema")),
+        };
         if preserve {
-            let projected = project_preserving_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
+            let projected =
+                project_preserving_bounded_with_mode(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES, schema)?;
             Ok(mlua::MultiValue::from_vec(vec![projected]))
         } else if lossy {
             let (projected, was_lossy) =
-                project_lossy_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
+                project_lossy_bounded_with_mode(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES, schema)?;
             Ok(mlua::MultiValue::from_vec(vec![projected, Value::Boolean(was_lossy)]))
         } else {
-            Ok(mlua::MultiValue::from_vec(vec![project(lua, value)?]))
+            Ok(mlua::MultiValue::from_vec(vec![project_with_mode(lua, value, schema)?]))
         }
     })
 }

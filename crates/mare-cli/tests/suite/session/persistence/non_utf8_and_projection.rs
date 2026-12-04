@@ -177,3 +177,105 @@ async fn nested_tool_returning_non_utf8_bytes_is_recorded_before_the_next_nested
     })
     .await
 }
+
+#[tokio::test]
+async fn parent_session_persists_user_and_custom_messages_with_role_and_custom_registered_as_secrets() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            r#"
+            _G.KEEP_PARENT_ROLE = assert(mare.projection.register("role"))
+            _G.KEEP_PARENT_CUSTOM = assert(mare.projection.register("custom"))
+
+            local ok_user, err_user, eid_user = A:append({
+                role = "user",
+                content = { { type = "text", text = "parent user role and custom payload" } },
+            })
+            assert(ok_user == true and err_user == nil, "user append failed: " .. tostring(err_user))
+            assert(type(eid_user) == "string" and eid_user ~= "", "expected persisted user entry_id (saved == true)")
+
+            local ok_custom, err_custom, eid_custom = A:append({
+                role = "custom",
+                custom_type = "custom/note",
+                display = true,
+                content = { { type = "text", text = "parent custom role payload" } },
+            })
+            assert(ok_custom == true and err_custom == nil, "custom append failed: " .. tostring(err_custom))
+            assert(type(eid_custom) == "string" and eid_custom ~= "", "expected persisted custom entry_id (saved == true)")
+
+            assert(A:persist_error() == nil, "unexpected agent persist_error: " .. tostring(A:persist_error()))
+
+            -- Verify mare.Error metatable survives schema="message" projection in host VM.
+            local err_obj = mare.error("denied", "cannot access role or custom")
+            local proj_err = mare.projection.project(err_obj, { schema = "message" })
+            assert(getmetatable(proj_err) == getmetatable(err_obj), "mare.Error metatable must be preserved")
+            local err_str = tostring(proj_err)
+            assert(
+                err_str == ("denied: cannot access " .. _G.KEEP_PARENT_ROLE.reference .. " or " .. _G.KEEP_PARENT_CUSTOM.reference),
+                "unexpected tostring(proj_err): " .. err_str
+            )
+
+            return mare.json.encode({
+                path = S:info().path,
+                eid_user = eid_user,
+                eid_custom = eid_custom,
+                ref_role = _G.KEEP_PARENT_ROLE.reference,
+                ref_custom = _G.KEEP_PARENT_CUSTOM.reference,
+            })
+            "#,
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let path = out["path"].as_str().expect("parent session path must exist on disk");
+        let eid_user = out["eid_user"].as_str().unwrap();
+        let eid_custom = out["eid_custom"].as_str().unwrap();
+        let ref_role = out["ref_role"].as_str().unwrap();
+        let ref_custom = out["ref_custom"].as_str().unwrap();
+
+        let projector = mare_shared::wire_projection::hook(h.lua()).expect("wire projector installed");
+        let mut wire_custom = json!({
+            "role": "custom",
+            "custom_type": "custom/wire",
+            "content": [{ "type": "text", "text": "wire role and custom text" }]
+        });
+        projector.project_message_json(&mut wire_custom);
+        assert_eq!(wire_custom["role"], "custom", "WireProjector must preserve role='custom': {wire_custom}");
+        assert_eq!(wire_custom["custom_type"], format!("{ref_custom}/wire"));
+        assert_eq!(wire_custom["content"][0]["type"], "text");
+        assert_eq!(wire_custom["content"][0]["text"], format!("wire {ref_role} and {ref_custom} text"));
+
+        h.shutdown().await;
+
+        let entries = mare_store::read_entries(std::path::Path::new(path)).unwrap();
+        let user_entry = entries
+            .iter()
+            .find(|e| e["type"] == "message" && e["entry_id"] == eid_user)
+            .unwrap_or_else(|| panic!("missing persisted user message {eid_user} in {entries:?}"));
+        assert_eq!(user_entry["message"]["role"], "user", "disk user role must stay 'user': {user_entry}");
+        assert_eq!(user_entry["message"]["content"][0]["type"], "text");
+        assert_eq!(
+            user_entry["message"]["content"][0]["text"],
+            format!("parent user {ref_role} and {ref_custom} payload"),
+            "disk user content must project 'role' and 'custom': {user_entry}"
+        );
+
+        let custom_entry = entries
+            .iter()
+            .find(|e| e["type"] == "message" && e["entry_id"] == eid_custom)
+            .unwrap_or_else(|| panic!("missing persisted custom message {eid_custom} in {entries:?}"));
+        assert_eq!(custom_entry["message"]["role"], "custom", "disk custom role must stay 'custom': {custom_entry}");
+        assert_eq!(custom_entry["message"]["custom_type"], format!("{ref_custom}/note"));
+        assert_eq!(custom_entry["message"]["content"][0]["type"], "text");
+        assert_eq!(
+            custom_entry["message"]["content"][0]["text"],
+            format!("parent {ref_custom} {ref_role} payload"),
+            "disk custom content must project 'role' and 'custom': {custom_entry}"
+        );
+    })
+    .await
+}

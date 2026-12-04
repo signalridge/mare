@@ -457,3 +457,265 @@ fn child_inherits_parent_projections_read_only_and_chains_to_grandchild() {
     assert_eq!(g_projected, format!("val={reference}"));
     assert!(restore_json(&grandchild, serde_json::json!({ "value": reference }), 1).is_err());
 }
+
+#[test]
+fn schema_message_preserves_mare_error_metatable_and_validates_projected_keys() {
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    // Even when the registry is empty, fabricated [[mare-value:...]] keys must be rejected.
+    lua.load(
+        r#"
+        local p = mare.projection
+        local fabricated = "[[mare-value:00000000-0000-0000-0000-000000000000]]"
+        local ok_top, err_top = pcall(p.project, { role = "user", [fabricated] = "v" }, { schema = "message" })
+        assert(not ok_top and tostring(err_top):find("PROJECTION_INVALID", 1, true), tostring(err_top))
+        local ok_nested, err_nested = pcall(p.project, {
+            role = "user",
+            content = { { type = "tool_call", id = "1", name = "t", arguments = { nested = { [fabricated] = "v" } } } },
+        }, { schema = "message" })
+        assert(not ok_nested and tostring(err_nested):find("PROJECTION_INVALID", 1, true), tostring(err_nested))
+        local ok_bad_schema, err_bad_schema = pcall(p.project, {}, { schema = "unknown_schema" })
+        assert(not ok_bad_schema and tostring(err_bad_schema):find("PROJECTION_INVALID", 1, true), tostring(err_bad_schema))
+        local ok_bad_type, err_bad_type = pcall(p.project, {}, { schema = 123 })
+        assert(not ok_bad_type and tostring(err_bad_type):find("PROJECTION_INVALID", 1, true), tostring(err_bad_type))
+        "#,
+    )
+    .exec()
+    .unwrap();
+
+    // Register secrets matching mare.Error keys ("code", "message") plus payload secrets.
+    let (err_val, sec_ref): (Value, String) = lua
+        .load(
+            r#"
+            _G.L_CODE = mare.projection.register("code")
+            _G.L_MSG = mare.projection.register("message")
+            _G.L_SEC = mare.projection.register("SECRET_ERR_TOKEN")
+            _G.L_KEY = mare.projection.register("SECRET_MAP_KEY")
+            return _G.L_SEC, _G.L_KEY.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let _ = err_val;
+    let mare_err = mare_shared::lua_error::error_value(
+        &lua,
+        "denied",
+        "cannot access SECRET_ERR_TOKEN",
+        Value::Table({
+            let data = lua.create_table().unwrap();
+            data.set("detail", "SECRET_ERR_TOKEN").unwrap();
+            data
+        }),
+    )
+    .unwrap();
+    lua.globals().set("mare_err", mare_err).unwrap();
+
+    lua.load(format!(
+        r#"
+            local p = mare.projection
+            local proj_err = p.project(mare_err, {{ schema = "message" }})
+            assert(getmetatable(proj_err) == getmetatable(mare_err), "mare.Error metatable must be preserved")
+            local rendered = tostring(proj_err)
+            assert(not rendered:find("SECRET_ERR_TOKEN", 1, true), "secret leaked in tostring: " .. rendered)
+            assert(rendered == ("denied: cannot access " .. _G.L_SEC.reference), "unexpected tostring: " .. rendered)
+            assert(proj_err.data.detail == _G.L_SEC.reference)
+
+            local msg_ok = p.project({{
+                role = "custom",
+                custom_type = "note",
+                content = {{
+                    {{
+                        type = "tool_call",
+                        id = "c1",
+                        name = "tool",
+                        arguments = {{
+                            nested = {{
+                                [{sec_ref:?}] = "SECRET_MAP_KEY",
+                                ["prefix_" .. {sec_ref:?} .. "_suffix"] = "ok",
+                            }},
+                            arr = {{ {{ [{sec_ref:?}] = "SECRET_ERR_TOKEN" }} }},
+                        }},
+                    }},
+                }},
+            }}, {{ schema = "message" }})
+            assert(msg_ok.role == "custom")
+            assert(msg_ok.content[1].arguments.nested[{sec_ref:?}] == {sec_ref:?})
+            assert(msg_ok.content[1].arguments.arr[1][{sec_ref:?}] == _G.L_SEC.reference)
+
+            -- Fabricated reference must be rejected even when other secrets are registered.
+            local fabricated = "[[mare-value:00000000-0000-0000-0000-000000000000]]"
+            local ok_fab_nested = pcall(p.project, {{
+                role = "user",
+                content = {{ {{ type = "tool_call", id = "c2", name = "t", arguments = {{ nested = {{ [fabricated] = 1 }} }} }} }},
+            }}, {{ schema = "message" }})
+            assert(not ok_fab_nested, "fabricated ref inside arguments.nested must be rejected")
+
+            local ok_fab_top = pcall(p.project, {{ role = "user", [fabricated] = 1 }}, {{ schema = "message" }})
+            assert(not ok_fab_top, "fabricated ref at top-level message must be rejected")
+
+            -- Key combining valid ref with unprojected secret must also be rejected.
+            local ok_mixed = pcall(p.project, {{
+                role = "user",
+                content = {{ {{ type = "tool_call", id = "c3", name = "t", arguments = {{ nested = {{ ["SECRET_MAP_KEY_" .. {sec_ref:?}] = 1 }} }} }} }},
+            }}, {{ schema = "message" }})
+            assert(not ok_mixed, "unprojected secret segment in projected key must be rejected")
+
+            -- Retired tombstone references stay valid for projected keys while fabricated ones remain rejected.
+            _G.L_KEY:close()
+            local after_close = p.project({{
+                role = "user",
+                content = {{ {{ type = "tool_call", id = "c4", name = "t", arguments = {{ nested = {{ [{sec_ref:?}] = "ok" }} }} }} }},
+            }}, {{ schema = "message" }})
+            assert(after_close.content[1].arguments.nested[{sec_ref:?}] == "ok")
+            local ok_fab_after = pcall(p.project, {{
+                role = "user",
+                content = {{ {{ type = "tool_call", id = "c5", name = "t", arguments = {{ nested = {{ [fabricated] = 1 }} }} }} }},
+            }}, {{ schema = "message" }})
+            assert(not ok_fab_after)
+            "#
+        ),
+    )
+    .exec()
+    .unwrap();
+}
+
+#[test]
+fn schema_journal_entry_and_json_projector_preserve_protocol_fields_and_reject_fabricated_keys() {
+    let bare = Lua::new();
+    let empty_proj = JsonProjector::from_lua(&bare).unwrap();
+    let mut fabricated_empty = serde_json::json!({
+        "type": "custom",
+        "kind": "test/k",
+        "data": { "[[mare-value:00000000-0000-0000-0000-000000000000]]": 1 }
+    });
+    assert!(
+        empty_proj.project_journal_entry_checked(&mut fabricated_empty).is_err(),
+        "empty JsonProjector must still reject fabricated [[mare-value:...]] keys"
+    );
+
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let (ref_role, ref_custom, ref_type, ref_message, ref_payload): (String, String, String, String, String) = lua
+        .load(
+            r#"
+            _G.J_ROLE = mare.projection.register("role")
+            _G.J_CUSTOM = mare.projection.register("custom")
+            _G.J_TYPE = mare.projection.register("type")
+            _G.J_MSG = mare.projection.register("message")
+            _G.J_TEXT = mare.projection.register("text")
+            _G.J_STATE = mare.projection.register("state")
+            _G.J_RUNNING = mare.projection.register("running")
+            _G.J_PAYLOAD = mare.projection.register("SECRET_JOURNAL_VAL")
+            return _G.J_ROLE.reference, _G.J_CUSTOM.reference, _G.J_TYPE.reference, _G.J_MSG.reference, _G.J_PAYLOAD.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    lua.load(format!(
+        r#"
+            local p = mare.projection
+            local state_entry = p.project({{
+                type = "state",
+                state = "running",
+                created_at_ms = 100,
+            }}, {{ schema = "journal_entry" }})
+            assert(state_entry.type == "state" and state_entry.state == "running")
+
+            local msg_entry = p.project({{
+                type = "message",
+                entry_id = "e1",
+                created_at_ms = 200,
+                message = {{
+                    role = "custom",
+                    custom_type = "custom",
+                    content = {{
+                        {{ type = "text", text = "role custom type message SECRET_JOURNAL_VAL" }},
+                        {{ type = "tool_call", id = "tc1", name = "tool", arguments = {{ [{ref_role:?}] = "custom" }} }},
+                    }},
+                }},
+            }}, {{ schema = "journal_entry" }})
+            assert(msg_entry.type == "message")
+            assert(msg_entry.message.role == "custom")
+            assert(msg_entry.message.custom_type == {ref_custom:?})
+            assert(msg_entry.message.content[1].type == "text")
+            assert(
+                msg_entry.message.content[1].text
+                    == ({ref_role:?} .. " " .. {ref_custom:?} .. " " .. {ref_type:?} .. " " .. {ref_message:?} .. " " .. {ref_payload:?})
+            )
+            assert(msg_entry.message.content[2].arguments[{ref_role:?}] == {ref_custom:?})
+
+            -- Raw registered non-schema keys in entry.data or message.details must fail closed.
+            assert(not pcall(p.project, {{
+                type = "custom",
+                kind = "k",
+                data = {{ role = "admin" }},
+            }}, {{ schema = "journal_entry" }}))
+            assert(not pcall(p.project, {{
+                type = "custom",
+                kind = "k",
+                data = {{ ["[[mare-value:00000000-0000-0000-0000-000000000000]]"] = "v" }},
+            }}, {{ schema = "journal_entry" }}))
+            "#
+        ),
+    )
+    .exec()
+    .unwrap();
+
+    let proj = JsonProjector::from_lua(&lua).unwrap();
+    let mut json_entry = serde_json::json!({
+        "type": "message",
+        "entry_id": "e2",
+        "created_at_ms": 300,
+        "message": {
+            "role": "custom",
+            "custom_type": "custom",
+            "content": [
+                { "type": "text", "text": "hello role custom SECRET_JOURNAL_VAL" },
+                { "type": "tool_call", "id": "tc2", "name": "t", "arguments": { ref_role.clone(): "role" } }
+            ]
+        }
+    });
+    proj.project_journal_entry_checked(&mut json_entry).unwrap();
+    assert_eq!(json_entry["type"], "message");
+    assert_eq!(json_entry["message"]["role"], "custom");
+    assert_eq!(json_entry["message"]["custom_type"], ref_custom);
+    assert_eq!(json_entry["message"]["content"][0]["type"], "text");
+    assert_eq!(json_entry["message"]["content"][0]["text"], format!("hello {ref_role} {ref_custom} {ref_payload}"));
+    assert_eq!(json_entry["message"]["content"][1]["arguments"][&ref_role], ref_role);
+
+    let mut json_user = serde_json::json!({
+        "type": "message",
+        "entry_id": "e3",
+        "created_at_ms": 301,
+        "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "user role custom" }]
+        }
+    });
+    proj.project_journal_entry_checked(&mut json_user).unwrap();
+    assert_eq!(json_user["message"]["role"], "user");
+    assert_eq!(json_user["message"]["content"][0]["text"], format!("user {ref_role} {ref_custom}"));
+
+    let mut bad_raw_key = serde_json::json!({
+        "type": "custom",
+        "kind": "k",
+        "data": { "role": "admin" }
+    });
+    assert!(proj.project_journal_entry_checked(&mut bad_raw_key).is_err());
+
+    let mut bad_fab_key = serde_json::json!({
+        "type": "message",
+        "message": {
+            "role": "user",
+            "content": [{ "type": "tool_call", "id": "1", "name": "t", "arguments": { "[[mare-value:00000000-0000-0000-0000-000000000000]]": 1 } }]
+        }
+    });
+    assert!(proj.project_journal_entry_checked(&mut bad_fab_key).is_err());
+}

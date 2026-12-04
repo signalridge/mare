@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::lua_walk::{InvalidUtf8, WalkState};
+use super::lua_walk::{EntryAction, InvalidUtf8, SchemaMode, WalkState};
 use super::{PREFIX, Registry, State, error, state};
 
 #[derive(Clone, Default)]
@@ -97,6 +97,66 @@ impl JsonProjector {
         self.check_json_keys(value).map_err(|e| error(&e))?;
         self.project_json(value);
         Ok(())
+    }
+
+    /// Project a serialized session journal entry in place using the schema-aware
+    /// `JournalEntry -> Message -> FreeformWithProjectedRefs` rules, validating keys against
+    /// `self.0` (and rejecting fabricated `[[mare-value:...]]` keys even when inactive).
+    pub fn project_journal_entry_checked(&self, value: &mut serde_json::Value) -> mlua::Result<()> {
+        fn walk(
+            r: &Registry,
+            value: &mut serde_json::Value,
+            mode: SchemaMode,
+            depth: usize,
+            budget: &mut usize,
+        ) -> mlua::Result<()> {
+            if depth > 64 {
+                return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
+            }
+            if *budget == 0 {
+                return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
+            }
+            *budget -= 1;
+            match value {
+                serde_json::Value::String(text) => {
+                    if !r.entries.is_empty() {
+                        *text = r.project(text);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        if *budget == 0 {
+                            return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
+                        }
+                        walk(r, item, mode, depth + 1, budget)?;
+                    }
+                }
+                serde_json::Value::Object(items) => {
+                    for (key, item) in items.iter_mut() {
+                        if *budget == 0 {
+                            return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
+                        }
+                        let is_container = item.is_object() || item.is_array();
+                        let is_array = item.is_array();
+                        match r.classify_schema_field(mode, key, item.as_str(), is_container, is_array)? {
+                            EntryAction::Preserve => {
+                                if depth + 1 > 64 {
+                                    return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
+                                }
+                                *budget -= 1;
+                            }
+                            EntryAction::Walk(next_mode) => walk(r, item, next_mode, depth + 1, budget)?,
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        let empty = Registry::default();
+        let r = self.0.as_ref().unwrap_or(&empty);
+        let mut budget = mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES;
+        walk(r, value, SchemaMode::JournalEntry, 0, &mut budget)
     }
 }
 

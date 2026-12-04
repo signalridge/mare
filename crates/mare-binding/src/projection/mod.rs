@@ -195,6 +195,43 @@ impl Registry {
         Ok(out)
     }
 
+    /// Return `true` iff `key` contains at least one exact registered (or retired tombstone)
+    /// reference from `self.entries` and every non-reference segment is free of `PREFIX` and
+    /// unprojected registered values.
+    pub(super) fn is_valid_projected_key(&self, key: &str) -> bool {
+        if self.entries.is_empty() || !key.contains(PREFIX) {
+            return false;
+        }
+        let mut pos = 0usize;
+        let mut matched = 0usize;
+        while let Some(rel) = key[pos..].find(PREFIX) {
+            let start = pos + rel;
+            let gap = &key[pos..start];
+            if self.project(gap) != gap {
+                return false;
+            }
+            let rest = &key[start..];
+            let Some(entry) =
+                self.entries.iter().filter(|e| rest.starts_with(&e.reference)).max_by_key(|e| e.reference.len())
+            else {
+                return false;
+            };
+            matched += 1;
+            pos = start + entry.reference.len();
+        }
+        let tail = &key[pos..];
+        if self.project(tail) != tail {
+            return false;
+        }
+        matched > 0 && self.project(key) == key
+    }
+
+    /// Return `true` iff `key` is safe in a freeform map: clean of reserved prefixes and
+    /// registered values, or a valid projected key backed by `self.entries`.
+    pub(super) fn is_valid_freeform_key(&self, key: &str) -> bool {
+        if key.contains(PREFIX) { self.is_valid_projected_key(key) } else { self.project(key) == key }
+    }
+
     /// Project registered values inside each valid UTF-8 run, keeping invalid bytes verbatim.
     /// A registered value is valid UTF-8, so every occurrence lies within one valid run.
     pub(super) fn project_bytes(&self, bytes: &[u8]) -> Vec<u8> {
