@@ -1101,6 +1101,15 @@ struct ReloadRetainedJobs {
     handles: std::collections::HashMap<String, Job>,
 }
 
+/// Test inspection helper returning `(generation, retained_job_ids)` from `ReloadRetainedJobs`.
+pub fn retained_jobs_for_test(lua: &Lua) -> Option<(u64, Vec<String>)> {
+    lua.app_data_ref::<ReloadRetainedJobs>().map(|retained| {
+        let mut ids: Vec<String> = retained.handles.keys().cloned().collect();
+        ids.sort();
+        (retained.generation, ids)
+    })
+}
+
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     // groups a killed predecessor left running (macOS; once per process, off the startup path)
     static SWEEP: Once = Once::new();

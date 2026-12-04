@@ -152,6 +152,7 @@ return function(D)
 			binary = binary,
 			dropped = r.dropped,
 			spill_incomplete = r.spill_incomplete,
+			spill_unfinished = r.spill_unfinished,
 			code = r.code,
 			notes = notes,
 			failed = r.timed_out or r.cancelled,
@@ -255,7 +256,8 @@ return function(D)
 				binary = binary,
 				dropped = r.dropped,
 				-- J:cancel stops asynchronously so the spill writer has not completed its final flush yet.
-				spill_incomplete = true,
+				spill_incomplete = r.spill_incomplete or st.spill_incomplete,
+				spill_unfinished = true,
 				notes = { "[command aborted]" },
 				failed = true,
 				job_id = job.job_id,

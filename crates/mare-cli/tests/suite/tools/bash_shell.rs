@@ -2253,3 +2253,112 @@ async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_outpu
     })
     .await;
 }
+
+/// Regression: an open spill file (`background_left` in `bash_direct`, or async job cancellation
+/// in `bash_job`) must report that the spill file is still open while finishing, rather than
+/// claiming streaming projection failed or advertising `"full output"`.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_unfinished_spill_reports_open_spill_instead_of_projection_failure() {
+    local(async {
+        let env1 = TestEnv::new().await;
+        let h1 = env1
+            .host()
+            .config(json!({
+                "plugins": {
+                    "jobs": { "enabled": false },
+                    "tools": { "shell_session": "fresh", "max_lines": 5 }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h1);
+        let direct_text: String = eval(
+            &h1,
+            r#"
+            local res = T:execute({
+                id = "unfinished-direct",
+                name = "bash",
+                arguments = {
+                    command = "sleep 0.5 & for i in $(seq 1 20); do echo \"direct-$i\"; done; exit",
+                    timeout_ms = 5000,
+                },
+            }, {})
+            return tostring(res.content or "")
+            "#,
+        )
+        .await;
+        assert!(
+            direct_text.contains("spill file is still open while command finishes"),
+            "expected open-spill notice for bash_direct background_left:\n{direct_text}"
+        );
+        assert!(
+            !direct_text.contains("streaming projection failed"),
+            "unfinished direct spill must not claim projection failed:\n{direct_text}"
+        );
+        assert!(
+            !direct_text.contains("full output"),
+            "unfinished direct spill must not advertise full output:\n{direct_text}"
+        );
+        h1.shutdown().await;
+        drop(env1);
+
+        let env2 = TestEnv::new().await;
+        let h2 = env2
+            .host()
+            .builtins(&["jobs"])
+            .config(json!({
+                "plugins": {
+                    "tools": { "shell_session": "fresh", "max_lines": 5 }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h2);
+        let cancel_text: String = eval(
+            &h2,
+            r#"
+            local cancel = mare.task.token()
+            local cancelled = false
+            local res = T:execute({
+                id = "unfinished-cancel",
+                name = "bash",
+                arguments = {
+                    command = "for i in $(seq 1 20); do echo \"job-$i\"; done; echo READY_TO_CANCEL; sleep 10",
+                    timeout_ms = 5000,
+                },
+            }, {
+                cancel = cancel,
+                on_update = function(partial)
+                    if not cancelled and type(partial) == "table" and tostring(partial.output or ""):find("READY_TO_CANCEL", 1, true) then
+                        cancelled = true
+                        cancel:cancel()
+                    end
+                end,
+            })
+            return tostring(res.content or "")
+            "#,
+        )
+        .await;
+        assert!(
+            cancel_text.contains("[command aborted]"),
+            "expected aborted note for cancelled job:\n{cancel_text}"
+        );
+        assert!(
+            cancel_text.contains("spill file is still open while command finishes"),
+            "expected open-spill notice for cancelled job:\n{cancel_text}"
+        );
+        assert!(
+            !cancel_text.contains("streaming projection failed"),
+            "cancelled job spill must not claim projection failed:\n{cancel_text}"
+        );
+        assert!(
+            !cancel_text.contains("full output"),
+            "cancelled job spill must not advertise full output:\n{cancel_text}"
+        );
+        h2.shutdown().await;
+    })
+    .await;
+}

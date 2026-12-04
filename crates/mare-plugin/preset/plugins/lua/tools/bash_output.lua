@@ -78,6 +78,7 @@ return function(D)
 	local function bash_result(a, r, spill)
 		local spill_suppressed = spill == nil or r.spill_suppressed == true
 		local spill_incomplete = r.spill_incomplete == true
+		local spill_unfinished = r.spill_unfinished == true
 		local partial = partial_note(r.sandbox)
 		if partial then
 			r.notes = r.notes or {}
@@ -126,6 +127,12 @@ return function(D)
 				end
 			elseif spill_incomplete then
 				trailer[#trailer + 1] = ("[partial output (%d lines in memory%s; spill file is incomplete because streaming projection failed): %s]"):format(
+					line_count,
+					(r.dropped or 0) > 0 and (", %d bytes omitted"):format(r.dropped) or "",
+					spill
+				)
+			elseif spill_unfinished then
+				trailer[#trailer + 1] = ("[partial output (%d lines in memory%s; spill file is still open while command finishes): %s]"):format(
 					line_count,
 					(r.dropped or 0) > 0 and (", %d bytes omitted"):format(r.dropped) or "",
 					spill

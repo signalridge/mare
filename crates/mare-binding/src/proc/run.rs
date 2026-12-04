@@ -387,8 +387,8 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     {
         s.finish().await;
     }
-    let spill_incomplete = (outcome.background_left && streams.spill.is_some())
-        || streams.spill.as_ref().is_some_and(crate::projection::SpillWriter::had_error);
+    let spill_incomplete = streams.spill.as_ref().is_some_and(crate::projection::SpillWriter::had_error);
+    let spill_unfinished = outcome.background_left && streams.spill.is_some();
     // Prefer completing ordinary cleanup before returning, but never tie a finished
     // command to procfs availability. On timeout the independent monitor still owns
     // the lease and will remove the target only after it can verify the group is gone.
@@ -405,6 +405,7 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     };
     let result = build_run_result(&lua, st, streams.ob, streams.eb, meta)?;
     result.set("spill_incomplete", spill_incomplete)?;
+    result.set("spill_unfinished", spill_unfinished)?;
     if outcome.background_left {
         let bg_job = super::super::job::from_lingering(
             pid,
@@ -652,7 +653,7 @@ mod tests {
         lua.globals().set("mare", mare).unwrap();
         lua.globals().set("OK_SPILL", ok_spill.to_string_lossy().into_owned()).unwrap();
 
-        let (ok_incomplete, full_incomplete): (bool, bool) = lua
+        let (ok_incomplete, ok_unfinished, full_incomplete, full_unfinished): (bool, bool, bool, bool) = lua
             .load(
                 r#"
                 local r_ok = mare.proc.run({
@@ -667,19 +668,21 @@ mod tests {
                     spill = "/dev/full",
                     timeout_ms = 2000,
                 })
-                return r_ok.spill_incomplete, r_full.spill_incomplete
+                return r_ok.spill_incomplete, r_ok.spill_unfinished, r_full.spill_incomplete, r_full.spill_unfinished
                 "#,
             )
             .eval_async()
             .await
             .unwrap();
         assert!(!ok_incomplete, "successful spill must report spill_incomplete=false");
+        assert!(!ok_unfinished, "finished spill must report spill_unfinished=false");
         assert!(full_incomplete, "ENOSPC spill write must report spill_incomplete=true");
+        assert!(!full_unfinished, "finished ENOSPC spill must report spill_unfinished=false");
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn execute_run_marks_spill_incomplete_on_background_left_with_spill() {
+    async fn execute_run_marks_spill_unfinished_on_background_left_with_spill() {
         let dir = tempfile::tempdir().unwrap();
         let spill_path = dir.path().join("bg-left.log");
 
@@ -691,7 +694,14 @@ mod tests {
         lua.globals().set("mare", mare).unwrap();
         lua.globals().set("BG_SPILL", spill_path.to_string_lossy().into_owned()).unwrap();
 
-        let (bg_with_spill, inc_with_spill, bg_no_spill, inc_no_spill): (bool, bool, bool, bool) = lua
+        let (bg_with_spill, unfinished_with_spill, incomplete_with_spill, bg_no_spill, unfinished_no_spill, incomplete_no_spill): (
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ) = lua
             .load(
                 r#"
                 local r1 = mare.proc.run({
@@ -711,7 +721,7 @@ mod tests {
                 if r2.background_job then
                     r2.background_job:stop()
                 end
-                return r1.background_left == true, r1.spill_incomplete, r2.background_left == true, r2.spill_incomplete
+                return r1.background_left == true, r1.spill_unfinished, r1.spill_incomplete, r2.background_left == true, r2.spill_unfinished, r2.spill_incomplete
                 "#,
             )
             .eval_async()
@@ -719,8 +729,10 @@ mod tests {
             .unwrap();
 
         assert!(bg_with_spill, "expected background_left=true with spill");
-        assert!(inc_with_spill, "background_left with unfinished spill must report spill_incomplete=true");
+        assert!(unfinished_with_spill, "background_left with unfinished spill must report spill_unfinished=true");
+        assert!(!incomplete_with_spill, "background_left without write error must report spill_incomplete=false");
         assert!(bg_no_spill, "expected background_left=true without spill");
-        assert!(!inc_no_spill, "background_left without spill must report spill_incomplete=false");
+        assert!(!unfinished_no_spill, "background_left without spill must report spill_unfinished=false");
+        assert!(!incomplete_no_spill, "background_left without spill must report spill_incomplete=false");
     }
 }

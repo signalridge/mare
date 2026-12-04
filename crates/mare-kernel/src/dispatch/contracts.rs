@@ -150,6 +150,9 @@ pub struct MethodSpec {
     pub lua_kind_errors: bool,
     /// Whether the Lua method is async and should be annotated with `---@async`.
     pub lua_async: bool,
+    /// Lua-only synchronous method whose `mare.Service` wrapper switches owner via
+    /// `prims.owner.enter_sync` on the caller's exact coroutine rather than `prims.owner.enter`.
+    pub lua_sync: bool,
 }
 
 /// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
@@ -573,6 +576,7 @@ fn parse_method_json_owned(
                 | "history_result"
                 | "lua_kind_errors"
                 | "async"
+                | "lua_sync"
                 | "registration_context"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
@@ -689,6 +693,7 @@ fn parse_method_json_owned(
     let history_result = bool_attr(service, method, &table, "history_result")?;
     let lua_kind_errors = bool_attr(service, method, &table, "lua_kind_errors")?;
     let lua_async = bool_attr(service, method, &table, "async")?;
+    let lua_sync = bool_attr(service, method, &table, "lua_sync")?;
     if provider == MethodProvider::Host {
         if registration {
             return Err(error(service, format!("`{method}`: `provider = \"host\"` cannot be a registration")));
@@ -711,6 +716,12 @@ fn parse_method_json_owned(
     }
     if lua_async && baseline {
         return Err(error(service, format!("`{method}`: `async = true` cannot be `baseline`")));
+    }
+    if lua_sync && expose != Expose::Lua {
+        return Err(error(service, format!("`{method}`: `lua_sync = true` requires `expose = \"lua\"`")));
+    }
+    if lua_sync && lua_async {
+        return Err(error(service, format!("`{method}`: `lua_sync = true` cannot be combined with `async = true`")));
     }
     let remote_flag = expose == Expose::Both;
     if host_local && !(remote_flag && registration && scope == Scope::Host) {
@@ -975,6 +986,7 @@ fn parse_method_json_owned(
         history_result,
         lua_kind_errors,
         lua_async,
+        lua_sync,
     })
 }
 
@@ -2201,5 +2213,54 @@ mod tests {
             .unwrap();
         let err = parse_contracts(&lua, value).unwrap_err().to_string();
         assert!(err.contains("registration_context"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn lua_sync_defaults_false_and_requires_lua_only_non_async() {
+        let lua = Lua::new();
+        let valid: Value = lua
+            .load(
+                r#"return {
+                    sync_svc = {
+                        methods = {
+                            sync_read = {
+                                doc = "sync read on caller coroutine",
+                                expose = "lua",
+                                lua_sync = true,
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                            ordinary = {
+                                doc = "ordinary method",
+                                expose = "lua",
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let parsed = parse_contracts(&lua, valid).unwrap();
+        assert!(parsed["sync_svc"].methods["sync_read"].lua_sync);
+        assert!(!parsed["sync_svc"].methods["ordinary"].lua_sync);
+
+        for (label, snippet) in [
+            (
+                "lua_sync with expose = both",
+                r#"return { svc = { methods = { f = { doc = "f", expose = "both", lua_sync = true, result = { type = "boolean" } } } } }"#,
+            ),
+            (
+                "lua_sync with async = true",
+                r#"return { svc = { methods = { f = { doc = "f", expose = "lua", lua_sync = true, async = true, result = { type = "boolean" } } } } }"#,
+            ),
+        ] {
+            let value: Value = lua.load(snippet).eval().unwrap();
+            let err = parse_contracts(&lua, value).expect_err(label).to_string();
+            assert!(err.contains("lua_sync"), "{label}: {err}");
+        }
     }
 }

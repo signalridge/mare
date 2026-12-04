@@ -333,6 +333,25 @@ fn is_slash_tmp(path: &Path, slash_tmp_canon: Option<&Path>) -> bool {
     path == Path::new("/tmp") || slash_tmp_canon.is_some_and(|st| path == st)
 }
 
+/// Whether any non-root prefix of `raw` refers to `/tmp` (lexically or physically), catching
+/// paths such as `/var/../tmp/alias/../..` whose canonical and lexical targets both leave `/tmp`.
+fn traverses_slash_tmp(raw: &Path, slash_tmp: Option<&Path>) -> bool {
+    let mut prefix = PathBuf::new();
+    for comp in raw.components() {
+        prefix.push(comp);
+        if matches!(comp, std::path::Component::RootDir) {
+            continue;
+        }
+        if mare_shared::paths::lexical(&prefix) == Path::new("/tmp")
+            || is_slash_tmp(&prefix, slash_tmp)
+            || dunce::canonicalize(&prefix).ok().is_some_and(|canon| is_slash_tmp(&canon, slash_tmp))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn bwrap_tmpdir_actions(policy: &Policy, writable_roots: &[PathBuf]) -> TmpdirBwrapActions {
     let tmpdir_env = std::env::var_os("TMPDIR");
     bwrap_tmpdir_actions_with_env(policy, writable_roots, tmpdir_env.as_deref())
@@ -383,10 +402,11 @@ pub(super) fn bwrap_tmpdir_actions_for(
         match dunce::canonicalize(&raw) {
             Ok(canon) if canon.is_dir() => {
                 let lex = mare_shared::paths::lexical(&raw);
+                let hits_slash_tmp = traverses_slash_tmp(&raw, slash_tmp.as_deref());
                 if is_slash_tmp(&canon, slash_tmp.as_deref()) {
                     if from_tmpdir_env
                         && !policy.exclude_slash_tmp
-                        && (lex.starts_with("/tmp") || raw.starts_with("/tmp"))
+                        && hits_slash_tmp
                         && raw != Path::new("/tmp")
                         && !is_slash_tmp(&raw, slash_tmp.as_deref())
                         && actions.setenv_tmpdir.is_none()
@@ -396,10 +416,7 @@ pub(super) fn bwrap_tmpdir_actions_for(
                     // Intentional private `--tmpfs /tmp` isolates `/tmp`; never bind host `/tmp` over it.
                     continue;
                 }
-                let hidden_tmp_symlink = from_tmpdir_env
-                    && !policy.exclude_slash_tmp
-                    && (lex.starts_with("/tmp") || raw.starts_with("/tmp"))
-                    && raw != canon;
+                let hidden_tmp_symlink = from_tmpdir_env && !policy.exclude_slash_tmp && hits_slash_tmp && raw != canon;
                 if writable_roots.iter().any(|w| canon.starts_with(w)) {
                     if hidden_tmp_symlink && actions.setenv_tmpdir.is_none() {
                         actions.setenv_tmpdir = Some(canon);
@@ -1533,5 +1550,46 @@ mod bwrap_helper_tests {
                 "missing --setenv TMPDIR {ws_s} for {raw_tmpdir:?}: {args:?}"
             );
         }
+    }
+
+    #[test]
+    fn tmpdir_double_dotdot_through_var_and_slash_tmp_symlink_emits_setenv_workspace() {
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws_canon = dunce::canonicalize(ws_dir.path()).unwrap();
+        let ws_nested = ws_canon.join("a/b");
+        std::fs::create_dir_all(&ws_nested).unwrap();
+
+        let alias_name = format!("mare-tmpdir-ws-dotdot2-alias-{}", std::process::id());
+        let alias = PathBuf::from("/tmp").join(&alias_name);
+        let _cleanup = RemoveOnDrop(alias.clone());
+        let _ = std::fs::remove_file(&alias);
+        std::os::unix::fs::symlink(&ws_nested, &alias).unwrap();
+
+        let policy = Policy::build(Level::WorkspaceWrite, &ws_canon, None, &mlua::Value::Boolean(false)).unwrap();
+        let ws_roots = policy.workspace_roots();
+        let ws_s = ws_canon.to_string_lossy().into_owned();
+
+        let raw_tmpdir = PathBuf::from(format!("/var/../tmp/{alias_name}/../.."));
+        assert_eq!(mare_shared::paths::lexical(&raw_tmpdir), Path::new("/"));
+        let act = bwrap_tmpdir_actions_for(&policy, &ws_roots, Some(raw_tmpdir.as_os_str()), None);
+        assert!(act.binds.is_empty(), "workspace is already mounted: {raw_tmpdir:?} {:?}", act.binds);
+        assert_eq!(
+            act.setenv_tmpdir.as_deref(),
+            Some(ws_canon.as_path()),
+            "expected setenv TMPDIR={ws_canon:?} for {raw_tmpdir:?}"
+        );
+
+        let args = policy.bwrap_args_with_plan_for_tmpdir(&ws_canon, None, None, Some(raw_tmpdir.as_os_str()));
+        assert!(
+            args.windows(3).any(|w| w == ["--setenv", "TMPDIR", ws_s.as_str()]),
+            "missing --setenv TMPDIR {ws_s} for {raw_tmpdir:?}: {args:?}"
+        );
     }
 }
