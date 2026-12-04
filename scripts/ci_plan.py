@@ -659,6 +659,8 @@ def _classify_crate_file(path: str, state: _PlanState, graph: WorkspaceGraph) ->
         pkg = graph.package_for_path(path)
         if pkg:
             state.seed_crates.add(pkg)
+        else:
+            state.all_workspace_crates = True
         state.platforms.update(ALL_PLATFORMS)
         state.consumers["rust_lint"] = True
         state.consumers["deny"] = True
@@ -1028,26 +1030,34 @@ def _build_platform_filter(
     packages: list[str],
     state: _PlanState,
 ) -> str:
-    if not packages:
-        return ""
     if platform == "linux" and state.broad_linux:
         return ""
 
-    non_cli = [p for p in packages if p != "mare-cli"]
-    terms: list[str] = []
-
     if platform in ("macos", "windows") and state.broad_platforms:
+        cli_preds = set(BROAD_PLATFORM_SUITES)
+        cli_preds.update(state.cli_common_preds)
+        if platform == "windows":
+            cli_preds.update(state.cli_windows_preds)
+            cli_preds.add("test(/long_one_shot_scripts/)")
+        cli_expr = _join_or(sorted(cli_preds))
+        if not packages:
+            if not state.all_workspace_crates:
+                return ""
+            cli_wrapped = _join_or(sorted(cli_preds), wrap=True)
+            return f"kind(lib) | (package(mare-cli) & {cli_wrapped})"
+        non_cli = [p for p in packages if p != "mare-cli"]
+        terms: list[str] = []
         if non_cli:
             terms.append(" | ".join(f"(package({p}) & kind(lib))" for p in non_cli))
         if "mare-cli" in packages:
-            cli_preds = set(BROAD_PLATFORM_SUITES)
-            cli_preds.update(state.cli_common_preds)
-            if platform == "windows":
-                cli_preds.update(state.cli_windows_preds)
-                cli_preds.add("test(/long_one_shot_scripts/)")
-            cli_expr = _join_or(sorted(cli_preds))
             terms.append(f"(package(mare-cli) & (kind(lib) | {cli_expr}))")
         return _join_or(terms)
+
+    if not packages:
+        return ""
+
+    non_cli = [p for p in packages if p != "mare-cli"]
+    terms = []
 
     for pkg in non_cli:
         terms.append(f"package({pkg})")
@@ -1163,10 +1173,12 @@ def _finalize_plan(
             and not any(p != "mare-cli" for p in pkgs)
         ):
             flt = ""
+        use_workspace_flag = state.all_workspace_crates or state.fail_wide or graph is None
+        pkg_args = "--workspace" if (enabled and use_workspace_flag) else _format_packages_args(pkgs)
         platform_plans[plat] = {
             "enabled": enabled,
             "packages": pkgs,
-            "packages_args": _format_packages_args(pkgs),
+            "packages_args": pkg_args,
             "filter": flt,
             "run_doctests": bool(enabled and plat == "linux" and state.run_doctests),
             **({"run_sandbox": bool(enabled and state.run_windows_sandbox)} if plat == "windows" else {}),
@@ -1205,6 +1217,9 @@ def _finalize_plan(
     if state.consumers["release_dry_run"]:
         expected_jobs.append("release-dry-run")
 
+    top_use_workspace = bool(platforms) and (state.all_workspace_crates or state.fail_wide or graph is None)
+    cargo_packages_args = "--workspace" if top_use_workspace else _format_packages_args(selected_packages)
+
     return {
         "fail_wide": state.fail_wide,
         "reason": "; ".join(state.reasons),
@@ -1216,7 +1231,7 @@ def _finalize_plan(
         "run_windows": platform_plans["windows"]["enabled"],
         "run_windows_sandbox": bool(platform_plans["windows"]["enabled"] and state.run_windows_sandbox),
         "cargo_packages": selected_packages,
-        "cargo_packages_args": _format_packages_args(selected_packages),
+        "cargo_packages_args": cargo_packages_args,
         "nextest_filter": canonical_filter,
         "linux": platform_plans["linux"],
         "macos": platform_plans["macos"],
@@ -1525,6 +1540,54 @@ class CiPlanSelfTests(unittest.TestCase):
             bad_meta = compute_plan(files=["docs/en/use/tui.md"], graph=None, root=pathlib.Path(tmp))
             self.assertTrue(bad_meta["fail_wide"])
             self.assertEqual(bad_meta["platforms"], ["linux", "macos", "windows"])
+            self._assert_fail_wide_workspace_outputs(bad_meta)
+
+    def _assert_fail_wide_workspace_outputs(self, plan: dict[str, Any]) -> None:
+        self.assertTrue(plan["fail_wide"])
+        self.assertEqual(plan["cargo_packages_args"], "--workspace")
+        for plat in ALL_PLATFORMS:
+            self.assertTrue(plan[plat]["enabled"], plat)
+            self.assertEqual(plan[plat]["packages_args"], "--workspace", plat)
+        self.assertEqual(plan["linux"]["filter"], "")
+        self.assertTrue(plan["linux"]["run_doctests"])
+        self.assertTrue(plan["macos"]["filter"], "macos_filter must be non-empty on fail-wide")
+        self.assertTrue(plan["windows"]["filter"], "windows_filter must be non-empty on fail-wide")
+        self.assertIn("kind(lib)", plan["macos"]["filter"])
+        self.assertIn("package(mare-cli)", plan["macos"]["filter"])
+        self.assertIn("kind(lib)", plan["windows"]["filter"])
+        self.assertIn("package(mare-cli)", plan["windows"]["filter"])
+        self.assertIn("long_one_shot_scripts", plan["windows"]["filter"])
+        self.assertIn("suite::tui::", plan["windows"]["filter"])
+        self.assertTrue(plan["run_windows_sandbox"])
+
+    def test_fail_wide_outputs_workspace_and_nonempty_windows_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            meta_err = compute_plan(files=["docs/en/use/tui.md"], graph=None, root=tmp_path)
+            self._assert_fail_wide_workspace_outputs(meta_err)
+
+            out_file = tmp_path / "github_output"
+            write_github_outputs(meta_err, out_file)
+            outputs = dict(
+                line.split("=", 1) for line in out_file.read_text(encoding="utf-8").splitlines() if "=" in line
+            )
+            self.assertEqual(outputs["fail_wide"], "true")
+            self.assertEqual(outputs["cargo_packages_args"], "--workspace")
+            self.assertEqual(outputs["linux_packages_args"], "--workspace")
+            self.assertEqual(outputs["macos_packages_args"], "--workspace")
+            self.assertEqual(outputs["windows_packages_args"], "--workspace")
+            self.assertEqual(outputs["linux_filter"], "")
+            self.assertEqual(outputs["linux_doctests"], "true")
+            self.assertTrue(outputs["macos_filter"])
+            self.assertTrue(outputs["windows_filter"])
+
+        for case in (
+            compute_plan(files=["UNKNOWN_FILE.txt"], graph=self.graph),
+            compute_plan(files=[], graph=self.graph),
+            compute_plan(files=None, graph=self.graph, diff_reason="git diff failed"),
+            compute_plan(files=["scripts/ci_plan.py"], graph=self.graph),
+        ):
+            self._assert_fail_wide_workspace_outputs(case)
 
     def test_check_summary_blocking_and_mergeable_cases(self):
         expected = json.dumps(["start", "plan", "title", "lint", "test-linux", "test-windows"])

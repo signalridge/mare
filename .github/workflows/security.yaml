@@ -37,7 +37,7 @@ permissions:
 jobs:
   changes:
     name: changes
-    if: github.event_name != 'workflow_call' || inputs.run_codeql
+    if: format('{0}', inputs.run_codeql) != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -113,7 +113,7 @@ jobs:
   codeql:
     name: CodeQL Rust Analysis
     needs: [changes]
-    if: (github.event_name != 'workflow_call' || inputs.run_codeql) && needs.changes.outputs.codeql == 'true'
+    if: format('{0}', inputs.run_codeql) != 'false' && needs.changes.outputs.codeql == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
