@@ -451,6 +451,14 @@ impl SessionFile {
         self.recover_pending_rollback()?;
         if self.len == 0 && !entries.is_empty() {
             crate::format::check_header(&entries[0])?;
+            let header_json = serde_json::to_string(&entries[0])?;
+            if header_json.len() + 1 > crate::compression::MAX_HEADER_LINE_BYTES {
+                anyhow::bail!(
+                    "{}: session header exceeds {} byte limit",
+                    crate::INVALID_RECORD,
+                    crate::compression::MAX_HEADER_LINE_BYTES
+                );
+            }
         }
         // a core record is read back through the same types: a malformed one refuses the
         // whole batch before any byte, the torn-tail cut included, is written

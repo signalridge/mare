@@ -4,6 +4,10 @@
 return function(D)
 	local ctx, cfg, S, session = D.ctx, D.cfg, D.S, D.session
 
+	local function needs_hash(s)
+		return s:find("[[mare-value:", 1, true) ~= nil or (mare.projection.project(s)) ~= s
+	end
+
 	-- The host calls this before starting an automatically recorded child. The parent
 	-- header must exist so its auxiliary files remain discoverable and deletable.
 	function session.prepare_children(_, _)
@@ -32,8 +36,12 @@ return function(D)
 		assert(type(spec) == "table" and spec.run_id, "session:child needs run_id")
 		local run_id = tostring(spec.run_id)
 		assert(run_id:match("^[%w_-]+$"), "session:child run_id must be a single safe name")
-		local seq = tonumber(spec.seq) or 0
-		assert(seq >= 0 and seq <= 999999 and seq % 1 == 0, "session:child seq must be a nonnegative integer")
+		local seq_num = tonumber(spec.seq) or 0
+		assert(
+			seq_num >= 0 and seq_num <= 999999 and seq_num % 1 == 0,
+			"session:child seq must be a nonnegative integer"
+		)
+		local seq = math.floor(seq_num)
 		local label = tostring(spec.label or "agent"):gsub("[^%w%-_.]", "-")
 		local original_label = spec.label ~= nil and tostring(spec.label) or nil
 		local raw_label = original_label or "agent"
@@ -50,28 +58,39 @@ return function(D)
 			if valid and not valid() then
 				return nil, "session writer request was cancelled or its owner changed"
 			end
-			local projected_run = (mare.projection.project(run_id))
-			local dir_run = run_id
-			if projected_run ~= run_id or run_id:find("[[mare-value:", 1, true) then
-				dir_run = "run-" .. mare.crypto.sha256(owner.id .. "\0" .. run_id):sub(1, 16)
+			local function label_digest()
+				return mare.crypto.sha256(owner.id .. "\0" .. run_id .. "\0" .. tostring(seq) .. "\0" .. raw_label)
 			end
-			local projected_raw = (mare.projection.project(raw_label))
-			local projected_sanitized = (mare.projection.project(label))
-			local file_label = label
-			if
-				projected_raw ~= raw_label
-				or projected_sanitized ~= label
-				or raw_label:find("[[mare-value:", 1, true)
-				or label:find("[[mare-value:", 1, true)
-			then
-				file_label = "lbl-"
-					.. mare.crypto
-						.sha256(owner.id .. "\0" .. run_id .. "\0" .. tostring(seq) .. "\0" .. raw_label)
-						:sub(1, 16)
+			local function run_digest(salt)
+				return mare.crypto.sha256(owner.id .. "\0" .. run_id .. (salt or ""))
+			end
+			local projected_run = (mare.projection.project(run_id))
+			local dir_run = needs_hash(run_id) and ("run-" .. run_digest():sub(1, 16)) or run_id
+			local file_label = (needs_hash(raw_label) or needs_hash(label)) and ("lbl-" .. label_digest():sub(1, 16))
+				or label
+			local basename = ("%03d-%s.jsonl"):format(seq, file_label)
+			if needs_hash(basename) or needs_hash(dir_run .. "/" .. basename) then
+				file_label = "lbl-" .. label_digest():sub(1, 16)
+				basename = ("%03d-%s.jsonl"):format(seq, file_label)
+				if needs_hash(basename) then
+					basename = "c-" .. label_digest():sub(1, 20) .. ".jsonl"
+				end
+				if needs_hash(dir_run .. "/" .. basename) and dir_run == run_id then
+					dir_run = "run-" .. run_digest():sub(1, 16)
+				end
+				if needs_hash(dir_run .. "/" .. basename) then
+					basename = "c-" .. label_digest():sub(1, 20) .. ".jsonl"
+					if needs_hash(dir_run) then
+						dir_run = "r-" .. run_digest("\0dir"):sub(1, 16)
+					end
+					if needs_hash(basename) then
+						basename = label_digest():sub(1, 24) .. ".jsonl"
+					end
+				end
 			end
 			local projected_cwd = (mare.projection.project(mare.cwd))
 			local projected_label = original_label ~= nil and (mare.projection.project(original_label)) or nil
-			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, dir_run, seq, file_label)
+			local path = ("%s/agents/%s/%s"):format(dir, dir_run, basename)
 			local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
 			local ok_open, file = pcall(open_fn, path, { auxiliary = true, create_new = true })
 			if not ok_open then
@@ -83,6 +102,39 @@ return function(D)
 					)
 				end
 				error(file, 0)
+			end
+			local load_helpers = require("session.load_helpers")
+			local function cleanup_failed_child()
+				local has_discard = type(file.discard_async) == "function" or type(file.discard) == "function"
+				local close_fn = has_discard and load_helpers.session_io_fn(file, file.discard_async, file.discard)
+					or load_helpers.session_io_fn(file, file.close_async, file.close)
+				pcall(close_fn, file)
+				local st = mare.fs.stat(path)
+				if
+					st
+					and st.size > 0
+					and coroutine.isyieldable()
+					and mare.store
+					and type(mare.store.delete) == "function"
+				then
+					pcall(mare.store.delete, path)
+				end
+				local run_dir = ("%s/agents/%s"):format(dir, dir_run)
+				for _, target in ipairs({
+					path,
+					path .. ".lock.commit",
+					path .. ".lock.rollback",
+					path .. ".lock",
+					run_dir,
+				}) do
+					if mare.fs.stat(target) ~= nil then
+						if coroutine.isyieldable() and mare.fs and type(mare.fs.remove) == "function" then
+							pcall(mare.fs.remove, target)
+						else
+							pcall(os.remove, target)
+						end
+					end
+				end
 			end
 			local id = mare.crypto.uuid()
 			local lib = require("mare_lib")
@@ -99,18 +151,32 @@ return function(D)
 			}
 			local running_entry =
 				{ type = "state", state = "running", created_at_ms = lib.to_epoch_ms(mare.task.now()) }
-			local _, header_lossy
-			if
-				require("session.load_helpers").is_userdata(file)
-				and type(file.append_batch_async) == "function"
-				and coroutine.isyieldable()
-			then
-				_, header_lossy = file:append_batch_async({ header_entry, running_entry }, { sync = true })
-			else
-				_, header_lossy = file:append(header_entry, { sync = true })
-				file:append(running_entry, { sync = true })
+			local ok_write, write_res, write_extra = pcall(function()
+				if
+					load_helpers.is_userdata(file)
+					and type(file.append_batch_async) == "function"
+					and coroutine.isyieldable()
+				then
+					return file:append_batch_async({ header_entry, running_entry }, { sync = true })
+				elseif load_helpers.is_userdata(file) and type(file.append_batch) == "function" then
+					return file:append_batch({ header_entry, running_entry }, { sync = true })
+				end
+				local ok1, lossy = file:append(header_entry, { sync = true })
+				if ok1 == false then
+					return false, lossy
+				end
+				local ok2, err2 = file:append(running_entry, { sync = true })
+				if ok2 == false then
+					return false, err2
+				end
+				return true, lossy
+			end)
+			if not ok_write or write_res == false then
+				local err_obj = not ok_write and write_res or (write_extra or "failed to write child transcript header")
+				cleanup_failed_child()
+				error(err_obj, 0)
 			end
-			D.store.warn_lossy_utf8(header_lossy)
+			D.store.warn_lossy_utf8(write_extra)
 			local last
 			local seen = {}
 			local h = { path = path, session_id = id }
@@ -124,10 +190,7 @@ return function(D)
 							"child entry id must be a nonempty string"
 						)
 						assert(not seen[entry.entry_id], "duplicate child entry id: " .. entry.entry_id)
-						if
-							entry.entry_id:find("[[mare-value:", 1, true)
-							or (mare.projection.project(entry.entry_id)) ~= entry.entry_id
-						then
+						if needs_hash(entry.entry_id) then
 							error("PROJECTION_INVALID: sensitive or reserved child transcript entry_id", 0)
 						end
 					else
@@ -264,9 +327,13 @@ return function(D)
 						local path = root .. "/" .. r.name .. "/" .. f.name
 						local ok_header, header = read_child_header(path)
 						if ok_header and type(header) == "table" then
-							local has_header_run_id = type(header.run_id) == "string" and header.run_id ~= ""
-							local effective_run_id = has_header_run_id and header.run_id or r.name
-							if not run_id or effective_run_id == run_id then
+							local effective_run_id
+							if header.run_id == nil then
+								effective_run_id = r.name
+							elseif type(header.run_id) == "string" and header.run_id ~= "" then
+								effective_run_id = header.run_id
+							end
+							if effective_run_id and (not run_id or effective_run_id == run_id) then
 								out[#out + 1] = {
 									path = path,
 									run_id = effective_run_id,

@@ -2027,3 +2027,270 @@ async fn session_children_skips_empty_and_corrupt_files_and_keeps_legacy_fallbac
     })
     .await;
 }
+
+/// Regression: `session:child` checks assembled basenames/run+basename paths against the projection
+/// registry so composite literals like `"301-example"` and `"302-lbl-"` cannot leak, and
+/// canonicalizes equivalent sequence numbers (`1` vs `1.0`) so duplicates collide deterministically.
+#[tokio::test]
+async fn session_child_protects_assembled_basename_and_canonicalizes_seq_for_duplicates() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            r#"
+            _G.KEEP_BASENAME = assert(mare.projection.register("301-example"))
+            local h1 = assert(S:child({ run_id = "r1", seq = 301, label = "example" }))
+            h1.close()
+
+            _G.KEEP_EX2 = assert(mare.projection.register("302-example"))
+            _G.KEEP_LBL_PREFIX = assert(mare.projection.register("302-lbl-"))
+            local h2 = assert(S:child({ run_id = "r1", seq = 302, label = "example" }))
+            h2.close()
+
+            _G.KEEP_SLASH_SEQ = assert(mare.projection.register("r_slash/303-"))
+            local h3 = assert(S:child({ run_id = "r_slash", seq = 303, label = "safe" }))
+            h3.close()
+
+            _G.KEEP_SEQ_RUN = assert(mare.projection.register("SEQSECRETRUN"))
+            _G.KEEP_SEQ_LBL = assert(mare.projection.register("SEQSECRETLABEL"))
+            local h_int = assert(S:child({ run_id = "SEQSECRETRUN", seq = 1, label = "SEQSECRETLABEL" }))
+            h_int.close()
+            local ok_float, err_float = pcall(S.child, S, {
+                run_id = "SEQSECRETRUN",
+                seq = 1.0,
+                label = "SEQSECRETLABEL",
+            })
+
+            return mare.json.encode({
+                p1 = h1.path,
+                p2 = h2.path,
+                p3 = h3.path,
+                p_int = h_int.path,
+                ok_float = ok_float,
+                float_code = type(err_float) == "table" and err_float.code or nil,
+                err_float = tostring(err_float),
+                seq_children = S:children(_G.KEEP_SEQ_RUN.reference),
+            })
+            "#,
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let p1 = out["p1"].as_str().unwrap();
+        let p2 = out["p2"].as_str().unwrap();
+        let p3 = out["p3"].as_str().unwrap();
+        assert!(!p1.contains("301-example"), "assembled basename leaked registered 301-example: {p1}");
+        assert!(!p2.contains("302-example") && !p2.contains("302-lbl-"), "fallback basename leaked: {p2}");
+        assert!(p2.contains("/c-"), "expected c-<hash>.jsonl fallback when 302-lbl- is registered: {p2}");
+        assert!(!p3.contains("r_slash/303-"), "composite dir_run/basename leaked registered literal: {p3}");
+
+        assert_eq!(out["ok_float"], false, "seq=1.0 must collide with seq=1: {out}");
+        assert_eq!(out["float_code"], "session.already_exists", "{out}");
+        let seq_children = out["seq_children"].as_array().unwrap();
+        assert_eq!(seq_children.len(), 1, "expected exactly 1 child for canonicalized seq=1/1.0: {seq_children:?}");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: `session:children` skips valid v3 headers with malformed present `run_id`
+/// (`42`, `false`, `""`, `null`) while returning legacy v3 headers where `run_id` is absent (`nil`).
+#[tokio::test]
+async fn session_children_skips_malformed_present_run_id_and_keeps_absent_legacy_fallback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).build().await;
+        expose(&h);
+
+        let info_raw: String = eval(
+            &h,
+            r#"
+            S:create()
+            assert(S:prepare_children())
+            local info = S:info()
+            return mare.json.encode({ children_dir = info.children_dir, session_id = info.session_id })
+            "#,
+        )
+        .await;
+        let info: Value = serde_json::from_str(&info_raw).unwrap();
+        let child_dir = info["children_dir"].as_str().unwrap();
+        let parent_sid = info["session_id"].as_str().unwrap();
+
+        let agents_dir = std::path::Path::new(child_dir).join("agents");
+        let malformed_dir = agents_dir.join("bad-run-dir");
+        std::fs::create_dir_all(&malformed_dir).unwrap();
+        for (name, bad_run_id) in [
+            ("001-num.jsonl", json!(42)),
+            ("002-bool.jsonl", json!(false)),
+            ("003-empty.jsonl", json!("")),
+            ("004-null.jsonl", Value::Null),
+            ("005-obj.jsonl", json!({ "nested": 1 })),
+        ] {
+            let hdr = json!({
+                "type": "session",
+                "version": 3,
+                "session_id": format!("bad-{name}"),
+                "cwd": env.cwd.to_string_lossy(),
+                "created_at_ms": 1000,
+                "parent_session_id": parent_sid,
+                "run_id": bad_run_id,
+            });
+            std::fs::write(malformed_dir.join(name), format!("{hdr}\n")).unwrap();
+        }
+
+        let legacy_dir = agents_dir.join("legacy-absent-run");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_path = legacy_dir.join("001-legacy.jsonl");
+        let legacy_header = json!({
+            "type": "session",
+            "version": 3,
+            "session_id": "legacy-absent-1",
+            "cwd": env.cwd.to_string_lossy(),
+            "created_at_ms": 1000,
+            "parent_session_id": parent_sid,
+        });
+        std::fs::write(&legacy_path, format!("{legacy_header}\n")).unwrap();
+
+        let raw: String = eval(
+            &h,
+            r#"
+            local by_bad = S:children("bad-run-dir")
+            local by_legacy = S:children("legacy-absent-run")
+            local all = S:children()
+
+            -- Also exercise Lua's direct header-table guard against non-string / mare.json.null values.
+            local orig_read_header = mare.store.read_header
+            local stub_cases = {
+                ["001-num.jsonl"] = { type = "session", version = 3, run_id = 42 },
+                ["002-bool.jsonl"] = { type = "session", version = 3, run_id = false },
+                ["003-empty.jsonl"] = { type = "session", version = 3, run_id = "" },
+                ["004-null.jsonl"] = { type = "session", version = 3, run_id = mare.json.null },
+                ["005-obj.jsonl"] = { type = "session", version = 3, run_id = {} },
+            }
+            mare.store.read_header = function(p)
+                local fname = p:match("([^/\\]+)$")
+                if p:find("/bad%-run%-dir/", 1, false) and stub_cases[fname] then
+                    return stub_cases[fname]
+                end
+                return orig_read_header(p)
+            end
+            local stub_bad = S:children("bad-run-dir")
+            local stub_all = S:children()
+            mare.store.read_header = orig_read_header
+
+            return mare.json.encode({
+                by_bad = by_bad,
+                by_legacy = by_legacy,
+                all = all,
+                stub_bad = stub_bad,
+                stub_all = stub_all,
+            })
+            "#,
+        )
+        .await;
+        let out: Value = serde_json::from_str(&raw).unwrap();
+
+        assert!(out["by_bad"].as_array().unwrap().is_empty(), "malformed run_id must be skipped: {out}");
+        assert!(out["stub_bad"].as_array().unwrap().is_empty(), "Lua stub malformed run_id must be skipped: {out}");
+        for key in ["by_legacy", "all", "stub_all"] {
+            let rows = out[key].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{key} must return only the absent-run_id legacy child: {rows:?}");
+            assert_eq!(rows[0]["run_id"], "legacy-absent-run");
+            assert_eq!(rows[0]["name"], "001-legacy.jsonl");
+        }
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: `session:child` with an oversized (>64 KiB) `meta` header fails cleanly before
+/// acknowledging and leaves NO orphan transcript, lock, or commit files on disk.
+#[tokio::test]
+async fn session_child_oversized_meta_fails_without_orphan_files() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.child, S, {
+                run_id = "r_big",
+                seq = 1,
+                label = "oversized",
+                meta = { blob = string.rep("x", 70 * 1024) },
+            })
+            local info = S:info()
+            local agents_root = info.children_dir .. "/agents"
+            local agents_entries = mare.json.array()
+            for _, e in ipairs(mare.fs.list(agents_root) or {}) do
+                agents_entries[#agents_entries + 1] = e.name
+            end
+            local run_entries = mare.json.array()
+            for _, e in ipairs(mare.fs.list(agents_root .. "/r_big") or {}) do
+                run_entries[#run_entries + 1] = e.name
+            end
+            local children_after_fail = S:children()
+
+            -- Retrying the same (run_id, seq, label) with valid small metadata must succeed cleanly.
+            local ok_retry, retry_handle = pcall(S.child, S, {
+                run_id = "r_big",
+                seq = 1,
+                label = "oversized",
+                meta = { ok = true },
+            })
+            if ok_retry and retry_handle then
+                retry_handle.close()
+            end
+
+            return mare.json.encode({
+                ok = ok,
+                err = tostring(err),
+                children_dir = info.children_dir,
+                agents_entries = agents_entries,
+                run_entries = run_entries,
+                children_after_fail = children_after_fail,
+                ok_retry = ok_retry,
+                retry_path = ok_retry and retry_handle.path or nil,
+            })
+            "#,
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(out["ok"], false, "70 KB meta child header must be rejected: {out}");
+        let err = out["err"].as_str().unwrap();
+        assert!(err.contains("65536") || err.contains("session.invalid_record"), "unexpected error: {err}");
+        assert!(
+            out["agents_entries"].as_array().unwrap().is_empty(),
+            "failed child must leave zero orphan directories or files under agents/: {out}"
+        );
+        assert!(
+            out["run_entries"].as_array().unwrap().is_empty(),
+            "failed child must leave zero orphan transcript/lock/commit files under agents/r_big/: {out}"
+        );
+        assert!(
+            out["children_after_fail"].as_array().unwrap().is_empty(),
+            "failed child must not appear in S:children(): {out}"
+        );
+        assert_eq!(out["ok_retry"], true, "no orphan lock/file should block retry after failure: {out}");
+
+        // Confirm only the retried valid child exists (no leftover files from the failed attempt).
+        let child_dir = out["children_dir"].as_str().unwrap();
+        let agents_dir = std::path::Path::new(child_dir).join("agents").join("r_big");
+        let files: Vec<String> = std::fs::read_dir(&agents_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(files.contains(&"001-oversized.jsonl".to_string()), "{files:?}");
+
+        h.shutdown().await;
+    })
+    .await;
+}
