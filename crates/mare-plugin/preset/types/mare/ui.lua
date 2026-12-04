@@ -1104,6 +1104,7 @@ function ui.set_ambiwidth(mode) end
 ---@field get_select_preview fun(caller_id?: integer, select_id: string, index: integer, tab: integer): table|nil
 ---@field claim_draft? fun(draft_id: mare.DraftId): table|boolean|nil
 ---@field settle_draft? fun(draft_id: mare.DraftId, action: "restore"|"discard"): table|boolean|nil
+---@field interrupt? fun(editor_empty?: boolean): boolean
 
 --- RPC frontend bridge table when attached to an RPC host, or `nil` in local frontends.
 ---@type mare.UiFrontend?

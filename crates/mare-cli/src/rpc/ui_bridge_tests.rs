@@ -6053,3 +6053,97 @@ async fn tasks_cancel_confirm_dialog_shows_task_name_aligns_buttons_and_auto_dis
         })
         .await;
 }
+
+#[tokio::test]
+async fn ui_call_keymap_interrupt_emits_key_interrupt_handlers_before_abort_fallback() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_rpc(true).await;
+            let rt = rpc.manager.session(&sid).unwrap();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await["error"].is_null());
+
+            // Register a ui:handler("interrupt") that consumes the interrupt when an overlay/panel is active,
+            // plus an editor-empty check matching idle Esc forwarding from RPC clients.
+            let ui_tbl = rt.host.service_table("ui").unwrap();
+            rt.host.lua().globals().set("TEST_UI_INTERRUPT", ui_tbl).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    TEST_INTERRUPT_CALLS = 0
+                    TEST_HANDLE_NEXT = true
+                    TEST_LAST_EMPTY = nil
+                    TEST_UI_INTERRUPT:handler("interrupt", "rpc_keymap_interrupt_test", { order = 1 }, function(ev)
+                        TEST_INTERRUPT_CALLS = TEST_INTERRUPT_CALLS + 1
+                        if type(ev) == "table" then
+                            TEST_LAST_EMPTY = ev.editor_empty
+                        else
+                            TEST_LAST_EMPTY = nil
+                        end
+                        if TEST_HANDLE_NEXT then
+                            TEST_HANDLE_NEXT = false
+                            return true
+                        end
+                        return false
+                    end)
+                    "#,
+                )
+                .exec()
+                .expect("interrupt handler registration must succeed");
+
+            // Empty editor -> ev.editor_empty == true and handler consumes interrupt.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"ui.call_keymap","params":{"session_id":sid,"action":"interrupt"}}),
+            )
+            .await;
+            let first = read_reply(&mut cr, 3).await;
+            assert!(first["error"].is_null(), "{first}");
+            assert_eq!(first["result"]["handled"], true, "{first}");
+
+            let (calls1, empty1): (i64, bool) = rt
+                .host
+                .lua()
+                .load("return TEST_INTERRUPT_CALLS, TEST_LAST_EMPTY == true")
+                .eval()
+                .unwrap();
+            assert_eq!(calls1, 1);
+            assert!(empty1, "idle RPC editor state must report editor_empty == true");
+
+            // Non-empty editor -> ev.editor_empty == false and handler declines so core abort path stays reachable.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"ui.update_editor","params":{"session_id":sid,"text":"draft text"}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 4).await["error"].is_null());
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"ui.call_keymap","params":{"session_id":sid,"action":"interrupt"}}),
+            )
+            .await;
+            let second = read_reply(&mut cr, 5).await;
+            assert!(second["error"].is_null(), "{second}");
+            assert_eq!(second["result"]["handled"], true, "{second}");
+
+            let (calls2, empty2): (i64, bool) = rt
+                .host
+                .lua()
+                .load("return TEST_INTERRUPT_CALLS, TEST_LAST_EMPTY == false")
+                .eval()
+                .unwrap();
+            assert_eq!(calls2, 2);
+            assert!(empty2, "draft text in RPC editor must report editor_empty == false");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

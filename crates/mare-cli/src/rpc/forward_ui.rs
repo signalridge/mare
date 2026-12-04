@@ -812,6 +812,23 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
             Ok(wh.upgrade().is_some_and(|h| h.shell.is_working()))
         })?,
     )?;
+    let wh = Arc::downgrade(host);
+    rpc_shell.set(
+        "interrupt",
+        mare_shared::lua::reg::internal_async_fn(lua, move |lua, ed_empty: Option<bool>| {
+            let wh = wh.clone();
+            async move {
+                let Some(host) = wh.upgrade() else {
+                    return Ok(false);
+                };
+                let ev = lua.create_table()?;
+                ev.set("editor_empty", ed_empty.unwrap_or_else(|| host.shell.editor_is_empty()))?;
+                ev.set("handled", false)?;
+                host.kernel.emit("key/interrupt", mlua::MultiValue::from_vec(vec![Value::Table(ev.clone())])).await;
+                Ok(ev.get::<bool>("handled").unwrap_or(false))
+            }
+        })?,
+    )?;
     let wr = Rc::downgrade(rpc);
     let wh = Arc::downgrade(host);
     let ue_sid = sid_owned.clone();

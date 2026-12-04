@@ -91,8 +91,11 @@ pub struct PreparedTranscript {
 }
 
 #[cfg(test)]
+type AfterFinishCreateOpenHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
 thread_local! {
-    static AFTER_FINISH_CREATE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = const { std::cell::RefCell::new(None) };
+    static AFTER_FINISH_CREATE_OPEN: std::cell::RefCell<Option<AfterFinishCreateOpenHook>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Transcript {
