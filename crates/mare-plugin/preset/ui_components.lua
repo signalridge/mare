@@ -322,7 +322,7 @@ function ui.Reasoning:render(text, secs)
 	local mark = (ui.icon_set and ui.icon_set() == "ascii") and "o " or "◇ "
 	return ui.Line({
 		ui.Span(mark):hl("MareReasoning"),
-		ui.Span(("Thought for %.1fs"):format(secs)):hl("MareReasoning"),
+		ui.Span(("Thought for %.1fs"):format(math.max(0.1, secs))):hl("MareReasoning"),
 	})
 end
 --- expanded form (Ctrl+T)

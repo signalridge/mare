@@ -38,6 +38,8 @@ return function(D)
 		text = nil,
 		reasoning = nil,
 		reasoning_start = 0,
+		step_started = 0,
+		step_had_output = false,
 		last_reasoning = nil,
 		tools = {},
 		out_chars = 0,
@@ -623,6 +625,9 @@ return function(D)
 		local r = cur.reasoning
 		cur.reasoning = nil
 		local secs = (mare.task.clock() - cur.reasoning_start) / 1000
+		if secs < 0.05 and not cur.step_had_output and cur.step_started > 0 then
+			secs = math.max(secs, (mare.task.clock() - cur.step_started) / 1000)
+		end
 		if not render_reasoning_block(r.id, r.buffer:snapshot(), secs) then
 			pcall(U.remove, r.id)
 			return
@@ -952,6 +957,8 @@ return function(D)
 		cur.prompt_image_markers = cur.prompt and ev.image_markers or nil
 		cur.out_chars = 0
 		cur.started = mare.task.clock()
+		cur.step_started = cur.started
+		cur.step_had_output = false
 		cur.last_working_label = nil
 		working(W.verb("reasoning", "Thinking"))
 	end)
@@ -959,6 +966,8 @@ return function(D)
 	on("step/started", function()
 		attempt_blocks, attempt_presentations = {}, {}
 		cur.last_reasoning = nil
+		cur.step_started = mare.task.clock()
+		cur.step_had_output = false
 	end)
 
 	on("session/recorded", function(ev)
@@ -1146,6 +1155,7 @@ return function(D)
 			local delta = type(ev.delta) == "string" and ev.delta or ""
 			if delta ~= "" then
 				finish_reasoning()
+				cur.step_had_output = true
 				if not cur.text then
 					close_group()
 					local bid = U.push("assistant", { markdown = "" })
@@ -1225,6 +1235,7 @@ return function(D)
 			cur.out_chars = cur.out_chars + #(ev.delta or "")
 		elseif ev_type == "tool_call_start" then
 			finish_reasoning()
+			cur.step_had_output = true
 			finish_text()
 		elseif ev_type == "hosted_tool_start" or ev_type == "hosted_tool_update" then
 			working(W.verb("exploring", "Searching"))

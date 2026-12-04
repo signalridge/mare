@@ -1893,3 +1893,53 @@ async fn reasoning_with_active_projection_and_empty_transforms_never_emits_phant
     })
     .await
 }
+
+#[tokio::test]
+async fn short_reasoning_before_text_under_active_projection_renders_before_answer_and_never_0_0s() {
+    local(async {
+        let server = MockServer::start().await;
+        let turn = scripted::render(
+            scripted::Wire::Responses,
+            &[
+                scripted::Part::Reasoning { text: "short plan".into(), signature: None },
+                scripted::Part::Text("final answer text rendered after thinking".into()),
+            ],
+        )
+        .concat();
+        server.route("/v1/responses", vec![Resp::sse(turn)]);
+        let cfg = json!({
+            "model": "openai/gpt-6.1-terra",
+            "plugins": {
+                "permissions": { "enabled": false },
+                "provider-openai": { "base_url": format!("{}/v1", server.base), "transport": "http" },
+            }
+        });
+        let mut t = Term::with_all_builtins(json!([]), cfg, json!({}), 100, 24, |env| {
+            env.set_var("OPENAI_API_KEY", "test-key");
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+
+        exec(&t.vt.host, r#"KEEP_SHORT_PROJ = mare.projection.register("REGISTERED_SECRET_VALUE_24B")"#).await;
+
+        t.submit("answer briefly").await;
+        t.until("turn reply rendered", |s| s.contains("final answer text rendered after thinking")).await;
+        t.idle().await;
+
+        let hist = t.history();
+        assert_eq!(
+            hist.matches("Thought for").count(),
+            1,
+            "expected 1 Thought row for short projected reasoning:\n{hist}"
+        );
+        assert!(!hist.contains("Thought for 0.0s"), "non-empty reasoning must never render Thought for 0.0s:\n{hist}");
+        let thought_pos = hist.find("Thought for").expect("Thought for row missing");
+        let answer_pos = hist.find("final answer text rendered after thinking").expect("answer text missing");
+        assert!(
+            thought_pos < answer_pos,
+            "projected short reasoning must flush before answer text, not after:\n{hist}"
+        );
+    })
+    .await
+}

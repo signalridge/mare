@@ -87,6 +87,9 @@ function M.sink()
 			return project_message(ev)
 		end
 		assert(type(ev.delta) == "string", "stream delta must be UTF-8 text")
+		if ev.delta == "" then
+			return nil
+		end
 		local key = ev.type
 			.. "\0"
 			.. type(ev.id)
@@ -100,7 +103,12 @@ function M.sink()
 		if not entry then
 			local metadata = table.copy(ev)
 			metadata.delta = nil
-			entry = { stream = mare.projection.stream(), event = project_message(metadata) }
+			entry = {
+				key = key,
+				ev_type = ev.type,
+				stream = mare.projection.stream(),
+				event = project_message(metadata),
+			}
 			streams[key] = entry
 			order[#order + 1] = entry
 		end
@@ -111,6 +119,41 @@ function M.sink()
 		local safe = table.copy(entry.event)
 		safe.delta = text
 		return safe
+	end
+	function filter:flush_before(ev)
+		if mare.projection.revision() ~= revision then
+			error("PROJECTION_CHANGED: registrations changed during streaming", 0)
+		end
+		if not active or type(ev) ~= "table" or #order == 0 then
+			return {}
+		end
+		local ev_type = ev.type
+		if (ev_type == "text_delta" or ev_type == "reasoning_delta") and (ev.delta == nil or ev.delta == "") then
+			return {}
+		end
+		local flush_reasoning = ev_type ~= "reasoning_delta"
+		local flush_text = ev_type ~= "text_delta" and ev_type ~= "reasoning_delta"
+		if not flush_reasoning and not flush_text then
+			return {}
+		end
+		local out, kept = {}, {}
+		for _, entry in ipairs(order) do
+			local should_flush = (entry.ev_type == "reasoning_delta" and flush_reasoning)
+				or (entry.ev_type == "text_delta" and flush_text)
+			if should_flush then
+				streams[entry.key] = nil
+				local text = entry.stream:finish()
+				if text ~= "" then
+					local safe = table.copy(entry.event)
+					safe.delta = text
+					out[#out + 1] = safe
+				end
+			else
+				kept[#kept + 1] = entry
+			end
+		end
+		order = kept
+		return out
 	end
 	function filter:finish()
 		if mare.projection.revision() ~= revision then
