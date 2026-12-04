@@ -8644,3 +8644,43 @@ async fn clone_command_preserves_coded_corrupt_fork_error_with_cannot_fork_prefi
         })
         .await;
 }
+
+#[tokio::test]
+async fn clone_command_preserves_invalid_arguments_containing_no_recorded_completed_turn() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, owner_task, s1) = setup_manager_rpc().await;
+
+            let rt1 = rpc.manager.session(&s1).unwrap();
+            let sess_tbl = rt1.host.service_table("session").unwrap();
+            sess_tbl
+                .set(
+                    "fork",
+                    rt1.host
+                        .lua()
+                        .load(
+                            r#"return function() error(mare.error("invalid_arguments", "invalid fork path: /tmp/no recorded completed turn/session.jsonl"), 0) end"#,
+                        )
+                        .eval::<mlua::Function>()
+                        .unwrap(),
+                )
+                .unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"commands.run","params":{"session_id":s1,"line":"/clone"}}),
+            )
+            .await;
+            let invalid_args_reply = read_reply(&mut cr, 2).await;
+            assert!(invalid_args_reply["error"].is_object(), "{invalid_args_reply}");
+            assert_eq!(
+                invalid_args_reply["error"]["data"]["code"], "invalid_arguments",
+                "/clone must preserve invalid_arguments when message only contains empty-refusal substring: {invalid_args_reply}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), owner_task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

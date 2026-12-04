@@ -387,7 +387,8 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     {
         s.finish().await;
     }
-    let spill_incomplete = streams.spill.as_ref().is_some_and(crate::projection::SpillWriter::had_error);
+    let spill_incomplete = (outcome.background_left && streams.spill.is_some())
+        || streams.spill.as_ref().is_some_and(crate::projection::SpillWriter::had_error);
     // Prefer completing ordinary cleanup before returning, but never tie a finished
     // command to procfs availability. On timeout the independent monitor still owns
     // the lease and will remove the target only after it can verify the group is gone.
@@ -674,5 +675,52 @@ mod tests {
             .unwrap();
         assert!(!ok_incomplete, "successful spill must report spill_incomplete=false");
         assert!(full_incomplete, "ENOSPC spill write must report spill_incomplete=true");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_run_marks_spill_incomplete_on_background_left_with_spill() {
+        let dir = tempfile::tempdir().unwrap();
+        let spill_path = dir.path().join("bg-left.log");
+
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::task::install(&lua, &mare).unwrap();
+        super::super::install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.globals().set("BG_SPILL", spill_path.to_string_lossy().into_owned()).unwrap();
+
+        let (bg_with_spill, inc_with_spill, bg_no_spill, inc_no_spill): (bool, bool, bool, bool) = lua
+            .load(
+                r#"
+                local r1 = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "sleep 30 & echo bg-with-spill" },
+                    spill = BG_SPILL,
+                    timeout_ms = 2000,
+                })
+                if r1.background_job then
+                    r1.background_job:stop()
+                end
+                local r2 = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "sleep 30 & echo bg-no-spill" },
+                    timeout_ms = 2000,
+                })
+                if r2.background_job then
+                    r2.background_job:stop()
+                end
+                return r1.background_left == true, r1.spill_incomplete, r2.background_left == true, r2.spill_incomplete
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+
+        assert!(bg_with_spill, "expected background_left=true with spill");
+        assert!(inc_with_spill, "background_left with unfinished spill must report spill_incomplete=true");
+        assert!(bg_no_spill, "expected background_left=true without spill");
+        assert!(!inc_no_spill, "background_left without spill must report spill_incomplete=false");
     }
 }

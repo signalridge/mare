@@ -1040,12 +1040,16 @@ async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process
         expose(&h);
         eval::<()>(&h, "mare._w8_entered = mare.task.token(); mare._w8_gate = mare.task.token()").await;
 
+        let hb_path = env.cwd.join("abort-reload-heartbeat.txt");
+        let hb_shell = hb_path.to_string_lossy().replace('\'', "'\\''");
         let started = call_tool(
             &h,
             "bash",
             json!({
                 "description": "long job before aborted reload",
-                "command": "sh -c 'echo \"PID=$$ READY_ABORT_W8\"; sleep 60; true'",
+                "command": format!(
+                    "sh -c 'echo \"PID=$$ READY_ABORT_W8\"; while :; do printf \"hb\\n\" >> '\''{hb_shell}'\''; sleep 0.05; done'"
+                ),
                 "run_in_background": true
             }),
         )
@@ -1053,15 +1057,21 @@ async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process
         assert!(started["is_error"] != true, "bash start failed: {started}");
         let jid = job_id(&content(&started));
 
+        let count_hb_lines = |p: &std::path::Path| -> usize {
+            std::fs::read_to_string(p).map(|s| s.lines().count()).unwrap_or(0)
+        };
+
         let observed_pid = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
         wait_until(WAIT_SECS, "background job emits PID and READY_ABORT_W8", || {
             let hc = h.clone();
             let jid = jid.clone();
             let observed_pid = observed_pid.clone();
+            let hb_path = hb_path.clone();
             async move {
                 let out = call_tool(&hc, "job_output", json!({ "job_id": jid })).await;
                 let text = content(&out);
                 if text.contains("READY_ABORT_W8")
+                    && count_hb_lines(&hb_path) >= 1
                     && let Some(pid_str) = text
                         .split_whitespace()
                         .find_map(|tok| tok.strip_prefix("PID="))
@@ -1097,6 +1107,18 @@ async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process
             }
         }
         assert!(!pid_gone(pid), "retained background job {pid} should remain alive while reload is mid-flight");
+
+        // Confirm `jobs` disposal already completed (`jobs.active == false`), yet the retained
+        // process keeps advancing its heartbeat file rather than sitting mid-SIGTERM/SIGKILL.
+        let jobs_active: bool = eval(&h, "return mare.plugins.status('jobs').active").await;
+        assert!(!jobs_active, "expected jobs plugin to be inactive after disposal");
+        let lines_after_disposal = count_hb_lines(&hb_path);
+        wait_until(WAIT_SECS, "retained background job keeps emitting heartbeats after jobs disposal", || {
+            let hb_path = hb_path.clone();
+            async move { !pid_gone(pid) && count_hb_lines(&hb_path) >= lines_after_disposal + 3 }
+        })
+        .await;
+        assert!(!pid_gone(pid), "retained background job {pid} died before reload abort");
 
         // Abort the reload future mid-way after `jobs` relinquished & retained handles.
         reload_task.abort();

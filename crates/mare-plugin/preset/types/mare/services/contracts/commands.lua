@@ -123,6 +123,13 @@ return {
 				order = { "line" },
 				result = resolved_command_or_nil,
 			},
+			awaiting_async = {
+				doc = "Whether the active command handler was invoked by a yieldable caller expecting async completion.",
+				expose = "lua",
+				params = object({}),
+				order = {},
+				result = boolean,
+			},
 			run = {
 				doc = "Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure.",
 				expose = "both",

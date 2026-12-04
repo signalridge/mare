@@ -120,6 +120,7 @@ Defined in `types/mare/services/commands.gen.lua`.
 
 | | |
 |---|---|
+| `ctx.commands:awaiting_async()` | Whether the active command handler was invoked by a yieldable caller expecting async completion. |
 | `ctx.commands:get(name)` | Current definition data of command `name` (or alias), or nil if absent. |
 | `ctx.commands:get_match(line)` | Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil. |
 | `ctx.commands:list(opts)` | Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state. |
