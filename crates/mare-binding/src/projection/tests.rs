@@ -1211,3 +1211,145 @@ fn stop_reason_scoped_to_top_level_message_and_tool_state_matches_contract() {
         assert_eq!(rec["state"], expected_ref.as_str());
     }
 }
+
+#[test]
+fn compacted_remote_items_preserve_retained_message_roles_while_projecting_opaque_blocks() {
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::codec::install(&lua, &mare).unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let (ref_user, ref_assistant, ref_filtered, ref_provider, ref_secret, ref_message): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = lua
+        .load(
+            r#"
+            _G.K_USER = mare.projection.register("user")
+            _G.K_ASST = mare.projection.register("assistant")
+            _G.K_DEV = mare.projection.register("developer")
+            _G.K_FILT = mare.projection.register("filtered")
+            _G.K_PROV = mare.projection.register("provider")
+            _G.K_SEC = mare.projection.register("COMPACT_SECRET_VAL")
+            _G.K_MSG = mare.projection.register("message")
+            return _G.K_USER.reference, _G.K_ASST.reference, _G.K_FILT.reference,
+                _G.K_PROV.reference, _G.K_SEC.reference, _G.K_MSG.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    lua.load(format!(
+        r#"
+        local p = mare.projection
+        local msg = p.project({{
+            role = "user",
+            compaction = true,
+            content = {{
+                {{ type = "text", text = "summary COMPACT_SECRET_VAL" }},
+                {{ type = "provider.ext", role = "user", stop_reason = "filtered" }},
+            }},
+            remote = {{
+                provider_id = "remote-provider",
+                model_id = "remote-model",
+                items = {{
+                    {{
+                        type = "message",
+                        role = "user",
+                        content = {{
+                            {{ type = "input_text", text = "user said COMPACT_SECRET_VAL" }},
+                            {{ type = "provider.ext", role = "user", stop_reason = "filtered" }},
+                        }},
+                    }},
+                    {{
+                        type = "message",
+                        role = "assistant",
+                        status = "completed",
+                        content = {{
+                            {{ type = "output_text", text = "assistant replied COMPACT_SECRET_VAL" }},
+                        }},
+                    }},
+                    {{
+                        role = "user",
+                        content = {{
+                            {{ type = "input_text", text = "typeless COMPACT_SECRET_VAL" }},
+                        }},
+                    }},
+                    {{
+                        type = "message",
+                        role = "developer",
+                        content = {{
+                            {{ type = "input_text", text = "stale instructions" }},
+                        }},
+                    }},
+                    {{
+                        type = "compaction",
+                        encrypted_content = "ENC-COMPACT_SECRET_VAL",
+                        role = "user",
+                        stop_reason = "filtered",
+                    }},
+                    {{
+                        type = "provider.ext",
+                        role = "user",
+                        stop_reason = "filtered",
+                        content = {{ {{ type = "text", text = "opaque" }} }},
+                    }},
+                    {{
+                        role = "user",
+                        stop_reason = "filtered",
+                    }},
+                    {{
+                        type = "message",
+                        text = "non-role message-typed opaque block",
+                    }},
+                }},
+            }},
+        }}, {{ schema = "message", lossy = true }})
+
+        assert(msg.role == "user")
+        assert(msg.content[2].role == {ref_user:?}, "content block role must still be projected")
+        assert(msg.content[2].stop_reason == {ref_filtered:?})
+
+        local items = msg.remote.items
+        assert(items[1].type == "message", "retained message type='message' must be preserved")
+        assert(items[1].role == "user", "retained user role must be preserved")
+        assert(items[1].content[1].type == "input_text")
+        assert(items[1].content[1].text == ({ref_user:?} .. " said " .. {ref_secret:?}))
+        assert(items[1].content[2].type == ({ref_provider:?} .. ".ext"))
+        assert(items[1].content[2].role == {ref_user:?}, "nested opaque block role inside retained message content must be projected")
+        assert(items[1].content[2].stop_reason == {ref_filtered:?})
+
+        assert(items[2].type == "message")
+        assert(items[2].role == "assistant", "retained assistant role must be preserved")
+        assert(items[2].content[1].type == "output_text")
+        assert(items[2].content[1].text == ({ref_assistant:?} .. " replied " .. {ref_secret:?}))
+
+        assert(items[3].role == "user", "typeless retained message with content must preserve role")
+        assert(items[3].content[1].text == ("typeless " .. {ref_secret:?}))
+
+        assert(items[4].type == "message")
+        assert(items[4].role == "developer", "developer message role inside items must be preserved for filtering")
+
+        assert(items[5].type == "compaction")
+        assert(items[5].encrypted_content == ("ENC-" .. {ref_secret:?}))
+        assert(items[5].role == {ref_user:?}, "compaction item role must still be projected")
+        assert(items[5].stop_reason == {ref_filtered:?}, "compaction item stop_reason must still be projected")
+
+        assert(items[6].type == ({ref_provider:?} .. ".ext"))
+        assert(items[6].role == {ref_user:?}, "opaque provider.ext block inside items must still project role")
+        assert(items[6].stop_reason == {ref_filtered:?})
+
+        assert(items[7].role == {ref_user:?}, "arbitrary object without content or type='message' must project role")
+        assert(items[7].stop_reason == {ref_filtered:?})
+
+        assert(items[8].type == {ref_message:?}, "non-message object without protocol role must project type='message'")
+        "#
+    ))
+    .exec()
+    .unwrap();
+}

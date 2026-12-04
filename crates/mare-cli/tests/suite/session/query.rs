@@ -2169,3 +2169,208 @@ async fn session_list_pagination_avoids_quadratic_rescan_and_respects_cache_inva
     })
     .await;
 }
+
+#[test]
+fn session_list_skips_caching_when_filesystem_stamp_changes_mid_scan() {
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    mare_binding::codec::install(&lua, &mare).unwrap();
+    mare_binding::store::install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    let mare_lib: mlua::Table =
+        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/mare_lib.lua")).eval().unwrap();
+    let query_factory: mlua::Function =
+        lua.load(include_str!("../../../../mare-plugin/preset/plugins/lua/session/queries.lua")).eval().unwrap();
+
+    let report: String = lua
+        .load(
+            r#"
+            return function(mare_lib, query_factory)
+                package.loaded.mare_lib = mare_lib
+                mare.error = function(code, msg) return { code = code, message = msg } end
+                mare.cwd = "/repo"
+                mare.contracts = {
+                    is_peer = function() return false end,
+                }
+                local fs_stamp = "stamp-1"
+                local list_calls = 0
+                local disk_rows = {
+                    {
+                        path = "/repo/s1.jsonl",
+                        mtime = 1000,
+                        header = { type = "session", version = 3, session_id = "s1", cwd = "/repo", created_at_ms = 1000 },
+                    },
+                }
+                mare.fs = {
+                    list = function() return {} end,
+                    resolve = function(p) return p end,
+                }
+                mare.store.root = "/state/sessions"
+                mare.store.dir = function() return "/state/sessions/--repo--" end
+                mare.store.list_stamp = function()
+                    return fs_stamp
+                end
+                mare.store.list = function()
+                    list_calls = list_calls + 1
+                    local snapshot = {}
+                    for i, row in ipairs(disk_rows) do
+                        snapshot[i] = row
+                    end
+                    if list_calls == 1 then
+                        -- Simulate concurrent session creation mid-scan: pre_stamp was "stamp-1",
+                        -- post_stamp becomes "stamp-2" while `snapshot` still holds only `s1`.
+                        disk_rows[2] = {
+                            path = "/repo/s2.jsonl",
+                            mtime = 2000,
+                            header = { type = "session", version = 3, session_id = "s2", cwd = "/repo", created_at_ms = 2000 },
+                        }
+                        fs_stamp = "stamp-2"
+                    end
+                    return snapshot, {}
+                end
+                mare.store.index_read = function() return {} end
+
+                local D = {
+                    ctx = {
+                        kernel = { session_epoch = function() return "e1" end, get_caller = function() return "host" end },
+                        agent = { activity = function() return { busy = false } end },
+                    },
+                    S = { id = "live", list = {} },
+                    disabled = false,
+                    dir = "/state/sessions/--repo--",
+                    session = {},
+                    history = { path_to = function() return {} end, ensure_full = function() end },
+                    store = {},
+                    warn_unsupported = function() end,
+                }
+                query_factory(D)
+
+                local first = D.session.list(nil, nil, {})
+                local second = D.session.list(nil, nil, {})
+                local third = D.session.list(nil, nil, {})
+                return mare.json.encode({
+                    list_calls = list_calls,
+                    first_count = #first.data,
+                    second_count = #second.data,
+                    third_count = #third.data,
+                    second_top = second.data[1] and second.data[1].session_id or nil,
+                })
+            end
+            "#,
+        )
+        .eval::<mlua::Function>()
+        .unwrap()
+        .call((mare_lib, query_factory))
+        .unwrap();
+
+    let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(v["first_count"], 1, "{v}");
+    assert_eq!(v["second_count"], 2, "mismatched stamp must not poison cache for stamp-2: {v}");
+    assert_eq!(v["second_top"], "s2", "{v}");
+    assert_eq!(v["third_count"], 2, "{v}");
+    assert_eq!(v["list_calls"], 2, "second call must rescan once and third call must hit matching cache: {v}");
+}
+
+#[tokio::test]
+async fn session_load_collect_list_pages_retries_stale_once_and_propagates_real_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (idx, sid) in ["target-retry-ok", "target-other"].iter().enumerate() {
+            let lines = [
+                json!({
+                    "type": "session",
+                    "version": mare_store::CURRENT_VERSION,
+                    "session_id": sid,
+                    "cwd": env.cwd,
+                    "created_at_ms": 1_000_000 + (idx as i64) * 100
+                })
+                .to_string(),
+                json!({
+                    "type": "message",
+                    "entry_id": "m1",
+                    "created_at_ms": 1_000_001 + (idx as i64) * 100,
+                    "message": { "role": "user", "content": format!("msg {sid}") }
+                })
+                .to_string(),
+            ]
+            .join("\n");
+            std::fs::write(dir.join(format!("2026-01-01T00-00-{idx:02}_{sid}.jsonl")), lines + "\n").unwrap();
+        }
+
+        let h = env.host().build().await;
+        expose(&h);
+
+        let report_json: String = eval(
+            &h,
+            r#"
+            local orig_list = S.list
+            local mode = "stale_once"
+            local list_calls = 0
+
+            S.list = function(self, opts)
+                list_calls = list_calls + 1
+                if mode == "stale_once" and list_calls == 1 then
+                    error(mare.error("stale_session", "simulated transient stale view"), 0)
+                elseif mode == "stale_always" then
+                    error(mare.error("stale_session", "persistent stale view"), 0)
+                elseif mode == "denied" then
+                    error(mare.error("denied", "simulated permission failure"), 0)
+                end
+                return orig_list(self, opts)
+            end
+
+            -- 1. One transient stale_session retries and loads target cleanly.
+            S:load({ session_id = "target-retry-ok" })
+            local loaded_sid = S:info().session_id
+
+            -- 2. Persistent stale_session across both attempts propagates stale_session instead of `{}`.
+            mode = "stale_always"
+            list_calls = 0
+            local ok_stale, err_stale = pcall(S.load, S, { session_id = "target-other" })
+            local stale_calls = list_calls
+
+            -- 3. Non-stale error propagates immediately without retrying or returning `{}`.
+            mode = "denied"
+            list_calls = 0
+            local ok_denied, err_denied = pcall(S.load, S, { session_id = "target-other" })
+            local denied_calls = list_calls
+
+            S.list = orig_list
+            return mare.json.encode({
+                loaded_sid = loaded_sid,
+                ok_stale = ok_stale,
+                stale_code = type(err_stale) == "table" and err_stale.code or nil,
+                stale_str = tostring(err_stale),
+                stale_calls = stale_calls,
+                ok_denied = ok_denied,
+                denied_code = type(err_denied) == "table" and err_denied.code or nil,
+                denied_str = tostring(err_denied),
+                denied_calls = denied_calls,
+            })
+            "#,
+        )
+        .await;
+
+        let report: Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(report["loaded_sid"], "target-retry-ok", "{report}");
+        assert_eq!(report["ok_stale"], false, "{report}");
+        assert_eq!(report["stale_calls"], 2, "must attempt exactly 2 tries on stale_session: {report}");
+        assert!(
+            report["stale_code"] == "stale_session"
+                || report["stale_str"].as_str().is_some_and(|s| s.contains("persistent stale view")),
+            "must propagate stale_session error rather than falling through to empty list: {report}"
+        );
+        assert_eq!(report["ok_denied"], false, "{report}");
+        assert_eq!(report["denied_calls"], 1, "non-stale error must propagate immediately: {report}");
+        assert!(
+            report["denied_code"] == "denied"
+                || report["denied_str"].as_str().is_some_and(|s| s.contains("simulated permission failure")),
+            "must propagate real error: {report}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}

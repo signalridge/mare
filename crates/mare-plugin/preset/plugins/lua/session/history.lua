@@ -18,7 +18,7 @@ return function(D)
 		if type(entries) ~= "table" or type(list) ~= "table" then
 			return nil, nil
 		end
-		local projected = mare.projection.project(list, { preserve_invalid = true })
+		local projected = mare.projection.project(list, { preserve_invalid = true, schema = "journal_entry" })
 		local items = mare.store.project_items(mare.json.array(projected))
 		for _, item in ipairs(items or {}) do
 			if type(item) == "table" and item.item_id == item_id then

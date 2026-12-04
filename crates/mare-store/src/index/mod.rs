@@ -321,7 +321,7 @@ impl Index {
         let mut had_error = false;
         for path in candidates {
             let resolved = crate::compression::resolve_read_path(Path::new(&path));
-            match scan::read_header_snapshot(resolved.as_ref()) {
+            match scan::read_reopen_header_snapshot(resolved.as_ref()) {
                 Ok((header, _, _)) => {
                     if header.get("origin").and_then(|v| v.as_str()) == Some("subagent") {
                         subagent_paths.push(path);

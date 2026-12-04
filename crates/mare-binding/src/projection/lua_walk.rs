@@ -26,8 +26,27 @@ pub(super) enum SchemaMode {
     Generic,
     Message,
     ContentBlock,
+    CompactedItems,
+    CompactedMessage,
     JournalEntry,
     FreeformWithProjectedRefs,
+}
+
+fn is_compacted_message_table(t: &Table) -> bool {
+    let Ok(Value::String(role_s)) = t.raw_get::<Value>("role") else {
+        return false;
+    };
+    let Ok(role) = role_s.to_str() else {
+        return false;
+    };
+    if !mare_shared::wire_projection::is_protocol_role(&role) {
+        return false;
+    }
+    match t.raw_get::<Value>("type") {
+        Ok(Value::String(ty_s)) => ty_s.to_str().ok().as_deref() == Some("message"),
+        Ok(Value::Nil) => t.raw_get::<Value>("content").ok().is_some_and(|v| !matches!(v, Value::Nil)),
+        _ => false,
+    }
 }
 
 pub(super) enum EntryAction {
@@ -59,7 +78,10 @@ impl Registry {
                 }
                 Ok(EntryAction::Walk { mode: SchemaMode::FreeformWithProjectedRefs, force_array_mt: false })
             }
-            SchemaMode::Message | SchemaMode::ContentBlock => {
+            SchemaMode::Message
+            | SchemaMode::ContentBlock
+            | SchemaMode::CompactedItems
+            | SchemaMode::CompactedMessage => {
                 if !mare_shared::wire_projection::is_message_schema_key(key) {
                     if !self.is_valid_freeform_key(key) {
                         return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
@@ -70,11 +92,18 @@ impl Registry {
                     });
                 }
                 let is_top_message = mode == SchemaMode::Message;
+                let is_compacted_message = mode == SchemaMode::CompactedMessage;
                 Ok(match key {
-                    "role" if is_top_message && str_val.is_some_and(mare_shared::wire_projection::is_protocol_role) => {
+                    "role"
+                        if (is_top_message || is_compacted_message)
+                            && str_val.is_some_and(mare_shared::wire_projection::is_protocol_role) =>
+                    {
                         EntryAction::Preserve
                     }
-                    "type" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_block_type) => {
+                    "type"
+                        if (is_compacted_message && str_val == Some("message"))
+                            || str_val.is_some_and(mare_shared::wire_projection::is_protocol_block_type) =>
+                    {
                         EntryAction::Preserve
                     }
                     "stop_reason"
@@ -83,7 +112,10 @@ impl Registry {
                     {
                         EntryAction::Preserve
                     }
-                    "content" | "items" | "summary" | "citations" if is_array_like => {
+                    "items" if is_array_like => {
+                        EntryAction::Walk { mode: SchemaMode::CompactedItems, force_array_mt: true }
+                    }
+                    "content" | "summary" | "citations" if is_array_like => {
                         EntryAction::Walk { mode: SchemaMode::ContentBlock, force_array_mt: true }
                     }
                     "remote" | "source" | "cache_control" | "error_data" | "usage" | "citations" if is_container => {
@@ -159,8 +191,13 @@ impl Registry {
         let is_container = matches!(value, Value::Table(_));
         let is_array_like = match value {
             Value::Table(inner)
-                if matches!(mode, SchemaMode::Message | SchemaMode::ContentBlock)
-                    && matches!(key_str.as_ref(), "content" | "items" | "summary" | "citations") =>
+                if matches!(
+                    mode,
+                    SchemaMode::Message
+                        | SchemaMode::ContentBlock
+                        | SchemaMode::CompactedItems
+                        | SchemaMode::CompactedMessage
+                ) && matches!(key_str.as_ref(), "content" | "items" | "summary" | "citations") =>
             {
                 is_array_like_table(lua, inner)?
             }
@@ -247,7 +284,12 @@ impl Registry {
                 if !state.seen.insert(id) {
                     return Err(error("PROJECTION_INVALID: cyclic table"));
                 }
-                let record_type: Option<String> = (mode == SchemaMode::JournalEntry)
+                let effective_mode = if mode == SchemaMode::CompactedItems && is_compacted_message_table(&t) {
+                    SchemaMode::CompactedMessage
+                } else {
+                    mode
+                };
+                let record_type: Option<String> = (effective_mode == SchemaMode::JournalEntry)
                     .then(|| {
                         t.raw_get::<Value>("type").ok().and_then(|v| match v {
                             Value::String(s) => s.to_str().ok().map(|s| s.to_owned()),
@@ -264,7 +306,7 @@ impl Registry {
                     }
                     let (key, value) = pair?;
                     let projected_val =
-                        match self.classify_table_entry(lua, record_type.as_deref(), &key, &value, mode)? {
+                        match self.classify_table_entry(lua, record_type.as_deref(), &key, &value, effective_mode)? {
                             EntryAction::Preserve => {
                                 if depth + 1 > 64 {
                                     return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
@@ -282,7 +324,7 @@ impl Registry {
                     copy.raw_set(key, projected_val)?;
                 }
                 state.seen.remove(&id);
-                if mode == SchemaMode::Generic {
+                if effective_mode == SchemaMode::Generic {
                     copy.set_metatable(t.metatable())?;
                 } else if force_array_mt || t.metatable().is_some_and(|mt| mt == lua.array_metatable()) {
                     copy.set_metatable(Some(lua.array_metatable()))?;

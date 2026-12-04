@@ -230,16 +230,20 @@ fn read_from_opened() {
     });
 }
 
-/// Read a complete header and its handle identity, retrying if the path was replaced mid-read.
-/// Bind bytes and metadata to one physical
-/// generation rather than trusting a path, size, or modification time alone.
-pub(super) fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
+/// Read a complete header up to the reopen compatibility limit (8 MiB) and its handle identity,
+/// retrying if the path was replaced mid-read. Bind bytes and metadata to one physical generation
+/// rather than trusting a path, size, or modification time alone.
+pub(super) fn read_reopen_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
     let is_gz = crate::compression::is_compressed_path(path);
     for _ in 0..SOURCE_READ_TRIES {
         let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let before = crate::stable::stamp_file(&f)?;
         let rollback_before = rollback_revision(path)?;
-        let read = crate::compression::read_header_from_file(&mut f, is_gz);
+        let read = crate::compression::read_header_from_file_bounded(
+            &mut f,
+            is_gz,
+            crate::compression::MAX_REOPEN_HEADER_LINE_BYTES,
+        );
         let header = read.map_err(anyhow::Error::from).and_then(|line| {
             if !line.ends_with('\n') {
                 anyhow::bail!("{}: missing complete session header in {}", crate::CORRUPT, path.display());
@@ -548,7 +552,7 @@ pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
     if crate::compression::is_compressed_path(path) {
         return Ok(Progress::NeedFull);
     }
-    let (header, header_stamp, header_rollback) = read_header_snapshot(path)?;
+    let (header, header_stamp, header_rollback) = read_reopen_header_snapshot(path)?;
     if header.get("session_id").and_then(Value::as_str) != Some(row.session_id.as_str())
         || header.get("version").and_then(Value::as_i64) != Some(row.format_version)
         || header_stamp.dev as i64 != row.indexed_dev
@@ -608,7 +612,7 @@ pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
 /// Confirm that a parsed row still belongs to the file currently named by its path. This final
 /// header/inode check narrows the interval between a stable read and committing its derived row.
 pub(super) fn source_matches(path: &Path, row: &Row) -> Result<bool> {
-    let (header, stamp, rollback) = read_header_snapshot(path)?;
+    let (header, stamp, rollback) = read_reopen_header_snapshot(path)?;
     Ok(header.get("session_id").and_then(Value::as_str) == Some(row.session_id.as_str())
         && stamp.dev as i64 == row.indexed_dev
         && stamp.ino as i64 == row.indexed_ino
@@ -617,7 +621,7 @@ pub(super) fn source_matches(path: &Path, row: &Row) -> Result<bool> {
 
 /// The supported session ID currently named by a path, read from a stable header snapshot.
 pub(super) fn session_id(path: &Path) -> Result<Option<String>> {
-    let (header, _, _) = read_header_snapshot(path)?;
+    let (header, _, _) = read_reopen_header_snapshot(path)?;
     Ok(header.get("session_id").and_then(Value::as_str).map(str::to_owned))
 }
 

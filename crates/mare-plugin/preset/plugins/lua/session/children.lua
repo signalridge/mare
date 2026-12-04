@@ -116,7 +116,10 @@ return function(D)
 				local close_fn = has_discard and load_helpers.session_io_fn(file, file.discard_async, file.discard)
 					or load_helpers.session_io_fn(file, file.close_async, file.close)
 				if has_discard then
-					pcall(close_fn, file, { remove_if_empty = true })
+					local ok_discard, removed = pcall(close_fn, file, { remove_if_empty = true })
+					if not ok_discard or removed == false then
+						return
+					end
 				else
 					pcall(close_fn, file)
 				end

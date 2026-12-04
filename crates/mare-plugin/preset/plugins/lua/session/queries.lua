@@ -307,7 +307,7 @@ return function(D)
 			cache_key,
 			function()
 				local source = branch == "current" and (S.leaf and path_to(S.leaf) or {}) or S.list
-				local entries = mare.projection.project(source, { preserve_invalid = true })
+				local entries = mare.projection.project(source, { preserve_invalid = true, schema = "journal_entry" })
 				local items = mare.store.project_items(mare.json.array(entries))
 				local out = {}
 				local n = #items
@@ -811,14 +811,15 @@ return function(D)
 			end
 			if is_native then
 				local ok_post, post_st = pcall(mare.store.list_stamp, target_dirs)
-				raw_stamp = (ok_post and type(post_st) == "string") and post_st or nil
-				if raw_stamp ~= nil then
+				if raw_stamp ~= nil and ok_post and type(post_st) == "string" and post_st == raw_stamp then
 					session_list_raw_set(dirs_key, {
 						stamp = raw_stamp,
 						out = out,
 						idx_by_id = idx_by_id,
 						idx_by_path = idx_by_path,
 					})
+				else
+					raw_stamp = nil
 				end
 			end
 		end

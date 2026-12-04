@@ -90,6 +90,11 @@ pub struct PreparedTranscript {
     seen_ids: HashSet<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_FINISH_CREATE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Transcript {
     pub(crate) fn prepare(
         children_dir: &str,
@@ -119,29 +124,65 @@ impl Transcript {
             Some(p) => p.project_str(run),
             None => run.to_owned(),
         };
-        let dir_run = if projected_run != run {
+        let needs_hash = |s: &str| s.contains("[[mare-value:") || projector.is_some_and(|p| p.project_str(s) != s);
+        let sha256_hex = |parts: &[&[u8]]| -> String {
             use sha2::Digest;
+            use std::fmt::Write;
             let mut hasher = sha2::Sha256::new();
-            hasher.update(parent.as_bytes());
-            hasher.update(b"\0");
-            hasher.update(run.as_bytes());
-            let digest = hasher.finalize();
-            let mut hex16 = String::with_capacity(16);
-            for b in &digest[..8] {
-                use std::fmt::Write;
-                let _ = write!(&mut hex16, "{b:02x}");
+            for part in parts {
+                hasher.update(part);
             }
-            format!("run-{hex16}")
-        } else {
-            run.to_owned()
+            let digest = hasher.finalize();
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            hex
         };
+        let run_digest = |salt: &str| sha256_hex(&[parent.as_bytes(), b"\0", run.as_bytes(), salt.as_bytes()]);
         let seq = match spec.get("seq") {
             None | Some(Json::Null) => 1,
             Some(v) => {
                 v.as_u64().filter(|n| *n <= 999999).ok_or_else(|| rt_err("child seq must be a nonnegative integer"))?
             }
         };
-        let path = Path::new(children_dir).join("agents").join(&dir_run).join(format!("{seq:03}-{id}.jsonl"));
+        let seq_str = seq.to_string();
+        let file_digest =
+            || sha256_hex(&[parent.as_bytes(), b"\0", run.as_bytes(), b"\0", seq_str.as_bytes(), b"\0", id.as_bytes()]);
+        let mut dir_run = if needs_hash(run) { format!("run-{}", &run_digest("")[..16]) } else { run.to_owned() };
+        let mut basename = format!("{seq:03}-{id}.jsonl");
+        let rel_path = |dir_run: &str, basename: &str| format!("agents/{dir_run}/{basename}");
+        if needs_hash(&basename)
+            || needs_hash(&format!("{dir_run}/{basename}"))
+            || needs_hash(&rel_path(&dir_run, &basename))
+        {
+            if needs_hash(&basename) {
+                basename = format!("{seq:03}-lbl-{}.jsonl", &file_digest()[..16]);
+                if needs_hash(&basename) {
+                    basename = format!("c-{}.jsonl", &file_digest()[..20]);
+                }
+            }
+            if needs_hash(&rel_path(&dir_run, &basename)) && dir_run == run {
+                dir_run = format!("run-{}", &run_digest("")[..16]);
+            }
+            if needs_hash(&rel_path(&dir_run, &basename)) {
+                basename = format!("c-{}.jsonl", &file_digest()[..20]);
+                if needs_hash(&dir_run)
+                    || needs_hash(&format!("agents/{dir_run}"))
+                    || needs_hash(&rel_path(&dir_run, &basename))
+                {
+                    dir_run = format!("r-{}", &run_digest("\0dir")[..16]);
+                }
+                if needs_hash(&rel_path(&dir_run, &basename)) {
+                    basename = format!("{}.jsonl", &file_digest()[..24]);
+                }
+            }
+        }
+        let rel = rel_path(&dir_run, &basename);
+        if needs_hash(&rel) {
+            return Err(rt_err("PROJECTION_INVALID: child transcript path overlaps registered value"));
+        }
+        let path = Path::new(children_dir).join("agents").join(&dir_run).join(&basename);
         let messages: Option<&[Json]> = seed
             .map(|s| s.messages.as_slice())
             .or_else(|| spec.get("messages").and_then(Json::as_array).map(Vec::as_slice));
@@ -238,10 +279,15 @@ impl Transcript {
             return Err("child transcript identity collision".to_string());
         }
         let mut file = mare_store::SessionFile::create_new(&path).map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        if let Some(hook) = AFTER_FINISH_CREATE_OPEN.with(|h| h.borrow_mut().take()) {
+            hook(&path);
+        }
         if let Err(err) = file.append_batch(&entries, true) {
+            let cleanup = file.remove_if_empty_unwritten();
             drop(file);
-            return match mare_store::delete_session(&path) {
-                Ok(()) => Err(err.to_string()),
+            return match cleanup {
+                Ok(true) | Ok(false) => Err(err.to_string()),
                 Err(cleanup) => Err(format!("{err}; incomplete child {} could not be removed: {cleanup}", id)),
             };
         }
@@ -1016,5 +1062,145 @@ mod tests {
                 host.shutdown().await;
             })
             .await;
+    }
+
+    #[test]
+    fn prepare_checks_complete_relative_path_and_falls_back_or_fails_closed() {
+        let dir = TempDir::new("mare-child-transcript-rel-path-test");
+        let root = dir.path().to_str().unwrap();
+
+        let make_proj = |secrets: &[&str]| {
+            let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let list: Vec<(String, String)> =
+                secrets.iter().enumerate().map(|(i, s)| ((*s).to_string(), format!("[R{i}]"))).collect();
+            let list_str = list.clone();
+            let list_json = list.clone();
+            let list_bytes = list;
+            mare_shared::wire_projection::WireProjector::new(
+                active,
+                Arc::new(move |v| {
+                    if let Some(s) = v.as_str().map(str::to_owned) {
+                        let mut out = s;
+                        for (raw, rep) in &list_json {
+                            out = out.replace(raw, rep);
+                        }
+                        *v = Json::String(out);
+                    }
+                }),
+                Arc::new(move |input| {
+                    let mut out = input.to_owned();
+                    for (raw, rep) in &list_str {
+                        out = out.replace(raw, rep);
+                    }
+                    out
+                }),
+                Arc::new(move |bytes| {
+                    let mut out = String::from_utf8_lossy(bytes).into_owned();
+                    for (raw, rep) in &list_bytes {
+                        out = out.replace(raw, rep);
+                    }
+                    out.into_bytes()
+                }),
+                Arc::new(|| panic!("byte stream unused")),
+            )
+        };
+
+        // 1. Registered secret spanning "agents/<run_id>" hashes dir_run into run-<hex16> deterministically.
+        let p_span = make_proj(&["agents/rel_span_run"]);
+        let spec_span = json!({ "run_id": "rel_span_run", "seq": 1 });
+        let prep1 = Transcript::prepare(root, "parent-1", dir.path(), &spec_span, None, Some(&p_span)).unwrap();
+        let prep2 = Transcript::prepare(root, "parent-1", dir.path(), &spec_span, None, Some(&p_span)).unwrap();
+        let rel1 = prep1.path.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        assert!(!rel1.contains("agents/rel_span_run"), "relative path leaked registered span: {rel1}");
+        assert!(rel1.starts_with("agents/run-"), "expected run-<hex16> fallback: {rel1}");
+        assert_eq!(prep1.path.parent(), prep2.path.parent(), "siblings must share hashed run dir");
+
+        // 2. Secret matching basename prefix "001-" hashes basename instead of leaking it.
+        let p_base = make_proj(&["001-"]);
+        let prep_base = Transcript::prepare(
+            root,
+            "parent-1",
+            dir.path(),
+            &json!({ "run_id": "r_ok", "seq": 1 }),
+            None,
+            Some(&p_base),
+        )
+        .unwrap();
+        let rel_base = prep_base.path.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        assert!(!rel_base.contains("001-"), "basename leaked registered prefix: {rel_base}");
+
+        // 3. Exhausting dir_run fallbacks fails closed before create_new.
+        let p_triple = make_proj(&["agents/r_triple", "agents/run-", "agents/r-"]);
+        let err = Transcript::prepare(
+            root,
+            "parent-1",
+            dir.path(),
+            &json!({ "run_id": "r_triple", "seq": 2 }),
+            None,
+            Some(&p_triple),
+        )
+        .err()
+        .expect("exhausted fallbacks must fail closed")
+        .to_string();
+        assert!(err.contains("PROJECTION_INVALID"), "unexpected error: {err}");
+        assert!(!dir.path().join("agents/r_triple").exists());
+
+        // 4. Registering "agents/" fails closed without creating anything on disk.
+        let p_prefix = make_proj(&["agents/"]);
+        let err_prefix = Transcript::prepare(
+            root,
+            "parent-1",
+            dir.path(),
+            &json!({ "run_id": "blocked", "seq": 3 }),
+            None,
+            Some(&p_prefix),
+        )
+        .err()
+        .expect("unresolvable agents/ overlap must fail closed")
+        .to_string();
+        assert!(err_prefix.contains("PROJECTION_INVALID"), "unexpected error: {err_prefix}");
+        assert!(!dir.path().join("agents/blocked").exists());
+    }
+
+    #[test]
+    fn finish_create_cleans_up_rejected_oversized_header_and_preserves_replaced_path() {
+        let dir = TempDir::new("mare-child-transcript-cleanup-test");
+        let root = dir.path().to_str().unwrap();
+
+        // 1. Oversized (>64 KiB) header is rejected before writing; held-handle cleanup removes
+        //    the empty transcript, lock/commit sidecars, and empty run dir without leaving orphans.
+        let oversized_spec = json!({
+            "run_id": "run_big_hdr",
+            "seq": 1,
+            "description": "x".repeat(70 * 1024),
+        });
+        let prep_big = Transcript::prepare(root, "parent-1", dir.path(), &oversized_spec, None, None).unwrap();
+        let big_path = prep_big.path.clone();
+        let err_big = Transcript::finish_create(prep_big).err().expect("70 KiB header must fail");
+        assert!(err_big.contains("65536") || err_big.contains("session.invalid_record"), "{err_big}");
+        assert!(!big_path.exists(), "empty rejected transcript must not remain on disk");
+        assert!(!mare_store::lock_path(&big_path).exists(), "lock sidecar must be removed");
+        assert!(!mare_store::commit_path(&big_path).exists(), "commit sidecar must be removed");
+        assert!(!big_path.parent().unwrap().exists(), "empty run dir must be removed");
+
+        // 2. If another file replaces `path` before append_batch runs, finish_create must NOT fall
+        //    back to pathname deletion and must preserve the replacement file untouched.
+        let prep_rep =
+            Transcript::prepare(root, "parent-1", dir.path(), &json!({ "run_id": "run_rep", "seq": 1 }), None, None)
+                .unwrap();
+        let rep_path = prep_rep.path.clone();
+        AFTER_FINISH_CREATE_OPEN.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(|p| {
+                std::fs::remove_file(p).unwrap();
+                std::fs::write(p, "{\"type\":\"session\",\"version\":3,\"session_id\":\"replacement-id\"}\n").unwrap();
+            }));
+        });
+        let err_rep = Transcript::finish_create(prep_rep).err().expect("replaced file must fail create");
+        assert!(err_rep.contains("identity changed"), "unexpected error: {err_rep}");
+        assert_eq!(
+            std::fs::read_to_string(&rep_path).unwrap(),
+            "{\"type\":\"session\",\"version\":3,\"session_id\":\"replacement-id\"}\n",
+            "replacement file on disk must remain completely intact"
+        );
     }
 }

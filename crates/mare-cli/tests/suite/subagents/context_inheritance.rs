@@ -2383,3 +2383,157 @@ async fn session_child_validates_complete_agents_relative_path_and_fails_closed(
     })
     .await;
 }
+
+/// Regression: if `discard({ remove_if_empty = true })` returns `false` because the child path on
+/// disk was replaced by another file, `session:child` stops cleanup immediately and does not call
+/// `mare.store.delete` or remove the run directory.
+#[tokio::test]
+async fn session_child_stops_cleanup_when_discard_detects_replacement() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            r#"
+            local orig_open = mare.store.open
+            local orig_open_async = mare.store.open_async
+            local orig_delete = mare.store.delete
+            local captured_path
+            local delete_called = false
+
+            local function wrap_open(fn)
+                return function(path, opts)
+                    local file = fn(path, opts)
+                    if type(opts) == "table" and opts.create_new and type(path) == "string" and path:find("/agents/r_replaced/", 1, true) then
+                        captured_path = path
+                        assert(os.remove(path))
+                        local f = assert(io.open(path, "wb"))
+                        f:write('{"type":"session","version":3,"session_id":"foreign-replacement"}\n')
+                        f:close()
+                    end
+                    return file
+                end
+            end
+
+            mare.store.open = wrap_open(orig_open)
+            mare.store.open_async = wrap_open(orig_open_async)
+            mare.store.delete = function(path)
+                if path == captured_path then
+                    delete_called = true
+                end
+                return orig_delete(path)
+            end
+
+            local ok, err = pcall(S.child, S, {
+                run_id = "r_replaced",
+                seq = 1,
+                label = "replaced",
+            })
+
+            mare.store.open = orig_open
+            mare.store.open_async = orig_open_async
+            mare.store.delete = orig_delete
+
+            return mare.json.encode({
+                ok = ok,
+                err = tostring(err),
+                path = captured_path,
+                delete_called = delete_called,
+            })
+            "#,
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(out["ok"], false, "replaced child file must fail creation: {out}");
+        assert!(out["err"].as_str().is_some_and(|e| e.contains("identity changed")), "unexpected error: {out}");
+        assert_eq!(out["delete_called"], false, "must NOT fall back to mare.store.delete on replacement: {out}");
+
+        let path = std::path::Path::new(out["path"].as_str().unwrap());
+        assert!(path.exists(), "replacement file must remain on disk");
+        assert!(path.parent().unwrap().exists(), "run directory must not be removed");
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "{\"type\":\"session\",\"version\":3,\"session_id\":\"foreign-replacement\"}\n"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: native `subagent:start` validates the complete `agents/<dir_run>/<basename>`
+/// relative path, hashing `dir_run` when a registered literal spans `agents/` + `run_id`, and
+/// failing closed before creating files when all relative-path fallbacks overlap registered values.
+#[tokio::test]
+async fn native_subagent_validates_complete_agents_relative_path() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "native-span-ok" }])).build().await;
+        expose(&h);
+
+        let raw: String = eval(
+            &h,
+            r#"
+            _G.KEEP_NATIVE_SPAN = assert(mare.projection.register("agents/native_span_run"))
+            local c1 = mare.subagent.start({
+                prompt = "hello native span",
+                cwd = mare.cwd,
+                run_id = "native_span_run",
+                seq = 1,
+                name = "native-span",
+            })
+            local r1 = c1:wait()
+            local children = S:children("native_span_run")
+
+            _G.KEEP_NATIVE_TRIPLE_1 = assert(mare.projection.register("agents/native_triple"))
+            _G.KEEP_NATIVE_TRIPLE_RUN = assert(mare.projection.register("agents/run-"))
+            _G.KEEP_NATIVE_TRIPLE_R = assert(mare.projection.register("agents/r-"))
+            local ok_triple, err_triple = pcall(mare.subagent.start, {
+                prompt = "blocked",
+                cwd = mare.cwd,
+                run_id = "native_triple",
+                seq = 2,
+                name = "blocked-native",
+            })
+
+            local info = S:info()
+            local blocked_entries = mare.json.array()
+            for _, e in ipairs(mare.fs.list(info.children_dir .. "/agents/native_triple") or {}) do
+                blocked_entries[#blocked_entries + 1] = e.name
+            end
+            return mare.json.encode({
+                text = r1.text,
+                child_path = children[1] and children[1].path or nil,
+                ok_triple = ok_triple,
+                err_triple = tostring(err_triple),
+                blocked_entries = blocked_entries,
+            })
+            "#,
+        )
+        .await;
+
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(out["text"], "native-span-ok", "{out}");
+        let child_path = out["child_path"].as_str().expect("expected child transcript path");
+        assert!(
+            !child_path.contains("agents/native_span_run"),
+            "native child transcript leaked spanning agents/<run> secret: {child_path}"
+        );
+        assert!(child_path.contains("/agents/run-"), "expected hashed run-<hex16> fallback: {child_path}");
+        assert_eq!(out["ok_triple"], false, "exhausted relative path fallbacks must fail closed: {out}");
+        assert!(
+            out["err_triple"].as_str().is_some_and(|e| e.contains("PROJECTION_INVALID")),
+            "expected PROJECTION_INVALID: {out}"
+        );
+        assert!(
+            out["blocked_entries"].as_array().unwrap().is_empty(),
+            "fail-closed native child must not create files under agents/native_triple: {out}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}

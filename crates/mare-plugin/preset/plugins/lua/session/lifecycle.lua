@@ -692,6 +692,7 @@ return function(D)
 		end
 		local can_list = mare.contracts.permitted("session", "list", caller)
 		local function collect_list_pages(base_opts)
+			local last_err
 			for attempt = 1, 2 do
 				local collected, cursor, seen_cursors, stale = {}, nil, {}, false
 				while true do
@@ -705,7 +706,10 @@ return function(D)
 					end
 					local ok, res = pcall(self.list, self, caller, q)
 					if not ok then
-						if attempt == 1 and tostring(res):find("stale_session", 1, true) then
+						local is_stale = (type(res) == "table" and res.code == "stale_session")
+							or tostring(res):find("stale_session", 1, true) ~= nil
+						if attempt < 2 and is_stale then
+							last_err = res
 							stale = true
 							break
 						end
@@ -725,7 +729,7 @@ return function(D)
 					return collected
 				end
 			end
-			return {}
+			error(last_err or "session view changed; restart pagination", 0)
 		end
 		local list_opts_active = cross_project and { all = true } or {}
 		local list_opts_archived = cross_project and { all = true, archived = true } or { archived = true }
