@@ -276,14 +276,34 @@ async fn selecting_another_host_does_not_cancel_sibling_host_children() {
         assert_eq!(manager.session(&s1.session_id).unwrap().session_id, s1.session_id);
         assert_eq!(eval::<String>(&h1, "return CHILD:info().status").await, "running");
         assert_eq!(eval::<String>(&h2, "return CHILD:info().status").await, "running");
+        let wait2 = {
+            let h2 = h2.clone();
+            tokio::task::spawn_local(async move {
+                eval::<String>(
+                    &h2,
+                    "local c = CHILD; local ok, e = pcall(c.wait, c); return ok and 'completed' or tostring(e)",
+                )
+                .await
+            })
+        };
+        tokio::task::yield_now().await;
         manager.close_session(&s2.session_id).await.unwrap();
-        let cancelled2: String =
-            eval(&h2, "local ok, e = pcall(CHILD.wait, CHILD); return ok and 'completed' or tostring(e)").await;
+        let cancelled2 = wait2.await.unwrap();
         assert!(cancelled2.contains("cancelled"), "{cancelled2}");
         assert_eq!(eval::<String>(&h1, "return CHILD:info().status").await, "running");
+        let wait1 = {
+            let h1 = h1.clone();
+            tokio::task::spawn_local(async move {
+                eval::<String>(
+                    &h1,
+                    "local c = CHILD; local ok, e = pcall(c.wait, c); return ok and 'completed' or tostring(e)",
+                )
+                .await
+            })
+        };
+        tokio::task::yield_now().await;
         manager.close_session(&s1.session_id).await.unwrap();
-        let cancelled1: String =
-            eval(&h1, "local ok, e = pcall(CHILD.wait, CHILD); return ok and 'completed' or tostring(e)").await;
+        let cancelled1 = wait1.await.unwrap();
         assert!(cancelled1.contains("cancelled"), "{cancelled1}");
     })
     .await;

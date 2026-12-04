@@ -2204,10 +2204,9 @@ impl Conn {
                         if narrow_to_session {
                             self.default_subscribe_all.set(false);
                             let mut explicit = self.explicit_sessions.borrow_mut();
-                            explicit.clear();
                             explicit.insert(session_id.clone());
                             subs.retain(|k, old| {
-                                let keep = k == &session_id;
+                                let keep = k == &session_id || explicit.contains(k);
                                 if !keep && let Some(h) = old.host.upgrade() {
                                     touched_hosts.push(h);
                                 }
@@ -2244,10 +2243,9 @@ impl Conn {
                         if let Some(ref target_sid) = narrow_to_session {
                             self.default_subscribe_all.set(false);
                             let mut explicit = self.explicit_sessions.borrow_mut();
-                            explicit.clear();
                             explicit.insert(target_sid.clone());
                             subs.retain(|k, old| {
-                                let keep = k == target_sid;
+                                let keep = k == target_sid || explicit.contains(k);
                                 if !keep && let Some(h) = old.host.upgrade() {
                                     touched_hosts.push(h);
                                 }
