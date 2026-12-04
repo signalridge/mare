@@ -1183,7 +1183,8 @@ fn restore_file_anchored(
                 if fmt == libc::S_IFLNK || (fmt == libc::S_IFREG && st.st_nlink > 1) {
                     return Err(RestoreOutcomeErr::Refused);
                 }
-                Ok(Some(st.st_mode & 0o7777))
+                #[allow(clippy::unnecessary_cast)]
+                Ok(Some((st.st_mode as u32) & 0o7777))
             } else {
                 let err = std::io::Error::last_os_error();
                 if err.kind() == std::io::ErrorKind::NotFound {

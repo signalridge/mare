@@ -706,12 +706,17 @@ where
 
 /// The Windows clipboard from a WSL process.
 pub fn wsl_copy(text: &str) -> Result<(), String> {
-    if !cfg!(target_os = "linux") {
-        return Err("WSL clipboard fallback unavailable on this platform".into());
+    #[cfg(target_os = "linux")]
+    {
+        wsl_copy_with(text, std::path::Path::new(WSL_POWERSHELL_FALLBACK_EXE).is_file(), |exe, args, text| {
+            pipe_to_checked_with_timeout(exe, args, text, SUBPROCESS_TIMEOUT)
+        })
     }
-    wsl_copy_with(text, std::path::Path::new(WSL_POWERSHELL_FALLBACK_EXE).is_file(), |exe, args, text| {
-        pipe_to_checked_with_timeout(exe, args, text, SUBPROCESS_TIMEOUT)
-    })
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        Err("WSL clipboard fallback unavailable on this platform".into())
+    }
 }
 
 fn command_output_with_timeout(cmd: &str, args: &[&str], timeout: Duration) -> Result<String, String> {

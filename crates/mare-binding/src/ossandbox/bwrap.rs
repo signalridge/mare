@@ -156,6 +156,7 @@ impl Policy {
             let s = p.to_string_lossy().into_owned();
             a.extend(["--ro-bind".into(), s.clone(), s]);
         };
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
         let (writable_binds, emitted_parent_ro, parent_ro_binds, host_entries) = if self.level == Level::WorkspaceWrite
         {
             let mut ws_ordered = self.workspace_roots();

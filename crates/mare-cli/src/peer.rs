@@ -645,14 +645,18 @@ mod tests {
         }
         assert!(!sock.exists(), "armed guard must unlink its bound socket file");
 
+        use std::os::unix::fs::MetadataExt;
         std::fs::write(&sock, b"b").unwrap();
-        let mut guard = super::BoundSocketGuard::arm(sock.clone());
-        std::fs::remove_file(&sock).unwrap();
-        std::fs::write(&sock, b"replacement").unwrap();
+        let orig_ino = std::fs::symlink_metadata(&sock).unwrap().ino();
+        let guard = super::BoundSocketGuard::arm(sock.clone());
+        let replacement = dir.path().join("replacement.sock");
+        std::fs::write(&replacement, b"replacement").unwrap();
+        std::fs::rename(&replacement, &sock).unwrap();
+        assert_ne!(std::fs::symlink_metadata(&sock).unwrap().ino(), orig_ino);
         drop(guard);
         assert!(sock.exists(), "guard must not unlink a replaced socket with a different inode");
 
-        guard = super::BoundSocketGuard::arm(sock.clone());
+        let mut guard = super::BoundSocketGuard::arm(sock.clone());
         guard.disarm();
         drop(guard);
         assert!(sock.exists(), "disarmed guard must preserve socket file");
