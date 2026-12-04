@@ -103,7 +103,7 @@ impl JsonProjector {
     }
 
     /// Project a serialized session journal entry in place using the schema-aware
-    /// `JournalEntry -> Message -> FreeformWithProjectedRefs` rules, validating keys against
+    /// `JournalEntry -> Message -> ContentBlock -> FreeformWithProjectedRefs` rules, validating keys against
     /// `self.0` (and rejecting fabricated `[[mare-value:...]]` keys even when inactive).
     pub fn project_journal_entry_checked(&self, value: &mut serde_json::Value) -> mlua::Result<()> {
         fn walk(

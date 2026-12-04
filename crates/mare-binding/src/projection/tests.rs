@@ -1054,3 +1054,160 @@ fn persisted_keys_allow_cross_vm_replay_and_inheritance_without_allowing_restore
         .exec()
         .unwrap();
 }
+
+#[test]
+fn stop_reason_scoped_to_top_level_message_and_tool_state_matches_contract() {
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::codec::install(&lua, &mare).unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let (ref_filtered, ref_provider, ref_user, ref_finished, ref_cancelled, ref_failed): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = lua
+        .load(
+            r#"
+            _G.S_FILTERED = mare.projection.register("filtered")
+            _G.S_PROVIDER = mare.projection.register("provider")
+            _G.S_USER = mare.projection.register("user")
+            _G.S_PREPARED = mare.projection.register("prepared")
+            _G.S_STARTED = mare.projection.register("started")
+            _G.S_COMPLETED = mare.projection.register("completed")
+            _G.S_FINISHED = mare.projection.register("finished")
+            _G.S_CANCELLED = mare.projection.register("cancelled")
+            _G.S_FAILED = mare.projection.register("failed")
+            return _G.S_FILTERED.reference, _G.S_PROVIDER.reference, _G.S_USER.reference,
+                _G.S_FINISHED.reference, _G.S_CANCELLED.reference, _G.S_FAILED.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    lua.load(format!(
+        r#"
+        local p = mare.projection
+
+        local msg = p.project({{
+            role = "assistant",
+            stop_reason = "filtered",
+            error_data = {{ stop_reason = "filtered" }},
+            remote = {{
+                stop_reason = "filtered",
+                items = {{ {{ type = "compaction", stop_reason = "filtered" }} }},
+            }},
+            content = {{
+                {{ type = "provider.ext", stop_reason = "filtered", role = "user" }},
+                {{
+                    type = "text",
+                    text = "ok",
+                    stop_reason = "filtered",
+                    items = {{}},
+                    citations = {{ {{ url = "https://example.test", stop_reason = "filtered" }} }},
+                }},
+            }},
+        }}, {{ schema = "message" }})
+        assert(msg.stop_reason == "filtered", "top-level stop_reason must be preserved")
+        assert(msg.error_data.stop_reason == {ref_filtered:?})
+        assert(msg.remote.stop_reason == {ref_filtered:?})
+        assert(msg.remote.items[1].type == "compaction")
+        assert(msg.remote.items[1].stop_reason == {ref_filtered:?})
+        assert(msg.content[1].type == ({ref_provider:?} .. ".ext"))
+        assert(msg.content[1].stop_reason == {ref_filtered:?})
+        assert(msg.content[1].role == {ref_user:?})
+        assert(msg.content[2].type == "text")
+        assert(msg.content[2].stop_reason == {ref_filtered:?})
+        assert(msg.content[2].citations[1].stop_reason == {ref_filtered:?})
+        assert(mare.json.encode(msg.content[2].items) == "[]")
+
+        local journal_msg = p.project({{
+            type = "message",
+            entry_id = "e-block-stop",
+            message = {{
+                role = "assistant",
+                stop_reason = "filtered",
+                content = {{ {{ type = "provider.ext", stop_reason = "filtered" }} }},
+            }},
+        }}, {{ schema = "journal_entry" }})
+        assert(journal_msg.message.stop_reason == "filtered")
+        assert(journal_msg.message.content[1].stop_reason == {ref_filtered:?})
+
+        for _, allowed in ipairs({{ "prepared", "started", "completed" }}) do
+            local rec = p.project({{
+                type = "tool_state",
+                entry_id = "ts-" .. allowed,
+                tool_call_id = "tc1",
+                name = "read_file",
+                state = allowed,
+                created_at_ms = 1,
+            }}, {{ schema = "journal_entry" }})
+            assert(rec.state == allowed, "expected tool_state preserved: " .. allowed .. " got " .. tostring(rec.state))
+        end
+
+        local expected_projected = {{
+            finished = {ref_finished:?},
+            cancelled = {ref_cancelled:?},
+            failed = {ref_failed:?},
+        }}
+        for disallowed, expected_ref in pairs(expected_projected) do
+            local rec = p.project({{
+                type = "tool_state",
+                entry_id = "ts-" .. disallowed,
+                tool_call_id = "tc1",
+                name = "read_file",
+                state = disallowed,
+                created_at_ms = 2,
+            }}, {{ schema = "journal_entry" }})
+            assert(rec.state == expected_ref, "expected non-contract tool_state projected: " .. disallowed)
+        end
+        "#
+    ))
+    .exec()
+    .unwrap();
+
+    let proj = JsonProjector::from_lua(&lua).unwrap();
+    let mut json_msg = serde_json::json!({
+        "type": "message",
+        "entry_id": "je-1",
+        "message": {
+            "role": "assistant",
+            "stop_reason": "filtered",
+            "content": [{ "type": "provider.ext", "stop_reason": "filtered" }]
+        }
+    });
+    proj.project_journal_entry_checked(&mut json_msg).unwrap();
+    assert_eq!(json_msg["message"]["stop_reason"], "filtered");
+    assert_eq!(json_msg["message"]["content"][0]["stop_reason"], ref_filtered);
+
+    for allowed in ["prepared", "started", "completed"] {
+        let mut rec = serde_json::json!({
+            "type": "tool_state",
+            "entry_id": format!("j-{allowed}"),
+            "tool_call_id": "tc1",
+            "name": "read_file",
+            "state": allowed,
+            "created_at_ms": 1
+        });
+        proj.project_journal_entry_checked(&mut rec).unwrap();
+        assert_eq!(rec["state"], allowed);
+    }
+    for (disallowed, expected_ref) in
+        [("finished", &ref_finished), ("cancelled", &ref_cancelled), ("failed", &ref_failed)]
+    {
+        let mut rec = serde_json::json!({
+            "type": "tool_state",
+            "entry_id": format!("j-{disallowed}"),
+            "tool_call_id": "tc1",
+            "name": "read_file",
+            "state": disallowed,
+            "created_at_ms": 2
+        });
+        proj.project_journal_entry_checked(&mut rec).unwrap();
+        assert_eq!(rec["state"], expected_ref.as_str());
+    }
+}
