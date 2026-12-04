@@ -294,7 +294,8 @@ mod tests {
 
     #[test]
     fn shared_pseudo_console_synchronizes_resize_and_close_idempotently() {
-        let hpc = create_pty_pipes_and_console(80, 24);
+        // SAFETY: no preconditions beyond a ConPTY-capable host; failure returns Err and the test skips.
+        let hpc = unsafe { create_pty_pipes_and_console(80, 24) };
         let Ok((hpc, in_wr, out_rd)) = hpc else {
             return;
         };

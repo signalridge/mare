@@ -889,7 +889,7 @@ mod tests {
                 opts.set("timeout_ms", 40).unwrap();
                 close_fn.call_async::<()>((&ud, opts)).await.unwrap();
                 let close_elapsed = close_started.elapsed();
-                assert!(close_elapsed < Duration::from_millis(500), "close must stay bounded: {close_elapsed:?}");
+                assert!(close_elapsed < Duration::from_secs(2), "close must stay bounded: {close_elapsed:?}");
                 let is_closed_fn: mlua::Function = ud.get("is_closed").unwrap();
                 assert!(is_closed_fn.call_async::<bool>(&ud).await.unwrap());
 

@@ -533,6 +533,9 @@ return function(D)
 		chronic = true,
 		busybox = true,
 	}
+	local function env_long_flag_matches(flag, full)
+		return flag:sub(1, 2) == "--" and #flag >= 3 and full:sub(1, #flag) == flag
+	end
 	local function argv_shell(argv)
 		local i = 1
 		while i <= #argv do
@@ -549,6 +552,7 @@ return function(D)
 			local takes = WRAPPER_VAL_OPTS[exe]
 			while i <= #argv do
 				local tok = argv[i]
+				local long_flag = type(tok) == "string" and tok:match("^(%-%-[^=]+)") or nil
 				if tok == "--" then
 					i = i + 1
 					break
@@ -556,17 +560,17 @@ return function(D)
 					i = i + 2
 				elseif
 					exe == "env"
+					and type(tok) == "string"
 					and (
 						tok == "-S"
-						or tok == "--split-string"
 						or tok:match("^%-S.")
-						or tok:match("^%-%-split%-string=")
+						or (long_flag and env_long_flag_matches(long_flag, "--split-string"))
 					)
 				then
 					break
-				elseif tok:sub(1, 1) == "-" or (exe == "env" and tok:find("^[%w_]+=")) then
+				elseif type(tok) == "string" and (tok:sub(1, 1) == "-" or (exe == "env" and tok:find("^[%w_]+="))) then
 					i = i + 1
-				elseif exe == "timeout" and tok:match("^%d") then
+				elseif exe == "timeout" and type(tok) == "string" and tok:match("^%d") then
 					i = i + 1
 					break
 				else

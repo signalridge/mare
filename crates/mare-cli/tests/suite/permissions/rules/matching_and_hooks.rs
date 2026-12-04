@@ -167,6 +167,8 @@ async fn always_allow_screens_credential_bearing_arguments() {
                 "xargs -Z ls",
                 "env -S 'mysql -p secret' ls",
                 "env --split-string='mysql -p secret' ls",
+                "env --split='mysql -p secret' ls",
+                "env --s='mysql -p secret' ls",
                 "env FOO=bar",
                 "nice -n 5",
             }
@@ -198,6 +200,7 @@ async fn always_allow_screens_credential_bearing_arguments() {
                 { tok = "cred-xargs-short-tok", argv = { "xargs", "-Z", "ls" } },
                 { tok = "cred-env-s-tok", argv = { "env", "-S", "mysql -p secret", "ls" } },
                 { tok = "cred-env-split-long-tok", argv = { "env", "--split-string=mysql -p secret", "ls" } },
+                { tok = "cred-env-split-prefix-tok", argv = { "env", "--split", "mysql -p secret", "ls" } },
                 { tok = "cred-empty-env-tok", argv = { "env", "FOO=bar" } },
                 { tok = "cred-empty-nice-tok", argv = { "nice", "-n", "5" } },
             }

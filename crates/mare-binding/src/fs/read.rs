@@ -637,7 +637,7 @@ pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &s
 
 /// Stream `path` line by line, keeping lines `offset..offset+limit` (1-based, without their line
 /// breaks — like `str::lines`), counting all lines and hashing the whole content.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(all(test, unix)), allow(dead_code))]
 pub(super) fn read_window(
     path: &Path,
     offset: usize,
