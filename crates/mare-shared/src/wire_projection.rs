@@ -293,107 +293,16 @@ const MESSAGE_SCHEMA_KEYS: &[&str] = &[
     "action",
 ];
 
-const JOURNAL_ENTRY_SCHEMA_KEYS: &[&str] = &[
-    "type",
-    "version",
-    "session_id",
-    "parent_session_id",
-    "run_id",
-    "seq",
-    "label",
-    "cwd",
-    "created_at_ms",
-    "entry_id",
-    "parent_entry_id",
-    "message",
-    "state",
-    "ok",
-    "kind",
-    "provenance",
-    "data",
-    "meta",
-    "model",
-    "effort",
-    "at_entry_id",
-    "leaf_entry_id",
-    "target_entry_id",
-    "target_entry_ids",
-    "summary",
-    "tokens_before",
-    "tokens_after",
-    "token_basis",
-    "first_kept_entry_id",
-    "from_entry_id",
-    "from_hook",
-    "details",
-    "custom_type",
-    "display",
-    "tool_call_id",
-    "tool_name",
-    "status",
-    "phase",
-    "error",
-    "result",
-    "reason",
-    "usage",
-    "cost",
-    "input",
-    "output",
-    "name",
-    "id",
-    "path",
-    "dir",
-    "from",
-    "to",
-    "timestamp",
-    "turn_id",
-    "input_id",
-    "transition_id",
-    "image_markers",
-    "source_session_id",
-    "source_leaf_entry_id",
-    "inherited_through_entry_id",
-    "is_error",
-    "content",
-    "text",
-    "archived",
-    "method",
-    "range",
-    "preserved",
-    "remote",
-    "projections",
-    "files",
-    "side_effect",
-    "idempotent",
-    "scope",
-];
-
-const JOURNAL_ENTRY_TYPES: &[&str] = &[
-    "session",
-    "state",
-    "message",
-    "model",
-    "thinking",
-    "compaction",
-    "branch_summary",
-    "custom",
-    "custom_message",
-    "label",
-    "leaf",
-    "tool_state",
-    "usage",
-    "session_info",
-    "name",
-    "archive",
-    "prune",
-];
-
 pub fn is_message_schema_key(key: &str) -> bool {
     MESSAGE_SCHEMA_KEYS.contains(&key)
 }
 
 pub fn is_protocol_role(role: &str) -> bool {
     matches!(role, "user" | "assistant" | "tool_result" | "system" | "developer" | "custom" | "tool")
+}
+
+pub fn is_protocol_stop_reason(reason: &str) -> bool {
+    matches!(reason, "stop" | "tool_use" | "length" | "error" | "aborted" | "paused" | "filtered" | "other")
 }
 
 pub fn is_protocol_block_type(kind: &str) -> bool {
@@ -434,16 +343,164 @@ pub fn is_protocol_block_type(kind: &str) -> bool {
     )
 }
 
-pub fn is_journal_entry_schema_key(key: &str) -> bool {
-    JOURNAL_ENTRY_SCHEMA_KEYS.contains(&key)
+pub fn is_known_journal_record_type(record_type: &str) -> bool {
+    matches!(
+        record_type,
+        "session"
+            | "message"
+            | "tool_state"
+            | "state"
+            | "name"
+            | "label"
+            | "archive"
+            | "compaction"
+            | "custom"
+            | "model"
+            | "prune"
+            | "leaf"
+            | "thinking"
+            | "branch_summary"
+            | "usage"
+            | "session_info"
+    )
 }
 
-pub fn is_journal_entry_type(kind: &str) -> bool {
-    JOURNAL_ENTRY_TYPES.contains(&kind)
+pub fn is_journal_schema_key_for_type(record_type: Option<&str>, key: &str) -> bool {
+    match record_type {
+        Some("session") => matches!(
+            key,
+            "type"
+                | "version"
+                | "session_id"
+                | "parent_session_id"
+                | "run_id"
+                | "seq"
+                | "label"
+                | "cwd"
+                | "created_at_ms"
+                | "meta"
+        ),
+        Some("message") => matches!(
+            key,
+            "type"
+                | "entry_id"
+                | "parent_entry_id"
+                | "created_at_ms"
+                | "message"
+                | "turn_id"
+                | "input_id"
+                | "transition_id"
+                | "image_markers"
+        ),
+        Some("tool_state") => matches!(
+            key,
+            "type"
+                | "entry_id"
+                | "parent_entry_id"
+                | "created_at_ms"
+                | "state"
+                | "tool_call_id"
+                | "tool_name"
+                | "name"
+                | "side_effect"
+                | "idempotent"
+                | "status"
+                | "phase"
+                | "error"
+                | "result"
+                | "reason"
+        ),
+        Some("state") => matches!(key, "type" | "state" | "ok" | "created_at_ms"),
+        Some("name") => matches!(key, "type" | "name" | "created_at_ms"),
+        Some("label") => {
+            matches!(key, "type" | "entry_id" | "parent_entry_id" | "target_entry_id" | "label" | "created_at_ms")
+        }
+        Some("archive") => matches!(key, "type" | "archived" | "created_at_ms"),
+        Some("compaction") => matches!(
+            key,
+            "type"
+                | "entry_id"
+                | "parent_entry_id"
+                | "first_kept_entry_id"
+                | "summary"
+                | "tokens_before"
+                | "tokens_after"
+                | "token_basis"
+                | "method"
+                | "range"
+                | "preserved"
+                | "remote"
+                | "projections"
+                | "from_hook"
+                | "details"
+                | "created_at_ms"
+        ),
+        Some("custom") => matches!(
+            key,
+            "type"
+                | "entry_id"
+                | "parent_entry_id"
+                | "kind"
+                | "provenance"
+                | "data"
+                | "at_entry_id"
+                | "scope"
+                | "created_at_ms"
+        ),
+        Some("model") => matches!(
+            key,
+            "type"
+                | "entry_id"
+                | "parent_entry_id"
+                | "model"
+                | "provider"
+                | "model_id"
+                | "effort"
+                | "at_entry_id"
+                | "created_at_ms"
+        ),
+        Some("prune") => matches!(
+            key,
+            "type"
+                | "entry_id"
+                | "parent_entry_id"
+                | "target_entry_ids"
+                | "method"
+                | "tokens_before"
+                | "tokens_after"
+                | "created_at_ms"
+        ),
+        Some("leaf") => matches!(key, "type" | "leaf_entry_id" | "target_entry_id" | "created_at_ms"),
+        Some("thinking") => {
+            matches!(key, "type" | "entry_id" | "parent_entry_id" | "thinking_level" | "effort" | "created_at_ms")
+        }
+        Some("branch_summary") => matches!(
+            key,
+            "type"
+                | "entry_id"
+                | "parent_entry_id"
+                | "from_id"
+                | "from_entry_id"
+                | "summary"
+                | "details"
+                | "files"
+                | "from_hook"
+                | "created_at_ms"
+        ),
+        Some("usage") => matches!(key, "type" | "entry_id" | "parent_entry_id" | "usage" | "cost" | "created_at_ms"),
+        Some("session_info") => matches!(key, "type" | "entry_id" | "parent_entry_id" | "name" | "created_at_ms"),
+        _ => matches!(key, "type" | "entry_id" | "parent_entry_id" | "created_at_ms"),
+    }
 }
 
-pub fn is_journal_state_value(state: &str) -> bool {
-    matches!(state, "running" | "closed")
+pub fn is_journal_state_preserved_for_type(record_type: Option<&str>, state: &str) -> bool {
+    match record_type {
+        Some("state") => matches!(state, "running" | "closed"),
+        Some("tool_state") => {
+            matches!(state, "prepared" | "started" | "finished" | "completed" | "cancelled" | "failed")
+        }
+        _ => false,
+    }
 }
 
 fn insert_unique_key(map: &mut serde_json::Map<String, Value>, key: String, value: Value) {
@@ -505,6 +562,11 @@ fn walk_message_obj(projector: &WireProjector, map: &mut serde_json::Map<String,
             }
             "type" => {
                 if !matches!(&v, Value::String(s) if is_protocol_block_type(s)) {
+                    projector.project_json_with_keys(&mut v);
+                }
+            }
+            "stop_reason" => {
+                if !matches!(&v, Value::String(s) if is_protocol_stop_reason(s)) {
                     projector.project_json_with_keys(&mut v);
                 }
             }
@@ -831,20 +893,41 @@ mod tests {
             }
         };
         assert_unique(MESSAGE_SCHEMA_KEYS, "MESSAGE_SCHEMA_KEYS");
-        assert_unique(JOURNAL_ENTRY_SCHEMA_KEYS, "JOURNAL_ENTRY_SCHEMA_KEYS");
-        assert_unique(JOURNAL_ENTRY_TYPES, "JOURNAL_ENTRY_TYPES");
 
         assert!(is_protocol_role("custom"));
         assert!(is_protocol_role("tool"));
         assert!(!is_protocol_role("arbitrary"));
-        assert!(is_journal_state_value("running"));
-        assert!(is_journal_state_value("closed"));
-        assert!(!is_journal_state_value("started"));
-        assert!(is_journal_entry_type("session"));
-        assert!(is_journal_entry_type("message"));
-        assert!(is_journal_entry_type("session_info"));
-        assert!(is_journal_entry_schema_key("entry_id"));
-        assert!(is_journal_entry_schema_key("inherited_through_entry_id"));
+        for reason in ["stop", "tool_use", "length", "error", "aborted", "paused", "filtered", "other"] {
+            assert!(is_protocol_stop_reason(reason), "expected stop_reason {reason} to be preserved");
+        }
+        assert!(!is_protocol_stop_reason("arbitrary"));
+
+        assert!(is_journal_state_preserved_for_type(Some("state"), "running"));
+        assert!(is_journal_state_preserved_for_type(Some("state"), "closed"));
+        assert!(!is_journal_state_preserved_for_type(Some("state"), "started"));
+        assert!(is_journal_state_preserved_for_type(Some("tool_state"), "started"));
+        assert!(is_journal_state_preserved_for_type(Some("tool_state"), "completed"));
+        assert!(!is_journal_state_preserved_for_type(Some("tool_state"), "closed"));
+        assert!(!is_journal_state_preserved_for_type(Some("plugin/example"), "closed"));
+        assert!(!is_journal_state_preserved_for_type(Some("custom"), "closed"));
+        assert!(!is_journal_state_preserved_for_type(None, "closed"));
+
+        assert!(is_known_journal_record_type("session"));
+        assert!(is_known_journal_record_type("message"));
+        assert!(is_known_journal_record_type("session_info"));
+        assert!(!is_known_journal_record_type("plugin/example"));
+
+        assert!(is_journal_schema_key_for_type(Some("message"), "entry_id"));
+        assert!(is_journal_schema_key_for_type(Some("message"), "message"));
+        assert!(!is_journal_schema_key_for_type(Some("message"), "state"));
+        assert!(is_journal_schema_key_for_type(Some("state"), "state"));
+        assert!(!is_journal_schema_key_for_type(Some("custom"), "state"));
+        assert!(!is_journal_schema_key_for_type(Some("plugin/example"), "state"));
+        assert!(!is_journal_schema_key_for_type(Some("plugin/example"), "message"));
+        assert!(is_journal_schema_key_for_type(Some("plugin/example"), "type"));
+        assert!(is_journal_schema_key_for_type(Some("plugin/example"), "entry_id"));
+        assert!(is_journal_schema_key_for_type(None, "created_at_ms"));
+        assert!(!is_journal_schema_key_for_type(None, "state"));
 
         let flag = Arc::new(AtomicBool::new(true));
         let redact = |s: &str| {
@@ -852,6 +935,7 @@ mod tests {
                 .replace("custom", "[R_CUSTOM]")
                 .replace("tool", "[R_TOOL]")
                 .replace("provider", "[R_PROVIDER]")
+                .replace("filtered", "[R_FILTERED]")
                 .replace("SECRET", "[R_SEC]")
         };
         let proj = WireProjector::new(
@@ -877,6 +961,12 @@ mod tests {
                 "error_data": { "provider": "SECRET", "raw_code": "tool-SECRET" },
                 "usage": { "cache_read": 10, "cost_unknown": false },
                 "content": "tool role SECRET"
+            },
+            {
+                "role": "assistant",
+                "stop_reason": "filtered",
+                "raw_stop_reason": "filtered",
+                "content": []
             }
         ]);
         proj.project_message_json(&mut msgs);
@@ -893,5 +983,9 @@ mod tests {
         assert_eq!(msgs[1]["error_data"]["raw_code"], "[R_TOOL]-[R_SEC]");
         assert_eq!(msgs[1]["usage"]["cache_read"], 10);
         assert_eq!(msgs[1]["content"], "[R_TOOL] [R_ROLE] [R_SEC]");
+
+        assert_eq!(msgs[2]["role"], "assistant");
+        assert_eq!(msgs[2]["stop_reason"], "filtered");
+        assert_eq!(msgs[2]["raw_stop_reason"], "[R_FILTERED]");
     }
 }

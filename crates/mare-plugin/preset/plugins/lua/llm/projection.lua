@@ -52,8 +52,15 @@ end
 function M.call(fn, ...)
 	local result = table.pack(pcall(fn, ...))
 	if not result[1] then
-		local err = type(result[2]) == "table" and result[2] or tostring(result[2])
-		error(project_message(err), 0)
+		if type(result[2]) == "table" then
+			local projected = project_message(result[2])
+			if getmetatable(result[2]) ~= nil and getmetatable(projected) == nil then
+				local ok_s, s = pcall(tostring, result[2])
+				error((mare.projection.project(ok_s and type(s) == "string" and s or "provider error")), 0)
+			end
+			error(projected, 0)
+		end
+		error((mare.projection.project(tostring(result[2]))), 0)
 	end
 	for i = 2, result.n do
 		result[i] = project_message(result[i])

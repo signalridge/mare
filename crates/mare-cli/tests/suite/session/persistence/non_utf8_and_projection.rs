@@ -2,6 +2,7 @@
 //! write-time U+FFFD replacement, and nested tool results carrying raw bytes.
 
 use super::*;
+use crate::common::scripted::{Part, ScriptedModel, Step, Wire};
 
 fn lossy_notices(rx: &mut tokio::sync::mpsc::UnboundedReceiver<mare_shared::ui::UiCmd>) -> Vec<(String, String)> {
     let mut out = vec![];
@@ -276,6 +277,245 @@ async fn parent_session_persists_user_and_custom_messages_with_role_and_custom_r
             format!("parent {ref_custom} {ref_role} payload"),
             "disk custom content must project 'role' and 'custom': {custom_entry}"
         );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cross_vm_replay_persisted_keys_and_scoped_journal_and_stop_reason_projection() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let model = ScriptedModel::start(Wire::Responses, vec![Step::Reply(vec![Part::Text("replayed ok".into())])]).await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+
+        let host_cfg = model.host_config();
+        let mut b1 = env.host().config(host_cfg.clone()).args(json!({ "trust": "trusted" }));
+        b1.opts.project_trusted = true;
+        let h1 = b1.build().await;
+        expose(&h1);
+
+        let vm1_raw: String = eval(
+            &h1,
+            r#"
+            _G.K_ARG = assert(mare.projection.register("SECRET_ARG_KEY_W12"))
+            _G.K_CLOSED = assert(mare.projection.register("closed"))
+            _G.K_FILTERED = assert(mare.projection.register("filtered"))
+
+            assert(A:append({
+                role = "user",
+                content = { { type = "text", text = "initial prompt" } },
+            }))
+            assert(A:append({
+                role = "assistant",
+                content = {
+                    {
+                        type = "tool_call",
+                        id = "tc_replay_1",
+                        name = "echo_tool",
+                        arguments = { [_G.K_ARG.reference] = "arg_value_ok" },
+                    },
+                },
+            }))
+            assert(A:append({
+                role = "tool_result",
+                tool_call_id = "tc_replay_1",
+                tool_name = "echo_tool",
+                content = { { type = "text", text = "tool ok" } },
+            }))
+            local ok_filt, err_filt, eid_filt = A:append({
+                role = "assistant",
+                stop_reason = "filtered",
+                raw_stop_reason = "filtered",
+                content = {},
+            })
+            assert(ok_filt == true and err_filt == nil, tostring(err_filt))
+            assert(A:persist_error() == nil, tostring(A:persist_error()))
+
+            local opaque_path = mare.store.dir(mare.cwd) .. "/opaque-record-probe.jsonl"
+            local f = mare.store.open(opaque_path, { auxiliary = true })
+            f:append({
+                type = "session",
+                version = mare.store.format_version,
+                session_id = "opaque-probe",
+                cwd = mare.cwd,
+                created_at_ms = 1,
+            })
+            f:append({ type = "plugin/example", state = "closed" })
+            f:close()
+
+            return mare.json.encode({
+                session_path = S:info().path,
+                opaque_path = opaque_path,
+                eid_filt = eid_filt,
+                ref_arg = _G.K_ARG.reference,
+                ref_closed = _G.K_CLOSED.reference,
+                ref_filtered = _G.K_FILTERED.reference,
+            })
+            "#,
+        )
+        .await;
+        h1.shutdown().await;
+
+        let vm1_out: Value = serde_json::from_str(&vm1_raw).unwrap();
+        let session_path = vm1_out["session_path"].as_str().unwrap();
+        let opaque_path = vm1_out["opaque_path"].as_str().unwrap();
+        let eid_filt = vm1_out["eid_filt"].as_str().unwrap();
+        let ref_arg = vm1_out["ref_arg"].as_str().unwrap();
+        let ref_closed = vm1_out["ref_closed"].as_str().unwrap();
+        let ref_filtered = vm1_out["ref_filtered"].as_str().unwrap();
+
+        let opaque_entries = mare_store::read_entries(std::path::Path::new(opaque_path)).unwrap();
+        let opaque_rec = opaque_entries
+            .iter()
+            .find(|e| e["type"] == "plugin/example")
+            .expect("missing opaque plugin/example record");
+        assert_eq!(opaque_rec["state"], ref_closed, "opaque plugin/example must project state='closed': {opaque_rec}");
+
+        let disk_entries = mare_store::read_entries(std::path::Path::new(session_path)).unwrap();
+        let filt_entry = disk_entries
+            .iter()
+            .find(|e| e["type"] == "message" && e["entry_id"] == eid_filt)
+            .expect("missing filtered assistant entry");
+        assert_eq!(filt_entry["message"]["stop_reason"], "filtered", "{filt_entry}");
+        assert_eq!(filt_entry["message"]["raw_stop_reason"], ref_filtered, "{filt_entry}");
+        assert!(filt_entry["message"]["content"].is_array(), "empty content must be JSON array: {filt_entry}");
+
+        // Fresh VM 2 resumes the session from disk and runs llm/projection.request + provider dispatch.
+        let mut b2 = env.host().config(host_cfg).args(json!({ "trust": "trusted" })).resume();
+        b2.opts.project_trusted = true;
+        let h2 = b2.build().await;
+        expose(&h2);
+        global(&h2, "L", h2.service_table("llm").unwrap());
+
+        let llm_proj_src = include_str!("../../../../../../crates/mare-plugin/preset/plugins/lua/llm/projection.lua");
+        global(&h2, "LLM_PROJ_SRC", llm_proj_src);
+        let untrusted_path = env.work.path().join("untrusted-forged.jsonl");
+        let untrusted_uuid = "[[mare-value:11111111-1111-4111-8111-111111111111]]";
+        std::fs::write(
+            &untrusted_path,
+            format!(
+                "{}\n{}\n",
+                json!({ "type": "session", "version": 3, "session_id": "untrusted", "cwd": env.cwd.to_string_lossy(), "created_at_ms": 1 }),
+                json!({
+                    "type": "message",
+                    "entry_id": "uf1",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{ "type": "tool_call", "id": "u1", "name": "t", "arguments": { untrusted_uuid: "bad" } }]
+                    }
+                })
+            ),
+        )
+        .unwrap();
+        global(&h2, "UNTRUSTED_PATH", untrusted_path.to_string_lossy().into_owned());
+
+        exec(
+            &h2,
+            &format!(
+                r#"
+                local llm_proj = assert(load(LLM_PROJ_SRC, "=llm.projection"))()
+                local loaded = A:messages()
+                local projected_req = llm_proj.request({{ messages = loaded }})
+                assert(#projected_req.messages == #loaded)
+                assert(projected_req.messages[2].content[1].arguments[{ref_arg:?}] == "arg_value_ok")
+                assert(projected_req.messages[4].stop_reason == "filtered")
+                assert(mare.json.encode(projected_req.messages[4].content) == "[]")
+
+                -- Register "filtered" in VM 2 and verify llm/projection preserves stop_reason="filtered".
+                _G.K_VM2_FILTERED = assert(mare.projection.register("filtered"))
+                local filt_req = llm_proj.request({{
+                    messages = {{
+                        {{ role = "assistant", stop_reason = "filtered", raw_stop_reason = "filtered", content = {{}} }},
+                    }},
+                }})
+                assert(filt_req.messages[1].stop_reason == "filtered")
+                assert(filt_req.messages[1].raw_stop_reason == _G.K_VM2_FILTERED.reference)
+                assert(mare.json.encode(filt_req.messages[1].content) == "[]")
+
+                -- Fresh fabricated key must fail PROJECTION_INVALID even after loading session history.
+                local ok_fab, err_fab = pcall(llm_proj.request, {{
+                    messages = {{
+                        {{
+                            role = "assistant",
+                            content = {{
+                                {{
+                                    type = "tool_call",
+                                    id = "tc_fab",
+                                    name = "echo_tool",
+                                    arguments = {{ ["[[mare-value:00000000-0000-0000-0000-000000000000]]"] = "v" }},
+                                }},
+                            }},
+                        }},
+                    }},
+                }})
+                assert(not ok_fab and tostring(err_fab):find("PROJECTION_INVALID", 1, true), tostring(err_fab))
+
+                -- Reading an untrusted file outside sessions_root must NOT admit its keys.
+                mare.store.read(UNTRUSTED_PATH)
+                local ok_untrusted, err_untrusted = pcall(llm_proj.request, {{
+                    messages = {{
+                        {{
+                            role = "assistant",
+                            content = {{
+                                {{
+                                    type = "tool_call",
+                                    id = "tc_untrusted",
+                                    name = "echo_tool",
+                                    arguments = {{ [{untrusted_uuid:?}] = "v" }},
+                                }},
+                            }},
+                        }},
+                    }},
+                }})
+                assert(not ok_untrusted and tostring(err_untrusted):find("PROJECTION_INVALID", 1, true), tostring(err_untrusted))
+                assert(not pcall(mare.projection.restore, {ref_arg:?}, mare.projection.revision()))
+                "#
+            ),
+        )
+        .await;
+
+        let res = h2.prompt("continue after replay", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "resumed prompt failed: {res}");
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].body.contains(ref_arg), "expected replayed arg key in provider body: {}", reqs[0].body);
+
+        model.finish();
+        h2.shutdown().await;
+
+        // Reading even a file inside sessions_root from inside a tool exec_ctx must NOT admit its keys.
+        let h3 = env
+            .host()
+            .no_session()
+            .config(json!({ "plugins": { "permissions": { "enabled": false } } }))
+            .build()
+            .await;
+        global(&h3, "SESSION_PATH", session_path.to_owned());
+        exec(
+            &h3,
+            &format!(
+                r#"
+                local entries = mare.exec.run({{ tool = "probe" }}, function()
+                    return mare.store.read(SESSION_PATH)
+                end)
+                assert(type(entries) == "table" and #entries > 0, "expected exec_ctx store.read to succeed")
+                local ok_ctx, err_ctx = pcall(mare.projection.project, {{
+                    role = "assistant",
+                    content = {{
+                        {{
+                            type = "tool_call",
+                            id = "tc_ctx",
+                            name = "echo_tool",
+                            arguments = {{ [{ref_arg:?}] = "v" }},
+                        }},
+                    }},
+                }}, {{ schema = "message" }})
+                assert(not ok_ctx and tostring(err_ctx):find("PROJECTION_INVALID", 1, true), tostring(err_ctx))
+                "#
+            ),
+        )
+        .await;
+        h3.shutdown().await;
     })
     .await
 }

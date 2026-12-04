@@ -31,7 +31,7 @@ pub(super) enum SchemaMode {
 
 pub(super) enum EntryAction {
     Preserve,
-    Walk(SchemaMode),
+    Walk { mode: SchemaMode, force_array_mt: bool },
 }
 
 impl Registry {
@@ -39,6 +39,7 @@ impl Registry {
     pub(super) fn classify_schema_field(
         &self,
         mode: SchemaMode,
+        record_type: Option<&str>,
         key: &str,
         str_val: Option<&str>,
         is_container: bool,
@@ -49,20 +50,23 @@ impl Registry {
                 if key.contains(PREFIX) || self.project(key) != key {
                     return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
                 }
-                Ok(EntryAction::Walk(SchemaMode::Generic))
+                Ok(EntryAction::Walk { mode: SchemaMode::Generic, force_array_mt: false })
             }
             SchemaMode::FreeformWithProjectedRefs => {
                 if !self.is_valid_freeform_key(key) {
                     return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
                 }
-                Ok(EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs))
+                Ok(EntryAction::Walk { mode: SchemaMode::FreeformWithProjectedRefs, force_array_mt: false })
             }
             SchemaMode::Message => {
                 if !mare_shared::wire_projection::is_message_schema_key(key) {
                     if !self.is_valid_freeform_key(key) {
                         return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
                     }
-                    return Ok(EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs));
+                    return Ok(EntryAction::Walk {
+                        mode: SchemaMode::FreeformWithProjectedRefs,
+                        force_array_mt: false,
+                    });
                 }
                 Ok(match key {
                     "role" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_role) => {
@@ -71,29 +75,43 @@ impl Registry {
                     "type" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_block_type) => {
                         EntryAction::Preserve
                     }
-                    "content" | "items" | "summary" if is_array_like => EntryAction::Walk(SchemaMode::Message),
-                    "remote" | "source" | "cache_control" | "error_data" | "usage" | "citations" if is_container => {
-                        EntryAction::Walk(SchemaMode::Message)
+                    "stop_reason" if str_val.is_some_and(mare_shared::wire_projection::is_protocol_stop_reason) => {
+                        EntryAction::Preserve
                     }
-                    _ => EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs),
+                    "content" | "items" | "summary" | "citations" if is_array_like => {
+                        EntryAction::Walk { mode: SchemaMode::Message, force_array_mt: true }
+                    }
+                    "remote" | "source" | "cache_control" | "error_data" | "usage" | "citations" if is_container => {
+                        EntryAction::Walk { mode: SchemaMode::Message, force_array_mt: false }
+                    }
+                    _ => EntryAction::Walk { mode: SchemaMode::FreeformWithProjectedRefs, force_array_mt: false },
                 })
             }
             SchemaMode::JournalEntry => {
-                if !mare_shared::wire_projection::is_journal_entry_schema_key(key) {
+                if !mare_shared::wire_projection::is_journal_schema_key_for_type(record_type, key) {
                     if !self.is_valid_freeform_key(key) {
                         return Err(error("PROJECTION_INVALID: sensitive or reserved table key"));
                     }
-                    return Ok(EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs));
+                    return Ok(EntryAction::Walk {
+                        mode: SchemaMode::FreeformWithProjectedRefs,
+                        force_array_mt: false,
+                    });
                 }
                 Ok(match key {
-                    "type" if str_val.is_some_and(mare_shared::wire_projection::is_journal_entry_type) => {
+                    "type" if str_val.is_some_and(mare_shared::wire_projection::is_known_journal_record_type) => {
                         EntryAction::Preserve
                     }
-                    "state" if str_val.is_some_and(mare_shared::wire_projection::is_journal_state_value) => {
+                    "state"
+                        if str_val.is_some_and(|s| {
+                            mare_shared::wire_projection::is_journal_state_preserved_for_type(record_type, s)
+                        }) =>
+                    {
                         EntryAction::Preserve
                     }
-                    "message" if is_container => EntryAction::Walk(SchemaMode::Message),
-                    _ => EntryAction::Walk(SchemaMode::FreeformWithProjectedRefs),
+                    "message" if is_container && record_type == Some("message") => {
+                        EntryAction::Walk { mode: SchemaMode::Message, force_array_mt: false }
+                    }
+                    _ => EntryAction::Walk { mode: SchemaMode::FreeformWithProjectedRefs, force_array_mt: false },
                 })
             }
         }
@@ -120,12 +138,13 @@ impl Registry {
     fn classify_table_entry(
         &self,
         lua: &Lua,
+        record_type: Option<&str>,
         key: &Value,
         value: &Value,
         mode: SchemaMode,
     ) -> mlua::Result<EntryAction> {
         let Value::String(s) = key else {
-            return Ok(EntryAction::Walk(mode));
+            return Ok(EntryAction::Walk { mode, force_array_mt: false });
         };
         let key_str = s.to_str().map_err(|_| error("PROJECTION_INVALID: expected UTF-8 key"))?;
         let str_val = match value {
@@ -135,13 +154,14 @@ impl Registry {
         let is_container = matches!(value, Value::Table(_));
         let is_array_like = match value {
             Value::Table(inner)
-                if mode == SchemaMode::Message && matches!(key_str.as_ref(), "content" | "items" | "summary") =>
+                if mode == SchemaMode::Message
+                    && matches!(key_str.as_ref(), "content" | "items" | "summary" | "citations") =>
             {
                 is_array_like_table(lua, inner)?
             }
             _ => false,
         };
-        self.classify_schema_field(mode, &key_str, str_val.as_deref(), is_container, is_array_like)
+        self.classify_schema_field(mode, record_type, &key_str, str_val.as_deref(), is_container, is_array_like)
     }
 
     pub(super) fn walk(
@@ -163,6 +183,20 @@ impl Registry {
         depth: usize,
         state: &mut WalkState<'_>,
         mode: SchemaMode,
+    ) -> mlua::Result<Value> {
+        self.walk_mode_inner(lua, v, restore, depth, state, mode, false)
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn walk_mode_inner(
+        &self,
+        lua: &Lua,
+        v: Value,
+        restore: bool,
+        depth: usize,
+        state: &mut WalkState<'_>,
+        mode: SchemaMode,
+        force_array_mt: bool,
     ) -> mlua::Result<Value> {
         if depth > 64 {
             return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
@@ -208,6 +242,14 @@ impl Registry {
                 if !state.seen.insert(id) {
                     return Err(error("PROJECTION_INVALID: cyclic table"));
                 }
+                let record_type: Option<String> = (mode == SchemaMode::JournalEntry)
+                    .then(|| {
+                        t.raw_get::<Value>("type").ok().and_then(|v| match v {
+                            Value::String(s) => s.to_str().ok().map(|s| s.to_owned()),
+                            _ => None,
+                        })
+                    })
+                    .flatten();
                 // Always a detached copy: callers publish it (e.g. into session memory) and may
                 // keep mutating the original.
                 let copy = lua.create_table()?;
@@ -216,25 +258,34 @@ impl Registry {
                         return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
                     }
                     let (key, value) = pair?;
-                    let projected_val = match self.classify_table_entry(lua, &key, &value, mode)? {
-                        EntryAction::Preserve => {
-                            if depth + 1 > 64 {
-                                return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
+                    let projected_val =
+                        match self.classify_table_entry(lua, record_type.as_deref(), &key, &value, mode)? {
+                            EntryAction::Preserve => {
+                                if depth + 1 > 64 {
+                                    return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
+                                }
+                                if state.budget == 0 {
+                                    return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
+                                }
+                                state.budget -= 1;
+                                value
                             }
-                            if state.budget == 0 {
-                                return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
+                            EntryAction::Walk { mode: next_mode, force_array_mt: child_array_mt } => {
+                                self.walk_mode_inner(lua, value, restore, depth + 1, state, next_mode, child_array_mt)?
                             }
-                            state.budget -= 1;
-                            value
-                        }
-                        EntryAction::Walk(next_mode) => {
-                            self.walk_mode(lua, value, restore, depth + 1, state, next_mode)?
-                        }
-                    };
+                        };
                     copy.raw_set(key, projected_val)?;
                 }
                 state.seen.remove(&id);
-                copy.set_metatable(t.metatable())?;
+                if mode == SchemaMode::Generic {
+                    copy.set_metatable(t.metatable())?;
+                } else if force_array_mt || t.metatable().is_some_and(|mt| mt == lua.array_metatable()) {
+                    copy.set_metatable(Some(lua.array_metatable()))?;
+                } else if let Some(mt) = t.metatable()
+                    && mt == mare_shared::lua_error::error_metatable(lua)?
+                {
+                    copy.set_metatable(Some(mt))?;
+                }
                 mare_shared::lua::copy_tool_schema_marker(lua, &t, &copy)?;
                 Ok(Value::Table(copy))
             }
