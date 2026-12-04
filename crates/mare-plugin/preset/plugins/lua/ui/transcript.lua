@@ -1207,7 +1207,7 @@ return function(D)
 						end
 					end
 					cur.out_chars = cur.out_chars + #delta
-				elseif cur.reasoning or string.match(delta, "%S") then
+				elseif cur.reasoning or (not cur.step_had_output and string.match(delta, "%S")) then
 					if not cur.reasoning then
 						close_group()
 						cur.reasoning_start = mare.task.clock()

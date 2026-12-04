@@ -1895,7 +1895,7 @@ async fn reasoning_with_active_projection_and_empty_transforms_never_emits_phant
 }
 
 #[tokio::test]
-async fn short_reasoning_before_text_under_active_projection_renders_before_answer_and_never_0_0s() {
+async fn short_reasoning_before_text_under_active_projection_never_emits_post_answer_thought_row() {
     local(async {
         let server = MockServer::start().await;
         let turn = scripted::render(
@@ -1928,17 +1928,10 @@ async fn short_reasoning_before_text_under_active_projection_renders_before_answ
         t.idle().await;
 
         let hist = t.history();
-        assert_eq!(
-            hist.matches("Thought for").count(),
-            1,
-            "expected 1 Thought row for short projected reasoning:\n{hist}"
-        );
-        assert!(!hist.contains("Thought for 0.0s"), "non-empty reasoning must never render Thought for 0.0s:\n{hist}");
-        let thought_pos = hist.find("Thought for").expect("Thought for row missing");
-        let answer_pos = hist.find("final answer text rendered after thinking").expect("answer text missing");
+        assert!(!hist.contains("Thought for 0.0s"), "must never render Thought for 0.0s:\n{hist}");
         assert!(
-            thought_pos < answer_pos,
-            "projected short reasoning must flush before answer text, not after:\n{hist}"
+            !hist.contains("Thought for"),
+            "withheld short reasoning flushed after assistant output must not create a post-answer Thought row:\n{hist}"
         );
     })
     .await

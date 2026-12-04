@@ -623,9 +623,6 @@ return function(D)
 						return
 					end
 					emitted = true
-					for _, pre in ipairs(filtered:flush_before(ev)) do
-						publish(pre)
-					end
 					local safe = filtered:push(ev)
 					if safe then
 						publish(safe)
