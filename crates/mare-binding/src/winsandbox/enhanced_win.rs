@@ -365,7 +365,6 @@ fn save_group_grants_ledger(path: &Path, ledger: &super::GroupGrantLedger) {
 /// downgrading or revoking them on teardown according to the remaining live union mask across all
 /// concurrent Mare processes for `(path, group_sid)`.
 pub struct GroupGrantGuard {
-    guard_id: String,
     group_sid: String,
     applied: Vec<(PathBuf, String)>,
 }
@@ -421,8 +420,7 @@ pub fn grant_group_scoped(
     }
     let guard_id = uuid::Uuid::new_v4().to_string();
     let owner = crate::winsandbox::grants::current_process_owner();
-    let mut guard =
-        GroupGrantGuard { guard_id: guard_id.clone(), group_sid: group_sid.to_string(), applied: Vec::new() };
+    let mut guard = GroupGrantGuard { group_sid: group_sid.to_string(), applied: Vec::new() };
     for (idx, (p, mask)) in desired.into_iter().enumerate() {
         let lease_id = format!("{guard_id}:{idx}");
         let ledger_path = group_grants_ledger_path(&p);

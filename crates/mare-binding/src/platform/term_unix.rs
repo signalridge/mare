@@ -91,6 +91,7 @@ unsafe fn set_fd_cloexec(fd: RawFd) {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_fd_bytes(name: &[u8]) -> Option<RawFd> {
     if name.is_empty() {
         return None;

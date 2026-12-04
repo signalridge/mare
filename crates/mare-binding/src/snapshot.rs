@@ -823,6 +823,7 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
         _marker: (),
     }
     let mut to_apply: Vec<RestoreEntry> = Vec::with_capacity(plan.len());
+    #[cfg(unix)]
     const MAX_PINNED_FDS: usize = 256;
     // Phase 1: preflight every path without mutating disk. If `!force` and any file was
     // modified outside mare, return all detected conflicts without touching other files.
@@ -932,6 +933,7 @@ fn restore(dir: &Path, from: &str, force: bool) -> Result<Outcome, String> {
     Ok(out)
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 enum RestoreOutcomeErr {
     Missing,
     Refused,
@@ -971,6 +973,7 @@ impl From<std::io::Error> for RestoreError {
     }
 }
 
+#[cfg(unix)]
 fn parent_dir_of(path: &Path) -> &Path {
     path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }

@@ -459,6 +459,7 @@ fn spawn_helper(
     })
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BoundedCommandError {
     NotFound(String),

@@ -696,7 +696,7 @@ fn visit_native_pair(out: &mut MacNativeBytes, src: &impl MacNativeSource) {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 fn collect_bounded_mac_native_bytes<I: MacNativeSource, B: MacNativeSource>(
     items: impl IntoIterator<Item = I>,
     board: Option<&B>,

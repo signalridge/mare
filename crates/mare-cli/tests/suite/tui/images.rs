@@ -1214,14 +1214,23 @@ fn run_iterm2_pty_render_case(
         .pty_pixels(pixel_width, pixel_height)
         .pty(100, 30);
 
+    let captured_caps = std::cell::RefCell::new(None);
     p.wait_raw("probed caps and input box", |bytes| {
-        String::from_utf8_lossy(bytes).contains("╰")
-            && std::fs::read_to_string(&caps_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .is_some_and(|v| v["probed"] == true)
+        if !String::from_utf8_lossy(bytes).contains("╰") {
+            return false;
+        }
+        if let Some(v) = std::fs::read_to_string(&caps_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| v["probed"] == true)
+        {
+            *captured_caps.borrow_mut() = Some(v);
+            true
+        } else {
+            false
+        }
     });
-    let last_caps: Value = serde_json::from_str(&std::fs::read_to_string(&caps_path).unwrap()).unwrap();
+    let last_caps: Value = captured_caps.into_inner().expect("probed caps captured by wait_raw");
 
     p.prompt("go", "OSC 1337 sequence", |text| {
         text.find("\x1b]1337;File=").is_some_and(|start| text[start..].contains('\x07'))
