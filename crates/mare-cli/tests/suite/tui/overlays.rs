@@ -1756,3 +1756,140 @@ async fn issue_785_commands_dialogs_formatting_and_feedback() {
     })
     .await
 }
+
+/// Regression: streaming reasoning before a tool call with an active projection registry (which
+/// flushes the held reasoning tail after `tool_call_start`), empty `text_delta`, trailing
+/// `reasoning_summary_part.done`, and markdown transforms that reduce reasoning to whitespace
+/// must never produce a phantom duplicate or empty `Thought for` row.
+#[tokio::test]
+async fn reasoning_with_active_projection_and_empty_transforms_never_emits_phantom_rows() {
+    local(async {
+        let server = MockServer::start().await;
+        let step1 = scripted::render(
+            scripted::Wire::Responses,
+            &[
+                scripted::Part::Reasoning {
+                    text: "Inspecting the workspace carefully before writing tail_marker_kept.".into(),
+                    signature: None,
+                },
+                scripted::Part::ToolCall {
+                    id: "call_w1".into(),
+                    name: "write".into(),
+                    args: json!({ "path": "note.txt", "content": "ok" }),
+                },
+            ],
+        )
+        .concat();
+        let step2 = scripted::render(scripted::Wire::Responses, &[scripted::Part::Text("WROTE".into())]).concat();
+        server.route("/v1/responses", vec![Resp::sse(step1), Resp::sse(step2)]);
+        let cfg = json!({
+            "model": "openai/gpt-6.1-terra",
+            "plugins": {
+                "permissions": { "enabled": false },
+                "provider-openai": { "base_url": format!("{}/v1", server.base), "transport": "http" },
+            }
+        });
+        let mut t = Term::with_all_builtins(json!([]), cfg, json!({}), 100, 24, |env| {
+            env.set_var("OPENAI_API_KEY", "test-key");
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+
+        // Register a secret long enough that streaming projection retains the reasoning tail across `tool_call_start`.
+        exec(&t.vt.host, r#"KEEP_PROJ_REASONING = mare.projection.register("REGISTERED_SECRET_VALUE_24B")"#).await;
+
+        t.submit("write note").await;
+        t.until("turn reply rendered", |s| s.contains("WROTE")).await;
+        t.idle().await;
+
+        let hist = t.history();
+        assert_eq!(
+            hist.matches("Thought for").count(),
+            1,
+            "must render exactly one Thought for row (no phantom 0.0s row):\n{hist}"
+        );
+
+        // Verify the held reasoning tail merged into the single reasoning block's expanded view.
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("transcript shows full reasoning", |s| s.contains("tail_marker_kept.")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("main screen restored", |s| s.contains('╰')).await;
+
+        // Also verify empty/whitespace reasoning transforms, empty `text_delta`, and trailing
+        // `reasoning_summary_part.done` never emit empty/0.0s or split reasoning rows.
+        global(&t.vt.host, "U_SVC", t.vt.host.service_table("ui").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            local WIRE = require("provider-openai.wire")
+            local wire_evs = {}
+            local wp = WIRE.new_parser(function(ev) wire_evs[#wire_evs + 1] = ev end)
+            local function wfeed(d) wp.feed({ data = mare.json.encode(d) }) end
+            wfeed({ type = "response.reasoning_summary_text.delta", item_id = "rs1", output_index = 0, delta = "part1" })
+            wfeed({ type = "response.reasoning_summary_part.done", item_id = "rs1", output_index = 0, summary_index = 0 })
+            wfeed({ type = "response.output_text.delta", item_id = "m1", output_index = 1, content_index = 0, delta = "" })
+            wfeed({ type = "response.output_item.added", output_index = 2, item = { type = "function_call", id = "fc1", call_id = "c1", name = "write" } })
+            wfeed({ type = "response.output_item.done", output_index = 0, item = { type = "reasoning", id = "rs1", summary = { { type = "summary_text", text = "part1" } } } })
+            wfeed({ type = "response.output_item.done", output_index = 2, item = { type = "function_call", id = "fc1", call_id = "c1", name = "write", arguments = "{}" } })
+            wfeed({ type = "response.completed", response = { status = "completed", usage = { input_tokens = 1, output_tokens = 1 } } })
+            wp.finish()
+            assert(#wire_evs == 2, "single reasoning part + empty text delta must emit only reasoning_delta and tool_call_start, got " .. mare.json.encode(wire_evs))
+            assert(wire_evs[1].type == "reasoning_delta" and wire_evs[1].delta == "part1")
+            assert(wire_evs[2].type == "tool_call_start")
+
+            local multi_evs = {}
+            local mp = WIRE.new_parser(function(ev) multi_evs[#multi_evs + 1] = ev end)
+            local function mfeed(d) mp.feed({ data = mare.json.encode(d) }) end
+            mfeed({ type = "response.reasoning_summary_text.delta", item_id = "rs2", output_index = 0, delta = "p1" })
+            mfeed({ type = "response.reasoning_summary_part.done", item_id = "rs2", output_index = 0, summary_index = 0 })
+            mfeed({ type = "response.reasoning_summary_text.delta", item_id = "rs2", output_index = 0, delta = "p2" })
+            mfeed({ type = "response.reasoning_summary_part.done", item_id = "rs2", output_index = 0, summary_index = 1 })
+            mfeed({ type = "response.output_item.done", output_index = 0, item = { type = "reasoning", id = "rs2", summary = {} } })
+            mfeed({ type = "response.completed", response = { status = "completed", usage = { input_tokens = 1, output_tokens = 1 } } })
+            local mmsg = mp.finish()
+            assert(mmsg.content[1].text == "p1\n\np2", "multi-part reasoning fallback must join with \\n\\n without trailing separator: " .. tostring(mmsg.content[1].text))
+            assert(#multi_evs == 3 and multi_evs[2].delta == "\n\n" and multi_evs[3].delta == "p2")
+
+            U_SVC:register_markdown_transform({
+                transform = function(text, ctx)
+                    if ctx.message_type == "assistant-reasoning" and text == "[[STRIP_EMPTY]]" then
+                        return "   \n  "
+                    end
+                    return text
+                end,
+                message_types = { "assistant-reasoning" },
+            })
+
+            local bus = C.cordis:get("bus")
+            bus:emit("turn/started", { turn_id = "t-stripped" })
+            bus:emit("step/started", {})
+            bus:emit("item/delta", { turn_id = "t-stripped", item_id = "it1", kind = "reasoning", delta = "[[STRIP_EMPTY]]" })
+            bus:emit("item/delta", { turn_id = "t-stripped", item_id = "it1", kind = "event", event = { type = "tool_call_start" } })
+            bus:emit("turn/completed", { status = "completed" })
+
+            bus:emit("turn/started", { turn_id = "t-empty-text" })
+            bus:emit("step/started", {})
+            bus:emit("item/delta", { turn_id = "t-empty-text", item_id = "it2", kind = "reasoning", delta = "first half " })
+            bus:emit("item/delta", { turn_id = "t-empty-text", item_id = "it2", kind = "text", delta = "" })
+            bus:emit("item/delta", { turn_id = "t-empty-text", item_id = "it2", kind = "reasoning", delta = "second half" })
+            bus:emit("item/delta", { turn_id = "t-empty-text", item_id = "it2", kind = "text", delta = "done_empty_guard" })
+            bus:emit("turn/completed", { status = "completed" })
+            "#,
+        )
+        .await;
+        t.until_vt("empty-delta guard turn rendered", |t| t.history().contains("done_empty_guard")).await;
+        let hist2 = t.history();
+        assert_eq!(
+            hist2.matches("Thought for").count(),
+            2,
+            "stripped reasoning must produce 0 rows and empty text_delta must not split reasoning (expected 2 total Thought for rows):\n{hist2}"
+        );
+        assert_eq!(
+            server.requests().iter().filter(|r| r.path == "/v1/responses").count(),
+            2,
+            "expected exactly 2 /v1/responses requests"
+        );
+    })
+    .await
+}

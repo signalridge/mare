@@ -952,19 +952,13 @@ mod tests {
         let spaced = dir.path().join("my file.txt");
         std::fs::write(&spaced, "ok").unwrap();
         let abs_arg = format!("@{}", spaced.display());
-        assert_eq!(join_prompt_args(&[abs_arg], dir.path()), format!("@\"{}\"", spaced.display()));
+        assert_eq!(join_prompt_args(&[abs_arg], dir.path()), quote_at_mention_path(&spaced.display().to_string()));
         assert_eq!(join_prompt_args(&["@my file.txt".into()], dir.path()), "@\"my file.txt\"");
 
         // Paths containing double quotes use single quotes; paths containing both use escaped double quotes.
-        let dq = dir.path().join("a \"dq\" file.txt");
-        std::fs::write(&dq, "ok").unwrap();
-        assert_eq!(join_prompt_args(&["@a \"dq\" file.txt".into()], dir.path()), "@'a \"dq\" file.txt'");
-        let dq_nospace = dir.path().join("plain\"dq.txt");
-        std::fs::write(&dq_nospace, "ok").unwrap();
-        assert_eq!(join_prompt_args(&["@plain\"dq.txt".into()], dir.path()), "@'plain\"dq.txt'");
-        let both = dir.path().join("a 'sq' \"dq\".txt");
-        std::fs::write(&both, "ok").unwrap();
-        assert_eq!(join_prompt_args(&["@a 'sq' \"dq\".txt".into()], dir.path()), "@\"a 'sq' \\\"dq\\\".txt\"");
+        assert_eq!(quote_at_mention_path("a \"dq\" file.txt"), "@'a \"dq\" file.txt'");
+        assert_eq!(quote_at_mention_path("plain\"dq.txt"), "@'plain\"dq.txt'");
+        assert_eq!(quote_at_mention_path("a 'sq' \"dq\".txt"), "@\"a 'sq' \\\"dq\\\".txt\"");
 
         // Backslashes (including literal trailing backslashes) must be escaped in all quoted forms.
         assert_eq!(quote_at_mention_path(r"dir name/foo\"), r#"@"dir name/foo\\""#);
@@ -973,6 +967,16 @@ mod tests {
 
         #[cfg(unix)]
         {
+            let dq = dir.path().join("a \"dq\" file.txt");
+            std::fs::write(&dq, "ok").unwrap();
+            assert_eq!(join_prompt_args(&["@a \"dq\" file.txt".into()], dir.path()), "@'a \"dq\" file.txt'");
+            let dq_nospace = dir.path().join("plain\"dq.txt");
+            std::fs::write(&dq_nospace, "ok").unwrap();
+            assert_eq!(join_prompt_args(&["@plain\"dq.txt".into()], dir.path()), "@'plain\"dq.txt'");
+            let both = dir.path().join("a 'sq' \"dq\".txt");
+            std::fs::write(&both, "ok").unwrap();
+            assert_eq!(join_prompt_args(&["@a 'sq' \"dq\".txt".into()], dir.path()), "@\"a 'sq' \\\"dq\\\".txt\"");
+
             let bs_dir = dir.path().join("dir name");
             std::fs::create_dir_all(&bs_dir).unwrap();
             std::fs::write(bs_dir.join(r"foo\"), "ok").unwrap();

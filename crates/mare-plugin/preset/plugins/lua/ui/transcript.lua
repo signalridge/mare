@@ -38,6 +38,7 @@ return function(D)
 		text = nil,
 		reasoning = nil,
 		reasoning_start = 0,
+		last_reasoning = nil,
 		tools = {},
 		out_chars = 0,
 		last_working = 0,
@@ -598,23 +599,41 @@ return function(D)
 		push_done("info", { node = notice_lines_node(trimmed) })
 	end
 
+	local function render_reasoning_block(id, raw_text, secs)
+		local text = U.transform_markdown(raw_text, {
+			message_type = "assistant-reasoning",
+			is_streaming = false,
+			available_width = U.width(),
+			message_id = tostring(id),
+		})
+		if not string.match(text, "%S") then
+			return false
+		end
+		U.update(id, {
+			node = U.Reasoning:render(text, secs),
+			expanded = U.Reasoning:expanded(text, secs),
+		})
+		return true
+	end
+
 	local function finish_reasoning()
 		if not cur.reasoning then
 			return
 		end
-		local secs = (mare.task.clock() - cur.reasoning_start) / 1000
-		local text = U.transform_markdown(cur.reasoning.buffer:snapshot(), {
-			message_type = "assistant-reasoning",
-			is_streaming = false,
-			available_width = U.width(),
-			message_id = tostring(cur.reasoning.id),
-		})
-		U.update(cur.reasoning.id, {
-			node = U.Reasoning:render(text, secs),
-			expanded = U.Reasoning:expanded(text, secs),
-		})
-		U.finish(cur.reasoning.id)
+		local r = cur.reasoning
 		cur.reasoning = nil
+		local secs = (mare.task.clock() - cur.reasoning_start) / 1000
+		if not render_reasoning_block(r.id, r.buffer:snapshot(), secs) then
+			pcall(U.remove, r.id)
+			return
+		end
+		U.finish(r.id)
+		cur.last_reasoning = {
+			id = r.id,
+			buffer = r.buffer,
+			secs = secs,
+			item_id = r.item_id,
+		}
 	end
 
 	local function render_assistant(text)
@@ -926,6 +945,7 @@ return function(D)
 		turn_documents = {}
 		attempt_blocks, attempt_presentations = {}, {}
 		interrupted_shown = false
+		cur.last_reasoning = nil
 		-- the user's prompt, given back to the input box if it isn't sent
 		cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
 		cur.prompt_images = cur.prompt and ev.images or nil
@@ -938,6 +958,7 @@ return function(D)
 
 	on("step/started", function()
 		attempt_blocks, attempt_presentations = {}, {}
+		cur.last_reasoning = nil
 	end)
 
 	on("session/recorded", function(ev)
@@ -1053,6 +1074,7 @@ return function(D)
 				end
 			end
 			finish_reasoning()
+			cur.last_reasoning = nil
 			finish_text()
 			if m.stop_reason == "error" then
 				cur.error_shown = true
@@ -1121,65 +1143,83 @@ return function(D)
 		local inner_ev = ev.kind == "event" and ev.event or nil
 		local ev_type = inner_ev and inner_ev.type
 		if ev.kind == "text" then
-			finish_reasoning()
-			if not cur.text then
-				close_group()
-				local bid = U.push("assistant", { markdown = "" })
-				attempt_blocks[#attempt_blocks + 1] = bid
-				cur.text = { id = bid, buffer = mare.stream.buffer() }
-			end
-			cur.text.buffer:append(ev.delta)
-			if U.has_markdown_transforms("assistant") then
-				local md = U.transform_markdown(cur.text.buffer:snapshot(), {
-					message_type = "assistant",
-					is_streaming = true,
-					available_width = U.width(),
-					message_id = tostring(cur.text.id),
-				})
-				U.update(cur.text.id, {
-					markdown = md,
-				})
-				present_text(cur.text.id, md, nil, false)
-			else
-				U.append(cur.text.id, ev.delta)
-				local window = (cur.text.fence_tail or "") .. ev.delta
-				if not cur.text.has_fence_marker and (window:find("```", 1, true) or window:find("~~~", 1, true)) then
-					cur.text.has_fence_marker = true
-				end
-				cur.text.fence_tail = window:sub(-3)
-				local view = presentation_views[tostring(cur.text.id)]
-				if
-					(cur.text.has_fence_marker and D.has_markdown_presenters and D.has_markdown_presenters())
-					or (view and view.projected)
-				then
-					present_text(cur.text.id, cur.text.buffer:snapshot(), nil, false)
-				end
-			end
-			cur.out_chars = cur.out_chars + #ev.delta
-		elseif ev.kind == "reasoning" then
-			local delta = ev.delta or ""
-			if cur.reasoning or string.match(delta, "%S") then
-				if not cur.reasoning then
+			local delta = type(ev.delta) == "string" and ev.delta or ""
+			if delta ~= "" then
+				finish_reasoning()
+				if not cur.text then
 					close_group()
-					cur.reasoning_start = mare.task.clock()
-					local bid = U.push("reasoning", { markdown = "" })
+					local bid = U.push("assistant", { markdown = "" })
 					attempt_blocks[#attempt_blocks + 1] = bid
-					cur.reasoning = { id = bid, buffer = mare.stream.buffer() }
+					cur.text = { id = bid, buffer = mare.stream.buffer() }
 				end
-				cur.reasoning.buffer:append(delta)
-				if U.has_markdown_transforms("assistant-reasoning") then
-					U.update(cur.reasoning.id, {
-						markdown = U.transform_markdown(cur.reasoning.buffer:snapshot(), {
-							message_type = "assistant-reasoning",
-							is_streaming = true,
-							available_width = U.width(),
-							message_id = tostring(cur.reasoning.id),
-						}),
+				cur.text.buffer:append(delta)
+				if U.has_markdown_transforms("assistant") then
+					local md = U.transform_markdown(cur.text.buffer:snapshot(), {
+						message_type = "assistant",
+						is_streaming = true,
+						available_width = U.width(),
+						message_id = tostring(cur.text.id),
 					})
+					U.update(cur.text.id, {
+						markdown = md,
+					})
+					present_text(cur.text.id, md, nil, false)
 				else
-					U.append(cur.reasoning.id, delta)
+					U.append(cur.text.id, delta)
+					local window = (cur.text.fence_tail or "") .. delta
+					if
+						not cur.text.has_fence_marker
+						and (window:find("```", 1, true) or window:find("~~~", 1, true))
+					then
+						cur.text.has_fence_marker = true
+					end
+					cur.text.fence_tail = window:sub(-3)
+					local view = presentation_views[tostring(cur.text.id)]
+					if
+						(cur.text.has_fence_marker and D.has_markdown_presenters and D.has_markdown_presenters())
+						or (view and view.projected)
+					then
+						present_text(cur.text.id, cur.text.buffer:snapshot(), nil, false)
+					end
 				end
 				cur.out_chars = cur.out_chars + #delta
+			end
+		elseif ev.kind == "reasoning" then
+			local delta = type(ev.delta) == "string" and ev.delta or ""
+			if delta ~= "" then
+				if not cur.reasoning and cur.last_reasoning and cur.last_reasoning.item_id == ev.item_id then
+					local lr = cur.last_reasoning
+					lr.buffer:append(delta)
+					if string.match(delta, "%S") then
+						if not render_reasoning_block(lr.id, lr.buffer:snapshot(), lr.secs) then
+							pcall(U.remove, lr.id)
+							cur.last_reasoning = nil
+						end
+					end
+					cur.out_chars = cur.out_chars + #delta
+				elseif cur.reasoning or string.match(delta, "%S") then
+					if not cur.reasoning then
+						close_group()
+						cur.reasoning_start = mare.task.clock()
+						local bid = U.push("reasoning", { markdown = "" })
+						attempt_blocks[#attempt_blocks + 1] = bid
+						cur.reasoning = { id = bid, buffer = mare.stream.buffer(), item_id = ev.item_id }
+					end
+					cur.reasoning.buffer:append(delta)
+					if U.has_markdown_transforms("assistant-reasoning") then
+						U.update(cur.reasoning.id, {
+							markdown = U.transform_markdown(cur.reasoning.buffer:snapshot(), {
+								message_type = "assistant-reasoning",
+								is_streaming = true,
+								available_width = U.width(),
+								message_id = tostring(cur.reasoning.id),
+							}),
+						})
+					else
+						U.append(cur.reasoning.id, delta)
+					end
+					cur.out_chars = cur.out_chars + #delta
+				end
 			end
 		elseif ev.kind == "tool_arguments" then
 			cur.out_chars = cur.out_chars + #(ev.delta or "")
@@ -1261,6 +1301,7 @@ return function(D)
 
 	on("turn/completed", function(res)
 		finish_reasoning()
+		cur.last_reasoning = nil
 		finish_text()
 		if res and (res.error or res.status == "cancelled" or res.termination_reason == "interrupted") then
 			for id in pairs(turn_documents) do
@@ -1389,6 +1430,10 @@ return function(D)
 				pcall(U.remove, cur.reasoning.id)
 				cur.reasoning = nil
 			end
+			if cur.last_reasoning then
+				pcall(U.remove, cur.last_reasoning.id)
+				cur.last_reasoning = nil
+			end
 		end
 		local attempt = math.max(1, math.floor(tonumber(ev.attempt) or 1))
 		local max_attempts = tonumber(ev.max_attempts)
@@ -1437,6 +1482,7 @@ return function(D)
 	-- replay history after resume / tree navigation
 	on("session/loaded", function(ev)
 		presentation_views, turn_documents = {}, {}
+		cur.last_reasoning = nil
 		U.clear()
 		group = nil -- its block went with the clear
 		interrupted_shown = false
@@ -1648,6 +1694,7 @@ return function(D)
 
 	on("session/new", function()
 		presentation_views, turn_documents = {}, {}
+		cur.last_reasoning = nil
 		U.clear()
 		group = nil -- its block went with the clear
 		interrupted_shown = false
