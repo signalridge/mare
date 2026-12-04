@@ -116,12 +116,7 @@ return function(D)
 		}
 	end
 	local function project_content(value)
-		if type(value) == "table" then
-			return mare.projection.project(array_copy(value))
-		elseif type(value) == "string" then
-			return mare.projection.project(value)
-		end
-		return mare.json.array()
+		return D.persist.project_content(value)
 	end
 	local function try_commit(q, messages, cancel, expected, operation, sess_override)
 		local commit_opts = {
@@ -394,9 +389,9 @@ return function(D)
 		end
 		-- the host's control fields are attached after the content is projected: they are its
 		-- classification, not user data a registered value may rewrite
-		msg = mare.projection.project(msg)
+		msg = D.persist.project_message(msg)
 		if safe_markers and #safe_markers > 0 then
-			msg._image_markers = safe_markers
+			msg.image_markers = safe_markers
 		end
 		if type(source) == "string" and source ~= "" then
 			msg.source = source
@@ -414,12 +409,11 @@ return function(D)
 	local function build_queued(e)
 		local msg
 		if type(e.custom_message) == "table" then
-			msg = mare.projection.project(copy(e.custom_message))
+			msg = D.persist.project_message(copy(e.custom_message))
 			msg.timestamp = mare.task.now()
 		else
 			msg = build_user(e.text, e.images, e.content, e.source, e.peer_message, nil, e.image_markers)
 		end
-		msg._input_id = e.input_id
 		msg.input_id = e.input_id
 		if type(e.client_id) == "string" and e.client_id ~= "" then
 			msg.client_id = e.client_id
@@ -526,10 +520,10 @@ return function(D)
 	local function project_entry_fields(text, images, image_markers, content, custom_message)
 		local safe_text, safe_markers = require("mare_lib").project_text_and_markers(text, image_markers, array_copy)
 		return safe_text,
-			array_copy(images and mare.projection.project(images)),
+			array_copy(images and D.persist.project_content(images)),
 			safe_markers,
-			array_copy(content and mare.projection.project(content)),
-			custom_message and mare.projection.project(copy(custom_message)) or nil
+			array_copy(content and D.persist.project_content(content)),
+			custom_message and D.persist.project_message(copy(custom_message)) or nil
 	end
 
 	--- steer(text, opts?) / follow_up(text, opts?) — opts.images: image blocks
@@ -592,7 +586,7 @@ return function(D)
 			turn_id = params.turn_id or A.turn_id,
 			cancel = params.cancel,
 			session = session_identity(),
-			content = mare.projection.project(copy(vote_content)),
+			content = D.persist.project_content(copy(vote_content)),
 			input_context = projected_ctx,
 			source = params.source,
 			delivery = params.delivery,
@@ -658,7 +652,7 @@ return function(D)
 				-- exact post-transform content that will be committed.
 				local candidate
 				if type(item.custom_message) == "table" then
-					candidate = mare.projection.project(copy(item.custom_message))
+					candidate = D.persist.project_message(copy(item.custom_message))
 					candidate.timestamp = mare.task.now()
 				else
 					candidate = copy(
@@ -708,7 +702,6 @@ return function(D)
 					break
 				end
 				candidate.input_attempt_id = attempt_id
-				candidate._input_id = item.input_id
 				candidate.input_id = item.input_id
 				if item.client_id ~= nil then
 					candidate.client_id = item.client_id

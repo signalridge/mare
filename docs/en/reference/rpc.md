@@ -1283,7 +1283,11 @@ Result: `ReleaseResult`
 
 #### `services.list`
 
-No parameters.
+`services.list` parameters.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 Result: `ServicesListResult`
 
@@ -1340,9 +1344,15 @@ Result: `object`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `expected_epoch` | `string` |  |  |
+| `if_unused` | `boolean` |  |  |
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `closed` | `boolean` |  |  |
+| `reason` | `"in_use"` |  |  |
 
 #### `session.create`
 
@@ -2513,6 +2523,23 @@ Result:
 |---|---|---|---|
 | `claimed` | `boolean` | yes | True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch. |
 
+#### `ui.close_overlay`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+Result: `UiCloseOverlayResult`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `closed` | `boolean` | yes |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
 #### `ui.delete_keymap`
 
 | Field | Type | Required | Description |
@@ -2949,7 +2976,7 @@ Result:
 | `commit` | `string` |  |  |
 | `content_hash` | `string` |  |  |
 | `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | yes |  |
-| `dir` | `string` | yes |  |
+| `dir` | `string` | yes | Safe logical/relative asset directory label (physical host path is not exposed). |
 | `dirty` | `boolean` |  |  |
 | `dist_digest` | `string` |  |  |
 | `fallback` | `string` |  |  |
@@ -2983,13 +3010,14 @@ Result:
 | `entry` | `string` | yes |  |
 | `entry_url` | `string` | yes |  |
 | `icon` | `string` |  |  |
+| `methods` | `string[]` | yes |  |
 | `order` | `integer` | yes |  |
 | `panel_id` | `string` | yes |  |
 | `plugin` | `string` | yes |  |
 | `provenance` | `mare.WebProvenanceInfo` |  |  |
 | `ready` | `boolean` | yes |  |
 | `requires_remote_admin` | `boolean` | yes |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` | yes |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | yes |  |
 | `scope` | `"session" \| "host"` | yes |  |
 | `slot` | `string` | yes |  |
 | `title` | `string` | yes |  |
@@ -3029,7 +3057,7 @@ Result:
 | `order` | `integer` |  |  |
 | `panel_id` | `string` | yes |  |
 | `requires_remote_admin` | `boolean` |  |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
 | `scope` | `"session" \| "host"` |  |  |
 | `slot` | `string` | yes |  |
 | `title` | `string` | yes |  |
@@ -3231,6 +3259,17 @@ An event stream is incomplete and this connection will close.
 | `node` | `any` |  |  |
 | `open` | `boolean` | yes |  |
 | `context` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+### `ui.responder_changed`
+
+`ui.responder_changed` notification (mare → host): emitted when an attached UI
+connection loses responder status on a session (for example, superseded by another tab).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `responder` | `boolean` | yes |  |
 
 ### `ui.set_editor`
 

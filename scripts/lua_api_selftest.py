@@ -54,10 +54,36 @@ def builtins_typecheck_with_public_types_only(base_dir: Path | None = None) -> N
             raise RuntimeError(f"builtin typecheck with public types only failed ({len(bad)}): {bad[:3]}")
 
 
+def self_test_entryless_modules(base_dir: Path | None = None) -> None:
+    """Entryless `plugins/lua/<name>` modules are discovered and audited without a plugin entrypoint."""
+    from check_lua_public_api import audit, entryless_modules
+
+    with isolated_temp_dir("mare-entryless-test-", base_dir=base_dir) as directory:
+        preset = Path(directory) / "preset"
+        shutil.copytree(PRESET / "types", preset / "types")
+        (preset / "plugins/lua/has_entry").mkdir(parents=True)
+        (preset / "plugins/lua/solo_mod").mkdir(parents=True)
+        (preset / "plugins/has_entry.lua").write_text('return { name = "has_entry", apply = function() end }\n')
+        (preset / "plugins/lua/has_entry/init.lua").write_text("return {}\n")
+        (preset / "plugins/lua/solo_mod/sub.lua").write_text("return { ok = function() return true end }\n")
+        (preset / "plugins/lua/solo_mod.lua").write_text('local s = require("solo_mod.sub"); return { ok = s.ok }\n')
+        (preset / "plugins/lua/bad_entryless.lua").write_text(
+            'local x = require("has_entry.secret")\n'
+            'local _ = rawget({}, "k")\n'
+            'return { val = x, bad = mare.no_such_api() }\n'
+        )
+        found = entryless_modules(preset)
+        assert found == ["bad_entryless", "solo_mod"], f"unexpected entryless_modules: {found}"
+        assert audit("solo_mod", base_dir=base_dir, preset=preset) == 0, "clean entryless module must pass"
+        bad_count = audit("bad_entryless", base_dir=base_dir, preset=preset)
+        assert bad_count >= 3, f"expected >= 3 diagnostics on bad_entryless, got {bad_count}"
+
+
 def self_test(base_dir: Path | None = None, entry_script: Path | None = None) -> None:
     """Prove that aliases cannot infer undocumented API from implementation files."""
     script_path = (entry_script or Path(__file__).resolve().with_name("check_lua_public_api.py")).resolve()
     builtins_typecheck_with_public_types_only(base_dir)
+    self_test_entryless_modules(base_dir)
     self_test_preset_private_api(base_dir)
     self_test_ast_grep_failures()
     self_test_scanner_entry_points(base_dir)

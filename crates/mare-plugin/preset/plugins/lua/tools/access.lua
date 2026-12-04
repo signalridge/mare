@@ -19,7 +19,14 @@ return function(D)
 		end)
 		local co = coroutine.create(def.access)
 		local ok, value = coroutine.resume(co, copied, { cwd = cwd })
-		assert(ok and coroutine.status(co) == "dead", "access declaration failed or yielded")
+		if not ok then
+			mare.log("debug", ("access declaration failed: %s"):format(tostring(value)))
+			local reason = mare_lib.clean_error(value)
+			error(reason ~= "" and reason or "access declaration failed", 0)
+		end
+		if coroutine.status(co) ~= "dead" then
+			error("access declaration yielded", 0)
+		end
 		assert(mare.json.encode_strict(copied) == original, "access declaration changed its arguments")
 		assert(type(value) == "table" and not rawequal(value, copied), "access declaration must return a list")
 		local dense, count = mare_lib.is_dense_list(value)

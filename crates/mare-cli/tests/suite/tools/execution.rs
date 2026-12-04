@@ -169,3 +169,78 @@ async fn managed_tool_timeout_preserves_forced_cancellation() {
     })
     .await
 }
+
+#[tokio::test]
+async fn uncaught_tool_errors_and_file_not_found_strip_lua_prefixes_and_tracebacks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+
+        let missing = call(&h, "read", json!({ "path": "missing-file.txt" })).await;
+        assert_eq!(missing["is_error"], true, "{missing}");
+        let missing_txt = super::text(&missing);
+        assert!(missing_txt.contains("File not found: missing-file.txt"), "{missing_txt}");
+        assert!(
+            !missing_txt.contains(".lua:")
+                && !missing_txt.contains("runtime error:")
+                && !missing_txt.contains("stack traceback:"),
+            "missing file error leaked raw Lua location/traceback: {missing_txt}"
+        );
+
+        let (direct_txt, nested_txt, dbg_has_raw): (String, String, bool) = eval(
+            &h,
+            r#"
+            local dbg = {}
+            local orig_log = mare.log
+            mare.log = function(level, msg, ...)
+                if level == "debug" then
+                    dbg[#dbg + 1] = tostring(msg)
+                end
+                return orig_log(level, msg, ...)
+            end
+            T:register("boom_leaf", {
+                description = "throws raw lua runtime error",
+                parameters = { type = "object", properties = {} },
+                side_effect = "read",
+                execute = function()
+                    error('runtime error: preset/plugins/fake.lua:42: leaf exploded\nstack traceback:\n\t[C]: in ?')
+                end,
+            })
+            T:register("boom_nested", {
+                description = "calls boom_leaf via t.bind_tools",
+                parameters = { type = "object", properties = {} },
+                side_effect = "read",
+                execute = function(_, t)
+                    local decls = T:definitions(nil, { "boom_leaf" })
+                    local call = t.bind_tools(decls)
+                    return call("boom_leaf", {})
+                end,
+            })
+            local direct = T:execute({ id = "c1", name = "boom_leaf", arguments = {} }, {})
+            local nested = T:execute({ id = "c2", name = "boom_nested", arguments = {} }, {})
+            mare.log = orig_log
+            local saw_dbg = false
+            for _, line in ipairs(dbg) do
+                if line:find("leaf exploded", 1, true) and line:find("stack traceback:", 1, true) then
+                    saw_dbg = true
+                    break
+                end
+            end
+            return tostring(direct.content), tostring(nested.content), saw_dbg
+            "#,
+        )
+        .await;
+
+        for (label, txt) in [("direct", &direct_txt), ("nested", &nested_txt)] {
+            assert!(txt.contains("leaf exploded"), "{label} lost error reason: {txt}");
+            assert!(
+                !txt.contains("runtime error:") && !txt.contains("stack traceback:") && !txt.contains(".lua:"),
+                "{label} leaked raw Lua error prefix/traceback: {txt}"
+            );
+        }
+        assert!(dbg_has_raw, "full raw traceback must remain preserved in debug logs");
+
+        h.shutdown().await;
+    })
+    .await
+}

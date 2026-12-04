@@ -159,4 +159,75 @@ describe("rpc and hooks host plugins", function()
 		cordis.tick(host)
 		expect.eq(rpc:context(2), nil)
 	end)
+
+	it("waits for disconnect completion when another rpc:disconnect already has cleanup in progress", function()
+		local _, rpc = setup(function() end)
+		local conn_ctx = rpc:context(1)
+		local gate = mare.task.token()
+		local cleaned = false
+		conn_ctx:effect(function()
+			return function()
+				gate:wait()
+				cleaned = true
+			end
+		end, "slow-cleanup")
+
+		local first = rpc:disconnect(1)
+		expect.eq(first ~= nil, true)
+		local second = rpc:disconnect(1)
+		expect.eq(second ~= nil, true)
+
+		local second_done = false
+		local waiter = second:next(function()
+			second_done = true
+		end)
+		cordis.tick(host)
+		expect.eq(cleaned, false)
+		expect.eq(second_done, false)
+
+		gate:cancel()
+		cordis.await(first)
+		cordis.await(waiter)
+		expect.eq(cleaned, true)
+		expect.eq(second_done, true)
+		expect.eq(rpc:context(1), nil)
+	end)
+
+	it("waits for terminal disposal when direct fiber:dispose is in progress and repeat dispose returns nil", function()
+		local _, rpc = setup(function() end)
+		local conn_fiber = rpc:connect(3)
+		local conn_ctx = rpc:context(3)
+		local gate = mare.task.token()
+		local cleaned = false
+		conn_ctx:effect(function()
+			return function()
+				gate:wait()
+				cleaned = true
+			end
+		end, "external-cleanup")
+
+		local direct = conn_fiber:dispose()
+		expect.eq(direct ~= nil, true)
+		cordis.tick(host)
+		expect.eq(conn_fiber.state, cordis.FiberState.UNLOADING)
+		expect.eq(conn_fiber:dispose(), nil)
+
+		local disc = rpc:disconnect(3)
+		expect.eq(disc ~= nil, true)
+		local disc_done = false
+		local waiter = disc:next(function()
+			disc_done = true
+		end)
+		cordis.tick(host)
+		expect.eq(cleaned, false)
+		expect.eq(disc_done, false)
+
+		gate:cancel()
+		cordis.await(direct)
+		cordis.await(waiter)
+		expect.eq(cleaned, true)
+		expect.eq(disc_done, true)
+		expect.eq(conn_fiber.state, cordis.FiberState.DISPOSED)
+		expect.eq(rpc:context(3), nil)
+	end)
 end)

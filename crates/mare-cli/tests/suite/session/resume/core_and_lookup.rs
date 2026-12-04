@@ -256,7 +256,14 @@ async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
         assert!(index_rows().iter().any(|r| r["session_id"] == "dead0000-1111"));
         std::fs::remove_file(&dead).unwrap();
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"CM:run("/resume dead0000")"#).await;
+        exec(
+            &h,
+            r#"
+            local ok, err = pcall(CM.run, CM, "/resume dead0000")
+            assert(not ok and tostring(err):find("no session matches", 1, true), tostring(err))
+        "#,
+        )
+        .await;
         wait_until(WAIT_SECS, "the notice", || {
             let h = h.clone();
             async move { !notices(&h).await.is_empty() }
@@ -290,7 +297,14 @@ async fn resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        exec(&h, r#"CM:run("/resume abc")"#).await;
+        exec(
+            &h,
+            r#"
+            local ok, err = pcall(CM.run, CM, "/resume abc")
+            assert(not ok and tostring(err):find("matches 2 sessions", 1, true), tostring(err))
+        "#,
+        )
+        .await;
         wait_until(WAIT_SECS, "the ambiguity", || {
             let h = h.clone();
             async move { notices(&h).await.contains("matches 2 sessions") }

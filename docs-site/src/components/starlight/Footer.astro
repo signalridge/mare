@@ -79,6 +79,9 @@ const CLOSE_LABEL = { en: 'Close preview', zh: '关闭预览', ja: 'プレビュ
 
 			const count = document.createElement('span');
 			count.className = 'mare-table-filter-count';
+			count.setAttribute('role', 'status');
+			count.setAttribute('aria-live', 'polite');
+			count.setAttribute('aria-atomic', 'true');
 			count.textContent = `${total} / ${total}`;
 
 			const clearBtn = document.createElement('button');
@@ -128,6 +131,8 @@ const CLOSE_LABEL = { en: 'Close preview', zh: '关闭预览', ja: 'プレビュ
 		const closeBtn = document.getElementById('mare-lightbox-close');
 		if (!dialog || !imgEl || !svgHost || !captionEl || !closeBtn) return;
 
+		let lastFocused: HTMLElement | null = null;
+
 		if (dialog.dataset.bound !== '1') {
 			dialog.dataset.bound = '1';
 			const close = () => dialog.close();
@@ -135,9 +140,78 @@ const CLOSE_LABEL = { en: 'Close preview', zh: '关闭预览', ja: 'プレビュ
 			dialog.addEventListener('click', (e) => {
 				if (e.target === dialog) close();
 			});
+			dialog.addEventListener('close', () => {
+				svgHost.replaceChildren();
+				if (lastFocused?.isConnected) lastFocused.focus();
+				lastFocused = null;
+			});
 		}
 
+		const cloneSvgSafely = (svgEl: SVGSVGElement) => {
+			const clone = svgEl.cloneNode(true) as SVGSVGElement;
+			const idMap = new Map<string, string>();
+			const suffix = '-lightbox';
+			if (clone.id) {
+				idMap.set(clone.id, `${clone.id}${suffix}`);
+				clone.id = `${clone.id}${suffix}`;
+			}
+			for (const el of clone.querySelectorAll('[id]')) {
+				const oldId = el.id;
+				if (!oldId) continue;
+				const nextId = `${oldId}${suffix}`;
+				idMap.set(oldId, nextId);
+				el.id = nextId;
+			}
+			if (idMap.size > 0) {
+				const rewriteRefs = (node: Element) => {
+					for (const attr of Array.from(node.attributes)) {
+						let val = attr.value;
+						let changed = false;
+						if (attr.name === 'aria-labelledby' || attr.name === 'aria-describedby') {
+							const mapped = val
+								.split(/\s+/)
+								.map((tok) => idMap.get(tok) || tok)
+								.join(' ');
+							if (mapped !== val) {
+								val = mapped;
+								changed = true;
+							}
+						} else if ((attr.name === 'href' || attr.name === 'xlink:href') && val.startsWith('#')) {
+							const target = idMap.get(val.slice(1));
+							if (target) {
+								val = `#${target}`;
+								changed = true;
+							}
+						} else if (val.includes('url(#')) {
+							const nextVal = val.replace(/url\(#([^)]+)\)/g, (m, id) => {
+								const mapped = idMap.get(id);
+								return mapped ? `url(#${mapped})` : m;
+							});
+							if (nextVal !== val) {
+								val = nextVal;
+								changed = true;
+							}
+						}
+						if (changed) node.setAttribute(attr.name, val);
+					}
+				};
+				rewriteRefs(clone);
+				for (const el of clone.querySelectorAll('*')) rewriteRefs(el);
+				for (const styleEl of clone.querySelectorAll('style')) {
+					let css = styleEl.textContent || '';
+					for (const [oldId, nextId] of idMap) {
+						const esc = oldId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+						css = css.replace(new RegExp(`#${esc}(?![\\w-])`, 'g'), `#${nextId}`);
+						css = css.replace(new RegExp(`url\\(#${esc}\\)`, 'g'), `url(#${nextId})`);
+					}
+					styleEl.textContent = css;
+				}
+			}
+			return clone;
+		};
+
 		const openLightboxImg = (src: string, alt: string) => {
+			lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 			svgHost.hidden = true;
 			svgHost.replaceChildren();
 			imgEl.hidden = false;
@@ -148,10 +222,11 @@ const CLOSE_LABEL = { en: 'Close preview', zh: '关闭预览', ja: 'プレビュ
 		};
 
 		const openLightboxSvg = (svgEl: SVGSVGElement, alt: string) => {
+			lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 			imgEl.hidden = true;
 			imgEl.removeAttribute('src');
 			svgHost.hidden = false;
-			svgHost.replaceChildren(svgEl.cloneNode(true));
+			svgHost.replaceChildren(cloneSvgSafely(svgEl));
 			captionEl.textContent = alt || 'Diagram';
 			dialog.showModal();
 		};

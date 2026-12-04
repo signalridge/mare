@@ -2,6 +2,73 @@
 -- Calls the host's shared AgentRegistry via `mare.subagent.*`, returns `subagent_id`,
 -- and delivers completion notices to the parent agent via `ctx.agent:notify`.
 
+local EFFORT_ENUM = { "off", "minimal", "low", "medium", "high", "xhigh", "max" }
+local VALID_EFFORTS = {}
+for _, e in ipairs(EFFORT_ENUM) do
+	VALID_EFFORTS[e] = true
+end
+
+local CHAT_MODEL_TYPES = {
+	chat = true,
+	llm = true,
+	vlm = true,
+	reasoning = true,
+	vision = true,
+	completions = true,
+}
+
+local NON_CHAT_ID_PATTERNS = {
+	"text%-embedding",
+	"%-embed%-",
+	"^embed%-",
+	"%-embed$",
+	"nomic%-embed",
+	"mxbai%-embed",
+	"embedding",
+	"^bge%-",
+	"^e5%-",
+	"^tts%-",
+	"whisper",
+	"dall%-e",
+	"moderation",
+	"rerank",
+	"sora%-",
+}
+
+local function is_chat_capable_subagent_model(descriptor, raw)
+	if type(descriptor) ~= "table" or type(descriptor.ref) ~= "string" then
+		return false
+	end
+	if descriptor.provider == "faux" then
+		return false
+	end
+	if type(raw) == "table" then
+		local mt = raw.model_type or raw.type
+		if type(mt) == "string" and mt ~= "" and not CHAT_MODEL_TYPES[mt:lower()] then
+			return false
+		end
+		if type(raw.output) == "table" and #raw.output > 0 then
+			local has_text = false
+			for _, mod in ipairs(raw.output) do
+				if mod == "text" then
+					has_text = true
+					break
+				end
+			end
+			if not has_text then
+				return false
+			end
+		end
+	end
+	local id = tostring(descriptor.model_id or descriptor.ref):lower()
+	for _, pat in ipairs(NON_CHAT_ID_PATTERNS) do
+		if id:find(pat) then
+			return false
+		end
+	end
+	return true
+end
+
 return {
 	name = "subagent",
 	provide = { "subagent" },
@@ -22,11 +89,51 @@ return {
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
 		local types = require("subagent.types")(ctx, lib)
-		require("subagent.discovery")(ctx, cfg, types, lib)
+		local discovery = require("subagent.discovery")(ctx, cfg, types, lib)
 		local notices, draining = {}, false
+		local WATCHERS_CARRY = "subagent.watchers_carry"
+		local active_watchers = {}
+		local unloading_for_reload = false
+		local unloading_gen = 0
+		local unload_cancel = mare.task and mare.task.token and mare.task.token() or nil
+		local kernel = ctx.kernel
+		local attach_background_watcher
+		local carried_watchers = type(mare.g) == "table" and mare.g[WATCHERS_CARRY] or nil
+		if type(mare.g) == "table" then
+			mare.g[WATCHERS_CARRY] = nil
+		end
+		ctx:on("kernel/before-reload", function(ev)
+			if type(ev) == "table" and type(ev.plugins) == "table" then
+				for _, pname in ipairs(ev.plugins) do
+					if pname == "subagent" then
+						unloading_for_reload = true
+						unloading_gen = kernel and kernel.reload_generation and kernel:reload_generation() or 0
+						if unload_cancel then
+							unload_cancel:cancel()
+						end
+						return
+					end
+				end
+			end
+		end)
+		if ctx.effect then
+			ctx:effect(function()
+				return function()
+					if unload_cancel then
+						unload_cancel:cancel()
+					end
+					if unloading_for_reload and next(active_watchers) ~= nil and type(mare.g) == "table" then
+						mare.g[WATCHERS_CARRY] = {
+							generation = unloading_gen,
+							watchers = active_watchers,
+						}
+					end
+				end
+			end, "subagent watchers carry")
+		end
 		-- the optional agent service, read on each call
-		---@type { agent?: mare.AgentService, session?: mare.SessionService, llm?: mare.LlmService }
-		local svc = lib.followers(ctx, { "agent", "session", "llm" })
+		---@type { agent?: mare.AgentService, session?: mare.SessionService, llm?: mare.LlmService, tasks?: mare.TasksService }
+		local svc = lib.followers(ctx, { "agent", "session", "llm", "tasks" })
 		-- Background subagents the model starts are recorded in the parent session (`start`, then
 		-- `end` once the result is delivered). A resumed session settles every `start` without an
 		-- `end` whose child is gone: the process that ran it exited, so it was interrupted.
@@ -158,10 +265,11 @@ return {
 				return
 			end
 			ended_recorded[session_id] = true
-			local tb = require("mare_lib.tasks_bridge")
-			local bridge = tb and tb.get() or nil
-			local task = bridge and bridge.by_subagent and bridge.by_subagent(session_id) or nil
-			local suppress_summary = bridge and bridge.has_workflow_parent and bridge.has_workflow_parent(session_id)
+			local tasks_svc = svc.tasks
+			local task = tasks_svc and tasks_svc.by_subagent and tasks_svc:by_subagent(session_id) or nil
+			local suppress_summary = tasks_svc
+					and tasks_svc.has_workflow_parent
+					and tasks_svc:has_workflow_parent(session_id)
 				or false
 			local status = draining and "cancelled" or (type(res) == "table" and res.status or "failed")
 			if status ~= "completed" and status ~= "failed" and status ~= "cancelled" and status ~= "interrupted" then
@@ -382,12 +490,50 @@ return {
 			end
 			local path_of = transcript_paths(session)
 			local stopped = {}
+			local cur_gen = ctx.kernel and ctx.kernel.reload_generation and ctx.kernel:reload_generation() or 0
+			local carry_map = (type(carried_watchers) == "table" and carried_watchers.generation == cur_gen)
+					and carried_watchers.watchers
+				or nil
 			for _, id in ipairs(order) do
 				local start, done = started[id], ended[id]
+				if done ~= nil and done.status ~= "interrupted" then
+					ended_recorded[id] = true
+				end
 				local live_ok, live = pcall(function()
 					return mare.subagent and mare.subagent.get and mare.subagent.get(id)
 				end)
-				if not (live_ok and live) and (done == nil or done.status == "interrupted") then
+				if live_ok and live then
+					local cw = carry_map and carry_map[id] or nil
+					local owner = current_session_owner()
+					if done == nil then
+						if
+							live.status == "running"
+							and svc.tasks
+							and svc.tasks.by_subagent
+							and not svc.tasks:by_subagent(id)
+						then
+							ctx.bus:emit("subagent/started", {
+								subagent_id = id,
+								label = start.label or live.label or start.name,
+								type = live.type or start.type,
+								parent_session_id = session.info and session:info().session_id or nil,
+							})
+						end
+						attach_background_watcher(
+							id,
+							start.name or (cw and cw.name),
+							start.label or live.label or (cw and cw.label),
+							live.type or start.type or (cw and cw.agent_type),
+							start.started_at_ms or live.started_at_ms or (cw and cw.started_at_ms),
+							cw and cw.emit_notice == true or false,
+							owner,
+							true
+						)
+						if carry_map then
+							carry_map[id] = nil
+						end
+					end
+				elseif not (live_ok and live) and (done == nil or done.status == "interrupted") then
 					local ended_at_ms = done and done.ended_at_ms or now_ms()
 					if done == nil then
 						record({
@@ -422,15 +568,51 @@ return {
 					lost_order[#lost_order + 1] = id
 				end
 			end
-			-- tell the model with its next request, so it neither waits on them nor expects a notice
+			-- tell the model with its next request, without inviting a blind restart of side-effecting work
 			if #stopped > 0 and svc.agent then
 				svc.agent:notify(
 					(
 						"[background subagents from the previous run were stopped when mare exited; "
-						.. "their results were never delivered — start them again if still needed:\n%s]"
+						.. "their results were not delivered — verify whether any non-idempotent work already ran before repeating:\n%s]"
 					):format(table.concat(stopped, "\n")),
 					{ wake = false }
 				)
+			end
+		end)
+		ctx:on("kernel/reloaded", function()
+			local cw_box = carried_watchers
+			local cur_gen = ctx.kernel and ctx.kernel.reload_generation and ctx.kernel:reload_generation() or 0
+			if type(cw_box) ~= "table" or cw_box.generation ~= cur_gen or type(cw_box.watchers) ~= "table" then
+				carried_watchers = nil
+				return
+			end
+			local cur_info = svc.session and svc.session:info() or nil
+			for id, w in pairs(cw_box.watchers) do
+				local same_session = cur_info ~= nil
+					and type(w.owner) == "table"
+					and w.owner.session_id == cur_info.session_id
+					and w.owner.session_epoch == cur_info.session_epoch
+				if same_session and not notices[id] and not ended_recorded[id] then
+					cw_box.watchers[id] = nil
+					local ok_live, live = pcall(function()
+						return mare.subagent and mare.subagent.get and mare.subagent.get(id)
+					end)
+					if ok_live and live then
+						attach_background_watcher(
+							id,
+							w.name,
+							w.label or live.label,
+							live.type or w.agent_type,
+							w.started_at_ms or live.started_at_ms,
+							w.emit_notice == true,
+							current_session_owner(),
+							true
+						)
+					end
+				end
+			end
+			if next(cw_box.watchers) == nil then
+				carried_watchers = nil
 			end
 		end)
 		local cli_name = mare.mode ~= "child" and mare.args and mare.args.agent or nil
@@ -449,6 +631,7 @@ return {
 			if cli_error then
 				return nil, cli_error, true
 			end
+			discovery.ensure_discovered()
 			local def = types.get(cli_name)
 			if not def then
 				return nil, "unknown subagent type: " .. tostring(cli_name), true
@@ -493,9 +676,20 @@ return {
 				if #request.tools == 0 then
 					return nil
 				end
+				local raw_by_ref = {}
+				for _, raw in ipairs(sub.llm:models()) do
+					if type(raw) == "table" and type(raw.ref) == "string" then
+						raw_by_ref[raw.ref] = raw
+					end
+				end
 				local refs = mare.json.array()
 				for _, model in ipairs(sub.llm:list_models().data) do
-					if model.available and model.ready and type(model.ref) == "string" then
+					if
+						model.available
+						and model.ready
+						and type(model.ref) == "string"
+						and is_chat_capable_subagent_model(model, raw_by_ref[model.ref])
+					then
 						refs[#refs + 1] = model.ref
 					end
 				end
@@ -518,20 +712,24 @@ return {
 		if cli_name ~= nil then
 			local carry_key = "subagent.cli_type"
 			local kernel = ctx.kernel
-			local carried = mare.g[carry_key]
-			mare.g[carry_key] = nil
-			ctx:effect(function()
-				return function()
-					if cli_owner then
-						mare.g[carry_key] = {
-							session_id = cli_owner.session_id,
-							name = cli_name,
-							error = cli_error,
-							generation = kernel:reload_generation(),
-						}
+			local carried = type(mare.g) == "table" and mare.g[carry_key] or nil
+			if type(mare.g) == "table" then
+				mare.g[carry_key] = nil
+			end
+			if ctx.effect then
+				ctx:effect(function()
+					return function()
+						if cli_owner and type(mare.g) == "table" then
+							mare.g[carry_key] = {
+								session_id = cli_owner.session_id,
+								name = cli_name,
+								error = cli_error,
+								generation = kernel:reload_generation(),
+							}
+						end
 					end
-				end
-			end)
+				end)
+			end
 			local function restore_cli()
 				local session = svc.session and svc.session:info()
 				if
@@ -588,6 +786,7 @@ return {
 					cli_error = "--agent cannot silently change a resumed session"
 					return
 				end
+				discovery.ensure_discovered()
 				local def = types.get(cli_name)
 				if not def then
 					cli_error = "unknown subagent type: " .. tostring(cli_name)
@@ -655,13 +854,14 @@ return {
 		end
 
 		local function fail_steer(err)
-			local msg = tostring(err)
+			mare.log("debug", ("subagent steer error: %s"):format(tostring(err)))
+			local msg = lib.clean_error(err)
 			if msg:find("steer queue is full", 1, true) then
 				lib.fail("subagent.steer_rejected", msg)
 			elseif msg:find("unknown subagent:", 1, true) then
 				lib.fail("subagent.unknown_subagent", msg)
 			end
-			error(err, 0)
+			error(msg ~= "" and msg or err, 0)
 		end
 
 		local function require_runtime()
@@ -700,7 +900,47 @@ return {
 			if fork ~= "none" and opts.messages ~= nil then
 				lib.fail("invalid_arguments", "messages and a non-none fork cannot be combined")
 			end
+			local resolved_cwd = nil
+			if opts.cwd ~= nil then
+				local raw_cwd = opts.cwd
+				if type(raw_cwd) ~= "string" or raw_cwd == "" then
+					return lib.fail("invalid_arguments", "subagent cwd must be a non-empty string")
+				end
+				local candidate = raw_cwd
+				local is_abs = candidate:sub(1, 1) == "/"
+					or candidate:match("^%a:[/\\]") ~= nil
+					or candidate:sub(1, 2) == "\\\\"
+				if not is_abs then
+					local base = (
+						tool_context
+						and type(tool_context.cwd) == "string"
+						and tool_context.cwd ~= ""
+						and tool_context.cwd
+					) or mare.cwd
+					if type(base) == "string" and base ~= "" then
+						candidate = base:gsub("[/\\]+$", "") .. "/" .. candidate
+					end
+				end
+				resolved_cwd = mare.fs.resolve(candidate)
+				local st = resolved_cwd and mare.fs.stat(resolved_cwd) or nil
+				if not st or st.kind ~= "dir" then
+					lib.fail(
+						"invalid_arguments",
+						"invalid subagent cwd: directory does not exist: " .. tostring(opts.cwd)
+					)
+				end
+			end
 			local type_name = opts.type or "general"
+			if opts.effort ~= nil and (type(opts.effort) ~= "string" or not VALID_EFFORTS[opts.effort]) then
+				lib.fail(
+					"invalid_arguments",
+					("invalid subagent effort %q; expected one of: %s"):format(
+						tostring(opts.effort),
+						table.concat(EFFORT_ENUM, ", ")
+					)
+				)
+			end
+			discovery.ensure_discovered()
 			local def = types.get(type_name)
 			if not def then
 				lib.fail("subagent.unknown_type", "unknown subagent type: " .. tostring(opts.type))
@@ -722,7 +962,7 @@ return {
 				system = opts.system,
 				persona = opts.persona,
 				sections = opts.sections ~= nil and lib.copy_deep(opts.sections) or nil,
-				cwd = opts.cwd,
+				cwd = resolved_cwd,
 				tools = opts.tools ~= nil and lib.copy_deep(opts.tools) or nil,
 				messages = opts.messages ~= nil and lib.copy_deep(opts.messages) or nil,
 				fork = fork,
@@ -988,9 +1228,9 @@ return {
 			)
 			local body = ""
 			if err then
-				body = mare.text.sanitize(tostring(err))
+				body = mare.text.sanitize(lib.clean_error(err))
 			elseif res and res.error then
-				body = mare.text.sanitize(lib.error_message(res.error) or "")
+				body = mare.text.sanitize(lib.clean_error(res.error))
 			elseif res and type(res.text) == "string" and res.text ~= "" then
 				body = mare.text.sanitize(res.text)
 			end
@@ -1008,7 +1248,7 @@ return {
 			svc.agent:notify(msg, { wake = true, display = false })
 		end
 
-		local function attach_background_watcher(
+		attach_background_watcher = function(
 			session_id,
 			name,
 			label,
@@ -1018,20 +1258,39 @@ return {
 			owner,
 			already_started
 		)
+			if notices[session_id] then
+				return
+			end
 			owner = owner or capture_owner()
 			if not already_started then
 				begin_subagent_record(session_id, name, label, agent_type, started_at_ms, owner)
 			end
+			active_watchers[session_id] = {
+				name = name,
+				label = label,
+				agent_type = agent_type,
+				started_at_ms = started_at_ms,
+				emit_notice = emit_notice == true,
+				owner = current_session_owner() or owner,
+			}
 			local notice_tx, notice_rx = mare.task.channel()
 			notices[session_id] = notice_rx
 			local spawned, spawn_err = pcall(ctx.spawn, ctx, function()
 				local completion <close> = setmetatable({}, {
 					__close = function()
 						notices[session_id] = nil
+						if not unloading_for_reload then
+							active_watchers[session_id] = nil
+						end
 						notice_tx:send(true)
 					end,
 				})
-				local wok, res = pcall(mare.subagent.wait, session_id)
+				local wok, res =
+					pcall(mare.subagent.wait, session_id, unload_cancel and { cancel = unload_cancel } or nil)
+				if unloading_for_reload then
+					return
+				end
+				active_watchers[session_id] = nil
 				if current_owner_matches(owner) then
 					finish_subagent_record(
 						session_id,
@@ -1054,6 +1313,7 @@ return {
 			end)
 			if not spawned then
 				notices[session_id] = nil
+				active_watchers[session_id] = nil
 				mare.log("warn", "subagent completion notice could not start: " .. tostring(spawn_err))
 			end
 		end
@@ -1078,6 +1338,7 @@ return {
 				return types.register(caller, definition, opts)
 			end,
 			list_types = function()
+				discovery.ensure_discovered()
 				return types.list()
 			end,
 			drain = function()
@@ -1142,16 +1403,19 @@ return {
 							error = info.error and lib.copy_deep(info.error) or nil,
 						}
 					end
-					local msg = tostring(reader_or_err)
+					local msg = lib.clean_error(reader_or_err)
 					if msg:find("unknown subagent:", 1, true) then
 						lib.fail("subagent.unknown_subagent", msg)
 					end
-					error(reader_or_err, 0)
+					mare.log("debug", ("subagent get_transcript failed: %s"):format(tostring(reader_or_err)))
+					error(msg ~= "" and msg or reader_or_err, 0)
 				end
 				local ok_snap, snap_or_err = pcall(reader_or_err.snapshot, reader_or_err)
 				pcall(reader_or_err.close, reader_or_err)
 				if not ok_snap then
-					error(snap_or_err, 0)
+					mare.log("debug", ("subagent snapshot failed: %s"):format(tostring(snap_or_err)))
+					local msg = lib.clean_error(snap_or_err)
+					error(msg ~= "" and msg or snap_or_err, 0)
 				end
 				return snap_or_err
 			end,
@@ -1165,7 +1429,7 @@ return {
 				end
 				local ok, res = pcall(mare.subagent.wait, subagent_id, opts)
 				if not ok then
-					local msg = tostring(res)
+					local msg = lib.clean_error(res)
 					if msg:find("unknown subagent:", 1, true) and find_lost(subagent_id) then
 						return lost_wait(find_lost(subagent_id))
 					elseif msg:find("unknown subagent:", 1, true) then
@@ -1173,7 +1437,8 @@ return {
 					elseif msg:find("invalid timeout_ms:", 1, true) then
 						lib.fail("invalid_arguments", msg)
 					end
-					error(res, 0)
+					mare.log("debug", ("subagent wait failed: %s"):format(tostring(res)))
+					error(msg ~= "" and msg or res, 0)
 				end
 				return res
 			end,
@@ -1196,11 +1461,12 @@ return {
 				if not ok and find_lost(subagent_id) then
 					return {}
 				elseif not ok then
-					local msg = tostring(err)
+					local msg = lib.clean_error(err)
 					if msg:find("unknown subagent:", 1, true) then
 						lib.fail("subagent.unknown_subagent", msg)
 					end
-					error(err, 0)
+					mare.log("debug", ("subagent cancel failed: %s"):format(tostring(err)))
+					error(msg ~= "" and msg or err, 0)
 				end
 				return {}
 			end,
@@ -1275,6 +1541,7 @@ return {
 				.. "steering it toward an unverified conclusion, summarize its results for the user, and "
 				.. "do not poll with shell sleep while waiting.",
 			parameters = function()
+				discovery.ensure_discovered()
 				local names, choices = mare.json.array(), {}
 				for _, def in ipairs(types.list().data) do
 					names[#names + 1] = def.name
@@ -1302,6 +1569,7 @@ return {
 						},
 						effort = {
 							type = "string",
+							enum = EFFORT_ENUM,
 							description = "Optional reasoning effort override. Omit to inherit the default unless explicitly requested.",
 						},
 						tools = {
@@ -1358,7 +1626,8 @@ return {
 				}
 				local ok, handle_or_err = pcall(start_impl, opts, t)
 				if not ok then
-					return { content = "failed to start subagent: " .. tostring(handle_or_err), is_error = true }
+					mare.log("debug", ("subagent tool start failed: %s"):format(tostring(handle_or_err)))
+					return { content = "failed to start subagent: " .. lib.clean_error(handle_or_err), is_error = true }
 				end
 				local handle = handle_or_err
 				local session_id = handle:subagent_id()
@@ -1372,7 +1641,15 @@ return {
 					attach_background_watcher(session_id, a.name, label, agent_type, started_at_ms, true, owner, true)
 				end
 				if a.wait == true then
-					local res = mare.subagent.wait(session_id, { cancel = t.cancel })
+					local wok, res = pcall(mare.subagent.wait, session_id, { cancel = t.cancel })
+					if not wok then
+						mare.log(
+							"debug",
+							("subagent(wait) failed for %s: %s"):format(tostring(session_id), tostring(res))
+						)
+						attach_tool_watcher()
+						return { content = lib.clean_error(res), is_error = true }
+					end
 					if type(res) == "table" and not res.subagent_id then
 						res.subagent_id = session_id
 					end
@@ -1388,8 +1665,9 @@ return {
 					end
 					finish_subagent_record(session_id, a.name, label, agent_type, started_at_ms, res, nil, owner)
 					if res.status ~= "completed" then
+						local err_text = lib.clean_error(res.error)
 						return {
-							content = lib.error_message(res.error)
+							content = err_text ~= "" and err_text
 								or ("subagent " .. session_id .. " " .. tostring(res.status)),
 							is_error = true,
 							details = res,
@@ -1463,7 +1741,8 @@ return {
 					}
 				end
 				if not ok then
-					return { content = tostring(res), is_error = true }
+					mare.log("debug", ("subagent_wait tool failed for %s: %s"):format(tostring(a.id), tostring(res)))
+					return { content = lib.clean_error(res), is_error = true }
 				end
 				if res.cancelled then
 					return {
@@ -1481,8 +1760,9 @@ return {
 					}
 				end
 				if res.status ~= "completed" then
+					local err_text = lib.clean_error(res.error)
 					return {
-						content = lib.error_message(res.error)
+						content = err_text ~= "" and err_text
 							or ("Subagent %s %s."):format(res.subagent_id, res.status),
 						is_error = true,
 						details = res,
@@ -1518,7 +1798,11 @@ return {
 					ok, delivered = true, false
 				end
 				if not ok then
-					return { content = tostring(delivered), is_error = true }
+					mare.log(
+						"debug",
+						("subagent_steer tool failed for %s: %s"):format(tostring(a.id), tostring(delivered))
+					)
+					return { content = lib.clean_error(delivered), is_error = true }
 				end
 				return { content = delivered and ("Steered " .. a.id) or (a.id .. " is not running") }
 			end,
@@ -1550,7 +1834,11 @@ return {
 					ok, cancelled = true, false
 				end
 				if not ok then
-					return { content = tostring(cancelled), is_error = true }
+					mare.log(
+						"debug",
+						("subagent_cancel tool failed for %s: %s"):format(tostring(a.id), tostring(cancelled))
+					)
+					return { content = lib.clean_error(cancelled), is_error = true }
 				end
 				return { content = cancelled and ("Cancelled " .. a.id) or (a.id .. " is already finished") }
 			end,

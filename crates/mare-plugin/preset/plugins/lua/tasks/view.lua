@@ -11,6 +11,30 @@ return function(ctx, store, svc)
 	local submitted_revisions_by_view = {} -- view_id -> last accepted/inflight draft revision (retained until failure or editor clears/edits)
 	local seen_lagged = {}
 	local close_reader, draw_view
+	local open_confirm = nil -- { task_id, token, handle? }
+
+	local function close_open_confirm(task_id)
+		local cur_confirm = open_confirm
+		if not cur_confirm then
+			return
+		end
+		if task_id ~= nil and cur_confirm.task_id ~= task_id then
+			return
+		end
+		if task_id ~= nil then
+			local t = store.internal_get(task_id)
+			if t and not store.is_terminal(t.status) and store.can_cancel(t) then
+				return
+			end
+		end
+		open_confirm = nil
+		if cur_confirm.token and type(cur_confirm.token.cancel) == "function" then
+			pcall(cur_confirm.token.cancel, cur_confirm.token)
+		end
+		if cur_confirm.handle and type(cur_confirm.handle.close) == "function" then
+			pcall(cur_confirm.handle.close, cur_confirm.handle)
+		end
+	end
 
 	local parent_working_label = nil
 	local function parent_has_pending_turn()
@@ -135,12 +159,7 @@ return function(ctx, store, svc)
 			items[#items + 1] = ui.Span(" · "):hl("MareDim")
 			items[#items + 1] = ui.Span(fmt_duration(task.ended_at_ms - task.started_at_ms)):hl("MareDim")
 		end
-		local hint_line = v and v.from_agents and "  Esc list · Alt+←/Alt+→ agent · Ctrl+T close"
-			or "  Esc parent · PgUp/PgDn scroll · Alt+←/Alt+→ sibling"
-		return ui.Lines({
-			ui.Row(items),
-			ui.Line({ ui.Span(hint_line):hl("MareDim") }),
-		})
+		return ui.Row(items)
 	end
 
 	local function build_footer(task)
@@ -164,7 +183,7 @@ return function(ctx, store, svc)
 		local input_ids, client_ids = {}, {}
 		for _, m in ipairs(messages or {}) do
 			if type(m) == "table" then
-				local iid = m.input_id or m._input_id
+				local iid = m.input_id
 				if type(iid) == "string" and iid ~= "" then
 					input_ids[iid] = true
 				end
@@ -315,16 +334,14 @@ return function(ctx, store, svc)
 				and {
 					{ action = "agents.back", label = "list" },
 					{ action = { "agents.prev", "agents.next" }, label = "agent" },
+					{ action = "view.close", label = "close" },
 				}
 			or {
-				{ action = "view.back", label = "parent" },
+				{ action = { "view.back", "tasks.parent" }, label = "parent" },
 				{ action = { "agents.prev", "agents.next" }, label = "sibling" },
 			}
 		if store.can_cancel(task) then
 			keys[#keys + 1] = { action = "tasks.cancel", label = "cancel" }
-		end
-		if v.from_agents then
-			keys[#keys + 1] = { action = "view.close", label = "close" }
 		end
 		ui.transcript(task.label or task.id, render_child_body(v, task), {
 			id = v.view_id,
@@ -533,11 +550,11 @@ return function(ctx, store, svc)
 				end
 			end
 			if type(item.message) == "table" then
-				local msg_iid = item.message.input_id or item.message._input_id
+				local msg_iid = item.message.input_id
 				local msg_cid = item.message.client_id
 				local dup = false
 				for _, existing in ipairs(v.messages) do
-					local ex_iid = existing.input_id or existing._input_id
+					local ex_iid = existing.input_id
 					local ex_cid = existing.client_id
 					if
 						(type(msg_iid) == "string" and msg_iid ~= "" and ex_iid == msg_iid)
@@ -595,16 +612,21 @@ return function(ctx, store, svc)
 
 		focus_seq = focus_seq + 1
 		local seq = focus_seq
+		local prev_on_back = active_view and active_view.on_back or nil
 		if active_view then
 			close_reader(active_view)
 		end
+
+		local from_agents = opts and opts.from_agents == true or false
+		local on_back = (opts and opts.on_back) or (not from_agents and prev_on_back) or nil
 
 		local v = {
 			seq = seq,
 			task_id = task.id,
 			subagent_id = task.subagent_id,
 			view_id = view_id_for(task),
-			from_agents = opts and opts.from_agents == true or false,
+			from_agents = from_agents,
+			on_back = on_back,
 			live = not store.is_terminal(task.status),
 			messages = {},
 			active_items = {},
@@ -775,17 +797,33 @@ return function(ctx, store, svc)
 			end
 			return true
 		end
+		local cancel_tok = mare.task and mare.task.token and mare.task.token() or nil
+		local confirm_state = { task_id = target_id, token = cancel_tok, handle = nil }
+		open_confirm = confirm_state
+		local task_kind = task.kind or "task"
+		local task_name = task.label or task.id
 		local pick = ui.select({
-			title = "Cancel task?",
+			title = ("Cancel task? Stop running %s %q"):format(task_kind, task_name),
 			kind = "confirm",
-			body = {
-				("Stop running %s %q?"):format(task.kind or "task", task.label or task.id),
-			},
+			accept_label = "stop",
 			items = {
-				{ label = "Cancel task", detail = "request cooperative stop" },
-				{ label = "Keep running", detail = "return without stopping" },
+				{ label = "Yes", detail = "request cooperative stop" },
+				{ label = "No", detail = "return without stopping" },
 			},
+			cancel = cancel_tok,
+			on_open = function(sel)
+				if open_confirm == confirm_state then
+					confirm_state.handle = sel
+					local latest = store.internal_get(target_id)
+					if not latest or store.is_terminal(latest.status) or not store.can_cancel(latest) then
+						close_open_confirm(nil)
+					end
+				end
+			end,
 		})
+		if open_confirm == confirm_state then
+			open_confirm = nil
+		end
 		if pick ~= 1 then
 			return true
 		end
@@ -836,14 +874,19 @@ return function(ctx, store, svc)
 		if not v then
 			return false
 		end
+		local on_back = v.on_back
 		close_reader(v)
 		active_view = nil
 		mare.ui.transcript_close({ id = v.view_id })
+		if on_back then
+			on_back(v.task_id)
+		end
 		return true
 	end
 
 	local function reset_view_state()
 		session_gen = session_gen + 1
+		close_open_confirm(nil)
 		local v = M.current()
 		if v then
 			close_reader(v)
@@ -862,6 +905,9 @@ return function(ctx, store, svc)
 			reset_view_state()
 			return
 		end
+		if open_confirm then
+			close_open_confirm(open_confirm.task_id)
+		end
 		local v = M.current()
 		if not v then
 			return
@@ -877,6 +923,9 @@ return function(ctx, store, svc)
 	end)
 
 	store.on_redraw(function(ev)
+		if open_confirm then
+			close_open_confirm(open_confirm.task_id)
+		end
 		if
 			type(ev) == "table"
 			and (ev.reason == "approval" or ev.reason == "approval_queue" or ev.reason == "approval_decided")
@@ -894,6 +943,7 @@ return function(ctx, store, svc)
 
 	ctx:effect(function()
 		return function()
+			close_open_confirm(nil)
 			if active_view then
 				close_reader(active_view)
 				active_view = nil

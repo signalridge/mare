@@ -397,7 +397,13 @@ async fn wall_clock_rollback_does_not_stall_catch_up_prepare_or_catalog_cache() 
         let future_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 7200;
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            format!(r#"{{"fetched_at":{future_epoch},"models":[{{"id":"deepseek-future-stale"}}]}}"#),
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &[&format!("{}/compat", server.base)],
+                future_epoch,
+                json!([{"id": "deepseek-future-stale"}]),
+            ),
         )
         .unwrap();
 

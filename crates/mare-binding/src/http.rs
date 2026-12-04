@@ -652,6 +652,28 @@ fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
     Ok(Parts { method, headers, body, timeout, header_timeout, fresh, route, redirect, max_redirects, block_private })
 }
 
+fn is_credential_header(lower_name: &str) -> bool {
+    matches!(lower_name, "authorization" | "cookie" | "proxy-authorization")
+}
+
+fn is_body_or_framing_header(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "content-encoding"
+            | "content-language"
+            | "content-length"
+            | "content-location"
+            | "content-md5"
+            | "content-range"
+            | "content-digest"
+            | "content-type"
+            | "digest"
+            | "expect"
+            | "trailer"
+            | "transfer-encoding"
+    )
+}
+
 fn builder(
     c: &reqwest::Client,
     p: &Parts,
@@ -662,9 +684,11 @@ fn builder(
 ) -> reqwest::RequestBuilder {
     let mut rb = c.request(method, url);
     for (k, v) in &p.headers {
-        if strip_credentials
-            && matches!(k.to_ascii_lowercase().as_str(), "authorization" | "cookie" | "proxy-authorization")
-        {
+        let lower = k.to_ascii_lowercase();
+        if strip_credentials && is_credential_header(&lower) {
+            continue;
+        }
+        if !body && is_body_or_framing_header(&lower) {
             continue;
         }
         rb = rb.header(k, v);

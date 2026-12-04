@@ -1113,6 +1113,7 @@ thread_local! {
     static WINDOW:std::cell::Cell<Option<(usize,usize)>>=const {std::cell::Cell::new(None)};
     static BASE_ROW:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
     static SUPPRESSED:std::cell::Cell<u64>=const {std::cell::Cell::new(0)};
+    static VIEWPORT_ROWS:std::cell::Cell<Option<usize>>=const {std::cell::Cell::new(None)};
 }
 pub fn layout_pass_active() -> bool {
     MEASURE_ONLY.with(|v| v.get()) || WINDOW.with(|v| v.get().is_some())
@@ -1128,6 +1129,49 @@ impl Drop for Window {
     fn drop(&mut self) {
         WINDOW.with(|v| v.set(self.0));
         BASE_ROW.with(|v| v.set(self.1));
+    }
+}
+/// Clamp inline image height (`max_rows`) to the visible viewport height while this guard is active.
+pub fn viewport_rows(rows: usize) -> ViewportRows {
+    ViewportRows(VIEWPORT_ROWS.with(|v| v.replace(Some(rows.max(1)))))
+}
+pub struct ViewportRows(Option<usize>);
+impl Drop for ViewportRows {
+    fn drop(&mut self) {
+        VIEWPORT_ROWS.with(|v| v.set(self.0));
+    }
+}
+fn clamped_rows(max_rows: usize, with_caption: bool) -> (usize, bool) {
+    let m = max_rows.max(1);
+    match VIEWPORT_ROWS.with(|v| v.get()) {
+        Some(vp) => {
+            let vp = vp.max(1);
+            if with_caption && vp >= 2 {
+                (m.min(vp - 1).max(1), true)
+            } else if with_caption {
+                (1, false)
+            } else {
+                (m.min(vp).max(1), false)
+            }
+        }
+        None => (m, with_caption),
+    }
+}
+/// Clear any raw graphic placement sequences whose preceding rows were trimmed from the top of a
+/// visible slice (`up > idx`), so cursor-up sequences can never seek above the viewport top edge.
+pub fn strip_clipped_raw_images(lines: &mut [Line]) {
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let Some(raw) = line.raw.as_deref() else {
+            continue;
+        };
+        let up = raw
+            .strip_prefix("\r\x1b[")
+            .and_then(|rest| rest.split_once('A'))
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+            .unwrap_or(0);
+        if up > idx {
+            line.raw = None;
+        }
     }
 }
 pub fn row_offset(rows: usize) -> RowOffset {
@@ -1316,7 +1360,8 @@ fn initial_reserved_rows(
 
 /// Cache-only failure observation for a node's complete source fallback; never performs IO.
 pub fn failed(src: &Source, max_cols: usize, max_rows: usize, width: usize) -> bool {
-    let (mc, mr, proto, px) = (max_cols.min(width).max(1), max_rows.max(1), protocol(), cell_px());
+    let (mr, _) = clamped_rows(max_rows, true);
+    let (mc, proto, px) = (max_cols.min(width).max(1), protocol(), cell_px());
     CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1427,7 +1472,7 @@ fn placeholder_inner(
 
 /// An image as layout lines (`mare.ui.image`, Markdown images, the `images` plugin).
 pub fn render(src: &Source, max_rows: usize, max_cols: usize, width: usize, theme: &Theme) -> Vec<Line> {
-    render_inner(src, max_rows, max_cols, width, theme, None, None)
+    render_inner(src, max_rows, max_cols, width, theme, None, None, false)
 }
 
 /// A stable image occurrence, independent of the shared source/PNG encoding cache. Reusing a
@@ -1440,11 +1485,11 @@ pub fn render_with_id(
     theme: &Theme,
     image_id: u32,
 ) -> Vec<Line> {
-    render_inner(src, max_rows, max_cols, width, theme, Some(image_id), None)
+    render_inner(src, max_rows, max_cols, width, theme, Some(image_id), None, false)
 }
 
 /// Like [`render_with_id`], carrying an optional path hint for placeholder display when `src`
-/// holds decoded bytes.
+/// holds decoded bytes, plus a one-line text cue below the reserved image rows.
 pub fn render_with_label(
     src: &Source,
     max_rows: usize,
@@ -1454,9 +1499,10 @@ pub fn render_with_label(
     image_id: u32,
     path_hint: Option<&str>,
 ) -> Vec<Line> {
-    render_inner(src, max_rows, max_cols, width, theme, Some(image_id), path_hint)
+    render_inner(src, max_rows, max_cols, width, theme, Some(image_id), path_hint, true)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_inner(
     src: &Source,
     max_rows: usize,
@@ -1465,12 +1511,14 @@ fn render_inner(
     theme: &Theme,
     occurrence: Option<u32>,
     path_hint: Option<&str>,
+    emit_caption: bool,
 ) -> Vec<Line> {
     let proto = protocol();
     if matches!(src,Source::Resource(reference) if reference.resolver.closed()) {
         return placeholder_inner(src, path_hint, Some("image resolver closed"), width, theme, None);
     }
-    let (max_cols, max_rows) = (max_cols.min(width).max(1), max_rows.max(1));
+    let max_cols = max_cols.min(width).max(1);
+    let (max_rows, caption_allowed) = clamped_rows(max_rows, emit_caption);
     if proto == Protocol::None || max_cols < MIN_COLS {
         return match super::image_header::lookup_nonblocking(src) {
             super::image_header::Lookup::Ready(dims) => placeholder_inner(src, path_hint, None, width, theme, dims),
@@ -1512,15 +1560,25 @@ fn render_inner(
         (Some((w, h)), _) => initial_reserved_rows(w, h, max_cols, max_rows, proto, cell_px()),
         (None, _) => 1,
     };
+    let show_caption = caption_allowed && reserved_rows >= 2;
+    let append_caption = |mut lines: Vec<Line>| -> Vec<Line> {
+        if show_caption {
+            lines.extend(placeholder_inner(src, path_hint, None, width, theme, known_dims));
+        }
+        lines
+    };
     let outside = known_dims.is_some()
         && WINDOW.with(|window| {
             window.get().is_some_and(|(start, end)| {
-                BASE_ROW.with(|base| base.get() >= end || base.get().saturating_add(reserved_rows) <= start)
+                BASE_ROW.with(|base| {
+                    let b = base.get();
+                    b >= end || b.saturating_add(reserved_rows) <= start
+                })
             })
         });
     if MEASURE_ONLY.with(|v| v.get()) || outside {
         SUPPRESSED.with(|v| v.set(v.get() + 1));
-        return vec![Line::empty(); reserved_rows];
+        return append_caption(vec![Line::empty(); reserved_rows]);
     }
     let enc = match encode(src, max_cols, max_rows, proto) {
         Some(Ok(e)) => e,
@@ -1532,10 +1590,25 @@ fn render_inner(
         None => {
             // still being prepared: its final rows, blank, so nothing moves when it arrives
             WAITED.with(|w| w.set(w.get() + 1));
-            return vec![Line::empty(); reserved_rows];
+            return append_caption(vec![Line::empty(); reserved_rows]);
         }
     };
-    finish_encoded(&enc, proto, occurrence)
+    let mut lines = finish_encoded(&enc, proto, occurrence);
+    let clipped_window = WINDOW.with(|window| {
+        window.get().is_some_and(|(start, end)| {
+            BASE_ROW.with(|base| {
+                let b = base.get();
+                b < start || b.saturating_add(enc.rows) > end
+            })
+        })
+    });
+    if clipped_window {
+        SUPPRESSED.with(|v| v.set(v.get() + 1));
+        for line in &mut lines {
+            line.raw = None;
+        }
+    }
+    append_caption(lines)
 }
 
 fn finish_encoded(enc: &Encoded, proto: Protocol, occurrence: Option<u32>) -> Vec<Line> {

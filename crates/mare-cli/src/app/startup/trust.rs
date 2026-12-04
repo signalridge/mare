@@ -193,7 +193,7 @@ fn build_trust_body(
     cwd: &std::path::Path,
     home: &str,
     expanded: bool,
-) -> (Vec<String>, bool) {
+) -> (Vec<String>, bool, bool) {
     let subject = mare_shared::project::trust_subject(rr);
     // the same `~` + middle-elision rule as the welcome line and the status bar
     let shown = mare_shared::style::display_path(&subject.display().to_string(), home, 56);
@@ -204,13 +204,14 @@ fn build_trust_body(
     }
     body.push(String::new());
     let resources = collect_resources(rr, cwd);
+    let has_resources = !resources.groups.is_empty();
     let has_more = resources.groups.iter().any(|g| g.items.len() > MAX_GROUP_ITEMS);
-    if resources.groups.is_empty() {
+    if !has_resources {
         // a git repository without project resources: the question is about
         // the permission preset sessions here start with
         body.push(
             "Untrusted folders start each session read-only: edits and commands ask first. \
-             Trusting applies from the next session."
+             Trusting applies from the next session (/permission changes this session)."
                 .to_string(),
         );
     } else {
@@ -246,7 +247,7 @@ fn build_trust_body(
         body.push(String::new());
         body.push("Untrusted folders start in read-only permission mode; these resources don't load.".to_string());
     }
-    (body, has_more)
+    (body, has_more, has_resources)
 }
 
 /// After the first frame: `trust/resolve` plugins and the configured default settle the trust
@@ -272,15 +273,25 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
         ..Default::default()
     };
     let mut expanded = false;
-    let mut selected = 3;
+    let mut selected: Option<usize> = None;
     let choice = loop {
-        let (body, has_more) = build_trust_body(&rr, &host.cwd, &home, expanded);
-        let items = vec![
-            item("Trust and load", "remember for this folder"),
-            item("Trust this session only", "load for this session only; don't save"),
-            item("Don't trust", "remember; never load them"),
-            item("Not now", "don't load them this time; ask again next time"),
-        ];
+        let (body, has_more, has_resources) = build_trust_body(&rr, &host.cwd, &home, expanded);
+        let items = if has_resources {
+            vec![
+                item("Trust and load", "remember for this folder"),
+                item("Trust this session only", "load for this session only; don't save"),
+                item("Don't trust", "remember; never load them"),
+                item("Not now", "don't load them this time; ask again next time"),
+            ]
+        } else {
+            vec![
+                item("Trust this folder", "remember for future sessions"),
+                item("Don't trust", "remember; start read-only by default"),
+                item("Not now", "stay read-only this time; ask again next time"),
+            ]
+        };
+        let default_selected = items.len().saturating_sub(1);
+        let cur_selected = selected.unwrap_or(default_selected).min(default_selected);
         let keys =
             if has_more { vec![('e', if expanded { "collapse" } else { "expand list" }.into())] } else { vec![] };
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -289,7 +300,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
             title_right: vec![],
             split: Default::default(),
             items,
-            selected,
+            selected: cur_selected,
             multi: false,
             accept_label: None,
             allow_search: false,
@@ -317,11 +328,19 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
         match reply {
             Ok(r) if r.key == Some('e') && has_more => {
                 expanded = !expanded;
-                selected = r.index;
+                selected = Some(r.index);
             }
-            Ok(r) if r.index == 0 => break TrustChoice::Trust,
-            Ok(r) if r.index == 1 => break TrustChoice::TrustSession,
-            Ok(r) if r.index == 2 => break TrustChoice::DontTrust,
+            Ok(r) if has_resources => match r.index {
+                0 => break TrustChoice::Trust,
+                1 => break TrustChoice::TrustSession,
+                2 => break TrustChoice::DontTrust,
+                _ => break TrustChoice::NotNow,
+            },
+            Ok(r) => match r.index {
+                0 => break TrustChoice::Trust,
+                1 => break TrustChoice::DontTrust,
+                _ => break TrustChoice::NotNow,
+            },
             _ => break TrustChoice::NotNow,
         }
     };
@@ -361,8 +380,9 @@ mod tests {
         .unwrap();
 
         let rr = mare_shared::project::resource_root(root);
-        let (collapsed, has_more) = build_trust_body(&rr, root, "", false);
+        let (collapsed, has_more, has_resources) = build_trust_body(&rr, root, "", false);
         assert!(has_more);
+        assert!(has_resources);
         let text = collapsed.join("\n");
         assert!(text.contains(".mare/init.lua runs with the full Mare API"), "{text}");
         assert!(text.contains("register plugins, packages, MCP servers, and hooks"), "{text}");
@@ -378,12 +398,21 @@ mod tests {
         assert!(text.contains("Press e to expand full resource list"), "{text}");
         assert!(!text.contains("p7.lua") && !text.contains("p8.lua"), "{text}");
 
-        let (expanded, has_more_exp) = build_trust_body(&rr, root, "", true);
+        let (expanded, has_more_exp, _) = build_trust_body(&rr, root, "", true);
         assert!(has_more_exp);
         let exp_text = expanded.join("\n");
         assert!(exp_text.contains("p7.lua") && exp_text.contains("p8.lua"), "{exp_text}");
         assert!(!exp_text.contains("+2 more"), "{exp_text}");
         assert!(exp_text.contains("Press e to collapse resource list"), "{exp_text}");
+
+        let empty = tempfile::tempdir().unwrap();
+        let rr_empty = mare_shared::project::resource_root(empty.path());
+        let (empty_body, empty_more, empty_has_resources) = build_trust_body(&rr_empty, empty.path(), "", false);
+        assert!(!empty_more);
+        assert!(!empty_has_resources);
+        let empty_text = empty_body.join("\n");
+        assert!(empty_text.contains("start each session read-only"), "{empty_text}");
+        assert!(empty_text.contains("/permission changes this session"), "{empty_text}");
     }
 
     #[test]

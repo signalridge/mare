@@ -205,7 +205,10 @@ async fn below_editor_placement_coexists_with_above_editor_todo_and_fallback_whe
         let dock_lone = screen.lines().position(|l| l.contains("lone-worker")).unwrap();
         let status_row = screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
         assert!(todo_row < editor_top, "todo strip stays above editor:\n{screen}");
-        assert!(editor_bot < dock_wf && dock_wf < dock_lone && dock_lone < status_row, "task dock renders below editor and above status:\n{screen}");
+        assert!(
+            editor_bot < status_row && status_row < dock_wf && dock_wf < dock_lone,
+            "status renders between editor and task dock:\n{screen}"
+        );
         drop(t);
 
         // With `tasks` disabled, `agent-approvals` renders its fallback line below editor.
@@ -229,7 +232,10 @@ async fn below_editor_placement_coexists_with_above_editor_todo_and_fallback_whe
             .unwrap();
         let fb_line = fb_screen.lines().position(|l| l.contains("approval needed: fallback-worker")).unwrap();
         let fb_status = fb_screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
-        assert!(fb_bot < fb_line && fb_line < fb_status, "fallback line sits in below-editor slot:\n{fb_screen}");
+        assert!(
+            fb_bot < fb_status && fb_status < fb_line,
+            "fallback line sits below status row:\n{fb_screen}"
+        );
         drop(fb);
 
         // Live reload toggling `tasks` on -> off -> on preserves active subtasks and queued waiting approvals across handoff.
@@ -673,7 +679,7 @@ async fn post_turn_child_approval_and_queued_main_isolation_427() {
         })
         .await;
 
-        exec(&t.vt.host, r#"assert(require("mare_lib.tasks_bridge").get().open_subagent(ID_427))"#).await;
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(ID_427))"#).await;
         t.until("bg-427 view open", |s| s.contains("Steer bg-427")).await;
         t.key(KeyCode::Up, Modifiers::NONE);
         t.step().await;
@@ -1106,6 +1112,194 @@ async fn below_editor_dock_respects_global_clip_and_competing_widgets() {
         t.step().await;
         let open_after_omit: usize = eval(&t.vt.host, "return #COMP_OPENED").await;
         assert_eq!(open_after_omit, open_before_omit, "omitting below-editor from layout.order must block dock focus");
+    })
+    .await;
+}
+
+/// Issue #776: unfocused footer hints appear without overflow, focus footer never evicts a row at
+/// `max_height = 2`, summary/narrow `scroll_cap == 0` views never advertise unreachable `↓`, grey
+/// argument hint allows `<Down>` dock entry, and returning from a dock-opened child view restores
+/// selection and focus.
+#[tokio::test]
+async fn dock_unfocused_hints_tight_budget_no_eviction_grey_hint_and_focus_restore_repro_776() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        // 1. Single openable non-cancellable workflow (`below_n == 0`): unfocused footer shows `↓ focus · Enter view`
+        // without advertising `x stop` or `x to stop`.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "wf-solo", kind = "workflow", label = "solo-wf", phase = "scan" })
+            "#,
+        )
+        .await;
+        t.until("unfocused single-row workflow shows helpful footer", |s| {
+            s.contains("solo-wf") && s.contains("↓ focus · Enter view")
+        })
+        .await;
+        assert!(!t.screen().contains("x stop") && !t.screen().contains("x to stop"), "{}", t.screen());
+
+        // 2. Tight `max_height = 2` with 2 active subagents: focusing via <Down> must NOT evict row 2.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:finish("wf-solo", "completed")
+            mare.subagent = mare.subagent or {}
+            mare.subagent.open_transcript = function()
+                return {
+                    snapshot = function() return { live = true, status = "running", messages = {}, active_items = {}, queue = {} } end,
+                    next_event = function() mare.task.sleep(60000); return nil end,
+                    close = function() end,
+                }
+            end
+            ts:register({ task_id = "t-one", kind = "subagent", label = "dock-one", subagent_id = "sub-1", cancellable = true })
+            ts:register({ task_id = "t-two", kind = "subagent", label = "dock-two", subagent_id = "sub-2", cancellable = true })
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 2 } } })
+            "#,
+        )
+        .await;
+        t.until("two rows render under max_height=2", |s| s.contains("dock-one") && s.contains("dock-two")).await;
+
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focusing dock under max_height=2 keeps both rows visible", |s| {
+            s.contains("▸") && s.contains("dock-one") && s.contains("dock-two")
+        })
+        .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down reaches dock-two under max_height=2", |s| {
+            s.lines().any(|l| l.contains("▸") && l.contains("dock-two")) && s.contains("dock-one")
+        })
+        .await;
+
+        // 3. Opening `dock-two` via dock Enter and closing with Esc restores dock focus on `dock-two`.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("dock-two child view opens", |s| s.contains("Steer dock-two")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc returns focus to dock with dock-two selected", |s| {
+            !s.contains("Steer dock-two") && s.lines().any(|l| l.contains("▸") && l.contains("dock-two"))
+        })
+        .await;
+
+        // Also test Ctrl+T (`view.close`) restores dock focus, while direct `open_task` does NOT focus dock on Esc.
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
+        t.until("footer visible at max_height=6", |s| s.contains("Enter to view")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("dock-two reopens", |s| s.contains("Steer dock-two")).await;
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("Ctrl+T restores dock focus on dock-two", |s| {
+            !s.contains("Steer dock-two") && s.lines().any(|l| l.contains("▸") && l.contains("dock-two"))
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc blurs dock", |s| !s.contains("Enter to view")).await;
+
+        exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_task("t-two"))"#).await;
+        t.until("direct open_task view opens", |s| s.contains("Steer dock-two")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("direct open_task closes back to unfocused dock", |s| {
+            !s.contains("Steer dock-two") && s.contains("↓ focus · Enter view · x stop")
+        })
+        .await;
+        assert!(!t.screen().contains("▸") && !t.screen().contains("Enter to view"), "{}", t.screen());
+
+        // 4. Grey argument hint (`/config `) with closed popup must allow <Down> into dock.
+        t.vt.type_str("/config ");
+        t.until("grey argument hint shown", |s| s.contains("[filter]")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down enters dock despite grey argument hint", |s| {
+            s.contains("▸") && s.contains("Enter to view")
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.step().await;
+
+        // 5. Unreachable `↓` suppression when `scroll_cap == 0` under waiting overflow / summary / narrow.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:update({ task_id = "t-one", waiting = true, waiting_reason = "Waiting for approval" })
+            ts:update({ task_id = "t-two", waiting = true, waiting_reason = "Waiting for approval" })
+            ts:register({ task_id = "t-three", kind = "subagent", label = "dock-three", subagent_id = "sub-3", cancellable = true })
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 2 } } })
+            "#,
+        )
+        .await;
+        t.until("max_height=2 waiting overflow omits unreachable ↓", |s| {
+            s.contains("! dock-one") && s.contains("more")
+        })
+        .await;
+        let overflow_screen = t.screen();
+        assert!(
+            !overflow_screen.contains("↓ 1 more") && !overflow_screen.contains("↓ to scroll"),
+            "scroll_cap==0 footer must not advertise unreachable ↓:\n{overflow_screen}"
+        );
+
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
+        t.vt.resize(40, 11);
+        t.until("summary_only 40x11 omits ↓", |s| s.contains("● 3 agents")).await;
+        assert!(!t.screen().contains("↓"), "summary_only must not show ↓:\n{}", t.screen());
+
+        t.vt.resize(42, 12);
+        t.until("narrow_ultra_short 42x12 with waiting rows omits unreachable ↓", |s| {
+            s.contains("● 3 agents") && !s.contains("↓")
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Issue #799: in default layout order, `status` sits directly under the editor above
+/// `below-editor`, so starting and finishing background agents never shifts the status line row,
+/// and <Down> from the editor still focuses the dock cleanly (even at 24 rows).
+#[tokio::test]
+async fn default_order_keeps_status_row_constant_above_tasks_dock_across_agent_lifecycle() {
+    local(async {
+        let mut t = Term::new(json!([]), 90, 24).await;
+        t.vt.wait_startup_settled().await;
+        t.until("initial prompt and status ready", |s| s.contains("Faux Echo")).await;
+        t.vt.dismiss_notices();
+        t.step().await;
+        let baseline_screen = t.screen();
+        let baseline_editor_bot =
+            baseline_screen.lines().collect::<Vec<_>>().into_iter().rposition(|l| l.contains("╰─")).unwrap();
+        let baseline_status_row = baseline_screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
+        assert_eq!(baseline_status_row, baseline_editor_bot + 1, "{baseline_screen}");
+
+        // Start 3 background tasks sequentially and ensure the status line row stays constant.
+        for (id, label) in [("s1", "bg-worker-1"), ("s2", "bg-worker-2"), ("s3", "bg-worker-3")] {
+            t.vt.host.emit_json("subagent/started", json!({ "subagent_id": id, "label": label })).await;
+            t.until("task visible", |s| s.contains(label)).await;
+            let screen = t.screen();
+            let editor_bot = screen.lines().collect::<Vec<_>>().into_iter().rposition(|l| l.contains("╰─")).unwrap();
+            let status_row = screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
+            let dock_row = screen.lines().position(|l| l.contains(label)).unwrap();
+            assert_eq!(status_row, baseline_status_row, "status row jumped on {id}:\n{screen}");
+            assert_eq!(status_row, editor_bot + 1, "{screen}");
+            assert!(status_row < dock_row, "dock must sit below status row:\n{screen}");
+        }
+
+        // <Down> from editor focuses the dock below the status bar, and Esc blurs it.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down focuses dock below status", |s| s.contains("▸") && s.contains("Enter to view")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc unfocuses dock", |s| !s.contains("Enter to view")).await;
+
+        // Finish all 3 tasks sequentially and confirm the status row stays fixed throughout.
+        for (id, label) in [("s3", "bg-worker-3"), ("s2", "bg-worker-2"), ("s1", "bg-worker-1")] {
+            t.vt.host.emit_json("subagent/completed", json!({ "subagent_id": id, "status": "completed" })).await;
+            t.until("task removed", |s| !s.contains(label)).await;
+            let screen = t.screen();
+            let status_row = screen.lines().position(|l| l.contains("Faux Echo")).unwrap();
+            assert_eq!(status_row, baseline_status_row, "status row jumped when {id} finished:\n{screen}");
+        }
     })
     .await;
 }

@@ -618,11 +618,12 @@ return {
 				}, { "owner" }, true),
 				order = { "owner", "..." },
 				result = object({
-					status = { type = "string", enum = { "started", "stale", "busy", "empty", "rejected" } },
+					status = { type = "string", enum = { "started", "empty" } },
 					turn_id = string,
 					input_id = string,
 					error = string,
 				}, { "status" }, true),
+				errors = { "rejected" },
 			},
 		},
 		events = {

@@ -54,7 +54,7 @@ const PROVIDER_VARS: &[&str] = &[
     "OPENCODE_API_KEY",
 ];
 
-fn doctor(home: &std::path::Path, envs: &[(&str, &str)]) -> String {
+fn doctor_with_status(home: &std::path::Path, envs: &[(&str, &str)]) -> (Option<i32>, String) {
     let mut c = mare_cmd();
     c.arg("doctor").env("MARE_HOME", home).current_dir(home).stdin(Stdio::null());
     // the developer's own credentials never take part
@@ -65,7 +65,11 @@ fn doctor(home: &std::path::Path, envs: &[(&str, &str)]) -> String {
         c.env(k, v);
     }
     let out = c.run_output();
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+fn doctor(home: &std::path::Path, envs: &[(&str, &str)]) -> String {
+    doctor_with_status(home, envs).1
 }
 
 /// `mare doctor` names where each provider's credential comes from, never the secret.
@@ -710,6 +714,118 @@ fn doctor_checks_only_configured_providers() {
     for other in ["chatgpt.com", "api.openai.com", "api.anthropic.com", "reach openai", "reach anthropic"] {
         assert!(!out.contains(other), "{other} probed without being configured: {out}");
     }
+}
+
+fn init_doctor_dirs(home: &std::path::Path) {
+    for sub in ["config", "data", "state/sessions", "state/log"] {
+        std::fs::create_dir_all(home.join(sub)).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for sub in ["config", "state", "state/sessions", "state/log"] {
+            std::fs::set_permissions(home.join(sub), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}
+
+/// Regression for #794: `mare doctor` credential sources check must detect env keys even when a
+/// default model is already configured (skipping startup default-model probing), and must also
+/// detect stored `auth.json` credentials (including OAuth logins such as `openai-codex`).
+#[tokio::test]
+async fn doctor_credential_sources_reports_env_key_and_stored_login_even_with_configured_model() {
+    let mock = MockServer::start().await;
+    mock.route("/", vec![Resp::status(200, "ok"), Resp::status(200, "ok"), Resp::status(200, "ok")]);
+    let providers_cfg = format!(
+        "providers = {{ openai = {{ base_url = {:?} }}, anthropic = {{ base_url = {:?} }} }}",
+        mock.base, mock.base
+    );
+
+    // 1. Env key present + configured model in init.lua -> credential sources passes & exits 0.
+    let home_env = tempfile::tempdir().unwrap();
+    init_doctor_dirs(home_env.path());
+    let cfg_env = home_env.path().join("config");
+    std::fs::write(cfg_env.join("init.lua"), format!("mare.setup {{ model = \"faux/echo\", {providers_cfg} }}\n"))
+        .unwrap();
+    let p_env = home_env.path().to_path_buf();
+    let (code_env, out_env) = tokio::task::spawn_blocking(move || {
+        doctor_with_status(&p_env, &[("OPENAI_API_KEY", "sk-test-env-doctor-0123456789abcdef")])
+    })
+    .await
+    .unwrap();
+    let creds_env = out_env.lines().find(|l| l.contains("credential sources")).unwrap_or_else(|| panic!("{out_env}"));
+    assert!(
+        creds_env.contains('✓') && creds_env.contains("openai: env OPENAI_API_KEY"),
+        "expected env credential source to pass: {creds_env}\nfull output:\n{out_env}"
+    );
+    assert_eq!(code_env, Some(0), "expected exit 0 with working env credential:\n{out_env}");
+
+    // 2. Stored API key in auth.json + configured model, with NO env vars -> passes & exits 0.
+    let home_auth = tempfile::tempdir().unwrap();
+    init_doctor_dirs(home_auth.path());
+    let cfg_auth = home_auth.path().join("config");
+    std::fs::write(cfg_auth.join("init.lua"), format!("mare.setup {{ model = \"faux/echo\", {providers_cfg} }}\n"))
+        .unwrap();
+    let auth_path = cfg_auth.join("auth.json");
+    std::fs::write(
+        &auth_path,
+        json!({
+            "version": 1,
+            "anthropic": { "type": "api_key", "key": "sk-ant-stored-doctor-0123456789" }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let p_auth = home_auth.path().to_path_buf();
+    let (code_auth, out_auth) = tokio::task::spawn_blocking(move || doctor_with_status(&p_auth, &[])).await.unwrap();
+    let creds_auth =
+        out_auth.lines().find(|l| l.contains("credential sources")).unwrap_or_else(|| panic!("{out_auth}"));
+    assert!(
+        creds_auth.contains('✓') && creds_auth.contains("anthropic: auth.json"),
+        "expected stored auth.json credential source to pass: {creds_auth}\nfull output:\n{out_auth}"
+    );
+    assert_eq!(code_auth, Some(0), "expected exit 0 with stored auth.json:\n{out_auth}");
+
+    // 3. Stored OAuth credential in auth.json (`openai-codex`) with NO env vars -> passes & exits 0.
+    let home_oauth = tempfile::tempdir().unwrap();
+    init_doctor_dirs(home_oauth.path());
+    let cfg_oauth = home_oauth.path().join("config");
+    std::fs::write(cfg_oauth.join("init.lua"), format!("mare.setup {{ model = \"faux/echo\", {providers_cfg} }}\n"))
+        .unwrap();
+    let oauth_path = cfg_oauth.join("auth.json");
+    std::fs::write(
+        &oauth_path,
+        json!({
+            "version": 1,
+            "openai-codex": {
+                "type": "oauth",
+                "access": "tok-access-doctor-0123456789",
+                "refresh": "tok-refresh-doctor-0123456789",
+                "expires": 9999999999000u64
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&oauth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let p_oauth = home_oauth.path().to_path_buf();
+    let (code_oauth, out_oauth) = tokio::task::spawn_blocking(move || doctor_with_status(&p_oauth, &[])).await.unwrap();
+    let creds_oauth =
+        out_oauth.lines().find(|l| l.contains("credential sources")).unwrap_or_else(|| panic!("{out_oauth}"));
+    assert!(
+        creds_oauth.contains('✓') && creds_oauth.contains("auth.json"),
+        "expected stored OAuth credential source to pass: {creds_oauth}\nfull output:\n{out_oauth}"
+    );
+    assert_eq!(code_oauth, Some(0), "expected exit 0 with stored OAuth login:\n{out_oauth}");
 }
 
 /// `install.ps1` must treat User PATH entries as an array even when only one entry exists

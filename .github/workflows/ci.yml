@@ -255,6 +255,8 @@ jobs:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: needs.changes.outputs.rust == 'true'
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - if: needs.changes.outputs.rust == 'true'
         run: cargo metadata --locked --format-version 1 >/dev/null
       - name: Verify NEWS.md section on release PR
@@ -276,6 +278,7 @@ jobs:
         run: |
           python3 scripts/lua_api_wrapper_lint.py --self-test
           python3 scripts/lua_api_wrapper_lint.py
+      - run: python3 scripts/ci_plan.py --self-test
       - run: python3 scripts/check_release_gate.py --self-test
       - run: python3 scripts/release_manifests.py --self-test
       - run: python3 scripts/check_release_policy.py --self-test
@@ -346,26 +349,9 @@ jobs:
             echo "${tools_dir}/bin"
           } >> "$GITHUB_PATH"
       - name: Check Lua public API
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
-          base=""
-          zero_sha="0000000000000000000000000000000000000000"
-          if [ -n "${PR_BASE_SHA:-}" ]; then
-            base=$(git merge-base "$PR_BASE_SHA" HEAD 2>/dev/null || printf '%s' "$PR_BASE_SHA")
-          elif [ -n "${PUSH_BEFORE_SHA:-}" ] && [ "$PUSH_BEFORE_SHA" != "$zero_sha" ]; then
-            base=$(git merge-base "$PUSH_BEFORE_SHA" HEAD 2>/dev/null || printf '%s' "$PUSH_BEFORE_SHA")
-          elif mb=$(git merge-base origin/main HEAD 2>/dev/null || true) \
-            && [ -n "$mb" ] && [ "$mb" != "$(git rev-parse HEAD)" ]; then
-            base="$mb"
-          elif prev=$(git rev-parse --verify HEAD~1 2>/dev/null); then
-            base="$prev"
-          else
-            base=$(git rev-parse HEAD)
-          fi
           python3 scripts/check_lua_public_api.py --self-test
-          python3 scripts/check_lua_public_api.py --base "$base"
+          python3 scripts/check_lua_public_api.py
 
   build-linux-tests:
     name: build tests (ubuntu-latest)
@@ -380,6 +366,8 @@ jobs:
         with:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: nextest
@@ -511,6 +499,8 @@ jobs:
         with:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: nextest

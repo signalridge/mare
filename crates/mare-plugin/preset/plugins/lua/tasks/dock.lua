@@ -319,7 +319,9 @@ return function(ctx, cfg, store, view, svc)
 			return false
 		end
 		local t = r.task
-		local openable = t.subagent_id ~= nil or (t._callbacks and type(t._callbacks.open) == "function")
+		local openable = t.subagent_id ~= nil
+			or t.kind == "workflow"
+			or (t._callbacks and type(t._callbacks.open) == "function")
 		if not openable then
 			return false
 		end
@@ -330,27 +332,45 @@ return function(ctx, cfg, store, view, svc)
 		return true
 	end
 
-	local function format_footer_bar(above_n, below_n, extra_waiting, sel_row, w)
+	local function format_footer_bar(above_n, below_n, extra_waiting, sel_row, w, reachable, scroll_cap)
 		local parts = {}
 		if extra_waiting > 0 then
 			parts[#parts + 1] = ("! +%d waiting"):format(extra_waiting)
 		end
 		if not focused then
-			if below_n == 0 and extra_waiting == 0 then
-				return nil
-			end
 			if below_n > 0 then
-				parts[#parts + 1] = ("↓ %d more"):format(below_n)
-			end
-			if w > 48 then
-				parts[#parts + 1] = "↓ to scroll"
+				if (scroll_cap or 0) > 0 then
+					parts[#parts + 1] = ("↓ %d more"):format(below_n)
+					if w > 48 then
+						parts[#parts + 1] = "↓ to scroll"
+					end
+				else
+					parts[#parts + 1] = ("%d more"):format(below_n)
+				end
+			elseif reachable and #reachable > 0 then
+				parts[#parts + 1] = "↓ focus"
+				local any_open, any_cancel = false, false
+				for _, r in ipairs(reachable) do
+					if can_open_row(r) then
+						any_open = true
+					end
+					if store.can_cancel(r.task) then
+						any_cancel = true
+					end
+				end
+				if any_open then
+					parts[#parts + 1] = "Enter view"
+				end
+				if any_cancel then
+					parts[#parts + 1] = "x stop"
+				end
 			end
 		else
 			if above_n > 0 then
 				parts[#parts + 1] = ("↑ %d more"):format(above_n)
 			end
 			if below_n > 0 then
-				parts[#parts + 1] = ("↓ %d more"):format(below_n)
+				parts[#parts + 1] = ((scroll_cap or 0) > 0 and "↓ %d more" or "%d more"):format(below_n)
 			end
 			if can_open_row(sel_row) then
 				parts[#parts + 1] = "Enter to view"
@@ -410,12 +430,18 @@ return function(ctx, cfg, store, view, svc)
 		local ratio_cap = math.max(1, math.floor(h * (cfg.dock_max_ratio or 0.25)))
 		local cap = math.min(max_items, ratio_cap)
 		local mh = tonumber(max_h)
-		local needs_footer = nav_count > cap or focused
 		if mh and mh > 0 then
-			local reserve = needs_footer and mh > 1 and 1 or 0
+			if mh == 1 then
+				return 1, false
+			end
+			local has_overflow = nav_count > cap or nav_count > mh
+			local fits_with_footer = nav_count <= math.min(cap, mh - 1)
+			local show_footer = has_overflow or fits_with_footer
+			local reserve = show_footer and 1 or 0
 			cap = math.max(1, math.min(cap, mh - reserve))
+			return cap, show_footer
 		end
-		return cap
+		return cap, true
 	end
 
 	local function find_row_by_id(list, id)
@@ -456,7 +482,7 @@ return function(ctx, cfg, store, view, svc)
 				single_row_budget = false,
 			}
 		end
-		local cap = compute_caps(#nav_rows, h, eff_max_h)
+		local cap, show_footer = compute_caps(#nav_rows, h, eff_max_h)
 		local mh = tonumber(eff_max_h)
 		local summary_only = mh == 1 and #nav_rows > 1
 		local narrow_ultra_short = (h <= 12 and w <= 42 and #nav_rows > cap)
@@ -475,7 +501,7 @@ return function(ctx, cfg, store, view, svc)
 				local slot_cap = math.max(1, cap - 1)
 				pin_n = math.min(#pinned, slot_cap)
 				extra_waiting = #pinned - pin_n
-				scroll_cap = (#pinned == 0) and math.min(#scrollable, slot_cap) or 0
+				scroll_cap = math.max(0, slot_cap - pin_n)
 			end
 		else
 			pin_n = math.min(#pinned, cap)
@@ -505,6 +531,7 @@ return function(ctx, cfg, store, view, svc)
 			extra_waiting = extra_waiting,
 			scroll_cap = scroll_cap,
 			single_row_budget = (mh == 1),
+			no_footer = not show_footer,
 		}
 	end
 
@@ -533,8 +560,7 @@ return function(ctx, cfg, store, view, svc)
 			if #st.pinned > 0 then
 				return render_row(st.pinned[1], st.w, false)
 			end
-			local summary =
-				mare.text.trunc_width(("  ● %d agents · ↓ %d more"):format(#st.nav_rows, #st.nav_rows), st.w)
+			local summary = mare.text.trunc_width(("  ● %d agents"):format(#st.nav_rows), st.w)
 			return ui.Line({ ui.Span(summary):hl("MareDim") })
 		end
 		reconcile_selection(st.reachable)
@@ -543,8 +569,10 @@ return function(ctx, cfg, store, view, svc)
 		end
 
 		if st.summary_only then
-			local summary =
-				mare.text.trunc_width(("  ● %d agents · ↓ %d more"):format(#st.nav_rows, #st.nav_rows), st.w)
+			local raw_summary = (#st.pinned > 0)
+					and ("  ● %d agents · ! %d waiting"):format(#st.nav_rows, #st.pinned)
+				or ("  ● %d agents"):format(#st.nav_rows)
+			local summary = mare.text.trunc_width(raw_summary, st.w)
 			local line = ui.Line({ ui.Span(summary):hl("MareDim") })
 			return #st.pinned > 0 and ui.Protect(line, 2) or line
 		end
@@ -576,7 +604,17 @@ return function(ctx, cfg, store, view, svc)
 			end
 			local shown = st.pin_n + math.max(0, math.min(#st.scrollable - scroll_offset, st.scroll_cap))
 			local rem = math.max(0, #st.nav_rows - shown)
-			local summary = mare.text.trunc_width(("  ● %d agents · ↓ %d more"):format(#st.nav_rows, rem), st.w)
+			local suffix
+			if st.extra_waiting > 0 and rem > 0 and st.scroll_cap == 0 then
+				suffix = ("! +%d waiting · %d more"):format(st.extra_waiting, rem)
+			elseif st.scroll_cap > 0 and rem > 0 then
+				suffix = ("↓ %d more"):format(rem)
+			elseif rem > 0 then
+				suffix = ("%d more"):format(rem)
+			end
+			local raw_summary = suffix and ("  ● %d agents · %s"):format(#st.nav_rows, suffix)
+				or ("  ● %d agents"):format(#st.nav_rows)
+			local summary = mare.text.trunc_width(raw_summary, st.w)
 			out[#out + 1] = ui.Line({ ui.Span(summary):hl("MareDim") })
 			return ui.Lines(out)
 		end
@@ -611,7 +649,8 @@ return function(ctx, cfg, store, view, svc)
 		local shown_scroll = math.max(0, vis_scroll - scroll_offset)
 		local below_n = math.max(0, #st.scrollable - (scroll_offset + shown_scroll))
 		local _, sel_row = find_row_by_id(st.reachable, selected_id)
-		local footer = not st.single_row_budget and format_footer_bar(above_n, below_n, st.extra_waiting, sel_row, st.w)
+		local footer = not st.no_footer
+				and format_footer_bar(above_n, below_n, st.extra_waiting, sel_row, st.w, st.reachable, st.scroll_cap)
 			or nil
 		if footer then
 			out[#out + 1] = footer
@@ -799,6 +838,40 @@ return function(ctx, cfg, store, view, svc)
 		return true
 	end
 
+	function M.restore_focus(target_id)
+		if disposed or below_hidden then
+			return false
+		end
+		local st = dock_window_state()
+		if #st.reachable == 0 then
+			selected_id = nil
+			scroll_offset = 0
+			set_focus(false)
+			schedule_draw({ immediate = true })
+			return false
+		end
+		local _, target = find_row_by_id(st.reachable, target_id or selected_id)
+		if target then
+			selected_id = target.task.id
+		else
+			selected_id = st.reachable[1].task.id
+			scroll_offset = 0
+		end
+		local sidx = find_row_by_id(st.scrollable, selected_id)
+		if sidx and st.scroll_cap > 0 then
+			local max_offset = math.max(0, #st.scrollable - st.scroll_cap)
+			if sidx <= scroll_offset then
+				scroll_offset = sidx - 1
+			elseif sidx > scroll_offset + st.scroll_cap then
+				scroll_offset = sidx - st.scroll_cap
+			end
+			scroll_offset = math.max(0, math.min(scroll_offset, max_offset))
+		end
+		set_focus(true)
+		schedule_draw({ immediate = true })
+		return true
+	end
+
 	function M.open_selected()
 		local st = dock_window_state()
 		if not focused or #st.reachable == 0 then
@@ -813,7 +886,11 @@ return function(ctx, cfg, store, view, svc)
 		local id = target.task.id
 		set_focus(false)
 		schedule_draw({ immediate = true })
-		view.open(id)
+		view.open(id, {
+			on_back = function(closed_id)
+				M.restore_focus(closed_id or id)
+			end,
+		})
 		return true
 	end
 

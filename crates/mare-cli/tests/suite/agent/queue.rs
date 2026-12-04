@@ -36,8 +36,9 @@ async fn durable_queue_atomic_consume_survives_restart_and_append_failure() {
             -- The actual loop now commits consumption with its user message atomically.
             -- Before that boundary, the accepted complete entry remains pending.
             assert(#q == 1)
-            for _,message in ipairs(A:list_messages().data) do assert(message._input_id~=QUEUE_ID) end
+            for _,message in ipairs(A:list_messages().data) do assert(message.input_id~=QUEUE_ID) end
         "#).await;
+        let queue_id: String = eval(&h, "return QUEUE_ID").await;
         h.shutdown().await;
         let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
         expose(&h);
@@ -59,7 +60,7 @@ async fn durable_queue_atomic_consume_survives_restart_and_append_failure() {
         h.shutdown().await;
         let h = env.host().faux(json!([])).resume().build().await;
         expose(&h);
-        let (queued, delivered): (i64,i64) = eval(&h,"local n=0; for _,m in ipairs(A:list_messages().data) do if m._input_id then n=n+1 end end; return #A:list_queue().data,n").await;
+        let (queued, delivered): (i64,i64) = eval(&h, &format!("local qid={queue_id:?}; local n=0; for _,m in ipairs(A:list_messages().data) do if m.input_id==qid then n=n+1 end end; return #A:list_queue().data,n")).await;
         assert_eq!((queued,delivered),(0,1),"committed input must not reappear after restart");
         h.shutdown().await;
     }).await
@@ -402,7 +403,8 @@ async fn abort_during_input_commit_returns_the_uncommitted_image_once() {
             end)
             local seed_turn = A:prompt('seed')
             held_rx:recv()
-            A:prompt('image waiting',{when_busy='queue',images={{type='image',mime='image/png',data='AQID'}}})
+            local qres = A:prompt('image waiting',{when_busy='queue',images={{type='image',mime='image/png',data='AQID'}}})
+            Q_ID = assert(qres.input_id)
             A:cancel({ turn_id = seed_turn.turn_id, clear_queue = false })
             rel_tx:send(true)
             A:wait(seed_turn.turn_id)
@@ -422,10 +424,11 @@ async fn abort_during_input_commit_returns_the_uncommitted_image_once() {
             abort:wait(); A:wait(turn.turn_id)
             local entries=reply_rx:recv()
             local delivered=0
-            for _,message in ipairs(A:list_messages().data) do if message._input_id then delivered=delivered+1 end end
-            return mare.json.encode({entries=entries,delivered=delivered,pending=#A:list_queue().data})
+            for _,message in ipairs(A:list_messages().data) do if message.input_id==Q_ID then delivered=delivered+1 end end
+            return mare.json.encode({entries=entries,delivered=delivered,pending=#A:list_queue().data,qid=Q_ID})
         "#).await;
         let result: serde_json::Value=serde_json::from_str(&result).unwrap();
+        let qid = result["qid"].as_str().unwrap().to_owned();
         assert_eq!(result["entries"].as_array().unwrap().len(),1);
         assert_eq!(result["entries"][0]["images"][0]["data"],"AQID");
         assert_eq!(result["delivered"],0,"cancelled candidate must never append after abort");
@@ -433,7 +436,7 @@ async fn abort_during_input_commit_returns_the_uncommitted_image_once() {
         h.shutdown().await;
         let h=env.host().resume().build().await;
         expose(&h);
-        let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:list_messages().data) do if m._input_id then n=n+1 end end;return #A:list_queue().data,n").await;
+        let (queued,delivered):(i64,i64)=eval(&h,&format!("local qid={qid:?};local n=0;for _,m in ipairs(A:list_messages().data) do if m.input_id==qid then n=n+1 end end;return #A:list_queue().data,n")).await;
         assert_eq!((queued,delivered),(0,0),"the returned input has a single owner after restart");
         h.shutdown().await;
     }).await
@@ -666,7 +669,7 @@ async fn abort_keep_inbox_during_consume_retains_queued_followup_across_restart(
             rm_g()
             C.cordis:get("policy"):voter("session/commit-ready", function(ev)
                 for _, m in ipairs(ev.messages or {}) do
-                    if m._input_id then
+                    if m.input_id then
                         at_commit_tx:send(true)
                         release_rx:recv()
                         break
@@ -811,7 +814,7 @@ async fn frontend_abort_turn_retains_queued_followup_across_restart() {
             rm_g()
             C.cordis:get("policy"):voter("session/commit-ready", function(ev)
                 for _, m in ipairs(ev.messages or {}) do
-                    if m._input_id then
+                    if m.input_id then
                         at_commit_tx:send(true)
                         release_rx:recv()
                         break

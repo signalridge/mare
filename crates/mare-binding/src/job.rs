@@ -364,6 +364,8 @@ struct State {
     stop_unconfirmed: bool,
     /// the shell exited while descendants still hold stdout/stderr pipes open
     background_left: bool,
+    /// spill file writes or projection failed
+    spill_incomplete: bool,
 }
 
 enum Input {
@@ -371,7 +373,7 @@ enum Input {
     Pty(Arc<Mutex<Option<Arc<super::pty::Pty>>>>),
 }
 
-pub struct Job {
+struct JobInner {
     pid: Option<u32>,
     tree_id: Option<super::trees::TreeIdentity>,
     started: Instant,
@@ -385,9 +387,21 @@ pub struct Job {
     lease: Option<super::pty::lease::Lease>,
 }
 
-impl Drop for Job {
-    fn drop(&mut self) {
-        // a job nobody holds any more can't be read or stopped: end it
+/// Cloneable handle to a running background process (`Arc<JobInner>` so retaining a handle
+/// across plugin `/reload` prevents `Drop` from killing the process on old plugin GC while still
+/// terminating any remaining live processes when the Lua VM shuts down).
+#[derive(Clone)]
+pub struct Job(Arc<JobInner>);
+
+impl Job {
+    fn new(inner: JobInner) -> Self {
+        Self(Arc::new(inner))
+    }
+}
+
+impl JobInner {
+    fn terminate(&self) {
+        // a job nobody holds any more (or unclaimed after reload) can't be read or stopped: end it
         if self.state.lock().unwrap().exit.is_none() {
             match &self.input {
                 Input::Pipe(_) => super::trees::signal_tree_identity(self.tree_id.as_ref(), Signal::Kill),
@@ -402,6 +416,12 @@ impl Drop for Job {
     }
 }
 
+impl Drop for JobInner {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
 fn stream_arg(s: Option<String>) -> Option<Stream> {
     match s.as_deref() {
         Some("stdout") => Some(Stream::Out),
@@ -410,7 +430,7 @@ fn stream_arg(s: Option<String>) -> Option<Stream> {
     }
 }
 
-impl Job {
+impl JobInner {
     fn pty(&self) -> Option<Arc<super::pty::Pty>> {
         match &self.input {
             Input::Pipe(_) => None,
@@ -431,6 +451,7 @@ impl Job {
         if st.background_left {
             t.set("background_left", true)?;
         }
+        t.set("spill_incomplete", st.spill_incomplete)?;
         match &st.exit {
             None => t.set("state", "running")?,
             Some(e) => {
@@ -451,14 +472,14 @@ impl Job {
 
 impl UserData for Job {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        reg::sync_method(m, "mare.Job", "pid", |_, this, ()| Ok(this.pid));
-        reg::sync_method(m, "mare.Job", "status", |lua, this, ()| this.status(lua));
+        reg::sync_method(m, "mare.Job", "pid", |_, this, ()| Ok(this.0.pid));
+        reg::sync_method(m, "mare.Job", "status", |lua, this, ()| this.0.status(lua));
         // sandbox() -> what was actually enforced; sandbox_denied(output?) -> real refusals only
         reg::sync_method(m, "mare.Job", "sandbox", |lua, this, ()| {
-            this.sandbox_prepared().map(|p| p.report(lua)).transpose()
+            this.0.sandbox_prepared().map(|p| p.report(lua)).transpose()
         });
         reg::sync_method(m, "mare.Job", "sandbox_denied", |lua, this, output: Option<String>| {
-            let Some(p) = this.sandbox_prepared() else { return Ok(None) };
+            let Some(p) = this.0.sandbox_prepared() else { return Ok(None) };
             p.classify(output.as_deref().unwrap_or("")).map(|d| d.to_lua(lua)).transpose()
         });
         // read{max_bytes?, stream?} -> {text, dropped, offset, done}: everything after the cursor
@@ -467,7 +488,7 @@ impl UserData for Job {
             let max =
                 o.as_ref().and_then(|o| o.get::<Option<usize>>("max_bytes").ok().flatten()).unwrap_or(DEFAULT_READ);
             let only = stream_arg(o.as_ref().and_then(|o| o.get("stream").ok().flatten()));
-            let mut st = this.state.lock().unwrap();
+            let mut st = this.0.state.lock().unwrap();
             let (data, next, dropped) = st.ring.read_with_end(st.cursor, max, only, st.exit.is_some());
             let offset = st.cursor + dropped;
             st.cursor = next;
@@ -476,6 +497,7 @@ impl UserData for Job {
             t.set("dropped", dropped)?;
             t.set("offset", offset)?;
             t.set("done", st.exit.is_some() && st.cursor >= st.ring.total)?;
+            t.set("spill_incomplete", st.spill_incomplete)?;
             Ok(t)
         });
         // read_at(offset, {max_bytes?, stream?}) -> {text, next, dropped}: does not move the cursor
@@ -483,7 +505,7 @@ impl UserData for Job {
             let max =
                 o.as_ref().and_then(|o| o.get::<Option<usize>>("max_bytes").ok().flatten()).unwrap_or(DEFAULT_READ);
             let only = stream_arg(o.as_ref().and_then(|o| o.get("stream").ok().flatten()));
-            let st = this.state.lock().unwrap();
+            let st = this.0.state.lock().unwrap();
             let (data, next, dropped) = st.ring.read_with_end(offset, max, only, st.exit.is_some());
             let t = lua.create_table()?;
             t.set("text", lua.create_string(&data)?)?;
@@ -494,7 +516,7 @@ impl UserData for Job {
         // tail(n) -> last n bytes (live view)
         reg::sync_method(m, "mare.Job", "tail", |lua, this, n: Option<usize>| {
             let n = n.unwrap_or(4096);
-            let st = this.state.lock().unwrap();
+            let st = this.0.state.lock().unwrap();
             let data = st.ring.tail(n);
             lua.create_string(&data)
         });
@@ -505,7 +527,7 @@ impl UserData for Job {
                 .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
                 .map(|ms| Duration::from_millis(ms.max(0.0) as u64));
             let token = opt_token(&o);
-            let mut rx = this.exited.clone();
+            let mut rx = this.0.exited.clone();
             let done = async {
                 let _ = rx.wait_for(|v| *v).await;
             };
@@ -522,7 +544,7 @@ impl UserData for Job {
                     }
                 } => timed_out = true,
             }
-            let t = this.status(&lua)?;
+            let t = this.0.status(&lua)?;
             t.set("timed_out", timed_out)?;
             t.set("cancelled", cancelled)?;
             Ok(t)
@@ -540,20 +562,20 @@ impl UserData for Job {
                 .unwrap_or(super::proc::STOP_GRACE);
             let interrupt =
                 opts.as_ref().and_then(|o| o.get::<Option<bool>>("interrupt").ok().flatten()).unwrap_or(false);
-            let rx = this.exited.clone();
+            let rx = this.0.exited.clone();
             let wait_exit = |d: Duration| {
                 let mut rx = rx.clone();
                 async move { tokio::time::timeout(d, rx.wait_for(|v| *v)).await.is_ok() }
             };
             // registered while it lasts: a second Ctrl+C SIGKILLs the tree at once
-            let _stopping = super::stopping::Guard::new(this.tree_id.clone());
+            let _stopping = super::stopping::Guard::new(this.0.tree_id.clone());
             if interrupt {
-                if let Some(pty) = this.pty() {
+                if let Some(pty) = this.0.pty() {
                     let _ = pty.write(b"\x03");
                 }
-                super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::Int);
+                super::trees::signal_tree_identity(this.0.tree_id.as_ref(), Signal::Int);
                 if wait_exit(super::proc::INTERRUPT_WAIT).await
-                    && !super::trees::tree_alive_identity(this.tree_id.as_ref())
+                    && !super::trees::tree_alive_identity(this.0.tree_id.as_ref())
                 {
                     let t = lua.create_table()?;
                     t.set("stopped", true)?;
@@ -561,24 +583,24 @@ impl UserData for Job {
                     return Ok(t);
                 }
             }
-            super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::Term);
+            super::trees::signal_tree_identity(this.0.tree_id.as_ref(), Signal::Term);
             let mut exited = wait_exit(grace).await;
-            if !exited || super::trees::tree_alive_identity(this.tree_id.as_ref()) {
-                if let Some(pty) = this.pty() {
+            if !exited || super::trees::tree_alive_identity(this.0.tree_id.as_ref()) {
+                if let Some(pty) = this.0.pty() {
                     let _ = pty.kill();
                 }
-                super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::Kill);
+                super::trees::signal_tree_identity(this.0.tree_id.as_ref(), Signal::Kill);
             }
             if !exited {
                 exited = wait_exit(super::proc::REAP_TIMEOUT).await;
             }
             let deadline = tokio::time::Instant::now() + super::proc::REAP_TIMEOUT;
-            while super::trees::tree_alive_identity(this.tree_id.as_ref()) && tokio::time::Instant::now() < deadline {
+            while super::trees::tree_alive_identity(this.0.tree_id.as_ref()) && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(REAP_POLL_INTERVAL).await;
             }
-            let confirmed = exited && !super::trees::tree_alive_identity(this.tree_id.as_ref());
+            let confirmed = exited && !super::trees::tree_alive_identity(this.0.tree_id.as_ref());
             if !confirmed {
-                this.state.lock().unwrap().stop_unconfirmed = true;
+                this.0.state.lock().unwrap().stop_unconfirmed = true;
             }
             let t = lua.create_table()?;
             t.set("stopped", confirmed)?;
@@ -587,12 +609,15 @@ impl UserData for Job {
         });
         // kill(signal?) — the whole process group; status turns "exited" once it really stopped
         reg::sync_method(m, "mare.Job", "kill", |_, this, sig: Option<String>| {
-            if let Some(pty) = this.pty()
+            if let Some(pty) = this.0.pty()
                 && matches!(sig.as_deref(), Some("KILL"))
             {
                 let _ = pty.kill();
             }
-            super::trees::signal_tree_identity(this.tree_id.as_ref(), Signal::parse(sig.as_deref().unwrap_or("TERM")));
+            super::trees::signal_tree_identity(
+                this.0.tree_id.as_ref(),
+                Signal::parse(sig.as_deref().unwrap_or("TERM")),
+            );
             Ok(())
         });
         reg::async_method(
@@ -603,13 +628,13 @@ impl UserData for Job {
                 crate::exec_lifetime::check_mutation(&lua, "proc write")?;
                 let close_stdin =
                     opts.as_ref().and_then(|o| o.get::<Option<bool>>("close_stdin").ok().flatten()).unwrap_or(false);
-                if this.state.lock().unwrap().exit.is_some() {
+                if this.0.state.lock().unwrap().exit.is_some() {
                     return Err(rt_err("process has exited"));
                 }
-                if let Some(lease) = &this.lease {
+                if let Some(lease) = &this.0.lease {
                     lease.check(&lua)?;
                 }
-                match &this.input {
+                match &this.0.input {
                     Input::Pipe(stdin) => {
                         let mut g = stdin.lock().await;
                         let bytes = data.as_bytes();
@@ -642,7 +667,7 @@ impl UserData for Job {
             },
         );
         reg::async_method(m, "mare.Job", "close_stdin", |_, this, ()| async move {
-            match &this.input {
+            match &this.0.input {
                 Input::Pipe(stdin) => {
                     stdin.lock().await.take();
                     Ok(())
@@ -715,6 +740,7 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         ended: None,
         stop_unconfirmed: false,
         background_left: false,
+        spill_incomplete: false,
     }));
     let (tx, rx) = watch::channel(false);
     let mut stdin = child.stdin.take();
@@ -740,11 +766,11 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
             err,
             od: super::outdecode::StreamDecoder::new(),
             ed: super::outdecode::StreamDecoder::new(),
-            spill: spill.map(tokio::fs::File::from_std),
+            spill: spill.map(|f| crate::projection::SpillWriter::new(lua, f)),
         },
         PipeMonitorMode::Running(Box::new(child)),
     );
-    Ok(Job {
+    Ok(Job::new(JobInner {
         pid,
         tree_id,
         started: Instant::now(),
@@ -753,7 +779,7 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         input: Input::Pipe(AsyncMutex::new(stdin)),
         sandbox,
         lease,
-    })
+    }))
 }
 
 struct PipeMonitorArgs {
@@ -764,7 +790,7 @@ struct PipeMonitorArgs {
     err: Option<tokio::process::ChildStderr>,
     od: super::outdecode::StreamDecoder,
     ed: super::outdecode::StreamDecoder,
-    spill: Option<tokio::fs::File>,
+    spill: Option<crate::projection::SpillWriter>,
 }
 
 enum PipeMonitorMode {
@@ -779,6 +805,28 @@ async fn wait_tree_empty(tree: super::trees::Tree) {
         tokio::time::sleep(TREE_POLL_INTERVAL).await;
     }
     drop(tree);
+}
+
+async fn spill_write_and_track(
+    spill: &mut Option<crate::projection::SpillWriter>,
+    st: &Arc<Mutex<State>>,
+    bytes: &[u8],
+) {
+    if let Some(s) = spill.as_mut() {
+        s.write(bytes).await;
+        if s.had_error() {
+            st.lock().unwrap().spill_incomplete = true;
+        }
+    }
+}
+
+async fn spill_finish_and_track(spill: &mut Option<crate::projection::SpillWriter>, st: &Arc<Mutex<State>>) {
+    if let Some(s) = spill.as_mut() {
+        s.finish().await;
+        if s.had_error() {
+            st.lock().unwrap().spill_incomplete = true;
+        }
+    }
 }
 
 fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
@@ -808,8 +856,11 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                             };
                             if !text.is_empty() {
                                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
-                                if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(text.as_bytes()).await;
+                                if let Some(s) = spill.as_mut() {
+                                    s.write(text.as_bytes()).await;
+                                    if s.had_error() {
+                                        st.lock().unwrap().spill_incomplete = true;
+                                    }
                                 }
                             }
                         },
@@ -823,8 +874,11 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                             };
                             if !text.is_empty() {
                                 st.lock().unwrap().ring.push(Stream::Err, text.as_bytes());
-                                if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(text.as_bytes()).await;
+                                if let Some(s) = spill.as_mut() {
+                                    s.write(text.as_bytes()).await;
+                                    if s.had_error() {
+                                        st.lock().unwrap().spill_incomplete = true;
+                                    }
                                 }
                             }
                         },
@@ -860,8 +914,11 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                             };
                             if !text.is_empty() {
                                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
-                                if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(text.as_bytes()).await;
+                                if let Some(s) = spill.as_mut() {
+                                    s.write(text.as_bytes()).await;
+                                    if s.had_error() {
+                                        st.lock().unwrap().spill_incomplete = true;
+                                    }
                                 }
                             }
                         },
@@ -875,8 +932,11 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                             };
                             if !text.is_empty() {
                                 st.lock().unwrap().ring.push(Stream::Err, text.as_bytes());
-                                if let Some(f) = spill.as_mut() {
-                                    let _ = f.write_all(text.as_bytes()).await;
+                                if let Some(s) = spill.as_mut() {
+                                    s.write(text.as_bytes()).await;
+                                    if s.had_error() {
+                                        st.lock().unwrap().spill_incomplete = true;
+                                    }
                                 }
                             }
                         },
@@ -885,9 +945,7 @@ fn spawn_pipe_monitor(args: PipeMonitorArgs, mode: PipeMonitorMode) {
                 leader_exit
             }
         };
-        if let Some(f) = spill.as_mut() {
-            let _ = f.flush().await;
-        }
+        spill_finish_and_track(&mut spill, &st).await;
         let exit = match exit_status {
             Some(s) => {
                 let signal = <platform::Process as ProcessBackend>::exit_signal(&s);
@@ -916,7 +974,7 @@ pub(crate) fn from_lingering(
     err: Option<tokio::process::ChildStderr>,
     od: super::outdecode::StreamDecoder,
     ed: super::outdecode::StreamDecoder,
-    spill: Option<tokio::fs::File>,
+    spill: Option<crate::projection::SpillWriter>,
     sandbox: Option<super::ossandbox::Prepared>,
 ) -> Job {
     let state = Arc::new(Mutex::new(State {
@@ -926,6 +984,7 @@ pub(crate) fn from_lingering(
         ended: None,
         stop_unconfirmed: false,
         background_left: true,
+        spill_incomplete: spill.as_ref().is_some_and(crate::projection::SpillWriter::had_error),
     }));
     let tree_id = tree.identity().cloned();
     let (tx, rx) = watch::channel(false);
@@ -933,7 +992,7 @@ pub(crate) fn from_lingering(
         PipeMonitorArgs { state: state.clone(), tx, tree, out, err, od, ed, spill },
         PipeMonitorMode::Lingering(leader_exit),
     );
-    Job {
+    Job::new(JobInner {
         pid,
         tree_id,
         started: Instant::now(),
@@ -942,7 +1001,7 @@ pub(crate) fn from_lingering(
         input: Input::Pipe(AsyncMutex::new(None)),
         sandbox,
         lease: None,
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -960,7 +1019,8 @@ fn start_pty(
 ) -> mlua::Result<Job> {
     let cwd_str = o.cwd.clone().unwrap_or_else(|| default_cwd.to_string());
     let prepared = super::ossandbox::Prepared::new(lua, &o.sandbox, std::path::Path::new(&cwd_str))?;
-    let spill = open_spill(lua, spill, spill_prefix, prepared.as_ref())?;
+    let spill =
+        open_spill(lua, spill, spill_prefix, prepared.as_ref())?.map(|f| crate::projection::SpillWriter::new(lua, f));
     let (pty, tree) = super::pty::Pty::spawn_for_job(
         &o.cmd,
         &o.args,
@@ -989,33 +1049,28 @@ fn start_pty(
         ended: None,
         stop_unconfirmed: false,
         background_left: false,
+        spill_incomplete: false,
     }));
     let (tx, rx) = watch::channel(false);
     let st = state.clone();
     let pty_task = pty;
     let pty_slot_task = pty_slot.clone();
     tokio::spawn(async move {
-        let mut spill = spill.map(tokio::fs::File::from_std);
+        let mut spill = spill;
         let mut od = super::outdecode::StreamDecoder::new();
         while let Some(chunk) = pty_task.read_chunk().await {
             let text = od.push(&chunk);
             if !text.is_empty() {
                 st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
-                if let Some(f) = spill.as_mut() {
-                    let _ = f.write_all(text.as_bytes()).await;
-                }
+                spill_write_and_track(&mut spill, &st, text.as_bytes()).await;
             }
         }
         let tail = od.finish();
         if !tail.is_empty() {
             st.lock().unwrap().ring.push(Stream::Out, tail.as_bytes());
-            if let Some(f) = spill.as_mut() {
-                let _ = f.write_all(tail.as_bytes()).await;
-            }
+            spill_write_and_track(&mut spill, &st, tail.as_bytes()).await;
         }
-        if let Some(f) = spill.as_mut() {
-            let _ = f.flush().await;
-        }
+        spill_finish_and_track(&mut spill, &st).await;
         let exit_code = pty_task.wait_exit_after_eof(|| false).await;
         // Release PTY input channel, writer thread, and master handles after output drain and
         // exit observation while keeping the retained Job's output, status, and sandbox metadata.
@@ -1029,7 +1084,7 @@ fn start_pty(
         let _ = tx.send(true);
         wait_tree_empty(tree).await;
     });
-    Ok(Job {
+    Ok(Job::new(JobInner {
         pid,
         tree_id,
         started: Instant::now(),
@@ -1038,6 +1093,20 @@ fn start_pty(
         input: Input::Pty(pty_slot),
         sandbox: prepared,
         lease: Some(lease),
+    }))
+}
+
+struct ReloadRetainedJobs {
+    generation: u64,
+    handles: std::collections::HashMap<String, Job>,
+}
+
+/// Test inspection helper returning `(generation, retained_job_ids)` from `ReloadRetainedJobs`.
+pub fn retained_jobs_for_test(lua: &Lua) -> Option<(u64, Vec<String>)> {
+    lua.app_data_ref::<ReloadRetainedJobs>().map(|retained| {
+        let mut ids: Vec<String> = retained.handles.keys().cloned().collect();
+        ids.sort();
+        (retained.generation, ids)
     })
 }
 
@@ -1054,6 +1123,43 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     });
     let proc: Table = mare.get("proc")?;
     reg::set_sync_fn(lua, &proc, "mare.proc", "start", move |lua, opts: Table| start(lua, &opts, &cwd))?;
+    reg::set_sync_fn(lua, &proc, "mare.proc", "retain_jobs", |lua, (generation, handles): (u64, Table)| {
+        let mut kept = std::collections::HashMap::new();
+        for pair in handles.pairs::<String, mlua::Value>() {
+            let (id, val) = pair?;
+            let ud = val.as_userdata().ok_or_else(|| rt_err("retain_jobs expects mare.Job handles"))?;
+            let job = ud.borrow::<Job>().map_err(|_| rt_err("retain_jobs expects mare.Job handles"))?.clone();
+            kept.insert(id, job);
+        }
+        if kept.is_empty() {
+            let _ = lua.remove_app_data::<ReloadRetainedJobs>();
+        } else {
+            lua.set_app_data(ReloadRetainedJobs { generation, handles: kept });
+        }
+        Ok(())
+    })?;
+    reg::set_sync_fn(lua, &proc, "mare.proc", "take_retained_jobs", |lua, generation: u64| {
+        let out = lua.create_table()?;
+        if let Some(retained) = lua.remove_app_data::<ReloadRetainedJobs>()
+            && retained.generation == generation
+        {
+            for (id, job) in retained.handles {
+                out.set(id, job)?;
+            }
+        }
+        Ok(out)
+    })?;
+    reg::set_sync_fn(lua, &proc, "mare.proc", "drop_unclaimed_retained_jobs", |lua, generation: Option<u64>| {
+        let should_drop = lua
+            .app_data_ref::<ReloadRetainedJobs>()
+            .is_some_and(|retained| generation.is_none_or(|g| retained.generation <= g));
+        if should_drop && let Some(retained) = lua.remove_app_data::<ReloadRetainedJobs>() {
+            for (_, job) in retained.handles {
+                job.0.terminate();
+            }
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -1090,9 +1196,10 @@ mod tests {
             ended: None,
             stop_unconfirmed: false,
             background_left: false,
+            spill_incomplete: false,
         }));
         state.lock().unwrap().ring.push(Stream::Out, b"\xe4");
-        let job = Job {
+        let job = Job::new(JobInner {
             pid: None,
             tree_id: None,
             started: Instant::now(),
@@ -1101,7 +1208,7 @@ mod tests {
             input: Input::Pipe(AsyncMutex::new(None)),
             sandbox: None,
             lease: None,
-        };
+        });
         lua.globals().set("job", lua.create_userdata(job).unwrap()).unwrap();
         let read: mlua::Function =
             lua.load("return function() return job:read({ max_bytes = 1024 }) end").eval().unwrap();
@@ -1166,12 +1273,12 @@ mod tests {
             let _rt = rt.enter();
             start(&lua, &opts, &cwd).unwrap()
         };
-        let pid = job.pid.unwrap();
+        let pid = job.0.pid.unwrap();
         #[cfg(unix)]
         let grandchild: i32 = rt.block_on(async {
             for _ in 0..500 {
                 let text = {
-                    let st = job.state.lock().unwrap();
+                    let st = job.0.state.lock().unwrap();
                     String::from_utf8_lossy(&st.ring.read(0, 64, None).0).into_owned()
                 };
                 if let Some(line) = text.lines().next().filter(|_| text.contains('\n')) {
@@ -1216,8 +1323,9 @@ mod tests {
                     ended: None,
                     stop_unconfirmed: false,
                     background_left: false,
+                    spill_incomplete: false,
                 }));
-                let job = Job {
+                let job = Job::new(JobInner {
                     pid: None,
                     tree_id: None,
                     started: Instant::now(),
@@ -1226,7 +1334,7 @@ mod tests {
                     input: Input::Pipe(AsyncMutex::new(None)),
                     sandbox: None,
                     lease: None,
-                };
+                });
                 let job_ud = lua.create_userdata(job).unwrap();
                 lua.globals().set("job", job_ud).unwrap();
                 let mare = lua.create_table().unwrap();
@@ -1477,7 +1585,7 @@ mod tests {
         let ready_deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let text = {
-                let st = live_job.state.lock().unwrap();
+                let st = live_job.0.state.lock().unwrap();
                 String::from_utf8_lossy(&st.ring.read(0, 1024, None).0).into_owned()
             };
             if text.contains("LIVE_READY") {
@@ -1486,7 +1594,7 @@ mod tests {
             assert!(Instant::now() < ready_deadline, "live PTY job never became ready: {text:?}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(live_job.pty().is_some(), "live PTY job must hold its Pty handle while running");
+        assert!(live_job.0.pty().is_some(), "live PTY job must hold its Pty handle while running");
         assert!(
             crate::pty::active_writer_count() > base_active_writers,
             "active writer counter must observe live PTY writer thread"
@@ -1504,10 +1612,10 @@ mod tests {
             assert!(count_ptmx_fds() > base_ptmx, "Linux /proc fd counter must observe live PTY master FDs");
         }
         #[cfg(unix)]
-        live_job.pty().unwrap().write(b"\n").unwrap();
+        live_job.0.pty().unwrap().write(b"\n").unwrap();
         #[cfg(windows)]
-        live_job.pty().unwrap().kill().unwrap();
-        let mut live_exited = live_job.exited.clone();
+        live_job.0.pty().unwrap().kill().unwrap();
+        let mut live_exited = live_job.0.exited.clone();
         tokio::time::timeout(Duration::from_secs(5), live_exited.wait_for(|v| *v))
             .await
             .expect("live PTY job should exit promptly")
@@ -1525,7 +1633,7 @@ mod tests {
             opts.set("args", args).unwrap();
             opts.set("tty", true).unwrap();
             let job = start(&lua, &opts, &cwd).unwrap();
-            let mut exited = job.exited.clone();
+            let mut exited = job.0.exited.clone();
             tokio::time::timeout(Duration::from_secs(5), exited.wait_for(|v| *v))
                 .await
                 .expect("PTY job should exit promptly")
@@ -1535,10 +1643,10 @@ mod tests {
 
         // All completed jobs are still retained: PTY handles are released, while output, status,
         // and post-exit write rejection remain available.
-        assert!(retained[0].pty().is_none(), "live probe job should have released its Pty handle after exit");
+        assert!(retained[0].0.pty().is_none(), "live probe job should have released its Pty handle after exit");
         for (i, job) in retained.iter().skip(1).enumerate() {
-            assert!(job.pty().is_none(), "job {i} should have released its Pty handle after exit");
-            let st = job.state.lock().unwrap();
+            assert!(job.0.pty().is_none(), "job {i} should have released its Pty handle after exit");
+            let st = job.0.state.lock().unwrap();
             assert_eq!(st.exit.as_ref().and_then(|e| e.code), Some(0));
             let text = String::from_utf8_lossy(&st.ring.read(0, 1024, None).0).into_owned();
             assert!(text.contains(&format!("done-{i}")), "job {i} missing output: {text:?}");
@@ -1653,5 +1761,153 @@ mod tests {
         let mut ack = String::new();
         stdout.read_line(&mut ack).unwrap();
         assert_eq!(ack.trim_end(), "ACK:PING", "wait_tree_empty drop must not signal recycled PID");
+    }
+
+    #[tokio::test]
+    async fn retain_jobs_keeps_job_alive_across_lua_gc_until_taken_or_vm_dropped() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        let proc = lua.create_table().unwrap();
+        mare.set("proc", proc).unwrap();
+        lua.globals().set("mare", mare.clone()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+
+        let (tx, rx) = watch::channel(false);
+        let state = Arc::new(Mutex::new(State {
+            ring: Ring::new(1024),
+            cursor: 0,
+            exit: None,
+            ended: None,
+            stop_unconfirmed: false,
+            background_left: false,
+            spill_incomplete: false,
+        }));
+        let job = Job::new(JobInner {
+            pid: Some(999999),
+            tree_id: None,
+            started: Instant::now(),
+            state: state.clone(),
+            exited: rx,
+            input: Input::Pipe(AsyncMutex::new(None)),
+            sandbox: None,
+            lease: None,
+        });
+        let weak_inner = Arc::downgrade(&job.0);
+        lua.globals().set("j", lua.create_userdata(job).unwrap()).unwrap();
+        lua.load(
+            r#"
+            mare.proc.retain_jobs(1, { ["bash-1"] = j })
+            j = nil
+        "#,
+        )
+        .exec()
+        .unwrap();
+        lua.gc_collect().unwrap();
+        assert!(weak_inner.upgrade().is_some(), "retained job must survive Lua GC");
+
+        // Mismatched generation discards retained handles and clears app_data.
+        lua.load("local m = mare.proc.take_retained_jobs(99); assert(next(m) == nil)").exec().unwrap();
+        assert!(weak_inner.upgrade().is_none(), "mismatched generation take must release retained JobInner");
+        drop(tx);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drop_unclaimed_retained_jobs_terminates_and_releases_handles() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::task::install(&lua, &mare).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        crate::proc::install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+
+        let pid: i32 = lua
+            .load(
+                r#"
+                local j = mare.proc.start({ cmd = "sleep", args = { "60" } })
+                local p = j:pid()
+                mare.proc.retain_jobs(4, { ["bash-1"] = j })
+                j = nil
+                return p
+                "#,
+            )
+            .eval()
+            .unwrap();
+        lua.gc_collect().unwrap();
+        assert!(!gone(pid), "retained job must stay alive before drop_unclaimed_retained_jobs");
+
+        // Dropping an older generation leaves generation 4 intact.
+        lua.load("mare.proc.drop_unclaimed_retained_jobs(3)").exec().unwrap();
+        assert!(!gone(pid), "older generation drop must not kill newer retained job");
+
+        // Dropping generation 4 immediately terminates the unclaimed job.
+        lua.load("mare.proc.drop_unclaimed_retained_jobs(4)").exec().unwrap();
+        for _ in 0..100 {
+            if gone(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone(pid), "drop_unclaimed_retained_jobs(4) must terminate unclaimed process");
+    }
+
+    #[tokio::test]
+    async fn spill_io_error_sets_spill_incomplete_on_status_wait_and_read() {
+        let lua = Lua::new();
+        let dir = tempfile::tempdir().unwrap();
+        let ro_path = dir.path().join("ro.log");
+        std::fs::write(&ro_path, b"").unwrap();
+        let ro_file = std::fs::File::open(&ro_path).unwrap();
+        let writer = crate::projection::SpillWriter::new(&lua, ro_file);
+
+        let (tx, rx) = watch::channel(false);
+        let state = Arc::new(Mutex::new(State {
+            ring: Ring::new(1024),
+            cursor: 0,
+            exit: None,
+            ended: None,
+            stop_unconfirmed: false,
+            background_left: false,
+            spill_incomplete: false,
+        }));
+        let mut spill = Some(writer);
+        spill_write_and_track(&mut spill, &state, b"hello spill failure").await;
+        spill_finish_and_track(&mut spill, &state).await;
+        {
+            let mut g = state.lock().unwrap();
+            g.exit = Some(Exit { code: Some(0), signal: None });
+            g.ended = Some(Instant::now());
+        }
+        let _ = tx.send(true);
+
+        let job = Job::new(JobInner {
+            pid: None,
+            tree_id: None,
+            started: Instant::now(),
+            state,
+            exited: rx,
+            input: Input::Pipe(AsyncMutex::new(None)),
+            sandbox: None,
+            lease: None,
+        });
+        lua.globals().set("job", lua.create_userdata(job).unwrap()).unwrap();
+        let (st_inc, wait_inc, read_inc): (bool, bool, bool) = lua
+            .load(
+                r#"
+                local st = job:status()
+                local w = job:wait({ timeout_ms = 500 })
+                local r = job:read({ max_bytes = 1024 })
+                return st.spill_incomplete, w.spill_incomplete, r.spill_incomplete
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(st_inc, "status() must report spill_incomplete=true");
+        assert!(wait_inc, "wait() must report spill_incomplete=true");
+        assert!(read_inc, "read() must report spill_incomplete=true");
     }
 }

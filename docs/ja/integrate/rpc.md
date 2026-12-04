@@ -87,6 +87,8 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ## ハンドシェイク
 
+![mare RPC・WebSocket・ACP セッションフロー：initialize ハンドシェイク、リング再開とベースライン追いつき、ターンストリーミング、承認コールバック、終了](../../assets/diagrams/rpc-session-flow.svg)
+
 `initialize` は最初のリクエストであり、接続につき 1 回だけ実行できます。接続で `initialize` が成功するまで、`shutdown` を除く他のリクエストは `-32600` で失敗します。後続の能力変更には `connection.set_capabilities` を使ってください。
 
 ```json

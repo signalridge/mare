@@ -152,6 +152,7 @@ function Ctx:get(name) end
 ---@field history_result? boolean allow the finite history result budget on a Lua-only method
 ---@field lua_kind_errors? boolean pass raised tables with a string `kind` field through to Lua callers without settling into `internal`
 ---@field async? boolean mark the generated LuaLS method signature as `---@async`
+---@field lua_sync? boolean run Lua-only method synchronously on the caller's exact coroutine (`enter_sync`) without spawning an async wrapper
 ---@class (exact) mare.ServiceContract
 ---@field doc? string
 ---@field essential? boolean true on a built-in service whose failure blocks requests

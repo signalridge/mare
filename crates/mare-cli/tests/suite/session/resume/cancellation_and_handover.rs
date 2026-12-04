@@ -813,7 +813,8 @@ async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
             &h,
             r#"
             N = {}
-            CM:run("/resume " .. TARGET_B)
+            local ok_r = pcall(CM.run, CM, "/resume " .. TARGET_B)
+            assert(not ok_r)
             mare.task.yield()
         "#,
         )
@@ -828,7 +829,8 @@ async fn resume_rejected_during_active_session_switch_emits_ui_notice() {
             &h,
             r#"
             N = {}
-            CM:run("/resume")
+            local ok_r = pcall(CM.run, CM, "/resume")
+            assert(not ok_r)
             mare.task.yield()
         "#,
         )
@@ -1089,7 +1091,7 @@ async fn resume_late_switch_race_after_entry_check_emits_ui_notice() {
             r#"
             N = {}
             HOLD_B_GATE = true
-            CM:run("/resume " .. TARGET_B)
+            mare.task.spawn(function() pcall(CM.run, CM, "/resume " .. TARGET_B) end)
             assert(mare.task.timeout(2000, function() return B_GATE_RX:recv() end), "direct /resume did not reach gate")
             LOAD_A = mare.task.spawn(function() S:load({ path = TARGET_A }) end)
             assert(mare.task.timeout(2000, function() return A_CHANGED_RX:recv() end), "TARGET_A did not enter switch")

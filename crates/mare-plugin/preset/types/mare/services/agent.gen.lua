@@ -127,7 +127,7 @@ function M:register_activity(namespace, snapshot_fn) end
 --- Un-park and start a turn for a durably queued input scoped to the active session owner.
 ---@param owner {session_epoch: string, session_id: string}
 ---@param opts? {input_id?: string, [string]: any}
----@return {error?: string, input_id?: string, status: "started"|"stale"|"busy"|"empty"|"rejected", turn_id?: string, [string]: any}
+---@return {error?: string, input_id?: string, status: "started"|"empty", turn_id?: string, [string]: any}
 function M:resume_input(owner, opts) end
 
 --- Return an opaque provider-owned revision token for the current session state, synchronously and without mutation.

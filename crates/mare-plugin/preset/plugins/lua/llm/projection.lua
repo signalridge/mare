@@ -1,5 +1,27 @@
 -- Content projection immediately before the provider boundary. Auth/model routing is untouched.
 local M = {}
+
+local function project_message(msg, opts)
+	local proj_opts = { schema = "message" }
+	if type(opts) == "table" then
+		if opts.lossy ~= nil then
+			proj_opts.lossy = opts.lossy
+		end
+		if opts.preserve_invalid ~= nil then
+			proj_opts.preserve_invalid = opts.preserve_invalid
+		end
+	end
+	return (mare.projection.project(msg, proj_opts))
+end
+
+local function project_messages(messages, opts)
+	local out = mare.json.array()
+	for i, m in ipairs(messages) do
+		out[i] = project_message(m, opts)
+	end
+	return out
+end
+
 function M.request(req)
 	local copy = table.copy(req)
 	for _, key in ipairs({ "system", "messages", "tools", "params", "params_overlay", "native" }) do
@@ -7,16 +29,16 @@ function M.request(req)
 			if key == "messages" and type(req.messages) == "table" then
 				local cleaned = {}
 				for i, m in ipairs(req.messages) do
-					if type(m) == "table" and (m.turn_id ~= nil or m._image_markers ~= nil) then
+					if type(m) == "table" and (m.turn_id ~= nil or m.image_markers ~= nil) then
 						local mc = table.copy(m)
 						mc.turn_id = nil
-						mc._image_markers = nil
+						mc.image_markers = nil
 						cleaned[i] = mc
 					else
 						cleaned[i] = m
 					end
 				end
-				copy.messages = (mare.projection.project(cleaned, { lossy = true }))
+				copy.messages = project_messages(cleaned, { lossy = true })
 			else
 				copy[key] = (mare.projection.project(req[key], { lossy = true }))
 			end
@@ -24,14 +46,24 @@ function M.request(req)
 	end
 	return copy
 end
+function M.message(msg, opts)
+	return project_message(msg, opts)
+end
 function M.call(fn, ...)
 	local result = table.pack(pcall(fn, ...))
 	if not result[1] then
-		local err = type(result[2]) == "table" and result[2] or tostring(result[2])
-		error(mare.projection.project(err), 0)
+		if type(result[2]) == "table" then
+			local projected = project_message(result[2])
+			if getmetatable(result[2]) ~= nil and getmetatable(projected) == nil then
+				local ok_s, s = pcall(tostring, result[2])
+				error((mare.projection.project(ok_s and type(s) == "string" and s or "provider error")), 0)
+			end
+			error(projected, 0)
+		end
+		error((mare.projection.project(tostring(result[2]))), 0)
 	end
 	for i = 2, result.n do
-		result[i] = mare.projection.project(result[i])
+		result[i] = project_message(result[i])
 	end
 	return table.unpack(result, 2, result.n)
 end
@@ -52,7 +84,7 @@ function M.sink()
 			return nil
 		end
 		if ev.type ~= "text_delta" and ev.type ~= "reasoning_delta" then
-			return mare.projection.project(ev)
+			return project_message(ev)
 		end
 		assert(type(ev.delta) == "string", "stream delta must be UTF-8 text")
 		local key = ev.type
@@ -68,7 +100,7 @@ function M.sink()
 		if not entry then
 			local metadata = table.copy(ev)
 			metadata.delta = nil
-			entry = { stream = mare.projection.stream(), event = mare.projection.project(metadata) }
+			entry = { stream = mare.projection.stream(), event = project_message(metadata) }
 			streams[key] = entry
 			order[#order + 1] = entry
 		end

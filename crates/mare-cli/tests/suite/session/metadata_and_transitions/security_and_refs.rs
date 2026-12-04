@@ -11,16 +11,17 @@ async fn transition_rejects_reserved_internal_record_kinds() {
             r#"
             local sess = C.cordis:get("session")
             local owner = sess:identity()
-            local r1 = sess:transition({
+            local ok1, r1 = pcall(sess.transition, sess, {
                 mode = 'new',
                 records = { { kind = 'permission/preset', data = { preset = 'full-access' } } },
             }, { owner = owner })
-            local r2 = sess:transition({
+            local ok2, r2 = pcall(sess.transition, sess, {
                 mode = 'new',
                 records = { { kind = 'agent/queue', data = { steer = {}, follow_up = {} } } },
             }, { owner = owner })
-            assert(r1.status == 'rejected' and r2.status == 'rejected')
-            return tostring(r1.error), tostring(r2.error)
+            assert(not ok1 and type(r1) == 'table' and r1.code == 'invalid_arguments', tostring(r1))
+            assert(not ok2 and type(r2) == 'table' and r2.code == 'invalid_arguments', tostring(r2))
+            return tostring(r1.message), tostring(r2.message)
             "#,
         )
         .await;
@@ -933,6 +934,127 @@ async fn historical_session_get_uses_targeted_lookup_and_header_only_reads() {
         assert_eq!(report["compaction_calls"], 0, "session.get must not call read_from_compaction: {report}");
         assert_eq!(report["full_index_scans"], 0, "session.get must not scan entire index: {report}");
         h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_items_and_rewind_support_journal_entry_projection_refs_across_vm_restart() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h1 = env.host().build().await;
+        expose(&h1);
+
+        let vm1_raw: String = eval(
+            &h1,
+            r#"
+            _G.ITEM_KEY_SEC = assert(mare.projection.register("SECRET_ITEM_ARG_KEY"))
+            _G.ITEM_USER_SEC = assert(mare.projection.register("user"))
+            _G.ITEM_ASST_SEC = assert(mare.projection.register("assistant"))
+
+            local ok1, err1, u1 = A:append({
+                role = "user",
+                content = { { type = "text", text = "turn one" } },
+            })
+            assert(ok1 and not err1, tostring(err1))
+            local ok2, err2, a1 = A:append({
+                role = "assistant",
+                content = {
+                    {
+                        type = "tool_call",
+                        id = "tc_proj_1",
+                        name = "lookup",
+                        arguments = { [_G.ITEM_KEY_SEC.reference] = "arg-secret-ok" },
+                    },
+                },
+            })
+            assert(ok2 and not err2, tostring(err2))
+            local ok3, err3, tr1 = A:append({
+                role = "tool_result",
+                tool_call_id = "tc_proj_1",
+                tool_name = "lookup",
+                content = { { type = "text", text = "tool result ok" } },
+            })
+            assert(ok3 and not err3, tostring(err3))
+            S:add_record("agent/run-end", {
+                session_id = S:info().session_id,
+                run_id = "r1",
+                leaf_entry_id = tr1,
+            })
+            local ok4, err4, u2 = A:append({
+                role = "user",
+                content = { { type = "text", text = "turn two" } },
+            })
+            assert(ok4 and not err4, tostring(err4))
+
+            local listed = S:list_items({ branch = "current" }).data
+            assert(#listed == 4, "expected 4 items (u1, a1, tc_proj_1, u2), got " .. tostring(#listed))
+            assert(listed[1].type == "user_message")
+            assert(listed[2].type == "assistant_message")
+            assert(listed[3].type == "tool_call" and listed[3].arguments[_G.ITEM_KEY_SEC.reference] == "arg-secret-ok")
+            assert(listed[4].type == "user_message")
+
+            return mare.json.encode({
+                sid = S:info().session_id,
+                path = S:info().path,
+                ref_key = _G.ITEM_KEY_SEC.reference,
+                u2 = u2,
+                a1 = a1,
+                tr1 = tr1,
+                u1 = u1,
+            })
+            "#,
+        )
+        .await;
+        h1.shutdown().await;
+
+        let vm1: serde_json::Value = serde_json::from_str(&vm1_raw).unwrap();
+        let sid = vm1["sid"].as_str().unwrap();
+        let ref_key = vm1["ref_key"].as_str().unwrap();
+        let u2 = vm1["u2"].as_str().unwrap();
+        let a1 = vm1["a1"].as_str().unwrap();
+
+        // Resume in a fresh VM 2 where `ITEM_KEY_SEC` is only known via `record_persisted_keys`,
+        // and verify list_items, fork (resolve_item_entry), and rewind (resolve_item_entry) all
+        // succeed without PROJECTION_INVALID even with "user"/"assistant" registered as secrets.
+        let h2 = env.host().resume().build().await;
+        expose(&h2);
+        let vm2_raw: String = eval(
+            &h2,
+            &format!(
+                r#"
+                _G.VM2_USER_SEC = assert(mare.projection.register("user"))
+                _G.VM2_ASST_SEC = assert(mare.projection.register("assistant"))
+
+                local items = S:list_items({{ branch = "current" }}).data
+                assert(#items == 4, "resumed list_items count mismatch: " .. tostring(#items))
+                assert(items[1].type == "user_message")
+                assert(items[2].type == "assistant_message")
+                assert(items[3].type == "tool_call" and items[3].arguments[{ref_key:?}] == "arg-secret-ok")
+
+                local forked = S:fork({{ session_id = {sid:?}, before_item_id = {u2:?}, name = "forked-before-u2" }})
+                assert(type(forked) == "table" and forked.session_id ~= {sid:?})
+
+                -- Switch back to original session and rewind before turn two (`u2`).
+                S:load({{ session_id = {sid:?} }})
+                local rewound = S:rewind({{ session_id = {sid:?}, before_item_id = {u2:?} }})
+                assert(rewound.leaf_entry_id ~= {u2:?})
+                local after_items = S:list_items({{ branch = "current" }}).data
+                assert(#after_items == 3, "rewind before u2 must leave 3 items, got " .. tostring(#after_items))
+                return mare.json.encode({{
+                    ok = true,
+                    leaf = S:leaf(),
+                    expected_a1 = {a1:?},
+                    count_after = #after_items,
+                }})
+                "#
+            ),
+        )
+        .await;
+        let vm2: serde_json::Value = serde_json::from_str(&vm2_raw).unwrap();
+        assert_eq!(vm2["ok"], true, "{vm2}");
+        assert_eq!(vm2["count_after"], 3, "{vm2}");
+        h2.shutdown().await;
     })
     .await;
 }

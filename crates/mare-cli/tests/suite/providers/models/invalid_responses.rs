@@ -301,3 +301,87 @@ return ok1,
     })
     .await
 }
+
+#[tokio::test]
+async fn offline_local_catalog_probe_logs_concisely_at_debug_not_info() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/lm-err/models", vec![Resp::status(500, r#"{"error":"boom"}"#)]);
+
+        // Ephemeral closed loopback port so tests never depend on external daemons on 11434/1234.
+        let closed_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": { "llm": { "catalog_refresh_ms": 0 } },
+                "providers": {
+                    "ollama": { "base_url": format!("http://127.0.0.1:{closed_port}/v1") },
+                    "lmstudio": { "base_url": format!("{}/lm-err", server.base) }
+                }
+            }),
+        )
+        .await;
+
+        let (ollama_out, ollama_info_n, ollama_debug_msg, lm_info_msg): (String, usize, String, String) = eval(
+            &h,
+            r#"
+            local logs = {}
+            local orig_log = mare.log
+            mare.log = function(level, msg, ...)
+                logs[#logs + 1] = { level = level, msg = tostring(msg) }
+                return orig_log(level, msg, ...)
+            end
+            local out = LLM:refresh_catalog({ force = true })
+            mare.log = orig_log
+
+            local o_info, o_debug, lm_info = 0, "", ""
+            for _, entry in ipairs(logs) do
+                if entry.msg:find("model catalogue ollama", 1, true) then
+                    if entry.level == "info" then
+                        o_info = o_info + 1
+                    elseif entry.level == "debug" then
+                        o_debug = entry.msg
+                    end
+                elseif entry.msg:find("model catalogue lmstudio", 1, true) and entry.level == "info" then
+                    lm_info = entry.msg
+                end
+            end
+            return tostring(out.ollama), o_info, o_debug, lm_info
+            "#,
+        )
+        .await;
+
+        assert_eq!(ollama_info_n, 0, "unreachable offline localhost probe must not log at INFO");
+        assert!(
+            ollama_debug_msg.contains("model catalogue ollama:"),
+            "expected concise debug log for offline ollama probe, got: {ollama_debug_msg:?}"
+        );
+        assert!(
+            !ollama_debug_msg.contains('\n')
+                && !ollama_debug_msg.contains("stack traceback:")
+                && !ollama_debug_msg.contains("runtime error:"),
+            "debug log must be single-line without Lua tracebacks: {ollama_debug_msg:?}"
+        );
+        assert!(
+            !ollama_out.contains("stack traceback:") && !ollama_out.contains("runtime error:"),
+            "catalog return entry must also be clean: {ollama_out:?}"
+        );
+        assert!(
+            lm_info_msg.contains("model catalogue lmstudio:") && lm_info_msg.contains("HTTP 500"),
+            "non-refused HTTP error on loopback must still log at INFO: {lm_info_msg:?}"
+        );
+        assert!(
+            !lm_info_msg.contains("stack traceback:") && !lm_info_msg.contains("runtime error:"),
+            "INFO catalog error must omit Lua tracebacks: {lm_info_msg:?}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}

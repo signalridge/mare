@@ -205,18 +205,36 @@ pub(crate) fn resolve_read_path(path: &Path) -> Cow<'_, Path> {
     }
 }
 
-/// Read the first line (session header) from an open handle, transparently gunzipping `.jsonl.gz`.
-pub(crate) fn read_header_from_file(file: &mut File, is_gzip: bool) -> io::Result<String> {
+pub(crate) const MAX_HEADER_LINE_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_REOPEN_HEADER_LINE_BYTES: usize = crate::bounded::MAX_BYTES as usize;
+
+/// Read the first line (session header) from an open handle up to `max_bytes`, transparently
+/// gunzipping `.jsonl.gz`.
+pub(crate) fn read_header_from_file_bounded(file: &mut File, is_gzip: bool, max_bytes: usize) -> io::Result<String> {
     file.seek(SeekFrom::Start(0))?;
-    let mut line = String::new();
+    let mut buf = Vec::new();
+    let limit = (max_bytes.saturating_add(1)) as u64;
     if is_gzip {
-        let mut reader = BufReader::new(GzDecoder::new(file));
-        reader.read_line(&mut line)?;
+        let decoder = GzDecoder::new(file.take(crate::bounded::MAX_BYTES));
+        BufReader::new(decoder.take(limit)).read_until(b'\n', &mut buf)?;
     } else {
-        let mut reader = BufReader::new(file);
-        reader.read_line(&mut line)?;
+        BufReader::new(file.take(limit)).read_until(b'\n', &mut buf)?;
     }
-    Ok(line)
+    if buf.len() > max_bytes {
+        let message = if max_bytes == MAX_HEADER_LINE_BYTES {
+            "session header exceeds 64 KiB limit".to_string()
+        } else {
+            format!("session header exceeds {max_bytes} byte limit")
+        };
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Read the first line (session header) from an open handle, transparently gunzipping `.jsonl.gz`.
+#[cfg(test)]
+pub(crate) fn read_header_from_file(file: &mut File, is_gzip: bool) -> io::Result<String> {
+    read_header_from_file_bounded(file, is_gzip, MAX_HEADER_LINE_BYTES)
 }
 
 /// Stream complete `\n`-terminated lines from a gzip-compressed session file handle up to `end`
@@ -751,7 +769,7 @@ fn create_run_marker(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Visit every session leaf directory under `root`: `<slug>`, `<slug>/archive`, and
+/// Visit every session leaf directory under `root`: `<slug>` and
 /// `<slug>/agents/<run_id>`, without following symlinks.
 pub(crate) fn visit_session_dirs(root: &Path, mut visit: impl FnMut(&Path)) {
     for slug in std::fs::read_dir(root).into_iter().flatten().flatten() {
@@ -760,10 +778,6 @@ pub(crate) fn visit_session_dirs(root: &Path, mut visit: impl FnMut(&Path)) {
         }
         let dir = slug.path();
         visit(&dir);
-        let archive = dir.join("archive");
-        if std::fs::symlink_metadata(&archive).is_ok_and(|m| m.file_type().is_dir()) {
-            visit(&archive);
-        }
         let agents = dir.join("agents");
         if std::fs::symlink_metadata(&agents).is_ok_and(|m| m.file_type().is_dir()) {
             for run in std::fs::read_dir(&agents).into_iter().flatten().flatten() {
@@ -813,4 +827,253 @@ fn cleanup_stale_temps(root: &Path, stale_after: Duration) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_header_from_file_rejects_oversized_plain_and_gzip_headers_without_newline() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Plain `.jsonl` with > 64 KiB and no newline.
+        let plain = dir.path().join("oversized.jsonl");
+        std::fs::write(&plain, vec![b'a'; 256 * 1024]).unwrap();
+        let mut f = File::open(&plain).unwrap();
+        let err = read_header_from_file(&mut f, false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("64 KiB"), "{err}");
+        assert!(crate::read_checked_header(&plain).is_err());
+        assert!(crate::read_header(&plain).is_none());
+
+        // Compressed `.jsonl.gz` bomb (2 MiB of 'a' without newline) stops at the 64 KiB cap.
+        let gz = dir.path().join("oversized.jsonl.gz");
+        {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+            let chunk = vec![b'a'; 64 * 1024];
+            for _ in 0..32 {
+                enc.write_all(&chunk).unwrap();
+            }
+            std::fs::write(&gz, enc.finish().unwrap()).unwrap();
+        }
+        let mut gzf = File::open(&gz).unwrap();
+        let gz_err = read_header_from_file(&mut gzf, true).unwrap_err();
+        assert_eq!(gz_err.kind(), io::ErrorKind::InvalidData);
+        assert!(gz_err.to_string().contains("64 KiB"), "{gz_err}");
+        assert!(crate::read_checked_header(&gz).is_err());
+        assert!(crate::read_header(&gz).is_none());
+    }
+
+    #[test]
+    fn read_header_from_file_accepts_exact_64kib_and_rejects_64kib_plus_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = format!("{{\"type\":\"session\",\"version\":{},\"pad\":\"", crate::CURRENT_VERSION);
+        let suffix = "\"}\n";
+        let exact_pad_len = MAX_HEADER_LINE_BYTES - prefix.len() - suffix.len();
+        let exact_line = format!("{prefix}{}{suffix}", "x".repeat(exact_pad_len));
+        assert_eq!(exact_line.len(), MAX_HEADER_LINE_BYTES);
+
+        let too_long_line = format!("{prefix}{}{suffix}", "x".repeat(exact_pad_len + 1));
+        assert_eq!(too_long_line.len(), MAX_HEADER_LINE_BYTES + 1);
+
+        let plain_ok = dir.path().join("exact.jsonl");
+        std::fs::write(&plain_ok, &exact_line).unwrap();
+        assert_eq!(read_header_from_file(&mut File::open(&plain_ok).unwrap(), false).unwrap(), exact_line);
+        assert!(crate::read_checked_header(&plain_ok).is_ok());
+
+        let gz_ok = dir.path().join("exact.jsonl.gz");
+        {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(exact_line.as_bytes()).unwrap();
+            std::fs::write(&gz_ok, enc.finish().unwrap()).unwrap();
+        }
+        assert_eq!(read_header_from_file(&mut File::open(&gz_ok).unwrap(), true).unwrap(), exact_line);
+        assert!(crate::read_checked_header(&gz_ok).is_ok());
+
+        let plain_bad = dir.path().join("over1.jsonl");
+        std::fs::write(&plain_bad, &too_long_line).unwrap();
+        assert_eq!(
+            read_header_from_file(&mut File::open(&plain_bad).unwrap(), false).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let gz_bad = dir.path().join("over1.jsonl.gz");
+        {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(too_long_line.as_bytes()).unwrap();
+            std::fs::write(&gz_bad, enc.finish().unwrap()).unwrap();
+        }
+        assert_eq!(
+            read_header_from_file(&mut File::open(&gz_bad).unwrap(), true).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn append_batch_rejects_oversized_header_without_writing_and_allows_exact_64kib() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let over_path = dir.path().join("over-70k.jsonl");
+        let mut writer = crate::SessionFile::create_new(&over_path).unwrap();
+        let err = writer
+            .append_batch(
+                &[
+                    serde_json::json!({
+                        "type": "session",
+                        "version": crate::CURRENT_VERSION,
+                        "session_id": "s-over",
+                        "meta": { "blob": "x".repeat(70 * 1024) },
+                    }),
+                    serde_json::json!({ "type": "state", "state": "running", "created_at_ms": 1 }),
+                ],
+                true,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(crate::INVALID_RECORD) && err.contains("65536"), "{err}");
+        assert_eq!(std::fs::metadata(&over_path).unwrap().len(), 0, "rejected header must write zero bytes");
+        drop(writer);
+        assert!(crate::read_checked_header(&over_path).is_err());
+        assert!(crate::SessionFile::open_existing(&over_path, None).is_err());
+
+        // Exact 64 KiB boundary (including trailing '\n') succeeds for both write and read_checked_header.
+        let exact_path = dir.path().join("exact-64k.jsonl");
+        let base_header = serde_json::json!({
+            "type": "session",
+            "version": crate::CURRENT_VERSION,
+            "session_id": "s-exact",
+            "pad": "",
+        });
+        let base_len = serde_json::to_string(&base_header).unwrap().len() + 1;
+        let pad_len = MAX_HEADER_LINE_BYTES - base_len;
+        let exact_header = serde_json::json!({
+            "type": "session",
+            "version": crate::CURRENT_VERSION,
+            "session_id": "s-exact",
+            "pad": "p".repeat(pad_len),
+        });
+        assert_eq!(serde_json::to_string(&exact_header).unwrap().len() + 1, MAX_HEADER_LINE_BYTES);
+
+        let mut ok_writer = crate::SessionFile::create_new(&exact_path).unwrap();
+        ok_writer
+            .append_batch(
+                &[exact_header, serde_json::json!({ "type": "state", "state": "running", "created_at_ms": 2 })],
+                true,
+            )
+            .unwrap();
+        drop(ok_writer);
+        assert_eq!(crate::read_checked_header(&exact_path).unwrap()["session_id"], "s-exact");
+        assert!(crate::SessionFile::open_existing(&exact_path, None).is_ok());
+
+        // Exact + 1 byte fails before writing any bytes.
+        let over1_path = dir.path().join("over-64k-plus-1.jsonl");
+        let over1_header = serde_json::json!({
+            "type": "session",
+            "version": crate::CURRENT_VERSION,
+            "session_id": "s-over1",
+            "pad": "p".repeat(pad_len + 1),
+        });
+        assert_eq!(serde_json::to_string(&over1_header).unwrap().len() + 1, MAX_HEADER_LINE_BYTES + 1);
+        let mut over1_writer = crate::SessionFile::create_new(&over1_path).unwrap();
+        assert!(over1_writer.append_batch(&[over1_header], true).is_err());
+        assert_eq!(std::fs::metadata(&over1_path).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn existing_oversized_header_under_8mib_remains_reopenable_while_checked_header_stays_64kib() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let header = serde_json::json!({
+            "type": "session",
+            "version": crate::CURRENT_VERSION,
+            "session_id": "legacy-70k",
+            "meta": { "blob": "m".repeat(70 * 1024) },
+        });
+        let msg = serde_json::json!({
+            "type": "message",
+            "entry_id": "m1",
+            "message": { "role": "user", "content": "kept" },
+        });
+        let content = format!("{header}\n{msg}\n");
+
+        // 1. Pre-existing plain `.jsonl` with 70 KiB header.
+        let plain = dir.path().join("legacy-70k.jsonl");
+        std::fs::write(&plain, &content).unwrap();
+        assert!(crate::read_checked_header(&plain).is_err(), "discovery header read must remain capped at 64 KiB");
+        assert!(crate::read_header(&plain).is_none(), "untrusted read_header must remain capped at 64 KiB");
+        assert_eq!(crate::check_file(&plain).unwrap(), 0);
+        assert_eq!(crate::read_fork_snapshot(&plain, Some("legacy-70k")).unwrap().len(), 2);
+
+        let mut reopened = crate::SessionFile::open_existing(&plain, None).unwrap();
+        reopened.append(&serde_json::json!({"type": "name", "name": "reopened"}), true).unwrap();
+        drop(reopened);
+        assert_eq!(crate::read_entries(&plain).unwrap().len(), 3);
+
+        // 2. Pre-existing compressed `.jsonl.gz` with 70 KiB header.
+        let gz_plain = dir.path().join("legacy-70k-gz.jsonl");
+        let gz = compressed_path(&gz_plain);
+        {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(content.as_bytes()).unwrap();
+            std::fs::write(&gz, enc.finish().unwrap()).unwrap();
+        }
+        assert!(crate::read_checked_header(&gz).is_err(), "gzip discovery header read must stay capped at 64 KiB");
+        assert!(crate::read_header(&gz).is_none(), "gzip read_header must stay capped at 64 KiB");
+        assert_eq!(crate::read_fork_snapshot(&gz, Some("legacy-70k")).unwrap().len(), 2);
+
+        let mut reopened_gz = crate::SessionFile::open_existing(&gz, None).unwrap();
+        reopened_gz.append(&serde_json::json!({"type": "name", "name": "reopened-gz"}), true).unwrap();
+        drop(reopened_gz);
+        assert_eq!(crate::read_entries(&gz_plain).unwrap().len(), 3);
+
+        // 3. Reopen path remains strictly bounded at MAX_REOPEN_HEADER_LINE_BYTES (8 MiB).
+        let over_8mib = dir.path().join("over-8mib.jsonl");
+        {
+            let mut f = File::create(&over_8mib).unwrap();
+            f.write_all(b"{\"type\":\"session\",\"version\":3,\"pad\":\"").unwrap();
+            f.write_all(&vec![b'z'; MAX_REOPEN_HEADER_LINE_BYTES]).unwrap();
+            f.write_all(b"\"}\n").unwrap();
+        }
+        assert!(crate::SessionFile::open_existing(&over_8mib, None).is_err());
+    }
+
+    #[test]
+    fn check_header_rejects_malformed_run_id_and_allows_absent_or_nonempty_string() {
+        let dir = tempfile::tempdir().unwrap();
+        for (idx, bad) in [
+            serde_json::json!(42),
+            serde_json::json!(false),
+            serde_json::json!(""),
+            serde_json::Value::Null,
+            serde_json::json!([]),
+            serde_json::json!({ "nested": "run" }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let header = serde_json::json!({
+                "type": "session",
+                "version": crate::CURRENT_VERSION,
+                "session_id": format!("bad-{idx}"),
+                "run_id": bad,
+            });
+            assert!(crate::check_header(&header).is_err(), "malformed run_id must fail: {header}");
+            let path = dir.path().join(format!("bad-{idx}.jsonl"));
+            std::fs::write(&path, format!("{header}\n")).unwrap();
+            assert!(crate::read_checked_header(&path).is_err(), "read_checked_header must reject {header}");
+        }
+
+        for good in [
+            serde_json::json!({ "type": "session", "version": crate::CURRENT_VERSION, "session_id": "absent" }),
+            serde_json::json!({
+                "type": "session",
+                "version": crate::CURRENT_VERSION,
+                "session_id": "present",
+                "run_id": "run-ok"
+            }),
+        ] {
+            assert!(crate::check_header(&good).is_ok(), "valid header must pass: {good}");
+        }
+    }
 }

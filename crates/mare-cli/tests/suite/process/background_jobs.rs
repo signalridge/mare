@@ -790,3 +790,370 @@ async fn elevated_bash_with_stdin_or_tty_refuses_persistent_job_creation() {
     })
     .await
 }
+
+/// Regression for #789 (jobs): `mare.reload()` (`/reload`) must preserve live running background
+/// jobs instead of killing them with SIGKILL on plugin unload and reporting `"stopped when mare
+/// exited"` on the next turn.
+#[tokio::test]
+async fn reload_preserves_running_background_jobs_and_delivers_completion() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .faux(json!([
+                { "text": "seeded" },
+                {
+                    "tool_calls": [{
+                        "name": "bash",
+                        "arguments": {
+                            "description": "slow job across reload",
+                            "command": "if [ ! -f .ran_once ]; then touch .ran_once; sleep 2.5; echo JOB_SURVIVED_RELOAD; fi",
+                            "run_in_background": true
+                        }
+                    }]
+                },
+                { "text": "job-started" },
+                { "text": "noted-completion" },
+                { "text": "ok-after-reload" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+
+        let report_raw: String = eval(
+            &h,
+            r#"
+            S:create()
+            local r0 = A:wait(A:prompt("seed session").turn_id)
+            assert(not r0.error and S:info().path ~= nil)
+
+            local r_start = A:wait(A:prompt("start slow job").turn_id)
+            assert(not r_start.error, "start job prompt failed: " .. tostring(r_start.error))
+            local J0 = C.cordis:get("jobs")
+            local list0 = J0:list()
+            local jid = list0 and list0.data and list0.data[1] and list0.data[1].job_id
+            assert(jid, "expected running job in jobs list")
+            assert(J0:get(jid).status == "running", "job must start running")
+
+            mare.reload()
+            C.cordis:get("kernel"):reload_barrier()
+
+            local J = C.cordis:get("jobs")
+            local S1 = C.cordis:get("session")
+            local A1 = C.cordis:get("agent")
+            local immediate = J:get(jid)
+            local immediate_status = immediate and immediate.status or "nil"
+
+            -- Wait for job completion and wake-up notification delivery after reload.
+            for _ = 1, 150 do
+                local msgs = A1:list_messages().data
+                local found_notice = false
+                for _, m in ipairs(msgs) do
+                    local s = mare.json.encode(m.content or {})
+                    if m.notification and s:find("JOB_SURVIVED_RELOAD", 1, true) then
+                        found_notice = true
+                    end
+                end
+                if found_notice and not A1:get().busy and (J:get(jid) or {}).status == "completed" then
+                    break
+                end
+                mare.task.sleep(30)
+            end
+
+            local reqs = {}
+            local unsub = C.cordis:on("request/build", function(req)
+                reqs[#reqs + 1] = mare.json.encode(req.messages or {})
+            end)
+            local r1 = A1:wait(A1:prompt("Reply OK").turn_id)
+            unsub()
+            assert(not r1.error, "prompt failed: " .. tostring(r1.error))
+
+            local end_status = ""
+            for _, r in ipairs(require("mare_lib").all_records(S1, "job") or {}) do
+                if r.job_id == jid and r.event == "end" then
+                    end_status = tostring(r.status)
+                end
+            end
+
+            return mare.json.encode({
+                immediate_status = immediate_status,
+                final_status = (J:get(jid) or {}).status or "nil",
+                end_status = end_status,
+                next_request = table.concat(reqs, "\n"),
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let report: serde_json::Value = serde_json::from_str(&report_raw).unwrap();
+        assert_eq!(
+            report["immediate_status"], "running",
+            "background job must keep running across mare.reload(): {report}"
+        );
+        assert_eq!(report["final_status"], "completed", "{report}");
+        assert_eq!(report["end_status"], "completed", "{report}");
+        let req = report["next_request"].as_str().unwrap_or("");
+        assert!(
+            req.contains("JOB_SURVIVED_RELOAD"),
+            "job completion notification missing from post-reload request:\n{req}"
+        );
+        assert!(
+            !req.contains("stopped when mare exited") && !req.contains("start them again"),
+            "job reload must not produce exit/restart warning:\n{req}"
+        );
+    })
+    .await
+}
+
+/// Regression for #789: disabling `jobs` across `/reload` (`reload_config`) must not leave
+/// retained background job processes alive as orphans without their registry.
+#[cfg(unix)]
+#[tokio::test]
+async fn disabling_jobs_across_reload_terminates_running_background_process() {
+    fn pid_gone(pid: i32) -> bool {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+    }
+
+    fn find_marker_pids(marker: &str) -> Vec<i32> {
+        let mut pids = Vec::new();
+        let Ok(entries) = std::fs::read_dir("/proc") else { return pids };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Ok(pid) = name.parse::<i32>() else { continue };
+            if pid_gone(pid) {
+                continue;
+            }
+            if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
+                && cmdline.windows(marker.len()).any(|w| w == marker.as_bytes())
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("jobs", { enabled = true })"#).unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+
+        let marker = format!("MARE_BG_RELOAD_789_{}", std::process::id());
+        let started = call_tool(
+            &h,
+            "bash",
+            json!({
+                "description": "long job before jobs disable",
+                "command": format!("sh -c 'echo READY_789; sleep 60; true' _ {marker}"),
+                "run_in_background": true
+            }),
+        )
+        .await;
+        let jid = job_id(&content(&started));
+
+        wait_until(WAIT_SECS, "background job emits READY_789", || {
+            let hc = h.clone();
+            let jid = jid.clone();
+            async move {
+                let out = call_tool(&hc, "job_output", json!({ "job_id": jid })).await;
+                content(&out).contains("READY_789")
+            }
+        })
+        .await;
+
+        let pids = find_marker_pids(&marker);
+        assert!(!pids.is_empty(), "expected live host process for marker {marker}");
+
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), r#"mare.plugin("jobs", { enabled = false })"#).unwrap();
+        h.reload_config().await.unwrap();
+
+        let (active, disabled): (bool, bool) =
+            eval(&h, "local s = mare.plugins.status('jobs') return s.active, s.disabled").await;
+        assert_eq!((active, disabled), (false, true), "jobs plugin must be inactive and disabled after reload");
+
+        wait_until(WAIT_SECS, "orphaned background process terminates after jobs disabled", || {
+            let pids = pids.clone();
+            async move { pids.into_iter().all(pid_gone) }
+        })
+        .await;
+        assert!(
+            pids.iter().copied().all(pid_gone),
+            "background processes {pids:?} survived disabling jobs across reload"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: aborting/dropping a reload future mid-way after `jobs` retains handles must still
+/// terminate those unclaimed background processes via `RetainedJobsCleanupGuard`.
+#[cfg(unix)]
+#[tokio::test]
+async fn aborting_reload_after_jobs_retains_handles_terminates_unclaimed_process() {
+    fn pid_gone(pid: i32) -> bool {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+    }
+
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.plugin(\"jobs\", { enabled = true })\nmare.plugin(\"permissions\", { enabled = false })\nmare.plugin(\"reload_blocker\", { step = 1 })\n",
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/reload_blocker.lua"),
+            r#"
+            return {
+                name = "reload_blocker",
+                config_schema = {
+                    step = { type = "integer", default = 1 },
+                },
+                apply = function(_ctx, cfg)
+                    if cfg.step == 2 then
+                        while mare.plugins.status("jobs").active do
+                            mare.task.sleep(5)
+                        end
+                        mare._w8_entered:cancel()
+                        mare._w8_gate:wait()
+                    end
+                end,
+            }
+            "#,
+        )
+        .unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+        eval::<()>(&h, "mare._w8_entered = mare.task.token(); mare._w8_gate = mare.task.token()").await;
+
+        let hb_path = env.cwd.join("abort-reload-heartbeat.txt");
+        let hb_shell = hb_path.to_string_lossy().replace('\'', "'\\''");
+        let started = call_tool(
+            &h,
+            "bash",
+            json!({
+                "description": "long job before aborted reload",
+                "command": format!(
+                    "sh -c 'echo \"PID=$$ READY_ABORT_W8\"; while :; do printf \"hb\\n\" >> '\''{hb_shell}'\''; sleep 0.05; done'"
+                ),
+                "run_in_background": true
+            }),
+        )
+        .await;
+        assert!(started["is_error"] != true, "bash start failed: {started}");
+        let jid = job_id(&content(&started));
+
+        let count_hb_lines = |p: &std::path::Path| -> usize {
+            std::fs::read_to_string(p).map(|s| s.lines().count()).unwrap_or(0)
+        };
+
+        let observed_pid = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        wait_until(WAIT_SECS, "background job emits PID and READY_ABORT_W8", || {
+            let hc = h.clone();
+            let jid = jid.clone();
+            let observed_pid = observed_pid.clone();
+            let hb_path = hb_path.clone();
+            async move {
+                let out = call_tool(&hc, "job_output", json!({ "job_id": jid })).await;
+                let text = content(&out);
+                if text.contains("READY_ABORT_W8")
+                    && count_hb_lines(&hb_path) >= 1
+                    && let Some(pid_str) = text
+                        .split_whitespace()
+                        .find_map(|tok| tok.strip_prefix("PID="))
+                        .and_then(|s| s.parse::<i32>().ok())
+                {
+                    observed_pid.store(pid_str, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+                false
+            }
+        })
+        .await;
+
+        let pid = observed_pid.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(pid > 0 && !pid_gone(pid), "expected live background process for pid {pid}");
+        let gen_before = h.kernel.reload_generation();
+
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.plugin(\"jobs\", { enabled = false })\nmare.plugin(\"permissions\", { enabled = false })\nmare.plugin(\"reload_blocker\", { step = 2 })\n",
+        )
+        .unwrap();
+        let h_rel = h.clone();
+        let mut reload_task = tokio::task::spawn_local(async move { h_rel.reload_all().await });
+        tokio::select! {
+            res = tokio::time::timeout(
+                std::time::Duration::from_secs(WAIT_SECS),
+                eval::<()>(&h, "mare._w8_entered:wait()"),
+            ) => {
+                res.expect("timed out waiting for reload_blocker during reload_all");
+            }
+            rel_res = &mut reload_task => {
+                panic!("reload_all exited before reaching reload_blocker: {rel_res:?}");
+            }
+        }
+        assert!(!pid_gone(pid), "retained background job {pid} should remain alive while reload is mid-flight");
+
+        // Confirm `jobs` disposal already completed (`jobs.active == false`), the retained handle
+        // holds `jid` under the exact in-flight reload generation, and the process keeps advancing
+        // its heartbeat file rather than sitting mid-SIGTERM/SIGKILL.
+        let jobs_active: bool = eval(&h, "return mare.plugins.status('jobs').active").await;
+        assert!(!jobs_active, "expected jobs plugin to be inactive after disposal");
+        let in_flight_gen = h.kernel.reload_generation();
+        assert!(
+            in_flight_gen > gen_before,
+            "expected reload_generation to advance during in-flight reload (before={gen_before}, now={in_flight_gen})"
+        );
+        let (retained_gen, retained_ids) = mare_binding::job::retained_jobs_for_test(h.lua())
+            .expect("expected retained job handles while reload is paused after jobs disposal");
+        assert_eq!(
+            retained_gen, in_flight_gen,
+            "retained job handle generation {retained_gen} must equal in-flight reload generation {in_flight_gen}"
+        );
+        assert!(
+            retained_ids.contains(&jid),
+            "expected retained handles {retained_ids:?} to contain job {jid}"
+        );
+        let lines_after_disposal = count_hb_lines(&hb_path);
+        wait_until(WAIT_SECS, "retained background job keeps emitting heartbeats after jobs disposal", || {
+            let hb_path = hb_path.clone();
+            async move { !pid_gone(pid) && count_hb_lines(&hb_path) >= lines_after_disposal + 3 }
+        })
+        .await;
+        assert!(!pid_gone(pid), "retained background job {pid} died before reload abort");
+
+        // Abort the reload future mid-way after `jobs` relinquished & retained handles.
+        reload_task.abort();
+        let _ = (&mut reload_task).await;
+        assert!(
+            mare_binding::job::retained_jobs_for_test(h.lua()).is_none(),
+            "expected retained handles to be dropped after aborted reload"
+        );
+
+        wait_until(
+            WAIT_SECS,
+            "unclaimed retained background process terminates on aborted reload drop",
+            || async move { pid_gone(pid) },
+        )
+        .await;
+        assert!(pid_gone(pid), "background process {pid} survived aborted reload");
+
+        h.shutdown().await;
+    })
+    .await;
+}

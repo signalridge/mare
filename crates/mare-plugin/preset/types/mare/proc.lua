@@ -14,6 +14,7 @@
 ---@field cancelled boolean|nil (wait only)
 ---@field stop_unconfirmed? boolean (wait with timeout/cancel only)
 ---@field background_left? boolean (wait only: shell exited while descendants hold output pipe)
+---@field spill_incomplete? boolean
 
 --- A process started with mare.proc.start: output lives in a bounded ring buffer in Rust.
 ---@class (exact) mare.ShellConfig
@@ -74,7 +75,7 @@ function Job:status() end
 --- New output since the last read (moves the cursor). `dropped`: bytes pushed out of the ring
 --- before they were read; `done`: the process exited and everything was read.
 ---@param opts? {max_bytes?: integer, stream?: "stdout"|"stderr"}
----@return {text: string, dropped: integer, offset: integer, done: boolean}
+---@return {text: string, dropped: integer, offset: integer, done: boolean, spill_incomplete?: boolean}
 function Job:read(opts) end
 --- Output from an absolute offset; does not move the cursor.
 ---@param offset integer
@@ -230,7 +231,7 @@ function mare.proc.spawn(opts) end
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, env_include?: string[], env_exclude?: string[], input?: string, timeout_ms?: number, kill_grace_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec, spill?: string, spill_prefix?: string} `spill`: a file that receives the complete output; with `spill_prefix` it must be the caller's spill file `<state>/spill/<prefix>-*.log` (exempt from writable roots, never from deny_read), without it any path the write policy allows
 --- `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not
 --- start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command.
----@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, background_left?: boolean, background_job?: mare.Job, dropped: integer, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
+---@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, background_left?: boolean, background_job?: mare.Job, dropped: integer, spill_incomplete?: boolean, spill_unfinished?: boolean, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
 function mare.proc.run(opts) end
 ---@class mare.ProcManager
 local ProcManager = {}
@@ -361,6 +362,17 @@ function mare.proc.sandbox.capabilities(cwd) end
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], clear_env?: boolean, stdin?: boolean, input?: string, tty?: boolean, cols?: integer, rows?: integer, on_policy_change?: "fence"|"stop", sandbox?: mare.SandboxSpec, buffer_bytes?: integer, spill?: string, spill_prefix?: string} `input`: written to stdin, then stdin is closed (or written to the PTY when `tty = true`); `on_policy_change`: `"fence"` (default, blocks sandbox policy changes with `PTY_POLICY_BUSY` while alive) or `"stop"` (stops the job when sandbox policy changes)
 ---@return mare.Job
 function mare.proc.start(opts) end
+--- Retain live `mare.Job` handles in the host Lua VM across a `/reload` of the given generation.
+---@param generation integer
+---@param jobs table<string, mare.Job>
+function mare.proc.retain_jobs(generation, jobs) end
+--- Retrieve and clear `mare.Job` handles retained for `generation`.
+---@param generation integer
+---@return table<string, mare.Job>
+function mare.proc.take_retained_jobs(generation) end
+--- Drop and terminate any retained `mare.Job` handles up to `generation` (or all when omitted) left unclaimed after reload.
+---@param generation? integer
+function mare.proc.drop_unclaimed_retained_jobs(generation) end
 ---@param url string
 function mare.proc.open(url) end
 --- The absolute path of an executable, or nil; starts no process (Neovim `exepath()`). A bare

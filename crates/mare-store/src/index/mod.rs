@@ -41,7 +41,7 @@ use checkpoint::{checkpoint_anchor_matches, same_source_generation};
 pub use query::{Kinds, Query, scan_list, scan_list_with_unsupported};
 #[cfg(test)]
 use reconcile::OPEN;
-pub use reconcile::{Reconciled, Shared, close_idle, must_report_error, ready, reconcile, shared};
+pub use reconcile::{Reconciled, Shared, close_idle, must_report_error, peek_open_stamp, ready, reconcile, shared};
 pub use scan::{Row, git_branch, norm, one_line as normalize_title, project_root, session_files};
 pub use schema::Status;
 use schema::{COLS, OpenError, by_path, connect, kv_get, kv_set, next_seq, remove_index, row_of, set_aside, write_row};
@@ -321,7 +321,7 @@ impl Index {
         let mut had_error = false;
         for path in candidates {
             let resolved = crate::compression::resolve_read_path(Path::new(&path));
-            match scan::read_header_snapshot(resolved.as_ref()) {
+            match scan::read_reopen_header_snapshot(resolved.as_ref()) {
                 Ok((header, _, _)) => {
                     if header.get("origin").and_then(|v| v.as_str()) == Some("subagent") {
                         subagent_paths.push(path);

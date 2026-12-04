@@ -85,7 +85,7 @@ return function(D, args)
 			if act == "login" and tostring(res):find("OAuth login cancelled", 1, true) then
 				return
 			end
-			mare.ui.notify(("MCP %s %s: %s"):format(act, sname, lib.sanitize_label(res)), "error")
+			mare.ui.notify(("MCP %s %s: %s"):format(act, sname, lib.sanitize_label(lib.clean_error(res))), "error")
 		elseif act == "logout" then
 			mare.ui.notify(res and ("Forgot the MCP tokens for " .. sname) or ("No stored MCP tokens for " .. sname))
 		elseif res == false then

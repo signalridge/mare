@@ -84,6 +84,23 @@ end
 function M.create(ctx)
 	local cordis = require("cordis")
 	local mare_lib = require("mare_lib")
+	local await_by_co = setmetatable({}, { __mode = "k" })
+
+	local function with_command_await(flag, fn)
+		local co = coroutine.running()
+		if not co then
+			return fn()
+		end
+		local prev = await_by_co[co]
+		await_by_co[co] = flag == true
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				await_by_co[co] = prev
+			end,
+		})
+		return fn()
+	end
+
 	-- name -> stack of definitions; disposing an override restores the previous command
 	local stacks = {}
 	local registry = setmetatable({}, {
@@ -317,7 +334,10 @@ function M.create(ctx)
 			end
 			error({ code = "commands.command_unavailable", message = why }, 0)
 		end
-		local ok, res, extra = pcall(target.run, args, input)
+		local await_async = not return_outcome and coroutine.isyieldable()
+		local ok, res, extra = with_command_await(await_async, function()
+			return pcall(target.run, args, input)
+		end)
 		if return_outcome then
 			if not ok then
 				local msg = "/" .. name .. ": " .. avail.format_error(res)
@@ -327,6 +347,11 @@ function M.create(ctx)
 			return true, avail.normalize_result(res, extra)
 		end
 		return avail.settle_contract(name, ok, res, extra, notify)
+	end
+
+	function Commands:awaiting_async()
+		local co = coroutine.running()
+		return co ~= nil and await_by_co[co] == true
 	end
 
 	function Commands:run(line, input, opts)

@@ -418,3 +418,938 @@ fn json_projector_and_byte_stream_cover_edge_branches() {
     part.extend_from_slice(&bs_boundary.finish());
     assert_eq!(part, b"\xff\xe4\xb8\xad12345678901234567890");
 }
+
+#[test]
+fn child_inherits_parent_projections_read_only_and_chains_to_grandchild() {
+    let parent = Lua::new();
+    let p_mare = parent.create_table().unwrap();
+    install(&parent, &p_mare).unwrap();
+    parent.globals().set("mare", p_mare).unwrap();
+    let reference: String = parent
+        .load("KEEP_PARENT = mare.projection.register('FAKE_inherited_secret'); return KEEP_PARENT.reference")
+        .eval()
+        .unwrap();
+
+    let snap = snapshot_for_child(&parent).unwrap();
+    assert!(!snap.is_empty());
+
+    let child = Lua::new();
+    let c_mare = child.create_table().unwrap();
+    install(&child, &c_mare).unwrap();
+    child.globals().set("mare", c_mare).unwrap();
+    inherit_into(&child, &snap).unwrap();
+
+    let projected: String = child.load("return mare.projection.project('val=FAKE_inherited_secret')").eval().unwrap();
+    assert_eq!(projected, format!("val={reference}"));
+    let active: bool = child.load("return mare.projection.active()").eval().unwrap();
+    assert!(active);
+    assert!(restore_json(&child, serde_json::json!({ "value": reference }), 1).is_err());
+
+    // Nested grandchild still inherits the parent's projection from the child VM.
+    let grandchild_snap = snapshot_for_child(&child).unwrap();
+    let grandchild = Lua::new();
+    let g_mare = grandchild.create_table().unwrap();
+    install(&grandchild, &g_mare).unwrap();
+    grandchild.globals().set("mare", g_mare).unwrap();
+    inherit_into(&grandchild, &grandchild_snap).unwrap();
+    let g_projected: String =
+        grandchild.load("return mare.projection.project('val=FAKE_inherited_secret')").eval().unwrap();
+    assert_eq!(g_projected, format!("val={reference}"));
+    assert!(restore_json(&grandchild, serde_json::json!({ "value": reference }), 1).is_err());
+}
+
+#[test]
+fn schema_message_preserves_mare_error_metatable_and_validates_projected_keys() {
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    // Even when the registry is empty, fabricated [[mare-value:...]] keys must be rejected.
+    lua.load(
+        r#"
+        local p = mare.projection
+        local fabricated = "[[mare-value:00000000-0000-0000-0000-000000000000]]"
+        local ok_top, err_top = pcall(p.project, { role = "user", [fabricated] = "v" }, { schema = "message" })
+        assert(not ok_top and tostring(err_top):find("PROJECTION_INVALID", 1, true), tostring(err_top))
+        local ok_nested, err_nested = pcall(p.project, {
+            role = "user",
+            content = { { type = "tool_call", id = "1", name = "t", arguments = { nested = { [fabricated] = "v" } } } },
+        }, { schema = "message" })
+        assert(not ok_nested and tostring(err_nested):find("PROJECTION_INVALID", 1, true), tostring(err_nested))
+        local ok_bad_schema, err_bad_schema = pcall(p.project, {}, { schema = "unknown_schema" })
+        assert(not ok_bad_schema and tostring(err_bad_schema):find("PROJECTION_INVALID", 1, true), tostring(err_bad_schema))
+        local ok_bad_type, err_bad_type = pcall(p.project, {}, { schema = 123 })
+        assert(not ok_bad_type and tostring(err_bad_type):find("PROJECTION_INVALID", 1, true), tostring(err_bad_type))
+        "#,
+    )
+    .exec()
+    .unwrap();
+
+    // Register secrets matching mare.Error keys ("code", "message") plus payload secrets.
+    let (err_val, sec_ref): (Value, String) = lua
+        .load(
+            r#"
+            _G.L_CODE = mare.projection.register("code")
+            _G.L_MSG = mare.projection.register("message")
+            _G.L_SEC = mare.projection.register("SECRET_ERR_TOKEN")
+            _G.L_KEY = mare.projection.register("SECRET_MAP_KEY")
+            return _G.L_SEC, _G.L_KEY.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+    let _ = err_val;
+    let mare_err = mare_shared::lua_error::error_value(
+        &lua,
+        "denied",
+        "cannot access SECRET_ERR_TOKEN",
+        Value::Table({
+            let data = lua.create_table().unwrap();
+            data.set("detail", "SECRET_ERR_TOKEN").unwrap();
+            data
+        }),
+    )
+    .unwrap();
+    lua.globals().set("mare_err", mare_err).unwrap();
+
+    lua.load(format!(
+        r#"
+            local p = mare.projection
+            local proj_err = p.project(mare_err, {{ schema = "message" }})
+            assert(getmetatable(proj_err) == getmetatable(mare_err), "mare.Error metatable must be preserved")
+            local rendered = tostring(proj_err)
+            assert(not rendered:find("SECRET_ERR_TOKEN", 1, true), "secret leaked in tostring: " .. rendered)
+            assert(rendered == ("denied: cannot access " .. _G.L_SEC.reference), "unexpected tostring: " .. rendered)
+            assert(proj_err.data.detail == _G.L_SEC.reference)
+
+            local msg_ok = p.project({{
+                role = "custom",
+                custom_type = "note",
+                content = {{
+                    {{
+                        type = "tool_call",
+                        id = "c1",
+                        name = "tool",
+                        arguments = {{
+                            nested = {{
+                                [{sec_ref:?}] = "SECRET_MAP_KEY",
+                                ["prefix_" .. {sec_ref:?} .. "_suffix"] = "ok",
+                            }},
+                            arr = {{ {{ [{sec_ref:?}] = "SECRET_ERR_TOKEN" }} }},
+                        }},
+                    }},
+                }},
+            }}, {{ schema = "message" }})
+            assert(msg_ok.role == "custom")
+            assert(msg_ok.content[1].arguments.nested[{sec_ref:?}] == {sec_ref:?})
+            assert(msg_ok.content[1].arguments.arr[1][{sec_ref:?}] == _G.L_SEC.reference)
+
+            -- Fabricated reference must be rejected even when other secrets are registered.
+            local fabricated = "[[mare-value:00000000-0000-0000-0000-000000000000]]"
+            local ok_fab_nested = pcall(p.project, {{
+                role = "user",
+                content = {{ {{ type = "tool_call", id = "c2", name = "t", arguments = {{ nested = {{ [fabricated] = 1 }} }} }} }},
+            }}, {{ schema = "message" }})
+            assert(not ok_fab_nested, "fabricated ref inside arguments.nested must be rejected")
+
+            local ok_fab_top = pcall(p.project, {{ role = "user", [fabricated] = 1 }}, {{ schema = "message" }})
+            assert(not ok_fab_top, "fabricated ref at top-level message must be rejected")
+
+            -- Key combining valid ref with unprojected secret must also be rejected.
+            local ok_mixed = pcall(p.project, {{
+                role = "user",
+                content = {{ {{ type = "tool_call", id = "c3", name = "t", arguments = {{ nested = {{ ["SECRET_MAP_KEY_" .. {sec_ref:?}] = 1 }} }} }} }},
+            }}, {{ schema = "message" }})
+            assert(not ok_mixed, "unprojected secret segment in projected key must be rejected")
+
+            -- Retired tombstone references stay valid for projected keys while fabricated ones remain rejected.
+            _G.L_KEY:close()
+            local after_close = p.project({{
+                role = "user",
+                content = {{ {{ type = "tool_call", id = "c4", name = "t", arguments = {{ nested = {{ [{sec_ref:?}] = "ok" }} }} }} }},
+            }}, {{ schema = "message" }})
+            assert(after_close.content[1].arguments.nested[{sec_ref:?}] == "ok")
+            local ok_fab_after = pcall(p.project, {{
+                role = "user",
+                content = {{ {{ type = "tool_call", id = "c5", name = "t", arguments = {{ nested = {{ [fabricated] = 1 }} }} }} }},
+            }}, {{ schema = "message" }})
+            assert(not ok_fab_after)
+            "#
+        ),
+    )
+    .exec()
+    .unwrap();
+}
+
+#[test]
+fn schema_journal_entry_and_json_projector_preserve_protocol_fields_and_reject_fabricated_keys() {
+    let bare = Lua::new();
+    let empty_proj = JsonProjector::from_lua(&bare).unwrap();
+    let mut fabricated_empty = serde_json::json!({
+        "type": "custom",
+        "kind": "test/k",
+        "data": { "[[mare-value:00000000-0000-0000-0000-000000000000]]": 1 }
+    });
+    assert!(
+        empty_proj.project_journal_entry_checked(&mut fabricated_empty).is_err(),
+        "empty JsonProjector must still reject fabricated [[mare-value:...]] keys"
+    );
+
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let (ref_role, ref_custom, ref_type, ref_message, ref_payload): (String, String, String, String, String) = lua
+        .load(
+            r#"
+            _G.J_ROLE = mare.projection.register("role")
+            _G.J_CUSTOM = mare.projection.register("custom")
+            _G.J_TYPE = mare.projection.register("type")
+            _G.J_MSG = mare.projection.register("message")
+            _G.J_TEXT = mare.projection.register("text")
+            _G.J_STATE = mare.projection.register("state")
+            _G.J_RUNNING = mare.projection.register("running")
+            _G.J_PAYLOAD = mare.projection.register("SECRET_JOURNAL_VAL")
+            return _G.J_ROLE.reference, _G.J_CUSTOM.reference, _G.J_TYPE.reference, _G.J_MSG.reference, _G.J_PAYLOAD.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    lua.load(format!(
+        r#"
+            local p = mare.projection
+            local state_entry = p.project({{
+                type = "state",
+                state = "running",
+                created_at_ms = 100,
+            }}, {{ schema = "journal_entry" }})
+            assert(state_entry.type == "state" and state_entry.state == "running")
+
+            local msg_entry = p.project({{
+                type = "message",
+                entry_id = "e1",
+                created_at_ms = 200,
+                message = {{
+                    role = "custom",
+                    custom_type = "custom",
+                    content = {{
+                        {{ type = "text", text = "role custom type message SECRET_JOURNAL_VAL" }},
+                        {{ type = "tool_call", id = "tc1", name = "tool", arguments = {{ [{ref_role:?}] = "custom" }} }},
+                    }},
+                }},
+            }}, {{ schema = "journal_entry" }})
+            assert(msg_entry.type == "message")
+            assert(msg_entry.message.role == "custom")
+            assert(msg_entry.message.custom_type == {ref_custom:?})
+            assert(msg_entry.message.content[1].type == "text")
+            assert(
+                msg_entry.message.content[1].text
+                    == ({ref_role:?} .. " " .. {ref_custom:?} .. " " .. {ref_type:?} .. " " .. {ref_message:?} .. " " .. {ref_payload:?})
+            )
+            assert(msg_entry.message.content[2].arguments[{ref_role:?}] == {ref_custom:?})
+
+            -- Raw registered non-schema keys in entry.data or message.details must fail closed.
+            assert(not pcall(p.project, {{
+                type = "custom",
+                kind = "k",
+                data = {{ role = "admin" }},
+            }}, {{ schema = "journal_entry" }}))
+            assert(not pcall(p.project, {{
+                type = "custom",
+                kind = "k",
+                data = {{ ["[[mare-value:00000000-0000-0000-0000-000000000000]]"] = "v" }},
+            }}, {{ schema = "journal_entry" }}))
+            "#
+        ),
+    )
+    .exec()
+    .unwrap();
+
+    let proj = JsonProjector::from_lua(&lua).unwrap();
+    let mut json_entry = serde_json::json!({
+        "type": "message",
+        "entry_id": "e2",
+        "created_at_ms": 300,
+        "message": {
+            "role": "custom",
+            "custom_type": "custom",
+            "content": [
+                { "type": "text", "text": "hello role custom SECRET_JOURNAL_VAL" },
+                { "type": "tool_call", "id": "tc2", "name": "t", "arguments": { ref_role.clone(): "role" } }
+            ]
+        }
+    });
+    proj.project_journal_entry_checked(&mut json_entry).unwrap();
+    assert_eq!(json_entry["type"], "message");
+    assert_eq!(json_entry["message"]["role"], "custom");
+    assert_eq!(json_entry["message"]["custom_type"], ref_custom);
+    assert_eq!(json_entry["message"]["content"][0]["type"], "text");
+    assert_eq!(json_entry["message"]["content"][0]["text"], format!("hello {ref_role} {ref_custom} {ref_payload}"));
+    assert_eq!(json_entry["message"]["content"][1]["arguments"][&ref_role], ref_role);
+
+    let mut json_user = serde_json::json!({
+        "type": "message",
+        "entry_id": "e3",
+        "created_at_ms": 301,
+        "message": {
+            "role": "user",
+            "content": [{ "type": "text", "text": "user role custom" }]
+        }
+    });
+    proj.project_journal_entry_checked(&mut json_user).unwrap();
+    assert_eq!(json_user["message"]["role"], "user");
+    assert_eq!(json_user["message"]["content"][0]["text"], format!("user {ref_role} {ref_custom}"));
+
+    let mut bad_raw_key = serde_json::json!({
+        "type": "custom",
+        "kind": "k",
+        "data": { "role": "admin" }
+    });
+    assert!(proj.project_journal_entry_checked(&mut bad_raw_key).is_err());
+
+    let mut bad_fab_key = serde_json::json!({
+        "type": "message",
+        "message": {
+            "role": "user",
+            "content": [{ "type": "tool_call", "id": "1", "name": "t", "arguments": { "[[mare-value:00000000-0000-0000-0000-000000000000]]": 1 } }]
+        }
+    });
+    assert!(proj.project_journal_entry_checked(&mut bad_fab_key).is_err());
+}
+
+#[test]
+fn stop_reason_enum_and_record_type_scoped_journal_classifier() {
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::codec::install(&lua, &mare).unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let (ref_filtered, ref_closed, ref_started): (String, String, String) = lua
+        .load(
+            r#"
+            _G.L_FILTERED = mare.projection.register("filtered")
+            _G.L_CLOSED = mare.projection.register("closed")
+            _G.L_STARTED = mare.projection.register("started")
+            _G.L_OTHER = mare.projection.register("other")
+            _G.L_STOP = mare.projection.register("stop")
+            return _G.L_FILTERED.reference, _G.L_CLOSED.reference, _G.L_STARTED.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    lua.load(format!(
+        r#"
+        local p = mare.projection
+        for _, reason in ipairs({{ "stop", "tool_use", "length", "error", "aborted", "paused", "filtered", "other" }}) do
+            local m = p.project({{
+                role = "assistant",
+                stop_reason = reason,
+                raw_stop_reason = reason,
+                content = {{}},
+            }}, {{ schema = "message" }})
+            assert(m.stop_reason == reason, "expected stop_reason preserved: " .. tostring(m.stop_reason))
+        end
+        local custom_sr = p.project({{
+            role = "assistant",
+            stop_reason = "filtered-custom",
+            content = {{}},
+        }}, {{ schema = "message" }})
+        assert(custom_sr.stop_reason == ({ref_filtered:?} .. "-custom"))
+
+        local msg_entry = p.project({{
+            type = "message",
+            entry_id = "e-stop",
+            message = {{ role = "assistant", stop_reason = "filtered", content = {{}} }},
+        }}, {{ schema = "journal_entry" }})
+        assert(msg_entry.message.stop_reason == "filtered")
+
+        -- Scoped state preservation: state/tool_state preserve their enums; opaque/custom project them.
+        local state_rec = p.project({{ type = "state", state = "closed", created_at_ms = 1 }}, {{ schema = "journal_entry" }})
+        assert(state_rec.state == "closed")
+
+        local tool_state_rec = p.project({{
+            type = "tool_state",
+            entry_id = "ts1",
+            tool_call_id = "tc1",
+            name = "read_file",
+            state = "started",
+            side_effect = "read",
+            idempotent = true,
+            created_at_ms = 2,
+        }}, {{ schema = "journal_entry" }})
+        assert(tool_state_rec.state == "started")
+
+        local opaque_rec = p.project({{
+            type = "plugin/example",
+            entry_id = "op1",
+            state = "closed",
+        }}, {{ schema = "journal_entry" }})
+        assert(opaque_rec.type == "plugin/example")
+        assert(opaque_rec.state == {ref_closed:?}, "opaque plugin record must project state: " .. tostring(opaque_rec.state))
+
+        local custom_rec = p.project({{
+            type = "custom",
+            kind = "x",
+            state = "closed",
+        }}, {{ schema = "journal_entry" }})
+        assert(custom_rec.type == "custom")
+        assert(custom_rec.state == {ref_closed:?}, "custom record must project non-schema state: " .. tostring(custom_rec.state))
+        "#
+    ))
+    .exec()
+    .unwrap();
+
+    // Register "role" and "state" as keys: opaque plugin record must NOT get Message/State exemptions.
+    lua.load(
+        r#"
+        _G.L_ROLE_KEY = mare.projection.register("role")
+        _G.L_STATE_KEY = mare.projection.register("state")
+        assert(not pcall(mare.projection.project, {
+            type = "plugin/example",
+            state = "closed",
+        }, { schema = "journal_entry" }))
+        assert(not pcall(mare.projection.project, {
+            type = "plugin/example",
+            message = { role = "user" },
+        }, { schema = "journal_entry" }))
+        assert(not pcall(mare.projection.project, {
+            type = "custom",
+            kind = "x",
+            state = "closed",
+        }, { schema = "journal_entry" }))
+        assert(mare.projection.project({
+            type = "state",
+            state = "closed",
+            created_at_ms = 10,
+        }, { schema = "journal_entry" }).state == "closed")
+        "#,
+    )
+    .exec()
+    .unwrap();
+
+    let proj = JsonProjector::from_lua(&lua).unwrap();
+    let mut opaque_json = serde_json::json!({
+        "type": "plugin/example",
+        "entry_id": "op2",
+        "payload": "closed and started"
+    });
+    proj.project_journal_entry_checked(&mut opaque_json).unwrap();
+    assert_eq!(opaque_json["payload"], format!("{ref_closed} and {ref_started}"));
+    let mut bad_opaque = serde_json::json!({
+        "type": "plugin/example",
+        "state": "closed"
+    });
+    assert!(proj.project_journal_entry_checked(&mut bad_opaque).is_err());
+}
+
+#[test]
+fn custom_class_error_strips_metatable_and_empty_content_keeps_array_shape() {
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::codec::install(&lua, &mare).unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let sec_ref: String = lua
+        .load(
+            r#"
+            _G.L_MT_SEC = mare.projection.register("SECRET_CLASS_DIAG")
+            return _G.L_MT_SEC.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    let mare_err =
+        mare_shared::lua_error::error_value(&lua, "llm.server", "bad SECRET_CLASS_DIAG", Value::Nil).unwrap();
+    lua.globals().set("real_mare_err", mare_err).unwrap();
+
+    lua.load(format!(
+        r#"
+        local p = mare.projection
+        local ErrClass = {{
+            __index = {{ message = "SECRET_CLASS_DIAG" }},
+            __tostring = function() return "class: SECRET_CLASS_DIAG" end,
+        }}
+        local thrown = setmetatable({{ code = "err" }}, ErrClass)
+        local projected = p.project(thrown, {{ schema = "message" }})
+        assert(getmetatable(projected) == nil, "arbitrary metatable must be stripped under schema=message")
+        assert(projected.message == nil, "stripped table must not inherit __index.message")
+        assert(not tostring(projected):find("SECRET_CLASS_DIAG", 1, true))
+
+        -- Exact llm/projection.lua M.call pattern: normalizes custom class errors while preserving mare.Error.
+        local function projection_call(fn, ...)
+            local result = table.pack(pcall(fn, ...))
+            if not result[1] then
+                if type(result[2]) == "table" then
+                    local proj = p.project(result[2], {{ schema = "message" }})
+                    if getmetatable(result[2]) ~= nil and getmetatable(proj) == nil then
+                        local ok_s, s = pcall(tostring, result[2])
+                        error((p.project(ok_s and type(s) == "string" and s or "provider error")), 0)
+                    end
+                    error(proj, 0)
+                end
+                error((p.project(tostring(result[2]))), 0)
+            end
+            return table.unpack(result, 2, result.n)
+        end
+
+        local ok_cls, err_cls = pcall(projection_call, function()
+            error(thrown, 0)
+        end)
+        assert(not ok_cls)
+        assert(type(err_cls) == "string", "custom class error must normalize to projected string")
+        assert(err_cls == ("class: " .. {sec_ref:?}), "got: " .. tostring(err_cls))
+
+        local ok_me, err_me = pcall(projection_call, function()
+            error(real_mare_err, 0)
+        end)
+        assert(not ok_me)
+        assert(type(err_me) == "table" and getmetatable(err_me) == getmetatable(real_mare_err))
+        assert(tostring(err_me) == ("llm.server: bad " .. {sec_ref:?}))
+
+        -- Empty content/items/summary/citations keep JSON array shape while empty arguments stays an object.
+        local empty_msg = p.project({{
+            role = "assistant",
+            stop_reason = "filtered",
+            content = {{}},
+        }}, {{ schema = "message" }})
+        assert(mare.json.encode(empty_msg.content) == "[]", mare.json.encode(empty_msg))
+
+        local empty_args_msg = p.project({{
+            role = "assistant",
+            content = {{
+                {{ type = "tool_call", id = "c1", name = "noop", arguments = {{}} }},
+                {{ type = "text", text = "ok", citations = {{}} }},
+            }},
+            items = {{}},
+            summary = {{}},
+        }}, {{ schema = "message" }})
+        local encoded = mare.json.encode(empty_args_msg)
+        assert(encoded:find('"arguments":{{}}', 1, true), "arguments={{}} must stay JSON object: " .. encoded)
+        assert(encoded:find('"citations":[]', 1, true), "citations={{}} must encode as []: " .. encoded)
+        assert(encoded:find('"items":[]', 1, true), "items={{}} must encode as []: " .. encoded)
+        assert(encoded:find('"summary":[]', 1, true), "summary={{}} must encode as []: " .. encoded)
+        "#
+    ))
+    .exec()
+    .unwrap();
+}
+
+#[test]
+fn persisted_keys_allow_cross_vm_replay_and_inheritance_without_allowing_restore_or_fabrication() {
+    let vm1 = Lua::new();
+    let m1 = vm1.create_table().unwrap();
+    install(&vm1, &m1).unwrap();
+    vm1.globals().set("mare", m1).unwrap();
+    let ref_key: String =
+        vm1.load("_K = mare.projection.register('VM1_ARG_KEY_SECRET'); return _K.reference").eval().unwrap();
+
+    let vm2 = Lua::new();
+    let m2 = vm2.create_table().unwrap();
+    install(&vm2, &m2).unwrap();
+    vm2.globals().set("mare", m2).unwrap();
+    let fabricated = "[[mare-value:00000000-0000-0000-0000-000000000000]]";
+
+    // Before loading persisted keys, vm2 rejects ref_key as fabricated.
+    let before_ok: bool = vm2
+        .load(format!(
+            r#"return pcall(mare.projection.project, {{
+                role = "assistant",
+                content = {{ {{ type = "tool_call", id = "1", name = "t", arguments = {{ [{ref_key:?}] = "v" }} }} }},
+            }}, {{ schema = "message" }})"#
+        ))
+        .eval()
+        .unwrap();
+    assert!(!before_ok);
+
+    // String values and malformed tokens must NOT be recorded; only valid UUID object keys are recorded.
+    let persisted = vec![serde_json::json!({
+        "type": "message",
+        "entry_id": "m1",
+        "message": {
+            "role": "assistant",
+            "content": [
+                { "type": "text", "text": "[[mare-value:11111111-1111-4111-8111-111111111111]]" },
+                {
+                    "type": "tool_call",
+                    "id": "tc1",
+                    "name": "t",
+                    "arguments": {
+                        format!("pre_{ref_key}_post"): "ok",
+                        "[[mare-value:not-a-uuid]]": "ignored"
+                    }
+                }
+            ]
+        }
+    })];
+    record_persisted_keys(&vm2, &persisted);
+
+    // Replaying ref_key succeeds in vm2 (both Lua walker and JsonProjector), while fabricated/text-only/malformed fail.
+    vm2.load(format!(
+        r#"
+        local p = mare.projection
+        assert(not p.active(), "historical_refs alone must not mark projection active")
+        local ok_replay = p.project({{
+            role = "assistant",
+            content = {{ {{ type = "tool_call", id = "tc1", name = "t", arguments = {{ [{ref_key:?}] = "v", ["x_" .. {ref_key:?} .. "_y"] = 2 }} }} }},
+        }}, {{ schema = "message" }})
+        assert(ok_replay.content[1].arguments[{ref_key:?}] == "v")
+        assert(not pcall(p.project, {{
+            role = "assistant",
+            content = {{ {{ type = "tool_call", id = "tc2", name = "t", arguments = {{ [{fabricated:?}] = "v" }} }} }},
+        }}, {{ schema = "message" }}))
+        assert(not pcall(p.project, {{
+            role = "assistant",
+            content = {{ {{ type = "tool_call", id = "tc3", name = "t", arguments = {{ ["[[mare-value:11111111-1111-4111-8111-111111111111]]"] = "v" }} }} }},
+        }}, {{ schema = "message" }}))
+        assert(not pcall(p.project, {{
+            role = "assistant",
+            content = {{ {{ type = "tool_call", id = "tc4", name = "t", arguments = {{ ["[[mare-value:not-a-uuid]]"] = "v" }} }} }},
+        }}, {{ schema = "message" }}))
+        assert(not pcall(p.restore, {ref_key:?}, p.revision()))
+        "#
+    ))
+    .exec()
+    .unwrap();
+
+    assert!(restore_json(&vm2, serde_json::json!({ "v": ref_key }), 0).is_err());
+
+    let proj2 = JsonProjector::from_lua(&vm2).unwrap();
+    let mut replay_entry = serde_json::json!({
+        "type": "message",
+        "entry_id": "m2",
+        "message": {
+            "role": "assistant",
+            "content": [{ "type": "tool_call", "id": "tc1", "name": "t", "arguments": { ref_key.clone(): "v" } }]
+        }
+    });
+    proj2.project_journal_entry_checked(&mut replay_entry).unwrap();
+
+    // Child VM inherits historical_refs without enabling restore or active secret masking.
+    let child_snap = snapshot_for_child(&vm2).unwrap();
+    assert!(!child_snap.is_empty());
+    let child = Lua::new();
+    let mc = child.create_table().unwrap();
+    install(&child, &mc).unwrap();
+    child.globals().set("mare", mc).unwrap();
+    inherit_into(&child, &child_snap).unwrap();
+    child
+        .load(format!(
+            r#"
+            assert(not mare.projection.active())
+            local out = mare.projection.project({{
+                role = "assistant",
+                content = {{ {{ type = "tool_call", id = "tc1", name = "t", arguments = {{ [{ref_key:?}] = "v" }} }} }},
+            }}, {{ schema = "message" }})
+            assert(out.content[1].arguments[{ref_key:?}] == "v")
+            assert(not pcall(mare.projection.restore, {ref_key:?}, mare.projection.revision()))
+            "#
+        ))
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn stop_reason_scoped_to_top_level_message_and_tool_state_matches_contract() {
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::codec::install(&lua, &mare).unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let (ref_filtered, ref_provider, ref_user, ref_finished, ref_cancelled, ref_failed): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = lua
+        .load(
+            r#"
+            _G.S_FILTERED = mare.projection.register("filtered")
+            _G.S_PROVIDER = mare.projection.register("provider")
+            _G.S_USER = mare.projection.register("user")
+            _G.S_PREPARED = mare.projection.register("prepared")
+            _G.S_STARTED = mare.projection.register("started")
+            _G.S_COMPLETED = mare.projection.register("completed")
+            _G.S_FINISHED = mare.projection.register("finished")
+            _G.S_CANCELLED = mare.projection.register("cancelled")
+            _G.S_FAILED = mare.projection.register("failed")
+            return _G.S_FILTERED.reference, _G.S_PROVIDER.reference, _G.S_USER.reference,
+                _G.S_FINISHED.reference, _G.S_CANCELLED.reference, _G.S_FAILED.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    lua.load(format!(
+        r#"
+        local p = mare.projection
+
+        local msg = p.project({{
+            role = "assistant",
+            stop_reason = "filtered",
+            error_data = {{ stop_reason = "filtered" }},
+            remote = {{
+                stop_reason = "filtered",
+                items = {{ {{ type = "compaction", stop_reason = "filtered" }} }},
+            }},
+            content = {{
+                {{ type = "provider.ext", stop_reason = "filtered", role = "user" }},
+                {{
+                    type = "text",
+                    text = "ok",
+                    stop_reason = "filtered",
+                    items = {{}},
+                    citations = {{ {{ url = "https://example.test", stop_reason = "filtered" }} }},
+                }},
+            }},
+        }}, {{ schema = "message" }})
+        assert(msg.stop_reason == "filtered", "top-level stop_reason must be preserved")
+        assert(msg.error_data.stop_reason == {ref_filtered:?})
+        assert(msg.remote.stop_reason == {ref_filtered:?})
+        assert(msg.remote.items[1].type == "compaction")
+        assert(msg.remote.items[1].stop_reason == {ref_filtered:?})
+        assert(msg.content[1].type == ({ref_provider:?} .. ".ext"))
+        assert(msg.content[1].stop_reason == {ref_filtered:?})
+        assert(msg.content[1].role == {ref_user:?})
+        assert(msg.content[2].type == "text")
+        assert(msg.content[2].stop_reason == {ref_filtered:?})
+        assert(msg.content[2].citations[1].stop_reason == {ref_filtered:?})
+        assert(mare.json.encode(msg.content[2].items) == "[]")
+
+        local journal_msg = p.project({{
+            type = "message",
+            entry_id = "e-block-stop",
+            message = {{
+                role = "assistant",
+                stop_reason = "filtered",
+                content = {{ {{ type = "provider.ext", stop_reason = "filtered" }} }},
+            }},
+        }}, {{ schema = "journal_entry" }})
+        assert(journal_msg.message.stop_reason == "filtered")
+        assert(journal_msg.message.content[1].stop_reason == {ref_filtered:?})
+
+        for _, allowed in ipairs({{ "prepared", "started", "completed" }}) do
+            local rec = p.project({{
+                type = "tool_state",
+                entry_id = "ts-" .. allowed,
+                tool_call_id = "tc1",
+                name = "read_file",
+                state = allowed,
+                created_at_ms = 1,
+            }}, {{ schema = "journal_entry" }})
+            assert(rec.state == allowed, "expected tool_state preserved: " .. allowed .. " got " .. tostring(rec.state))
+        end
+
+        local expected_projected = {{
+            finished = {ref_finished:?},
+            cancelled = {ref_cancelled:?},
+            failed = {ref_failed:?},
+        }}
+        for disallowed, expected_ref in pairs(expected_projected) do
+            local rec = p.project({{
+                type = "tool_state",
+                entry_id = "ts-" .. disallowed,
+                tool_call_id = "tc1",
+                name = "read_file",
+                state = disallowed,
+                created_at_ms = 2,
+            }}, {{ schema = "journal_entry" }})
+            assert(rec.state == expected_ref, "expected non-contract tool_state projected: " .. disallowed)
+        end
+        "#
+    ))
+    .exec()
+    .unwrap();
+
+    let proj = JsonProjector::from_lua(&lua).unwrap();
+    let mut json_msg = serde_json::json!({
+        "type": "message",
+        "entry_id": "je-1",
+        "message": {
+            "role": "assistant",
+            "stop_reason": "filtered",
+            "content": [{ "type": "provider.ext", "stop_reason": "filtered" }]
+        }
+    });
+    proj.project_journal_entry_checked(&mut json_msg).unwrap();
+    assert_eq!(json_msg["message"]["stop_reason"], "filtered");
+    assert_eq!(json_msg["message"]["content"][0]["stop_reason"], ref_filtered);
+
+    for allowed in ["prepared", "started", "completed"] {
+        let mut rec = serde_json::json!({
+            "type": "tool_state",
+            "entry_id": format!("j-{allowed}"),
+            "tool_call_id": "tc1",
+            "name": "read_file",
+            "state": allowed,
+            "created_at_ms": 1
+        });
+        proj.project_journal_entry_checked(&mut rec).unwrap();
+        assert_eq!(rec["state"], allowed);
+    }
+    for (disallowed, expected_ref) in
+        [("finished", &ref_finished), ("cancelled", &ref_cancelled), ("failed", &ref_failed)]
+    {
+        let mut rec = serde_json::json!({
+            "type": "tool_state",
+            "entry_id": format!("j-{disallowed}"),
+            "tool_call_id": "tc1",
+            "name": "read_file",
+            "state": disallowed,
+            "created_at_ms": 2
+        });
+        proj.project_journal_entry_checked(&mut rec).unwrap();
+        assert_eq!(rec["state"], expected_ref.as_str());
+    }
+}
+
+#[test]
+fn compacted_remote_items_preserve_retained_message_roles_while_projecting_opaque_blocks() {
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::codec::install(&lua, &mare).unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    let (ref_user, ref_assistant, ref_filtered, ref_provider, ref_secret, ref_message): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = lua
+        .load(
+            r#"
+            _G.K_USER = mare.projection.register("user")
+            _G.K_ASST = mare.projection.register("assistant")
+            _G.K_DEV = mare.projection.register("developer")
+            _G.K_FILT = mare.projection.register("filtered")
+            _G.K_PROV = mare.projection.register("provider")
+            _G.K_SEC = mare.projection.register("COMPACT_SECRET_VAL")
+            _G.K_MSG = mare.projection.register("message")
+            return _G.K_USER.reference, _G.K_ASST.reference, _G.K_FILT.reference,
+                _G.K_PROV.reference, _G.K_SEC.reference, _G.K_MSG.reference
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    lua.load(format!(
+        r#"
+        local p = mare.projection
+        local msg = p.project({{
+            role = "user",
+            compaction = true,
+            content = {{
+                {{ type = "text", text = "summary COMPACT_SECRET_VAL" }},
+                {{ type = "provider.ext", role = "user", stop_reason = "filtered" }},
+            }},
+            remote = {{
+                provider_id = "remote-provider",
+                model_id = "remote-model",
+                items = {{
+                    {{
+                        type = "message",
+                        role = "user",
+                        content = {{
+                            {{ type = "input_text", text = "user said COMPACT_SECRET_VAL" }},
+                            {{ type = "provider.ext", role = "user", stop_reason = "filtered" }},
+                        }},
+                    }},
+                    {{
+                        type = "message",
+                        role = "assistant",
+                        status = "completed",
+                        content = {{
+                            {{ type = "output_text", text = "assistant replied COMPACT_SECRET_VAL" }},
+                        }},
+                    }},
+                    {{
+                        role = "user",
+                        content = {{
+                            {{ type = "input_text", text = "typeless COMPACT_SECRET_VAL" }},
+                        }},
+                    }},
+                    {{
+                        type = "message",
+                        role = "developer",
+                        content = {{
+                            {{ type = "input_text", text = "stale instructions" }},
+                        }},
+                    }},
+                    {{
+                        type = "compaction",
+                        encrypted_content = "ENC-COMPACT_SECRET_VAL",
+                        role = "user",
+                        stop_reason = "filtered",
+                    }},
+                    {{
+                        type = "provider.ext",
+                        role = "user",
+                        stop_reason = "filtered",
+                        content = {{ {{ type = "text", text = "opaque" }} }},
+                    }},
+                    {{
+                        role = "user",
+                        stop_reason = "filtered",
+                    }},
+                    {{
+                        type = "message",
+                        text = "non-role message-typed opaque block",
+                    }},
+                }},
+            }},
+        }}, {{ schema = "message", lossy = true }})
+
+        assert(msg.role == "user")
+        assert(msg.content[2].role == {ref_user:?}, "content block role must still be projected")
+        assert(msg.content[2].stop_reason == {ref_filtered:?})
+
+        local items = msg.remote.items
+        assert(items[1].type == "message", "retained message type='message' must be preserved")
+        assert(items[1].role == "user", "retained user role must be preserved")
+        assert(items[1].content[1].type == "input_text")
+        assert(items[1].content[1].text == ({ref_user:?} .. " said " .. {ref_secret:?}))
+        assert(items[1].content[2].type == ({ref_provider:?} .. ".ext"))
+        assert(items[1].content[2].role == {ref_user:?}, "nested opaque block role inside retained message content must be projected")
+        assert(items[1].content[2].stop_reason == {ref_filtered:?})
+
+        assert(items[2].type == "message")
+        assert(items[2].role == "assistant", "retained assistant role must be preserved")
+        assert(items[2].content[1].type == "output_text")
+        assert(items[2].content[1].text == ({ref_assistant:?} .. " replied " .. {ref_secret:?}))
+
+        assert(items[3].role == "user", "typeless retained message with content must preserve role")
+        assert(items[3].content[1].text == ("typeless " .. {ref_secret:?}))
+
+        assert(items[4].type == "message")
+        assert(items[4].role == "developer", "developer message role inside items must be preserved for filtering")
+
+        assert(items[5].type == "compaction")
+        assert(items[5].encrypted_content == ("ENC-" .. {ref_secret:?}))
+        assert(items[5].role == {ref_user:?}, "compaction item role must still be projected")
+        assert(items[5].stop_reason == {ref_filtered:?}, "compaction item stop_reason must still be projected")
+
+        assert(items[6].type == ({ref_provider:?} .. ".ext"))
+        assert(items[6].role == {ref_user:?}, "opaque provider.ext block inside items must still project role")
+        assert(items[6].stop_reason == {ref_filtered:?})
+
+        assert(items[7].role == {ref_user:?}, "arbitrary object without content or type='message' must project role")
+        assert(items[7].stop_reason == {ref_filtered:?})
+
+        assert(items[8].type == {ref_message:?}, "non-message object without protocol role must project type='message'")
+        "#
+    ))
+    .exec()
+    .unwrap();
+}

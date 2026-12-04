@@ -259,5 +259,20 @@ pub(super) fn install_index_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             Ok(out)
         }
     })?;
+    // list_stamp(dirs) -> string | nil: stat-only validation stamp for `session.list` page caching.
+    reg::set_async_fn(lua, t, "mare.store", "list_stamp", |lua, dirs: Vec<String>| {
+        let allowed = host_only(&lua, "list_stamp");
+        async move {
+            allowed?;
+            if crate::exec_gate::poison_reason(&lua).is_some() {
+                return Ok(None);
+            }
+            let root = sessions_root();
+            let paths: Vec<std::path::PathBuf> = dirs.into_iter().map(std::path::PathBuf::from).collect();
+            let stamp =
+                crate::blocking::spawn(&lua, move || mare_store::list_stamp(&root, &paths))?.await.map_err(rt_err)?;
+            Ok(stamp)
+        }
+    })?;
     Ok(())
 }

@@ -78,8 +78,7 @@ impl Scope {
         let scope_id = Kernel::from_weak(&self.kernel).map_or(0, |k| k.resource_scope());
         let call = exec_ctx::scoped_call(lua, self.exec.clone(), f, MultiValue::new())?;
         let scope = self.clone();
-        // Inherit the spawning transaction; inside it restore the registrant's exec context and owner.
-        let task = mare_shared::txn_scope::spawn_local(async move {
+        let slot: SpawnSlot = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::pin(async move {
             let (r, busy) = timed(mare_shared::image_resource::in_scope(
                 scope_id,
                 crate::plugins::prims::in_owner(scope.owner, call),
@@ -90,20 +89,61 @@ impl Scope {
                 // the library wraps user callbacks itself; an error here is the library's own
                 tracing::warn!("cordis host task failed: {e}");
             }
-        });
-        Ok(TaskHandle(task.abort_handle()))
+        }))));
+        // Inherit the spawning transaction; inside it restore the registrant's exec context and owner.
+        let task = mare_shared::txn_scope::spawn_local(SpawnedTaskFuture(slot.clone()));
+        Ok(TaskHandle { abort: task.abort_handle(), slot })
+    }
+}
+
+type SpawnSlot = std::rc::Rc<std::cell::RefCell<Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>>>;
+
+fn take_slot(slot: &SpawnSlot) {
+    if let Ok(mut guard) = slot.try_borrow_mut() {
+        let fut = guard.take();
+        drop(guard);
+        drop(fut);
+    }
+}
+
+struct SpawnedTaskFuture(SpawnSlot);
+
+impl std::future::Future for SpawnedTaskFuture {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let mut guard = self.0.borrow_mut();
+        let Some(fut) = guard.as_mut() else {
+            return std::task::Poll::Ready(());
+        };
+        let res = fut.as_mut().poll(cx);
+        if res.is_ready() {
+            *guard = None;
+        }
+        res
+    }
+}
+
+impl Drop for SpawnedTaskFuture {
+    fn drop(&mut self) {
+        take_slot(&self.0);
     }
 }
 
 /// The handle of a scope task. `cancel` aborts it where it is suspended
-/// (a fiber disposed while its component is still applying, e.g. a cancelled reload).
-pub(crate) struct TaskHandle(tokio::task::AbortHandle);
+/// (a fiber disposed while its component is still applying, e.g. a cancelled reload)
+/// and drops its Lua coroutine synchronously so `<close>` guards run before `cancel` returns.
+pub(crate) struct TaskHandle {
+    abort: tokio::task::AbortHandle,
+    slot: SpawnSlot,
+}
 
 impl UserData for TaskHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         mare_shared::lua::reg::internal_method(m, "cancel", |_, this, ()| {
-            if tokio::task::try_id() != Some(this.0.id()) {
-                this.0.abort();
+            if tokio::task::try_id() != Some(this.abort.id()) {
+                this.abort.abort();
+                take_slot(&this.slot);
             }
             Ok(())
         });
@@ -497,10 +537,27 @@ mod tests {
                 tokio::task::yield_now().await;
                 assert!(lua.globals().get::<bool>("STARTED").unwrap());
                 assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
-                task.0.abort();
-                while !task.0.is_finished() {
+                task.abort.abort();
+                while !task.abort.is_finished() {
                     tokio::task::yield_now().await;
                 }
+                assert_closed(&lua);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_task_handle_closes_nested_scope_synchronously() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let f = nested_pending(&lua);
+                let task = captured_scope(&lua).spawn(&lua, f, "cordis.test").unwrap();
+                tokio::task::yield_now().await;
+                assert!(lua.globals().get::<bool>("STARTED").unwrap());
+                assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+                let ud = lua.create_userdata(task).unwrap();
+                mlua::ObjectLike::call_method::<()>(&ud, "cancel", ()).unwrap();
                 assert_closed(&lua);
             })
             .await;

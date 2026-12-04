@@ -1107,8 +1107,16 @@ async fn agent_input_ready_cancel_transform_attachments_and_edge_outcomes() {
             local rec = A:enqueue("ind-msg-rec", { session_id = info.session_id, session_epoch = info.session_epoch }, { request_id = "ind-req-2" })
             C.cordis:emit("test/set-edge", {})
 
+            local ok_stale_ri, err_stale_ri = pcall(A.resume_input, A, { session_id = "wrong-sid", session_epoch = info.session_epoch }, { input_id = plain_ok.input_id })
+            assert(not ok_stale_ri and type(err_stale_ri) == "table" and err_stale_ri.code == "stale_session", tostring(err_stale_ri))
+
+            local ok_bad_owner, err_bad_owner = pcall(A.resume_input, A, {}, { input_id = plain_ok.input_id })
+            assert(not ok_bad_owner and type(err_bad_owner) == "table" and err_bad_owner.code == "invalid_arguments", tostring(err_bad_owner))
+
             C.cordis:emit("test/set-edge", { resume_err = "corrupt tail" })
             local re = A:enqueue("re-msg", { session_id = info.session_id, session_epoch = info.session_epoch })
+            local ok_rej_ri, err_rej_ri = pcall(A.resume_input, A, { session_id = info.session_id, session_epoch = info.session_epoch }, { input_id = plain_ok.input_id })
+            assert(not ok_rej_ri and type(err_rej_ri) == "table" and err_rej_ri.code == "agent.rejected", tostring(err_rej_ri))
             C.cordis:emit("test/set-edge", {})
 
             -- Deterministic concurrent overlap in resume_input across yielding sess:switching():
@@ -1132,10 +1140,12 @@ async fn agent_input_ready_cancel_transform_attachments_and_edge_outcomes() {
             local r1_tx, r1_rx = mare.task.channel()
             local r2_tx, r2_rx = mare.task.channel()
             C.cordis:spawn(function()
-                r1_tx:send(A:resume_input({ session_id = info.session_id, session_epoch = info.session_epoch }, { input_id = plain_ok.input_id }))
+                local ok, val = pcall(A.resume_input, A, { session_id = info.session_id, session_epoch = info.session_epoch }, { input_id = plain_ok.input_id })
+                r1_tx:send({ ok = ok, val = val })
             end)
             C.cordis:spawn(function()
-                r2_tx:send(A:resume_input({ session_id = info.session_id, session_epoch = info.session_epoch }, { input_id = plain_ok.input_id }))
+                local ok, val = pcall(A.resume_input, A, { session_id = info.session_id, session_epoch = info.session_epoch }, { input_id = plain_ok.input_id })
+                r2_tx:send({ ok = ok, val = val })
             end)
             assert(entered_rx:recv() ~= nil and entered_rx:recv() ~= nil)
             sw_tx1:send(true)
@@ -1143,13 +1153,15 @@ async fn agent_input_ready_cancel_transform_attachments_and_edge_outcomes() {
             local cr1 = r1_rx:recv()
             local cr2 = r2_rx:recv()
             C.cordis:emit("test/set-edge", {})
-            if cr1 and cr1.turn_id then A:wait(cr1.turn_id) end
-            if cr2 and cr2.turn_id then A:wait(cr2.turn_id) end
+            if cr1 and cr1.ok and cr1.val and cr1.val.turn_id then A:wait(cr1.val.turn_id) end
+            if cr2 and cr2.ok and cr2.val and cr2.val.turn_id then A:wait(cr2.val.turn_id) end
+            local s1 = cr1.ok and cr1.val.status or (type(cr1.val) == "table" and cr1.val.code)
+            local s2 = cr2.ok and cr2.val.status or (type(cr2.val) == "table" and cr2.val.code)
 
             return tostring(no_claim.status), plain_type, tostring(missing_op.status), missing_op.durable == nil,
                 tostring(ind.status), ind.durable == nil, after_claims - before_claims, after_receipts - before_receipts,
                 tostring(rec.status), rec.durable == true, tostring(re.status),
-                tostring(cr1.status) .. ":" .. tostring(cr2.status)
+                tostring(s1) .. ":" .. tostring(s2)
         "#,
         )
         .await;

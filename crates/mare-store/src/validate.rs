@@ -100,7 +100,7 @@ pub(crate) fn scan_file(path: &Path, start: u64) -> Result<(u64, u64)> {
 pub(crate) fn scan_file_held(file: &mut File, path: &Path, start: u64) -> Result<(u64, u64)> {
     use serde::de::IgnoredAny;
     complete_lines_for_path(file, path, start, |n, line| {
-        if !blank(line) && serde_json::from_slice::<IgnoredAny>(line).is_err() {
+        if !blank(line) && (std::str::from_utf8(line).is_err() || serde_json::from_slice::<IgnoredAny>(line).is_err()) {
             anyhow::bail!("{CORRUPT}: line {n} of {} does not parse", path.display());
         }
         Ok(())

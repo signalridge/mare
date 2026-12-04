@@ -83,6 +83,7 @@ return function(S)
 		end
 		A.session_id = snapshot.session_id
 		A.session_seq = (A.session_seq or 0) + 1
+		A.entry_call_ids = nil
 		if S.on_session_change then
 			S.on_session_change()
 		end
@@ -101,6 +102,7 @@ return function(S)
 
 	function agent.set_messages(_, _, msgs, opts)
 		A.session_seq = (A.session_seq or 0) + 1
+		A.entry_call_ids = nil
 		A.messages = msgs or {}
 		A.next_turn, A.pending_custom = {}, {}
 		if not (opts and opts.notify == false) then

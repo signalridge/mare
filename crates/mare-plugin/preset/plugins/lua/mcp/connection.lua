@@ -187,10 +187,15 @@ return function(D)
 		end
 	end
 
+	local function clean_error_line(err)
+		local s = require("mare_lib").clean_error(err)
+		return (s:gsub("%s*[\r\n]+%s*", " "))
+	end
+
 	local function classify_error(e, err)
 		if e and e.srv and e.srv.oauth then
 			if type(err) == "table" and type(err.code) == "string" then
-				local msg = mare.mcp.redact(tostring(err.message or err))
+				local msg = mare.mcp.redact(clean_error_line(err.message or err))
 				if err.code == "mcp.auth_required" then
 					return "needs_login", msg, nil
 				elseif err.code == "mcp.refresh_transient" then
@@ -199,7 +204,7 @@ return function(D)
 				end
 				return "error", msg, nil
 			end
-			local msg = mare.mcp.redact(tostring(err))
+			local msg = mare.mcp.redact(clean_error_line(err))
 			if
 				msg:find("not logged in", 1, true)
 				or msg:find("401", 1, true)
@@ -209,7 +214,7 @@ return function(D)
 			end
 			return "error", msg, nil
 		end
-		local msg = mare.mcp.redact(tostring((type(err) == "table" and err.message) or err))
+		local msg = mare.mcp.redact(clean_error_line((type(err) == "table" and err.message) or err))
 		-- Non-OAuth HTTP servers (e.g. static bearer_token / headers) must stay in `error` on 401
 		-- so `/mcp` keeps Reconnect usable instead of entering OAuth-only `needs_login`.
 		if e and e.srv and not e.srv.url and (msg:find("not logged in", 1, true) or msg:find("401", 1, true)) then
@@ -366,7 +371,7 @@ return function(D)
 						source, generation = client, client:tools_generation()
 					end
 					if e.registered[tname] ~= remove or not current() then
-						error("MCP tool definition changed before dispatch")
+						error("MCP tool definition changed before dispatch", 0)
 					end
 					return client:call(t.name, a, {
 						timeout_ms = timeout,
@@ -393,7 +398,11 @@ return function(D)
 				end)
 				if not cok then
 					handle_request_error(e, r, true, req_client)
-					return { content = ("MCP %s: %s"):format(e.name, tostring(r)), is_error = true }
+					mare.log("debug", ("MCP %s dispatch error: %s"):format(e.name, tostring(r)))
+					return {
+						content = ("MCP %s: %s"):format(e.name, require("mare_lib").clean_error(r)),
+						is_error = true,
+					}
 				end
 				return { content = content_of(e.name, r), is_error = r.isError == true }
 			end,
@@ -772,7 +781,7 @@ return function(D)
 			local tools, generation = client:tools()
 			local prompts = client:prompts()
 			if e.connect_gen ~= my_gen or cancel_tok:is_cancelled() or blocked(e) then
-				error("MCP connection cancelled")
+				error("MCP connection cancelled", 0)
 			end
 			e.client, e.info, e.resources, e.templates = client, iok and info or {}, resources, templates
 			local declared = {}

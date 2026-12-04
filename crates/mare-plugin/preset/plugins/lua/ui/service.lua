@@ -8,6 +8,7 @@ return function(D)
 	local slot_limits = {} -- slot -> integer|nil (from ui/layout-changed)
 
 	local service = {}
+	local run_handlers
 
 	--- rows currently available to the widget area (re-evaluated on every draw / resize)
 	local function widget_max_height(slot)
@@ -348,9 +349,22 @@ return function(D)
 		local target_ctx = context or "editor"
 		local function run_core(act)
 			if act == "interrupt" then
-				local ag = ctx:get("agent")
-				if ag and ag.abort then
-					pcall(ag.abort, ag)
+				local sh = U.frontend
+				local ed_empty = (sh and sh.editor_is_empty and sh.editor_is_empty())
+					or (not sh and type(U.editor_state) == "function" and U.editor_state().empty)
+					or false
+				local handled
+				if sh and sh.interrupt then
+					handled = sh.interrupt(ed_empty) == true
+				else
+					local ev = { editor_empty = ed_empty, handled = false }
+					handled = run_handlers("interrupt", ev)
+				end
+				if not handled then
+					local ag = ctx:get("agent")
+					if ag and ag.abort then
+						pcall(ag.abort, ag)
+					end
 				end
 				return true, nil
 			elseif act == "editor.submit" then
@@ -788,7 +802,7 @@ return function(D)
 		return remove
 	end
 	--- whether the registered handlers of `kind` handled `ev` (a failing handler is logged and skipped)
-	local function run_handlers(kind, ev)
+	run_handlers = function(kind, ev)
 		local traverse = kind == "interrupt" and chains[kind].all or chains[kind].first
 		return traverse(function(h)
 			local ok, result = pcall(h.fn, ev)

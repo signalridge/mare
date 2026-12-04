@@ -92,6 +92,8 @@ enum AppMsg {
         report_error: bool,
         result: std::result::Result<Option<ClipboardPaste>, String>,
     },
+    /// Settled outcome of a slash command submitted from the TUI (`sent_gen` tracks UI feedback).
+    CommandOutcome(u64, serde_json::Value),
 }
 
 /// Why startup was blocked, which decides what lifts the block: a `-c` / `--resume` that found
@@ -212,6 +214,8 @@ struct App {
     clear_count: usize,
     /// Number of `App::dispatch` (`Host::submit_draft`) tasks currently in flight.
     dispatch_in_flight: std::rc::Rc<std::cell::Cell<usize>>,
+    /// Monotonic counter bumped when a UI command renders visible feedback (notice, block, modal, print).
+    ui_feedback_gen: u64,
     /// Monotonic generation bumped whenever the active modal changes (open, replace, close, pop).
     modal_generation: u64,
     /// Monotonic generation bumped whenever the main editor draft resets (submit, steer/follow-up,
@@ -582,6 +586,20 @@ impl App {
         self.interrupted.is_some() && (self.working.is_some() || mare_binding::stopping::active())
     }
 
+    pub(in crate::app) fn bump_ui_feedback(&mut self) {
+        self.ui_feedback_gen = self.ui_feedback_gen.wrapping_add(1);
+    }
+
+    pub(in crate::app) fn handle_command_outcome(&mut self, sent_gen: u64, outcome: serde_json::Value) {
+        if self.ui_feedback_gen == sent_gen
+            && outcome.get("ok").and_then(|v| v.as_bool()) == Some(true)
+            && let Some(msg) = outcome.get("message").and_then(|v| v.as_str()).map(str::trim)
+            && !msg.is_empty()
+        {
+            self.push_notice((msg.to_string(), "info".to_string(), app_now()));
+        }
+    }
+
     fn dispatch(&mut self, text: String, images: Vec<serde_json::Value>, image_markers: Vec<serde_json::Value>) {
         struct InFlightGuard(std::rc::Rc<std::cell::Cell<usize>>);
         impl Drop for InFlightGuard {
@@ -592,10 +610,21 @@ impl App {
         let h = self.host.clone();
         self.dispatch_in_flight.set(self.dispatch_in_flight.get() + 1);
         let guard = InFlightGuard(self.dispatch_in_flight.clone());
-        tokio::task::spawn_local(async move {
-            let _guard = guard;
-            h.submit_draft(&text, images, image_markers).await;
-        });
+        let is_slash_cmd = text.trim_start().starts_with('/') && images.is_empty() && image_markers.is_empty();
+        if is_slash_cmd {
+            let tx = self.app_tx.clone();
+            let sent_gen = self.ui_feedback_gen;
+            tokio::task::spawn_local(async move {
+                let _guard = guard;
+                let outcome = h.submit_command(&text).await;
+                let _ = tx.send(AppMsg::CommandOutcome(sent_gen, outcome));
+            });
+        } else {
+            tokio::task::spawn_local(async move {
+                let _guard = guard;
+                h.submit_draft(&text, images, image_markers).await;
+            });
+        }
     }
 
     /// The width layout uses for a terminal `w` cells wide (the tmux / screen margin taken off).

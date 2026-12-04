@@ -2,7 +2,7 @@
 
 use similar::{ChangeTag, TextDiff};
 
-use super::highlight::{exceeds_aggregate_highlight_limits, highlight_line_for_path};
+use super::highlight::{DiffSyntaxContext, exceeds_aggregate_highlight_limits};
 use super::style::*;
 
 const CONTEXT: usize = 3;
@@ -100,10 +100,32 @@ fn emphasize(line: Line, ranges: &[std::ops::Range<usize>], st: Style) -> Line {
     out
 }
 
-fn render_row(row: &Row, gutter: usize, path: Option<&str>, width: usize, theme: &Theme) -> Line {
+struct DiffRenderCtx<'t> {
+    syntax: DiffSyntaxContext<'t>,
+    add_sign_st: Style,
+    del_sign_st: Style,
+}
+
+impl<'t> DiffRenderCtx<'t> {
+    fn new(theme: &'t Theme) -> Self {
+        let mut syntax = DiffSyntaxContext::new(theme);
+        let add_sign_st = syntax.scope_style(&["markup.inserted", "diff.inserted"], theme.fg("diff_add_fg"));
+        let del_sign_st = syntax.scope_style(&["markup.deleted", "diff.deleted"], theme.fg("diff_del_fg"));
+        Self { syntax, add_sign_st, del_sign_st }
+    }
+}
+
+fn render_row(
+    row: &Row,
+    gutter: usize,
+    path: Option<&str>,
+    width: usize,
+    theme: &Theme,
+    ctx: &mut DiffRenderCtx<'_>,
+) -> Line {
     let text = clean(row.text);
     let mut content = match path {
-        Some(p) => highlight_line_for_path(&text, p, theme),
+        Some(p) => ctx.syntax.highlight_line(&text, p),
         None => Line::styled(text, theme.fg("text")),
     };
     if !row.words.is_empty() {
@@ -118,17 +140,11 @@ fn render_row(row: &Row, gutter: usize, path: Option<&str>, width: usize, theme:
     let bg_of = |name: &str| {
         (theme.color_mode != ColorMode::Ansi16).then(|| theme.style(name).bg.filter(|&c| c != Color::Reset)).flatten()
     };
-    let (sign, sign_st, bg) = match row.kind {
+    let (sign, mut sign_st, bg) = match row.kind {
         Kind::Ctx => (" ", theme.fg("dim"), None),
-        Kind::Add => ("+", theme.fg("diff_add_fg"), bg_of("diff_add_bg")),
-        Kind::Del => ("-", theme.fg("diff_del_fg"), bg_of("diff_del_bg")),
+        Kind::Add => ("+", ctx.add_sign_st, bg_of("diff_add_bg")),
+        Kind::Del => ("-", ctx.del_sign_st, bg_of("diff_del_bg")),
     };
-    let scopes: &[&str] = match row.kind {
-        Kind::Add => &["markup.inserted", "diff.inserted"],
-        Kind::Del => &["markup.deleted", "diff.deleted"],
-        Kind::Ctx => &[],
-    };
-    let mut sign_st = crate::highlight::scope_style(theme, scopes, sign_st);
     // Alpha 0x01 (#00000001, decoded as Color::Reset) disables the diff fill and gutter bg.
     let bg = if theme.color_mode == ColorMode::Ansi16 {
         sign_st.bg = None;
@@ -187,6 +203,7 @@ pub fn render_diff(old: &str, new: &str, path: Option<&str>, width: usize, theme
     let mut out = vec![stats_line(adds, dels, theme)];
     let skip_hl = exceeds_aggregate_highlight_limits(old.len() + new.len(), old.lines().count() + new.lines().count());
     let hl_path = if skip_hl { None } else { path };
+    let mut ctx = DiffRenderCtx::new(theme);
     for (gi, group) in diff.grouped_ops(CONTEXT).iter().enumerate() {
         if gi > 0 {
             out.push(separator(gutter, theme));
@@ -209,7 +226,7 @@ pub fn render_diff(old: &str, new: &str, path: Option<&str>, width: usize, theme
                     ChangeTag::Delete => (Kind::Del, change.old_index().unwrap_or(0) + 1),
                 };
                 let row = Row { kind, num, text: change.value(), words: std::mem::take(&mut words[i]) };
-                out.push(render_row(&row, gutter, hl_path, width, theme));
+                out.push(render_row(&row, gutter, hl_path, width, theme, &mut ctx));
             }
         }
     }
@@ -347,13 +364,14 @@ pub fn render_unified(
         }
     }
     let skip_hl = exceeds_aggregate_highlight_limits(diff.len(), diff.lines().count());
+    let mut ctx = DiffRenderCtx::new(theme);
     for (idx, it) in items.iter().enumerate() {
         match it {
             Item::Sep => out.push(separator(gutter, theme)),
             Item::Row(kind, num, text, p) => {
                 let row = Row { kind: *kind, num: *num, text, words: std::mem::take(&mut words[idx]) };
                 let hl_path = if skip_hl { None } else { p.as_deref() };
-                out.push(render_row(&row, gutter, hl_path, width, theme));
+                out.push(render_row(&row, gutter, hl_path, width, theme, &mut ctx));
             }
         }
     }
@@ -561,5 +579,39 @@ mod tests {
         assert!(bo.is_empty() && bn.is_empty(), "oversized line must skip word-level diff emphasis");
         let lines = render_diff(&format!("{big_o}\n"), &format!("{big_n}\n"), Some("bundle.js"), 80, &Theme::default());
         assert!(lines.len() >= 3);
+    }
+
+    #[test]
+    fn diff_highlighting_does_not_evict_cached_code_blocks_and_preserves_styles() {
+        let theme = Theme::default();
+        let seeded: Vec<String> = (0..16).map(|i| format!("pub fn seeded_{i}() -> usize {{ {i} }}")).collect();
+        for code in &seeded {
+            let _ = crate::highlight::highlight(code, "rust", &theme);
+            assert!(crate::highlight::cache_contains(code, "rust", &theme));
+        }
+        let cache_len_before = crate::highlight::cache_len();
+
+        let old: String = (0..320).map(|i| format!("let val_{i}: usize = {i};\n")).collect();
+        let new: String = (0..320).map(|i| format!("let val_{i}: usize = {};\n", i + 1000)).collect();
+        let rendered = render_diff(&old, &new, Some("big.rs"), 100, &theme);
+        assert!(rendered.len() > 600);
+
+        for code in &seeded {
+            assert!(
+                crate::highlight::cache_contains(code, "rust", &theme),
+                "diff highlighting must not evict cached transcript code block `{code}`"
+            );
+        }
+        assert_eq!(
+            crate::highlight::cache_len(),
+            cache_len_before,
+            "per-line diff highlighting must not insert entries into highlight::CACHE"
+        );
+
+        let line_from_path = crate::highlight::highlight_line_for_path("let val_0: usize = 0;", "big.rs", &theme);
+        let line_from_hl =
+            crate::highlight::highlight("let val_0: usize = 0;", "rs", &theme).into_iter().next().unwrap();
+        assert_eq!(line_from_path, line_from_hl);
+        assert_eq!(crate::highlight::cache_len(), cache_len_before + 1);
     }
 }

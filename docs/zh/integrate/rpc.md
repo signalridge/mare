@@ -87,6 +87,8 @@ proc.wait()
 
 ## 握手
 
+![mare RPC、WebSocket 与 ACP 会话流程：initialize 握手、事件环恢复与基线追平、turn 流式事件、审批回调及关闭](../../assets/diagrams/rpc-session-flow.svg)
+
 `initialize` 必须是第一个请求，且每条连接最多成功一次。在连接上 `initialize` 成功之前，除 `shutdown` 之外的任何其他请求都会以 `-32600` 失败。后续能力变更请使用 `connection.set_capabilities`。
 
 ```json

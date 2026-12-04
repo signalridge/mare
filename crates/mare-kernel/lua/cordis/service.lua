@@ -56,7 +56,7 @@ Service[S.mergeIntercept] = function(_, ...)
   local result = {}
   for i = 1, select("#", ...) do
     local v = select(i, ...)
-    if v ~= nil and v ~= symbols.null then
+    if not symbols.isNullable(v) then
       if proto.is(v) then
         for _, k in ipairs(proto.keys(v)) do
           result[k] = v[k]

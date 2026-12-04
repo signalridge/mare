@@ -120,9 +120,29 @@ return function(D)
 				end)
 				return
 			end
-			session_svc():create()
+			return session_svc():create()
 		end,
 	})
+	local function error_message(err)
+		local err_msg = type(err) == "table" and (err --[[@as table]]).message
+		return err_msg or tostring(err)
+	end
+	local function resume_target(args)
+		local p, known = resolve_resume(args, true)
+		if not p then
+			local msg = known or ("No session matches " .. args)
+			ui.notify(msg, "warning")
+			return false, msg
+		end
+		local svc = session_svc()
+		local ok, res = pcall(svc.load, svc, { path = p })
+		if not ok then
+			local msg = error_message(res)
+			ui.notify(msg, "warning")
+			return false, msg
+		end
+		return true, res
+	end
 	reg("resume", {
 		acp_args = false,
 		description = "Resume a session (/resume all · /resume search <text>)",
@@ -130,8 +150,20 @@ return function(D)
 		-- callers of run() and for pickers that return after a turn started)
 		availability = { "idle", "session" },
 		run = function(args)
+			local cmds = ctx:get("commands")
+			local await_async = cmds ~= nil and cmds.awaiting_async ~= nil and cmds:awaiting_async() == true
 			if refuse_busy("/resume") then
+				if await_async then
+					return false, "cannot run /resume while a turn or session switch is in progress"
+				end
 				return
+			end
+			if await_async and args ~= "" and args ~= "all" and not string.match(args, "^search%s+(.+)$") then
+				local ok, res_or_msg = resume_target(args)
+				if not ok then
+					return false, res_or_msg
+				end
+				return res_or_msg
 			end
 			ctx:spawn(function()
 				local q = string.match(args, "^search%s+(.+)$")
@@ -140,17 +172,7 @@ return function(D)
 					return
 				end
 				if args ~= "" and args ~= "all" then
-					local p, known = resolve_resume(args, true)
-					if p then
-						local svc = session_svc()
-						local ok, err = pcall(svc.load, svc, { path = p })
-						if not ok then
-							local err_msg = type(err) == "table" and (err --[[@as table]]).message
-							ui.notify(err_msg or tostring(err), "warning")
-						end
-					else
-						ui.notify(known or ("No session matches " .. args), "warning")
-					end
+					resume_target(args)
 					return
 				end
 				pick_session(args == "all")
@@ -199,6 +221,14 @@ return function(D)
 						mime = b.mime,
 						data = b.data,
 						path = b.path,
+					}
+				elseif b.type == "audio" or b.type == "video" then
+					parts[#parts + 1] = {
+						type = b.type,
+						mime = b.mime,
+						data = b.data,
+						duration_secs = b.duration_secs,
+						transcription = b.type == "audio" and b.transcription or nil,
 					}
 				end
 			end
@@ -340,9 +370,10 @@ return function(D)
 	local function fork_at(e)
 		---@type string, {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 		local text, opts = D.rewind.build_editor_prompt(e)
-		session_svc():fork({ session_id = S.id, before_item_id = e.entry_id })
+		local created = session_svc():fork({ session_id = S.id, before_item_id = e.entry_id })
 		ui.set_editor(text, opts)
 		ui.notify("Forked to new session")
+		return created
 	end
 	local function refuse_readonly_fork()
 		if S.readonly and S.lenient and S.path then
@@ -427,8 +458,28 @@ return function(D)
 			if refuse_busy("/clone") or refuse_readonly_fork() then
 				return
 			end
-			session_svc():fork({ session_id = S.id })
+			local svc = session_svc()
+			local ok, cloned = pcall(svc.fork, svc, { session_id = S.id })
+			if not ok then
+				local msg = error_message(cloned)
+				local err_code = type(cloned) == "table" and (cloned --[[@as table]]).code or nil
+				local is_empty_refusal = (
+					(err_code == nil or err_code == "invalid_arguments" or err_code == "internal")
+					and msg == "Cannot fork: source has no recorded completed turn"
+				)
+					or (err_code == "internal" and (msg:match(
+						"^session%.fork failed: source session `[^`\r\n]+` has no persisted file$"
+					) ~= nil or msg:match("^source session `[^`\r\n]+` has no persisted file$") ~= nil or msg == "session.fork failed: Cannot fork: source has no recorded completed turn"))
+					or (err_code == "unknown_session" and msg == "fork target session has no persisted file")
+				if not is_empty_refusal and type(err_code) == "string" then
+					ui.notify(msg, "warning")
+					error(cloned, 0)
+				end
+				ui.notify(msg, "warning")
+				return false, msg
+			end
 			ui.notify("Cloned session")
+			return cloned
 		end,
 	})
 	reg("label", {

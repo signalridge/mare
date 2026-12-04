@@ -47,9 +47,16 @@ return function(D)
 				if ctx_win and ctx_win < 2048 then
 					ctx_win = nil
 				end
+				local mods = type(m.modalities) == "table"
+						and type(m.modalities.output) == "table"
+						and m.modalities.output
+					or (type(m.architecture) == "table" and type(m.architecture.output_modalities) == "table" and m.architecture.output_modalities)
+					or nil
 				out[#out + 1] = {
 					id = m.id,
 					name = type(m.name) == "string" and m.name or nil,
+					type = type(m.type) == "string" and m.type ~= "" and m.type or nil,
+					output = mods,
 					context_window = ctx_win,
 					max_output = tonumber(m.max_output_tokens or m.max_completion_tokens),
 				}

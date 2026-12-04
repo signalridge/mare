@@ -78,17 +78,22 @@ return function(ctx, cfg, web, has_selected)
 				},
 			},
 			execute = function(args, tctx)
+				local function check(cond, msg)
+					if not cond then
+						error(msg, 0)
+					end
+				end
 				local ok, result = pcall(function()
 					if kind == "search" then
-						assert(
+						check(
 							#args.queries > 0 and #args.queries <= cfg.search_max_queries,
 							("queries must contain 1–%d queries"):format(cfg.search_max_queries)
 						)
 						for _, q in ipairs(args.queries) do
-							assert(q:match("%S"), "query must not be blank")
+							check(q:match("%S"), "query must not be blank")
 						end
 					else
-						assert(args.url:match("%S"), "url must not be blank")
+						check(args.url:match("%S"), "url must not be blank")
 					end
 					local cancel_fn = tctx.cancel and function()
 						return tctx.cancel
@@ -97,7 +102,7 @@ return function(ctx, cfg, web, has_selected)
 						or web:fetch(args.url, { cancel = cancel_fn })
 					local lines = { notice }
 					if kind == "fetch" then
-						assert(type(value.content) == "string", "WEB_INVALID_RESULT: content must be string")
+						check(type(value.content) == "string", "WEB_INVALID_RESULT: content must be string")
 						lines[#lines + 1] = "requested_url: " .. args.url
 						if value.url then
 							lines[#lines + 1] = "final_url: " .. value.url
@@ -107,7 +112,7 @@ return function(ctx, cfg, web, has_selected)
 						end
 						lines[#lines + 1] = value.content
 					else
-						assert(type(value.data) == "table", "WEB_INVALID_RESULT: data must be array")
+						check(type(value.data) == "table", "WEB_INVALID_RESULT: data must be array")
 						if value.content then
 							lines[#lines + 1] = value.content
 						end
@@ -116,9 +121,9 @@ return function(ctx, cfg, web, has_selected)
 								value.truncated = true
 								break
 							end
-							assert(type(source.url) == "string", "WEB_INVALID_RESULT: source URL required")
+							check(type(source.url) == "string", "WEB_INVALID_RESULT: source URL required")
 							local snippet = source.summary or source.snippet or ""
-							assert(type(snippet) == "string", "WEB_INVALID_RESULT: summary must be string")
+							check(type(snippet) == "string", "WEB_INVALID_RESULT: summary must be string")
 							snippet = mare.text.cut(snippet, cfg.search_summary_max_chars, { unit = "chars" })
 							if type(source.published_at_ms) == "number" then
 								local instant_ms = require("mare_lib").to_epoch_ms(source.published_at_ms)
@@ -163,7 +168,12 @@ return function(ctx, cfg, web, has_selected)
 					return { content = content, details = value, no_truncate = true }
 				end)
 				if not ok then
-					return { content = tostring(result), is_error = true, cancelled = tctx.cancel:is_cancelled() }
+					mare.log("debug", ("web_%s failed: %s"):format(tostring(kind), tostring(result)))
+					return {
+						content = require("mare_lib").clean_error(result),
+						is_error = true,
+						cancelled = tctx.cancel:is_cancelled(),
+					}
 				end
 				return result
 			end,

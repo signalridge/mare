@@ -68,7 +68,7 @@ return function(D, projection)
 		if def._removed then
 			return false
 		end
-		local check = def.is_current or def._is_current
+		local check = def.is_current
 		if not check then
 			return true
 		end
@@ -250,7 +250,15 @@ return function(D, projection)
 
 				local valid, verr = pcall(schema.validate_projected, schema, rewritten, mare.projection.revision())
 				if not valid then
-					return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
+					mare.log(
+						"debug",
+						("tool schema validation failed for %s: %s"):format(tostring(call.name), tostring(verr))
+					)
+					return {
+						content = "Invalid arguments: " .. mare_lib.clean_error(verr),
+						is_error = true,
+						refused = true,
+					}
 				end
 				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten))
 				if

@@ -482,6 +482,24 @@ pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), 
     let boxes = detect_boxes(&obs.grid);
     let cols = obs.cols as usize;
     let status_row = obs.grid.iter().rposition(|row| row.iter().any(|cell| !is_blank_cell(cell)));
+    // With `#799` (`editor -> status -> below-editor`), when the below-editor tasks dock is shown,
+    // the status / modal-hints line sits immediately below the prompt box (`ed_bottom + 1`) rather
+    // than on the final non-empty row.
+    let ed_bottom = boxes
+        .iter()
+        .filter(|b| ((b.top + 1)..b.bottom).any(|r| obs.grid[r].iter().any(|c| c.text == "❯")))
+        .map(|b| b.bottom)
+        .max()
+        .or_else(|| {
+            obs.grid.iter().rposition(|row| is_vertical_border(cell_str(row, 0)) && row.iter().any(|c| c.text == "❯"))
+        });
+    let below_editor_status_row = ed_bottom.and_then(|eb| {
+        let candidate = eb + 1;
+        (status_row.is_some_and(|last| candidate < last)
+            && !boxes.iter().any(|b| b.top > eb)
+            && cell_str(&obs.grid[candidate], 0) == " ")
+            .then_some(candidate)
+    });
 
     // 1. Every box's interior rows must have intact left/right borders and nothing overflowing right.
     for (idx, b) in boxes.iter().enumerate() {
@@ -520,8 +538,9 @@ pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), 
 
     // 2. Check for orphan/broken box rows (e.g. unclosed `│` from a wrapped toast).
     for (r, row) in obs.grid.iter().enumerate() {
-        // Status bar (the last non-empty row) uses `│` as a key-hint separator.
-        if status_row == Some(r) {
+        // Status bar (the last non-empty row, or `ed_bottom + 1` above the below-editor dock)
+        // uses `│` as a key-hint separator.
+        if status_row == Some(r) || below_editor_status_row == Some(r) {
             continue;
         }
         // A 1-row degraded borderless-top/bottom editor (`editor.max_height < 3`) or a vertically

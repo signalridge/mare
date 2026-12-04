@@ -28,6 +28,9 @@ use crate::web_assets::{
 };
 
 const MAX_ROUTES: usize = 256;
+
+/// Caller-scoped panel readiness snapshot tuple `(plugin, panel_id, ready, unavailable_reason, methods)`.
+pub type PanelReadinessFingerprint = (String, String, bool, Option<String>, Vec<String>);
 const MAX_ASSETS: usize = 64;
 const MAX_RUNTIME_PANELS: usize = 256;
 const RESERVED_PATHS: &[&str] = &["/readyz", "/healthz", "/rpc"];
@@ -117,6 +120,8 @@ pub struct WebPanelInfo {
     pub scope: String,
     #[serde(default)]
     pub requires_services: Vec<mare_shared::web_panel::PanelServiceRequirement>,
+    #[serde(default)]
+    pub methods: Vec<String>,
     #[serde(default)]
     pub requires_remote_admin: bool,
     pub order: i32,
@@ -238,7 +243,7 @@ pub struct RegisteredAsset {
     pub asset_epoch: String,
     pub prefix: String,
     pub canonical_dir: PathBuf,
-    pub raw_dir: String,
+    pub logical_dir: String,
     pub index: String,
     pub fallback: Option<String>,
     pub owners: BTreeSet<u64>,
@@ -455,21 +460,18 @@ impl WebRegistry {
                 .any(|r| (r.method == "GET" || r.method == "ANY") && (r.path == "/ui" || r.path == "/ui/"))
     }
 
-    /// Whether a web shell UI mount or route (`"/"`, `"/ui"`, or `web-ui` plugin) is active.
+    /// Whether a web shell UI mount or route (`"/"` or `"/ui"`) is active.
     pub fn has_ui_mount(&self) -> bool {
-        self.has_root_mount()
-            || self.has_ui_path_mount()
-            || self.assets.borrow().iter().any(|a| a.integrity_error.is_none() && a.plugin.as_deref() == Some("web-ui"))
+        self.has_root_mount() || self.has_ui_path_mount()
     }
 
-    /// Provenance/digest metadata for the active shell UI mount (`/` or `/ui` or `web-ui`), if mounted.
+    /// Provenance/digest metadata for the active shell UI mount (`/` or `/ui`), if mounted.
     pub fn server_asset_info(&self) -> Option<WebServerAssetInfo> {
         let assets = self.assets.borrow();
         let mount = assets
             .iter()
             .find(|a| a.integrity_error.is_none() && a.prefix == "/")
-            .or_else(|| assets.iter().find(|a| a.integrity_error.is_none() && a.prefix == "/ui"))
-            .or_else(|| assets.iter().find(|a| a.integrity_error.is_none() && a.plugin.as_deref() == Some("web-ui")))?;
+            .or_else(|| assets.iter().find(|a| a.integrity_error.is_none() && a.prefix == "/ui"))?;
         Some(WebServerAssetInfo {
             commit: mount.commit.clone(),
             locked_commit: mount.locked_commit.clone(),
@@ -649,7 +651,7 @@ impl WebRegistry {
                     "asset_id": a.asset_id,
                     "asset_epoch": a.asset_epoch,
                     "prefix": a.prefix,
-                    "dir": a.raw_dir,
+                    "dir": a.logical_dir,
                     "index": a.index,
                     "content_hash_status": a.content_hash_status.as_str(),
                     "provenance_status": a.provenance_status.as_str(),
@@ -732,13 +734,22 @@ impl WebRegistry {
 
     /// Register a static asset directory mount under `args.prefix`.
     pub fn register_assets(&self, args: RegisterAssetsArgs<'_>) -> Result<String, ServiceCallError> {
+        self.register_assets_with_logical_root(args, None)
+    }
+
+    fn register_assets_with_logical_root(
+        &self,
+        args: RegisterAssetsArgs<'_>,
+        logical_root: Option<&Path>,
+    ) -> Result<String, ServiceCallError> {
         let prefix = normalize_asset_prefix(args.prefix)?;
         let canonical_dir = canonicalize_asset_dir(args.dir, args.root_guard)?;
+        let logical_dir = safe_asset_display_dir(&canonical_dir, logical_root.or(args.root_guard), args.dir);
         let (commit, dirty) = mare_plugin_manager::dir_git_provenance(&canonical_dir);
         let input = PreparedMountRegistration {
             prefix,
             canonical_dir,
-            raw_dir: args.dir.display().to_string(),
+            logical_dir,
             index: args.index,
             fallback: args.fallback,
             host_id: args.host_id,
@@ -818,7 +829,7 @@ impl WebRegistry {
             // active co-owners and rotating `asset_epoch`.
             existing.asset_epoch = self.alloc_id("epoch");
             existing.canonical_dir = input.canonical_dir;
-            existing.raw_dir = input.raw_dir;
+            existing.logical_dir = input.logical_dir;
             existing.index = index;
             existing.fallback = fallback;
             existing.owners.insert(input.host_id);
@@ -864,7 +875,7 @@ impl WebRegistry {
             asset_epoch,
             prefix: input.prefix,
             canonical_dir: input.canonical_dir,
-            raw_dir: input.raw_dir,
+            logical_dir: input.logical_dir,
             index,
             fallback,
             owners: BTreeSet::from([input.host_id]),
@@ -1112,7 +1123,7 @@ impl WebRegistry {
             let provenance = Some(asset.provenance_info());
             for panel in &asset.panels {
                 let entry_url = resolve_panel_entry_url(Some(asset), None, &panel.entry);
-                let (ready, unavailable_reason) = eval_panel_readiness(panel, kernel, remote_admin, caller);
+                let (ready, unavailable_reason, methods) = eval_panel_for_caller(panel, kernel, remote_admin, caller);
                 by_key.insert(
                     (plugin.clone(), panel.panel_id.clone()),
                     WebPanelInfo {
@@ -1125,6 +1136,7 @@ impl WebRegistry {
                         entry_url,
                         scope: panel.scope.as_str().to_string(),
                         requires_services: panel.requires_services.clone(),
+                        methods,
                         requires_remote_admin: panel.requires_remote_admin,
                         order: panel.order,
                         asset_epoch: Some(asset.asset_epoch.clone()),
@@ -1147,7 +1159,7 @@ impl WebRegistry {
             }
             let asset = find_asset_for_runtime_panel(&assets, rp);
             let entry_url = resolve_panel_entry_url(asset, rp.deferred_prefix.as_deref(), &rp.spec.entry);
-            let (ready, unavailable_reason) = eval_panel_readiness(&rp.spec, kernel, remote_admin, caller);
+            let (ready, unavailable_reason, methods) = eval_panel_for_caller(&rp.spec, kernel, remote_admin, caller);
             by_key.insert(
                 key,
                 WebPanelInfo {
@@ -1160,6 +1172,7 @@ impl WebRegistry {
                     entry_url,
                     scope: rp.spec.scope.as_str().to_string(),
                     requires_services: rp.spec.requires_services.clone(),
+                    methods,
                     requires_remote_admin: rp.spec.requires_remote_admin,
                     order: rp.spec.order,
                     asset_epoch: asset.map(|a| a.asset_epoch.clone()),
@@ -1186,6 +1199,25 @@ impl WebRegistry {
         self.list_panels(kernel, remote_admin)
             .into_iter()
             .map(|p| (p.plugin, p.panel_id, p.ready, p.unavailable_reason))
+            .collect()
+    }
+
+    /// Service/method pair gating RPC panel-list queries and `webserver/panels-changed` delivery.
+    pub fn panel_list_contract(&self) -> (&'static str, &'static str) {
+        ("webserver", "list_panels")
+    }
+
+    /// Caller-scoped readiness snapshot `(plugin, panel_id, ready, unavailable_reason, methods)` used
+    /// by RPC change tracking so capability grants/revocations trigger `webserver/panels-changed`.
+    pub fn panel_readiness_fingerprint_for_caller(
+        &self,
+        kernel: Option<&Kernel>,
+        remote_admin: bool,
+        caller: Option<u64>,
+    ) -> Vec<PanelReadinessFingerprint> {
+        self.list_panels_for_caller(kernel, remote_admin, caller)
+            .into_iter()
+            .map(|p| (p.plugin, p.panel_id, p.ready, p.unavailable_reason, p.methods))
             .collect()
     }
 
@@ -1499,7 +1531,7 @@ impl WebRegistry {
                             plugin_name: def.name.clone(),
                             default_prefix: default_prefix.clone(),
                             prefix: web.prefix.clone(),
-                            raw_dir: target,
+                            logical_dir: safe_asset_display_dir(&canonical_dir, Some(base_dir), Path::new(&web.dir)),
                             canonical_dir,
                             index: web.index.clone(),
                             fallback: web.fallback.clone(),
@@ -1540,7 +1572,11 @@ impl WebRegistry {
                                             plugin_name: manifest_plugin,
                                             default_prefix: default_prefix.clone(),
                                             prefix: web.prefix,
-                                            raw_dir: target,
+                                            logical_dir: safe_asset_display_dir(
+                                                &canonical_dir,
+                                                Some(base_dir),
+                                                Path::new(&web.dir),
+                                            ),
                                             canonical_dir,
                                             index: web.index,
                                             fallback: web.fallback,
@@ -1603,7 +1639,7 @@ impl WebRegistry {
                         plugin_name: pkg.name.clone(),
                         default_prefix: format!("/packages/{}", sanitize_prefix_segment(&pkg.name)),
                         prefix: web.prefix,
-                        raw_dir: target,
+                        logical_dir: safe_asset_display_dir(&canonical_dir, Some(&pkg.dir), Path::new(&web.dir)),
                         canonical_dir,
                         index: web.index,
                         fallback: web.fallback,
@@ -1631,55 +1667,75 @@ impl WebRegistry {
             self.same_source_conflicts.borrow_mut().insert(host_id, conflicts.clone());
         }
 
-        for mount in merged {
-            let prefix = mount.prefix.unwrap_or(mount.default_prefix);
-            let mut integrity_error = mount.build_manifest_conflict;
-            let mut verified_index: Option<Arc<VerifiedAssetIndex>> = None;
-            let mut source_commit: Option<String> = None;
-            let mut manifest_release_tag: Option<String> = None;
-            let mut verified_via_build_manifest = false;
+        mare_plugin_manager::ensure_integrity_cache(|| {
+            let mut pkg_prov_cache: std::collections::HashMap<(String, Option<String>), Option<PackageProvenance>> =
+                std::collections::HashMap::new();
+            let mut dir_prov_cache: std::collections::HashMap<PathBuf, (Option<String>, Option<bool>)> =
+                std::collections::HashMap::new();
+            for mount in merged {
+                let prefix = mount.prefix.unwrap_or(mount.default_prefix);
+                let mut integrity_error = mount.build_manifest_conflict;
+                let mut verified_index: Option<Arc<VerifiedAssetIndex>> = None;
+                let mut source_commit: Option<String> = None;
+                let mut manifest_release_tag: Option<String> = None;
+                let mut verified_via_build_manifest = false;
 
-            if integrity_error.is_none() {
-                if let Some(bm_rel) = mount.build_manifest.as_deref() {
-                    match verify_build_manifest_and_index(
-                        &mount.plugin_root,
-                        &mount.canonical_dir,
-                        bm_rel,
-                        &mount.plugin_name,
-                    ) {
-                        Ok((bm, idx)) => {
-                            source_commit = bm.source_commit;
-                            manifest_release_tag = bm.release_tag;
-                            verified_index = Some(Arc::new(idx));
-                            verified_via_build_manifest = true;
+                if integrity_error.is_none() {
+                    if let Some(bm_rel) = mount.build_manifest.as_deref() {
+                        match verify_build_manifest_and_index(
+                            &mount.plugin_root,
+                            &mount.canonical_dir,
+                            bm_rel,
+                            &mount.plugin_name,
+                        ) {
+                            Ok((bm, idx)) => {
+                                source_commit = bm.source_commit;
+                                manifest_release_tag = bm.release_tag;
+                                verified_index = Some(Arc::new(idx));
+                                verified_via_build_manifest = true;
+                            }
+                            Err(err) => {
+                                integrity_error = Some(err);
+                            }
                         }
-                        Err(err) => {
-                            integrity_error = Some(err);
-                        }
-                    }
-                } else if !mount.panels.is_empty() {
-                    match index_dist_dir_unmanifested(&mount.canonical_dir) {
-                        Ok(idx) => {
-                            verified_index = Some(Arc::new(idx));
-                        }
-                        Err(err) => {
-                            integrity_error = Some(err);
+                    } else if !mount.panels.is_empty() {
+                        match index_dist_dir_unmanifested(&mount.canonical_dir) {
+                            Ok(idx) => {
+                                verified_index = Some(Arc::new(idx));
+                            }
+                            Err(err) => {
+                                integrity_error = Some(err);
+                            }
                         }
                     }
                 }
-            }
 
-            if let Some(err) = &integrity_error {
-                tracing::warn!(plugin = %mount.plugin_name, error = %err, "declarative web build verification failed");
-                kernel.add_problem(format!("plugin `{}` web integrity failed: {err}", mount.plugin_name));
-            }
+                if let Some(err) = &integrity_error {
+                    tracing::warn!(plugin = %mount.plugin_name, error = %err, "declarative web build verification failed");
+                    kernel.add_problem(format!("plugin `{}` web integrity failed: {err}", mount.plugin_name));
+                }
 
-            let pkg_prov: Option<PackageProvenance> = mount.package_name.as_deref().and_then(|pname| {
-                mare_plugin_manager::package_provenance(config, pname, manifest_release_tag.as_deref())
-            });
+                let pkg_prov: Option<PackageProvenance> = mount.package_name.as_deref().and_then(|pname| {
+                    let key = (pname.to_string(), manifest_release_tag.clone());
+                    pkg_prov_cache
+                        .entry(key)
+                        .or_insert_with(|| {
+                            mare_plugin_manager::package_provenance(config, pname, manifest_release_tag.as_deref())
+                        })
+                        .clone()
+                });
 
-            let (content_hash, content_hash_status, commit, locked_commit, branch, local, dirty, release_tag, tag_ver) =
-                if let Some(prov) = pkg_prov {
+                let (
+                    content_hash,
+                    content_hash_status,
+                    commit,
+                    locked_commit,
+                    branch,
+                    local,
+                    dirty,
+                    release_tag,
+                    tag_ver,
+                ) = if let Some(prov) = pkg_prov {
                     let rt = if prov.tag_verification == TagVerification::Verified {
                         manifest_release_tag.clone()
                     } else {
@@ -1697,7 +1753,10 @@ impl WebRegistry {
                         prov.tag_verification,
                     )
                 } else {
-                    let (commit, dirty) = mare_plugin_manager::dir_git_provenance(&mount.plugin_root);
+                    let (commit, dirty) = dir_prov_cache
+                        .entry(mount.plugin_root.clone())
+                        .or_insert_with(|| mare_plugin_manager::dir_git_provenance(&mount.plugin_root))
+                        .clone();
                     (
                         None,
                         ContentHashStatus::Absent,
@@ -1711,80 +1770,81 @@ impl WebRegistry {
                     )
                 };
 
-            let provenance_status = compute_provenance_status(
-                integrity_error.is_some(),
-                content_hash_status,
-                commit.as_deref(),
-                locked_commit.as_deref(),
-                local,
-                dirty,
-                verified_via_build_manifest,
-                source_commit.as_deref(),
-                tag_ver,
-            );
+                let provenance_status = compute_provenance_status(
+                    integrity_error.is_some(),
+                    content_hash_status,
+                    commit.as_deref(),
+                    locked_commit.as_deref(),
+                    local,
+                    dirty,
+                    verified_via_build_manifest,
+                    source_commit.as_deref(),
+                    tag_ver,
+                );
 
-            // Check every declared panel entry exists in verified_index when indexed.
-            let mut panels = mount.panels;
-            if integrity_error.is_some() {
-                panels.clear();
-            } else if let Some(idx) = &verified_index {
-                panels.retain(|p| {
-                    if idx.files.contains_key(&p.entry) {
-                        true
-                    } else {
-                        let msg = format!(
-                            "plugin `{}` panel `{}` entry `{}` missing from verified dist",
-                            mount.plugin_name, p.panel_id, p.entry
-                        );
-                        tracing::warn!("{msg}");
-                        kernel.add_problem(msg);
-                        false
-                    }
-                });
-            }
+                // Check every declared panel entry exists in verified_index when indexed.
+                let mut panels = mount.panels;
+                if integrity_error.is_some() {
+                    panels.clear();
+                } else if let Some(idx) = &verified_index {
+                    panels.retain(|p| {
+                        if idx.files.contains_key(&p.entry) {
+                            true
+                        } else {
+                            let msg = format!(
+                                "plugin `{}` panel `{}` entry `{}` missing from verified dist",
+                                mount.plugin_name, p.panel_id, p.entry
+                            );
+                            tracing::warn!("{msg}");
+                            kernel.add_problem(msg);
+                            false
+                        }
+                    });
+                }
 
-            let Ok(norm_prefix) = normalize_asset_prefix(&prefix) else {
-                kernel.add_problem(format!("plugin `{}` has invalid web prefix `{prefix}`", mount.plugin_name));
-                continue;
-            };
-            if let Err(err) = self.insert_registered_asset(PreparedMountRegistration {
-                prefix: norm_prefix,
-                canonical_dir: mount.canonical_dir,
-                raw_dir: mount.raw_dir.display().to_string(),
-                index: mount.index.as_deref(),
-                fallback: mount.fallback.as_deref(),
-                host_id,
-                owner_session_id: session_id.clone(),
-                plugin: Some(mount.plugin_name.clone()),
-                declarative: true,
-                source_root: Some(mount.source_root),
-                from_lua: mount.from_lua,
-                lua_source_hash: mount.lua_source_hash,
-                def_revision: mount.def_revision,
-                verified_index,
-                security_panel_entries: mount.security_panel_entries,
-                declared_panels: panels.clone(),
-                panels,
-                content_hash,
-                content_hash_status,
-                commit,
-                locked_commit,
-                branch,
-                local,
-                dirty,
-                source_commit,
-                release_tag,
-                provenance_status,
-                integrity_error,
-            }) {
-                tracing::warn!(plugin = %mount.plugin_name, error = %err.public_message(), "declarative web mount skipped");
-                kernel.add_problem(format!(
-                    "plugin `{}` web mount skipped: {}",
-                    mount.plugin_name,
-                    err.public_message()
-                ));
+                let Ok(norm_prefix) = normalize_asset_prefix(&prefix) else {
+                    kernel.add_problem(format!("plugin `{}` has invalid web prefix `{prefix}`", mount.plugin_name));
+                    continue;
+                };
+                if let Err(err) = self.insert_registered_asset(PreparedMountRegistration {
+                    prefix: norm_prefix,
+                    canonical_dir: mount.canonical_dir,
+                    logical_dir: mount.logical_dir,
+                    index: mount.index.as_deref(),
+                    fallback: mount.fallback.as_deref(),
+                    host_id,
+                    owner_session_id: session_id.clone(),
+                    plugin: Some(mount.plugin_name.clone()),
+                    declarative: true,
+                    source_root: Some(mount.source_root),
+                    from_lua: mount.from_lua,
+                    lua_source_hash: mount.lua_source_hash,
+                    def_revision: mount.def_revision,
+                    verified_index,
+                    security_panel_entries: mount.security_panel_entries,
+                    declared_panels: panels.clone(),
+                    panels,
+                    content_hash,
+                    content_hash_status,
+                    commit,
+                    locked_commit,
+                    branch,
+                    local,
+                    dirty,
+                    source_commit,
+                    release_tag,
+                    provenance_status,
+                    integrity_error,
+                }) {
+                    tracing::warn!(plugin = %mount.plugin_name, error = %err.public_message(), "declarative web mount skipped");
+                    kernel.add_problem(format!(
+                        "plugin `{}` web mount skipped: {}",
+                        mount.plugin_name,
+                        err.public_message()
+                    ));
+                }
             }
-        }
+        });
 
         self.synced_hosts.borrow_mut().insert(host_id);
         let active_conflicts = self.reconcile_global_panels();
@@ -1809,7 +1869,7 @@ fn declarative_mount_matches_exactly(
     dist_digest: &Option<String>,
 ) -> bool {
     existing.canonical_dir == input.canonical_dir
-        && existing.raw_dir == input.raw_dir
+        && existing.logical_dir == input.logical_dir
         && existing.index == index
         && existing.fallback == *fallback
         && existing.dist_digest == *dist_digest
@@ -1831,7 +1891,7 @@ fn declarative_mount_matches_exactly(
 struct PreparedMountRegistration<'a> {
     prefix: String,
     canonical_dir: PathBuf,
-    raw_dir: String,
+    logical_dir: String,
     index: Option<&'a str>,
     fallback: Option<&'a str>,
     host_id: u64,
@@ -1865,7 +1925,7 @@ struct DeclarativeCandidate {
     plugin_name: String,
     default_prefix: String,
     prefix: Option<String>,
-    raw_dir: PathBuf,
+    logical_dir: String,
     canonical_dir: PathBuf,
     index: Option<String>,
     fallback: Option<String>,
@@ -1883,7 +1943,7 @@ struct MergedMount {
     plugin_name: String,
     default_prefix: String,
     prefix: Option<String>,
-    raw_dir: PathBuf,
+    logical_dir: String,
     canonical_dir: PathBuf,
     index: Option<String>,
     fallback: Option<String>,
@@ -1917,7 +1977,7 @@ fn merge_same_source_candidates(
             plugin_name: first.plugin_name,
             default_prefix: first.default_prefix,
             prefix: first.prefix,
-            raw_dir: first.raw_dir,
+            logical_dir: first.logical_dir,
             canonical_dir: first.canonical_dir,
             index: first.index,
             fallback: first.fallback,
@@ -2721,6 +2781,43 @@ fn path_to_forward_slash_rel(path: &Path, base: &Path) -> Option<String> {
     (!out.is_empty()).then(|| out.join("/"))
 }
 
+fn safe_asset_display_dir(canonical_dir: &Path, logical_root: Option<&Path>, fallback_input: &Path) -> String {
+    if let Some(root) = logical_root {
+        let canon_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        if canonical_dir == canon_root {
+            return ".".to_string();
+        }
+        if let Some(rel) = path_to_forward_slash_rel(canonical_dir, &canon_root) {
+            return rel;
+        }
+    }
+    if !fallback_input.is_absolute() {
+        let mut parts = Vec::new();
+        let mut valid = true;
+        for comp in fallback_input.components() {
+            match comp {
+                Component::Normal(seg) => {
+                    if let Some(s) = seg.to_str() {
+                        parts.push(s.to_string());
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if valid {
+            return if parts.is_empty() { ".".to_string() } else { parts.join("/") };
+        }
+    }
+    canonical_dir.file_name().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or(".").to_string()
+}
+
 fn asset_matches_runtime_source(asset: &RegisteredAsset, host_id: u64, source_root: Option<&Path>) -> bool {
     if asset.owners.contains(&host_id) {
         return true;
@@ -2841,12 +2938,12 @@ fn find_deferred_declarative_web(
     None
 }
 
-fn eval_panel_readiness(
+fn eval_panel_for_caller(
     panel: &PanelSpecV1,
     kernel: Option<&Kernel>,
     remote_admin: bool,
     caller: Option<u64>,
-) -> (bool, Option<String>) {
+) -> (bool, Option<String>, Vec<String>) {
     let mut reasons = Vec::new();
     if panel.requires_remote_admin && !remote_admin {
         reasons.push("requires remote_admin privilege".to_string());
@@ -2873,9 +2970,31 @@ fn eval_panel_readiness(
             }
         }
     }
-    let ready = reasons.is_empty();
-    let unavailable_reason = (!ready).then(|| reasons.join("; "));
-    (ready, unavailable_reason)
+    if !reasons.is_empty() {
+        return (false, Some(reasons.join("; ")), Vec::new());
+    }
+    let mut authorized = BTreeSet::new();
+    for req in &panel.requires_services {
+        for method in &req.methods {
+            authorized.insert(format!("{}.{}", req.service, method));
+        }
+        if let Some(k) = kernel {
+            for opt_method in &req.optional_methods {
+                if k.check_service_requirement_for_rpc_caller(
+                    &req.service,
+                    std::slice::from_ref(opt_method),
+                    &[],
+                    remote_admin,
+                    caller,
+                )
+                .is_ok()
+                {
+                    authorized.insert(format!("{}.{}", req.service, opt_method));
+                }
+            }
+        }
+    }
+    (true, None, authorized.into_iter().collect())
 }
 
 fn normalize_panel_json_arrays(val: &mut serde_json::Value) {
@@ -2886,7 +3005,7 @@ fn normalize_panel_json_arrays(val: &mut serde_json::Value) {
         } else if let Some(arr) = reqs.as_array_mut() {
             for item in arr.iter_mut() {
                 if let Some(req_obj) = item.as_object_mut() {
-                    for key in ["methods", "capabilities"] {
+                    for key in ["methods", "optional_methods", "capabilities"] {
                         if let Some(v) = req_obj.get_mut(key)
                             && v.as_object().is_some_and(|m| m.is_empty())
                         {
@@ -3072,17 +3191,20 @@ pub(crate) fn install_lua(
             let raw_path = Path::new(&dir);
             let resolved_dir = if raw_path.is_absolute() { raw_path.to_path_buf() } else { cwd.join(raw_path) };
             let asset_id = reg_a
-                .register_assets(RegisterAssetsArgs {
-                    prefix: &prefix,
-                    dir: &resolved_dir,
-                    root_guard: None,
-                    index: index.as_deref(),
-                    fallback: fallback.as_deref(),
-                    host_id,
-                    owner_session_id: sid_a.clone(),
-                    plugin: owner_name,
-                    declarative: false,
-                })
+                .register_assets_with_logical_root(
+                    RegisterAssetsArgs {
+                        prefix: &prefix,
+                        dir: &resolved_dir,
+                        root_guard: None,
+                        index: index.as_deref(),
+                        fallback: fallback.as_deref(),
+                        host_id,
+                        owner_session_id: sid_a.clone(),
+                        plugin: owner_name,
+                        declarative: false,
+                    },
+                    Some(&cwd),
+                )
                 .map_err(mlua::Error::external)?;
             let reg_drop = Rc::downgrade(&reg_a);
             mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
@@ -3137,7 +3259,7 @@ mod tests {
             PreparedMountRegistration {
                 prefix: "/plugins/mono".to_string(),
                 canonical_dir: canon,
-                raw_dir: "dist".to_string(),
+                logical_dir: "dist".to_string(),
                 index: Some("index.html"),
                 fallback: None,
                 host_id,
@@ -3236,7 +3358,7 @@ mod tests {
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/alpha".to_string(),
                 canonical_dir: dunce::canonicalize(&alpha_dist).unwrap(),
-                raw_dir: alpha_dist.display().to_string(),
+                logical_dir: "alpha-dist".to_string(),
                 index: Some("decl.html"),
                 fallback: None,
                 host_id: 1,
@@ -3289,6 +3411,7 @@ mod tests {
             vec![mare_shared::web_panel::PanelServiceRequirement {
                 service: "svc_a".to_string(),
                 methods: vec!["ping".to_string()],
+                optional_methods: vec![],
                 capabilities: vec!["cap_x".to_string()],
             }],
         );
@@ -3370,7 +3493,7 @@ mod tests {
         let make_shared_decl = |hid: u64| PreparedMountRegistration {
             prefix: "/plugins/shared".to_string(),
             canonical_dir: shared_canon.clone(),
-            raw_dir: dist.display().to_string(),
+            logical_dir: "dist".to_string(),
             index: Some("index.html"),
             fallback: None,
             host_id: hid,
@@ -3574,7 +3697,7 @@ mod tests {
         let make_decl = |integrity_err: Option<String>| PreparedMountRegistration {
             prefix: "/plugins/plug".to_string(),
             canonical_dir: dunce::canonicalize(&dist).unwrap(),
-            raw_dir: dist.display().to_string(),
+            logical_dir: "dist".to_string(),
             index: Some("index.html"),
             fallback: None,
             host_id: 1,
@@ -3702,7 +3825,7 @@ mod tests {
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/quar-b".to_string(),
                 canonical_dir: dunce::canonicalize(&dist_b).unwrap(),
-                raw_dir: dist_b.display().to_string(),
+                logical_dir: "dist".to_string(),
                 index: Some("index.html"),
                 fallback: None,
                 host_id: 1,
@@ -3753,7 +3876,7 @@ mod tests {
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/quar-c".to_string(),
                 canonical_dir: dunce::canonicalize(&dist_b).unwrap(),
-                raw_dir: dist_b.display().to_string(),
+                logical_dir: "dist".to_string(),
                 index: Some("index.html"),
                 fallback: None,
                 host_id: 2,
@@ -3898,7 +4021,7 @@ mod tests {
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/shared-a".to_string(),
                 canonical_dir: canon_dist_a,
-                raw_dir: dist_a.display().to_string(),
+                logical_dir: "dist".to_string(),
                 index: Some("index.html"),
                 fallback: None,
                 host_id: 1,
@@ -4149,6 +4272,7 @@ entry = "b.html"
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "gated_svc".into(),
                                 methods: vec!["lua_only".into()],
+                                optional_methods: vec![],
                                 capabilities: vec![],
                             }],
                         ),
@@ -4169,6 +4293,7 @@ entry = "b.html"
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "gated_svc".into(),
                                 methods: vec!["admin_op".into()],
+                                optional_methods: vec![],
                                 capabilities: vec![],
                             }],
                         ),
@@ -4308,7 +4433,7 @@ entry = "b.html"
         let make_decl = |hid: u64, prefix: &str, dist: &Path, src: PathBuf| PreparedMountRegistration {
             prefix: prefix.to_string(),
             canonical_dir: dunce::canonicalize(dist).unwrap(),
-            raw_dir: dist.display().to_string(),
+            logical_dir: "dist".to_string(),
             index: Some("index.html"),
             fallback: None,
             host_id: hid,
@@ -4474,6 +4599,7 @@ entry = "b.html"
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "cap_svc".into(),
                                 methods: vec!["public_cap_op".into()],
+                                optional_methods: vec![],
                                 capabilities: vec!["lua_cap".into()],
                             }],
                         ),
@@ -4494,6 +4620,7 @@ entry = "b.html"
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "cap_svc".into(),
                                 methods: vec!["primary_op".into()],
+                                optional_methods: vec![],
                                 capabilities: vec![],
                             }],
                         ),
@@ -4551,7 +4678,7 @@ entry = "b.html"
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/unrel".to_string(),
                 canonical_dir: dunce::canonicalize(&d_unrel).unwrap(),
-                raw_dir: d_unrel.display().to_string(),
+                logical_dir: "unrel".to_string(),
                 index: Some("index.html"),
                 fallback: None,
                 host_id: 1,
@@ -4602,7 +4729,7 @@ entry = "b.html"
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/decl_p".to_string(),
                 canonical_dir: dunce::canonicalize(&d_decl).unwrap(),
-                raw_dir: d_decl.display().to_string(),
+                logical_dir: "decl".to_string(),
                 index: Some("index.html"),
                 fallback: None,
                 host_id: 1,
@@ -4686,7 +4813,7 @@ entry = "b.html"
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/ui".to_string(),
                 canonical_dir: canonical_dist,
-                raw_dir: dist.display().to_string(),
+                logical_dir: "dist".to_string(),
                 index: Some("app.js"),
                 fallback: None,
                 host_id: 1,
@@ -4776,5 +4903,211 @@ entry = "b.html"
             }
             other => panic!("unexpected resolve: {other:?}"),
         }
+    }
+
+    #[test]
+    fn list_assets_exposes_logical_relative_dir_without_leaking_physical_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let in_ws = workspace.join("web/dist");
+        let outside = root.path().join("secret-home/ext-assets");
+        std::fs::create_dir_all(&in_ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(in_ws.join("index.html"), "<html>in</html>").unwrap();
+        std::fs::write(outside.join("index.html"), "<html>out</html>").unwrap();
+
+        let registry = WebRegistry::new();
+        registry
+            .register_assets_with_logical_root(
+                RegisterAssetsArgs {
+                    prefix: "/in-ws",
+                    dir: &in_ws,
+                    root_guard: None,
+                    index: None,
+                    fallback: None,
+                    host_id: 1,
+                    owner_session_id: Rc::new(RefCell::new(None)),
+                    plugin: Some("p-in".into()),
+                    declarative: false,
+                },
+                Some(&workspace),
+            )
+            .unwrap();
+        registry
+            .register_assets_with_logical_root(
+                RegisterAssetsArgs {
+                    prefix: "/outside",
+                    dir: &outside,
+                    root_guard: None,
+                    index: None,
+                    fallback: None,
+                    host_id: 1,
+                    owner_session_id: Rc::new(RefCell::new(None)),
+                    plugin: Some("p-out".into()),
+                    declarative: false,
+                },
+                Some(&workspace),
+            )
+            .unwrap();
+
+        let listed = registry.list_assets();
+        let in_row = listed.iter().find(|a| a["prefix"] == "/in-ws").unwrap();
+        let out_row = listed.iter().find(|a| a["prefix"] == "/outside").unwrap();
+        assert_eq!(in_row["dir"], "web/dist", "inside-workspace path must be relative: {in_row}");
+        assert_eq!(out_row["dir"], "ext-assets", "outside absolute path must expose basename only: {out_row}");
+        let raw_root = root.path().display().to_string();
+        assert!(!listed.iter().any(|a| a["dir"].as_str().unwrap_or_default().contains(&raw_root)));
+    }
+
+    #[tokio::test]
+    async fn optional_methods_expose_authorized_subset_per_caller() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let dist = dir.path().join("opt-dist");
+                let plugin_dir = dir.path().join(".mare/plugins/opt-plug");
+                std::fs::create_dir_all(&dist).unwrap();
+                std::fs::create_dir_all(&plugin_dir).unwrap();
+                std::fs::write(dist.join("p.html"), "<html>panel</html>").unwrap();
+                std::fs::write(
+                    plugin_dir.join("init.lua"),
+                    r#"
+return {
+    name = "opt-plug",
+    provide = { "ops" },
+    contracts = {
+        ops = {
+            methods = {
+                snapshot = { doc = "read", expose = "both", access = "peer", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object" } },
+                inspect = { doc = "inspect", expose = "both", access = "peer", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object" } },
+                control = { doc = "write", expose = "both", access = "primary", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object" } },
+                internal = { doc = "lua", expose = "lua", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object" } },
+            },
+        },
+    },
+    apply = function(ctx)
+        require("mare_lib").service(ctx, "ops", {
+            snapshot = function() return {} end,
+            inspect = function() return {} end,
+            control = function() return {} end,
+            internal = function() return {} end,
+        })
+    end,
+}
+"#,
+                )
+                .unwrap();
+
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Rpc,
+                    config: serde_json::json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                    load_init: false,
+                    project_trusted: true,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+                let kernel = &host.kernel;
+                assert!(kernel.problems().is_empty(), "kernel problems: {:?}", kernel.problems());
+                assert!(kernel.service("ops").is_some(), "ops service not live; problems: {:?}", kernel.problems());
+
+                let registry = WebRegistry::new();
+                registry
+                    .register_assets(RegisterAssetsArgs {
+                        prefix: "/plugins/opt",
+                        dir: &dist,
+                        root_guard: None,
+                        index: None,
+                        fallback: None,
+                        host_id: 1,
+                        owner_session_id: Rc::new(RefCell::new(None)),
+                        plugin: Some("opt".into()),
+                        declarative: false,
+                    })
+                    .unwrap();
+                registry
+                    .register_panel(
+                        1,
+                        Some(kernel),
+                        "opt",
+                        panel_spec(
+                            "ops_panel",
+                            "Ops Panel",
+                            "sidebar",
+                            "p.html",
+                            1,
+                            false,
+                            vec![mare_shared::web_panel::PanelServiceRequirement {
+                                service: "ops".into(),
+                                methods: vec!["snapshot".into()],
+                                optional_methods: vec![
+                                    "inspect".into(),
+                                    "control".into(),
+                                    "internal".into(),
+                                    "unimplemented".into(),
+                                ],
+                                capabilities: vec![],
+                            }],
+                        ),
+                    )
+                    .unwrap();
+
+                // Owner retains mandatory + all remote-exported implemented optional methods.
+                let owner_panels = registry.list_panels_for_caller(Some(kernel), true, None);
+                assert!(owner_panels[0].ready, "{owner_panels:?}");
+                assert_eq!(
+                    owner_panels[0].methods,
+                    vec!["ops.control", "ops.inspect", "ops.snapshot"],
+                    "{owner_panels:?}"
+                );
+
+                // Peer granted only mandatory `ops.snapshot` -> ready=true, methods=["ops.snapshot"].
+                let p_ro = kernel.open_owner("peer-ro", "user").unwrap();
+                kernel.set_caller_access(
+                    p_ro,
+                    Some(mare_kernel::CallerAccess {
+                        is_peer: true,
+                        allows: Rc::new(|svc, m, _| svc == "ops" && m == "snapshot"),
+                        allows_session_path: Rc::new(|| false),
+                    }),
+                );
+                let ro_panels = registry.list_panels_for_caller(Some(kernel), false, Some(p_ro));
+                assert!(ro_panels[0].ready, "{ro_panels:?}");
+                assert_eq!(ro_panels[0].methods, vec!["ops.snapshot"], "{ro_panels:?}");
+
+                // Peer granted `snapshot` + `inspect` + primary `control`: primary is omitted cleanly!
+                let p_insp = kernel.open_owner("peer-insp", "user").unwrap();
+                kernel.set_caller_access(
+                    p_insp,
+                    Some(mare_kernel::CallerAccess {
+                        is_peer: true,
+                        allows: Rc::new(|svc, m, acc| {
+                            svc == "ops" && matches!(m, "snapshot" | "inspect" | "control") && acc != "primary"
+                        }),
+                        allows_session_path: Rc::new(|| false),
+                    }),
+                );
+                let insp_panels = registry.list_panels_for_caller(Some(kernel), false, Some(p_insp));
+                assert!(insp_panels[0].ready, "{insp_panels:?}");
+                assert_eq!(insp_panels[0].methods, vec!["ops.inspect", "ops.snapshot"], "{insp_panels:?}");
+
+                // Peer granted optional `inspect` WITHOUT mandatory `snapshot` -> ready=false, methods=[].
+                let p_no_read = kernel.open_owner("peer-no-read", "user").unwrap();
+                kernel.set_caller_access(
+                    p_no_read,
+                    Some(mare_kernel::CallerAccess {
+                        is_peer: true,
+                        allows: Rc::new(|svc, m, _| svc == "ops" && m == "inspect"),
+                        allows_session_path: Rc::new(|| false),
+                    }),
+                );
+                let blocked_panels = registry.list_panels_for_caller(Some(kernel), false, Some(p_no_read));
+                assert!(!blocked_panels[0].ready, "{blocked_panels:?}");
+                assert!(blocked_panels[0].unavailable_reason.is_some(), "{blocked_panels:?}");
+                assert!(blocked_panels[0].methods.is_empty(), "{blocked_panels:?}");
+            })
+            .await;
     }
 }

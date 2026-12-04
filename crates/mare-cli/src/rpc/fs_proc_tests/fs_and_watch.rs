@@ -236,13 +236,13 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             let paths: Vec<&str> = revealed["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
             assert!(paths.iter().any(|p| p.ends_with("guarded.txt")), "{paths:?}");
 
-            // 3. Tightening policy suppresses subsequent edits to trigger.txt.
+            // 3. Tightening policy suppresses subsequent edits to trigger.txt without emitting
+            // newly forbidden paths as `"removed"` diff events.
             set_lua_sandbox(&host, r#"{ level = "workspace-write", deny_read = { ".git/secret", "trigger.txt" }, accept_partial = { "fs_deny_read" } }"#);
-            let removed = next_notification(&mut cr, "fs/changed").await;
-            let paths: Vec<&str> = removed["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
-            assert!(paths.iter().any(|p| p.ends_with("trigger.txt")), "{paths:?}");
+            tokio::time::sleep(Duration::from_millis(150)).await;
 
             std::fs::write(ws.path().join("trigger.txt"), "edited-while-denied").unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
             let mut buf = Vec::new();
             let wr = call_rpc_with_buf(
                 &mut cw,
@@ -254,11 +254,15 @@ async fn rpc_fs_watch_tracks_git_and_dynamic_policy_changes() {
             )
             .await;
             assert!(wr.get("error").is_none(), "{wr}");
-            let after_deny = next_notification_with_buf(&mut cr, "fs/changed", &mut buf).await;
-            let paths: Vec<&str> =
-                after_deny["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
-            assert!(paths.iter().any(|p| p.ends_with("guarded.txt")), "{paths:?}");
-            assert!(!paths.iter().any(|p| p.ends_with("trigger.txt")), "denied edit leaked: {paths:?}");
+            loop {
+                let after_deny = next_notification_with_buf(&mut cr, "fs/changed", &mut buf).await;
+                let paths: Vec<&str> =
+                    after_deny["changed_paths"].as_array().unwrap().iter().filter_map(J::as_str).collect();
+                assert!(!paths.iter().any(|p| p.ends_with("trigger.txt")), "denied edit or removal leaked: {paths:?}");
+                if paths.iter().any(|p| p.ends_with("guarded.txt")) {
+                    break;
+                }
+            }
 
             let _ = call_rpc(&mut cw, &mut cr, 4, "registrations.release", json!({"registration_id": watch_id})).await;
             drop(cr);

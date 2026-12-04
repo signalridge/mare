@@ -9,11 +9,12 @@ use crate::{
     OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams, PeerMessageResult,
     PeerMessageStatus, SetCapabilitiesParams, SetCapabilitiesResult, StateCompareExchangeRequest,
     StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StreamFailedParams, ToolResultBlock,
-    ToolResultContent, UiAttachParams, UiAttachResult, UiComponentUpdateParams, UiConfirmParams, UiConfirmResult,
-    UiDetachParams, UiDetachResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorStateParams,
-    UiInputParams, UiNotifyParams, UiOverlayParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams,
-    UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiTextPromptResult,
-    UiWidgetParams, WebserverAssetsChangedParams, WebserverPanelsChangedParams, events, headless, methods, services,
+    ToolResultContent, UiAttachParams, UiAttachResult, UiCloseOverlayParams, UiCloseOverlayResult,
+    UiComponentUpdateParams, UiConfirmParams, UiConfirmResult, UiDetachParams, UiDetachResult, UiEditorConfigParams,
+    UiEditorHintParams, UiEditorParams, UiEditorStateParams, UiInputParams, UiNotifyParams, UiOverlayParams,
+    UiQuestionsParams, UiQuestionsResult, UiResponderChangedParams, UiSelectCloseParams, UiSelectParams,
+    UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiTextPromptResult, UiWidgetParams,
+    WebserverAssetsChangedParams, WebserverPanelsChangedParams, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -214,7 +215,7 @@ pub fn schema() -> Value {
         "protocol_version": PROTOCOL_VERSION,
         "envelope": s::<Message>(),
         "methods": {
-            SERVICES_LIST: m(s::<EmptyParams>(), s::<services::ServicesListResult>(), MethodAccess::Peer),
+            SERVICES_LIST: m(s::<services::ListParams>(), s::<services::ServicesListResult>(), MethodAccess::Peer),
             SERVICES_REGISTER: m_admin(s::<services::RegisterParams>(), s::<services::Registration>(), MethodAccess::Primary),
             REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<services::ReleaseResult>(), MethodAccess::Peer),
             INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>(), MethodAccess::PeerDefault),
@@ -239,6 +240,7 @@ pub fn schema() -> Value {
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>(), MethodAccess::PeerDefault),
             UI_ATTACH: m(s::<UiAttachParams>(), s::<UiAttachResult>(), MethodAccess::Primary),
             UI_DETACH: m(s::<UiDetachParams>(), s::<UiDetachResult>(), MethodAccess::Primary),
+            UI_CLOSE_OVERLAY: m(s::<UiCloseOverlayParams>(), s::<UiCloseOverlayResult>(), MethodAccess::Primary),
         },
         "client_notifications": {
             CALLBACK_UPDATE: s::<CallbackUpdateParams>(),
@@ -262,6 +264,7 @@ pub fn schema() -> Value {
             UI_OVERLAY: s::<UiOverlayParams>(),
             UI_COMPONENT_UPDATE: s::<UiComponentUpdateParams>(),
             UI_EDITOR_STATE: s::<UiEditorStateParams>(),
+            UI_RESPONDER_CHANGED: s::<UiResponderChangedParams>(),
             MARKDOWN_CHANGED: s::<MarkdownPresentation>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
             FS_CHANGED: s::<FsChangedNotification>(),

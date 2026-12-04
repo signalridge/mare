@@ -80,11 +80,8 @@ function M.should_suppress_result(policy, call, res, extra)
 end
 
 local function make_tool_nodes(opts)
-	local U = ui
-	local cfg = { preview_lines = (opts and opts.preview_lines) or 8, diff_fold_lines = false, group_lines = 4 }
-	local ok, tn = pcall(require, "ui.tool_nodes")
-	if ok and type(tn) == "function" then
-		return tn({ ctx = opts and opts.ctx, cfg = cfg, U = U })
+	if opts and type(opts.tool_nodes) == "table" then
+		return opts.tool_nodes
 	end
 	return nil
 end
@@ -183,7 +180,15 @@ local function project_message_list(messages, opts)
 			nodes[#nodes + 1] =
 				U.ToolCall:header(tostring(call.name or "tool") .. (arg ~= "" and (" " .. arg) or ""), state)
 			if res then
-				local txt = require("mare_lib").tool_result_text(res)
+				local mare_lib = require("mare_lib")
+				local txt = mare_lib.tool_result_text(res)
+				if
+					res.is_error
+					and txt ~= ""
+					and not (call.name == "bash" and type(res.details) == "table" and res.details.code ~= nil)
+				then
+					txt = mare_lib.clean_error(txt)
+				end
 				if txt ~= "" then
 					local body = ui.Paragraph(txt)
 					nodes[#nodes + 1] = U.ToolCall:body(expanded and body or ui.Clip(body, 6, true))
@@ -202,7 +207,7 @@ local function project_message_list(messages, opts)
 			goto continue
 		end
 		if seen_input_ids then
-			local iid = m.input_id or m._input_id
+			local iid = m.input_id
 			if type(iid) == "string" and iid ~= "" then
 				seen_input_ids[iid] = true
 			end
@@ -272,7 +277,7 @@ local function project_message_list(messages, opts)
 				nodes[#nodes + 1] = render_assistant_node(txt)
 			end
 			if m.stop_reason == "error" then
-				nodes[#nodes + 1] = U.Notice:render(tostring(m.error or "error"), "error")
+				nodes[#nodes + 1] = U.Notice:render(require("mare_lib").clean_error(m.error or "error"), "error")
 			elseif m.stop_reason == "aborted" then
 				interrupted_shown = true
 				nodes[#nodes + 1] = ui.Line({
@@ -334,8 +339,9 @@ function M.project_entries(entries, opts)
 				msgs[#msgs + 1] = { role = "user", compaction = true, summary = e.summary }
 			elseif e.type == "custom" and type(e.kind) == "string" then
 				local r = U.get_entry_renderer(e.kind)
-				if r and (r.expanded or r.compact) then
-					local ok, node = pcall(r.expanded or r.compact, e, { expanded = true })
+				local renderer = r and (r.expanded or r.compact) or nil
+				if renderer then
+					local ok, node = pcall(renderer, e, { expanded = true })
 					if ok and node ~= nil then
 						custom_nodes[#custom_nodes + 1] = node
 					end
@@ -391,7 +397,7 @@ function M.project_snapshot(snap)
 		seen_input_ids, seen_client_ids = {}, {}
 		for _, m in ipairs(snap and snap.messages or {}) do
 			if type(m) == "table" then
-				local iid = m.input_id or m._input_id
+				local iid = m.input_id
 				if type(iid) == "string" and iid ~= "" then
 					seen_input_ids[iid] = true
 				end

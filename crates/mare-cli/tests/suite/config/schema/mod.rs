@@ -510,4 +510,188 @@ async fn a_fixture_git_ignores_an_inherited_git_dir() {
     .await
 }
 
+#[tokio::test]
+async fn cold_start_package_install_defers_unknown_plugin_warnings_and_passes_strict_config() {
+    local(async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            let repo = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(repo.path().join("plugins/coldprobe")).unwrap();
+            std::fs::write(
+                repo.path().join("plugins/coldprobe/init.lua"),
+                r#"return {
+    name = "coldprobe",
+    config_schema = {
+        count = { type = "integer", min = 1, max = 10, default = 1 },
+        mode = { type = "string", choices = { "fast", "deep" }, default = "fast" },
+    },
+    apply = function(ctx, cfg) mare.g.coldprobe = cfg end,
+}
+"#,
+            )
+            .unwrap();
+            for args in [
+                vec!["init", "-q", "-b", "main"],
+                vec!["add", "plugins/coldprobe/init.lua"],
+                vec!["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "init"],
+                vec!["tag", "v1.0.0"],
+            ] {
+                let out = fixture_git(repo.path()).args(&args).output().unwrap();
+                assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            }
+
+            let url = format!("file://{}", repo.path().display());
+
+            // 1. Fresh MARE_HOME: cold start under --strict-config must install the package, revalidate
+            // options cleanly with zero false `unknown plugin` warnings, and apply pending options.
+            {
+                let env = TestEnv::new().await;
+                std::fs::create_dir_all(env.config_dir()).unwrap();
+                std::fs::write(
+                    env.config_dir().join("init.lua"),
+                    format!(
+                        "mare.setup {{ model = 'faux/echo' }}\nmare.plugins.add {{ {{ 'x/coldprobe', url = {url:?}, opts = {{ coldprobe = {{ count = 4 }} }} }} }}\nmare.plugin('coldprobe', {{ mode = 'deep' }})\n"
+                    ),
+                )
+                .unwrap();
+                let out = mare_cmd()
+                    .stdin(std::process::Stdio::null())
+                    .env("MARE_HOME", env.home.path())
+                    .current_dir(&env.cwd)
+                    .args(["--strict-config", "--model", "faux/echo", "--no-session", "-p", "hi"])
+                    .run_output();
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success(),
+                    "cold-start package install must pass --strict-config, status={:?}, stderr={err}",
+                    out.status.code()
+                );
+                assert!(
+                    !err.contains("unknown plugin"),
+                    "cold start must not emit transient unknown plugin warnings: {err}"
+                );
+            }
+
+            // Verify via a fresh host (clearing checkout too) that pending opts and warnings are both clean.
+            {
+                let env2 = TestEnv::new().await;
+                std::fs::create_dir_all(env2.config_dir()).unwrap();
+                std::fs::write(
+                    env2.config_dir().join("init.lua"),
+                    format!(
+                        "mare.setup {{ model = 'faux/echo' }}\nmare.plugins.add {{ {{ 'x/coldprobe', url = {url:?}, opts = {{ coldprobe = {{ count = 4 }} }} }} }}\nmare.plugin('coldprobe', {{ mode = 'deep' }})\n"
+                    ),
+                )
+                .unwrap();
+                let h = env2.host().user_config(false).no_session().build().await;
+                assert!(h.kernel.problems().is_empty(), "{:?}", h.kernel.problems());
+                let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+                assert!(warnings.is_empty(), "cold-start package opts must leave no warnings: {warnings:?}");
+                let applied_raw: String = eval(&h, "return mare.json.encode_strict(mare.g.coldprobe)").await;
+                let applied: Value = serde_json::from_str(&applied_raw).unwrap();
+                assert_eq!(applied["count"], 4, "pending package opts must be preserved: {applied}");
+                assert_eq!(applied["mode"], "deep", "user init plugin opts must be preserved: {applied}");
+                h.shutdown().await;
+            }
+
+            // 2. Post-install validation must still catch truly invalid options on the newly installed
+            // package and fail --strict-config with source attribution.
+            {
+                let env3 = TestEnv::new().await;
+                std::fs::create_dir_all(env3.config_dir()).unwrap();
+                std::fs::write(
+                    env3.config_dir().join("init.lua"),
+                    format!(
+                        "mare.setup {{ model = 'faux/echo' }}\nmare.plugins.add {{ {{ 'x/coldprobe', url = {url:?}, opts = {{ coldprobe = {{ cont = 9 }} }} }} }}\n"
+                    ),
+                )
+                .unwrap();
+                let out_bad = mare_cmd()
+                    .stdin(std::process::Stdio::null())
+                    .env("MARE_HOME", env3.home.path())
+                    .current_dir(&env3.cwd)
+                    .args(["--strict-config", "--model", "faux/echo", "--no-session", "-p", "hi"])
+                    .run_output();
+                assert_eq!(out_bad.status.code(), Some(2));
+                let bad_err = String::from_utf8_lossy(&out_bad.stderr);
+                assert!(
+                    bad_err.contains("--strict-config")
+                        && bad_err.contains("`cont`")
+                        && bad_err.contains("package x/coldprobe"),
+                    "invalid newly installed package opt must still warn with attribution: {bad_err}"
+                );
+            }
+        })
+        .await
+        .expect("cold_start_package_install test timed out")
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deferred_package_validation_replaces_union_and_list_options_across_layers() {
+    local(async {
+        let union_plugin = r#"return {
+    name = "hooksprobe",
+    config_schema = {
+        discover = {
+            type = "union",
+            default = false,
+            variants = {
+                "boolean",
+                { type = "map", value = { type = "boolean" } },
+            },
+        },
+        tags = {
+            type = "list",
+            default = {},
+            items = { type = "string" },
+        },
+    },
+    apply = function(ctx, cfg) mare.g.hooksprobe = cfg end,
+}
+"#;
+        let env = TestEnv::new().await;
+        let pkg = env.cwd.join("pkg");
+        std::fs::create_dir_all(pkg.join("plugins/hooksprobe")).unwrap();
+        std::fs::write(pkg.join("plugins/hooksprobe/init.lua"), union_plugin).unwrap();
+
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                "mare.setup {{ model = 'faux/echo' }}\nmare.plugins.add {{ {{ dir = {:?}, name = 'x/pkg' }} }}\nmare.plugin('hooksprobe', {{ discover = {{ project = true, global = false }}, tags = {{ 'a', 'b' }} }})\n",
+                pkg.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
+        std::fs::write(
+            env.cwd.join(".mare/init.lua"),
+            "mare.plugin('hooksprobe', { discover = { user = true }, tags = { 'c' } })\n",
+        )
+        .unwrap();
+
+        let h = env.host().user_config(false).project_trusted(true).no_session().build().await;
+        assert!(h.kernel.problems().is_empty(), "{:?}", h.kernel.problems());
+        let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        let cfg_raw: String = eval(&h, "return mare.json.encode_strict(mare.config.plugins.hooksprobe)").await;
+        let cfg: Value = serde_json::from_str(&cfg_raw).unwrap();
+        assert_eq!(
+            cfg["discover"],
+            json!({ "user": true }),
+            "deferred union map option must replace prior layer instead of merging stale keys: {cfg}"
+        );
+        assert_eq!(cfg["tags"], json!(["c"]), "deferred list option must replace prior layer: {cfg}");
+        let applied_raw: String = eval(&h, "return mare.json.encode_strict(mare.g.hooksprobe)").await;
+        let applied: Value = serde_json::from_str(&applied_raw).unwrap();
+        assert_eq!(applied["discover"], json!({ "user": true }));
+        let has_stale_source: bool =
+            eval(&h, "return mare.config_sources()['plugins.hooksprobe.discover.project'] ~= nil").await;
+        assert!(!has_stale_source, "stale union child source must be cleared on replacement");
+        h.shutdown().await;
+    })
+    .await
+}
+
 mod layers_and_fields;

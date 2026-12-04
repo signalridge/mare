@@ -70,6 +70,7 @@ impl App {
             deferred_clear: false,
             clear_count: 0,
             dispatch_in_flight: Default::default(),
+            ui_feedback_gen: 0,
             modal_generation: 0,
             draft_generation,
             paste_queues: std::collections::HashMap::new(),

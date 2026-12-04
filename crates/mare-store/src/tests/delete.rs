@@ -291,3 +291,63 @@ fn delete_session_by_plain_path_removes_compressed_only_and_interrupted_temp_art
     assert!(unrelated_temp.exists(), "unrelated session temp file must remain untouched");
     assert!(!lock_path(&plain).exists());
 }
+
+#[test]
+fn deleting_a_session_with_70kib_legacy_headers_removes_parent_and_children() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent-70k.jsonl");
+    let child = dir.path().join("agents/run1/000-child-70k.jsonl");
+    let grandchild_gz = dir.path().join("agents/run2/000-grand-70k.jsonl.gz");
+    let other = dir.path().join("agents/run1/001-other.jsonl");
+
+    let big_blob = "m".repeat(70 * 1024);
+    let parent_hdr = json!({
+        "type": "session",
+        "version": CURRENT_VERSION,
+        "session_id": "P-70K",
+        "meta": { "blob": big_blob },
+    });
+    let child_hdr = json!({
+        "type": "session",
+        "version": CURRENT_VERSION,
+        "session_id": "C-70K",
+        "parent_session_id": "P-70K",
+        "meta": { "blob": big_blob },
+    });
+    let grand_hdr = json!({
+        "type": "session",
+        "version": CURRENT_VERSION,
+        "session_id": "G-70K",
+        "parent_session_id": "C-70K",
+        "meta": { "blob": big_blob },
+    });
+
+    std::fs::write(&parent, format!("{parent_hdr}\n")).unwrap();
+    std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+    std::fs::write(&child, format!("{child_hdr}\n")).unwrap();
+    std::fs::write(
+        &other,
+        "{\"type\":\"session\",\"version\":3,\"session_id\":\"OTHER\",\"parent_session_id\":\"X\"}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(grandchild_gz.parent().unwrap()).unwrap();
+    {
+        let mut enc =
+            flate2::write::GzEncoder::new(File::create(&grandchild_gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, format!("{grand_hdr}\n").as_bytes()).unwrap();
+        enc.finish().unwrap();
+    }
+
+    let discovered = session_files(&parent);
+    assert!(discovered.contains(&parent));
+    assert!(discovered.contains(&child));
+    assert!(discovered.contains(&grandchild_gz));
+    assert!(!discovered.contains(&other));
+
+    delete_session(&parent).unwrap();
+    assert!(!parent.exists(), "70 KiB parent session must delete cleanly");
+    assert!(!child.exists(), "70 KiB child session must not be orphaned on parent delete");
+    assert!(!grandchild_gz.exists(), "70 KiB gzip grandchild must not be orphaned on parent delete");
+    assert!(other.exists(), "unrelated sibling in run dir must remain intact");
+}

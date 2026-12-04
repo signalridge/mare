@@ -233,6 +233,9 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 		return { handled = true, succeeded = called, res = res }
 	end
 
+	local manual_cmd_depth = 0
+	local deferred_cmd_error = nil
+
 	local function on_completed(ev)
 		if ev.reason ~= "auto" and ev.status == "completed" then
 			S.reset_compaction_guard()
@@ -254,6 +257,10 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			local msg = require("mare_lib").error_message(ev.error) or tostring(ev.error)
 			if ev.changed then
 				ui.notify("Compaction incomplete: " .. msg, "warning")
+			elseif manual_cmd_depth > 0 then
+				if not suppressed then
+					deferred_cmd_error = msg
+				end
 			elseif not suppressed then
 				ui.notify("Compaction failed: " .. msg, "error")
 			end
@@ -294,7 +301,12 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			then
 				return
 			end
+			deferred_cmd_error = nil
+			manual_cmd_depth = manual_cmd_depth + 1
 			local ok, res = pcall(compact.run, compact, ctx, args)
+			manual_cmd_depth = manual_cmd_depth - 1
+			local pending_err = deferred_cmd_error
+			deferred_cmd_error = nil
 			if not ok then
 				local kind = type(res) == "table" and res.data and res.data.kind or nil
 				if kind ~= "cancelled" then
@@ -303,6 +315,8 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 				end
 			elseif type(res) == "table" and res.status == "nothing_to_compact" then
 				ui.notify("Compaction skipped: nothing to compact", "warning")
+			elseif pending_err then
+				ui.notify("Compaction failed: " .. pending_err, "error")
 			end
 			mare.ui.working(nil)
 		end)

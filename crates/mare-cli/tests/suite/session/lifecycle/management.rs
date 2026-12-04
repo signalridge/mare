@@ -181,7 +181,16 @@ async fn resuming_an_archived_session_by_id_is_refused_with_a_hint() {
         let before: String = eval(&h, "return S:info().session_id").await;
         for arg in ["arch1111-x", "oldwork", "arch1"] {
             exec(&h, "N = {}").await;
-            exec(&h, &format!(r#"CM:run("/resume {arg}")"#)).await;
+            exec(
+                &h,
+                &format!(
+                    r#"
+                    local ok, err = pcall(CM.run, CM, "/resume {arg}")
+                    assert(not ok and tostring(err):find("is archived", 1, true), tostring(err))
+                "#
+                ),
+            )
+            .await;
             wait_until(WAIT_SECS, "the refusal", || {
                 let h = h.clone();
                 async move { notices(&h).await.contains("is archived") }
@@ -712,6 +721,108 @@ async fn provider_session_switch_handles_new_load_and_fork_in_place() {
             .await
             .expect_err("session.switch must remain expose = 'lua' only");
         assert_eq!(export_err.code(), "method_not_found", "{export_err}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn load_resolves_sessions_past_20_active_and_20_archived_and_detects_cross_page_collisions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let write_one = |filename: &str, sid: &str, title: &str, ts: i64, archived: bool| {
+            let mut lines = vec![
+                json!({
+                    "type": "session",
+                    "version": mare_store::CURRENT_VERSION,
+                    "session_id": sid,
+                    "cwd": env.cwd,
+                    "created_at_ms": ts
+                })
+                .to_string(),
+                json!({ "type": "name", "name": title }).to_string(),
+                json!({
+                    "type": "message",
+                    "entry_id": "m1",
+                    "created_at_ms": ts + 1,
+                    "message": { "role": "user", "content": format!("hello {sid}") }
+                })
+                .to_string(),
+            ];
+            if archived {
+                lines.push(json!({ "type": "archive", "archived": true }).to_string());
+            }
+            std::fs::write(dir.join(filename), lines.join("\n") + "\n").unwrap();
+        };
+
+        // 25 active sessions sorted newest-first place active-001..active-005 beyond the default 20 cap.
+        for i in 1..=25 {
+            write_one(
+                &format!("2026-01-01T00-00-{i:02}_active-{i:03}.jsonl"),
+                &format!("active-{i:03}"),
+                &format!("Topic Active {i:03}"),
+                1_000_000 + (i as i64) * 10,
+                false,
+            );
+        }
+        // Cross-page collision pair: one newest (page 1), one oldest (beyond index 20).
+        write_one("2026-01-01T00-01-01_collision-001.jsonl", "collision-alpha-001", "Collision New", 2_000_000, false);
+        write_one("2026-01-01T00-01-02_collision-025.jsonl", "collision-alpha-025", "Collision Old", 500_000, false);
+
+        // 22 archived sessions sorted newest-first place archived-001..archived-002 beyond the 20 cap.
+        for i in 1..=22 {
+            write_one(
+                &format!("2026-01-02T00-00-{i:02}_arch-{i:03}.jsonl"),
+                &format!("archived-{i:03}"),
+                &format!("Topic Archived {i:03}"),
+                1_000_000 + (i as i64) * 10,
+                true,
+            );
+        }
+
+        let h = env.host().build().await;
+        expose(&h);
+
+        let (loaded_id, loaded_title_id): (String, String) = eval(
+            &h,
+            r#"
+            S:load({ session_id = "active-001" })
+            local a = S:info().session_id
+            S:load({ session_id = "Topic Active 002" })
+            local b = S:info().session_id
+            return a, b
+            "#,
+        )
+        .await;
+        assert_eq!(loaded_id, "active-001", "active session past 20 must resolve by exact id");
+        assert_eq!(loaded_title_id, "active-002", "active session past 20 must resolve by title");
+
+        let (arch_id_err, arch_title_err, amb_err): (String, String, String) = eval(
+            &h,
+            r#"
+            local _, e1 = pcall(S.load, S, { session_id = "archived-001" })
+            local _, e2 = pcall(S.load, S, { session_id = "Topic Archived 002" })
+            local _, e3 = pcall(S.load, S, { session_id = "collision-alpha" })
+            return tostring(e1), tostring(e2), tostring(e3)
+            "#,
+        )
+        .await;
+        assert!(
+            arch_id_err.contains("archived"),
+            "archived session past 20 must report archived rather than missing: {arch_id_err}"
+        );
+        assert!(
+            arch_title_err.contains("archived"),
+            "archived session past 20 by title must report archived rather than missing: {arch_title_err}"
+        );
+        assert!(
+            amb_err.contains("matches 2 sessions"),
+            "cross-page ambiguous prefix must fail instead of picking page-1 hit: {amb_err}"
+        );
 
         h.shutdown().await;
     })

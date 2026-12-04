@@ -75,9 +75,9 @@ def diagnose(workspace: Path) -> dict:
         ) from error
 
 
-def workspace_at(path: Path) -> None:
+def workspace_at(path: Path, preset: Path = PRESET) -> None:
     path.mkdir(parents=True)
-    shutil.copytree(PRESET / "types", path / "types")
+    shutil.copytree(preset / "types", path / "types")
 
 
 def ast_grep_matches(returncode: int, stdout: str, stderr: str, what: str) -> list[dict]:

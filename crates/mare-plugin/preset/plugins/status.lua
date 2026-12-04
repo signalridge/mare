@@ -98,6 +98,7 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local turn = false
+		local compacting = false
 		local tool -- current tool call summary
 		local waits = {} -- stack of {kind, title}
 		local jobs = {} -- id -> label (running only)
@@ -163,9 +164,13 @@ return {
 				local w = waits[#waits]
 				state = "blocked"
 				message = "waiting: " .. tostring((w.title ~= nil and w.title ~= "") and w.title or w.kind or "input")
-			elseif turn or next(jobs) or next(children) or next(workflows) or next(legacy_workflows) then
+			elseif compacting or turn or next(jobs) or next(children) or next(workflows) or next(legacy_workflows) then
 				state = "working"
-				message = (turn and (tool or "thinking")) or workflow_summary() or child_summary() or job_summary()
+				message = (compacting and "compacting")
+					or (turn and (tool or "thinking"))
+					or workflow_summary()
+					or child_summary()
+					or job_summary()
 			else
 				state = "idle"
 				message = ""
@@ -406,6 +411,18 @@ return {
 				publish()
 			end
 		end)
+		ctx:on("compact/started", function()
+			compacting = true
+			publish()
+		end)
+		local function end_compact()
+			if compacting then
+				compacting = false
+				publish()
+			end
+		end
+		ctx:on("compact/completed", end_compact)
+		ctx:on("compact/idle", end_compact)
 		ctx:on("turn/completed", function()
 			turn, tool = false, nil
 			publish()
@@ -576,8 +593,15 @@ return {
 		end)
 		local function on_session(ev)
 			if ev and ev.session_id then
+				local changed = ev.session_id ~= session.id
+				if changed then
+					compacting = false
+				end
 				session.id, session.path = ev.session_id, ev.path or session.path
 				publish_session()
+				if changed then
+					publish()
+				end
 			end
 		end
 		ctx:on("session/started", on_session)

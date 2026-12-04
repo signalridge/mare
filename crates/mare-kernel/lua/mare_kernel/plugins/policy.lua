@@ -14,6 +14,7 @@
 -- `prepend` first among the plugins'; one voter per decision slot (the first
 -- registered of a slot decides). A voter runs as its registrant (owner and execution context).
 local cordis = require("cordis")
+local calls = require("mare_kernel.calls")
 
 local function method(doc, properties, order, extra)
 	local m = {
@@ -134,10 +135,12 @@ return function(prims, Service, bus)
 		prims.policy.unconfined(("a %s on `%s`"):format(lists == self.voters and "voter" or "rewriter", point))
 		opts = opts or {}
 		local caller = self.ctx
-		local owner = prims.owner.current()
-		-- a voter runs in the context it was registered in (registered under a
-		-- restricted grant, it stays restricted)
-		local scope = caller.host.capture and caller.host.capture() or nil
+		local rpc_svc = caller and caller.get and caller:get("rpc") or nil
+		local _, owner = calls.resolve_caller(caller and caller.fiber, rpc_svc and rpc_svc.ids)
+		-- a voter runs in the registrant's owner scope and execution context (registered
+		-- under a restricted grant, it stays restricted; never in `policy/root`, which Service
+		-- entered to dispatch the method)
+		local scope = caller.host.capture and prims.owner.enter(owner, caller.host.capture) or nil
 		self.seq = self.seq + 1
 		local entry = {
 			seq = self.seq,

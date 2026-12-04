@@ -21,6 +21,57 @@ return function(D, service)
 		return sources
 	end
 
+	local function has_open_fence(fences)
+		for _, fence in ipairs(fences) do
+			if not fence.closed then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function may_change_fences(doc, next_src)
+		local prev = doc.cached_fences_source
+		if doc.cached_fences == nil or prev == nil then
+			return true
+		end
+		if next_src == prev then
+			return false
+		end
+		if doc.cached_has_open_fence then
+			return true
+		end
+		local prev_len = #prev
+		if #next_src <= prev_len or next_src:sub(1, prev_len) ~= prev then
+			return true
+		end
+		if prev:sub(-1) == "\n" then
+			local delta = next_src:sub(prev_len + 1)
+			return delta:find("```", 1, true) ~= nil or delta:find("~~~", 1, true) ~= nil
+		end
+		local last_fence = doc.cached_fences[#doc.cached_fences]
+		if last_fence and not prev:find("\n", math.max(1, last_fence["end"] - 2), true) then
+			return true
+		end
+		local scan_from = math.max(1, prev_len - 2)
+		return next_src:find("```", scan_from, true) ~= nil or next_src:find("~~~", scan_from, true) ~= nil
+	end
+
+	local function resolve_fences(doc)
+		if not next(stacks) then
+			return nil
+		end
+		if not may_change_fences(doc, doc.source) then
+			doc.cached_fences_source = doc.source
+			return doc.cached_fences
+		end
+		local fences = U.markdown_blocks(doc.source)
+		doc.cached_fences = fences
+		doc.cached_fences_source = doc.source
+		doc.cached_has_open_fence = has_open_fence(fences)
+		return fences
+	end
+
 	local function node(doc, expanded)
 		local blocks = {}
 		local sources = nil
@@ -250,7 +301,7 @@ return function(D, service)
 		doc.requests, doc.blocks, doc.expanded_blocks, doc.image_ids = {}, {}, {}, {}
 		doc.diagnostic = nil
 		local revision, owned_generation = doc.revision, generation
-		local fences = next(stacks) and U.markdown_blocks(doc.source) or nil
+		local fences = resolve_fences(doc)
 		if fences then
 			doc.fence_index = index_fences(fences)
 			doc.fence_index_source = doc.source

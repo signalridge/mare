@@ -40,6 +40,20 @@ return function(D)
 
 	local MAX_RAW_BODY_BYTES = 16384
 
+	local function cap_bytes(s, limit)
+		if type(s) ~= "string" or #s <= limit then
+			return s
+		end
+		if utf8.len(s) ~= nil then
+			local cut = limit
+			while cut > 0 and utf8.len(s, 1, cut) == nil do
+				cut = cut - 1
+			end
+			return s:sub(1, cut)
+		end
+		return s:sub(1, limit)
+	end
+
 	local REQUEST_ID_HEADERS = {
 		"x-request-id",
 		"request-id",
@@ -105,10 +119,16 @@ return function(D)
 	function llm.http_error(_, _, label, resp, opts)
 		opts = opts or {}
 		-- a failed body read (reset, idle) raises a retryable `transport:` error
-		local text = with_response(resp, function()
-			return resp:text()
+		local text, body_truncated = with_response(resp, function()
+			return resp:text({ max_bytes = MAX_RAW_BODY_BYTES })
 		end)
+		local is_body_truncated = body_truncated == true
+		if type(text) == "string" and #text > MAX_RAW_BODY_BYTES then
+			is_body_truncated = true
+			text = cap_bytes(text, MAX_RAW_BODY_BYTES)
+		end
 		local j = mare.json.decode(text)
+		local json_truncated = (is_body_truncated and type(j) ~= "table") or nil
 		local api = {}
 		if type(j) == "table" then
 			if type(j.error) == "table" then
@@ -140,6 +160,7 @@ return function(D)
 			or (type(j) == "table" and type(j.error) == "string" and j.error)
 			or (type(j) == "table" and j.detail and tostring(j.detail))
 			or text
+		local msg_str = cap_bytes(tostring(msg), MAX_RAW_BODY_BYTES)
 		local code = api.code ~= nil and tostring(api.code) or nil
 		local status = resp.status
 		local headers = resp.headers or {}
@@ -158,10 +179,11 @@ return function(D)
 			code = code,
 			type = api.type or api.status,
 			param = param,
-			message = ("%s %d: %s"):format(label, status, tostring(msg)),
-			raw_message = tostring(msg),
-			body = type(text) == "string" and (#text > MAX_RAW_BODY_BYTES and text:sub(1, MAX_RAW_BODY_BYTES) or text)
-				or nil,
+			message = cap_bytes(("%s %d: %s"):format(label, status, msg_str), MAX_RAW_BODY_BYTES),
+			raw_message = msg_str,
+			body = type(text) == "string" and cap_bytes(text, MAX_RAW_BODY_BYTES) or nil,
+			body_truncated = is_body_truncated or nil,
+			json_truncated = json_truncated,
 			request_id = rid,
 			retry_after_ms = mare.http.retry_after(headers),
 			plan_type = api.plan_type,
@@ -170,13 +192,13 @@ return function(D)
 		local err = classify_raw(raw, classify_opts(opts, api, j), D.providers)
 		if type(err) == "table" then
 			if type(err.message) == "string" then
-				err.message = mare.text.redact(err.message)
+				err.message = cap_bytes(mare.text.redact(err.message), MAX_RAW_BODY_BYTES)
 			end
 			if type(err.raw_message) == "string" then
-				err.raw_message = mare.text.redact(err.raw_message)
+				err.raw_message = cap_bytes(mare.text.redact(err.raw_message), MAX_RAW_BODY_BYTES)
 			end
 			if type(err.body) == "string" then
-				err.body = mare.text.redact(err.body)
+				err.body = cap_bytes(mare.text.redact(err.body), MAX_RAW_BODY_BYTES)
 			end
 		end
 		return err

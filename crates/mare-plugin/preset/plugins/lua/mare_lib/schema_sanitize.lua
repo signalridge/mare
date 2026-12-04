@@ -3,7 +3,7 @@
 -- and Vercel AI SDK schema sanitizers; returns a fresh copy when modified without mutating inputs.
 
 local M = {}
-local host_match = require("mare_lib.host_match")
+local host_match = require("mare_lib").host_match
 local host_of, host_matches = host_match.host_of, host_match.host_matches
 
 local function is_null(v)

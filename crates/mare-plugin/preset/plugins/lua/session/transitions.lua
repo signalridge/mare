@@ -2,6 +2,7 @@
 -- D.store.add_batch, and durable initial-handoff settlement.
 return function(D)
 	local ctx, S, session = D.ctx, D.S, D.session
+	local lib = require("mare_lib")
 	local new_id = D.store.new_id
 	local deferred = {}
 	local deferred_running = {}
@@ -11,8 +12,12 @@ return function(D)
 	local MAX_DEPTH = 48
 	local MAX_NODES = 50000
 
-	local function rejected(reason)
-		return { status = "rejected", error = tostring(reason) }
+	local function fail_error_message(err)
+		local msg = lib.error_message(err)
+		if msg == nil or msg == "" then
+			return "session transition rejected"
+		end
+		return msg
 	end
 
 	local function owner_matches(source)
@@ -55,9 +60,6 @@ return function(D)
 			local spec = copy_bounded(raw)
 			local allowed_top = {
 				mode = true,
-				data = true,
-				cwd = true,
-				carry = true,
 				records = true,
 				messages = true,
 				initial = true,
@@ -66,29 +68,8 @@ return function(D)
 				assert(allowed_top[k], "unknown transition spec field: " .. tostring(k))
 			end
 			local mode = mode_override or spec.mode or "new"
-			assert(mode == "new" or mode == "workspace", "transition mode must be 'new' or 'workspace'")
+			assert(mode == "new", "transition mode must be 'new'")
 			spec.mode = mode
-
-			if mode == "workspace" then
-				if spec.data ~= nil then
-					assert(type(spec.data) == "table", "workspace transition data must be a table")
-					for k in pairs(spec.data) do
-						assert(k == "cwd" or k == "carry", "unknown workspace transition data field: " .. tostring(k))
-					end
-				end
-				local cwd = (spec.data and spec.data.cwd) or spec.cwd
-				assert(type(cwd) == "string" and #cwd > 0, "workspace transition requires a non-empty cwd")
-				local carry = spec.carry
-				if spec.data and spec.data.carry ~= nil then
-					carry = spec.data.carry
-				end
-				assert(carry == nil or type(carry) == "boolean", "workspace transition carry must be a boolean")
-			else
-				assert(
-					spec.data == nil and spec.cwd == nil and spec.carry == nil,
-					"new-session transition does not accept workspace cwd/carry/data"
-				)
-			end
 
 			if spec.records ~= nil then
 				assert(require("mare_lib").is_dense_list(spec.records), "transition records must be a dense array")
@@ -257,13 +238,13 @@ return function(D)
 
 	local function run_new_transition(spec, id, source, cancel)
 		if not owner_matches(source) then
-			return { status = "stale" }
+			lib.fail("stale_session", "transition source owner changed")
 		end
 		if cancel:is_cancelled() then
-			return rejected("transition cancelled")
+			lib.fail("cancelled", "transition cancelled")
 		end
 		if mare.exec.current() or session.switching() or (ctx.agent and ctx.agent:activity().busy) then
-			return rejected("session is busy")
+			lib.fail("busy", "session is busy")
 		end
 		local policy = ctx.policy:decide(
 			"session/mutation-ready",
@@ -275,77 +256,104 @@ return function(D)
 			})
 		)
 		if not policy or policy.decision ~= "allow" then
-			return rejected((policy and policy.reason) or "transition was refused")
+			lib.fail("session.rejected", (policy and policy.reason) or "transition was refused", {
+				transition_id = id,
+				mode = "new",
+				source = source,
+				phase = "admission",
+				indeterminate = false,
+			})
 		end
-		if not owner_matches(source) or cancel:is_cancelled() then
-			return rejected("transition source changed or cancelled")
+		if not owner_matches(source) then
+			lib.fail("stale_session", "transition source owner changed")
+		elseif cancel:is_cancelled() then
+			lib.fail("cancelled", "transition cancelled")
 		end
 		local ok, err = pcall(D.lifecycle.new_session)
 		if not ok then
-			return rejected(err)
+			lib.fail("session.rejected", fail_error_message(err), {
+				transition_id = id,
+				mode = "new",
+				source = source,
+				phase = "session_new",
+				indeterminate = false,
+			})
 		end
 		local target = { session_id = S.id, session_epoch = D.store.current_epoch() }
 		local applied, apply_err = apply_target_spec(spec, id, source, target, cancel)
 		if not applied then
 			cancel:cancel()
-			mare.task.fail_session("transition target initialization failed: " .. tostring(apply_err))
-			return {
-				status = "indeterminate",
+			local err_msg = fail_error_message(apply_err)
+			mare.task.fail_session("transition target initialization failed: " .. err_msg)
+			lib.fail("session.rejected", err_msg, {
 				transition_id = id,
 				mode = "new",
 				source = source,
-				error = tostring(apply_err),
-			}
+				target = target,
+				phase = "target_commit",
+				indeterminate = true,
+			})
 		end
 		local outcome, failed_emitted = initial_handoff.complete_committed(spec, id, "new", source, target, cancel)
-		if failed_emitted and deferred_running[id] then
-			emitted_failures[id] = true
+		if failed_emitted then
+			if deferred_running[id] then
+				emitted_failures[id] = true
+			end
+			local err_code = (type(outcome) == "table" and outcome.status == "stale") and "stale_session"
+				or "session.rejected"
+			local err_target = type(outcome) == "table" and outcome.target or target
+			local err_msg = fail_error_message(type(outcome) == "table" and outcome.error or nil)
+			lib.fail(err_code, err_msg, {
+				transition_id = id,
+				mode = "new",
+				source = source,
+				target = err_target,
+				phase = "initial_handoff",
+				indeterminate = true,
+			})
 		end
 		return outcome
 	end
 
-	function session.transition(_, _, raw_spec, opts)
+	local function execute_transition(raw_spec, opts, preset_id)
 		if type(opts) ~= "table" or opts.owner == nil then
-			return rejected("transition owner is required")
+			lib.fail("invalid_arguments", "transition owner is required")
 		end
 		for key in pairs(opts) do
 			if key ~= "owner" and key ~= "cancel" and key ~= "defer" then
-				return rejected("unknown transition option")
+				lib.fail("invalid_arguments", "unknown transition option")
 			end
 		end
 		if type(opts.owner) ~= "string" or opts.owner == "" then
-			return rejected("transition owner must be a non-empty string")
+			lib.fail("invalid_arguments", "transition owner must be a non-empty string")
 		end
 		if opts.defer ~= nil and type(opts.defer) ~= "boolean" then
-			return rejected("defer must be a boolean")
+			lib.fail("invalid_arguments", "defer must be a boolean")
 		end
 		if not opts.defer and mare.exec.current() then
-			return rejected("transitions are unavailable inside tools without defer=true")
+			lib.fail("invalid_arguments", "transitions are unavailable inside tools without defer=true")
 		end
 		if opts.owner ~= D.store.current_owner() then
-			return { status = "stale" }
+			lib.fail("stale_session", "transition owner does not match active session")
 		end
 		local parent = opts.cancel
 		if parent ~= nil and not is_token(parent) then
-			return rejected("cancel must be a token")
+			lib.fail("invalid_arguments", "cancel must be a token")
 		end
 		local cancel = parent and parent:child() or mare.task.token()
 		if cancel:is_cancelled() then
-			return rejected("transition cancelled")
+			lib.fail("cancelled", "transition cancelled")
 		end
 		local valid, spec = validate_spec(raw_spec)
 		if not valid then
-			return rejected(spec)
-		end
-		if spec.mode == "workspace" then
-			return rejected("workspace switch is unavailable in this mode")
+			lib.fail("invalid_arguments", tostring(spec))
 		end
 		local source = { session_id = S.id, session_epoch = D.store.current_epoch() }
-		local id = mare.crypto.random_hex(16)
+		local id = preset_id or mare.crypto.random_hex(16)
 		if opts.defer and not can_run_now() then
 			local ast = ctx.agent and ctx.agent:activity() or nil
 			if parent == nil and ast and ast.turn_cancelled then
-				return rejected("transition cancelled")
+				lib.fail("cancelled", "transition cancelled")
 			end
 			deferred[#deferred + 1] = {
 				id = id,
@@ -363,6 +371,10 @@ return function(D)
 			end,
 		})
 		return run_new_transition(spec, id, source, cancel)
+	end
+
+	function session.transition(_, _, raw_spec, opts)
+		return execute_transition(raw_spec, opts)
 	end
 
 	local function run_deferred()
@@ -396,17 +408,32 @@ return function(D)
 							deferred_running[item.id] = nil
 						end,
 					})
-					outcome = session.transition(session, ctx, item.spec, {
+					local ok_tr, tr_res = pcall(execute_transition, item.spec, {
 						owner = item.owner,
 						cancel = item.cancel,
-					})
+					}, item.id)
+					if ok_tr then
+						outcome = tr_res
+					elseif not emitted_failures[item.id] then
+						local err_tbl = type(tr_res) == "table" and tr_res or nil
+						local err_data = err_tbl and type(err_tbl.data) == "table" and err_tbl.data or nil
+						local fail_status = (err_tbl and err_tbl.code == "stale_session") and "stale" or "rejected"
+						outcome = {
+							status = fail_status,
+							transition_id = item.id,
+							mode = item.spec.mode,
+							source = item.source,
+							target = err_data and err_data.target or nil,
+							error = fail_error_message(tr_res),
+						}
+					end
 				end
 				if outcome and outcome.status ~= "applied" and outcome.status ~= "queued" then
 					if not emitted_failures[item.id] then
 						ctx.bus:emit("session/transition-failed", table.copy(outcome))
 					end
-					emitted_failures[item.id] = nil
 				end
+				emitted_failures[item.id] = nil
 			end
 		end)
 	end

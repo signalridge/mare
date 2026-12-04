@@ -12,16 +12,55 @@ return function(D)
 	-- reference project cleans these up)
 	-- the shell tool's spill files are `<state>/spill/bash-*.log` (mare.proc.spill_* take the prefix)
 	local SPILL = "bash"
+	local OWN_SPILLS = "tools.bash.own_spills"
+	local own_spills = type(mare.g) == "table" and type(mare.g[OWN_SPILLS]) == "table" and mare.g[OWN_SPILLS] or {}
+	local function save_own_spills()
+		if type(mare.g) == "table" then
+			mare.g[OWN_SPILLS] = next(own_spills) ~= nil and own_spills or nil
+		end
+	end
+	local function track_spill(path)
+		if type(path) == "string" and path ~= "" then
+			own_spills[path] = true
+			save_own_spills()
+		end
+	end
+	local function remove_spill(path)
+		if type(path) ~= "string" or path == "" then
+			return
+		end
+		own_spills[path] = nil
+		save_own_spills()
+		pcall(mare.proc.spill_remove, SPILL, path)
+	end
+	local function project_text(s)
+		if type(s) ~= "string" then
+			return false, nil
+		end
+		if s == "" then
+			return true, ""
+		end
+		if type(mare.projection) ~= "table" or type(mare.projection.project) ~= "function" then
+			return false, nil
+		end
+		local ok, out = pcall(mare.projection.project, s, { preserve_invalid = true })
+		if ok and type(out) == "string" then
+			return true, out
+		end
+		return false, nil
+	end
 	local own_start = mare.proc.start_time and mare.proc.start_time()
 	local function new_spill()
 		local tag = own_start and ("%d-s%d"):format(mare.pid or 0, own_start) or tostring(mare.pid or 0)
-		return ("%s/spill/%s-%s-%s-%s.log"):format(
+		local path = ("%s/spill/%s-%s-%s-%s.log"):format(
 			mare.paths.state,
 			SPILL,
 			tag,
 			mare.date("%Y%m%d-%H%M%S"),
 			mare.crypto.random_hex(3)
 		)
+		track_spill(path)
+		return path
 	end
 
 	--- result of a bash run. r = {out, dropped, code, notes={...}, failed, sandbox, program}
@@ -37,6 +76,9 @@ return function(D)
 		end
 	end
 	local function bash_result(a, r, spill)
+		local spill_suppressed = spill == nil or r.spill_suppressed == true
+		local spill_incomplete = r.spill_incomplete == true
+		local spill_unfinished = r.spill_unfinished == true
 		local partial = partial_note(r.sandbox)
 		if partial then
 			r.notes = r.notes or {}
@@ -53,7 +95,7 @@ return function(D)
 				output = out,
 			})
 		if msys then
-			pcall(mare.proc.spill_remove, SPILL, spill)
+			remove_spill(spill)
 			local res = coded_failure(msys)
 			if partial then
 				res.content = tostring(res.content) .. "\n" .. partial
@@ -65,29 +107,73 @@ return function(D)
 			r.notes = r.notes or {}
 			table.insert(r.notes, 1, "[the output contained binary data; non-text bytes were removed]")
 		end
-		local parts = { out }
+		local trailer = {}
 		-- when the output will be truncated, point the model at the complete output file
 		local _, nlines = string.gsub(out, "\n", "")
-		if (r.dropped or 0) > 0 or #out > MAX_BYTES or nlines > MAX_LINES then
-			parts[#parts + 1] = ("\n[full output (%d lines in memory%s): %s]"):format(
-				nlines + 1,
-				(r.dropped or 0) > 0 and (", first %d bytes only in the file"):format(r.dropped) or "",
-				spill
-			)
+		local line_count = out == "" and 0 or (out:sub(-1) == "\n" and nlines or (nlines + 1))
+		if (r.dropped or 0) > 0 or #out > MAX_BYTES or line_count > MAX_LINES then
+			if spill_suppressed then
+				remove_spill(spill)
+				if spill_incomplete then
+					trailer[#trailer + 1] = ("[output truncated (%d lines in memory%s); spill file unavailable because writing the spill file failed]"):format(
+						line_count,
+						(r.dropped or 0) > 0 and (", %d bytes omitted"):format(r.dropped) or ""
+					)
+				else
+					trailer[#trailer + 1] = ("[output truncated (%d lines in memory%s); spill file suppressed because streaming projection is unavailable]"):format(
+						line_count,
+						(r.dropped or 0) > 0 and (", %d bytes omitted"):format(r.dropped) or ""
+					)
+				end
+			elseif spill_incomplete then
+				trailer[#trailer + 1] = ("[partial output (%d lines in memory%s; spill file is incomplete because streaming projection failed): %s]"):format(
+					line_count,
+					(r.dropped or 0) > 0 and (", %d bytes omitted"):format(r.dropped) or "",
+					spill
+				)
+			elseif spill_unfinished then
+				trailer[#trailer + 1] = ("[partial output (%d lines in memory%s; spill file is still open while command finishes): %s]"):format(
+					line_count,
+					(r.dropped or 0) > 0 and (", %d bytes omitted"):format(r.dropped) or "",
+					spill
+				)
+			else
+				trailer[#trailer + 1] = ("[full output (%d lines in memory%s): %s]"):format(
+					line_count,
+					(r.dropped or 0) > 0 and (", first %d bytes only in the file"):format(r.dropped) or "",
+					spill
+				)
+			end
 		elseif not r.keep_spill then
 			-- mare's own file: never removed as a (sandbox-checked) tool write that would
 			-- read as a denial
-			pcall(mare.proc.spill_remove, SPILL, spill)
+			remove_spill(spill)
 		end
 		for _, n in ipairs(r.notes or {}) do
-			parts[#parts + 1] = "\n" .. n
+			trailer[#trailer + 1] = n
 		end
 		if r.code and r.code ~= 0 then
-			parts[#parts + 1] = ("\n[exit code %d]"):format(r.code)
+			trailer[#trailer + 1] = ("[exit code %d]"):format(r.code)
 		end
-		local text = table.concat(parts)
-		if text == "" then
-			text = "(no output)"
+		local trailer_text = nil
+		if #trailer > 0 then
+			local ok_t, projected_t = project_text(table.concat(trailer, "\n"))
+			if ok_t then
+				if projected_t ~= "" then
+					trailer_text = projected_t
+				end
+			else
+				trailer_text = "[output trailer suppressed because projection is unavailable]"
+			end
+		end
+		local content = out
+		local output_trailer
+		if content == "" and not trailer_text then
+			content = "(no output)"
+		elseif content == "" then
+			content = trailer_text
+		elseif trailer_text then
+			output_trailer = "\n" .. trailer_text
 		end
 		-- search output: cap each line
 		local first = string.match(a.command or "", "^%s*(%S+)")
@@ -98,7 +184,8 @@ return function(D)
 			or first == "find"
 			or first == "git"
 		return {
-			content = text,
+			content = content,
+			output_trailer = output_trailer,
 			max_line_chars = search and cfg.max_line_chars or nil,
 			is_error = (r.code ~= nil and r.code ~= 0) or r.failed == true,
 			details = {
@@ -150,13 +237,94 @@ return function(D)
 	local function new_output_acc(cap)
 		local half = math.max(1, cap // 2)
 		local o = { head = "", tail = "", total = 0 }
+		---@type mare.ProjectionStream|nil
+		local proj_stream = nil
+		local proj_failed = false
+		local function has_stream_api()
+			return type(mare.projection) == "table" and type(mare.projection.stream) == "function"
+		end
+		local function fail_stream(stream)
+			proj_failed = true
+			if stream then
+				pcall(stream.close, stream)
+			end
+			if proj_stream == stream then
+				proj_stream = nil
+			end
+		end
+		local function write_spill(chunk, append)
+			if chunk == "" and append then
+				return true
+			end
+			local ok, wrote = pcall(mare.proc.spill_write, SPILL, o.spill, chunk, append)
+			if not ok or wrote == false then
+				o.spill_incomplete = true
+				fail_stream(proj_stream)
+				return false
+			end
+			return true
+		end
+		local function open_spill(initial)
+			if not has_stream_api() then
+				proj_failed = true
+				o.spill = nil
+				o.spill_suppressed = true
+				return
+			end
+			local ok_s, stream = pcall(mare.projection.stream)
+			if not (ok_s and stream) then
+				proj_failed = true
+				o.spill = nil
+				o.spill_suppressed = true
+				return
+			end
+			proj_stream = stream
+			local ok_p, projected = pcall(stream.push, stream, initial)
+			if ok_p and type(projected) == "string" then
+				o.spill = new_spill()
+				if not write_spill(projected, false) then
+					remove_spill(o.spill)
+					o.spill = nil
+				end
+			else
+				o.spill = nil
+				o.spill_suppressed = true
+				fail_stream(stream)
+			end
+		end
+		local function append_spill(chunk)
+			if proj_failed or not proj_stream then
+				return
+			end
+			local ok_p, projected = pcall(proj_stream.push, proj_stream, chunk)
+			if ok_p and type(projected) == "string" then
+				write_spill(projected, true)
+			else
+				o.spill_incomplete = true
+				fail_stream(proj_stream)
+			end
+		end
+		local function finish_spill()
+			if not o.spill or proj_failed or not proj_stream then
+				return
+			end
+			local stream = proj_stream
+			proj_stream = nil
+			local ok_f, tail_chunk = pcall(stream.finish, stream)
+			if ok_f and type(tail_chunk) == "string" then
+				write_spill(tail_chunk, true)
+			else
+				o.spill_incomplete = true
+				fail_stream(stream)
+			end
+		end
 		function o:push(s)
 			if s == "" then
 				return
 			end
 			self.total = self.total + #s
 			if self.spill then
-				pcall(mare.proc.spill_write, SPILL, self.spill, s, true)
+				append_spill(s)
 			end
 			if #self.head < half then
 				local take = string.sub(s, 1, half - #self.head)
@@ -164,9 +332,8 @@ return function(D)
 				s = string.sub(s, #take + 1)
 			end
 			self.tail = self.tail .. s
-			if not self.spill and self.total > cap then
-				self.spill = new_spill()
-				pcall(mare.proc.spill_write, SPILL, self.spill, self.head .. self.tail)
+			if not self.spill and not proj_failed and self.total > cap then
+				open_spill(self.head .. self.tail)
 			end
 			if #self.tail > cap then
 				local start = utf8_align_start(self.tail, #self.tail - half + 1)
@@ -182,9 +349,15 @@ return function(D)
 			return string.sub(src, utf8_align_start(src, #src - n + 1))
 		end
 		function o:result()
+			finish_spill()
 			local kept = #self.head + #self.tail
 			if kept == self.total then
-				return { out = self.head .. self.tail, spill = self.spill }
+				return {
+					out = self.head .. self.tail,
+					spill = self.spill,
+					spill_suppressed = self.spill_suppressed,
+					spill_incomplete = self.spill_incomplete,
+				}
 			end
 			local head = utf8_trim_tail(self.head)
 			local tail = #self.tail > half and string.sub(self.tail, utf8_align_start(self.tail, #self.tail - half + 1))
@@ -194,6 +367,8 @@ return function(D)
 				out = head .. ("\n[… %d bytes omitted …]\n"):format(dropped) .. tail,
 				spill = self.spill,
 				dropped = dropped,
+				spill_suppressed = self.spill_suppressed,
+				spill_incomplete = self.spill_incomplete,
 			}
 		end
 		return o
@@ -201,6 +376,8 @@ return function(D)
 
 	return {
 		new_spill = new_spill,
+		remove_spill = remove_spill,
+		project_text = project_text,
 		spill_prefix = SPILL,
 		clean_output = clean_output,
 		bash_result = bash_result,

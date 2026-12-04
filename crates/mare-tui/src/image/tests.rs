@@ -1941,3 +1941,74 @@ fn non_regular_local_paths_do_not_block_or_probe() {
 
     rx.recv_timeout(Duration::from_secs(2)).expect("non-regular image path blocked or failed");
 }
+
+#[test]
+fn viewport_rows_clamps_tall_images_for_kitty_iterm2_and_sixel_and_strips_clipped_raw() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Theme::default();
+    set_cell_px(8, 16);
+    let mut tall = image::RgbaImage::new(320, 1600);
+    for (x, y, p) in tall.enumerate_pixels_mut() {
+        *p = image::Rgba([(x & 255) as u8, (y & 255) as u8, 200, 255]);
+    }
+    let src = Source::Bytes(png_bytes(&image::DynamicImage::ImageRgba8(tall)).unwrap().into());
+    for proto in [Protocol::Kitty, Protocol::Iterm2, Protocol::Sixel] {
+        set_protocol(proto);
+        let lines = {
+            let _b = blocking();
+            let _vp = viewport_rows(12);
+            render(&src, 200, 80, 80, &t)
+        };
+        assert!(lines.len() <= 12, "{proto:?} exceeded viewport_rows=12 (got {})", lines.len());
+        let raw = lines.last().unwrap().raw.as_deref().expect("placed image raw");
+        let up = raw
+            .strip_prefix("\r\x1b[")
+            .and_then(|r| r.split_once('A'))
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+            .unwrap_or(0);
+        assert!(up < lines.len(), "{proto:?} cursor-up {up} >= {}", lines.len());
+        if proto == Protocol::Kitty {
+            let r_val: usize = raw
+                .split(',')
+                .find_map(|f| f.strip_prefix("r="))
+                .and_then(|s| s.split([',', ';']).next())
+                .and_then(|n| n.parse().ok())
+                .unwrap();
+            assert!(r_val <= 12, "Kitty r={r_val} exceeded 12 rows: {raw:?}");
+        } else if proto == Protocol::Iterm2 {
+            let h_val: usize =
+                raw.split(';').find_map(|f| f.strip_prefix("height=")).and_then(|n| n.parse().ok()).unwrap();
+            assert!(h_val <= 12, "iTerm2 height={h_val} exceeded 12 rows: {raw:?}");
+        }
+
+        // Labeled node (`render_with_label`) includes caption while keeping total lines <= 12.
+        let mut labeled = {
+            let _b = blocking();
+            let _vp = viewport_rows(12);
+            render_with_label(&src, 200, 80, 80, &t, 77, Some("diagram.png"))
+        };
+        assert!(labeled.len() <= 12, "{proto:?} labeled exceeded viewport_rows=12 (got {})", labeled.len());
+        assert_eq!(labeled.last().unwrap().plain(), "[image: diagram.png 320×1600]");
+
+        // Trimming top rows must invalidate oversized cursor-up sequences safely.
+        labeled.drain(..2);
+        strip_clipped_raw_images(&mut labeled);
+        assert!(labeled.iter().all(|l| l.raw.is_none()), "clipped image must drop stale cursor-up raw");
+    }
+
+    // Partially clipped windowed images must drop `.raw` AND increment `suppressed()`.
+    set_protocol(Protocol::Kitty);
+    let sup_before = suppressed();
+    let partially_clipped = {
+        let _b = blocking();
+        let _vp = viewport_rows(12);
+        let _w = window(2, 20);
+        let _o = row_offset(0);
+        render(&src, 200, 80, 80, &t)
+    };
+    assert!(partially_clipped.iter().all(|l| l.raw.is_none()), "clipped windowed image must drop raw payload");
+    assert_eq!(suppressed(), sup_before + 1, "clipped windowed image must increment suppressed()");
+
+    set_protocol(Protocol::None);
+    set_cell_px(9, 18);
+}

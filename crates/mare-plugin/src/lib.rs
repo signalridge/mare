@@ -181,16 +181,12 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         "mare_lib.lua",
         "mare_lib/baseline_page.lua",
         "mare_lib/context_overflow.lua",
-        "mare_lib/copy_plain.lua",
         "mare_lib/crash_guard_reset.lua",
         "mare_lib/dsml_strip.lua",
-        "mare_lib/host_match.lua",
         "mare_lib/native_of.lua",
         "mare_lib/repair_tool_order.lua",
-        "mare_lib/same_state.lua",
         "mare_lib/schema_sanitize.lua",
         "mare_lib/table_revision.lua",
-        "mare_lib/tasks_bridge.lua",
         "mare_lib/transcript_projector.lua",
         "mare/approvals.lua",
         "mare/subagent.lua",
@@ -477,6 +473,7 @@ mod static_contracts {
         pub history_result: bool,
         pub lua_kind_errors: bool,
         pub lua_async: bool,
+        pub lua_sync: bool,
     }
 
     pub(super) struct StaticEventProjection {
@@ -614,6 +611,7 @@ mod static_contracts {
                             history_result: m.history_result,
                             lua_kind_errors: m.lua_kind_errors,
                             lua_async: m.lua_async,
+                            lua_sync: m.lua_sync,
                         },
                     )
                 })
@@ -1894,6 +1892,118 @@ mod tests {
         );
         assert_eq!(upgrade_calls, 1, "news.news() must still read mare_news() when mare.version upgraded");
         assert_eq!(upgrade_shown, 1, "news.news() must display the changelog section on version upgrade");
+    }
+
+    #[test]
+    fn news_news_skips_unreadable_plugin_without_aborting_or_marking_seen() {
+        let lua = mlua::Lua::new();
+        let news_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/plugins/news.lua"),
+        )
+        .unwrap();
+        let mare_lib_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/lua/mare_lib.lua"),
+        )
+        .unwrap();
+        let (first_shown, broken_v1, working_v1, second_shown, broken_v2): (usize, String, String, usize, String) = lua
+            .load(format!(
+                r###"
+                package.loaded.mare_lib = (function() {mare_lib_src} end)()
+                local unreadable = true
+                local state_seen = {{
+                    version = 1,
+                    seen = {{
+                        mare = "1.0.3",
+                        ["plugin:broken"] = "1.0.0",
+                        ["plugin:working"] = "1.0.0",
+                    }},
+                }}
+                local prints = {{}}
+                mare = {{
+                    version = "1.0.3",
+                    paths = {{ state = "/tmp" }},
+                    lock = {{
+                        file = function() return {{ release = function() end }} end,
+                    }},
+                    fs = {{
+                        read = function(path)
+                            if path == "/tmp/news.json" then
+                                return "state"
+                            elseif path == "/plugins/broken/NEWS.md" then
+                                if unreadable then
+                                    return nil, "permission denied", "permission"
+                                end
+                                return "## 1.1.0\n\n- Recovered broken\n"
+                            elseif path == "/plugins/working/NEWS.md" then
+                                return "## 1.1.0\n\n- Updated working\n"
+                            end
+                            return nil, "not found", "not_found"
+                        end,
+                        write = function(_, encoded)
+                            state_seen = encoded
+                            return true
+                        end,
+                    }},
+                    json = {{
+                        is_array = function() return false end,
+                        decode_lossless = function()
+                            return {{
+                                version = state_seen.version,
+                                seen = {{
+                                    mare = state_seen.seen.mare,
+                                    ["plugin:broken"] = state_seen.seen["plugin:broken"],
+                                    ["plugin:working"] = state_seen.seen["plugin:working"],
+                                }},
+                            }}
+                        end,
+                        encode = function(v)
+                            return {{
+                                version = v.version,
+                                seen = {{
+                                    mare = v.seen.mare,
+                                    ["plugin:broken"] = v.seen["plugin:broken"],
+                                    ["plugin:working"] = v.seen["plugin:working"],
+                                }},
+                            }}
+                        end,
+                    }},
+                    plugins = {{
+                        news_version = 1,
+                        mare_news = function() return "" end,
+                        catalog = function()
+                            return {{
+                                {{ name = "broken", enabled = true, news = "/plugins/broken/NEWS.md", version = "1.1.0" }},
+                                {{ name = "working", enabled = true, news = "/plugins/working/NEWS.md", version = "1.1.0" }},
+                            }}
+                        end,
+                    }},
+                    ui = {{
+                        print = function(_, meta) prints[#prints + 1] = meta and meta.label or "" end,
+                    }},
+                    log = function() end,
+                }}
+                ui = {{
+                    Span = function(s) return {{ text = s, hl = function(self) return self end }} end,
+                    Line = function(xs) return xs end,
+                    Lines = function(xs) return xs end,
+                }}
+                local news = (function() {news_src} end)()
+                local s1 = news.news()
+                local b1 = state_seen.seen["plugin:broken"]
+                local w1 = state_seen.seen["plugin:working"]
+                unreadable = false
+                local s2 = news.news()
+                local b2 = state_seen.seen["plugin:broken"]
+                return #s1, b1, w1, #s2, b2
+                "###
+            ))
+            .eval()
+            .unwrap();
+        assert_eq!(first_shown, 1, "working plugin changelog must still be shown when earlier plugin NEWS.md is nil");
+        assert_eq!(broken_v1, "1.0.0", "unreadable plugin version must stay at previous seen version for retry");
+        assert_eq!(working_v1, "1.1.0", "readable plugin version must still be saved");
+        assert_eq!(second_shown, 1, "unreadable plugin must show on retry once readable");
+        assert_eq!(broken_v2, "1.1.0", "plugin version must advance after successful read");
     }
 
     #[test]

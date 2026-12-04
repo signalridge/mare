@@ -92,8 +92,46 @@ unsafe fn create_pty_pipes_and_console(cols: u16, rows: u16) -> Result<(HPCON, H
     }
 }
 
+/// Synchronizes `ResizePseudoConsole` and `ClosePseudoConsole` against a shared live/closed
+/// state so detached stdin-bridge resizes never touch a closed `HPCON` and shutdown never blocks
+/// indefinitely on `stdin.read()`.
+struct ActivePseudoConsole(HPCON);
+
+// SAFETY: Windows `HPCON` pseudoconsole handle accesses are serialized through `SharedPseudoConsole`.
+unsafe impl Send for ActivePseudoConsole {}
+
+#[derive(Clone)]
+struct SharedPseudoConsole {
+    inner: std::sync::Arc<std::sync::Mutex<Option<ActivePseudoConsole>>>,
+}
+
+impl SharedPseudoConsole {
+    fn new(hpc: HPCON) -> Self {
+        Self { inner: std::sync::Arc::new(std::sync::Mutex::new(Some(ActivePseudoConsole(hpc)))) }
+    }
+
+    /// Invoke `ResizePseudoConsole` while holding the shared console mutex, returning `false` if
+    /// shutdown already closed the pseudoconsole.
+    fn resize(&self, cols: u16, rows: u16) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(ref h) = *guard else {
+            return false;
+        };
+        unsafe { ResizePseudoConsole(h.0, pty_coord(cols, rows)) };
+        true
+    }
+
+    /// Transition the shared console state to closed and invoke `ClosePseudoConsole` at most once.
+    fn close(&self) {
+        let taken = self.inner.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(h) = taken {
+            unsafe { ClosePseudoConsole(h.0) };
+        }
+    }
+}
+
 unsafe fn spawn_pty_bridge_threads(
-    hpc: HPCON,
+    console: SharedPseudoConsole,
     in_wr: HANDLE,
     out_rd: HANDLE,
 ) -> (std::sync::mpsc::Receiver<()>, std::sync::Arc<std::fs::File>) {
@@ -117,10 +155,9 @@ unsafe fn spawn_pty_bridge_threads(
             }
             let _ = done_tx.send(());
         });
-        // bridge: framed stdin → terminal input / resizes (the HPCON crosses as an integer)
+        // bridge: framed stdin → terminal input / resizes (detached so shutdown never blocks on stdin)
         let in_pipe = std::sync::Arc::new(std::fs::File::from_raw_handle(in_wr as _));
         let in_pipe_thread = std::sync::Arc::clone(&in_pipe);
-        let hpc_bits: usize = std::mem::transmute_copy(&hpc);
         std::thread::spawn(move || {
             let mut dec = crate::ptybridge::Decoder::default();
             let mut stdin = std::io::stdin();
@@ -139,8 +176,9 @@ unsafe fn spawn_pty_bridge_threads(
                             }
                         }
                         crate::ptybridge::Frame::Resize(c, r) => {
-                            let h: HPCON = std::mem::transmute_copy(&hpc_bits);
-                            ResizePseudoConsole(h, pty_coord(c, r));
+                            if !console.resize(c, r) {
+                                return;
+                            }
                         }
                     }
                 }
@@ -166,8 +204,9 @@ pub(super) fn run_pty(
     unsafe {
         SetConsoleCtrlHandler(None, 1);
         let (hpc, in_wr, out_rd) = create_pty_pipes_and_console(cols, rows)?;
+        let console = SharedPseudoConsole::new(hpc);
         let close_pty_handles = || {
-            ClosePseudoConsole(hpc);
+            console.close();
             CloseHandle(in_wr);
             CloseHandle(out_rd);
         };
@@ -236,15 +275,37 @@ pub(super) fn run_pty(
             return Err(error);
         }
         CloseHandle(pi.hThread);
-        let (done_rx, in_pipe) = spawn_pty_bridge_threads(hpc, in_wr, out_rd);
+        let (done_rx, in_pipe) = spawn_pty_bridge_threads(console.clone(), in_wr, out_rd);
         WaitForSingleObject(pi.hProcess, INFINITE);
         let mut code = 1u32;
         GetExitCodeProcess(pi.hProcess, &mut code);
         CloseHandle(pi.hProcess);
         drop(in_pipe);
-        // closing the pseudoconsole ends its output stream; let the tail drain (bounded)
-        ClosePseudoConsole(hpc);
+        // closing the pseudoconsole closes its output stream; synchronized against concurrent resize
+        console.close();
         let _ = done_rx.recv_timeout(std::time::Duration::from_secs(5));
         Ok(code as i32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_pseudo_console_synchronizes_resize_and_close_idempotently() {
+        let hpc = create_pty_pipes_and_console(80, 24);
+        let Ok((hpc, in_wr, out_rd)) = hpc else {
+            return;
+        };
+        let console = SharedPseudoConsole::new(hpc);
+        assert!(console.resize(90, 30));
+        console.close();
+        console.close();
+        assert!(!console.resize(100, 40), "resize must skip cleanly after ClosePseudoConsole");
+        unsafe {
+            CloseHandle(in_wr);
+            CloseHandle(out_rd);
+        }
     }
 }

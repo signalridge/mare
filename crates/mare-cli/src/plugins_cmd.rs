@@ -69,9 +69,9 @@ fn attach_stalled(dump: &mut Value, stalled: &[mare_kernel::StalledPlugin]) {
 pub(crate) async fn run(opts: HostOptions, json: bool) -> Result<i32> {
     let dump = load(opts).await?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&dump)?);
+        crate::signals::write_stdout_line(&serde_json::to_string_pretty(&dump)?)?;
     } else {
-        print!("{}", render(&dump));
+        crate::signals::write_stdout_str(&render(&dump))?;
     }
     Ok(0)
 }

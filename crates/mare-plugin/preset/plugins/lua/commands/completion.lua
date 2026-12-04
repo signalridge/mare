@@ -18,11 +18,12 @@ local function complete_commands(ctx, commands, ev)
 	local running = avail.busy(ctx)
 	for _, d in ipairs(commands:list().data) do
 		if string.find("/" .. d.name, tok, 1, true) == 1 then
-			-- `args` = grey hint ("[model]"); `auto_execute` defaults to true for commands
-			-- without arguments: Enter runs them, otherwise Enter just completes
+			-- `args` = grey hint ("[model]"); `auto_execute` defaults to true when there are
+			-- no required arguments (no `args` or only optional `[...]` placeholders): Enter
+			-- runs them right away, otherwise Enter completes and waits for the required argument.
 			local auto = d.auto_execute
 			if auto == nil then
-				auto = d.args == nil
+				auto = d.args == nil or d.args:gsub("%b[]", ""):match("^%s*$") ~= nil
 			end
 			local _, blocked = avail.refusal(ctx, d, running)
 			local detail = d.description

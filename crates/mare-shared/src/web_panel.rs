@@ -132,6 +132,8 @@ pub struct PanelServiceRequirement {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub methods: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional_methods: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
 }
 
@@ -142,6 +144,8 @@ struct RawPanelServiceRequirement {
     #[serde(default)]
     methods: Vec<String>,
     #[serde(default)]
+    optional_methods: Vec<String>,
+    #[serde(default)]
     capabilities: Vec<String>,
 }
 
@@ -151,7 +155,12 @@ impl<'de> Deserialize<'de> for PanelServiceRequirement {
         D: Deserializer<'de>,
     {
         let raw = RawPanelServiceRequirement::deserialize(deserializer)?;
-        let req = Self { service: raw.service, methods: raw.methods, capabilities: raw.capabilities };
+        let req = Self {
+            service: raw.service,
+            methods: raw.methods,
+            optional_methods: raw.optional_methods,
+            capabilities: raw.capabilities,
+        };
         req.normalize_and_validate().map_err(serde::de::Error::custom)
     }
 }
@@ -168,6 +177,12 @@ impl PanelServiceRequirement {
         if self.methods.len() > MAX_METHODS_OR_CAPS_PER_SERVICE {
             return Err(format!(
                 "service `{}` exceeds maximum of {MAX_METHODS_OR_CAPS_PER_SERVICE} required methods",
+                self.service
+            ));
+        }
+        if self.optional_methods.len() > MAX_METHODS_OR_CAPS_PER_SERVICE {
+            return Err(format!(
+                "service `{}` exceeds maximum of {MAX_METHODS_OR_CAPS_PER_SERVICE} optional methods",
                 self.service
             ));
         }
@@ -189,6 +204,24 @@ impl PanelServiceRequirement {
                 return Err(format!("duplicate method `{m}` on service `{}`", self.service));
             }
         }
+        let mut seen_optional = BTreeSet::new();
+        for m in &self.optional_methods {
+            if m.contains('*') || m.contains('?') {
+                return Err(format!("optional method `{m}` on service `{}` must not use wildcards", self.service));
+            }
+            if !is_short_identifier(m) {
+                return Err(format!("invalid short optional method name `{m}` on service `{}`", self.service));
+            }
+            if seen_methods.contains(m) {
+                return Err(format!(
+                    "method `{m}` on service `{}` cannot appear in both methods and optional_methods",
+                    self.service
+                ));
+            }
+            if !seen_optional.insert(m.clone()) {
+                return Err(format!("duplicate optional method `{m}` on service `{}`", self.service));
+            }
+        }
         let mut seen_caps = BTreeSet::new();
         for c in &self.capabilities {
             if c.contains('*') || c.contains('?') {
@@ -202,6 +235,7 @@ impl PanelServiceRequirement {
             }
         }
         self.methods = seen_methods.into_iter().collect();
+        self.optional_methods = seen_optional.into_iter().collect();
         self.capabilities = seen_caps.into_iter().collect();
         Ok(self)
     }
@@ -346,6 +380,7 @@ mod tests {
             requires_services: vec![PanelServiceRequirement {
                 service: "usage".into(),
                 methods: vec!["get".into()],
+                optional_methods: vec![],
                 capabilities: vec![],
             }],
             requires_remote_admin: false,
@@ -397,15 +432,29 @@ mod tests {
 
         // Wildcard service/method/capability rejected.
         let mut p = sample_panel();
-        p.requires_services =
-            vec![PanelServiceRequirement { service: "usage".into(), methods: vec!["*".into()], capabilities: vec![] }];
+        p.requires_services = vec![PanelServiceRequirement {
+            service: "usage".into(),
+            methods: vec!["*".into()],
+            optional_methods: vec![],
+            capabilities: vec![],
+        }];
         assert!(p.normalize_and_validate().is_err());
 
         // Duplicate service rejected.
         let mut p = sample_panel();
         p.requires_services = vec![
-            PanelServiceRequirement { service: "usage".into(), methods: vec!["get".into()], capabilities: vec![] },
-            PanelServiceRequirement { service: "usage".into(), methods: vec![], capabilities: vec![] },
+            PanelServiceRequirement {
+                service: "usage".into(),
+                methods: vec!["get".into()],
+                optional_methods: vec![],
+                capabilities: vec![],
+            },
+            PanelServiceRequirement {
+                service: "usage".into(),
+                methods: vec![],
+                optional_methods: vec![],
+                capabilities: vec![],
+            },
         ];
         assert!(p.normalize_and_validate().is_err());
 
@@ -414,9 +463,29 @@ mod tests {
         p.requires_services = vec![PanelServiceRequirement {
             service: "usage".into(),
             methods: vec!["get".into(), "get".into()],
+            optional_methods: vec![],
             capabilities: vec![],
         }];
         assert!(p.normalize_and_validate().is_err());
+
+        // Overlapping mandatory + optional method rejected; distinct optional_methods normalize cleanly.
+        let mut p = sample_panel();
+        p.requires_services = vec![PanelServiceRequirement {
+            service: "schedule".into(),
+            methods: vec!["snapshot".into()],
+            optional_methods: vec!["snapshot".into()],
+            capabilities: vec![],
+        }];
+        assert!(p.normalize_and_validate().is_err());
+        let mut p_ok = sample_panel();
+        p_ok.requires_services = vec![PanelServiceRequirement {
+            service: "schedule".into(),
+            methods: vec!["snapshot".into()],
+            optional_methods: vec!["view".into(), "control".into()],
+            capabilities: vec![],
+        }];
+        let norm_ok = p_ok.normalize_and_validate().unwrap();
+        assert_eq!(norm_ok.requires_services[0].optional_methods, vec!["control", "view"]);
 
         // Title scalar bounds: 128 OK, 129 rejected.
         let mut p = sample_panel();

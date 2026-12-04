@@ -87,6 +87,7 @@ pub(super) struct ChildRuntimeArgs {
     pub(super) reservation: crate::agent_tree::Reservation,
     pub(super) parent_net_approver: Option<mare_binding::netauth::NetApprover>,
     pub(super) parent_snapshot: Option<mare_binding::snapshot::SnapshotJournal>,
+    pub(super) inherited_projection: mare_binding::projection::InheritedProjection,
     pub(super) transcript: Option<Transcript>,
     pub(super) origin: serde_json::Value,
     pub(super) shares_rules: bool,
@@ -272,6 +273,7 @@ fn run_child_thread(args: ChildRuntimeArgs) {
             scope: args.scope,
             parent_net_approver: args.parent_net_approver,
             parent_snapshot: args.parent_snapshot,
+            inherited_projection: args.inherited_projection,
             transcript,
             origin: args.origin,
             shares_rules: args.shares_rules,
@@ -358,6 +360,7 @@ struct ChildHostArgs {
     scope: crate::agent_tree::Scope,
     parent_net_approver: Option<mare_binding::netauth::NetApprover>,
     parent_snapshot: Option<mare_binding::snapshot::SnapshotJournal>,
+    inherited_projection: mare_binding::projection::InheritedProjection,
     transcript: Option<Transcript>,
     origin: serde_json::Value,
     shares_rules: bool,
@@ -371,6 +374,47 @@ struct ChildHostArgs {
     child_id: u64,
     session_id: String,
     parent_session: Option<(String, String)>,
+}
+
+#[cfg(test)]
+type ChildHostWeakPair = (std::sync::Weak<Host>, std::sync::Weak<mare_kernel::KernelInner>);
+
+#[cfg(test)]
+std::thread_local! {
+    static CHILD_HOST_WEAKS: std::cell::RefCell<std::collections::HashMap<String, ChildHostWeakPair>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(test)]
+fn record_child_host_weak(session_id: &str, host: &std::sync::Arc<Host>) {
+    CHILD_HOST_WEAKS.with(|map| {
+        map.borrow_mut().insert(session_id.to_string(), (std::sync::Arc::downgrade(host), host.kernel.weak()));
+    });
+}
+
+#[cfg(test)]
+fn take_child_host_weak(session_id: &str) -> Option<ChildHostWeakPair> {
+    CHILD_HOST_WEAKS.with(|map| map.borrow_mut().remove(session_id))
+}
+
+#[cfg(test)]
+pub(super) struct ChildHostTeardownGuard<'a> {
+    host: &'a Host,
+    done: bool,
+}
+
+#[cfg(not(test))]
+struct ChildHostTeardownGuard<'a> {
+    host: &'a Host,
+    done: bool,
+}
+
+impl Drop for ChildHostTeardownGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            crate::session_orchestrator::teardown_closed_host_lua(self.host);
+        }
+    }
 }
 
 async fn run_child_host(
@@ -454,9 +498,17 @@ async fn run_child_host(
             Err(e) => return (Err(super::ChildError::Failed(e.to_string())), None),
         },
     };
+    #[cfg(test)]
+    record_child_host_weak(&progress_id, &host);
+    let mut teardown_guard = ChildHostTeardownGuard { host: &host, done: false };
+    if let Err(e) = mare_binding::projection::inherit_into(host.lua(), &args.inherited_projection) {
+        host.shutdown().await;
+        return (Err(super::ChildError::Failed(e.to_string())), None);
+    }
     if let Some(t) = &args.transcript
         && let Err(e) = crate::child_transcript::install(&host, t.clone())
     {
+        host.shutdown().await;
         return (Err(super::ChildError::Failed(e.to_string())), None);
     }
     // the child's identity (`mare.agent_id`): background jobs it starts belong to it,
@@ -553,6 +605,8 @@ async fn run_child_host(
     };
     steer_task.abort();
     transcript_task.abort();
+    let _ = steer_task.await;
+    let _ = transcript_task.await;
     let final_status = capture_child_status(&host);
     let retained_messages = capture_child_messages(&host);
     args.registry.set_final_snapshot(&progress_id, retained_messages, final_status.clone());
@@ -562,6 +616,9 @@ async fn run_child_host(
     host.shutdown().await;
     tokio::task::yield_now().await;
     ev_task.abort();
+    let _ = ev_task.await;
+    crate::session_orchestrator::teardown_closed_host_lua(&host);
+    teardown_guard.done = true;
     if let Some(error) = persist_error {
         return (Err(super::ChildError::Failed(format!("child transcript persistence failed: {error}"))), final_status);
     }
@@ -1003,6 +1060,198 @@ mod tests {
                 }
                 assert_eq!(seen_closed, 2);
                 task2.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn run_child_host_releases_kernel_and_lua_vm_on_all_exit_paths() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let run_case = |label: &str,
+                                script: serde_json::Value,
+                                model: &str,
+                                pre_cancel: bool,
+                                cancel_after_ms: Option<u64>| {
+                    let label = label.to_string();
+                    let model = model.to_string();
+                    async move {
+                        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                        let dir = std::env::temp_dir().join(format!("mare-child-drop-{label}-{ts}"));
+                        std::fs::create_dir_all(&dir).unwrap();
+                        let sid = format!("child-drop-{label}-{ts}");
+                        let registry = AgentRegistry::default();
+                        let (_res_tx, res_rx) = watch::channel(None);
+                        let (steer_tx, steer_rx) = mpsc::channel(4);
+                        let (_tcmd_tx, tcmd_rx) = mpsc::unbounded_channel();
+                        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+                        let resv = registry.reserve_name(Some(&label)).unwrap();
+                        let cancel = CancellationToken::new();
+                        if pre_cancel {
+                            cancel.cancel();
+                        }
+                        let drain_ev = tokio::task::spawn_local({
+                            let c = cancel.clone();
+                            let cancel_on_event = cancel_after_ms.is_some();
+                            async move {
+                                let mut cancelled = false;
+                                while ev_rx.recv().await.is_some() {
+                                    if cancel_on_event && !cancelled {
+                                        cancelled = true;
+                                        c.cancel();
+                                    }
+                                }
+                            }
+                        });
+                        registry.insert(
+                            resv,
+                            crate::agent_registry::AgentEntry {
+                                info: crate::agent_registry::AgentInfo {
+                                    subagent_id: sid.clone(),
+                                    agent_type: None,
+                                    name: Some(label.clone()),
+                                    label: Some(label.clone()),
+                                    run_id: None,
+                                    seq: None,
+                                    task: None,
+                                    parent_session_id: None,
+                                    status: AgentStatus::Running,
+                                    started_at_ms: 1,
+                                    ended_at_ms: None,
+                                    error: None,
+                                    error_kind: None,
+                                },
+                                parent_session_epoch: None,
+                                result_rx: res_rx,
+                                cancel: cancel.clone(),
+                                cancel_scope: None,
+                                inherits_parent_preset: false,
+                                steer: steer_tx,
+                                transcript_cmd: None,
+                                has_session_file: false,
+                                retained_messages: None,
+                                final_status: None,
+                                collected: false,
+                            },
+                        );
+                        let config = serde_json::json!({
+                            "model": model,
+                            "plugins": {
+                                "permissions": { "enabled": false },
+                                "onboarding": { "plugins": false },
+                                "provider-faux": { "script_json": script.to_string() }
+                            }
+                        });
+                        let (res, _final_status) = run_child_host(ChildHostArgs {
+                            prompt: "say hi".into(),
+                            cwd: dir.clone(),
+                            trust: super::super::ChildTrust {
+                                project_trusted: false,
+                                trust_arg: None,
+                                trust_source: None,
+                                approve_mcps: false,
+                            },
+                            spec: serde_json::json!({}),
+                            config,
+                            history_model: None,
+                            history_effort: None,
+                            parent_policy: None,
+                            carried: mare_shared::carry::Carried::default(),
+                            scope: crate::agent_tree::Scope::root(&serde_json::json!({})).unwrap(),
+                            parent_net_approver: None,
+                            parent_snapshot: None,
+                            inherited_projection: mare_binding::projection::InheritedProjection::default(),
+                            transcript: None,
+                            origin: serde_json::json!({ "type": "subagent" }),
+                            shares_rules: false,
+                            inherits_parent_preset: false,
+                            cancel,
+                            ev_tx,
+                            steer_rx,
+                            transcript_cmd_rx: tcmd_rx,
+                            approvals: None,
+                            registry,
+                            child_id: 1,
+                            session_id: sid.clone(),
+                            parent_session: None,
+                        })
+                        .await;
+                        drop(drain_ev);
+                        tokio::task::yield_now().await;
+                        let pair = take_child_host_weak(&sid);
+                        let _ = std::fs::remove_dir_all(&dir);
+                        (res, pair)
+                    }
+                };
+
+                // 1. Completed subagent releases Host and Kernel/Lua VM.
+                let (res_ok, pair_ok) =
+                    run_case("completed", serde_json::json!([{ "text": "done" }]), "faux/echo", false, None).await;
+                assert!(res_ok.is_ok(), "completed child failed: {res_ok:?}");
+                let (wh_ok, wk_ok) = pair_ok.expect("completed child weak refs missing");
+                assert_eq!(wh_ok.strong_count(), 0, "Host leaked on completed child");
+                assert_eq!(wk_ok.strong_count(), 0, "Kernel/Lua VM leaked on completed child");
+
+                // 2. Failed subagent turn releases Host and Kernel/Lua VM.
+                let (res_err, pair_err) =
+                    run_case("failed", serde_json::json!([{ "error": "simulated failure" }]), "faux/echo", false, None)
+                        .await;
+                assert!(res_err.is_ok() || res_err.is_err());
+                let (wh_err, wk_err) = pair_err.expect("failed child weak refs missing");
+                assert_eq!(wh_err.strong_count(), 0, "Host leaked on failed child");
+                assert_eq!(wk_err.strong_count(), 0, "Kernel/Lua VM leaked on failed child");
+
+                // 3. Cancelled mid-turn subagent releases Host and Kernel/Lua VM.
+                let (res_can, pair_can) = run_case(
+                    "cancelled",
+                    serde_json::json!([{ "text": "slow", "delay_ms": 5000 }]),
+                    "faux/echo",
+                    false,
+                    Some(150),
+                )
+                .await;
+                assert!(matches!(res_can, Err(super::super::ChildError::Cancelled)), "{res_can:?}");
+                let (wh_can, wk_can) = pair_can.expect("cancelled child weak refs missing");
+                assert_eq!(wh_can.strong_count(), 0, "Host leaked on cancelled child");
+                assert_eq!(wk_can.strong_count(), 0, "Kernel/Lua VM leaked on cancelled child");
+
+                // 4. Early teardown guard path releases Host and Kernel/Lua VM without run completion.
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let dir = std::env::temp_dir().join(format!("mare-child-early-drop-{ts}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let early_host = Host::new_child(
+                    HostOptions {
+                        cwd: dir.clone(),
+                        mode: mare_shared::ui::Mode::Child,
+                        config: serde_json::json!({
+                            "model": "faux/echo",
+                            "plugins": { "permissions": { "enabled": false }, "onboarding": { "plugins": false } }
+                        }),
+                        load_init: false,
+                        project_trusted: false,
+                        args: serde_json::json!({ "no_session": true }),
+                        no_user_plugins: true,
+                    },
+                    None,
+                    mare_shared::carry::Carried::default(),
+                    crate::agent_tree::Scope::root(&serde_json::json!({})).unwrap(),
+                    None,
+                    None,
+                    format!("early-drop-{ts}"),
+                )
+                .await
+                .unwrap();
+                let wh_early = std::sync::Arc::downgrade(&early_host);
+                let wk_early = early_host.kernel.weak();
+                {
+                    let _guard = ChildHostTeardownGuard { host: &early_host, done: false };
+                    early_host.shutdown().await;
+                }
+                drop(early_host);
+                tokio::task::yield_now().await;
+                assert_eq!(wh_early.strong_count(), 0, "Host leaked on early drop guard");
+                assert_eq!(wk_early.strong_count(), 0, "Kernel/Lua VM leaked on early drop guard");
+                let _ = std::fs::remove_dir_all(&dir);
             })
             .await;
     }

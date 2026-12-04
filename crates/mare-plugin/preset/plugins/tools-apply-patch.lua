@@ -217,7 +217,9 @@ return {
 		tools:register("apply_patch", {
 			access = function(a)
 				local paths, err = mare.text.patch_paths(a.input)
-				assert(paths, err)
+				if not paths then
+					error(err or "invalid patch input", 0)
+				end
 				local out = {}
 				local function add(path, op)
 					out[#out + 1] = { kind = "file", op = op, path = path, recursive = false }
@@ -345,8 +347,10 @@ return {
 				-- errored and the file changed — re-read) / skipped (after the stop). Mutations of
 				-- the same file are queued.
 				local function rejected(err)
+					local lib = require("mare_lib")
+					local clean = type(lib.clean_error) == "function" and lib.clean_error(err) or tostring(err)
 					return {
-						content = "Patch rejected before any change: " .. tostring(err) .. "\nNo files were modified.",
+						content = "Patch rejected before any change: " .. clean .. "\nNo files were modified.",
 						is_error = true,
 					}
 				end
@@ -647,7 +651,7 @@ return {
 					local details = { version = 2, changes = stored, outcomes = outcomes, exact = exact }
 					if not stop then
 						return {
-							content = "Success. Updated the following files:\n" .. res.summary,
+							content = res.summary,
 							details = details,
 							changes = live_changes,
 						}

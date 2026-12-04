@@ -83,8 +83,17 @@
     "services.list": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
+        "title": "ListParams",
+        "description": "`services.list` parameters.",
         "type": "object",
+        "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "additionalProperties": false
       },
       "result": {
@@ -2151,6 +2160,12 @@
                   "string",
                   "null"
                 ]
+              },
+              "opening_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -2188,6 +2203,64 @@
         },
         "required": [
           "session_id"
+        ]
+      },
+      "access": "primary"
+    },
+    "ui.close_overlay": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiCloseOverlayParams",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opening_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "session_id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiCloseOverlayResult",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opening_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "closed"
         ]
       },
       "access": "primary"
@@ -4621,6 +4694,12 @@
             "string",
             "null"
           ]
+        },
+        "opening_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4739,6 +4818,24 @@
           ]
         }
       }
+    },
+    "ui.responder_changed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiResponderChangedParams",
+      "description": "`ui.responder_changed` notification (mare → host): emitted when an attached UI\nconnection loses responder status on a session (for example, superseded by another tab).",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "responder": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "responder"
+      ]
     },
     "ui.markdown_changed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

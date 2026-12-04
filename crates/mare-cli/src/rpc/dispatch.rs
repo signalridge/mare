@@ -198,7 +198,7 @@ async fn handle(
         let arguments = p.clone().unwrap_or_else(|| json!({}));
         let (result, pending) = super::services::REQUEST_ACTIVATIONS
             .scope(RefCell::new(Vec::new()), async {
-                let res = super::services::call(conn, service, operation, arguments).await;
+                let res = Box::pin(super::services::call(conn, service, operation, arguments)).await;
                 let pending = super::services::REQUEST_ACTIVATIONS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
                 (res, pending)
             })
@@ -222,7 +222,7 @@ async fn handle(
         methods::SERVICES_LIST | methods::SERVICES_REGISTER | methods::REGISTRATIONS_RELEASE => {
             let (result, pending) = super::services::REQUEST_ACTIVATIONS
                 .scope(RefCell::new(Vec::new()), async {
-                    let res = super::services::handle(conn, method, p).await;
+                    let res = Box::pin(super::services::handle(conn, method, p)).await;
                     let pending =
                         super::services::REQUEST_ACTIVATIONS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
                     (res, pending)
@@ -279,6 +279,7 @@ async fn handle(
                     .clamp(1, proto::MAX_CALLBACK_TIMEOUT_MS),
             ));
             conn.approval_timeout.set(ip.approval_timeout_ms.map(Duration::from_millis));
+            let reply_hold = conn.begin_answerer_activation();
             let effective_caps = match apply_connection_capabilities(conn, ip.capabilities).await {
                 Ok(c) => c,
                 Err(e) => {
@@ -297,6 +298,11 @@ async fn handle(
             drop(permit);
             if effective_caps.ui {
                 super::queue_ui_ready_active(conn, activations);
+            }
+            if effective_caps.approvals || effective_caps.ui {
+                activations.push(super::PendingActivation::ResumeAnswerer(Some(reply_hold)));
+            } else {
+                drop(reply_hold);
             }
 
             let session = if let Ok(rt) = conn.rpc.anchor_session_for(conn) {
@@ -350,10 +356,16 @@ async fn handle(
             if conn.closed.get() {
                 return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"));
             }
+            let reply_hold = conn.begin_answerer_activation();
             let capabilities = apply_connection_capabilities(conn, sp.capabilities.into()).await?;
             drop(_permit);
             if capabilities.ui {
                 super::queue_ui_ready_active(conn, activations);
+            }
+            if capabilities.approvals || capabilities.ui {
+                activations.push(super::PendingActivation::ResumeAnswerer(Some(reply_hold)));
+            } else {
+                drop(reply_hold);
             }
             Ok(serde_json::to_value(proto::SetCapabilitiesResult { capabilities }).unwrap_or(J::Null))
         }
@@ -378,7 +390,9 @@ async fn handle(
             // identity: only owner writes on the anchor session propagate into runtime defaults
             let sync_base = conn.is_owner()
                 && conn.rpc.anchor_session_id.borrow().as_deref().is_none_or(|d| d == rt.session_id.as_str());
-            options_set(conn, &rt, sp.values, sync_base).await?;
+            let res = options_set(conn, &rt, sp.values, sync_base).await;
+            conn.rpc.wake_events();
+            res?;
             Ok(ok())
         }
         methods::CONFIG_DESCRIBE => {
@@ -463,6 +477,7 @@ async fn handle(
         methods::FLAGS_GET => super::packages::flags_get(&anchor, p),
         methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p, activations).await,
         methods::UI_DETACH => ui_bridge::handle_ui_detach(conn, p).await,
+        methods::UI_CLOSE_OVERLAY => ui_bridge::handle_ui_close_overlay(conn, p).await,
         other => Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{other}`"))),
     }
 }

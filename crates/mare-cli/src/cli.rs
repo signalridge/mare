@@ -583,6 +583,21 @@ where
     }
 }
 
+/// Classify a stdout write outcome into a process exit code, reporting non-BrokenPipe failures.
+pub(crate) fn exit_code_for_stdout_write<E>(res: anyhow::Result<()>, mut report_err: E) -> i32
+where
+    E: FnMut(&anyhow::Error),
+{
+    match res {
+        Ok(()) => 0,
+        Err(err) if crate::signals::is_broken_pipe_err(&err) => crate::signals::STDOUT_CLOSED_CODE,
+        Err(err) => {
+            report_err(&err);
+            1
+        }
+    }
+}
+
 /// Parse the command line, running `discover` only if built-in parsing requires extension flags.
 /// A usage error in `--json` mode still ends with one `settled` line (exit code 2), so a script
 /// reading the event stream always gets the outcome.
@@ -596,7 +611,14 @@ where
         Err(e) => {
             use clap::error::ErrorKind;
             let json = pre_scan_args(args.iter().cloned()).json;
-            if json && !matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+            if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+                let code =
+                    exit_code_for_stdout_write(crate::signals::write_stdout_str(&e.render().to_string()), |err| {
+                        eprintln!("mare: {err:#}")
+                    });
+                mare_binding::platform::exit(code);
+            }
+            if json {
                 let first = e.to_string();
                 let msg = first.lines().next().unwrap_or("invalid arguments").trim_start_matches("error: ");
                 mare_binding::platform::exit(crate::headless::usage_error(true, msg));
@@ -851,5 +873,34 @@ mod tests {
         assert_eq!(calls, 1);
         assert_eq!(parsed.flags.get("ext-bool"), Some(&serde_json::json!(true)));
         assert_eq!(parsed.flags.get("ext-str"), Some(&serde_json::json!("prod")));
+    }
+
+    #[test]
+    fn help_stdout_write_exits_141_only_on_broken_pipe_and_reports_other_errors() {
+        let mut diagnostics = Vec::new();
+        assert_eq!(exit_code_for_stdout_write(Ok(()), |e| diagnostics.push(format!("{e:#}"))), 0);
+        assert!(diagnostics.is_empty());
+
+        let pipe_err: anyhow::Error = crate::signals::StdoutBrokenPipe.into();
+        assert_eq!(
+            exit_code_for_stdout_write(Err(pipe_err), |e| diagnostics.push(format!("{e:#}"))),
+            crate::signals::STDOUT_CLOSED_CODE
+        );
+        assert!(diagnostics.is_empty(), "BrokenPipe must exit 141 silently without diagnostic: {diagnostics:?}");
+
+        let raw_pipe: anyhow::Error = std::io::Error::from(std::io::ErrorKind::BrokenPipe).into();
+        assert_eq!(
+            exit_code_for_stdout_write(Err(raw_pipe), |e| diagnostics.push(format!("{e:#}"))),
+            crate::signals::STDOUT_CLOSED_CODE
+        );
+        assert!(diagnostics.is_empty());
+
+        let enospc: anyhow::Error =
+            std::io::Error::new(std::io::ErrorKind::StorageFull, "No space left on device").into();
+        let code = exit_code_for_stdout_write(Err(enospc), |e| diagnostics.push(format!("{e:#}")));
+        assert_ne!(code, 0);
+        assert_ne!(code, crate::signals::STDOUT_CLOSED_CODE);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].contains("No space left on device"), "{diagnostics:?}");
     }
 }

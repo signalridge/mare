@@ -841,7 +841,7 @@ async fn shell_mode_evicted_wrapped_output_separates_folded_rows_and_omitted_lin
             nodes.len() == 1 && shell_body_text(&nodes[0].0).contains("wrapped-100")
         }).await;
         let theme = mare_shared::style::Theme::default();
-        let width = 40;
+        let width = 50;
         let render = |node: &Node| mare_tui::render::render_node(node, width, &theme, 0);
         let nodes = t.vt.tool_block_nodes();
         let before = find_clip(&nodes[0].0).unwrap();
@@ -3338,6 +3338,463 @@ async fn repro_256_clear_transcript_ends_live_text_selection() {
             "mouse release after clear must not copy stale selection: release={release_out:?}\n{}",
             t.screen()
         );
+    })
+    .await
+}
+
+/// Issue #769: when an open argument completion popup highlights an item whose `insert` already
+/// equals the buffer token verbatim, pressing Enter submits the command directly rather than
+/// performing a no-op replacement that forces a second Enter.
+#[tokio::test]
+async fn slash_exact_argument_completion_submits_on_first_enter() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            ARG_SUBMITTED = {}
+            C.cordis:on("input/submit", function(ev)
+                ARG_SUBMITTED[#ARG_SUBMITTED + 1] = ev.text
+                ev.handled = true
+            end)
+            C.cordis:on("input/complete", function(ev)
+                if string.find(ev.text, "/effort ", 1, true) == 1 then
+                    return {
+                        { label = "medium", insert = "medium" },
+                        { label = "low", insert = "low" },
+                    }
+                end
+                if string.find(ev.text, "/mode ", 1, true) == 1 then
+                    return {
+                        { label = "fast-extra", insert = "fast-extra" },
+                        { label = "fast", insert = "fast" },
+                    }
+                end
+                if string.find(ev.text, "/spaced ", 1, true) == 1 then
+                    return {
+                        { label = "alpha", insert = "alpha " },
+                    }
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        // 1. Highlighted item 0 equals typed argument `medium` verbatim -> single Enter submits.
+        t.vt.type_str("/effort medium");
+        t.until("effort argument completion opens", |s| s.contains("Completions") && s.contains("medium")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("verbatim effort command submits on first Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED")).unwrap_or(0) >= 1
+        })
+        .await;
+        assert_eq!(eval::<String>(&t.vt.host, "return ARG_SUBMITTED[1]").await, "/effort medium");
+        assert_eq!(t.vt.editor_text(), "");
+
+        // 2. When item 0 (`fast-extra`) differs from `fast`, Enter completes `fast-extra` instead of submitting.
+        t.vt.type_str("/mode fast");
+        t.until("mode completion opens", |s| s.contains("fast-extra")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "/mode fast-extra");
+        assert_eq!(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED").await, 1);
+
+        // Moving highlight to item 1 (`fast`) makes it an exact verbatim match -> Enter submits.
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.step().await;
+        t.vt.type_str("/mode fast");
+        t.until("mode completion reopens", |s| s.contains("fast-extra")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("selected exact match submits on Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED")).unwrap_or(0) >= 2
+        })
+        .await;
+        assert_eq!(eval::<String>(&t.vt.host, "return ARG_SUBMITTED[2]").await, "/mode fast");
+
+        // 3. Candidate appending a trailing space (`insert = "alpha "`) is not verbatim identical -> accepts.
+        t.vt.type_str("/spaced alpha");
+        t.until("spaced completion opens", |s| s.contains("alpha")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "/spaced alpha ");
+        assert_eq!(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED").await, 2);
+    })
+    .await
+}
+
+/// Issue #769: bare optional-arg commands like `/config` execute cleanly on a single Enter
+/// without appending a redundant trailing space, while required-arg commands still complete
+/// to `"/cmd "` for typing their required argument.
+#[tokio::test]
+async fn slash_optional_arg_commands_execute_on_single_enter_without_trailing_space() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 80, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "COMMANDS", t.vt.host.service_table("commands").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            OPT_RUNS = 0
+            REQ_RUNS = 0
+            COMMANDS:register("optcmd", {
+                description = "Optional-arg command without explicit auto_execute",
+                args = "[filter]",
+                run = function()
+                    OPT_RUNS = OPT_RUNS + 1
+                end,
+            })
+            COMMANDS:register("reqcmd", {
+                description = "Required-arg command",
+                args = "<name>",
+                run = function()
+                    REQ_RUNS = REQ_RUNS + 1
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        // Builtin `/config [filter]` executes immediately on single Enter.
+        t.vt.type_str("/config");
+        t.until("config completion popup opens", |s| s.contains("/config") && s.contains("[filter]")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Configuration selector opens on first Enter", |s| s.contains("Configuration")).await;
+        assert_eq!(t.vt.editor_text(), "", "/config must clear editor instead of appending trailing space");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Configuration selector closes", |s| !s.contains("Configuration")).await;
+
+        // Any optional `[...]` command without explicit `auto_execute = false` defaults to auto-execute.
+        t.vt.type_str("/optcmd");
+        t.until("optcmd completion opens", |s| s.contains("/optcmd") && s.contains("[filter]")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("optcmd executes on single Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return OPT_RUNS")).unwrap_or(0) == 1
+        })
+        .await;
+        assert_eq!(t.vt.editor_text(), "");
+
+        // Required `<name>` command still waits for argument input rather than auto-executing.
+        t.vt.type_str("/reqcmd");
+        t.until("reqcmd completion opens", |s| s.contains("/reqcmd") && s.contains("<name>")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return REQ_RUNS").await, 0);
+        assert_eq!(t.vt.editor_text(), "/reqcmd ");
+    })
+    .await
+}
+
+/// Issue #769 / #775: replacing an already-visible completion popup with a new non-empty reply
+/// clears `rendered_visible` until the replacement list is actually painted, so Enter before
+/// paint cannot accept the unseen replacement item.
+#[tokio::test]
+async fn completion_replacement_reply_clears_rendered_visible_before_next_render() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({"plugins": {"file-ref": {"enabled": false}}}), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            REPL_SUBMITTED = {}
+            C.cordis:on("input/submit", function(ev)
+                REPL_SUBMITTED[#REPL_SUBMITTED + 1] = ev.text
+                ev.handled = true
+            end)
+            mare.ui.completion.register({
+                name = "repl-test",
+                triggers = { "@" },
+                min_prefix = 1,
+                complete = function(ev)
+                    if ev.token == "@a" then
+                        return { { label = "@alpha", insert = "@alpha " } }
+                    end
+                    if ev.token == "@ab" then
+                        return { { label = "@beta-unrendered", insert = "@beta " } }
+                    end
+                    return {}
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        // First render paints `@alpha`.
+        t.vt.type_str("@a");
+        t.until("initial popup rendered", |s| s.contains("@alpha")).await;
+        assert_eq!(t.vt.completion_popup_state(), (true, true));
+
+        // Typing `b` sends a replacement reply `@beta-unrendered`; drain app messages WITHOUT rendering.
+        t.vt.type_str("b");
+        for _ in 0..200 {
+            t.vt.drain_pending();
+            if t.vt.completion_reply_seen("@beta-unrendered") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(t.vt.completion_reply_seen("@beta-unrendered"), "replacement reply should arrive");
+        assert_eq!(
+            t.vt.completion_popup_state(),
+            (true, false),
+            "replacement reply must clear rendered_visible until the next paint"
+        );
+
+        // Pressing Enter before the replacement popup is painted must NOT accept unseen `@beta`.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return #REPL_SUBMITTED").await, 1);
+        assert_eq!(eval::<String>(&t.vt.host, "return REPL_SUBMITTED[1]").await, "@ab");
+        assert_eq!(t.vt.editor_text(), "");
+    })
+    .await
+}
+
+/// Issue #796 + #784 attachment chip: `@` completion quotes paths containing `"` with `'...'`
+/// (and escapes `\"` when both `"` and `'` appear), attaches the file contents cleanly, and renders
+/// unescaped attachment chips without raw `<file path="...">` / `&quot;` model-facing wrappers.
+#[tokio::test]
+async fn at_completion_handles_paths_with_double_and_both_quotes_and_renders_clean_chip() {
+    local(async {
+        let script = json!([{ "text": "attached ok" }]);
+        let mut t = Term::build(script, json!({ "reduce_motion": true }), json!({}), 110, 26, |env| {
+            let emoji_dir = env.cwd.join("emoji 🚀 dir");
+            std::fs::create_dir_all(&emoji_dir).unwrap();
+            std::fs::write(emoji_dir.join("a \"dq\" (x).ts"), "export const FROM_DQ = 1;\n").unwrap();
+            std::fs::write(env.cwd.join("mix 'sq' \"dq\".ts"), "export const FROM_MIX = 2;\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            CAPTURED_USER_BLOCKS = {}
+            C.cordis:on("llm/request-before", function(ev)
+                for _, m in ipairs((ev.request and ev.request.messages) or {}) do
+                    if m.role == "user" then
+                        local parts = {}
+                        for _, b in ipairs(m.content or {}) do
+                            if b.type == "text" then parts[#parts + 1] = b.text end
+                        end
+                        CAPTURED_USER_BLOCKS[#CAPTURED_USER_BLOCKS + 1] = table.concat(parts, "\n\n")
+                    end
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("check @emoji");
+        t.until("emoji dir completion popup opens", |s| s.contains("emoji 🚀 dir/")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @\"emoji 🚀 dir/\"",
+            "accepting directory quotes path and leaves cursor inside quotes"
+        );
+        t.vt.type_str("a");
+        t.until("dq file inside dir switches completion to single quotes", |s| {
+            s.contains("emoji 🚀 dir/a \"dq\" (x).ts")
+        })
+        .await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @'emoji 🚀 dir/a \"dq\" (x).ts' ",
+            "path containing double quote must complete using single quotes without leaving stray quote"
+        );
+
+        t.vt.type_str("and @mix");
+        t.until("mixed-quote completion popup escapes inner double quote", |s| s.contains("mix 'sq'")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @'emoji 🚀 dir/a \"dq\" (x).ts' and @\"mix 'sq' \\\"dq\\\".ts\" ",
+            "path containing both quote chars must complete using escaped double quotes"
+        );
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("reply finished", |s| s.contains("attached ok")).await;
+        t.idle().await;
+
+        let req_text: String = eval(
+            &t.vt.host,
+            r#"
+            local out = {}
+            for _, m in ipairs(C.cordis:get('agent'):messages()) do
+                if m.role == "user" then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == "text" then out[#out + 1] = b.text end
+                    end
+                end
+            end
+            return table.concat(out, "\n\n")
+            "#,
+        )
+        .await;
+        assert!(req_text.contains("export const FROM_DQ = 1;"), "emoji dq file missing in model request:\n{req_text}");
+        assert!(
+            req_text.contains("export const FROM_MIX = 2;"),
+            "mixed quote file missing in model request:\n{req_text}"
+        );
+        assert!(!req_text.contains("not attached"), "unexpected missing attachment:\n{req_text}");
+
+        let hist = t.history();
+        assert!(hist.contains("emoji 🚀 dir/a \"dq\" (x).ts"), "unescaped dq chip missing:\n{hist}");
+        assert!(!hist.contains("<file path="), "raw <file path=...> wrapper leaked:\n{hist}");
+        assert!(!hist.contains("&quot;"), "XML entity escape leaked in transcript:\n{hist}");
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn at_completion_and_refs_of_roundtrip_whitespace_and_trailing_backslash() {
+    local(async {
+        let script = json!([{ "text": "backslash ok" }]);
+        let mut t = Term::build(script, json!({ "reduce_motion": true }), json!({}), 110, 26, |env| {
+            let dir_space = env.cwd.join("dir name");
+            std::fs::create_dir_all(&dir_space).unwrap();
+            std::fs::write(dir_space.join(r"foo\"), "FROM_SPACE_TRAILING_BS\n").unwrap();
+
+            let dir_dq = env.cwd.join(r#"quoted "dq""#);
+            std::fs::create_dir_all(&dir_dq).unwrap();
+            std::fs::write(dir_dq.join(r"bar\"), "FROM_DQ_TRAILING_BS\n").unwrap();
+
+            let dir_mix = env.cwd.join(r#"mix 'sq' "dq""#);
+            std::fs::create_dir_all(&dir_mix).unwrap();
+            std::fs::write(dir_mix.join(r"baz\"), "FROM_MIX_TRAILING_BS\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        // `mare.fs.index` normalizes `\` to `/` for Windows paths; preserve the Unix trailing
+        // backslashes from disk in the index list so `file-ref` completion sees them directly.
+        exec(
+            &t.vt.host,
+            r#"
+            local orig_index = mare.fs.index
+            mare.fs.index = function(dir, opts)
+                local real = orig_index(dir, opts)
+                return {
+                    refresh = function(_, o) return real:refresh(o) end,
+                    files = function()
+                        return {
+                            "dir name/",
+                            "dir name/foo\\",
+                            'quoted "dq"/',
+                            'quoted "dq"/bar\\',
+                            'mix \'sq\' "dq"/',
+                            'mix \'sq\' "dq"/baz\\',
+                        }
+                    end,
+                }
+            end
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("check @dir");
+        t.until("space dir completion", |s| s.contains("dir name/")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/""#,
+            "accepting space dir leaves cursor before closing quote"
+        );
+        t.vt.type_str("foo");
+        t.until("space + trailing backslash completion", |s| s.contains(r"dir name/foo\")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" "#,
+            "double-quoted completion must escape trailing backslash"
+        );
+
+        t.vt.type_str("and @quoted");
+        t.until("dq dir completion", |s| s.contains(r#"quoted "dq"/"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/'"#,
+            "accepting dq dir switches to single quotes and leaves cursor before closing quote"
+        );
+        t.vt.type_str("bar");
+        t.until("dq + trailing backslash completion", |s| s.contains(r#"quoted "dq"/bar\"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' "#,
+            "single-quoted completion must escape trailing backslash"
+        );
+
+        t.vt.type_str("and @mix");
+        t.until("mix dir completion", |s| s.contains(r#"mix 'sq' \"dq\"/"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' and @"mix 'sq' \"dq\"/""#,
+            "mixed-quote dir completion must leave cursor before closing quote"
+        );
+        t.vt.type_str("baz");
+        t.until("mix + trailing backslash completion", |s| s.contains(r#"mix 'sq' \"dq\"/baz\\"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' and @"mix 'sq' \"dq\"/baz\\" "#,
+            "mixed-quote completion must escape trailing backslash"
+        );
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("reply finished", |s| s.contains("backslash ok")).await;
+        t.idle().await;
+
+        let req_text: String = eval(
+            &t.vt.host,
+            r#"
+            local out = {}
+            for _, m in ipairs(C.cordis:get('agent'):messages()) do
+                if m.role == "user" then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == "text" then out[#out + 1] = b.text end
+                    end
+                end
+            end
+            return table.concat(out, "\n\n")
+            "#,
+        )
+        .await;
+        assert!(req_text.contains("FROM_SPACE_TRAILING_BS"), "space+bs file missing:\n{req_text}");
+        assert!(req_text.contains("FROM_DQ_TRAILING_BS"), "dq+bs file missing:\n{req_text}");
+        assert!(req_text.contains("FROM_MIX_TRAILING_BS"), "mix+bs file missing:\n{req_text}");
+        assert!(!req_text.contains("not attached"), "unexpected missing attachment:\n{req_text}");
+
+        let hist = t.history();
+        assert!(hist.contains(r"dir name/foo\"), "unescaped space+bs chip missing:\n{hist}");
+        assert!(hist.contains(r#"quoted "dq"/bar\"#), "unescaped dq+bs chip missing:\n{hist}");
+        assert!(hist.contains(r#"mix 'sq' "dq"/baz\"#), "unescaped mix+bs chip missing:\n{hist}");
     })
     .await
 }

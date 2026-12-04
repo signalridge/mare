@@ -15,6 +15,7 @@ fn count_plugin_child_renders(_n: usize) {}
 
 pub(in crate::app) struct TranscriptCache {
     width: usize,
+    viewport_rows: usize,
     theme_gen: u64,
     theme: Theme,
     /// blocks rendered into `prefix`
@@ -35,6 +36,7 @@ pub(in crate::app) struct PluginTranscriptCache {
     help: String,
     structured: bool,
     width: usize,
+    viewport_rows: usize,
     theme_gen: u64,
     theme: Theme,
     children: Vec<CachedPluginChild>,
@@ -289,14 +291,30 @@ impl App {
     // --------------------------------------------------------------
     // Ctrl+T transcript (alternate screen, expanded content)
     // --------------------------------------------------------------
+    fn transcript_image_viewport_rows(body_rows: usize) -> usize {
+        if body_rows >= 12 { (body_rows * 2 / 3).max(1) } else { body_rows.max(1) }
+    }
+
     fn transcript_lines(&mut self) -> TranscriptLines {
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
         let frame = self.anim_frame();
         let help = self.view_default_help();
+        let page = self.height.saturating_sub(1).max(1);
+        let structured = self.transcript.has_structured_chrome();
+        let body_rows = if structured {
+            let (hdr, btm, _) = self.transcript_chrome_lines(w, &theme, frame);
+            let search_rows = usize::from(self.transcript.search.is_some());
+            self.height.saturating_sub(hdr.len() + btm.len() + search_rows).max(1)
+        } else if self.transcript.search.is_some() {
+            page.saturating_sub(1).max(1)
+        } else {
+            page
+        };
+        let vp_rows = Self::transcript_image_viewport_rows(body_rows);
+        let _vp = mare_tui::image::viewport_rows(vp_rows);
         if let Some(s) = &self.transcript.src {
             let _measure = mare_tui::image::measure_only();
-            let structured = self.transcript.has_structured_chrome();
             let header_help = if structured { String::new() } else { self.view_keys_help().unwrap_or(help) };
             let theme_gen = mare_shared::style::theme_gen();
 
@@ -307,6 +325,7 @@ impl App {
                         && c.help == header_help
                         && c.structured == structured
                         && c.width == w
+                        && c.viewport_rows == vp_rows
                         && c.theme_gen == theme_gen
                         && c.theme == *theme
                 });
@@ -364,6 +383,7 @@ impl App {
                     help: header_help,
                     structured,
                     width: w,
+                    viewport_rows: vp_rows,
                     theme_gen,
                     theme: (*theme).clone(),
                     children: next_children,
@@ -393,15 +413,18 @@ impl App {
         // committed blocks never change: render them once per open overlay (and width/theme)
         let theme_gen = mare_shared::style::theme_gen();
         let committed = self.committed.min(self.blocks.len());
-        let stale = self
-            .transcript
-            .cache
-            .as_ref()
-            .is_none_or(|c| c.width != w || c.theme_gen != theme_gen || c.theme != *theme || c.blocks > committed);
+        let stale = self.transcript.cache.as_ref().is_none_or(|c| {
+            c.width != w
+                || c.viewport_rows != vp_rows
+                || c.theme_gen != theme_gen
+                || c.theme != *theme
+                || c.blocks > committed
+        });
         if stale {
             self.transcript.visible_anim = None;
             self.transcript.cache = Some(TranscriptCache {
                 width: w,
+                viewport_rows: vp_rows,
                 theme_gen,
                 theme: (*theme).clone(),
                 blocks: 0,
@@ -467,6 +490,29 @@ impl App {
         self.transcript.top = Some(n.saturating_sub(self.height.saturating_sub(1)));
     }
 
+    fn view_key_reachable(&self, key: &str) -> bool {
+        if !self.transcript.has_editable_composer() {
+            return true;
+        }
+        if key == "enter" || mare_shared::bindings::is_printable_key_name(key) {
+            return false;
+        }
+        if self.key_selects_action(&["editor"], key, "paste-image") {
+            return false;
+        }
+        if !matches!(key, "up" | "down" | "home" | "end" | "alt+left" | "alt+right") {
+            let text_chain = ["text"];
+            let state = self.key_state();
+            let (raw, _) = self.keymap.chain_resolve(&text_chain, key, state, false);
+            for (_, action) in raw {
+                if mare_tui::editor::TextOp::parse(action).is_some() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// A plugin view's header help from its own keys (`ui.transcript(t, node, { keys })`): the
     /// keys bound to each entry's actions in the transcript layer now, then the scrolling and
     /// search keys every view has. None without keys (the default text).
@@ -474,19 +520,26 @@ impl App {
         if self.transcript.keys.is_empty() {
             return None;
         }
+        let chain = self.transcript_chain();
         let mut parts = vec![];
         for k in &self.transcript.keys {
-            let chain = self.transcript_chain();
-            let keys: Vec<String> = k
-                .actions
-                .iter()
-                .filter_map(|a| self.keymap.hint(a, &chain).first().map(|k| mare_shared::bindings::key_label(k)))
-                .collect();
+            let mut keys: Vec<String> = vec![];
+            for a in &k.actions {
+                if let Some(bound) = self.keymap.hint(a, &chain).into_iter().find(|key| self.view_key_reachable(key)) {
+                    let label = mare_shared::bindings::key_label(bound);
+                    if !keys.contains(&label) {
+                        keys.push(label);
+                    }
+                }
+            }
             if !keys.is_empty() {
                 parts.push(format!("{} {}", keys.join("/"), k.label));
             }
         }
-        parts.push(self.view_scroll_help());
+        let scroll = self.view_scroll_help();
+        if !scroll.is_empty() {
+            parts.push(scroll);
+        }
         Some(parts.join(" · "))
     }
 
@@ -495,7 +548,11 @@ impl App {
     fn view_key_label(&self, action: &str, preferred: &str) -> Option<String> {
         let chain = self.transcript_chain();
         let keys = self.keymap.hint(action, &chain);
-        let key = if keys.contains(&preferred) { preferred } else { keys.first().copied()? };
+        let key = if keys.contains(&preferred) && self.view_key_reachable(preferred) {
+            preferred
+        } else {
+            keys.into_iter().find(|k| self.view_key_reachable(k))?
+        };
         Some(match key {
             "up" => "↑".into(),
             "down" => "↓".into(),
@@ -560,7 +617,14 @@ impl App {
 
         let mut header_lines = if let Some(hdr) = header_node {
             let _measure = mare_tui::image::measure_only();
-            render_node(&hdr, w, theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])).collect::<Vec<_>>()
+            let mut lines = render_node(&hdr, w, theme, frame)
+                .into_iter()
+                .map(|l| l.prefixed(vec![Span::raw(" ")]))
+                .collect::<Vec<_>>();
+            if !help.is_empty() {
+                lines.push(Line::styled(format!("  {help}"), theme.fg("dim")));
+            }
+            lines
         } else {
             vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim"))]
         };
@@ -785,6 +849,9 @@ impl App {
         } else if self.modal.is_none() {
             self.pop_modal_or_promote_delayed();
         }
+        if self.modal.is_some() {
+            self.blur_tasks_dock();
+        }
     }
 
     /// Ctrl+T `y`: the message at the reading position (a third down the page, like search) as
@@ -1008,7 +1075,12 @@ impl App {
             // Esc: an active search is cleared first, then the overlay closes; `q` / Ctrl+T close
             // it at once
             "view.back" if self.transcript.search.is_some() => self.transcript.search = None,
-            "view.back" | "view.close" => self.close_transcript(),
+            "view.back" | "view.close" => {
+                if self.transcript.is_plugin_view() {
+                    let _ = self.lua_action("tasks.parent", None);
+                }
+                self.close_transcript();
+            }
             _ => {
                 let max_top = self.transcript_lines().len().saturating_sub(page);
                 let top = self.transcript.top.as_mut().expect("checked");
@@ -1100,6 +1172,7 @@ impl App {
         if let Some(s) = &self.transcript.src {
             let node = &s.node;
             let header_offset = if structured { 0 } else { 2 };
+            let _vp = mare_tui::image::viewport_rows(Self::transcript_image_viewport_rows(body_rows));
             let _window = mare_tui::image::window(
                 top.saturating_sub(header_offset),
                 (top + body_rows).saturating_sub(header_offset),
@@ -1116,6 +1189,7 @@ impl App {
         } else {
             let committed = self.committed.min(self.blocks.len());
             let mut visible_anim = false;
+            let _vp = mare_tui::image::viewport_rows(Self::transcript_image_viewport_rows(body_rows));
             for (block, start, _count) in lines.first_intersecting(top) {
                 if start >= top + body_rows {
                     break;
@@ -1141,6 +1215,8 @@ impl App {
             }
             self.transcript.visible_anim = Some((visible_anim, top, body_rows));
         }
+        let body_end = (body_start + body_rows).min(screen.len());
+        mare_tui::image::strip_clipped_raw_images(&mut screen[body_start..body_end]);
         let mut composer_screen_cursor = None;
         if structured {
             let btm_start = screen.len().saturating_sub(btm_len + search_rows);

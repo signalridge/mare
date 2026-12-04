@@ -5,6 +5,10 @@
 ---@class mare.CommandsService
 local M = {}
 
+--- Whether the active command handler was invoked by a yieldable caller expecting async completion.
+---@return boolean
+function M:awaiting_async() end
+
 --- Current definition data of command `name` (or alias), or nil if absent.
 ---@param name string
 ---@return {alias_of?: string, args?: string, auto_execute?: boolean, availability?: ("always"|"idle"|"session"|"main"|"running"|"tui")|(("always"|"idle"|"session"|"main"|"running"|"tui")[]), description?: string, local_only?: boolean, name: string}|nil

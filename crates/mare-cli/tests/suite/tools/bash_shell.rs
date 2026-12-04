@@ -1637,3 +1637,728 @@ async fn repro_301_tools_non_login_shell_config_fresh_and_persistent() {
     })
     .await
 }
+
+/// Regression for #787: bash output truncation footer must count only the command's own output
+/// lines, never mare's appended `[full output ...]` / `[Command finished ...]` notes.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_truncation_line_count_excludes_mare_notes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let r = call(&h, "bash", json!({ "command": "seq 1 8000" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(
+            t.contains("showing lines 1-1000 and 7001-8000 of 8000"),
+            "truncation footer must count only 8000 command lines, got:\n{t}"
+        );
+        assert!(t.contains("full output (8000 lines in memory"), "full output note should match 8000 lines:\n{t}");
+        assert!(!t.contains("of 8001") && !t.contains("of 8002"), "footer counted note lines:\n{t}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression for #787 (security): bash spill files containing registered secrets must not
+/// remain on disk with raw secret values after clean shutdown (`/quit`).
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_spill_cleans_up_own_secret_files_on_shutdown() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["secrets"]).no_session().build().await;
+        expose(&h);
+        eval::<()>(
+            &h,
+            r#"
+            _G.KEEP_SPILL_787 = assert(mare.projection.register("RAW_SECRET_VALUE_SPILL_787_XYZ", "<<SECRET:SPILL_787>>"))
+            "#,
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "for i in $(seq 1 6000); do printf 'line %d %s%s\\n' \"$i\" 'RAW_SECRET_VALUE_' 'SPILL_787_XYZ'; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(
+            !t.contains("RAW_SECRET_VALUE_SPILL_787_XYZ"),
+            "model output must redact registered secret:\n{t}"
+        );
+        assert!(t.contains("full output"), "expected flood to spill to disk: {t}");
+
+        h.shutdown().await;
+
+        let spill_dir = env.home.path().join("state/spill");
+        if spill_dir.exists() {
+            for entry in std::fs::read_dir(&spill_dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.extension().and_then(|e| e.to_str()) == Some("log") {
+                    let body = std::fs::read_to_string(&p).unwrap_or_default();
+                    assert!(
+                        !body.contains("RAW_SECRET_VALUE_SPILL_787_XYZ"),
+                        "raw secret survived shutdown in spill file {}: {} bytes",
+                        p.display(),
+                        body.len()
+                    );
+                }
+            }
+        }
+    })
+    .await
+}
+
+fn read_live_bash_spills(spill_dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut out = Vec::new();
+    if !spill_dir.exists() {
+        return out;
+    }
+    for entry in std::fs::read_dir(spill_dir).unwrap() {
+        let p = entry.unwrap().path();
+        if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("bash-") && n.ends_with(".log")) {
+            let body = std::fs::read_to_string(&p).unwrap_or_default();
+            out.push((p, body));
+        }
+    }
+    out
+}
+
+/// Regression for #787: live on-disk spill files BEFORE shutdown must never contain registered
+/// secrets, including secrets split across two reads, across (a) persistent shell, (b) fresh
+/// shell (`mare.proc.run`), and (c) background jobs (`mare.proc.start`).
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_live_spill_files_project_split_secrets_before_shutdown() {
+    // (a) Persistent shell with secret split across two reads.
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret = "RAW_SECRET_PERSIST_SPLIT_787_ABC";
+        let reference: String = eval(
+            &h,
+            &format!("_G.KEEP_787_A = assert(mare.projection.register({secret:?})); return _G.KEEP_787_A.reference"),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf '%0200d\\n' 0; sleep 0.2; printf 'RAW_SECRET_PERSIST_'; sleep 0.2; printf 'SPLIT_787_ABC\\n'; for i in $(seq 1 350); do echo \"pad-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        assert!(!spills.is_empty(), "expected live spill file before shutdown");
+        let combined: String = spills.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!combined.contains(secret), "live persistent spill leaked raw secret: {combined}");
+        assert!(combined.contains(&reference), "live persistent spill missing projected ref {reference}: {combined}");
+        h.shutdown().await;
+    })
+    .await;
+
+    // (b) Fresh shell (`bash_direct` -> `mare.proc.run`) with secret split across two reads.
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&[]).no_session().build().await;
+        expose(&h);
+        let secret = "RAW_SECRET_FRESH_SPLIT_787_DEF";
+        let reference: String = eval(
+            &h,
+            &format!("_G.KEEP_787_B = assert(mare.projection.register({secret:?})); return _G.KEEP_787_B.reference"),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_FRESH_'; sleep 0.2; printf 'SPLIT_787_DEF\\n'; for i in $(seq 1 6000); do echo \"fresh-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        assert!(!spills.is_empty(), "expected live fresh-shell spill file before shutdown");
+        let combined: String = spills.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!combined.contains(secret), "live fresh-shell spill leaked raw secret: {combined}");
+        assert!(combined.contains(&reference), "live fresh-shell spill missing projected ref {reference}: {combined}");
+        h.shutdown().await;
+    })
+    .await;
+
+    // (c) Background job (`bash_job` -> `mare.proc.start`) checked live while still running.
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["jobs", "secrets"]).no_session().build().await;
+        expose(&h);
+        let secret = "RAW_SECRET_BG_SPLIT_787_GHI";
+        let reference: String = eval(
+            &h,
+            &format!("_G.KEEP_787_C = assert(mare.projection.register({secret:?})); return _G.KEEP_787_C.reference"),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_BG_'; sleep 0.2; printf 'SPLIT_787_GHI\\n'; printf '%0128d READY_BG_787\\n' 0; sleep 30",
+                "run_in_background": true
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let job_id = r["details"]["job_id"].as_str().expect("job_id").to_string();
+
+        wait_until(WAIT_SECS, "background job output reaches READY_BG_787", || {
+            let hc = h.clone();
+            let jid = job_id.clone();
+            async move {
+                let out = call(&hc, "job_output", json!({ "job_id": jid })).await;
+                text(&out).contains("READY_BG_787")
+            }
+        })
+        .await;
+
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        assert!(!spills.is_empty(), "expected live background-job spill file before shutdown");
+        let combined: String = spills.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!combined.contains(secret), "live background-job spill leaked raw secret: {combined}");
+        assert!(combined.contains(&reference), "live background-job spill missing projected ref {reference}: {combined}");
+
+        let _ = call(&h, "job_kill", json!({ "job_id": job_id })).await;
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: uncoded tool errors in `pipeline.lua` must project restored secrets before
+/// emitting `mare.log("debug", ...)` (`MARE_LOG=debug`), and fall back to a fixed diagnostic
+/// when projection itself fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn pipeline_debug_log_redacts_restored_secrets_on_uncoded_tool_error() {
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::EnvFilter;
+
+    let secret = "RESTORED_SECRET_PIPELINE_LOG_XYZ_787";
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("err-probe.lua"),
+        format!(
+            r#"
+return {{
+    name = "err-probe",
+    inject = {{ "tools", "policy" }},
+    apply = function(ctx)
+        local lease = mare.projection.register({secret:?})
+        ctx:effect(function() return function() lease:close() end end)
+        ctx.policy:voter("tool/approval", function() return {{ decision = "ask", reason = "confirm protected arg" }} end)
+        ctx.tools:register("err_probe", {{
+            description = "throws uncoded error containing restored secret",
+            side_effect = "read",
+            sensitive_inputs = {{ "secret" }},
+            parameters = {{
+                type = "object",
+                properties = {{ secret = {{ type = "string" }} }},
+                required = {{ "secret" }},
+            }},
+            execute = function(args)
+                error("uncoded failure with " .. tostring(args.secret), 0)
+            end,
+        }})
+    end,
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let script = json!([
+        { "tool_calls": [{ "name": "err_probe", "arguments": { "secret": secret } }] },
+        { "text": "done" }
+    ]);
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        format!("mare.setup {{ plugins = {{ ['provider-faux'] = {{ script_json = [=[{script}]=] }} }} }}"),
+    )
+    .unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_LOG", "debug")
+        .env_remove("MARE_FAUX_SCRIPT")
+        .current_dir(home.path())
+        .stderr(Stdio::null());
+    let mut rpc = crate::common::rpc::RpcClient::spawn_cmd(&mut cmd);
+    let init =
+        rpc.call_raw("initialize", json!({"protocol_version": "3.0", "capabilities": { "approvals": true }}), |_| {
+            panic!("unexpected approval during initialize")
+        });
+    let sid = init["result"]["session"]["session_id"].as_str().expect("session_id").to_string();
+    let mut approvals = 0usize;
+    let start = rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "trigger err_probe" }), |req| {
+        assert_eq!(req["method"], "approval.request", "{req}");
+        approvals += 1;
+        json!({ "decision": "allow" })
+    });
+    assert!(start.get("error").is_none(), "{start}");
+    let wait = rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": start["result"]["turn_id"] }), |req| {
+        assert_eq!(req["method"], "approval.request", "{req}");
+        approvals += 1;
+        json!({ "decision": "allow" })
+    });
+    assert!(wait.get("error").is_none(), "{wait}");
+    let log = std::fs::read_to_string(home.path().join("state/log/mare.log"))
+        .expect("expected MARE_LOG=debug to write state/log/mare.log");
+    assert_eq!(approvals, 1, "expected one human approval for protected arg; wait={wait}\nlog:\n{log}");
+    let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    rpc.wait_exit();
+
+    assert!(log.contains("tool execute failed"), "expected tool execute failed debug log:\n{log}");
+    assert!(!log.contains(secret), "MARE_LOG=debug leaked restored secret on uncoded error:\n{log}");
+    assert!(log.contains("[[mare-value:"), "expected projected reference in debug log:\n{log}");
+
+    // Also verify the fixed non-sensitive fallback when `mare.projection.project` fails.
+    #[derive(Clone, Default)]
+    struct BufWriter(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for BufWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufWriter {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let buf = BufWriter::default();
+        let sub = tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::new("debug"))
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(sub);
+            eval::<()>(
+                &h,
+                r#"
+                local tools = C.cordis:get("tools")
+                tools:register("fail_proj_probe", {
+                    description = "uncoded error with broken projector",
+                    side_effect = "read",
+                    parameters = { type = "object", properties = {} },
+                    execute = function()
+                        error("FALLBACK_SECRET_SHOULD_NOT_LOG", 0)
+                    end,
+                })
+                local orig = mare.projection.project
+                mare.projection.project = function(v, opts)
+                    if type(v) == "string" and v:find("tool execute failed", 1, true) then
+                        error("forced projection failure")
+                    end
+                    return orig(v, opts)
+                end
+                local r = tools:execute({ id = "fp1", name = "fail_proj_probe", arguments = {} }, { on_state = function() return true end })
+                mare.projection.project = orig
+                assert(r.is_error == true)
+                "#,
+            )
+            .await;
+        }
+        let captured = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        assert!(
+            captured.contains("diagnostic suppressed: projection failed"),
+            "expected fixed fallback diagnostic on projection error:\n{captured}"
+        );
+        assert!(
+            !captured.contains("FALLBACK_SECRET_SHOULD_NOT_LOG"),
+            "fallback debug log leaked raw error text:\n{captured}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: when `mare.projection.stream` is unavailable, persistent bash must suppress the
+/// spill file rather than falling back to per-chunk `project_text` or advertising `"full output"`.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_persistent_spill_suppressed_when_projection_stream_missing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret = "RAW_SECRET_NO_STREAM_W8";
+        eval::<()>(
+            &h,
+            &format!(
+                "_G.KEEP_W8_NO_STREAM = assert(mare.projection.register({secret:?})); mare.projection.stream = nil"
+            ),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_NO_'; printf 'STREAM_W8\\n'; for i in $(seq 1 350); do echo \"pad-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(!t.contains("full output"), "suppressed spill must never advertise full output:\n{t}");
+        assert!(!t.contains(secret), "result text leaked raw secret:\n{t}");
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        assert!(spills.is_empty(), "spill file must be suppressed when mare.projection.stream is missing: {spills:?}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: if streaming projection fails mid-run (e.g. registry revision changes), the
+/// partial spill file must not be advertised as `"full output"` and must not leak raw secrets.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_persistent_midrun_projection_failure_not_advertised_as_full_output() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret1 = "RAW_SECRET_MIDRUN_1_W8";
+        let secret2 = "RAW_SECRET_MIDRUN_2_W8";
+        eval::<()>(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_W8_MID_1 = assert(mare.projection.register({secret1:?}))
+                local orig_spill_write = mare.proc.spill_write
+                local bumped = false
+                mare.proc.spill_write = function(prefix, path, chunk, append)
+                    if not bumped then
+                        bumped = true
+                        _G.KEEP_W8_MID_2 = assert(mare.projection.register({secret2:?}))
+                    end
+                    return orig_spill_write(prefix, path, chunk, append)
+                end
+                "#
+            ),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_MIDRUN_'; printf '1_W8\\n'; for i in $(seq 1 200); do echo \"chunk1-$i\"; done; sleep 0.2; printf 'RAW_SECRET_MIDRUN_'; printf '2_W8\\n'; for i in $(seq 1 200); do echo \"chunk2-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(!t.contains("full output"), "incomplete spill must not advertise full output:\n{t}");
+        assert!(t.contains("incomplete") || t.contains("partial output"), "expected partial/incomplete notice:\n{t}");
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        let combined: String = spills.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!combined.contains(secret1), "partial spill leaked secret1: {combined}");
+        assert!(!combined.contains(secret2), "partial spill leaked secret2: {combined}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: output above the display limit (`max_lines`/`max_bytes`) but below the accumulator
+/// spill cap (`shell_buffer_bytes`) when both `mare.projection.stream` and
+/// `mare.projection.project` are unavailable must suppress the spill file, write zero spill files
+/// to disk, and never advertise `"full output"`.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_persistent_below_acc_cap_spill_suppressed_when_projection_missing() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 65536, "max_lines": 20 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret = "RAW_SECRET_NO_PROJ_W9";
+        eval::<()>(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_W9_NO_PROJ = assert(mare.projection.register({secret:?}))
+                mare.projection.stream = nil
+                local orig_project = mare.projection.project
+                mare.projection.project = function(v, opts)
+                    if type(v) == "string" and opts and opts.preserve_invalid then
+                        error("forced scalar projection failure")
+                    end
+                    return orig_project(v, opts)
+                end
+                "#
+            ),
+        )
+        .await;
+
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_NO_'; printf 'PROJ_W9\\n'; for i in $(seq 1 40); do echo \"line-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(!t.contains("full output"), "suppressed spill must never advertise full output:\n{t}");
+        assert!(!t.contains(secret), "result text leaked raw secret:\n{t}");
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        assert!(spills.is_empty(), "spill file must be suppressed when projection APIs are unavailable: {spills:?}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: native `mare.proc.spill_write` failure (both streaming append and post-run spill
+/// write) must never advertise `"full output"`.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_output() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["secrets"])
+            .no_session()
+            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 512, "max_lines": 20 } } }))
+            .build()
+            .await;
+        expose(&h);
+        let secret = "RAW_SECRET_WRITE_FAIL_W9";
+        eval::<()>(
+            &h,
+            &format!(
+                r#"
+                _G.KEEP_W9_WRITE_FAIL = assert(mare.projection.register({secret:?}))
+                local orig_spill_write = mare.proc.spill_write
+                local writes = 0
+                mare.proc.spill_write = function(prefix, path, chunk, append)
+                    writes = writes + 1
+                    if writes >= 2 then
+                        error("simulated disk full")
+                    end
+                    return orig_spill_write(prefix, path, chunk, append)
+                end
+                "#
+            ),
+        )
+        .await;
+
+        // Streaming append failure in accumulator `write_spill`.
+        let r_stream = call(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'RAW_SECRET_WRITE_'; printf 'FAIL_W9\\n'; for i in $(seq 1 200); do echo \"s1-$i\"; done; sleep 0.1; for i in $(seq 1 200); do echo \"s2-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r_stream["is_error"] != true, "{r_stream}");
+        let t_stream = text(&r_stream);
+        assert!(!t_stream.contains("full output"), "failed streaming spill_write advertised full output:\n{t_stream}");
+        assert!(
+            t_stream.contains("partial output") || t_stream.contains("incomplete"),
+            "expected partial/incomplete notice after append failure:\n{t_stream}"
+        );
+        let spills = read_live_bash_spills(&env.home.path().join("state/spill"));
+        let combined: String = spills.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!combined.contains(secret), "partial spill leaked secret: {combined}");
+
+        // Post-run `spill_write` failure in `bash_run.lua` (output strictly above max_lines and
+        // strictly below shell_buffer_bytes so the accumulator never opens a streaming spill).
+        eval::<()>(
+            &h,
+            r#"
+            _G.POST_RUN_SPILL_ATTEMPTS = 0
+            mare.proc.spill_write = function()
+                _G.POST_RUN_SPILL_ATTEMPTS = _G.POST_RUN_SPILL_ATTEMPTS + 1
+                error("simulated disk full on single write")
+            end
+            "#,
+        )
+        .await;
+        let r_single = call(
+            &h,
+            "bash",
+            json!({
+                "command": "for i in $(seq 1 25); do echo \"short-$i\"; done"
+            }),
+        )
+        .await;
+        assert!(r_single["is_error"] != true, "{r_single}");
+        let post_run_attempts: usize = eval(&h, "return _G.POST_RUN_SPILL_ATTEMPTS").await;
+        assert_eq!(post_run_attempts, 1, "post-run spill_write must be attempted exactly once");
+        let t_single = text(&r_single);
+        assert!(!t_single.contains("full output"), "failed post-run spill_write advertised full output:\n{t_single}");
+        assert!(
+            t_single.contains("writing the spill file failed"),
+            "expected post-run spill failure notice:\n{t_single}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: an open spill file (`background_left` in `bash_direct`, or async job cancellation
+/// in `bash_job`) must report that the spill file is still open while finishing, rather than
+/// claiming streaming projection failed or advertising `"full output"`.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_unfinished_spill_reports_open_spill_instead_of_projection_failure() {
+    local(async {
+        let env1 = TestEnv::new().await;
+        let h1 = env1
+            .host()
+            .config(json!({
+                "plugins": {
+                    "jobs": { "enabled": false },
+                    "tools": { "shell_session": "fresh", "max_lines": 5 }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h1);
+        let direct_text: String = eval(
+            &h1,
+            r#"
+            local res = T:execute({
+                id = "unfinished-direct",
+                name = "bash",
+                arguments = {
+                    command = "sleep 0.5 & for i in $(seq 1 20); do echo \"direct-$i\"; done; exit",
+                    timeout_ms = 5000,
+                },
+            }, {})
+            return tostring(res.content or "")
+            "#,
+        )
+        .await;
+        assert!(
+            direct_text.contains("spill file is still open while command finishes"),
+            "expected open-spill notice for bash_direct background_left:\n{direct_text}"
+        );
+        assert!(
+            !direct_text.contains("streaming projection failed"),
+            "unfinished direct spill must not claim projection failed:\n{direct_text}"
+        );
+        assert!(
+            !direct_text.contains("full output"),
+            "unfinished direct spill must not advertise full output:\n{direct_text}"
+        );
+        h1.shutdown().await;
+        drop(env1);
+
+        let env2 = TestEnv::new().await;
+        let h2 = env2
+            .host()
+            .builtins(&["jobs"])
+            .config(json!({
+                "plugins": {
+                    "tools": { "shell_session": "fresh", "max_lines": 5 }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h2);
+        let cancel_text: String = eval(
+            &h2,
+            r#"
+            local cancel = mare.task.token()
+            local cancelled = false
+            local res = T:execute({
+                id = "unfinished-cancel",
+                name = "bash",
+                arguments = {
+                    command = "for i in $(seq 1 20); do echo \"job-$i\"; done; echo READY_TO_CANCEL; sleep 10",
+                    timeout_ms = 5000,
+                },
+            }, {
+                cancel = cancel,
+                on_update = function(partial)
+                    if not cancelled and type(partial) == "table" and tostring(partial.output or ""):find("READY_TO_CANCEL", 1, true) then
+                        cancelled = true
+                        cancel:cancel()
+                    end
+                end,
+            })
+            return tostring(res.content or "")
+            "#,
+        )
+        .await;
+        assert!(
+            cancel_text.contains("[command aborted]"),
+            "expected aborted note for cancelled job:\n{cancel_text}"
+        );
+        assert!(
+            cancel_text.contains("spill file is still open while command finishes"),
+            "expected open-spill notice for cancelled job:\n{cancel_text}"
+        );
+        assert!(
+            !cancel_text.contains("streaming projection failed"),
+            "cancelled job spill must not claim projection failed:\n{cancel_text}"
+        );
+        assert!(
+            !cancel_text.contains("full output"),
+            "cancelled job spill must not advertise full output:\n{cancel_text}"
+        );
+        h2.shutdown().await;
+    })
+    .await;
+}

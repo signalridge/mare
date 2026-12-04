@@ -8,18 +8,55 @@ use mare_shared::cancel::cancel_or_pending;
 
 use super::*;
 
-struct SelectGuard<'a> {
-    conn: &'a Conn,
-    host: &'a Host,
-    select_id: Option<String>,
+#[derive(Default)]
+struct SelectLiveState {
+    items: Vec<proto::UiSelectItem>,
+    tabs: Vec<proto::UiSelectTab>,
+}
+
+struct SelectTransfer {
+    host: Arc<Host>,
+    target: Rc<RefCell<(Weak<Conn>, Option<String>)>>,
+    open: Rc<Cell<bool>>,
+    on_highlight: Option<Function>,
+    close_notify: Rc<tokio::sync::Notify>,
+    live_state: Rc<RefCell<SelectLiveState>>,
+}
+
+impl SelectTransfer {
+    fn register_on(&self, conn: &Rc<Conn>, has_open: bool) -> Option<String> {
+        let needs_id = self.on_highlight.is_some() || has_open;
+        let new_id = needs_id.then(|| {
+            let n = conn.next_id.get();
+            conn.next_id.set(n + 1);
+            format!("sel-{n}")
+        });
+        {
+            let mut prev = self.target.borrow_mut();
+            if let (Some(prev_conn), Some(prev_id)) = (prev.0.upgrade(), prev.1.take()) {
+                self.host.answerer.remove_active_select(prev_conn.id, &prev_id);
+            }
+            if let (Some(id), Some(cb)) = (new_id.as_ref(), self.on_highlight.as_ref()) {
+                self.host.answerer.insert_active_select(conn.id, id.clone(), cb.clone());
+            }
+            *prev = (Rc::downgrade(conn), new_id.clone());
+        }
+        new_id
+    }
+}
+
+struct SelectGuard {
+    host: Arc<Host>,
+    target: Rc<RefCell<(Weak<Conn>, Option<String>)>>,
     open: Rc<Cell<bool>>,
 }
 
-impl Drop for SelectGuard<'_> {
+impl Drop for SelectGuard {
     fn drop(&mut self) {
         self.open.set(false);
-        if let Some(id) = self.select_id.take() {
-            self.host.answerer.remove_active_select(self.conn.id, &id);
+        let mut prev = self.target.borrow_mut();
+        if let (Some(conn), Some(id)) = (prev.0.upgrade(), prev.1.take()) {
+            self.host.answerer.remove_active_select(conn.id, &id);
         }
     }
 }
@@ -70,6 +107,229 @@ async fn call_ui(
         return Err("unavailable");
     }
     res
+}
+
+struct UiCallTarget<'a> {
+    conn: &'a Rc<Conn>,
+    host: &'a Arc<Host>,
+    fallback_sid: &'a str,
+}
+
+async fn park_ui_answerer(
+    conn: &Conn,
+    host: &Arc<Host>,
+    live_sid: &str,
+    identity: &(Option<String>, String),
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+    select_transfer: Option<&SelectTransfer>,
+    open_fut: &mut Option<std::pin::Pin<Box<dyn std::future::Future<Output = mlua::Result<()>>>>>,
+) -> Result<Option<(Rc<Conn>, u64)>, mlua::Error> {
+    let select_close = select_transfer.map(|tr| (tr.open.as_ref(), tr.close_notify.as_ref()));
+    let wait_fut = conn.rpc.wait_for_reattached_answerer_with_close(
+        AnswererWaitKind::Ui,
+        host,
+        live_sid,
+        identity,
+        Some(conn.id),
+        cancel,
+        select_close,
+    );
+    tokio::pin!(wait_fut);
+    loop {
+        if let Some(fut) = open_fut.as_mut() {
+            tokio::select! {
+                biased;
+                res = &mut wait_fut => return Ok(res),
+                open_res = fut.as_mut() => {
+                    *open_fut = None;
+                    open_res?;
+                    if select_transfer.is_some_and(|tr| !tr.open.get()) {
+                        return Err(mlua::Error::external("cancelled"));
+                    }
+                }
+            }
+        } else {
+            return Ok(wait_fut.await);
+        }
+    }
+}
+
+fn park_miss_error(
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+    select_transfer: Option<&SelectTransfer>,
+) -> mlua::Error {
+    if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+        || select_transfer.is_some_and(|tr| !tr.open.get())
+    {
+        mlua::Error::external("cancelled")
+    } else {
+        mlua::Error::external("unavailable")
+    }
+}
+
+async fn call_ui_resilient(
+    target: UiCallTarget<'_>,
+    method: &str,
+    mut params: J,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+    select_transfer: Option<&SelectTransfer>,
+    mut open_fut: Option<std::pin::Pin<Box<dyn std::future::Future<Output = mlua::Result<()>>>>>,
+) -> Result<J, mlua::Error> {
+    let UiCallTarget { conn, host, fallback_sid } = target;
+    let identity = host.kernel.event_log().session_identity();
+    let host_key = Arc::as_ptr(host) as usize;
+    let has_open = open_fut.is_some();
+    let mut cur_conn = Rc::clone(conn);
+    let mut cur_cap_rev = cur_conn.cap_revision.get();
+    let can_park_ui = |c: &Conn, rev: u64| {
+        !c.owns_process_lifecycle
+            && !c.rpc.approval_reconnect_grace.get().is_zero()
+            && !c.ui_revoked_on(host_key)
+            && ((c.transport_dropped.get() && c.cap_revision.get() == rev) || c.replaced_on(host_key))
+    };
+
+    loop {
+        if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+            return Err(mlua::Error::external("cancelled"));
+        }
+        if let Some(tr) = select_transfer
+            && !tr.open.get()
+        {
+            return Err(mlua::Error::external("cancelled"));
+        }
+        if host.kernel.event_log().session_identity() != identity {
+            return Err(mlua::Error::external("unavailable"));
+        }
+        let live_sid = current_session_id(host, fallback_sid);
+        if ui_unavailable(&cur_conn, host) {
+            if can_park_ui(&cur_conn, cur_cap_rev)
+                && let Some((next_conn, next_rev)) =
+                    park_ui_answerer(&cur_conn, host, &live_sid, &identity, cancel, select_transfer, &mut open_fut)
+                        .await?
+            {
+                cur_conn = next_conn;
+                cur_cap_rev = next_rev;
+                continue;
+            }
+            return Err(park_miss_error(cancel, select_transfer));
+        }
+
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert("session_id".into(), J::String(live_sid.clone()));
+            if let Some(tr) = select_transfer {
+                {
+                    let state = tr.live_state.borrow();
+                    obj.insert("items".into(), serde_json::to_value(&state.items).unwrap_or(J::Null));
+                    if state.tabs.is_empty() {
+                        obj.remove("tabs");
+                    } else {
+                        obj.insert("tabs".into(), serde_json::to_value(&state.tabs).unwrap_or(J::Null));
+                    }
+                }
+                match tr.register_on(&cur_conn, has_open) {
+                    Some(sel_id) => {
+                        obj.insert("select_id".into(), J::String(sel_id));
+                    }
+                    None => {
+                        obj.remove("select_id");
+                    }
+                }
+            }
+        }
+
+        let call_res = if let Some(tr) = select_transfer {
+            let call_fut = cur_conn.call_with_timeout_for_session(method, &live_sid, params.clone(), None);
+            tokio::pin!(call_fut);
+            enum PollOut {
+                Cancelled,
+                Call(Option<J>),
+            }
+            let out = loop {
+                if let Some(fut) = open_fut.as_mut() {
+                    tokio::select! {
+                        biased;
+                        _ = cancel_or_pending(cancel) => break PollOut::Cancelled,
+                        _ = tr.close_notify.notified() => break PollOut::Cancelled,
+                        res = &mut call_fut => break PollOut::Call(res),
+                        open_res = fut.as_mut() => {
+                            open_fut = None;
+                            open_res?;
+                            if !tr.open.get() {
+                                break PollOut::Cancelled;
+                            }
+                        }
+                    }
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = cancel_or_pending(cancel) => break PollOut::Cancelled,
+                        _ = tr.close_notify.notified() => break PollOut::Cancelled,
+                        res = &mut call_fut => break PollOut::Call(res),
+                    }
+                }
+            };
+            match out {
+                PollOut::Cancelled => Err(()),
+                PollOut::Call(v) => Ok(v),
+            }
+        } else {
+            call_with_cancel(&cur_conn, &live_sid, method, params.clone(), cancel).await
+        };
+
+        if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+            return Err(mlua::Error::external("cancelled"));
+        }
+        if let Some(tr) = select_transfer
+            && !tr.open.get()
+        {
+            return Err(mlua::Error::external("cancelled"));
+        }
+        if host.kernel.event_log().session_identity() != identity {
+            return Err(mlua::Error::external("unavailable"));
+        }
+
+        match map_call_result(call_res) {
+            Ok(v) => {
+                if cur_conn.cap_revision.get() != cur_cap_rev
+                    || cur_conn.replaced_on(host_key)
+                    || cur_conn.ui_revoked_on(host_key)
+                    || ui_unavailable(&cur_conn, host)
+                {
+                    if can_park_ui(&cur_conn, cur_cap_rev)
+                        && let Some((next_conn, next_rev)) = park_ui_answerer(
+                            &cur_conn,
+                            host,
+                            &live_sid,
+                            &identity,
+                            cancel,
+                            select_transfer,
+                            &mut open_fut,
+                        )
+                        .await?
+                    {
+                        cur_conn = next_conn;
+                        cur_cap_rev = next_rev;
+                        continue;
+                    }
+                    return Err(park_miss_error(cancel, select_transfer));
+                }
+                return Ok(v);
+            }
+            Err("cancelled") => return Err(mlua::Error::external("cancelled")),
+            Err(_) => {
+                if can_park_ui(&cur_conn, cur_cap_rev)
+                    && let Some((next_conn, next_rev)) =
+                        park_ui_answerer(&cur_conn, host, &live_sid, &identity, cancel, select_transfer, &mut open_fut)
+                            .await?
+                {
+                    cur_conn = next_conn;
+                    cur_cap_rev = next_rev;
+                    continue;
+                }
+                return Err(park_miss_error(cancel, select_transfer));
+            }
+        }
+    }
 }
 
 fn dismiss_reason(reason: Option<&str>) -> &'static str {
@@ -180,11 +440,10 @@ fn parse_select_tabs(lua: &mlua::Lua, list: Option<Table>) -> mlua::Result<Vec<p
 
 fn make_select_handle(
     lua: &mlua::Lua,
-    conn: &Rc<Conn>,
-    host: &Arc<Host>,
-    select_id: String,
+    target: Rc<RefCell<(Weak<Conn>, Option<String>)>>,
     open: Rc<Cell<bool>>,
     close_notify: Rc<tokio::sync::Notify>,
+    live_state: Rc<RefCell<SelectLiveState>>,
 ) -> mlua::Result<Table> {
     let handle = lua.create_table()?;
     let open_chk = open.clone();
@@ -193,22 +452,12 @@ fn make_select_handle(
         mare_shared::lua::reg::sync_fn(lua, "mare.SelectHandle:is_open", move |_, _: Value| Ok(open_chk.get()))?,
     )?;
 
-    let w = Rc::downgrade(conn);
-    let wh = Arc::downgrade(host);
-    let sid = select_id.clone();
+    let target_upd = target.clone();
     let open_upd = open.clone();
     handle.set(
         "update",
         mare_shared::lua::reg::sync_fn(lua, "mare.SelectHandle:update", move |lua, (_self, t): (Value, Table)| {
             if !open_upd.get() {
-                return Ok(false);
-            }
-            let (Some(conn), Some(_host)) = (w.upgrade(), wh.upgrade()) else {
-                open_upd.set(false);
-                return Ok(false);
-            };
-            if conn.closed.get() {
-                open_upd.set(false);
                 return Ok(false);
             }
             let tabs = parse_select_tabs(lua, t.get::<Option<Table>>("tabs")?)?;
@@ -221,13 +470,25 @@ fn make_select_handle(
             } else {
                 vec![]
             };
-            let params = proto::UiSelectUpdateParams { select_id: sid.clone(), items, tabs };
-            conn.notify(methods::UI_SELECT_UPDATE, serde_json::to_value(params).unwrap_or(J::Null));
+            {
+                let mut state = live_state.borrow_mut();
+                state.items = items.clone();
+                state.tabs = tabs.clone();
+            }
+            let (conn, sid) = {
+                let borrow = target_upd.borrow();
+                (borrow.0.upgrade(), borrow.1.clone())
+            };
+            if let (Some(conn), Some(sid)) = (conn, sid)
+                && !conn.closed.get()
+            {
+                let params = proto::UiSelectUpdateParams { select_id: sid, items, tabs };
+                conn.notify(methods::UI_SELECT_UPDATE, serde_json::to_value(params).unwrap_or(J::Null));
+            }
             Ok(true)
         })?,
     )?;
 
-    let w = Rc::downgrade(conn);
     handle.set(
         "close",
         mare_shared::lua::reg::sync_fn(lua, "mare.SelectHandle:close", move |_, _: Value| {
@@ -235,10 +496,14 @@ fn make_select_handle(
                 return Ok(false);
             }
             open.set(false);
-            if let Some(conn) = w.upgrade()
+            let (conn, sid) = {
+                let borrow = target.borrow();
+                (borrow.0.upgrade(), borrow.1.clone())
+            };
+            if let (Some(conn), Some(sid)) = (conn, sid)
                 && !conn.closed.get()
             {
-                let params = proto::UiSelectCloseParams { select_id: select_id.clone() };
+                let params = proto::UiSelectCloseParams { select_id: sid };
                 conn.notify(methods::UI_SELECT_CLOSE, serde_json::to_value(params).unwrap_or(J::Null));
             }
             close_notify.notify_waiters();
@@ -514,8 +779,9 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
             let node = encode_node_or_string_json(lua, v)?;
             let open = node.is_some();
             let context = opts.and_then(|o| o.get::<Option<String>>("context").ok().flatten());
-            let params = proto::UiOverlayParams { session_id: Some(sid.clone()), title, node, open, context };
-            host.shell.set_overlay(&params);
+            let params =
+                proto::UiOverlayParams { session_id: Some(sid.clone()), title, node, open, context, opening_id: None };
+            let params = host.shell.set_overlay(&params);
             let payload = serde_json::to_value(&params).unwrap_or(J::Null);
             rpc.broadcast_component(&sid, &host, Some(methods::UI_OVERLAY), "overlay", payload);
         }
@@ -544,6 +810,23 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
         "is_working",
         mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
             Ok(wh.upgrade().is_some_and(|h| h.shell.is_working()))
+        })?,
+    )?;
+    let wh = Arc::downgrade(host);
+    rpc_shell.set(
+        "interrupt",
+        mare_shared::lua::reg::internal_async_fn(lua, move |lua, ed_empty: Option<bool>| {
+            let wh = wh.clone();
+            async move {
+                let Some(host) = wh.upgrade() else {
+                    return Ok(false);
+                };
+                let ev = lua.create_table()?;
+                ev.set("editor_empty", ed_empty.unwrap_or_else(|| host.shell.editor_is_empty()))?;
+                ev.set("handled", false)?;
+                host.kernel.emit("key/interrupt", mlua::MultiValue::from_vec(vec![Value::Table(ev.clone())])).await;
+                Ok(ev.get::<bool>("handled").unwrap_or(false))
+            }
         })?,
     )?;
     let wr = Rc::downgrade(rpc);
@@ -750,18 +1033,21 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 }
                 let on_highlight = t.get::<Option<Function>>("on_highlight")?;
                 let on_open = t.get::<Option<Function>>("on_open")?;
-                let select_id = if on_highlight.is_some() || on_open.is_some() {
-                    let n = conn.next_id.get();
-                    conn.next_id.set(n + 1);
-                    Some(format!("sel-{n}"))
-                } else {
-                    None
-                };
                 let open = Rc::new(Cell::new(true));
-                if let (Some(sid), Some(cb)) = (select_id.as_ref(), on_highlight.as_ref()) {
-                    host.answerer.insert_active_select(conn.id, sid.clone(), cb.clone());
-                }
-                let _guard = SelectGuard { conn: &conn, host: &host, select_id: select_id.clone(), open: open.clone() };
+                let target = Rc::new(RefCell::new((Weak::new(), None)));
+                let close_notify = Rc::new(tokio::sync::Notify::new());
+                let live_state = Rc::new(RefCell::new(SelectLiveState { items, tabs }));
+                let transfer = SelectTransfer {
+                    host: host.clone(),
+                    target: target.clone(),
+                    open: open.clone(),
+                    on_highlight: on_highlight.clone(),
+                    close_notify: close_notify.clone(),
+                    live_state: live_state.clone(),
+                };
+                let _guard = SelectGuard { host: host.clone(), target: target.clone(), open: open.clone() };
+                let has_open = on_open.is_some();
+                let select_id = transfer.register_on(&conn, has_open);
 
                 let live_sid = current_session_id(&host, &sid_cap);
                 let params = proto::UiSelectParams {
@@ -770,13 +1056,13 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     title_right,
                     body,
-                    items,
+                    items: Vec::new(),
                     selected: t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1),
                     multi: t.get::<Option<bool>>("multi")?.unwrap_or(false),
                     accept_label: t.get("accept_label")?,
                     allow_search: Some(t.get::<Option<bool>>("allow_search")?.unwrap_or(true)),
                     filter: t.get("filter")?,
-                    tabs,
+                    tabs: Vec::new(),
                     tab: t.get::<Option<usize>>("tab")?.unwrap_or(1).saturating_sub(1),
                     kind: t.get("kind")?,
                     keys,
@@ -788,46 +1074,26 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None, None));
                 }
                 let payload = serde_json::to_value(params).unwrap_or(J::Null);
-                let r = if let (Some(f), Some(sid)) = (on_open, select_id) {
-                    if ui_unavailable(&conn, &host) {
-                        Err("unavailable")
-                    } else {
-                        let cap_rev = conn.cap_revision.get();
-                        let close_notify = Rc::new(tokio::sync::Notify::new());
-                        let handle = make_select_handle(&lua, &conn, &host, sid, open.clone(), close_notify.clone())?;
-                        let call_fut = conn.call_with_timeout_for_session(methods::UI_SELECT, &live_sid, payload, None);
-                        tokio::pin!(call_fut);
-                        let open_fut = f.call_async::<()>(handle);
-                        let res = tokio::select! {
-                            biased;
-                            _ = cancel_or_pending(cancel.as_ref()) => Err(()),
-                            _ = close_notify.notified() => Err(()),
-                            res = &mut call_fut => Ok(res),
-                            open_res = open_fut => {
-                                open_res?;
-                                if !open.get() {
-                                    Err(())
-                                } else {
-                                    tokio::select! {
-                                        _ = cancel_or_pending(cancel.as_ref()) => Err(()),
-                                        _ = close_notify.notified() => Err(()),
-                                        res = call_fut => Ok(res),
-                                    }
-                                }
-                            }
-                        };
-                        if conn.cap_revision.get() != cap_rev || ui_unavailable(&conn, &host) {
-                            Err("unavailable")
-                        } else {
-                            map_call_result(res)
-                        }
-                    }
+                let open_fut = if let (Some(f), Some(_)) = (on_open, select_id.as_ref()) {
+                    let handle = make_select_handle(&lua, target, open, close_notify, live_state)?;
+                    Some(Box::pin(async move { f.call_async::<()>(handle).await })
+                        as std::pin::Pin<Box<dyn std::future::Future<Output = mlua::Result<()>>>>)
                 } else {
-                    call_ui(Some(&conn), Some(&host), &live_sid, methods::UI_SELECT, payload, cancel.as_ref()).await
+                    None
                 };
-                let v = match r {
+                let v = match call_ui_resilient(
+                    UiCallTarget { conn: &conn, host: &host, fallback_sid: &sid_cap },
+                    methods::UI_SELECT,
+                    payload,
+                    cancel.as_ref(),
+                    Some(&transfer),
+                    open_fut,
+                )
+                .await
+                {
                     Ok(v) => v,
-                    Err(reason) => {
+                    Err(e) => {
+                        let reason = if e.to_string().contains("cancelled") { "cancelled" } else { "unavailable" };
                         return Ok((None, Some(Value::String(lua.create_string(reason)?)), None, None, None));
                     }
                 };
@@ -998,21 +1264,27 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     }
                 }
                 let cancel = mare_binding::task::checked_token(&t)?;
+                if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                    return Ok((Value::Nil, Some("cancelled".to_string())));
+                }
                 let live_sid = current_session_id(&host, &sid_cap);
                 let params =
                     proto::UiQuestionsParams { session_id: Some(live_sid.clone()), title: t.get("title")?, questions };
-                let r = match call_ui(
-                    Some(&conn),
-                    Some(&host),
-                    &live_sid,
+                let r = match call_ui_resilient(
+                    UiCallTarget { conn: &conn, host: &host, fallback_sid: &sid_cap },
                     methods::UI_QUESTIONS,
                     serde_json::to_value(params).unwrap_or(J::Null),
                     cancel.as_ref(),
+                    None,
+                    None,
                 )
                 .await
                 {
                     Ok(v) => v,
-                    Err(reason) => return Ok((Value::Nil, Some(reason.to_string()))),
+                    Err(e) => {
+                        let reason = if e.to_string().contains("cancelled") { "cancelled" } else { "unavailable" };
+                        return Ok((Value::Nil, Some(reason.to_string())));
+                    }
                 };
                 let Ok(mut res) = serde_json::from_value::<proto::UiQuestionsResult>(r) else {
                     return Ok((Value::Nil, Some("ui.questions: invalid RPC response".to_string())));

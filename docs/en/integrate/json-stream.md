@@ -20,12 +20,17 @@ This is what a run that never starts looks like. A bad argument still ends with 
 
 ## Records
 
-Each line has two keys:
+Every line carries a `type` and a `data` object, and emitted public event records include event-stream envelope metadata:
 
 | Key | Meaning |
 |---|---|
 | `type` | `session`, an event name, `lagged`, `dropped`, `turn.failed` or `settled`. |
 | `data` | The record payload, always an object. |
+| `session_id` | Session id on emitted event records when a session is bound. |
+| `session_epoch` | Session instance identifier on emitted event records. |
+| `seq` | Monotonic per-epoch event sequence number on emitted event records (`lagged.data.from_seq..to_seq` refers to this counter). |
+| `turn_id` | Turn id on emitted event records that belong to a turn. |
+| `ignorable` | `true` on delta and advisory event records when `--stream-deltas` is passed (omitted otherwise). |
 
 Readers should ignore keys they do not know. New fields are added without notice and do not change the meaning of existing ones.
 

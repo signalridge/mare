@@ -378,6 +378,17 @@ return {
 					turn = string,
 				}, { "conflicts" }),
 			},
+			rejected = {
+				doc = "session transition was refused or failed after committing target state; `data.indeterminate == true` indicates target state may already have committed",
+				data = object({
+					transition_id = string,
+					mode = string,
+					source = open_object,
+					target = open_object,
+					phase = string,
+					indeterminate = boolean,
+				}, nil, true),
+			},
 		},
 		methods = {
 			list = {
@@ -477,9 +488,17 @@ return {
 				provider = "host",
 				async = true,
 				access = "peer",
-				params = object({ session_id = string, expected_epoch = string }, { "session_id" }),
+				params = object({
+					session_id = string,
+					expected_epoch = string,
+					if_unused = boolean,
+				}, { "session_id" }),
 				order = { "session_id", "..." },
-				result = object({}),
+				result = object({
+					closed = boolean,
+					reason = { type = "string", enum = { "in_use" } },
+				}),
+				lua_result = '{closed?: boolean, reason?: "in_use", [string]: any}',
 			},
 			rewind = {
 				doc = "Move the active session leaf back before an item (optionally summarizing or restoring files).",
@@ -1149,7 +1168,7 @@ return {
 				lua_result = { "mare.Message[]|nil", "string?" },
 			},
 			transition = {
-				doc = "Orchestrate a clean-context (`new`) or `workspace` session transition.",
+				doc = "Orchestrate a clean-context (`new`) session transition.",
 				lua_unchecked = true,
 				params = object({
 					spec = { type = "object", additionalProperties = true },
@@ -1165,7 +1184,7 @@ return {
 				result = object({
 					status = {
 						type = "string",
-						enum = { "applied", "deferred", "queued", "indeterminate", "stale", "rejected" },
+						enum = { "applied", "deferred", "queued" },
 					},
 					transition_id = string,
 					mode = string,
@@ -1173,9 +1192,9 @@ return {
 					target = { type = "object", additionalProperties = true },
 					initial_status = { type = "string", enum = { "settled" } },
 					turn_id = string,
-					error = string,
 				}, { "status" }, true),
-				lua_result = '{status: "applied"|"deferred"|"queued"|"indeterminate"|"stale"|"rejected", transition_id?: string, mode?: string, source?: mare.SessionTransitionSource, target?: mare.SessionTransitionSource, initial_status?: "settled", turn_id?: string, error?: string}',
+				lua_result = '{status: "applied"|"deferred"|"queued", transition_id?: string, mode?: string, source?: mare.SessionTransitionSource, target?: mare.SessionTransitionSource, initial_status?: "settled", turn_id?: string}',
+				errors = { "rejected" },
 			},
 			live_snapshot = {
 				doc = "Return a detached live snapshot of the active session for step-bounded history queries, or nil.",

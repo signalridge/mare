@@ -7,49 +7,55 @@ use mlua::{Lua, MultiValue, Table, Value};
 use mare_edit::{apply_patch, replace};
 use mare_shared::lua::{nil_err, rt_err};
 
-async fn check_patch_policy(
+async fn check_patch_policy_and_plan(
     lua: &Lua,
-    active: Option<crate::exec_ctx::Active>,
+    active: Option<&crate::exec_ctx::Active>,
     patch: &str,
     cwd: &Path,
     dry: bool,
     max_bytes: u64,
-) -> mlua::Result<()> {
-    let Some(a) = active else { return Ok(()) };
-    // the dry run reads every file the patch touches: inside a tool call those reads go
-    // through the same policy check as mare.fs.read first, so a read-denied file's
-    // contents (or existence, via the error text) never reach the model
-    if let Ok(hunks) = apply_patch::parse_patch(patch) {
-        for h in &hunks {
-            let (p, move_to) = match h {
-                apply_patch::Hunk::Add { path, .. } => (path, None),
-                apply_patch::Hunk::Delete { path } => (path, None),
-                apply_patch::Hunk::Update { path, move_to, .. } => (path, move_to.as_ref()),
-            };
-            let abs = if p.is_absolute() { p.clone() } else { cwd.join(p) };
-            crate::exec_ctx::check_with(lua, &a, "read", &abs.to_string_lossy())?;
-            if let Some(dst) = move_to {
-                let dst_abs = if dst.is_absolute() { dst.clone() } else { cwd.join(dst) };
-                crate::exec_ctx::check_with(lua, &a, "read", &dst_abs.to_string_lossy())?;
-            }
-        }
-    }
-    if !dry {
-        let (p2, c2) = (patch.to_owned(), cwd.to_path_buf());
-        if let Ok(changes) =
-            tokio::task::spawn_blocking(move || apply_patch::compute_changes_with_max_bytes(&p2, &c2, max_bytes))
-                .await
-                .map_err(rt_err)?
-        {
-            for ch in &changes {
-                crate::exec_ctx::check_with(lua, &a, "write", &ch.path.to_string_lossy())?;
-                if let Some(m) = &ch.move_to {
-                    crate::exec_ctx::check_with(lua, &a, "write", &m.to_string_lossy())?;
+) -> mlua::Result<Result<Option<Vec<apply_patch::FileChange>>, apply_patch::PatchError>> {
+    if let Some(a) = active {
+        // the dry run reads every file the patch touches: inside a tool call those reads go
+        // through the same policy check as mare.fs.read first, so a read-denied file's
+        // contents (or existence, via the error text) never reach the model
+        if let Ok(hunks) = apply_patch::parse_patch(patch) {
+            for h in &hunks {
+                let (p, move_to) = match h {
+                    apply_patch::Hunk::Add { path, .. } => (path, None),
+                    apply_patch::Hunk::Delete { path } => (path, None),
+                    apply_patch::Hunk::Update { path, move_to, .. } => (path, move_to.as_ref()),
+                };
+                let abs = if p.is_absolute() { p.clone() } else { cwd.join(p) };
+                crate::exec_ctx::check_with(lua, a, "read", &abs.to_string_lossy())?;
+                if let Some(dst) = move_to {
+                    let dst_abs = if dst.is_absolute() { dst.clone() } else { cwd.join(dst) };
+                    crate::exec_ctx::check_with(lua, a, "read", &dst_abs.to_string_lossy())?;
                 }
             }
         }
     }
-    Ok(())
+    if dry {
+        return Ok(Ok(None));
+    }
+    let (p2, c2) = (patch.to_owned(), cwd.to_path_buf());
+    let changes =
+        match tokio::task::spawn_blocking(move || apply_patch::compute_changes_with_max_bytes(&p2, &c2, max_bytes))
+            .await
+            .map_err(rt_err)?
+        {
+            Ok(changes) => changes,
+            Err(err) => return Ok(Err(err)),
+        };
+    if let Some(a) = active {
+        for ch in &changes {
+            crate::exec_ctx::check_with(lua, a, "write", &ch.path.to_string_lossy())?;
+            if let Some(m) = &ch.move_to {
+                crate::exec_ctx::check_with(lua, a, "write", &m.to_string_lossy())?;
+            }
+        }
+    }
+    Ok(Ok(Some(changes)))
 }
 
 /// Run the dry-run patch planner with preview read policies enforced directly inside the
@@ -122,16 +128,24 @@ async fn apply_patch_exec(
         return Err(rt_err("preview_policies is only valid with dry_run = true"));
     }
     let preview_policies = crate::fs::resolve_policies_key(&lua, opts.as_ref(), "preview_policies", &cwd)?;
-    check_patch_policy(&lua, active?, &patch, &cwd, dry, max_bytes).await?;
-    let r = tokio::task::spawn_blocking(move || {
-        if dry {
+    let planned = match check_patch_policy_and_plan(&lua, active?.as_ref(), &patch, &cwd, dry, max_bytes).await? {
+        Ok(planned) => planned,
+        Err(e) => return nil_err(&lua, e),
+    };
+    let r = if dry {
+        tokio::task::spawn_blocking(move || {
             plan_dry_run_with_preview_policies(&patch, &cwd, max_bytes, &preview_policies)
-        } else {
-            apply_patch::apply_patch_with_max_bytes(&patch, &cwd, max_bytes)
-        }
-    })
-    .await
-    .map_err(rt_err)?;
+        })
+        .await
+        .map_err(rt_err)?
+    } else {
+        let changes = planned.expect("non-dry run always yields computed changes");
+        #[cfg(test)]
+        tests::run_after_plan_hook();
+        tokio::task::spawn_blocking(move || apply_patch::apply_changes(&changes).map(|()| changes))
+            .await
+            .map_err(rt_err)?
+    };
     match r {
         Ok(changes) => build_patch_result(&lua, changes),
         Err(e) => nil_err(&lua, e),
@@ -247,6 +261,18 @@ pub(super) fn register_edit_ops(lua: &Lua, t: &Table, cwd: PathBuf) -> mlua::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static AFTER_PLAN_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn run_after_plan_hook() {
+        let hook = AFTER_PLAN_HOOK.with(|cell| cell.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 
     #[tokio::test]
     async fn check_patch_policy_enforces_write_policy_for_updates_and_moves() {
@@ -260,7 +286,13 @@ mod tests {
         let policy = crate::ossandbox::Policy::from_lua(&lua, &spec, &dir).unwrap().unwrap();
         let active = crate::exec_ctx::Active { ctx: lua.create_table().unwrap(), policy, cwd: dir.clone() };
         let patch = "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-hello\n+world\n*** End Patch\n";
-        check_patch_policy(&lua, Some(active), patch, &dir, false, apply_patch::DEFAULT_FILE_MAX_BYTES).await.unwrap();
+        let plan =
+            check_patch_policy_and_plan(&lua, Some(&active), patch, &dir, false, apply_patch::DEFAULT_FILE_MAX_BYTES)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        assert_eq!(plan.len(), 1);
 
         // Unified preview reader denies `Add File` overwrite targeting a `deny_read` file (and
         // symlinks resolving to it), while rejecting `preview_policies` when `dry_run` is false.
@@ -320,5 +352,52 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn apply_patch_propagates_planning_errors_and_applies_authorized_plan_once() {
+        use mlua::FromLua;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.txt");
+        std::fs::write(&target, "stale\n").unwrap();
+
+        let lua = Lua::new();
+        let spec: Value = lua.load("return { level = 'workspace-write' }").eval().unwrap();
+        let policy = crate::ossandbox::Policy::from_lua(&lua, &spec, dir.path()).unwrap().unwrap();
+        let active = crate::exec_ctx::Active {
+            ctx: lua.create_table().unwrap(),
+            policy: policy.clone(),
+            cwd: dir.path().to_path_buf(),
+        };
+        let active2 =
+            crate::exec_ctx::Active { ctx: lua.create_table().unwrap(), policy, cwd: dir.path().to_path_buf() };
+        let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-hello\n+world\n*** End Patch\n";
+
+        // Even if a concurrent change fixes the file before apply could re-plan, the planning
+        // error must propagate immediately without applying anything.
+        let mv = apply_patch_exec(lua.clone(), patch.to_string(), None, dir.path().to_path_buf(), Ok(Some(active)))
+            .await
+            .unwrap();
+        let mut it = mv.into_iter();
+        assert!(it.next().unwrap().is_nil());
+        let err_s = String::from_lua(it.next().unwrap(), &lua).unwrap();
+        assert!(err_s.contains("expected lines") || err_s.contains("Failed"), "{err_s}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "stale\n");
+
+        // When planning succeeds and the file is concurrently swapped before apply, apply_changes
+        // executes the exact planned FileChange without re-planning.
+        std::fs::write(&target, "hello\n").unwrap();
+        let swapped_path = target.clone();
+        AFTER_PLAN_HOOK.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(&swapped_path, "different-content-on-disk\n").unwrap();
+            }));
+        });
+        let ok_mv = apply_patch_exec(lua.clone(), patch.to_string(), None, dir.path().to_path_buf(), Ok(Some(active2)))
+            .await
+            .unwrap();
+        let first = ok_mv.into_iter().next().unwrap();
+        assert!(first.is_table(), "expected table result, got {first:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "world\n");
     }
 }

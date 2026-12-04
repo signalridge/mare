@@ -113,10 +113,22 @@ const navItems = [
 			color: var(--sl-color-white);
 		}
 
+		.mare-top-nav a:focus-visible {
+			outline: 2px solid var(--sl-color-accent);
+			outline-offset: 2px;
+			color: var(--sl-color-white);
+		}
+
 		.mare-top-nav a[aria-current='true'] {
 			background: var(--sl-color-accent-low);
 			color: var(--sl-color-text-accent);
 			font-weight: 600;
+		}
+
+		@media (prefers-reduced-motion: reduce) {
+			.mare-top-nav a {
+				transition: none;
+			}
 		}
 
 		@media (min-width: 62rem) {

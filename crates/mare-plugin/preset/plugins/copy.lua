@@ -265,8 +265,8 @@ return {
 		function M.write(_, _, text, lang)
 			local ext = lang and EXT[lang:lower()] or (lang and lang:match("^%w+$") and lang:lower()) or "md"
 			local path = ("%s/mare-copy-%s.%s"):format(mare.cwd, mare.date("%Y%m%d-%H%M%S"), ext)
-			local ok, err = pcall(mare.fs.write, path, text)
-			if ok then
+			local pcall_ok, wrote, werr = pcall(mare.fs.write, path, text)
+			if pcall_ok and wrote then
 				ui.notify("Wrote " .. path, "success")
 				ctx.bus:emit(
 					"copy/completed",
@@ -274,7 +274,8 @@ return {
 				)
 				return path
 			end
-			ui.notify("Could not write " .. path .. ": " .. tostring(err), "error")
+			local reason = not pcall_ok and wrote or werr
+			ui.notify("Could not write " .. path .. ": " .. tostring(reason), "error")
 			return nil
 		end
 

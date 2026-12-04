@@ -674,6 +674,9 @@ fn guard(
     if unchecked_registration {
         guard.set("keep_extra", true)?;
     }
+    if spec.lua_sync {
+        guard.set("lua_sync", true)?;
+    }
     if spec.registration && spec.registration_context {
         guard.set("registration_context", true)?;
         guard.set("registration_arg_index", spec.order.len() + usize::from(spec.rest) + 1)?;

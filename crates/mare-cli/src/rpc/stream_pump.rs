@@ -367,6 +367,12 @@ fn drain_all(ev_conn: &Rc<Conn>, tracking: &mut HashMap<String, (Arc<Host>, mare
     true
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SessionPanelFingerprint {
+    can_read: bool,
+    readiness: Vec<mare_host::web_registry::PanelReadinessFingerprint>,
+}
+
 #[derive(Default)]
 struct WebChangeTracker {
     initialized: bool,
@@ -374,30 +380,92 @@ struct WebChangeTracker {
     last_panels_rev: u64,
     emitted_panels_rev: u64,
     last_anchor_sid: Option<String>,
-    last_service_rev: Option<(u64, u64)>,
-    last_readiness: Vec<(String, String, bool, Option<String>)>,
     last_has_session_panels: bool,
+    last_session_readiness: std::collections::BTreeMap<String, SessionPanelFingerprint>,
 }
 
 impl WebChangeTracker {
+    fn collect_targets(
+        conn: &Rc<Conn>,
+        anchor_sid: &Option<String>,
+        anchor_host: &Option<Arc<Host>>,
+    ) -> std::collections::BTreeMap<String, Arc<Host>> {
+        let mut targets = std::collections::BTreeMap::new();
+        {
+            let subs = conn.subscriptions.borrow();
+            for (sid, slot) in subs.iter() {
+                if let Some(host) = slot.host.upgrade() {
+                    targets.insert(sid.clone(), host);
+                }
+            }
+        }
+        if targets.is_empty()
+            && let Some(host) = anchor_host
+        {
+            targets.insert(anchor_sid.clone().unwrap_or_default(), Arc::clone(host));
+        }
+        targets
+    }
+
+    fn session_fingerprint(
+        conn: &Rc<Conn>,
+        host: &Arc<Host>,
+        web: &mare_host::WebRegistry,
+        panel_service: &str,
+        panel_method: &str,
+    ) -> SessionPanelFingerprint {
+        let caller_id = conn.ctx_id_for_host(host);
+        let can_read = conn.is_owner()
+            || (caller_id.is_some()
+                && access::authorize(
+                    conn,
+                    host,
+                    access::Op::Contract { service: panel_service, method: panel_method },
+                )
+                .is_allowed());
+        if !can_read {
+            return SessionPanelFingerprint { can_read: false, readiness: Vec::new() };
+        }
+        let remote_admin = access::authorize(conn, host, access::Op::RemoteAdmin).is_allowed();
+        let readiness = web.panel_readiness_fingerprint_for_caller(Some(&host.kernel), remote_admin, caller_id);
+        SessionPanelFingerprint { can_read: true, readiness }
+    }
+
     fn poll(&mut self, conn: &Rc<Conn>) {
-        if !conn.is_owner() || !conn.is_ready() || conn.closed.get() {
+        if !conn.is_ready() || conn.closed.get() {
             return;
         }
         let anchor_rt = conn.rpc.anchor_session().ok();
         let anchor_host = anchor_rt.as_ref().map(|r| r.host.clone()).or_else(|| conn.rpc.anchor_host());
         let anchor_sid = anchor_rt.as_ref().map(|r| r.session_id.clone());
-        if let Some(ref h) = anchor_host {
-            h.kernel.add_service_wake(Arc::downgrade(&conn.sub_wake));
-        }
         let web = conn.rpc.manager.web();
+        let (panel_service, panel_method) = web.panel_list_contract();
+        let targets = Self::collect_targets(conn, &anchor_sid, &anchor_host);
+        for host in targets.values() {
+            host.kernel.add_service_wake(Arc::downgrade(&conn.sub_wake));
+        }
         let (assets_rev, panels_rev) = web.current_revisions();
-        let remote_admin =
-            anchor_host.as_ref().is_some_and(|h| access::authorize(conn, h, access::Op::RemoteAdmin).is_allowed());
-        let kernel_ref = anchor_host.as_ref().map(|h| &h.kernel);
-        let readiness = web.panel_readiness_fingerprint(kernel_ref, remote_admin);
-        let service_rev = kernel_ref.map(|k| (k.id(), k.service_revision()));
-        let has_session_panels = web.list_panels(kernel_ref, remote_admin).iter().any(|p| p.is_session_scoped());
+        let mut session_readiness = std::collections::BTreeMap::new();
+        for (sid, host) in &targets {
+            session_readiness
+                .insert(sid.clone(), Self::session_fingerprint(conn, host, web, panel_service, panel_method));
+        }
+        let has_session_panels = anchor_host.as_ref().is_some_and(|h| {
+            let caller_id = conn.ctx_id_for_host(h);
+            let can_read = conn.is_owner()
+                || (caller_id.is_some()
+                    && access::authorize(
+                        conn,
+                        h,
+                        access::Op::Contract { service: panel_service, method: panel_method },
+                    )
+                    .is_allowed());
+            if !can_read {
+                return false;
+            }
+            let remote_admin = access::authorize(conn, h, access::Op::RemoteAdmin).is_allowed();
+            web.list_panels_for_caller(Some(&h.kernel), remote_admin, caller_id).iter().any(|p| p.is_session_scoped())
+        });
 
         if !self.initialized {
             self.initialized = true;
@@ -405,13 +473,12 @@ impl WebChangeTracker {
             self.last_panels_rev = panels_rev;
             self.emitted_panels_rev = panels_rev;
             self.last_anchor_sid = anchor_sid;
-            self.last_service_rev = service_rev;
-            self.last_readiness = readiness;
             self.last_has_session_panels = has_session_panels;
+            self.last_session_readiness = session_readiness;
             return;
         }
 
-        if assets_rev > self.last_assets_rev {
+        if conn.is_owner() && assets_rev > self.last_assets_rev {
             self.last_assets_rev = assets_rev;
             if let Some(ch) = web.last_assets_change() {
                 let note = proto::WebserverAssetsChangedParams {
@@ -437,24 +504,43 @@ impl WebChangeTracker {
                 asset_epoch: ch.as_ref().and_then(|c| c.asset_epoch.clone()),
             };
             conn.notify(methods::WEBSERVER_PANELS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
-        } else if readiness != self.last_readiness
-            || (anchor_sid != self.last_anchor_sid && (has_session_panels || self.last_has_session_panels))
-        {
-            self.emitted_panels_rev = self.emitted_panels_rev.saturating_add(1);
-            let reason = if anchor_sid != self.last_anchor_sid { "session_switched" } else { "services_changed" };
-            let note = proto::WebserverPanelsChangedParams {
-                revision: self.emitted_panels_rev,
-                session_id: anchor_sid.clone(),
-                reason: Some(reason.to_string()),
-                asset_epoch: None,
-            };
-            conn.notify(methods::WEBSERVER_PANELS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+        } else {
+            let mut changed_sids: Vec<String> = Vec::new();
+            for (sid, fp) in &session_readiness {
+                if let Some(prev_fp) = self.last_session_readiness.get(sid)
+                    && prev_fp != fp
+                {
+                    changed_sids.push(sid.clone());
+                }
+            }
+            for sid in &changed_sids {
+                self.emitted_panels_rev = self.emitted_panels_rev.saturating_add(1);
+                let note = proto::WebserverPanelsChangedParams {
+                    revision: self.emitted_panels_rev,
+                    session_id: (!sid.is_empty()).then(|| sid.clone()),
+                    reason: Some("services_changed".to_string()),
+                    asset_epoch: None,
+                };
+                conn.notify(methods::WEBSERVER_PANELS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+            }
+            if anchor_sid != self.last_anchor_sid
+                && (has_session_panels || self.last_has_session_panels)
+                && anchor_sid.as_ref().is_none_or(|sid| !changed_sids.contains(sid))
+            {
+                self.emitted_panels_rev = self.emitted_panels_rev.saturating_add(1);
+                let note = proto::WebserverPanelsChangedParams {
+                    revision: self.emitted_panels_rev,
+                    session_id: anchor_sid.clone(),
+                    reason: Some("session_switched".to_string()),
+                    asset_epoch: None,
+                };
+                conn.notify(methods::WEBSERVER_PANELS_CHANGED, serde_json::to_value(note).unwrap_or(J::Null));
+            }
         }
 
         self.last_anchor_sid = anchor_sid;
-        self.last_service_rev = service_rev;
-        self.last_readiness = readiness;
         self.last_has_session_panels = has_session_panels;
+        self.last_session_readiness = session_readiness;
     }
 }
 
@@ -649,5 +735,214 @@ pub(super) async fn handle_events_subscribe(
             let (_, cur_epoch) = anchor.kernel.event_log().session_identity();
             Ok(proto::EventsSubscribeResult { mode: proto::SubscribeMode::Live, session_epoch: cur_epoch, seq: 1 })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rpc::rpc_harness::{EnvGuard, HOST_LOCK, rpc_read, rpc_send};
+    use crate::rpc::serve::serve_manager;
+
+    fn test_web_build_manifest(plugin: &str, dist_dir: &std::path::Path) -> String {
+        use sha2::Digest as _;
+        let mut entries = Vec::new();
+        let mut raw_entries: Vec<(String, u64, [u8; 32])> = Vec::new();
+        let mut stack = vec![(dist_dir.to_path_buf(), String::new())];
+        while let Some((dir, prefix)) = stack.pop() {
+            let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for p in paths {
+                let name = p.file_name().unwrap().to_str().unwrap().to_string();
+                let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+                if p.is_dir() {
+                    stack.push((p, rel));
+                } else {
+                    let bytes = std::fs::read(&p).unwrap();
+                    let raw: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+                    entries.push(
+                        json!({ "path": rel, "size": bytes.len(), "sha256": format!("sha256:{}", hex::encode(raw)) }),
+                    );
+                    raw_entries.push((rel, bytes.len() as u64, raw));
+                }
+            }
+        }
+        let dist_digest =
+            mare_host::web_assets::compute_dist_digest(raw_entries.iter().map(|(p, sz, h)| (p.as_str(), *sz, h)));
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "plugin": plugin,
+            "dist_digest": dist_digest,
+            "files": entries,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn web_change_tracker_emits_session_id_for_optional_method_change_in_subscribed_non_anchor_session() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _guard = HOST_LOCK.lock().await;
+                let home = tempfile::tempdir().unwrap();
+                let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+                let dir = tempfile::tempdir().unwrap();
+                let plugin_dir = dir.path().join(".mare/plugins/session-panel");
+                let dist_dir = plugin_dir.join("dist");
+                std::fs::create_dir_all(dist_dir.join("panels")).unwrap();
+                std::fs::write(dist_dir.join("index.html"), "<html>idx</html>").unwrap();
+                std::fs::write(dist_dir.join("panels/panel.html"), "<html>session-panel</html>").unwrap();
+                std::fs::write(
+                    plugin_dir.join("mare-plugin.toml"),
+                    r#"
+name = "session-panel"
+[web]
+dir = "dist"
+build_manifest = "web-build.json"
+"#,
+                )
+                .unwrap();
+                std::fs::write(plugin_dir.join("web-build.json"), test_web_build_manifest("session-panel", &dist_dir))
+                    .unwrap();
+                std::fs::write(
+                    plugin_dir.join("init.lua"),
+                    r#"
+return {
+    name = "session-panel",
+    provide = { "panel_ops" },
+    contracts = {
+        panel_ops = {
+            methods = {
+                snapshot = { doc = "read", expose = "both", access = "peer", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object", properties = { ok = { type = "boolean" } } } },
+                inspect = { doc = "inspect", expose = "both", access = "peer", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object", properties = { detail = { type = "boolean" } } } },
+            },
+        },
+    },
+    apply = function(ctx)
+        require("mare_lib").service(ctx, "panel_ops", {
+            snapshot = function() return { ok = true } end,
+            inspect = function() return { detail = true } end,
+        })
+    end,
+}
+"#,
+                )
+                .unwrap();
+
+                let opts = mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Rpc,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } },
+                        "peer": {
+                            "allow": ["webserver.list_panels", "panel_ops.snapshot", "panel_ops.inspect"]
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: true,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                };
+                let manager = mare_host::HostManager::new();
+                let rt1 = manager.create_session(opts.clone()).await.unwrap();
+                let s1 = rt1.session_id.clone();
+                let rt2 = manager.create_session(opts.clone()).await.unwrap();
+                let s2 = rt2.session_id.clone();
+                assert_ne!(s1, s2);
+                assert!(rt2.host.kernel.problems().is_empty(), "problems: {:?}", rt2.host.kernel.problems());
+                let rpc = RpcRuntime::new(manager.clone(), opts, rt1.host.clone(), Some(s1.clone()), false);
+                rpc.on_session_opened(&rt2, None, false).await;
+
+                // Register a panel ONLY on `s2` with required `snapshot` and optional `inspect`.
+                let _reg_id = rpc
+                    .manager
+                    .web()
+                    .register_panel(
+                        rt2.host.instance_id,
+                        Some(&rt2.host.kernel),
+                        "session-panel",
+                        mare_shared::web_panel::PanelSpecV1 {
+                            panel_id: "main".to_string(),
+                            title: "Session Panel".to_string(),
+                            icon: None,
+                            slot: "sidebar".to_string(),
+                            entry: "panels/panel.html".to_string(),
+                            scope: mare_shared::web_panel::PanelScope::Session,
+                            requires_services: vec![mare_shared::web_panel::PanelServiceRequirement {
+                                service: "panel_ops".to_string(),
+                                methods: vec!["snapshot".to_string()],
+                                optional_methods: vec!["inspect".to_string()],
+                                capabilities: Vec::new(),
+                            }],
+                            requires_remote_admin: false,
+                            order: 1,
+                        },
+                    )
+                    .unwrap();
+
+                // Connect owner (on s1 anchor) and a peer subscribed ONLY to non-anchor session `s2`.
+                let (oc, os) = tokio::io::duplex(65536);
+                let (osr, osw) = tokio::io::split(os);
+                let ot = tokio::task::spawn_local(serve_manager(rpc.clone(), osr, osw, true, None, std::future::pending()));
+                let (ocr, mut ocw) = tokio::io::split(oc);
+                let mut ocr = BufReader::new(ocr);
+                rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
+                while rpc_read(&mut ocr).await["id"] != 1 {}
+
+                let (pc, ps) = tokio::io::duplex(65536);
+                let (psr, psw) = tokio::io::split(ps);
+                let pt = tokio::task::spawn_local(super::serve::serve_peer_manager(rpc.clone(), psr, psw, None));
+                let (pcr, mut pcw) = tokio::io::split(pc);
+                let mut pcr = BufReader::new(pcr);
+                rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
+                while rpc_read(&mut pcr).await["id"] != 1 {}
+
+                // Subscribe peer explicitly to `s2` (note global `anchor_session_id` remains `s1`).
+                rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":s2,"include":["status/changed"]}})).await;
+                loop {
+                    let m = rpc_read(&mut pcr).await;
+                    if m["id"] == 2 {
+                        assert!(m["error"].is_null(), "{m}");
+                        break;
+                    }
+                }
+                // Drain baseline snapshot notification from events.subscribe.
+                rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":3,"method":"events.list","params":{}})).await;
+                while rpc_read(&mut pcr).await["id"] != 3 {}
+
+                // Revoke optional `panel_ops.inspect` ONLY on `s2`: peer MUST receive `webserver/panels-changed`
+                // citing `session_id = s2` even though global anchor is still `s1`.
+                rpc_send(
+                    &mut ocw,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "options.set",
+                        "params": { "session_id": s2, "values": { "peer": { "allow": ["webserver.list_panels", "panel_ops.snapshot"] } } }
+                    }),
+                )
+                .await;
+                while rpc_read(&mut ocr).await["id"] != 2 {}
+
+                let notif = tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let m = rpc_read(&mut pcr).await;
+                        if m["method"] == methods::WEBSERVER_PANELS_CHANGED
+                            && m["params"]["reason"] == "services_changed"
+                        {
+                            break m;
+                        }
+                    }
+                })
+                .await
+                .expect("expected webserver/panels-changed for subscribed non-anchor session s2");
+                assert_eq!(notif["params"]["session_id"], s2, "{notif}");
+
+                drop((pcw, pcr, ocw, ocr));
+                let _ = tokio::time::timeout(Duration::from_secs(3), pt).await;
+                let _ = tokio::time::timeout(Duration::from_secs(3), ot).await;
+                tokio::time::timeout(Duration::from_secs(3), manager.shutdown_all()).await.unwrap();
+            })
+            .await;
     }
 }

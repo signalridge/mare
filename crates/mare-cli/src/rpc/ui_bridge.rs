@@ -95,6 +95,8 @@ async fn release_ui_detach_registrations_for(conn: &Conn, session_id: &str, host
 }
 
 fn release_ui_responder_for_session(conn: &Conn, session_id: &str, host: &Host, reason: &str) {
+    conn.mark_ui_revoked(host);
+    host.shell.clear_responder(conn.id);
     if !conn.is_answerer_on(host) {
         return;
     }
@@ -136,6 +138,15 @@ pub(super) async fn cleanup_conn(conn: &Rc<Conn>) {
     conn.global_registrations.borrow_mut().clear_ui_detach_ids();
 }
 
+pub(super) fn is_live_ui_responder(conn: &Conn, host: &Host) -> bool {
+    let host_key = std::ptr::from_ref(host) as usize;
+    host.shell.is_responder(conn.id)
+        && conn.is_answerer_on(host)
+        && !conn.ui_revoked_on(host_key)
+        && host.answerer.has_saved_ui(conn.id)
+        && access::authorize(conn, host, access::Op::Answerer).is_allowed()
+}
+
 pub(super) async fn handle_ui_attach(
     conn: &Rc<Conn>,
     p: &Option<J>,
@@ -162,6 +173,7 @@ pub(super) async fn handle_ui_attach(
         answerer.into_error("ui responder")?;
     }
 
+    let mut responder_reply_hold = None;
     if wants_responder {
         let _permit = conn
             .cap_gate
@@ -175,8 +187,35 @@ pub(super) async fn handle_ui_attach(
         if conn.closed.get() {
             return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
         }
-        conn.acquire_answerer(&rt.host, &rt.session_id);
-        forward_ui::forward_ui_on(conn, &rt.session_id, &rt.host, ctx_id).map_err(|e| failure(e.into()))?;
+        let cur_answerer = access::authorize(conn, &rt.host, access::Op::Answerer);
+        if !cur_answerer.is_allowed() {
+            return cur_answerer.into_error("ui responder").map(|_| J::Null);
+        }
+        let caps_snapshot = conn.caps.borrow().clone();
+        let approval_relay = if caps_snapshot.approvals {
+            let relay = conn.rpc.ensure_approval_relay(&rt.host).await?;
+            if conn.closed.get() {
+                if relay.releases.borrow().is_empty() && !relay.has_target() && relay.active_approvals.get() == 0 {
+                    relay.release_now(&conn.rpc);
+                }
+                return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+            }
+            Some(relay)
+        } else {
+            None
+        };
+        let hold = conn.begin_answerer_activation();
+        super::install_answerer_leases_on(
+            conn,
+            &rt.session_id,
+            &rt.host,
+            ctx_id,
+            approval_relay.as_ref(),
+            true,
+            caps_snapshot.approvals,
+            caps_snapshot.elicitation,
+        )?;
+        responder_reply_hold = Some(hold);
     } else if ap.responder == Some(false) || was_responder {
         let _permit = conn
             .cap_gate
@@ -187,6 +226,9 @@ pub(super) async fn handle_ui_attach(
             return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
         }
         if !can_answer {
+            conn.mark_ui_revoked(&rt.host);
+            conn.mark_approvals_revoked(&rt.host);
+            rt.host.shell.clear_responder(conn.id);
             conn.cancel_ui_pending_for_session(&rt.session_id, "answerer authority revoked");
             rt.host.answerer.release(rt.host.lua(), conn.id, "answerer authority revoked");
         } else {
@@ -201,38 +243,43 @@ pub(super) async fn handle_ui_attach(
         viewport: ap.viewport.clone(),
     };
     let (accepted_takeover, snapshot) = rt.host.shell.attach(att, Some(&rt.session_id));
-    if let Some(ref vp) = ap.viewport {
+    let snapshot = if let Some(ref vp) = ap.viewport {
         apply_viewport(&rt.host, vp).await;
-    }
-    if conn.closed.get() {
-        detach_from_runtime(conn, &rt).await;
-        return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
-    }
-    let snapshot = if ap.viewport.is_some() {
-        rt.host
-            .shell
-            .attach(
-                mare_host::UiAttachment {
-                    conn_id: conn.id,
-                    responder: wants_responder,
-                    takeover: accepted_takeover.iter().cloned().collect(),
-                    viewport: ap.viewport,
-                },
-                Some(&rt.session_id),
-            )
-            .1
+        if conn.closed.get() {
+            detach_from_runtime(conn, &rt).await;
+            return Err(proto::RpcError::core(proto::ErrorCode::InvalidRequest, "connection closed"));
+        }
+        let cur_identity = super::SessionIdentity::current(&rt.host).await;
+        if cur_identity.as_ref().is_none_or(|cur| cur.id != identity.id || cur.session_epoch != identity.session_epoch)
+        {
+            detach_from_runtime(conn, &rt).await;
+            return Err(proto::RpcError::coded("stale_session", "the session changed while attaching UI viewport"));
+        }
+        match rt.host.shell.snapshot_if_attached(conn.id, Some(&rt.session_id)) {
+            Some(snap) => snap,
+            None => {
+                return Err(proto::RpcError::coded("cancelled", "UI client detached while applying viewport"));
+            }
+        }
     } else {
         snapshot
     };
 
-    if wants_responder {
+    let responder = wants_responder && is_live_ui_responder(conn, &rt.host);
+
+    if responder {
         super::queue_ui_ready_for_conn(conn, &rt.host, activations);
+        activations.push(super::PendingActivation::ResumeAnswerer(responder_reply_hold));
+        activations
+            .push(super::PendingActivation::UiAttach { host: rt.host.clone(), session_id: rt.session_id.clone() });
+    } else {
+        drop(responder_reply_hold);
     }
 
     Ok(serde_json::to_value(proto::UiAttachResult {
         session_id: rt.session_id.clone(),
         session_epoch: identity.session_epoch,
-        responder: wants_responder,
+        responder,
         takeover: accepted_takeover,
         snapshot,
     })
@@ -246,7 +293,57 @@ pub(super) async fn handle_ui_detach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
         return Err(denied("not authorized to detach UI"));
     }
     detach_from_runtime(conn, &rt).await;
+    conn.explicit_sessions.borrow_mut().remove(&rt.session_id);
+    if !conn.default_subscribe_all.get() {
+        let mut removed = false;
+        {
+            let mut subs = conn.subscriptions.borrow_mut();
+            subs.retain(|k, slot| {
+                let drop_slot = k == &rt.session_id || slot.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &rt.host));
+                if drop_slot {
+                    removed = true;
+                }
+                !drop_slot
+            });
+        }
+        if removed {
+            rt.host.kernel.taps_changed();
+            conn.sub_wake.notify_one();
+        }
+    }
     Ok(serde_json::to_value(proto::UiDetachResult { session_id: rt.session_id.clone() }).unwrap_or(J::Null))
+}
+
+pub(super) async fn handle_ui_close_overlay(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, proto::RpcError> {
+    let cp: proto::UiCloseOverlayParams = params_req(p).map_err(invalid)?;
+    let (rt, _) = resolve_session_target(conn, &cp.session_id, None).await?;
+    let d = access::authorize(conn, &rt.host, access::Op::Protocol(methods::UI_CLOSE_OVERLAY));
+    access::audit_remote_protocol(conn, &rt.host, methods::UI_CLOSE_OVERLAY, d);
+    d.into_protocol_error(methods::UI_CLOSE_OVERLAY)?;
+    access::authorize(conn, &rt.host, access::Op::Answerer).into_error("ui responder")?;
+    if !rt.host.shell.is_responder(conn.id) {
+        return Err(denied("ui.close_overlay requires active UI responder"));
+    }
+    if let Some(closed) =
+        rt.host.shell.close_overlay(Some(&rt.session_id), cp.title.as_deref(), cp.opening_id.as_deref())
+    {
+        let payload = serde_json::to_value(&closed).unwrap_or(J::Null);
+        conn.rpc.broadcast_component(&rt.session_id, &rt.host, Some(methods::UI_OVERLAY), "overlay", payload);
+        return Ok(serde_json::to_value(proto::UiCloseOverlayResult {
+            session_id: rt.session_id.clone(),
+            closed: true,
+            title: Some(closed.title),
+            opening_id: closed.opening_id,
+        })
+        .unwrap_or(J::Null));
+    }
+    Ok(serde_json::to_value(proto::UiCloseOverlayResult {
+        session_id: rt.session_id.clone(),
+        closed: false,
+        title: None,
+        opening_id: None,
+    })
+    .unwrap_or(J::Null))
 }
 
 fn coded_result(code: &str, message: impl Into<String>) -> J {
@@ -547,7 +644,7 @@ pub(super) async fn rpc_send_editor(
             rpc.broadcast_editor_state(session_id, host, &next);
             Some((saved_text, saved_markers, saved_atts, next.revision))
         } else {
-            None
+            return coded_result("busy", "editor buffer changed while resolving submission; retry");
         }
     } else {
         None
@@ -582,14 +679,28 @@ pub(super) async fn rpc_send_editor(
         }
     }
     struct DraftOfferGuard<'a> {
-        shell: &'a mare_host::ui_shell::UiShellState,
+        rpc: &'a RpcRuntime,
+        host: &'a Host,
+        session_id: &'a str,
         draft_id: Option<mare_host::ui_shell::DraftId>,
+        cleared_draft: Option<(String, Vec<String>, Vec<proto::UiEditorAttachment>, u64)>,
+    }
+
+    impl<'a> DraftOfferGuard<'a> {
+        fn disarm(mut self) -> Option<(String, Vec<String>, Vec<proto::UiEditorAttachment>, u64)> {
+            if let Some(id) = self.draft_id.take() {
+                self.host.shell.expire_unclaimed_draft(&id);
+            }
+            self.cleared_draft.take()
+        }
     }
 
     impl Drop for DraftOfferGuard<'_> {
         fn drop(&mut self) {
-            if let Some(id) = self.draft_id.take() {
-                self.shell.expire_unclaimed_draft(&id);
+            if let Some(id) = self.draft_id.take()
+                && self.host.shell.expire_unclaimed_draft(&id)
+            {
+                restore_cleared_draft_if_unchanged(self.rpc, self.host, self.session_id, self.cleared_draft.take());
             }
         }
     }
@@ -605,12 +716,12 @@ pub(super) async fn rpc_send_editor(
             saved_atts.clone(),
         );
         let _ = ev.set("draft_id", id.0.as_str());
-        DraftOfferGuard { shell: &host.shell, draft_id: Some(id) }
+        DraftOfferGuard { rpc, host, session_id, draft_id: Some(id), cleared_draft }
     } else {
-        DraftOfferGuard { shell: &host.shell, draft_id: None }
+        DraftOfferGuard { rpc, host, session_id, draft_id: None, cleared_draft: None }
     };
     let _ = host.kernel.emit("input/submit", mlua::MultiValue::from_vec(vec![Value::Table(ev.clone())])).await;
-    drop(offer_guard);
+    let cleared_draft = offer_guard.disarm();
     let handled = ev.get::<Option<bool>>("handled").ok().flatten().unwrap_or(false);
     let result = if handled {
         ev.get::<Value>("result").ok().filter(|v| !matches!(v, Value::Nil)).and_then(|v| lua.from_value::<J>(v).ok())

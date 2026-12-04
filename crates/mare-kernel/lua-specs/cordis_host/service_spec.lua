@@ -343,4 +343,56 @@ describe("mare.Service", function()
 		expect.eq(ok, false)
 		expect.eq(err.code, "unavailable")
 	end)
+
+	it("refuses duplicate mare.Service provide via getImpl and allows isolated slots", function()
+		local prims = stubPrims({
+			ms_slot = { methods = { "ping" } },
+		})
+		local MareService = makeService(prims)
+		local Svc = cordis.class("SlotSvc", MareService)
+		function Svc:constructor(ctx, tag)
+			self.tag = tag
+			Svc.super.constructor(self, ctx, "ms_slot")
+		end
+		function Svc:ping()
+			return self.tag
+		end
+
+		local root = cordis.Context.new({ host = host })
+		local gate = mare.task.token()
+		local second_code
+		local first = root:use({
+			name = "first",
+			apply = function(ctx)
+				prims.owner.enter(1, Svc.new, ctx, "outer")
+				-- Still LOADING when a second provide attempts the same slot: getImpl(name, false) refuses it.
+				local ok, err = pcall(prims.owner.enter, 2, Svc.new, ctx, "dup")
+				second_code = not ok and type(err) == "table" and err.code or nil
+				gate:wait()
+			end,
+		})
+		cordis.tick(host)
+		expect.eq(second_code, "already_provided")
+
+		-- Isolated context has its own slot via getImpl(name, false).
+		local saved_iso
+		local iso_fiber = cordis.await(root:use({
+			name = "iso_provider",
+			apply = function(ctx)
+				local iso = ctx:isolate("ms_slot")
+				saved_iso = iso
+				prims.owner.enter(3, Svc.new, iso, "isolated")
+				-- Strict get() stays nil while LOADING; get(name, false) / getImpl(name, false) sees it.
+				expect.eq(iso:get("ms_slot"), nil)
+				expect.eq(iso:get("ms_slot", false):ping(), "isolated")
+			end,
+		}))
+		expect.eq(saved_iso:get("ms_slot"):ping(), "isolated")
+
+		gate:cancel()
+		cordis.await(first)
+		expect.eq(root:get("ms_slot"):ping(), "outer")
+		cordis.await(iso_fiber:dispose())
+		cordis.await(first:dispose())
+	end)
 end)

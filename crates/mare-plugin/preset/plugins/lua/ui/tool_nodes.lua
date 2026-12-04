@@ -4,7 +4,8 @@ return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 
 	local tool_node -- forward declaration (defined below)
-	local result_text = require("mare_lib").tool_result_text
+	local mare_lib = require("mare_lib")
+	local result_text, clean_error = mare_lib.tool_result_text, mare_lib.clean_error
 
 	--- " (exit N)" for a failed command, " (failed)" for any other failed call, "" otherwise
 	local function failure_note(res)
@@ -200,6 +201,12 @@ return function(D)
 		}
 		if res then
 			info.text = result_text(res)
+			if
+				res.is_error
+				and not (display_call.name == "bash" and type(res.details) == "table" and res.details.code ~= nil)
+			then
+				info.text = clean_error(info.text)
+			end
 		end
 		local ok, node = pcall(U.ToolCall.render, U.ToolCall, display_call, res, expanded, info)
 		if ok then
@@ -208,12 +215,13 @@ return function(D)
 			end
 			return node
 		end
+		mare.log("debug", ("tool render error for %s: %s"):format(tostring(display_call.name), tostring(node)))
 		return ui.Line({
 			ui.Span(
 				((U.icon_set and U.icon_set() == "ascii") and "* " or "● ")
 					.. info.summary
 					.. "  (render error: "
-					.. tostring(node)
+					.. clean_error(node)
 					.. ")"
 			):hl("MareError"),
 		})

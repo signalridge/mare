@@ -95,8 +95,7 @@ return {
 			end
 			return recs
 		end
-		local function configure(ev)
-			local prev_dir = configured_dir
+		local function apply_dir_config(ev)
 			local info = svc.session and svc.session:info() or {}
 			local sid = info.session_id
 			local force_new = type(ev) == "table" and (ev.reason == "new" or ev.reason == "fork")
@@ -108,9 +107,6 @@ return {
 				configured_session_id = sid
 			end
 			mare.snapshot.configure({ dir = dir, cap_bytes = cfg.cap_bytes })
-			if prev_dir and prev_dir ~= dir then
-				remove_ephemeral_dir(prev_dir)
-			end
 			current = nil
 			-- where each turn started in the conversation (for "files and conversation"),
 			-- recorded in the session so a resumed session still knows
@@ -135,8 +131,16 @@ return {
 					end
 				end
 			end
+			return dir
 		end
-		configure()
+		local function configure(ev)
+			local prev_dir = configured_dir
+			local dir = apply_dir_config(ev)
+			if prev_dir and prev_dir ~= dir then
+				remove_ephemeral_dir(prev_dir)
+			end
+		end
+		apply_dir_config()
 		-- the optional session service may come up after this plugin (cordis tree): point the
 		-- journal at its file then
 		ctx:inject({ "session" }, function()
@@ -394,6 +398,7 @@ return {
 
 		--- one file's change within its turn (from diffs())
 		local function file_node(f)
+			local title = ui.Line({ ui.Span(rel(f.path)):hl("MareHeading") })
 			local head = ui.Line({
 				ui.Span(rel(f.path)):hl("MareHeading"),
 				ui.Span(("  +%d"):format(f.adds or 0)):hl("MareDiffAddText"),
@@ -411,7 +416,11 @@ return {
 					ui.Line({ ui.Span("  (result unavailable: its backup was trimmed)"):hl("MareDim") }),
 				})
 			end
-			return ui.Lines({ head, ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }), ui.Line({}) })
+			return ui.Lines({
+				title,
+				ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }),
+				ui.Line({}),
+			})
 		end
 
 		local function show_diff()

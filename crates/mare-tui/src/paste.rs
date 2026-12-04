@@ -117,11 +117,85 @@ impl PasteGuard {
     }
 }
 
+fn decode_percent(s: &str) -> String {
+    percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()
+}
+
+fn strip_windows_drive_slash(path: &str) -> Option<&str> {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && matches!(bytes[2], b':' | b'|')
+        && (bytes.len() == 3 || matches!(bytes[3], b'/' | b'\\'))
+    {
+        Some(&path[1..])
+    } else if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && matches!(bytes[1], b':' | b'|')
+        && (bytes.len() == 2 || matches!(bytes[2], b'/' | b'\\'))
+    {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn normalize_windows_drive(s: &str) -> String {
+    let mut chars: Vec<char> = s.chars().collect();
+    if chars.len() >= 2 && chars[0].is_ascii_alphabetic() && chars[1] == '|' {
+        chars[1] = ':';
+    }
+    chars.into_iter().map(|c| if c == '/' { '\\' } else { c }).collect()
+}
+
+fn decode_file_url(raw: &str, windows_paths: bool) -> Option<String> {
+    let prefix = raw.get(..7)?;
+    if !prefix.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let rest = &raw[7..];
+    if !windows_paths {
+        if let Some(after_local) = rest
+            .strip_prefix("localhost/")
+            .or_else(|| rest.get(..10).filter(|h| h.eq_ignore_ascii_case("localhost/")).map(|_| &rest[10..]))
+        {
+            return Some(decode_percent(&format!("/{after_local}")));
+        }
+        return Some(decode_percent(rest));
+    }
+
+    if let Some(unc) = rest.strip_prefix("//").filter(|s| !s.starts_with('/')) {
+        return Some(format!("\\\\{}", decode_percent(unc).replace('/', "\\")));
+    }
+    let (auth, path_part) = if rest.starts_with('/') {
+        ("", rest)
+    } else if let Some((host, _)) = rest.split_once('/') {
+        if strip_windows_drive_slash(rest).is_some() { ("", rest) } else { (host, &rest[host.len()..]) }
+    } else {
+        return Some(decode_percent(rest));
+    };
+
+    let decoded_auth = decode_percent(auth);
+    let decoded_path = decode_percent(path_part);
+    if decoded_auth.is_empty() || decoded_auth.eq_ignore_ascii_case("localhost") {
+        if let Some(drive_path) = strip_windows_drive_slash(&decoded_path) {
+            return Some(normalize_windows_drive(drive_path));
+        }
+        return Some(decoded_path);
+    }
+    Some(format!("\\\\{}{}", decoded_auth, decoded_path.replace('/', "\\")))
+}
+
 /// Files dropped on the terminal arrive as a paste of their paths, written the way the terminal
 /// quotes them: `'…'` / `"…"`, backslash-escaped (`my\ file.png`), or `file://` URLs
 /// (percent-encoded), several separated by spaces or newlines. Returns the paths, or nothing
 /// when the text is no such list (a `\` that escapes nothing — a Windows path — stays a `\`).
 pub fn dropped_paths(text: &str) -> Vec<String> {
+    dropped_paths_for(text, cfg!(windows))
+}
+
+fn dropped_paths_for(text: &str, windows_paths: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -129,10 +203,7 @@ pub fn dropped_paths(text: &str) -> Vec<String> {
     let mut chars = text.trim().chars().peekable();
     let finish = |cur: &mut String, out: &mut Vec<String>| {
         let p = std::mem::take(cur);
-        out.push(match p.strip_prefix("file://") {
-            Some(rest) => percent_encoding::percent_decode_str(rest).decode_utf8_lossy().into_owned(),
-            None => p,
-        });
+        out.push(decode_file_url(&p, windows_paths).unwrap_or(p));
     };
     while let Some(c) = chars.next() {
         match (quote, c) {
@@ -260,6 +331,16 @@ mod tests {
         assert_eq!(dropped_paths("file:///tmp/caf%C3%A9%20%E2%9C%93%2f.png"), vec!["/tmp/café ✓/.png"]);
         assert_eq!(dropped_paths("file:///tmp/%FF%FE.png"), vec!["/tmp/\u{FFFD}\u{FFFD}.png"]);
         assert_eq!(dropped_paths("file:///tmp/100%25%zz%2.png%"), vec!["/tmp/100%%zz%2.png%"]);
+        assert_eq!(dropped_paths("file://localhost/tmp/a%20b.png"), vec!["/tmp/a b.png"]);
+        assert_eq!(dropped_paths_for("file:///C:/Users/me/My%20Photo.png", true), vec![r"C:\Users\me\My Photo.png"]);
+        assert_eq!(
+            dropped_paths_for("file://localhost/c:/Users/me/caf%C3%A9%20pic.png", true),
+            vec![r"c:\Users\me\café pic.png"]
+        );
+        assert_eq!(dropped_paths_for("FILE:///D|/shots/a%20b.png", true), vec![r"D:\shots\a b.png"]);
+        assert_eq!(dropped_paths_for("file://server/share/My%20Shot.png", true), vec![r"\\server\share\My Shot.png"]);
+        #[cfg(windows)]
+        assert_eq!(dropped_paths("file:///C:/Users/me/My%20Photo.png"), vec![r"C:\Users\me\My Photo.png"]);
         assert!(dropped_paths("'unclosed").is_empty());
         assert!(dropped_paths("  ").is_empty());
     }

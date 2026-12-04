@@ -1283,7 +1283,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 #### `services.list`
 
-パラメーターなし。
+`services.list` parameters.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 結果: `ServicesListResult`
 
@@ -1340,9 +1344,15 @@ Release one registration this connection holds; answered once it is withdrawn.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `expected_epoch` | `string` |  |  |
+| `if_unused` | `boolean` |  |  |
 | `session_id` | `string` | はい |  |
 
-結果: `object`
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `closed` | `boolean` |  |  |
+| `reason` | `"in_use"` |  |  |
 
 #### `session.create`
 
@@ -2513,6 +2523,23 @@ Transition an `Offered` draft to `Claimed` within the live `(session_id, session
 |---|---|---|---|
 | `claimed` | `boolean` | はい | True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch. |
 
+#### `ui.close_overlay`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+結果: `UiCloseOverlayResult`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+| `closed` | `boolean` | はい |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
 #### `ui.delete_keymap`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -2949,7 +2976,7 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `commit` | `string` |  |  |
 | `content_hash` | `string` |  |  |
 | `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | はい |  |
-| `dir` | `string` | はい |  |
+| `dir` | `string` | はい | Safe logical/relative asset directory label (physical host path is not exposed). |
 | `dirty` | `boolean` |  |  |
 | `dist_digest` | `string` |  |  |
 | `fallback` | `string` |  |  |
@@ -2983,13 +3010,14 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `entry` | `string` | はい |  |
 | `entry_url` | `string` | はい |  |
 | `icon` | `string` |  |  |
+| `methods` | `string[]` | はい |  |
 | `order` | `integer` | はい |  |
 | `panel_id` | `string` | はい |  |
 | `plugin` | `string` | はい |  |
 | `provenance` | `mare.WebProvenanceInfo` |  |  |
 | `ready` | `boolean` | はい |  |
 | `requires_remote_admin` | `boolean` | はい |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` | はい |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | はい |  |
 | `scope` | `"session" \| "host"` | はい |  |
 | `slot` | `string` | はい |  |
 | `title` | `string` | はい |  |
@@ -3029,7 +3057,7 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `order` | `integer` |  |  |
 | `panel_id` | `string` | はい |  |
 | `requires_remote_admin` | `boolean` |  |  |
-| `requires_services` | `{ capabilities?: string[], methods?: string[], service: string }[]` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
 | `scope` | `"session" \| "host"` |  |  |
 | `slot` | `string` | はい |  |
 | `title` | `string` | はい |  |
@@ -3231,6 +3259,17 @@ An event stream is incomplete and this connection will close.
 | `node` | `any` |  |  |
 | `open` | `boolean` | はい |  |
 | `context` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+### `ui.responder_changed`
+
+`ui.responder_changed` notification (mare → host): emitted when an attached UI
+connection loses responder status on a session (for example, superseded by another tab).
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+| `responder` | `boolean` | はい |  |
 
 ### `ui.set_editor`
 

@@ -4535,6 +4535,12 @@
                                     },
                                     "type": "array"
                                   },
+                                  "optional_methods": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
                                   "service": {
                                     "type": "string"
                                   }
@@ -5010,6 +5016,9 @@
         "expected_epoch": {
           "type": "string"
         },
+        "if_unused": {
+          "type": "boolean"
+        },
         "session_id": {
           "type": "string"
         }
@@ -5021,7 +5030,17 @@
     },
     "result": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        },
+        "reason": {
+          "enum": [
+            "in_use"
+          ],
+          "type": "string"
+        }
+      },
       "type": "object"
     }
   },
@@ -11526,6 +11545,7 @@
                 "type": "string"
               },
               "dir": {
+                "description": "Safe logical/relative asset directory label (physical host path is not exposed).",
                 "type": "string"
               },
               "dirty": {
@@ -11622,6 +11642,12 @@
               "icon": {
                 "type": "string"
               },
+              "methods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "order": {
                 "type": "integer"
               },
@@ -11688,6 +11714,12 @@
                       },
                       "type": "array"
                     },
+                    "optional_methods": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "service": {
                       "type": "string"
                     }
@@ -11725,6 +11757,7 @@
               "entry_url",
               "scope",
               "requires_services",
+              "methods",
               "requires_remote_admin",
               "order",
               "ready"
@@ -11854,6 +11887,12 @@
                 "type": "array"
               },
               "methods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "optional_methods": {
                 "items": {
                   "type": "string"
                 },

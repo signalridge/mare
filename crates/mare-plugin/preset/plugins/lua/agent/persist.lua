@@ -302,21 +302,50 @@ return function(D)
 		return "custom"
 	end
 
+	local function project_message(msg, opts)
+		local proj_opts = { schema = "message" }
+		if type(opts) == "table" then
+			if opts.lossy ~= nil then
+				proj_opts.lossy = opts.lossy
+			end
+			if opts.preserve_invalid ~= nil then
+				proj_opts.preserve_invalid = opts.preserve_invalid
+			end
+		end
+		local out, lossy = mare.projection.project(msg, proj_opts)
+		return out, lossy == true
+	end
+
+	local function project_content(value, opts)
+		if type(value) == "table" then
+			return (project_message(value, opts))
+		elseif type(value) == "string" then
+			return (mare.projection.project(value, opts))
+		end
+		return mare.json.array()
+	end
+
+	local function project_messages(messages, opts)
+		if not messages then
+			return nil
+		end
+		local out = mare.json.array()
+		local any_lossy = false
+		for i, msg in ipairs(messages) do
+			local proj, was_lossy = project_message(msg, opts)
+			if was_lossy then
+				any_lossy = true
+			end
+			out[i] = proj
+		end
+		return out, any_lossy
+	end
+
 	local function project_for_persist(msg)
 		if mare.projection.active() then
-			local msg_turn_id = type(msg) == "table" and msg.turn_id or nil
-			local to_project = msg
-			if msg_turn_id ~= nil then
-				to_project = table.copy(msg)
-				to_project.turn_id = nil
-			end
-			local out, lossy = mare.projection.project(to_project, { lossy = true })
+			local out, lossy = project_message(msg, { lossy = true })
 			if lossy and mare.ui and mare.ui.notify then
 				mare.ui.notify("session entry contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
-			end
-			if msg_turn_id ~= nil and type(out) == "table" then
-				out.turn_id = type(msg_turn_id) == "string" and (mare.projection.project(msg_turn_id, { lossy = true }))
-					or msg_turn_id
 			end
 			return out
 		end
@@ -417,6 +446,9 @@ return function(D)
 		append_with_status = append_with_status,
 		persist_message = persist_message,
 		publish_message = publish_message,
+		project_message = project_message,
+		project_messages = project_messages,
+		project_content = project_content,
 		orphans = orphans,
 	}
 end

@@ -7,6 +7,7 @@
 
 ---@class cordis
 ---@field FiberState {PENDING: integer, LOADING: integer, ACTIVE: integer, FAILED: integer, DISPOSED: integer, UNLOADING: integer} Lifecycle states exported by Cordis.
+---@field proto { callable: fun(x: any): boolean }
 local cordis = {}
 
 --- A plugin's context: what `apply(ctx, config)` receives. Services are read as fields

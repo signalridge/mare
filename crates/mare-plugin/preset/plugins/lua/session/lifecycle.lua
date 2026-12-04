@@ -3,7 +3,7 @@
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, cfg, S, disabled, session = D.ctx, D.cfg, D.S, D.disabled, D.session
-	local same_state = require("mare_lib.same_state")
+	local same_state = require("mare_lib").same_state
 	local close_file, reset, changed, add = D.store.close_file, D.store.reset, D.store.changed, D.store.add
 	-- Capture the host binding before plugins can replace the public Lua table field. The opaque
 	-- PolicyUd snapshot bypasses Lua-table parsing when restoring the session baseline.
@@ -542,6 +542,13 @@ return function(D)
 				snapshot.parent_session_id = snapshot_tail.header.parent_session_id
 				snapshot.created_at_ms = snapshot_tail.header.created_at_ms
 			end
+			if
+				snapshot_tail.header
+				and type(snapshot_tail.header.cwd) == "string"
+				and snapshot_tail.header.cwd ~= ""
+			then
+				snapshot.recorded_cwd = snapshot_tail.header.cwd
+			end
 			return snapshot, history
 		end
 		local active = S
@@ -583,7 +590,9 @@ return function(D)
 		-- Verify nothing mutated the outgoing session during target preparation before
 		-- cancelling background subagents, then drain and capture the post-drain revision.
 		D.store.verify_revision(lease, revision)
-		D.store.drain_subagents()
+		if not from_reload then
+			D.store.drain_subagents()
+		end
 		if S.file and S.file:matches_path(S.path) then
 			S.file:flush()
 		end
@@ -633,6 +642,7 @@ return function(D)
 			precomputed_settings = precomputed_settings,
 			usage_stale = usage_stale,
 			restore_ceiling = restore_ceiling,
+			from_reload = from_reload,
 		})
 	end
 	function session.switching(_, _)
@@ -681,12 +691,52 @@ return function(D)
 			end
 		end
 		local can_list = mare.contracts.permitted("session", "list", caller)
+		local function collect_list_pages(base_opts)
+			local last_err
+			for attempt = 1, 2 do
+				local collected, cursor, seen_cursors, stale = {}, nil, {}, false
+				while true do
+					local q = {}
+					for k, v in pairs(base_opts) do
+						q[k] = v
+					end
+					q.limit = 200
+					if cursor ~= nil then
+						q.cursor = cursor
+					end
+					local ok, res = pcall(self.list, self, caller, q)
+					if not ok then
+						local is_stale = (type(res) == "table" and res.code == "stale_session")
+							or tostring(res):find("stale_session", 1, true) ~= nil
+						if attempt < 2 and is_stale then
+							last_err = res
+							stale = true
+							break
+						end
+						error(res, 0)
+					end
+					for _, r in ipairs(type(res) == "table" and type(res.data) == "table" and res.data or {}) do
+						collected[#collected + 1] = r
+					end
+					local next_cur = type(res) == "table" and res.next_cursor or nil
+					if type(next_cur) ~= "string" or next_cur == "" or seen_cursors[next_cur] then
+						return collected
+					end
+					seen_cursors[next_cur] = true
+					cursor = next_cur
+				end
+				if not stale then
+					return collected
+				end
+			end
+			error(last_err or "session view changed; restart pagination", 0)
+		end
 		local list_opts_active = cross_project and { all = true } or {}
 		local list_opts_archived = cross_project and { all = true, archived = true } or { archived = true }
-		local active_res = self:list(caller, list_opts_active)
-		local archived_res = self:list(caller, list_opts_archived)
+		local active_rows = collect_list_pages(list_opts_active)
+		local archived_rows = collect_list_pages(list_opts_archived)
 		local rows, seen_rows = {}, {}
-		for _, batch in ipairs({ active_res and active_res.data or {}, archived_res and archived_res.data or {} }) do
+		for _, batch in ipairs({ active_rows, archived_rows }) do
 			for _, r in ipairs(batch) do
 				if type(r) == "table" and type(r.path) == "string" and r.path ~= "" and not seen_rows[r.path] then
 					seen_rows[r.path] = true

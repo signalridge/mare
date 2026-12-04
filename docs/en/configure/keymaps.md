@@ -319,8 +319,8 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `input` | `Enter` | `input.accept` |  | confirm input |
 | `input` | `Esc` | `input.cancel` |  | cancel input |
 | `transcript` | `/` | `view.search` |  | search |
-| `transcript` | `Alt+←` | `agents.prev` |  | the previous sub-agent |
-| `transcript` | `Alt+→` | `agents.next` |  | the next sub-agent |
+| `transcript` | `Alt+←` | `agents.prev` |  | the previous sub-agent or sibling task |
+| `transcript` | `Alt+→` | `agents.next` |  | the next sub-agent or sibling task |
 | `transcript` | `Alt+↑` | `tasks.parent` |  | return from child session to parent chat |
 | `transcript` | `Alt+X` | `tasks.cancel` |  | cancel the selected or open task |
 | `transcript` | `B` | `view.page_up` |  | scroll up a page |

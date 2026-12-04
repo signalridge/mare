@@ -3,6 +3,20 @@
 use crate::app::*;
 
 impl App {
+    /// Finalize a live block's completion state and flush its streaming Markdown renderer.
+    pub(in crate::app) fn finish_block(b: &mut Block) {
+        b.finished = true;
+        b.ended.get_or_insert_with(Instant::now);
+        if let Some(md) = b.md.as_mut() {
+            md.set_finished(true);
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn block_ended(b: &Block) -> bool {
+        b.ended.is_some()
+    }
+
     pub(in crate::app) fn emit_layout_changed(&self, tasks_budget: Option<usize>) {
         let mut below = serde_json::Map::new();
         below.insert(
@@ -98,12 +112,21 @@ impl App {
             }
             UiCmd::Working { label, detail, background } => match label {
                 Some(l) => {
+                    self.notices.remove_by_id("last-turn-interrupted");
                     let started = self.working.as_ref().map(|w| w.2).unwrap_or_else(mare_tui::render::clock_now);
                     self.working = Some((l, detail, started, background));
                 }
                 None => self.working = None,
             },
-            UiCmd::Notify { text, level, id } => self.push_notice_with_id((text, level, app_now()), id),
+            UiCmd::Notify { text, level, id } => {
+                self.bump_ui_feedback();
+                let id = if id.is_none() && text.contains("last turn was interrupted") {
+                    Some("last-turn-interrupted".to_string())
+                } else {
+                    id
+                };
+                self.push_notice_with_id((text, level, app_now()), id);
+            }
             UiCmd::ThemeChanged => self.reflow.invalidated(app_now()),
             UiCmd::Redraw => {}
             UiCmd::ColorMode(mode) => {
@@ -157,6 +180,10 @@ impl App {
     fn handle_block_cmd(&mut self, cmd: UiCmd) {
         match cmd {
             UiCmd::BlockPush { id, kind, patch } => {
+                self.bump_ui_feedback();
+                if matches!(kind.as_str(), "user" | "assistant" | "turn_end") {
+                    self.notices.remove_by_id("last-turn-interrupted");
+                }
                 let mut b = Block {
                     id,
                     kind,
@@ -208,8 +235,7 @@ impl App {
             }
             UiCmd::BlockFinish { id } => {
                 if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.id == id) {
-                    b.finished = true;
-                    b.ended.get_or_insert_with(Instant::now);
+                    Self::finish_block(b);
                 }
             }
             UiCmd::BlockRemove { id } => {
@@ -221,6 +247,7 @@ impl App {
                 }
             }
             UiCmd::Print { node } => {
+                self.bump_ui_feedback();
                 let id = self.ui.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let has_anim = node.has_animation();
                 self.blocks.push(Block {
@@ -241,6 +268,7 @@ impl App {
                 });
             }
             UiCmd::Clear => {
+                self.bump_ui_feedback();
                 self.clear_count += 1;
                 self.last_key_select = None;
                 if self.select.active() {
@@ -299,6 +327,7 @@ impl App {
                 background,
                 preserve_selection,
             } => {
+                self.bump_ui_feedback();
                 let filter = crate::app::view::modal::normalize_search_text(&filter).to_string();
                 // a search given up front is a search: the first Esc clears it
                 let searching = allow_search && !filter.is_empty();
@@ -460,6 +489,7 @@ impl App {
                 }
             }
             UiCmd::Input { title, placeholder, default, secret, reply, modal_id, approval_subagent_id, background } => {
+                self.bump_ui_feedback();
                 let mut editor = Editor::new();
                 if !default.is_empty() {
                     editor.set_text(&default);
@@ -510,11 +540,20 @@ impl App {
             }
             UiCmd::CancelModal { .. } => {}
             UiCmd::Overlay { title, node, context, cursor } => {
+                self.bump_ui_feedback();
                 self.disarm_quit();
                 if self.select.active() {
                     self.leave_select_mode();
                 }
-                let info = Modal::Info { title, node, scroll: 0, scroll_max: None, context, cursor };
+                let info = Modal::Info {
+                    title,
+                    node,
+                    scroll: 0,
+                    scroll_max: None,
+                    context,
+                    cursor,
+                    render_cache: Default::default(),
+                };
                 if (self.modal.is_none() && self.suspended_approval.is_none())
                     || matches!(self.modal, Some(Modal::Info { .. }))
                 {
@@ -526,6 +565,7 @@ impl App {
                 }
             }
             UiCmd::TranscriptView { id, subagent_id, title, header, footer, node, composer, keys } => {
+                self.bump_ui_feedback();
                 self.last_key_select = None;
                 self.show_plugin_transcript(id, subagent_id, title, header, footer, node, composer, keys)
             }

@@ -3109,3 +3109,80 @@ async fn commands_run_validates_closed_command_input_and_preserves_delivery_and_
     })
     .await
 }
+
+#[tokio::test]
+async fn commands_awaiting_async_is_scoped_strictly_to_active_command_coroutine() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local cmd_co, before_yield, after_yield
+
+            CM:register("yield-probe", {
+                description = "inspect commands:awaiting_async across a yield",
+                run = function()
+                    cmd_co = coroutine.running()
+                    before_yield = CM:awaiting_async()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    after_yield = CM:awaiting_async()
+                    return "done"
+                end,
+            })
+
+            local task = mare.task.spawn(function()
+                return CM:run("/yield-probe")
+            end)
+
+            entered_rx:recv()
+            local other_co = coroutine.running()
+            local other_during_suspend = CM:awaiting_async()
+
+            local spawned_during_suspend
+            local bystander = mare.task.spawn(function()
+                spawned_during_suspend = CM:awaiting_async()
+            end)
+            bystander:wait()
+
+            release_tx:send(true)
+            local run_res = task:wait()
+            local after_complete = CM:awaiting_async()
+
+            return mare.json.encode({
+                same_co_not_nil = cmd_co ~= nil and cmd_co ~= other_co,
+                before_yield = before_yield,
+                after_yield = after_yield,
+                other_during_suspend = other_during_suspend,
+                spawned_during_suspend = spawned_during_suspend,
+                after_complete = after_complete,
+                result = run_res and run_res.result or nil,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let v: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(v["same_co_not_nil"], true, "{v}");
+        assert_eq!(v["before_yield"], true, "awaiting_async must be true before yielding inside CM:run: {v}");
+        assert_eq!(v["after_yield"], true, "awaiting_async must remain true after yielding inside CM:run: {v}");
+        assert_eq!(
+            v["other_during_suspend"], false,
+            "unrelated caller coroutine must observe awaiting_async=false while command is suspended: {v}"
+        );
+        assert_eq!(
+            v["spawned_during_suspend"], false,
+            "spawned concurrent coroutine must observe awaiting_async=false while command is suspended: {v}"
+        );
+        assert_eq!(v["after_complete"], false, "awaiting_async must reset to false after command completion: {v}");
+        assert_eq!(v["result"], "done", "{v}");
+    })
+    .await
+}

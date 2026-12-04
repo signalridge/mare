@@ -1110,3 +1110,118 @@ async fn repro_324_openai_responses_cyber_policy_classified_as_refusal() {
     })
     .await
 }
+
+/// #753 A-P1-19: `llm.http_error` passes `{ max_bytes = 16384 }` to `resp:text(...)`, bounds
+/// `body`/`raw_message`/`message` at 16,384 bytes even when mocked `text()` ignores opts, flags
+/// `body_truncated`/`json_truncated`, and preserves HTTP status vs non-4xx/5xx `malformed_response`.
+#[tokio::test]
+async fn http_error_bounds_oversize_error_bodies_and_classifies_truncated_json() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let padding = "x".repeat(20_000);
+        let huge_json = format!(r#"{{"error":{{"message":"overflow_detail_{padding}"}}}}"#);
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route("/compat", vec![Resp::status(502, huge_json), Resp::sse(ok_sse)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let wire_msg = stream(&h, "compat/chat-model").await;
+        assert_eq!(
+            wire_msg["stop_reason"], "stop",
+            "HTTP 502 with >16KiB truncated JSON must still retry as server: {wire_msg}"
+        );
+        assert_eq!(server.count("/compat"), 2);
+
+        let report_json: String = eval(
+            &h,
+            r#"
+            local seen_opts
+            local big = '{"error":{"message":"' .. string.rep("z", 20000) .. '"}}'
+            local resp502 = {
+                status = 502,
+                headers = {},
+                text = function(_, opts)
+                    seen_opts = opts
+                    return big:sub(1, opts.max_bytes), true
+                end,
+            }
+            local e502 = LLM:http_error("OpenAI", resp502)
+
+            local resp200 = {
+                status = 200,
+                headers = {},
+                text = function(_, opts)
+                    return big:sub(1, opts.max_bytes), true
+                end,
+            }
+            local e200 = LLM:http_error("OpenAI", resp200)
+
+            -- Legacy/mock resp:text() ignoring opts and returning >16384 bytes still gets capped cleanly.
+            local mock_err = LLM:http_error("Anthropic", {
+                status = 400,
+                headers = { ["request-id"] = "req-long-1" },
+                text = function() return big end,
+            })
+
+            return mare.json.encode({
+                max_bytes = seen_opts and seen_opts.max_bytes,
+                e502 = {
+                    kind = e502.kind,
+                    retryable = e502.retryable,
+                    body_len = #e502.body,
+                    raw_len = #e502.raw_message,
+                    msg_len = #e502.message,
+                    body_truncated = e502.body_truncated,
+                    json_truncated = e502.json_truncated,
+                    data_body_truncated = e502.data and e502.data.body_truncated,
+                    data_json_truncated = e502.data and e502.data.json_truncated,
+                },
+                e200 = {
+                    kind = e200.kind,
+                    retryable = e200.retryable,
+                    json_truncated = e200.json_truncated,
+                },
+                mock = {
+                    kind = mock_err.kind,
+                    body_len = #mock_err.body,
+                    raw_len = #mock_err.raw_message,
+                    msg_len = #mock_err.message,
+                    body_truncated = mock_err.body_truncated,
+                    json_truncated = mock_err.json_truncated,
+                },
+            })
+            "#,
+        )
+        .await;
+        let report: Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(report["max_bytes"], 16384, "{report}");
+        assert_eq!(report["e502"]["kind"], "server", "{report}");
+        assert_eq!(report["e502"]["retryable"], true, "{report}");
+        assert_eq!(report["e502"]["body_truncated"], true, "{report}");
+        assert_eq!(report["e502"]["json_truncated"], true, "{report}");
+        assert_eq!(report["e502"]["data_body_truncated"], true, "{report}");
+        assert_eq!(report["e502"]["data_json_truncated"], true, "{report}");
+        assert!(report["e502"]["body_len"].as_u64().unwrap() <= 16384, "{report}");
+        assert!(report["e502"]["raw_len"].as_u64().unwrap() <= 16384, "{report}");
+        assert!(report["e502"]["msg_len"].as_u64().unwrap() <= 16384, "{report}");
+
+        assert_eq!(report["e200"]["kind"], "malformed_response", "{report}");
+        assert_eq!(report["e200"]["retryable"], false, "{report}");
+        assert_eq!(report["e200"]["json_truncated"], true, "{report}");
+
+        assert_eq!(report["mock"]["kind"], "invalid", "{report}");
+        assert_eq!(report["mock"]["body_truncated"], true, "{report}");
+        assert_eq!(report["mock"]["json_truncated"], true, "{report}");
+        assert!(report["mock"]["body_len"].as_u64().unwrap() <= 16384, "{report}");
+        assert!(report["mock"]["raw_len"].as_u64().unwrap() <= 16384, "{report}");
+        assert!(report["mock"]["msg_len"].as_u64().unwrap() <= 16384, "{report}");
+
+        h.shutdown().await;
+    })
+    .await
+}

@@ -38,7 +38,20 @@ return function(deps)
 
 	-- preview pane for a session row: the index fields at
 	-- once, the end of the conversation read only for the row the user is on (cached)
-	local tail_cache = {}
+	local MAX_TAIL_CACHE = 256
+	local tail_cache, tail_cache_order = {}, {}
+	local function set_tail_cache(path, entry)
+		if tail_cache[path] == nil then
+			tail_cache_order[#tail_cache_order + 1] = path
+		end
+		tail_cache[path] = entry
+		while #tail_cache_order > MAX_TAIL_CACHE do
+			local oldest = table.remove(tail_cache_order, 1)
+			if oldest and oldest ~= path then
+				tail_cache[oldest] = nil
+			end
+		end
+	end
 	local function session_preview(s, with_tail, short)
 		local meta = function(k, v)
 			return ui.Line({ ui.Span(("%-9s"):format(k)):hl("MareDim"), ui.Span(tostring(v or "")) })
@@ -65,14 +78,17 @@ return function(deps)
 				if m and (own_prompt(m) or m.role == "assistant") then
 					local t = msg_text(m)
 					if t ~= "" then
-						tail[#tail + 1] = { role = m.role, text = t }
+						tail[#tail + 1] = {
+							role = m.role,
+							text = mare.text.trunc_width((t:gsub("%s+", " ")), 200),
+						}
 					end
 				end
 			end
 			while #tail > 6 do
 				table.remove(tail, 1)
 			end
-			tail_cache[s.path] = tail
+			set_tail_cache(s.path, tail)
 		end
 		if tail and #tail > 0 then
 			items[#items + 1] = ui.Gap(1)
@@ -80,7 +96,7 @@ return function(deps)
 				local who = t.role == "user" and "you  " or "mare "
 				items[#items + 1] = ui.Line({
 					ui.Span(who):hl(t.role == "user" and "MareAccent" or "MareDim"),
-					ui.Span(mare.text.trunc_width((t.text:gsub("%s+", " ")), 200)):hl("MareMuted"),
+					ui.Span(t.text):hl("MareMuted"),
 				})
 			end
 		elseif s.preview and s.preview ~= s.title then

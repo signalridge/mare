@@ -290,7 +290,11 @@ impl UserData for AgentHandle {
                 .unwrap_or_else(|_| Err(ChildError::Failed("agent task dropped".into())));
             match result {
                 Ok(v) => json_to_lua(&lua, &v),
-                Err(e) => Err(rt_err(e.to_string())),
+                Err(ChildError::Cancelled) => Err(mlua::Error::external(mare_shared::errors::Coded {
+                    code: "cancelled",
+                    message: "cancelled".into(),
+                })),
+                Err(ChildError::Failed(msg)) => Err(rt_err(msg)),
             }
         });
         reg::sync_method(m, "mare.SubagentHandle", "cancel", |_, this, ()| {
@@ -1350,7 +1354,7 @@ async fn start_prepared(
             }
         }
     }
-    let prompt = spec
+    let mut prompt = spec
         .get("prompt")
         .and_then(|v| v.as_str())
         .map(str::to_string)
@@ -1416,6 +1420,24 @@ async fn start_prepared(
     )?;
     let (parent_policy, config, carried) = apply_inheritance(lua, &mut spec, caller.active_policy)?;
     let (history_model, history_effort) = validate_and_resolve_history_model(lua, &spec, seed.as_ref())?;
+    let inherited_projection = mare_binding::projection::snapshot_for_child(lua)?;
+    let active_projector = mare_shared::wire_projection::active_projector(lua);
+    if let Some(projector) = active_projector.as_ref() {
+        prompt = projector.project_str(&prompt);
+        for key in ["label", "name", "task", "description", "phase", "agent_label", "agent_type", "type", "system"] {
+            if let Some(value) = spec.get_mut(key) {
+                projector.project_json(value);
+            }
+        }
+        if let Some(value) = spec.get_mut("messages") {
+            projector.project_message_json(value);
+        }
+        if let Some(seed_mut) = seed.as_mut() {
+            for message in &mut seed_mut.messages {
+                projector.project_message_json(message);
+            }
+        }
+    }
 
     let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::SESSION_LOG_CAPACITY);
     let (res_tx, res_rx) = watch::channel(None);
@@ -1436,6 +1458,7 @@ async fn start_prepared(
             &cwd,
             &spec,
             seed.as_ref(),
+            active_projector.as_ref(),
         )?),
         _ => None,
     };
@@ -1479,7 +1502,13 @@ async fn start_prepared(
     let agent_id = format!("agent-{child_id}");
     let agent_type = spec.get("agent_type").or_else(|| spec.get("type")).and_then(|v| v.as_str()).map(str::to_string);
     let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
-    let run_id = spec.get("run_id").and_then(|v| v.as_str()).map(str::to_string);
+    let public_name = requested_name
+        .as_deref()
+        .map(|name| active_projector.as_ref().map_or_else(|| name.to_string(), |p| p.project_str(name)));
+    let run_id = spec
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .map(|r| active_projector.as_ref().map_or_else(|| r.to_string(), |p| p.project_str(r)));
     let seq = spec.get("seq").and_then(|v| v.as_u64());
     let mut origin = origin_of(child_id, &session_id, &spec);
     let task = origin.get("task").and_then(|v| v.as_str()).map(str::to_string);
@@ -1489,7 +1518,7 @@ async fn start_prepared(
             subagent_id: session_id.clone(),
             agent_id: agent_id.clone(),
             agent_type: agent_type.clone(),
-            name: requested_name.clone(),
+            name: public_name.clone(),
             label: label.clone(),
             run_id: run_id.clone(),
             seq,
@@ -1519,7 +1548,7 @@ async fn start_prepared(
     let entry_info = AgentInfo {
         subagent_id: session_id.clone(),
         agent_type: agent_type.clone(),
-        name: requested_name.clone(),
+        name: public_name.clone(),
         label: label.clone(),
         run_id: run_id.clone(),
         seq,
@@ -1564,6 +1593,7 @@ async fn start_prepared(
         reservation,
         parent_net_approver,
         parent_snapshot: Some(parent_snapshot),
+        inherited_projection,
         transcript,
         origin,
         shares_rules,
@@ -1581,7 +1611,7 @@ async fn start_prepared(
             session_id: session_id.clone(),
             agent_id,
             agent_type,
-            name: requested_name,
+            name: public_name,
             label,
             run_id,
             seq,
@@ -2843,5 +2873,125 @@ mod tests {
                 let _ = host.shutdown().await;
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn agent_handle_wait_preserves_structured_cancelled_code() {
+        let lua = Lua::new();
+        let make_handle = |id: &str, outcome: Result<serde_json::Value, ChildError>| {
+            let (_ev_tx, ev_rx) = mpsc::channel(1);
+            let (_res_tx, res_rx) = watch::channel(Some(outcome));
+            let (steer_tx, _steer_rx) = mpsc::channel(1);
+            AgentHandle {
+                id: id.to_string(),
+                info: AgentInfo {
+                    subagent_id: id.to_string(),
+                    agent_type: None,
+                    name: None,
+                    label: None,
+                    run_id: None,
+                    seq: None,
+                    task: None,
+                    parent_session_id: None,
+                    status: AgentStatus::Cancelled,
+                    started_at_ms: 0,
+                    ended_at_ms: None,
+                    error: None,
+                    error_kind: None,
+                },
+                events: AsyncMutex::new(ev_rx),
+                result: res_rx,
+                cancel: CancellationToken::new(),
+                cancel_scope: None,
+                inherits_parent_preset: false,
+                steer: steer_tx,
+            }
+        };
+
+        let cancelled_ud = lua.create_userdata(make_handle("c-1", Err(ChildError::Cancelled))).unwrap();
+        let wait_cancelled = lua
+            .load("local h = ... return h:wait()")
+            .call_async::<mlua::Value>(cancelled_ud)
+            .await
+            .expect_err("cancelled wait must error");
+        let coded = match &wait_cancelled {
+            mlua::Error::CallbackError { cause, .. } => {
+                cause.downcast_ref::<mare_shared::errors::Coded>().or_else(|| match cause.as_ref() {
+                    mlua::Error::ExternalError(arc) => arc.downcast_ref::<mare_shared::errors::Coded>(),
+                    _ => None,
+                })
+            }
+            mlua::Error::ExternalError(arc) => arc.downcast_ref::<mare_shared::errors::Coded>(),
+            _ => None,
+        }
+        .expect("cancelled wait error must carry Coded metadata");
+        assert_eq!(coded.code, "cancelled");
+        assert_eq!(coded.message, "cancelled");
+        assert!(wait_cancelled.to_string().contains("cancelled"));
+
+        let failed_ud =
+            lua.create_userdata(make_handle("c-2", Err(ChildError::Failed("provider cancelled".into())))).unwrap();
+        let wait_failed = lua
+            .load("local h = ... return h:wait()")
+            .call_async::<mlua::Value>(failed_ud)
+            .await
+            .expect_err("failed wait must error");
+        let is_coded_cancelled = match &wait_failed {
+            mlua::Error::CallbackError { cause, .. } => match cause.as_ref() {
+                mlua::Error::ExternalError(arc) => {
+                    arc.downcast_ref::<mare_shared::errors::Coded>().is_some_and(|c| c.code == "cancelled")
+                }
+                _ => false,
+            },
+            mlua::Error::ExternalError(arc) => {
+                arc.downcast_ref::<mare_shared::errors::Coded>().is_some_and(|c| c.code == "cancelled")
+            }
+            _ => false,
+        };
+        assert!(!is_coded_cancelled, "ordinary failure mentioning 'cancelled' must not carry code=cancelled");
+    }
+
+    #[test]
+    fn agent_seed_and_spec_messages_preserve_schema_with_role_and_session_secrets() {
+        let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let redact = |s: &str| s.replace("role", "[R_ROLE]").replace("session", "[R_SESS]");
+        let projector = mare_shared::wire_projection::WireProjector::new(
+            active,
+            std::sync::Arc::new(|_| {}),
+            std::sync::Arc::new(redact),
+            std::sync::Arc::new(|b| b.to_vec()),
+            std::sync::Arc::new(|| panic!("unused")),
+        );
+        let mut spec = serde_json::json!({
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "my role in session" },
+                    { "type": "tool_use", "id": "t1", "name": "role", "input": { "role": "admin", "session": "s1" } }
+                ]
+            }]
+        });
+        let mut seed_messages = vec![serde_json::json!({
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "role ok" }]
+        })];
+
+        projector.project_message_json(spec.get_mut("messages").unwrap());
+        for message in &mut seed_messages {
+            projector.project_message_json(message);
+        }
+
+        assert_eq!(spec["messages"][0]["role"], "user");
+        assert_eq!(spec["messages"][0]["content"][0]["type"], "text");
+        assert_eq!(spec["messages"][0]["content"][0]["text"], "my [R_ROLE] in [R_SESS]");
+        assert_eq!(spec["messages"][0]["content"][1]["type"], "tool_use");
+        assert_eq!(spec["messages"][0]["content"][1]["name"], "[R_ROLE]");
+        assert!(spec["messages"][0]["content"][1]["input"].get("role").is_none());
+        assert_eq!(spec["messages"][0]["content"][1]["input"]["[R_ROLE]"], "admin");
+        assert_eq!(spec["messages"][0]["content"][1]["input"]["[R_SESS]"], "s1");
+
+        assert_eq!(seed_messages[0]["role"], "assistant");
+        assert_eq!(seed_messages[0]["content"][0]["type"], "text");
+        assert_eq!(seed_messages[0]["content"][0]["text"], "[R_ROLE] ok");
     }
 }

@@ -120,6 +120,7 @@
 
 | | |
 |---|---|
+| `ctx.commands:awaiting_async()` | Whether the active command handler was invoked by a yieldable caller expecting async completion. |
 | `ctx.commands:get(name)` | Current definition data of command `name` (or alias), or nil if absent. |
 | `ctx.commands:get_match(line)` | Resolve a currently executable slash-command line using the registry parser and aliases; returns `{ name, invoked, args, submits_prompt? }` or nil. |
 | `ctx.commands:list(opts)` | Registered non-alias slash commands, sorted by name (data only, no callbacks). Pass `available = true` to filter to commands executable right now for the active frontend and turn state. |
@@ -537,7 +538,7 @@
 | `ctx.session:switching()` | True while a session switch is preparing or finishing, or after an indeterminate failure. |
 | `ctx.session:trace(session_id)` | Trace ancestor and descendant session lineage under workspace policy. |
 | `ctx.session:trace_item(opts)` | Trace the containing entry and compaction surface for one semantic item. |
-| `ctx.session:transition(spec, opts)` | Orchestrate a clean-context (`new`) or `workspace` session transition. |
+| `ctx.session:transition(spec, opts)` | Orchestrate a clean-context (`new`) session transition. |
 | `ctx.session:unarchive(session_id)` | Restore an archived session (and its child agent sessions) by id, unique prefix, or path. |
 | `ctx.session:update(name, opts)` | Rename the open session (optionally guarded by expected_revision) and return its Session snapshot. |
 
@@ -589,10 +590,22 @@
 
 | | |
 |---|---|
+| `ctx.tasks:active_approval()` | Return the currently active child approval descriptor for this session, or nil (Lua-only). |
+| `ctx.tasks:all()` | Return sanitized task snapshots for all tracked tasks in insertion order (Lua-only). |
+| `ctx.tasks:approval_queue()` | List queued child approval origin descriptors belonging to this session (Lua-only). |
+| `ctx.tasks:by_subagent(subagent_id)` | Return a sanitized task snapshot for `subagent_id`, or nil (Lua-only). |
+| `ctx.tasks:close_view()` | Close the active task/subagent view back to its parent (Lua-only). |
+| `ctx.tasks:counts()` | Count active subagents, waiting tasks, and the active running workflow (Lua-only). |
+| `ctx.tasks:current_view()` | Return metadata about the currently open task/subagent transcript view, or nil (Lua-only). |
 | `ctx.tasks:finish(task_id, status, opts)` | Transition a task to a terminal status idempotently. |
 | `ctx.tasks:get(task_id)` | Get a task by task_id in the current session. |
+| `ctx.tasks:has_workflow_parent(subagent_id)` | Return whether `subagent_id` has a live workflow parent task (Lua-only). |
 | `ctx.tasks:list(opts)` | List tasks in the current session. |
+| `ctx.tasks:on_redraw(cb)` | Subscribe to task store redraw notifications and return a disposer (Lua-only). |
+| `ctx.tasks:open_subagent(subagent_id, opts)` | Open the transcript/inspection view for `subagent_id` (Lua-only). |
+| `ctx.tasks:open_task(task_id, opts)` | Open the transcript/inspection view for `task_id` (Lua-only). |
 | `ctx.tasks:register(opts)` | Register a task owned by the caller; finalized or detached when its effect is disposed. |
+| `ctx.tasks:sync_approvals(asking, pending, request_id)` | Synchronize active and queued approval state from a late-attaching UI tracker (Lua-only). |
 | `ctx.tasks:update(opts)` | Update mutable fields or live progress on an active task. |
 
 ## ctx.terminal
@@ -792,6 +805,14 @@
 | `ctx.workspace:get()` | Return the canonical workspace root, trust state, and workspace directory list. |
 | `ctx.workspace:set_trust(trusted, save)` | Update project trust for this workspace across all active sessions attached to it. |
 
+## ctx:get("update-check")
+
+定義元 `types/mare/services/update-check.gen.lua`.
+
+| | |
+|---|---|
+| `ctx:get("update-check"):check()` | Query the configured release endpoint for a newer mare version; returns `{latest, current, newer, channel?, managed?, command?, manual_hint?, release_url?, policy?}` or `nil, reason`. |
+
 ## mare
 
 定義元 `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `types/mare/profile.lua`.
@@ -960,7 +981,7 @@
 | `mare.fs.resolve(p)` |  |
 | `mare.fs.relative(p)` | `p` without the working directory in front when it lies below it, else `p` as given (Windows: separators, case and `\\?\` folded; canonical forms compared as a fallback). |
 | `mare.fs.read(p, opts)` | Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure. Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file). Active tool execution context policy refusals and malformed arguments raise a Lua error. |
-| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err, kind`. Active tool execution context policy refusals and malformed arguments raise a Lua error. |
+| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash, truncated, truncated_lines}` or `nil, err, kind`. Active tool execution context policy refusals and malformed arguments raise a Lua error. |
 | `mare.fs.write(p, data, opts)` | Write `data` to `p`, returning `true` on success or `nil, err, kind` on failure. Active tool execution context policy refusals and malformed arguments raise a Lua error. `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists (with atomic: hard-linked into place, never clobbers). |
 | `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
 | `mare.fs.resolve_path(path, base)` | Resolve the logical and physical forms of a path, failing if its identity is ambiguous. `case_insensitive` reports best-effort directory/filesystem ASCII case-insensitivity (defaulting to `true` when indeterminate on Windows, and `false` on Unix). |
@@ -1138,7 +1159,7 @@
 | `mare.plugins.doctor()` | `mare doctor` checks: git and its version, the lock, plugin names defined twice. |
 | `mare.plugins.watched()` | Files whose change means "/reload to apply" (init.lua, plugins.json, a trusted .mare/init.lua). |
 | `mare.plugins.set_enabled(name, on, source)` |  |
-| `mare.plugins.fetch_catalog()` |  |
+| `mare.plugins.fetch_catalog(opts)` |  |
 | `mare.plugins.mare_news()` |  |
 | `mare.plugins.ensure_runtime()` | Ensure mare's bundled runtime assets (`mare.paths.runtime`, including `skills/`, `types/`, and `plugins/`) are extracted and up to date for this binary, waiting on the cross-process runtime lock if a background refresh is already in progress. |
 | `mare.plugins.read_resource(path, opts)` | Read a UTF-8 read-only resource from an installed package's `resources/<path>` directory (in load order, or scoped to `opts.package`), falling back to built-in `preset/resources/<path>`. Files ending in `.gz` are transparently gunzipped. Returns `nil` when not found. |
@@ -1172,6 +1193,9 @@
 | `mare.proc.run(opts)` | `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command. |
 | `mare.proc.manager()` | Create an owner-scoped process manager backing `proc.*`. |
 | `mare.proc.start(opts)` | Start a long-running process whose output goes to a bounded ring buffer. `spill` additionally receives the complete output. |
+| `mare.proc.retain_jobs(generation, jobs)` | Retain live `mare.Job` handles in the host Lua VM across a `/reload` of the given generation. |
+| `mare.proc.take_retained_jobs(generation)` | Retrieve and clear `mare.Job` handles retained for `generation`. |
+| `mare.proc.drop_unclaimed_retained_jobs(generation)` | Drop and terminate any retained `mare.Job` handles up to `generation` (or all when omitted) left unclaimed after reload. |
 | `mare.proc.open(url)` |  |
 | `mare.proc.which(name)` | The absolute path of an executable, or nil; starts no process (Neovim `exepath()`). A bare name is looked up in PATH (on Windows with the PATHEXT extensions, so `rg` finds `rg.exe`); a name containing a path separator is a path, relative to the working directory, and is returned only when it is an executable file. Plugins use it to offer a tool only when it is installed. |
 
@@ -1216,7 +1240,7 @@
 | | |
 |---|---|
 | `mare.projection.register(value)` | Register nonempty UTF-8 text; reject active duplicates and overlap with reserved references. Keep the lease alive; GC closes it. Close explicitly in a ctx:effect cleanup and on session switches. |
-| `mare.projection.project(value, opts)` | Copy nested string VALUES, preserving table metatables. Cycles/depth&gt;64 and sensitive/reserved string keys fail closed. Functions/userdata are preserved opaque. Does not rewrite originals. Always returns a fresh copy. Non-UTF-8 string values fail unless opts.lossy (replace with U+FFFD, second result true when replaced) or opts.preserve_invalid (keep the bytes, projecting registered values inside their valid UTF-8 runs); the two are exclusive. Keys must be UTF-8. |
+| `mare.projection.project(value, opts)` | Copy nested string VALUES, preserving table metatables. Cycles/depth&gt;64 and sensitive/reserved string keys fail closed. Functions/userdata are preserved opaque. Does not rewrite originals. Always returns a fresh copy. Non-UTF-8 string values fail unless opts.lossy (replace with U+FFFD, second result true when replaced) or opts.preserve_invalid (keep the bytes, projecting registered values inside their valid UTF-8 runs); the two are exclusive. Keys must be UTF-8. opts.schema ("message" \| "journal_entry") preserves protocol schema keys/enums while still projecting payload strings and validating freeform keys (including registered projected keys). |
 | `mare.projection.restore(value, revision)` | Restore only inside an execution context carrying a native projection_authorization, the approved approval_snapshot and matching projection_version. The capability permits only the exact projected arguments accepted by that human response, once. This is not a plaintext getter outside approved execution. Unknown/revoked/malformed references error. The tools service calls this only inside its approved execution context, after persistence and cancellation checks, then validates the restored arguments again. Custom execution services must implement equivalent approval/sandbox boundaries; this primitive alone grants no permission. |
 | `mare.projection.revision()` |  |
 | `mare.projection.active()` |  |
@@ -1341,6 +1365,7 @@
 | `mare.store.read_attachment(journal, name, max_bytes)` | Read a session attachment constrained to `<session>.attachments/` without following directory or file symlinks, bounded by `max_bytes` and verified against its SHA-256 name. |
 | `mare.store.read(path, opts)` | Read all entries, lock-free, up to the end as of the call; an unterminated final entry (still being written, or torn) never counts. Strict: any other unparseable line is an error ("session file is corrupt"). `lenient = true` (read-only views of a damaged file) skips bad lines and returns how many. Never migrates or rewrites the file. The file is stat'ed (inode, length, mtime) before and after; if it changed it is read once more — `stable = false` means it still changed, so the result may be incomplete. |
 | `mare.store.list(dir)` |  |
+| `mare.store.list_stamp(dirs)` | Stat-only validation stamp covering the open session index and listed directories. |
 | `mare.store.files(path)` | Every file of a session: the session file, its lock file, attachments, snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent). |
 | `mare.store.delete(path)` | Delete a session and everything in `files(path)` under its lock: refused ("session locked by another process" / "already open in this process") while it is open. The index is the caller's: `index_append({session_id = session_id, path = path, deleted = true})` (never rebuild it). |
 | `mare.store.dir(cwd)` |  |

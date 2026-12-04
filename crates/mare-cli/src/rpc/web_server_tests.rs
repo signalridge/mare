@@ -236,14 +236,13 @@ async fn web_route_register_dispatch_conflict_and_session_cleanup() {
             let asset_reg_id = reg_asset_rep["result"]["registration_id"].as_str().unwrap().to_string();
             rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 43, "method": "webserver.list_assets", "params": {} })).await;
             let list_asset_rep = read_reply(&mut cr, 43).await;
-            assert!(
-                list_asset_rep["result"]["data"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|a| a["prefix"] == "/pub"),
-                "{list_asset_rep}"
-            );
+            let pub_asset = list_asset_rep["result"]["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["prefix"] == "/pub")
+                .unwrap_or_else(|| panic!("{list_asset_rep}"));
+            assert_eq!(pub_asset["dir"], "pub-assets", "list_assets must expose safe relative dir: {pub_asset}");
             let asset_hit = raw_http(
                 addr,
                 &format!(
@@ -3386,6 +3385,7 @@ entry = "panels/overview.html"
             };
 
             let rel_a = by_plugin("me/rel-ui");
+            assert_eq!(rel_a["dir"], "dist", "declarative package list_assets must hide physical dir: {rel_a}");
             assert_eq!(rel_a["provenance_status"], "release_verified", "{rel_a}");
             assert_eq!(rel_a["content_hash_status"], "matched", "{rel_a}");
             assert_eq!(rel_a["commit"], rel_head, "{rel_a}");
@@ -4991,6 +4991,173 @@ async fn fallback_recovery_page_and_root_redirect_behavior() {
             let _ = task.await;
             tokio::time::timeout(Duration::from_secs(3), srv.shutdown()).await.unwrap();
             tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn list_panels_splits_optional_methods_for_peer_and_notifies_revocation() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let work = dir.path();
+
+            // Plugin declaring mandatory read `snapshot`, optional peer `inspect`, optional primary `control`.
+            let plugin_dir = work.join(".mare/plugins/ro-panel");
+            let dist_dir = plugin_dir.join("dist/panels");
+            std::fs::create_dir_all(&dist_dir).unwrap();
+            std::fs::write(plugin_dir.join("dist/index.html"), "<html>idx</html>").unwrap();
+            std::fs::write(dist_dir.join("panel.html"), "<html>ro-panel</html>").unwrap();
+            std::fs::write(
+                plugin_dir.join("mare-plugin.toml"),
+                r#"
+name = "ro-panel"
+[web]
+dir = "dist"
+build_manifest = "web-build.json"
+[[web.panels]]
+panel_id = "main"
+title = "RO Panel"
+slot = "sidebar"
+entry = "panels/panel.html"
+scope = "session"
+requires_services = [{ service = "panel_ops", methods = ["snapshot"], optional_methods = ["inspect", "control"] }]
+order = 1
+"#,
+            )
+            .unwrap();
+            std::fs::write(
+                plugin_dir.join("web-build.json"),
+                build_manifest_for_dir("ro-panel", &plugin_dir.join("dist"), None, None),
+            )
+            .unwrap();
+            std::fs::write(
+                plugin_dir.join("init.lua"),
+                r#"
+return {
+    name = "ro-panel",
+    provide = { "panel_ops" },
+    contracts = {
+        panel_ops = {
+            methods = {
+                snapshot = { doc = "read", expose = "both", access = "peer", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object", properties = { ok = { type = "boolean" } } } },
+                inspect = { doc = "inspect", expose = "both", access = "peer", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object", properties = { detail = { type = "boolean" } } } },
+                control = { doc = "write", expose = "both", access = "primary", params = { type = "object", properties = {}, additionalProperties = false }, order = {}, result = { type = "object", properties = { mutated = { type = "boolean" } } } },
+            },
+        },
+    },
+    apply = function(ctx)
+        require("mare_lib").service(ctx, "panel_ops", {
+            snapshot = function() return { ok = true } end,
+            inspect = function() return { detail = true } end,
+            control = function() return { mutated = true } end,
+        })
+    end,
+}
+"#,
+            )
+            .unwrap();
+
+            let cfg = json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false } },
+                "peer": {
+                    "allow": ["webserver.list_panels", "panel_ops.snapshot", "panel_ops.inspect", "panel_ops.control"]
+                }
+            });
+            let opts = HostOptions {
+                cwd: work.to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: cfg,
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            assert!(rt.host.kernel.problems().is_empty(), "problems: {:?}", rt.host.kernel.problems());
+            let rpc = RpcRuntime::new(manager.clone(), opts, rt.host.clone(), Some(sid.clone()), false);
+
+            // Owner sees full methods (`control`, `inspect`, `snapshot`).
+            let (oc, os) = tokio::io::duplex(65536);
+            let (osr, osw) = tokio::io::split(os);
+            let ot = tokio::task::spawn_local(serve_manager(rpc.clone(), osr, osw, true, None, std::future::pending()));
+            let (ocr, mut ocw) = tokio::io::split(oc);
+            let mut ocr = BufReader::new(ocr);
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
+            let _ = read_reply_collecting_notifs(&mut ocr, 1).await;
+            rpc_send(&mut ocw, json!({"jsonrpc":"2.0","id":2,"method":"webserver.list_panels","params":{}})).await;
+            let (o_panels, _) = read_reply_collecting_notifs(&mut ocr, 2).await;
+            let op0 = &o_panels["result"]["data"][0];
+            assert_eq!(op0["ready"], true, "{op0}");
+            assert_eq!(op0["methods"], json!(["panel_ops.control", "panel_ops.inspect", "panel_ops.snapshot"]), "{op0}");
+
+            // Peer sees ready=true, primary `control` omitted (`["panel_ops.inspect", "panel_ops.snapshot"]`).
+            let (pc, ps) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(ps);
+            let pt = tokio::task::spawn_local(super::serve::serve_peer_manager(rpc.clone(), psr, psw, None));
+            let (pcr, mut pcw) = tokio::io::split(pc);
+            let mut pcr = BufReader::new(pcr);
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
+            let _ = read_reply_collecting_notifs(&mut pcr, 1).await;
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":2,"method":"webserver.list_panels","params":{}})).await;
+            let (p_panels, _) = read_reply_collecting_notifs(&mut pcr, 2).await;
+            let pp0 = &p_panels["result"]["data"][0];
+            assert_eq!(pp0["ready"], true, "{pp0}");
+            assert_eq!(pp0["methods"], json!(["panel_ops.inspect", "panel_ops.snapshot"]), "{pp0}");
+
+            // Mid-session capability revocation: revoke `panel_ops.inspect` via `options.set` -> peer notified & method disappears.
+            rpc_send(
+                &mut ocw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "options.set",
+                    "params": { "session_id": sid, "values": { "peer": { "allow": ["webserver.list_panels", "panel_ops.snapshot"] } } }
+                }),
+            )
+            .await;
+            let (o_set, _) = read_reply_collecting_notifs(&mut ocr, 3).await;
+            assert!(o_set["error"].is_null(), "{o_set}");
+
+            let rev_notif = next_notification(&mut pcr, "webserver/panels-changed").await;
+            assert_eq!(rev_notif["params"]["reason"], "services_changed");
+
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":3,"method":"webserver.list_panels","params":{}})).await;
+            let (p_panels2, _) = read_reply_collecting_notifs(&mut pcr, 3).await;
+            let pp2 = &p_panels2["result"]["data"][0];
+            assert_eq!(pp2["ready"], true, "{pp2}");
+            assert_eq!(pp2["methods"], json!(["panel_ops.snapshot"]), "{pp2}");
+
+            // Revoke mandatory `panel_ops.snapshot`: ready flips to false and methods becomes [].
+            rpc_send(
+                &mut ocw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "options.set",
+                    "params": { "session_id": sid, "values": { "peer": { "allow": ["webserver.list_panels"] } } }
+                }),
+            )
+            .await;
+            let (o_set2, _) = read_reply_collecting_notifs(&mut ocr, 4).await;
+            assert!(o_set2["error"].is_null(), "{o_set2}");
+            let _ = next_notification(&mut pcr, "webserver/panels-changed").await;
+            rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":4,"method":"webserver.list_panels","params":{}})).await;
+            let (p_panels3, _) = read_reply_collecting_notifs(&mut pcr, 4).await;
+            let pp3 = &p_panels3["result"]["data"][0];
+            assert_eq!(pp3["ready"], false, "{pp3}");
+            assert_eq!(pp3["methods"], json!([]), "{pp3}");
+            assert!(pp3["unavailable_reason"].is_string(), "{pp3}");
+
+            drop((pcw, pcr, ocw, ocr));
+            let _ = tokio::time::timeout(Duration::from_secs(3), pt).await;
+            let _ = tokio::time::timeout(Duration::from_secs(3), ot).await;
+            tokio::time::timeout(Duration::from_secs(3), manager.shutdown_all()).await.unwrap();
+            drop(guard);
         })
         .await;
 }

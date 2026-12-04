@@ -58,7 +58,9 @@ impl TranscriptState {
     }
 
     fn close(&mut self, id: &str, ok: bool) -> anyhow::Result<()> {
-        self.finish_run(id)?;
+        if ok {
+            self.finish_run(id)?;
+        }
         let mut file = self.file.take().ok_or_else(|| anyhow::anyhow!("child transcript is closed"))?;
         file.append(
             &json!({"type":"state", "state":"closed", "ok":ok,
@@ -88,6 +90,14 @@ pub struct PreparedTranscript {
     seen_ids: HashSet<String>,
 }
 
+#[cfg(test)]
+type AfterFinishCreateOpenHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_FINISH_CREATE_OPEN: std::cell::RefCell<Option<AfterFinishCreateOpenHook>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Transcript {
     pub(crate) fn prepare(
         children_dir: &str,
@@ -95,6 +105,7 @@ impl Transcript {
         cwd: &Path,
         spec: &Json,
         seed: Option<&crate::agent::ForkSeed>,
+        projector: Option<&mare_shared::wire_projection::WireProjector>,
     ) -> mlua::Result<PreparedTranscript> {
         let id = uuid::Uuid::new_v4().to_string();
         let origin = seed
@@ -112,13 +123,69 @@ impl Transcript {
         if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err(rt_err("child run_id must be a single safe name"));
         }
+        let projected_run = match projector {
+            Some(p) => p.project_str(run),
+            None => run.to_owned(),
+        };
+        let needs_hash = |s: &str| s.contains("[[mare-value:") || projector.is_some_and(|p| p.project_str(s) != s);
+        let sha256_hex = |parts: &[&[u8]]| -> String {
+            use sha2::Digest;
+            use std::fmt::Write;
+            let mut hasher = sha2::Sha256::new();
+            for part in parts {
+                hasher.update(part);
+            }
+            let digest = hasher.finalize();
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            hex
+        };
+        let run_digest = |salt: &str| sha256_hex(&[parent.as_bytes(), b"\0", run.as_bytes(), salt.as_bytes()]);
         let seq = match spec.get("seq") {
             None | Some(Json::Null) => 1,
             Some(v) => {
                 v.as_u64().filter(|n| *n <= 999999).ok_or_else(|| rt_err("child seq must be a nonnegative integer"))?
             }
         };
-        let path = Path::new(children_dir).join("agents").join(run).join(format!("{seq:03}-{id}.jsonl"));
+        let seq_str = seq.to_string();
+        let file_digest =
+            || sha256_hex(&[parent.as_bytes(), b"\0", run.as_bytes(), b"\0", seq_str.as_bytes(), b"\0", id.as_bytes()]);
+        let mut dir_run = if needs_hash(run) { format!("run-{}", &run_digest("")[..16]) } else { run.to_owned() };
+        let mut basename = format!("{seq:03}-{id}.jsonl");
+        let rel_path = |dir_run: &str, basename: &str| format!("agents/{dir_run}/{basename}");
+        if needs_hash(&basename)
+            || needs_hash(&format!("{dir_run}/{basename}"))
+            || needs_hash(&rel_path(&dir_run, &basename))
+        {
+            if needs_hash(&basename) {
+                basename = format!("{seq:03}-lbl-{}.jsonl", &file_digest()[..16]);
+                if needs_hash(&basename) {
+                    basename = format!("c-{}.jsonl", &file_digest()[..20]);
+                }
+            }
+            if needs_hash(&rel_path(&dir_run, &basename)) && dir_run == run {
+                dir_run = format!("run-{}", &run_digest("")[..16]);
+            }
+            if needs_hash(&rel_path(&dir_run, &basename)) {
+                basename = format!("c-{}.jsonl", &file_digest()[..20]);
+                if needs_hash(&dir_run)
+                    || needs_hash(&format!("agents/{dir_run}"))
+                    || needs_hash(&rel_path(&dir_run, &basename))
+                {
+                    dir_run = format!("r-{}", &run_digest("\0dir")[..16]);
+                }
+                if needs_hash(&rel_path(&dir_run, &basename)) {
+                    basename = format!("{}.jsonl", &file_digest()[..24]);
+                }
+            }
+        }
+        let rel = rel_path(&dir_run, &basename);
+        if needs_hash(&rel) {
+            return Err(rt_err("PROJECTION_INVALID: child transcript path overlaps registered value"));
+        }
+        let path = Path::new(children_dir).join("agents").join(&dir_run).join(&basename);
         let messages: Option<&[Json]> = seed
             .map(|s| s.messages.as_slice())
             .or_else(|| spec.get("messages").and_then(Json::as_array).map(Vec::as_slice));
@@ -139,14 +206,27 @@ impl Transcript {
         let now = mare_binding::task::now_ms();
         let seed_ids: Vec<_> = messages.into_iter().flatten().map(|_| uuid::Uuid::new_v4().to_string()).collect();
         let completed_ids: Vec<_> = turn_ends.iter().map(|index| seed_ids[index - 1].clone()).collect();
+        let project_opt = |value: Option<&Json>| -> Option<Json> {
+            value.cloned().map(|mut v| {
+                if let Some(p) = projector {
+                    p.project_json_with_keys(&mut v);
+                }
+                v
+            })
+        };
+        let cwd_str = cwd.to_string_lossy();
+        let projected_cwd = match projector {
+            Some(p) => p.project_str(&cwd_str),
+            None => cwd_str.into_owned(),
+        };
         let mut entries = Vec::with_capacity(3 + seed_ids.len());
         entries.push(json!({"type": mare_store::record::CoreRecordType::Session.as_str(), "version":mare_store::CURRENT_VERSION, "session_id":id,
-            "cwd":cwd, "created_at_ms":now as i64, "parent_session_id":parent, "run_id":run, "seq":seq,
-            "label":spec.get("label").or_else(|| spec.get("name")),
+            "cwd":projected_cwd, "created_at_ms":now as i64, "parent_session_id":parent, "run_id":projected_run, "seq":seq,
+            "label":project_opt(spec.get("label").or_else(|| spec.get("name"))),
             "meta":{
-                "type":spec.get("agent_type").or_else(|| spec.get("type")),
-                "phase":spec.get("phase"),
-                "task":spec.get("task").or_else(|| spec.get("description")),
+                "type":project_opt(spec.get("agent_type").or_else(|| spec.get("type"))),
+                "phase":project_opt(spec.get("phase")),
+                "task":project_opt(spec.get("task").or_else(|| spec.get("description"))),
             }}));
         entries.push(json!({"type":"state", "state":"running", "created_at_ms":now as i64}));
         if let Some((source_session_id, source_leaf_entry_id)) = origin {
@@ -160,9 +240,17 @@ impl Transcript {
         if let Some(seed) = seed
             && let Some(model) = seed.source_model.as_deref().filter(|model| !model.is_empty())
         {
-            let mut record = json!({"type":"model", "model":model, "at_entry_id":false});
+            let projected_model = match projector {
+                Some(p) => p.project_str(model),
+                None => model.to_owned(),
+            };
+            let mut record = json!({"type":"model", "model":projected_model, "at_entry_id":false});
             if let Some(effort) = seed.source_effort.as_deref().filter(|effort| !effort.is_empty()) {
-                record["effort"] = effort.into();
+                let projected_effort = match projector {
+                    Some(p) => p.project_str(effort),
+                    None => effort.to_owned(),
+                };
+                record["effort"] = projected_effort.into();
             }
             entries.push(record);
         }
@@ -171,7 +259,11 @@ impl Transcript {
         if let Some(messages) = messages {
             for (message, msg_id) in messages.iter().zip(seed_ids) {
                 seen_ids.insert(msg_id.clone());
-                entries.push(message_entry(&msg_id, &last, message.clone()));
+                let mut msg = message.clone();
+                if let Some(p) = projector {
+                    p.project_message_json(&mut msg);
+                }
+                entries.push(message_entry(&msg_id, &last, msg));
                 last = Some(msg_id);
             }
         }
@@ -190,10 +282,15 @@ impl Transcript {
             return Err("child transcript identity collision".to_string());
         }
         let mut file = mare_store::SessionFile::create_new(&path).map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        if let Some(hook) = AFTER_FINISH_CREATE_OPEN.with(|h| h.borrow_mut().take()) {
+            hook(&path);
+        }
         if let Err(err) = file.append_batch(&entries, true) {
+            let cleanup = file.remove_if_empty_unwritten();
             drop(file);
-            return match mare_store::delete_session(&path) {
-                Ok(()) => Err(err.to_string()),
+            return match cleanup {
+                Ok(true) | Ok(false) => Err(err.to_string()),
                 Err(cleanup) => Err(format!("{err}; incomplete child {} could not be removed: {cleanup}", id)),
             };
         }
@@ -219,8 +316,9 @@ impl Transcript {
         cwd: &Path,
         spec: &Json,
         seed: Option<&crate::agent::ForkSeed>,
+        projector: Option<&mare_shared::wire_projection::WireProjector>,
     ) -> mlua::Result<Self> {
-        let prepared = Self::prepare(children_dir, parent, cwd, spec, seed)?;
+        let prepared = Self::prepare(children_dir, parent, cwd, spec, seed, projector)?;
         Self::finish_create(prepared).map_err(rt_err)
     }
 
@@ -408,7 +506,15 @@ pub fn install(host: &Host, transcript: Transcript) -> mlua::Result<()> {
                 Value::String(s) => Some(s.to_str()?.to_owned()),
                 _ => anyhow::bail!("child transcript entry id must be a non-empty string"),
             };
-            let message = lua_to_json(&lua, ev.get::<Value>(mare_shared::MESSAGE_KEY)?)?;
+            let mut message = lua_to_json(&lua, ev.get::<Value>(mare_shared::MESSAGE_KEY)?)?;
+            if let Some(p) = mare_shared::wire_projection::active_projector(&lua) {
+                if let Some(ref id) = external_id
+                    && p.project_str(id) != *id
+                {
+                    anyhow::bail!("child transcript entry id cannot contain sensitive values");
+                }
+                p.project_message_json(&mut message);
+            }
             Ok((message, external_id))
         })();
         async move {
@@ -543,7 +649,7 @@ mod tests {
         // Window 1: dropped while paused before `finish_create` -> never creates file.
         let (mut gate1, waiter1) = GateController::new();
         let (done_tx1, done_rx1) = tokio::sync::oneshot::channel();
-        let prep1 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let prep1 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None, None).unwrap();
         let path1 = prep1.path.clone();
         let hook1 = CreateRaceHook {
             before_create: Some(waiter1),
@@ -571,7 +677,7 @@ mod tests {
         // Window 2: dropped after `finish_create` created the file, before publishing `created` -> worker cleans up.
         let (mut gate2, waiter2) = GateController::new();
         let (done_tx2, done_rx2) = tokio::sync::oneshot::channel();
-        let prep2 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let prep2 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None, None).unwrap();
         let path2 = prep2.path.clone();
         let hook2 = CreateRaceHook {
             before_create: None,
@@ -600,7 +706,7 @@ mod tests {
         // Window 3: dropped after `state.created = Some(transcript)` before outer future resumes -> guard Drop cleans up.
         let (mut gate3, waiter3) = GateController::new();
         let (done_tx3, done_rx3) = tokio::sync::oneshot::channel();
-        let prep3 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None).unwrap();
+        let prep3 = Transcript::prepare(root, "parent", dir.path(), &json!({}), None, None).unwrap();
         let path3 = prep3.path.clone();
         let hook3 = CreateRaceHook {
             before_create: None,
@@ -626,7 +732,8 @@ mod tests {
     #[tokio::test]
     async fn discard_unpublished_closes_and_deletes_transcript_and_lock() {
         let dir = TempDir::new("mare-child-transcript-discard-test");
-        let prep = Transcript::prepare(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), None).unwrap();
+        let prep =
+            Transcript::prepare(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), None, None).unwrap();
         let path = prep.path.clone();
         let transcript = Transcript::create_from_prepared_async(prep).await.unwrap();
         assert!(path.exists());
@@ -647,7 +754,8 @@ mod tests {
             source_effort: Some("high".into()),
         };
         let transcript =
-            Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), Some(&seed)).unwrap();
+            Transcript::create(dir.path().to_str().unwrap(), "parent", dir.path(), &json!({}), Some(&seed), None)
+                .unwrap();
         let entries = transcript.inner.state.lock().unwrap().file.as_mut().unwrap().read_snapshot(None).unwrap();
         let (model_index, model) = entries
             .iter()
@@ -672,7 +780,8 @@ mod tests {
                 {"role": "assistant", "content": "two"}
             ]
         });
-        let transcript = Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None).unwrap();
+        let transcript =
+            Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None, None).unwrap();
         assert_eq!(
             transcript.inner.state.lock().unwrap().file.as_ref().unwrap().durable_syncs(),
             1,
@@ -708,5 +817,393 @@ mod tests {
         assert_eq!(reopened[6]["type"], "state");
         assert_eq!(reopened[6]["state"], "closed");
         assert!(reopened[6]["created_at_ms"].is_i64());
+    }
+
+    #[test]
+    fn close_failure_omits_run_end_and_persists_closed_false_state() {
+        let dir = TempDir::new("mare-child-transcript-fail-test");
+        let spec = json!({
+            "run_id": "run-fail",
+            "seq": 1,
+            "name": "worker",
+            "messages": [
+                {"role": "user", "content": "one"}
+            ]
+        });
+        let transcript =
+            Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec, None, None).unwrap();
+        let path = dir.path().join("agents/run-fail").join(format!("001-{}.jsonl", transcript.id));
+        transcript.close(false).unwrap();
+        let reopened = mare_store::read_fork_snapshot(&path, Some(&transcript.id)).unwrap();
+        assert!(
+            !reopened.iter().any(|e| e["kind"] == "agent/run-end"),
+            "failed run close must omit agent/run-end: {reopened:?}"
+        );
+        let last = reopened.last().unwrap();
+        assert_eq!(last["type"], "state");
+        assert_eq!(last["state"], "closed");
+        assert_eq!(last["ok"], false);
+    }
+
+    #[test]
+    fn prepare_projects_user_fields_and_message_keys_without_mutating_schema_or_dir() {
+        let dir = TempDir::new("mare-child-transcript-proj-test");
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let redact = |s: &str| {
+            s.replace("session", "[REDACT_SESS]")
+                .replace("role", "[REDACT_ROLE]")
+                .replace("RUN_SECRET_42", "[REDACT_RUN]")
+                .replace("KEY_SECRET_99", "[REDACT_KEY]")
+                .replace("CWD_SECRET_77", "[REDACT_CWD]")
+                .replace("MODEL_SECRET_88", "[REDACT_MODEL]")
+                .replace("EFFORT_SECRET_99", "[REDACT_EFFORT]")
+        };
+        let projector = mare_shared::wire_projection::WireProjector::new(
+            active,
+            Arc::new(move |v| {
+                if let Some(s) = v.as_str().map(str::to_owned) {
+                    *v = Json::String(redact(&s));
+                }
+            }),
+            Arc::new(redact),
+            Arc::new(move |b| redact(&String::from_utf8_lossy(b)).into_bytes()),
+            Arc::new(|| panic!("byte stream unused")),
+        );
+        let secret_cwd = dir.path().join("CWD_SECRET_77");
+        let spec = json!({
+            "run_id": "RUN_SECRET_42",
+            "seq": 3,
+            "name": "session-worker",
+            "agent_type": "session",
+            "phase": "session",
+            "description": "task session",
+            "messages": [
+                {
+                    "role": "user",
+                    "KEY_SECRET_99": "val-KEY_SECRET_99",
+                    "content": [
+                        { "type": "text", "text": "hello session role" },
+                        { "type": "tool_use", "id": "t1", "name": "role", "input": { "role": "inner-role" } }
+                    ]
+                },
+                {"role": "assistant", "content": "done"}
+            ]
+        });
+        let seed = crate::agent::ForkSeed {
+            source_session_id: "parent-session".into(),
+            source_leaf_entry_id: "leaf-1".into(),
+            messages: spec["messages"].as_array().unwrap().clone(),
+            completed_turn_ends: vec![std::num::NonZeroUsize::new(2).unwrap()],
+            source_model: Some("openai/MODEL_SECRET_88".into()),
+            source_effort: Some("EFFORT_SECRET_99".into()),
+        };
+        let transcript = Transcript::create(
+            dir.path().to_str().unwrap(),
+            "parent-session",
+            &secret_cwd,
+            &spec,
+            Some(&seed),
+            Some(&projector),
+        )
+        .unwrap();
+        let sibling_spec = json!({
+            "run_id": "RUN_SECRET_42",
+            "seq": 4,
+            "name": "sibling-worker",
+        });
+        let sibling = Transcript::create(
+            dir.path().to_str().unwrap(),
+            "parent-session",
+            &secret_cwd,
+            &sibling_spec,
+            None,
+            Some(&projector),
+        )
+        .unwrap();
+
+        let rel = transcript.path().strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        let sib_rel = sibling.path().strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        assert!(!rel.contains("RUN_SECRET_42"), "raw run_id secret leaked into disk path: {rel}");
+        assert!(rel.starts_with("agents/run-"), "expected deterministic run-<hex> directory: {rel}");
+        assert_eq!(
+            transcript.path().parent().unwrap(),
+            sibling.path().parent().unwrap(),
+            "sibling children of the same run_id must share one secret-free directory: {rel} vs {sib_rel}"
+        );
+
+        let disk = std::fs::read_to_string(transcript.path()).unwrap();
+        assert!(!disk.contains("RUN_SECRET_42"), "raw run_id leaked on disk: {disk}");
+        assert!(!disk.contains("KEY_SECRET_99"), "raw message key/value leaked on disk: {disk}");
+        assert!(!disk.contains("CWD_SECRET_77"), "raw cwd leaked on disk: {disk}");
+        assert!(!disk.contains("MODEL_SECRET_88"), "raw source_model leaked on disk: {disk}");
+        assert!(!disk.contains("EFFORT_SECRET_99"), "raw source_effort leaked on disk: {disk}");
+
+        let entries = mare_store::read_fork_snapshot(transcript.path(), Some(&transcript.id)).unwrap();
+        assert_eq!(entries[0]["type"], "session", "header type must stay structural: {:?}", entries[0]);
+        assert_eq!(entries[0]["parent_session_id"], "parent-session");
+        assert_eq!(entries[0]["run_id"], "[REDACT_RUN]");
+        assert!(entries[0]["cwd"].as_str().is_some_and(|s| s.ends_with("[REDACT_CWD]")), "{:?}", entries[0]);
+        assert_eq!(entries[0]["label"], "[REDACT_SESS]-worker");
+        assert_eq!(entries[0]["meta"]["type"], "[REDACT_SESS]");
+        assert_eq!(entries[0]["meta"]["phase"], "[REDACT_SESS]");
+        assert_eq!(entries[0]["meta"]["task"], "task [REDACT_SESS]");
+
+        let model_rec = entries.iter().find(|e| e["type"] == "model").expect("fork model record");
+        assert_eq!(model_rec["model"], "openai/[REDACT_MODEL]");
+        assert_eq!(model_rec["effort"], "[REDACT_EFFORT]");
+
+        let msg0 = entries.iter().find(|e| e["type"] == "message").expect("first message");
+        assert_eq!(msg0["message"]["role"], "user");
+        assert_eq!(msg0["message"]["[REDACT_KEY]"], "val-[REDACT_KEY]");
+        assert!(msg0["message"].get("KEY_SECRET_99").is_none());
+        assert_eq!(msg0["message"]["content"][0]["type"], "text");
+        assert_eq!(msg0["message"]["content"][0]["text"], "hello [REDACT_SESS] [REDACT_ROLE]");
+        assert_eq!(msg0["message"]["content"][1]["type"], "tool_use");
+        assert_eq!(msg0["message"]["content"][1]["name"], "[REDACT_ROLE]");
+        assert_eq!(msg0["message"]["content"][1]["input"]["[REDACT_ROLE]"], "inner-[REDACT_ROLE]");
+        assert!(msg0["message"]["content"][1]["input"].get("role").is_none());
+    }
+
+    #[tokio::test]
+    async fn install_rejects_sensitive_external_entry_id_before_append() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dir = TempDir::new("mare-child-transcript-ext-id-test");
+                let host = crate::Host::new(crate::HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: crate::Mode::Print,
+                    config: json!({}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let transcript =
+                    Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &json!({}), None, None)
+                        .unwrap();
+                let transcript_path = transcript.path().to_path_buf();
+                let transcript_id = transcript.id.clone();
+                install(&host, transcript.clone()).unwrap();
+
+                let session_tbl =
+                    host.service_table(mare_shared::SESSION_SERVICE_NAME).expect("session service table must exist");
+                host.lua().globals().set("test_session", session_tbl).unwrap();
+                host.lua()
+                    .load(r#"_G.KEEP_ENTRY_SECRET = assert(mare.projection.register("ENTRY_SECRET_1"))"#)
+                    .exec()
+                    .unwrap();
+
+                let persist_fn: mlua::Function = host.lua().load("return test_session.persist_message").eval().unwrap();
+                let bad_err = persist_fn
+                    .call_async::<mlua::Value>(
+                        host.lua()
+                            .load(
+                                r#"return {
+                                    entry_id = "ext-ENTRY_SECRET_1-bad",
+                                    message = { role = "user", content = "should not persist" }
+                                }"#,
+                            )
+                            .eval::<mlua::Value>()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    bad_err.contains("child transcript entry id cannot contain sensitive values"),
+                    "unexpected error: {bad_err}"
+                );
+
+                let ok_id_1: String = persist_fn
+                    .call_async(
+                        host.lua()
+                            .load(
+                                r#"return {
+                                    entry_id = "safe-ext-1",
+                                    message = { role = "user", content = "first accepted" }
+                                }"#,
+                            )
+                            .eval::<mlua::Value>()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(ok_id_1, "safe-ext-1");
+
+                let ok_id_2: String = persist_fn
+                    .call_async(
+                        host.lua()
+                            .load(
+                                r#"return {
+                                    entry_id = "safe-ext-2",
+                                    message = { role = "assistant", content = "second accepted" }
+                                }"#,
+                            )
+                            .eval::<mlua::Value>()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(ok_id_2, "safe-ext-2");
+
+                transcript.close_async(true).await.unwrap();
+                let disk = std::fs::read_to_string(&transcript_path).unwrap();
+                assert!(!disk.contains("ENTRY_SECRET_1"), "rejected external entry_id leaked to disk:\n{disk}");
+
+                let entries = mare_store::read_fork_snapshot(&transcript_path, Some(&transcript_id)).unwrap();
+                let messages: Vec<_> = entries.iter().filter(|e| e["type"] == "message").collect();
+                assert_eq!(messages.len(), 2, "only the 2 accepted messages should persist: {messages:?}");
+                assert_eq!(messages[0]["entry_id"], "safe-ext-1");
+                assert!(messages[0]["parent_entry_id"].is_null());
+                assert_eq!(messages[1]["entry_id"], "safe-ext-2");
+                assert_eq!(messages[1]["parent_entry_id"], "safe-ext-1");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[test]
+    fn prepare_checks_complete_relative_path_and_falls_back_or_fails_closed() {
+        let dir = TempDir::new("mare-child-transcript-rel-path-test");
+        let root = dir.path().to_str().unwrap();
+
+        let make_proj = |secrets: &[&str]| {
+            let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let list: Vec<(String, String)> =
+                secrets.iter().enumerate().map(|(i, s)| ((*s).to_string(), format!("[R{i}]"))).collect();
+            let list_str = list.clone();
+            let list_json = list.clone();
+            let list_bytes = list;
+            mare_shared::wire_projection::WireProjector::new(
+                active,
+                Arc::new(move |v| {
+                    if let Some(s) = v.as_str().map(str::to_owned) {
+                        let mut out = s;
+                        for (raw, rep) in &list_json {
+                            out = out.replace(raw, rep);
+                        }
+                        *v = Json::String(out);
+                    }
+                }),
+                Arc::new(move |input| {
+                    let mut out = input.to_owned();
+                    for (raw, rep) in &list_str {
+                        out = out.replace(raw, rep);
+                    }
+                    out
+                }),
+                Arc::new(move |bytes| {
+                    let mut out = String::from_utf8_lossy(bytes).into_owned();
+                    for (raw, rep) in &list_bytes {
+                        out = out.replace(raw, rep);
+                    }
+                    out.into_bytes()
+                }),
+                Arc::new(|| panic!("byte stream unused")),
+            )
+        };
+
+        // 1. Registered secret spanning "agents/<run_id>" hashes dir_run into run-<hex16> deterministically.
+        let p_span = make_proj(&["agents/rel_span_run"]);
+        let spec_span = json!({ "run_id": "rel_span_run", "seq": 1 });
+        let prep1 = Transcript::prepare(root, "parent-1", dir.path(), &spec_span, None, Some(&p_span)).unwrap();
+        let prep2 = Transcript::prepare(root, "parent-1", dir.path(), &spec_span, None, Some(&p_span)).unwrap();
+        let rel1 = prep1.path.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        assert!(!rel1.contains("agents/rel_span_run"), "relative path leaked registered span: {rel1}");
+        assert!(rel1.starts_with("agents/run-"), "expected run-<hex16> fallback: {rel1}");
+        assert_eq!(prep1.path.parent(), prep2.path.parent(), "siblings must share hashed run dir");
+
+        // 2. Secret matching basename prefix "001-" hashes basename instead of leaking it.
+        let p_base = make_proj(&["001-"]);
+        let prep_base = Transcript::prepare(
+            root,
+            "parent-1",
+            dir.path(),
+            &json!({ "run_id": "r_ok", "seq": 1 }),
+            None,
+            Some(&p_base),
+        )
+        .unwrap();
+        let rel_base = prep_base.path.strip_prefix(dir.path()).unwrap().to_string_lossy().into_owned();
+        assert!(!rel_base.contains("001-"), "basename leaked registered prefix: {rel_base}");
+
+        // 3. Exhausting dir_run fallbacks fails closed before create_new.
+        let p_triple = make_proj(&["agents/r_triple", "agents/run-", "agents/r-"]);
+        let err = Transcript::prepare(
+            root,
+            "parent-1",
+            dir.path(),
+            &json!({ "run_id": "r_triple", "seq": 2 }),
+            None,
+            Some(&p_triple),
+        )
+        .err()
+        .expect("exhausted fallbacks must fail closed")
+        .to_string();
+        assert!(err.contains("PROJECTION_INVALID"), "unexpected error: {err}");
+        assert!(!dir.path().join("agents/r_triple").exists());
+
+        // 4. Registering "agents/" fails closed without creating anything on disk.
+        let p_prefix = make_proj(&["agents/"]);
+        let err_prefix = Transcript::prepare(
+            root,
+            "parent-1",
+            dir.path(),
+            &json!({ "run_id": "blocked", "seq": 3 }),
+            None,
+            Some(&p_prefix),
+        )
+        .err()
+        .expect("unresolvable agents/ overlap must fail closed")
+        .to_string();
+        assert!(err_prefix.contains("PROJECTION_INVALID"), "unexpected error: {err_prefix}");
+        assert!(!dir.path().join("agents/blocked").exists());
+    }
+
+    #[test]
+    fn finish_create_cleans_up_rejected_oversized_header_and_preserves_replaced_path() {
+        let dir = TempDir::new("mare-child-transcript-cleanup-test");
+        let root = dir.path().to_str().unwrap();
+
+        // 1. Oversized (>64 KiB) header is rejected before writing; held-handle cleanup removes
+        //    the empty transcript, lock/commit sidecars, and empty run dir without leaving orphans.
+        let oversized_spec = json!({
+            "run_id": "run_big_hdr",
+            "seq": 1,
+            "description": "x".repeat(70 * 1024),
+        });
+        let prep_big = Transcript::prepare(root, "parent-1", dir.path(), &oversized_spec, None, None).unwrap();
+        let big_path = prep_big.path.clone();
+        let err_big = Transcript::finish_create(prep_big).err().expect("70 KiB header must fail");
+        assert!(err_big.contains("65536") || err_big.contains("session.invalid_record"), "{err_big}");
+        assert!(!big_path.exists(), "empty rejected transcript must not remain on disk");
+        assert!(!mare_store::lock_path(&big_path).exists(), "lock sidecar must be removed");
+        assert!(!mare_store::commit_path(&big_path).exists(), "commit sidecar must be removed");
+        assert!(!big_path.parent().unwrap().exists(), "empty run dir must be removed");
+
+        // 2. If another file replaces `path` before append_batch runs, finish_create must NOT fall
+        //    back to pathname deletion and must preserve the replacement file untouched.
+        let prep_rep =
+            Transcript::prepare(root, "parent-1", dir.path(), &json!({ "run_id": "run_rep", "seq": 1 }), None, None)
+                .unwrap();
+        let rep_path = prep_rep.path.clone();
+        AFTER_FINISH_CREATE_OPEN.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(|p| {
+                std::fs::remove_file(p).unwrap();
+                std::fs::write(p, "{\"type\":\"session\",\"version\":3,\"session_id\":\"replacement-id\"}\n").unwrap();
+            }));
+        });
+        let err_rep = Transcript::finish_create(prep_rep).err().expect("replaced file must fail create");
+        assert!(err_rep.contains("identity changed"), "unexpected error: {err_rep}");
+        assert_eq!(
+            std::fs::read_to_string(&rep_path).unwrap(),
+            "{\"type\":\"session\",\"version\":3,\"session_id\":\"replacement-id\"}\n",
+            "replacement file on disk must remain completely intact"
+        );
     }
 }

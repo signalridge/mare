@@ -793,6 +793,8 @@ function M.new_parser(sink, on_error, opts)
 		stop = "stop",
 		text_idx = {},
 		reasoning_text = {},
+		reasoning_part_sep = {},
+		reasoning_items_done = {},
 		message_phases = {},
 		refused = false,
 		error = nil,
@@ -882,9 +884,6 @@ function M.new_parser(sink, on_error, opts)
 	local function emit_text_delta(d)
 		local delta = d.delta
 		if type(delta) ~= "string" or delta == "" then
-			if delta ~= nil then
-				sink({ type = "text_delta", delta = delta })
-			end
 			return
 		end
 		local item_key = canonical_item_key(d.item_id, d.output_index)
@@ -1156,11 +1155,24 @@ function M.new_parser(sink, on_error, opts)
 				need_part_sep = true
 			end
 		elseif t == "response.reasoning_summary_text.delta" or t == "response.reasoning_text.delta" then
-			append_reasoning_text(d.item_id, d.output_index, d.delta)
-			sink({ type = "reasoning_delta", delta = d.delta })
+			local delta = d.delta
+			if type(delta) == "string" and delta ~= "" then
+				local key = canonical_item_key(d.item_id, d.output_index)
+				if not P.reasoning_items_done[key] then
+					if P.reasoning_part_sep[key] then
+						P.reasoning_part_sep[key] = false
+						append_reasoning_text(d.item_id, d.output_index, "\n\n")
+						sink({ type = "reasoning_delta", delta = "\n\n" })
+					end
+					append_reasoning_text(d.item_id, d.output_index, delta)
+					sink({ type = "reasoning_delta", delta = delta })
+				end
+			end
 		elseif t == "response.reasoning_summary_part.done" then
-			append_reasoning_text(d.item_id, d.output_index, "\n\n")
-			sink({ type = "reasoning_delta", delta = "\n\n" })
+			local key = canonical_item_key(d.item_id, d.output_index)
+			if not P.reasoning_items_done[key] and P.reasoning_text[key] ~= nil then
+				P.reasoning_part_sep[key] = true
+			end
 		elseif t == "response.refusal.delta" then
 			P.refused = true
 			emit_text_delta(d)
@@ -1187,6 +1199,9 @@ function M.new_parser(sink, on_error, opts)
 		elseif t == "response.output_item.done" then
 			local item = d.item or {}
 			if item.type == "reasoning" then
+				local key = canonical_item_key(item.id, d.output_index)
+				P.reasoning_items_done[key] = true
+				P.reasoning_part_sep[key] = nil
 				local parts = {}
 				for _, s in ipairs(item.summary or {}) do
 					if type(s) == "table" and type(s.text) == "string" and s.text ~= "" then

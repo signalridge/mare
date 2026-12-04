@@ -70,20 +70,36 @@ local function register_core(ctx, commands, stacks, registry)
 			local text_lines = { "Commands" }
 			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
+			local rows = {}
+			local max_text_w, max_tui_w = 0, 0
 			for _, d in ipairs(entries) do
 				local al = aliases_of(stacks, d.name)
 				local alias_suffix = #al > 0 and ("  (" .. table.concat(al, ", ") .. ")") or ""
 				local args_suffix = (not connected and d.args and d.args ~= "") and (" " .. d.args) or ""
-				text_lines[#text_lines + 1] = ("/%-14s %s%s"):format(
-					d.name .. args_suffix,
-					d.description or "",
-					alias_suffix
-				)
+				local tui_cmd = "/" .. d.name
+				local text_cmd = tui_cmd .. args_suffix
+				max_tui_w = math.max(max_tui_w, mare.text.width(tui_cmd))
+				max_text_w = math.max(max_text_w, mare.text.width(text_cmd))
+				rows[#rows + 1] = {
+					tui_cmd = tui_cmd,
+					text_cmd = text_cmd,
+					desc = d.description or "",
+					alias_suffix = alias_suffix,
+				}
+			end
+			local text_col = math.max(16, max_text_w + 2)
+			local tui_col = math.max(16, max_tui_w + 2)
+			local function pad_col(s, col_w)
+				local w = mare.text.width(s)
+				return s .. string.rep(" ", math.max(2, col_w - w))
+			end
+			for _, row in ipairs(rows) do
+				text_lines[#text_lines + 1] = pad_col(row.text_cmd, text_col) .. row.desc .. row.alias_suffix
 				if connected then
 					lines[#lines + 1] = ui.Line({
-						ui.Span(("/%-14s"):format(d.name)):hl("MareAccent"),
-						ui.Span(d.description or ""):hl("MareMuted"),
-						ui.Span(alias_suffix):hl("MareDim"),
+						ui.Span(pad_col(row.tui_cmd, tui_col)):hl("MareAccent"),
+						ui.Span(row.desc):hl("MareMuted"),
+						ui.Span(row.alias_suffix):hl("MareDim"),
 					})
 				end
 			end
@@ -149,6 +165,7 @@ local function register_core(ctx, commands, stacks, registry)
 	reg("config", {
 		description = "Show options, their values and where each was set",
 		args = "[filter]",
+		auto_execute = true,
 		run = function(args)
 			return require("commands.config")(ctx, args)
 		end,

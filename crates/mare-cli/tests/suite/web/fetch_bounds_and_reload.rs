@@ -159,11 +159,13 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
             r#"
             local tok = mare.task.token()
             local opts = { cancel = function() return tok end }
-            local ok_cl, err_cl = pcall(function() return C.cordis:get('web'):fetch(U_CL, opts) end)
-            local ch = C.cordis:get('web'):fetch(U_CHUNK, opts)
-            local ok_hdr, err_hdr = pcall(function() return C.cordis:get('web'):fetch(U_HDR, opts) end)
-            local ok_body, err_body = pcall(function() return C.cordis:get('web'):fetch(U_BODY, opts) end)
-            return ok_cl, tostring(err_cl), #ch.content, ch.truncated, ok_hdr, tostring(err_hdr), ok_body, tostring(err_body)
+            return mare.exec.run({ tool = "web_fetch" }, function()
+                local ok_cl, err_cl = pcall(function() return C.cordis:get('web'):fetch(U_CL, opts) end)
+                local ch = C.cordis:get('web'):fetch(U_CHUNK, opts)
+                local ok_hdr, err_hdr = pcall(function() return C.cordis:get('web'):fetch(U_HDR, opts) end)
+                local ok_body, err_body = pcall(function() return C.cordis:get('web'):fetch(U_BODY, opts) end)
+                return ok_cl, tostring(err_cl), #ch.content, ch.truncated, ok_hdr, tostring(err_hdr), ok_body, tostring(err_body)
+            end)
             "#,
         )
         .await;
@@ -447,7 +449,15 @@ async fn web_fetch_http_follows_its_options_across_an_rpc_reload() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
     let init = home.path().join("config/init.lua");
-    std::fs::write(&init, "").unwrap();
+    let setup_local = r#"mare.setup({
+  trust_default = "trust",
+  plugins = {
+    permissions = { network = { default = "deny", allow = { "127.0.0.1" }, allow_local = true } },
+    approvals = { policy = "never" },
+  },
+})
+"#;
+    std::fs::write(&init, setup_local).unwrap();
     std::fs::write(
         home.path().join("config/plugins/reload-gate.lua"),
         r#"return { name = "reload-gate", apply = function(ctx)
@@ -464,7 +474,7 @@ end }"#,
     )
     .unwrap();
     let mut cmd = mare_cmd();
-    cmd.args(["--model", "faux/echo", "--yolo", "--rpc"])
+    cmd.args(["--model", "faux/echo", "--permission", "auto", "--approval-policy", "never", "--rpc"])
         .env("MARE_HOME", home.path())
         .env("MARE_TEST_RELOAD_GATE", home.path())
         .stderr(Stdio::null());
@@ -492,7 +502,8 @@ end }"#,
         assert!(r["error"].is_null(), "{text}: {r}");
         assert!(r["result"].is_object(), "{text}: {r}");
     }
-    std::fs::write(&init, r#"mare.plugin("web-fetch-http", { redirect = "manual" })"#).unwrap();
+    std::fs::write(&init, format!("{setup_local}mare.plugin(\"web-fetch-http\", {{ redirect = \"manual\" }})\n"))
+        .unwrap();
     let reload = rpc.call_raw("commands.run", json!({ "line": "/reload" }), |_| json!(null));
     assert!(reload["error"].is_null(), "{reload}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);

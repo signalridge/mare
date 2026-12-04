@@ -1214,14 +1214,23 @@ fn run_iterm2_pty_render_case(
         .pty_pixels(pixel_width, pixel_height)
         .pty(100, 30);
 
+    let captured_caps = std::cell::RefCell::new(None);
     p.wait_raw("probed caps and input box", |bytes| {
-        String::from_utf8_lossy(bytes).contains("╰")
-            && std::fs::read_to_string(&caps_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .is_some_and(|v| v["probed"] == true)
+        if !String::from_utf8_lossy(bytes).contains("╰") {
+            return false;
+        }
+        if let Some(v) = std::fs::read_to_string(&caps_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| v["probed"] == true)
+        {
+            *captured_caps.borrow_mut() = Some(v);
+            true
+        } else {
+            false
+        }
     });
-    let last_caps: Value = serde_json::from_str(&std::fs::read_to_string(&caps_path).unwrap()).unwrap();
+    let last_caps: Value = captured_caps.into_inner().expect("probed caps captured by wait_raw");
 
     p.prompt("go", "OSC 1337 sequence", |text| {
         text.find("\x1b]1337;File=").is_some_and(|start| text[start..].contains('\x07'))
@@ -1296,4 +1305,85 @@ fn iterm2_missing_tty_pixels_falls_back_to_csi_16t() {
         (800, 400),
         [10, 25],
     );
+}
+
+/// Issue #788 + #784 cue: a tall image (max_rows = 200) in a 24-row Kitty terminal clamps its height
+/// and cursor-up count to the visible live viewport above the editor and status line, and draws
+/// a one-line text caption alongside the reserved graphic area.
+#[tokio::test]
+async fn tall_inline_image_clamps_to_viewport_height_preserving_editor_and_status() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pic = dir.path().join("tall-diagram.png");
+        let img = image::RgbaImage::from_pixel(400, 1600, image::Rgba([60, 140, 200, 255]));
+        img.save(&pic).unwrap();
+
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.wait_startup_settled().await;
+        t.vt.dismiss_notices();
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::Kitty);
+        mare_tui::image::set_cell_px(8, 16);
+        let _ = t.vt.output();
+
+        let pic_json = serde_json::to_string(&pic.display().to_string()).unwrap();
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                local id = mare.ui.push("image", {{
+                    node = mare.ui.Lines({{
+                        mare.ui.Line("HEADER_BEFORE_IMAGE"),
+                        mare.ui.image({{ path = {pic_json}, max_cols = 60, max_rows = 200 }}),
+                        mare.ui.Line("FOOTER_AFTER_IMAGE"),
+                    }})
+                }})
+                mare.ui.finish(id)
+                "#
+            ),
+        )
+        .await;
+
+        let mut bytes = Vec::new();
+        let end = Instant::now() + WAIT;
+        loop {
+            t.vt.frame().await;
+            let out = t.vt.output();
+            bytes.extend_from_slice(&out);
+            t.parser.process(&out);
+            let s = String::from_utf8_lossy(&bytes);
+            if s.contains("\x1b_Ga=T,") && t.screen().contains("FOOTER_AFTER_IMAGE") {
+                break;
+            }
+            assert!(Instant::now() < end, "tall image never emitted placement; screen:\n{}", t.screen());
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let raw = String::from_utf8_lossy(&bytes);
+        let screen = t.screen();
+        assert!(screen.contains("Ask mare"), "editor box must stay intact:\n{screen}");
+        assert!(screen.contains("Faux Echo"), "status row must stay intact:\n{screen}");
+        assert!(screen.contains("[image: tall-diagram.png 400×1600]"), "caption cue missing:\n{screen}");
+
+        // Extract every Kitty placement `r=<rows>` and preceding `\x1b[<up>A` move; both must fit inside
+        // the <= 20 rows available above the 4-row editor/status chrome.
+        let mut rest: &str = &raw;
+        while let Some(pos) = rest.find("\x1b_Ga=T,") {
+            let hdr_end = rest[pos..].find(';').map(|i| pos + i).unwrap_or(rest.len());
+            let hdr = &rest[pos..hdr_end];
+            if let Some(r_str) = hdr.split(',').find_map(|f| f.strip_prefix("r=")) {
+                let r_val: usize = r_str.parse().unwrap();
+                assert!(r_val <= 20, "image rows {r_val} exceeded 24-row viewport above chrome: {hdr}");
+            }
+            if let Some(before) = rest[..pos].rsplit("\r\x1b[").next()
+                && let Some((up_s, _)) = before.split_once('A')
+                && let Ok(up) = up_s.parse::<usize>()
+            {
+                assert!(up < 20, "cursor-up {up} exceeded reserved viewport rows: {hdr}");
+            }
+            rest = &rest[hdr_end..];
+        }
+
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        mare_tui::image::set_cell_px(9, 18);
+    })
+    .await
 }

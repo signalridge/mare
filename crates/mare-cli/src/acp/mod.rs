@@ -965,7 +965,7 @@ impl OrchestratorExt for AcpSessionExt {
     }
 }
 
-pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
+pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std::path::PathBuf>) -> Result<i32> {
     if strict_config {
         let warnings = mare_config::env_warnings();
         if !warnings.is_empty() {
@@ -1032,6 +1032,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
         Cancel(String, u64),
         Req(Req),
     }
+    crate::write_startuptime(startuptime.as_deref());
     loop {
         let ev = tokio::select! {
             biased;

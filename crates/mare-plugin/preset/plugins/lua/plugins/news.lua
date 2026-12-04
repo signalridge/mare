@@ -3,7 +3,7 @@
 local M = {}
 
 local function section(text, version)
-	if not text then
+	if type(text) ~= "string" then
 		return nil
 	end
 	local out, on = {}, false
@@ -115,7 +115,15 @@ function M.news()
 				return
 			end
 			if not first and seen.seen[key] ~= nil then
-				local text = type(text_fn) == "function" and text_fn() or text_fn
+				local text
+				if type(text_fn) == "function" then
+					text = text_fn()
+				else
+					text = text_fn
+				end
+				if type(text) ~= "string" then
+					return
+				end
 				local body = section(text, version)
 				if body then
 					pending_shows[#pending_shows + 1] = {

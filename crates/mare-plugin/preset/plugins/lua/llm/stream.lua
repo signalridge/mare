@@ -696,7 +696,7 @@ return function(D)
 					ok, res = false, flush_error
 				end
 
-				res = mare.projection.project(res)
+				res = projection.message(res)
 				-- Preserve usage already returned by a side attempt, even if its empty
 				-- response is subsequently retried or another provider is tried.
 				if (req.purpose or "other") ~= "agent" then
@@ -1218,7 +1218,7 @@ return function(D)
 		request_params.effort = request_params.effort or req.effort
 		req.params = request_params
 		local ok, res, err, kind, failed_usage, failed_subscription = pcall(p.compact, projection.request(req))
-		res, err = mare.projection.project(res), mare.projection.project(err)
+		res, err = projection.message(res), projection.message(err)
 		local compact_usage_meta = explicit_usage_meta
 		local function emit_compact_usage(usage, subscription)
 			if type(usage) == "table" then

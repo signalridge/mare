@@ -240,6 +240,7 @@ mare.options = mare.options
 			default = {
 				enabled = false,
 				auto_install = true,
+				ui_package = "signalridge/mare-web",
 				host = "127.0.0.1",
 				port = 0,
 				trusted_hosts = {},
@@ -253,7 +254,7 @@ mare.options = mare.options
 				ws_pong_timeout_ms = 10000,
 				accept_partial = {},
 			},
-			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }",
+			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }",
 		},
 		border = {
 			type = "string",
@@ -933,6 +934,19 @@ local function merge(dst, src)
 end
 state.merge = merge
 
+local function merge_plugin_opts(dst, src, name)
+	local schema = (name and state.plugin_schemas[name]) or {}
+	merge(dst, src)
+	for k, v in pairs(src) do
+		local entry = schema[k]
+		if entry and (entry.type == "union" or entry.type == "list") then
+			-- a union or a list is one value: replaced, never merged into the old one
+			dst[k] = deepcopy(v)
+		end
+	end
+end
+state.merge_plugin_opts = merge_plugin_opts
+
 -- the sources at `key` and below it
 local function clear_sources(key)
 	for k in pairs(state.sources) do
@@ -965,7 +979,10 @@ local validators = validate_factory(mare, {
 	where = where,
 	in_config_scope = in_config_scope,
 	merge = merge,
+	merge_plugin_opts = merge_plugin_opts,
 	deepcopy = deepcopy,
+	record_leaves = record_leaves,
+	current_layer = current_layer,
 	validate_ui_config = validate_ui_config,
 	validate_working = validate_working,
 	validate_update_check = validate_update_check,
@@ -1096,13 +1113,11 @@ function mare.plugin(name, t)
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
 	local own = C.plugins[name]
-	merge(own, t or {})
+	merge_plugin_opts(own, t or {}, name)
 	local schema = state.plugin_schemas[name] or {}
 	for k, v in pairs(t or {}) do
 		local entry = schema[k]
 		if entry and (entry.type == "union" or entry.type == "list") then
-			-- a union or a list is one value: replaced, never merged into the old one
-			own[k] = deepcopy(v)
 			clear_sources("plugins." .. name .. "." .. k)
 		end
 		record_leaves("plugins." .. name .. "." .. k, v, nil, at)

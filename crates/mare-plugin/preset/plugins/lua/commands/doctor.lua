@@ -113,16 +113,16 @@ return function(ctx)
 				ui.Span(("%-16s "):format(c.name)):hl("MareAccent"),
 				ui.Span(c.detail or ""):hl(c.ok and "MareMuted" or style),
 			}),
-			19
+			{ ui.Span(string.rep(" ", 19)) }
 		)
 	end
 	lines[#lines + 1] = ui.Gap()
-	lines[#lines + 1] = ui.Line({
+	lines[#lines + 1] = ui.Paragraph(ui.Line({
 		ui.Span(
 			(failed == 0 and "All checks passed" or (failed .. " check(s) failed"))
 				.. " · directory permissions and --fix: `mare doctor`"
 		):hl("MareHint"),
-	})
+	}))
 	local node = ui.Lines(lines)
 	if ui.connected and ui.connected() then
 		ui.overlay("Doctor", node)

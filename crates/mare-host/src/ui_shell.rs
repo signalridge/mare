@@ -75,7 +75,6 @@ pub struct UiAttachment {
     pub viewport: Option<UiViewport>,
 }
 
-#[derive(Default)]
 struct Inner {
     attachments: HashMap<ConnId, UiAttachment>,
     viewport_seq: u64,
@@ -85,7 +84,9 @@ struct Inner {
     working: Option<UiWorkingSnapshot>,
     editor_config: Option<UiEditorConfigParams>,
     editor_hint: Option<String>,
-    overlays: BTreeMap<String, UiOverlayParams>,
+    overlay: Option<UiOverlayParams>,
+    overlay_incarnation: String,
+    overlay_seq: u64,
     flags: BTreeMap<String, bool>,
     editor_text: String,
     editor_cursor: usize,
@@ -100,6 +101,38 @@ struct Inner {
     external_editor_owner: Option<ConnId>,
     callback_editor_active: bool,
     mirror_installed: bool,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        let mut inc = uuid::Uuid::new_v4().simple().to_string();
+        inc.truncate(12);
+        Self {
+            attachments: HashMap::new(),
+            viewport_seq: 0,
+            viewport_order: HashMap::new(),
+            widgets: BTreeMap::new(),
+            statuses: BTreeMap::new(),
+            working: None,
+            editor_config: None,
+            editor_hint: None,
+            overlay: None,
+            overlay_incarnation: inc,
+            overlay_seq: 0,
+            flags: BTreeMap::new(),
+            editor_text: String::new(),
+            editor_cursor: 0,
+            editor_shell_mode: false,
+            editor_image_markers: Vec::new(),
+            editor_attachments: Vec::new(),
+            pending_submitted_drafts: HashMap::new(),
+            next_submit_seq: 0,
+            editor_revision: 0,
+            external_editor_owner: None,
+            callback_editor_active: false,
+            mirror_installed: false,
+        }
+    }
 }
 
 impl Inner {
@@ -124,7 +157,7 @@ impl Inner {
             editor_config: self.editor_config.clone(),
             editor_hint: self.editor_hint.clone(),
             editor_state: self.editor_state(session_id),
-            overlays: self.overlays.values().cloned().collect(),
+            overlays: self.overlay.iter().cloned().collect(),
             flags: self.flags.clone(),
         }
     }
@@ -178,6 +211,13 @@ impl UiShellState {
 
     pub fn is_attached(&self, conn_id: ConnId) -> bool {
         self.inner.borrow().attachments.contains_key(&conn_id)
+    }
+
+    /// Return a UI snapshot only if `conn_id` is currently attached, without mutating attachments
+    /// or advancing shared viewport ordering.
+    pub fn snapshot_if_attached(&self, conn_id: ConnId, session_id: Option<&str>) -> Option<UiShellSnapshot> {
+        let guard = self.inner.borrow();
+        guard.attachments.contains_key(&conn_id).then(|| guard.snapshot(session_id))
     }
 
     pub fn is_responder(&self, conn_id: ConnId) -> bool {
@@ -248,7 +288,7 @@ impl UiShellState {
         guard.widgets.clear();
         guard.statuses.clear();
         guard.working = None;
-        guard.overlays.clear();
+        guard.overlay = None;
         guard.flags.clear();
         guard.editor_hint = None;
         guard.pending_submitted_drafts.clear();
@@ -329,13 +369,60 @@ impl UiShellState {
         }
     }
 
-    pub fn set_overlay(&self, params: &UiOverlayParams) {
+    /// Update the single retained overlay slot and assign a monotonic `opening_id` on open.
+    pub fn set_overlay(&self, params: &UiOverlayParams) -> UiOverlayParams {
         let mut guard = self.inner.borrow_mut();
         if !params.open {
-            guard.overlays.remove(&params.title);
-        } else {
-            guard.overlays.insert(params.title.clone(), params.clone());
+            let mut closed = params.clone();
+            if let Some(cur) = guard.overlay.as_ref()
+                && cur.title == params.title
+                && params.opening_id.as_ref().is_none_or(|id| cur.opening_id.as_deref() == Some(id.as_str()))
+            {
+                if closed.opening_id.is_none() {
+                    closed.opening_id = cur.opening_id.clone();
+                }
+                guard.overlay = None;
+            }
+            return closed;
         }
+        guard.overlay_seq = guard.overlay_seq.wrapping_add(1);
+        let mut stored = params.clone();
+        if stored.opening_id.is_none() {
+            stored.opening_id = Some(format!("ov-{}-{}", guard.overlay_incarnation, guard.overlay_seq));
+        }
+        guard.overlay = Some(stored.clone());
+        stored
+    }
+
+    /// Close the retained overlay if present and all provided `title` / `opening_id`
+    /// constraints match. Returns the close notification payload on match.
+    pub fn close_overlay(
+        &self,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        opening_id: Option<&str>,
+    ) -> Option<UiOverlayParams> {
+        let mut guard = self.inner.borrow_mut();
+        let cur = guard.overlay.as_ref()?;
+        if let Some(t) = title
+            && cur.title != t
+        {
+            return None;
+        }
+        if let Some(id) = opening_id
+            && cur.opening_id.as_deref() != Some(id)
+        {
+            return None;
+        }
+        let closed = guard.overlay.take()?;
+        Some(UiOverlayParams {
+            session_id: session_id.map(str::to_owned).or(closed.session_id),
+            title: closed.title,
+            node: None,
+            open: false,
+            context: None,
+            opening_id: closed.opening_id,
+        })
     }
 
     pub fn set_flag(&self, name: &str, value: bool) {
@@ -715,6 +802,7 @@ mod tests {
             node: Some(serde_json::json!({"type":"text","text":"o"})),
             open: true,
             context: None,
+            opening_id: None,
         });
         shell.set_flag("f1", true);
         shell.set_editor_hint("hint");
@@ -785,5 +873,66 @@ mod tests {
         let unclaimed = shell.record_pending_draft("s1".into(), "epoch-1".into(), 5, "stale".into(), vec![], vec![]);
         assert!(shell.expire_unclaimed_draft(&unclaimed));
         assert!(!shell.claim_draft("s1", "epoch-1", &unclaimed));
+    }
+
+    #[test]
+    fn single_overlay_slot_replaces_prior_and_closes_only_when_opening_id_matches() {
+        let shell = UiShellState::new();
+        let help = shell.set_overlay(&UiOverlayParams {
+            session_id: Some("s1".into()),
+            title: "Help".into(),
+            node: Some(serde_json::json!({"type":"text","text":"help"})),
+            open: true,
+            context: None,
+            opening_id: None,
+        });
+        let help_id = help.opening_id.clone().expect("first overlay must assign opening_id");
+
+        // Opening a second overlay replaces the first (single modal slot).
+        let status = shell.set_overlay(&UiOverlayParams {
+            session_id: Some("s1".into()),
+            title: "Status".into(),
+            node: Some(serde_json::json!({"type":"text","text":"status"})),
+            open: true,
+            context: None,
+            opening_id: None,
+        });
+        let status_id = status.opening_id.clone().expect("second overlay must assign opening_id");
+        assert_ne!(help_id, status_id);
+
+        let (_, snap) = shell.attach(
+            UiAttachment { conn_id: ConnId(1), responder: false, takeover: BTreeSet::new(), viewport: None },
+            Some("s1"),
+        );
+        assert_eq!(snap.overlays.len(), 1);
+        assert_eq!(snap.overlays[0].title, "Status");
+        assert_eq!(snap.overlays[0].opening_id.as_deref(), Some(status_id.as_str()));
+
+        // Delayed close for prior Help opening_id or wrong title must not close Status.
+        assert!(shell.close_overlay(Some("s1"), Some("Help"), None).is_none());
+        assert!(shell.close_overlay(Some("s1"), Some("Status"), Some(&help_id)).is_none());
+        assert_eq!(shell.snapshot_if_attached(ConnId(1), Some("s1")).unwrap().overlays.len(), 1);
+
+        // Matching opening_id closes the active slot and returns open=false broadcast params.
+        let closed = shell.close_overlay(Some("s1"), Some("Status"), Some(&status_id)).expect("matching close");
+        assert!(!closed.open);
+        assert_eq!(closed.title, "Status");
+        assert_eq!(closed.opening_id.as_deref(), Some(status_id.as_str()));
+        assert!(shell.snapshot_if_attached(ConnId(1), Some("s1")).unwrap().overlays.is_empty());
+
+        // Separate UiShellState incarnations (e.g. closing and reopening a saved session)
+        // must not collide on initial overlay opening_id values.
+        let reopened_shell = UiShellState::new();
+        let reopened_help = reopened_shell.set_overlay(&UiOverlayParams {
+            session_id: Some("s1".into()),
+            title: "Help".into(),
+            node: Some(serde_json::json!({"type":"text","text":"help"})),
+            open: true,
+            context: None,
+            opening_id: None,
+        });
+        let reopened_help_id = reopened_help.opening_id.expect("reopened overlay must assign opening_id");
+        assert!(reopened_help_id.starts_with("ov-") && reopened_help_id.ends_with("-1"), "{reopened_help_id}");
+        assert_ne!(help_id, reopened_help_id);
     }
 }

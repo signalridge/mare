@@ -159,7 +159,32 @@ impl App {
                     return false;
                 }
                 if self.completion.is_rendered_visible() {
+                    if self.completion_exact_argument_match() {
+                        if self.block_submit_while_pasting() {
+                            return true;
+                        }
+                        self.completion.invalidate();
+                        let act = self.ed().enter();
+                        return self.apply_editor_action(act);
+                    }
                     if self.completion_matches_current_token() {
+                        let verbatim_auto_command = self.completion.popup.as_ref().is_some_and(|c| {
+                            c.items.get(c.selected).is_some_and(|i| {
+                                i.insert.starts_with('/')
+                                    && i.auto_execute
+                                    && i.cursor_offset.is_none()
+                                    && i.consume_trailing.as_deref().is_none_or(str::is_empty)
+                                    && self.ed().raw_text() == i.insert.trim_end()
+                            })
+                        });
+                        if verbatim_auto_command {
+                            if self.block_submit_while_pasting() {
+                                return true;
+                            }
+                            self.completion.invalidate();
+                            let act = self.ed().enter();
+                            return self.apply_editor_action(act);
+                        }
                         if let Some(c) = self.completion.popup.take() {
                             self.completion.invalidate();
                             let auto =
@@ -474,6 +499,9 @@ impl App {
         if self.transcript.is_open() {
             self.disarm_quit();
             if !self.transcript.cancel_typing_search() {
+                if self.transcript.is_plugin_view() {
+                    let _ = self.lua_action("tasks.parent", None);
+                }
                 self.close_transcript();
             }
             return;

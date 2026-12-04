@@ -375,7 +375,7 @@ pub(crate) async fn web_url_cli() -> anyhow::Result<i32> {
 
     if !urls.is_empty() {
         for url in urls {
-            println!("{url}");
+            crate::signals::write_stdout_line(&url)?;
         }
         return Ok(0);
     }

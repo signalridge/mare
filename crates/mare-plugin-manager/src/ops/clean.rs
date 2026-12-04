@@ -4,7 +4,7 @@ use super::find_spec;
 use crate::effective::specs::declared_names;
 use crate::extras::catalog::catalog_dirs;
 use crate::lock::{
-    checkout_contains, checkout_identity_key, checkout_lock, checkout_reference_dirs, lockfile_guard,
+    checkout_contains, checkout_identity_key, checkout_lock, checkout_reference_dir, lockfile_guard,
     other_scope_reference, remove_all_checkout_references_with, same_checkout_dir,
     unregister_checkout_reference_if_unused, write_lock,
 };
@@ -37,6 +37,48 @@ impl PkgOptions {
     pub fn preview_clean(&self, cfg: &serde_json::Value, only: Option<&str>, force: bool, log: Log) -> Result<()> {
         clean_with_options(self, cfg, only, force, true, log)
     }
+}
+
+/// Return local `refs/tags/*` refs that are absent from `refs/remote-tags/origin/*` or differ in OID.
+fn local_only_tag_refs(o: &PkgOptions, dir: &Path) -> Result<Vec<String>> {
+    use std::collections::HashMap;
+    let mut remote_tags: HashMap<String, String> = HashMap::new();
+    if let Ok(remote_out) = o.git(
+        Some(dir),
+        &["for-each-ref", "--format=%(objectname)\t%(refname:lstrip=3)", "--", "refs/remote-tags/origin"],
+    ) {
+        for line in remote_out.lines() {
+            if let Some((oid, name)) = line.split_once('\t')
+                && !oid.is_empty()
+                && !name.is_empty()
+            {
+                remote_tags.insert(name.to_string(), oid.to_string());
+            }
+        }
+    }
+    let local_out =
+        o.git(Some(dir), &["for-each-ref", "--format=%(objectname)\t%(refname:lstrip=2)", "--", "refs/tags"])?;
+    let mut local_only = Vec::new();
+    for line in local_out.lines() {
+        let Some((oid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        if remote_tags.get(name).is_some_and(|remote_oid| remote_oid == oid) {
+            continue;
+        }
+        local_only.push(format!("refs/tags/{name}"));
+    }
+    Ok(local_only)
+}
+
+fn unpushed_branch_or_local_tag_count(o: &PkgOptions, dir: &Path) -> Result<String> {
+    let local_tags = local_only_tag_refs(o, dir)?;
+    let mut args = vec!["rev-list", "--count", "--branches"];
+    for tag in &local_tags {
+        args.push(tag.as_str());
+    }
+    args.extend(["--not", "--remotes", "--"]);
+    o.git(Some(dir), &args)
 }
 
 fn clean_with_options(
@@ -134,8 +176,7 @@ fn clean_with_options(
                             continue;
                         }
                     }
-                    let branch_unpushed =
-                        o.git(Some(&p), &["rev-list", "--count", "--branches", "--tags", "--not", "--remotes"]);
+                    let branch_unpushed = unpushed_branch_or_local_tag_count(o, &p);
                     let head_unpushed = if o.git(Some(&p), &["symbolic-ref", "-q", "HEAD"]).is_err()
                         && crate::repo::checkout::head(o, &p).is_some()
                     {
@@ -162,10 +203,10 @@ fn clean_with_options(
                     log(format!("would remove {}", p.display()));
                 } else {
                     log(format!("removing {}", p.display()));
-                    let pre_delete_refs = checkout_reference_dirs(&p);
+                    let pre_delete_ref = checkout_reference_dir(&p);
                     std::fs::remove_dir_all(&p)?;
                     crate::repo::hash::invalidate_checkout(&p);
-                    remove_all_checkout_references_with(&p, &pre_delete_refs);
+                    remove_all_checkout_references_with(&p, Some(&pre_delete_ref));
                     prune_empty_parents(&p);
                 }
             } else if mare_shared::git::marker_present(&p) {

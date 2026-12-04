@@ -495,7 +495,31 @@ pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
         AppMsg::ClipboardPasteReady { sequence, target, report_error, result } => {
             app.handle_clipboard_paste_ready(sequence, target, report_error, result);
         }
+        AppMsg::CommandOutcome(sent_gen, outcome) => app.handle_command_outcome(sent_gen, outcome),
     }
+}
+
+/// Finalize all remaining live blocks (flushing held streaming Markdown tails) and collect final scrollback lines.
+fn finalize_shutdown_scrollback(app: &mut App) -> Vec<Line> {
+    for b in &mut app.blocks {
+        App::finish_block(b);
+    }
+    app.working = None;
+    let theme = app.theme();
+    let w = app.width;
+    let mut commit: Vec<Line> =
+        mare_tui::capture::take_all().iter().map(|t| mare_shared::ansi::sgr_line(t, theme.fg("dim"))).collect();
+    commit.extend(app.drain_held());
+    while app.committed < app.blocks.len() {
+        let idx = app.committed;
+        let partial = app.blocks[idx].partial;
+        if partial == 0 && (app.committed > 0 || !commit.is_empty()) {
+            commit.push(Line::empty());
+        }
+        commit.extend(app.blocks[idx].render(w, &theme, 0, false, app.show_reasoning, None).into_iter().skip(partial));
+        app.committed += 1;
+    }
+    commit
 }
 
 async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
@@ -504,30 +528,9 @@ async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
         app.close_transcript();
     }
     // final: commit everything still live so the scrollback is complete
-    for b in &mut app.blocks {
-        b.finished = true;
-    }
-    app.working = None;
+    let commit = finalize_shutdown_scrollback(app);
     app.renderer.erase();
-    {
-        let theme = app.theme();
-        let w = app.width;
-        let mut commit: Vec<Line> =
-            mare_tui::capture::take_all().iter().map(|t| mare_shared::ansi::sgr_line(t, theme.fg("dim"))).collect();
-        commit.extend(app.drain_held());
-        while app.committed < app.blocks.len() {
-            if app.committed > 0 {
-                commit.push(Line::empty());
-            }
-            let idx = app.committed;
-            let partial = app.blocks[idx].partial;
-            commit.extend(
-                app.blocks[idx].render(w, &theme, 0, false, app.show_reasoning, None).into_iter().skip(partial),
-            );
-            app.committed += 1;
-        }
-        app.renderer.draw(&commit, &[], None);
-    }
+    app.renderer.draw(&commit, &[], None);
     let _ = host.abort().await;
     let hint = resume_hint(host).await;
     drop(guard);
@@ -802,6 +805,10 @@ pub(crate) async fn step_loop(
             state.dirty = true;
         }
         Some(msg) = app_rx.recv() => {
+            // Drain any UI commands emitted by a slash command before checking `ui_feedback_gen`.
+            while let Ok(c) = ui_rx.try_recv() {
+                app.handle_cmd(c);
+            }
             handle_app_msg(app, msg);
             state.dirty = true;
         }
@@ -994,7 +1001,11 @@ pub async fn run(
     drop(state.askpass);
     drop(state.events.take());
     shutdown(&mut app, &host, guard).await;
-    Ok(0)
+    Ok(resolve_shutdown_code(state.shutdown_code))
+}
+
+fn resolve_shutdown_code(shutdown_code: Option<i32>) -> i32 {
+    shutdown_code.unwrap_or(0)
 }
 
 /// The resume line printed on exit: only for a session that is on disk — nothing for
@@ -1036,6 +1047,14 @@ mod tests {
         assert_eq!(image_hold_select_deadline(false, true, Some(deadline)), None);
         assert_eq!(image_hold_select_deadline(true, false, Some(deadline)), None);
         assert_eq!(image_hold_select_deadline(false, false, None), None);
+    }
+
+    #[test]
+    fn resolve_shutdown_code_preserves_nonzero_and_graceful_zero_exits() {
+        assert_eq!(resolve_shutdown_code(Some(130)), 130);
+        assert_eq!(resolve_shutdown_code(Some(1)), 1);
+        assert_eq!(resolve_shutdown_code(Some(0)), 0);
+        assert_eq!(resolve_shutdown_code(None), 0);
     }
 
     #[tokio::test]
@@ -1208,6 +1227,88 @@ mod tests {
                     expected,
                     "all 200 updates must preserve exact FIFO order"
                 );
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn shutdown_scrollback_flushes_held_partial_inline_backticks_and_table_rows() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let _lock = mare_tui::out::test_lock();
+                let _ = mare_tui::out::capture(true);
+                let dir = tempfile::tempdir().unwrap();
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: serde_json::json!({ "plugins": { "onboarding": { "plugins": false } } }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(ui_tx);
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = mpsc::unbounded_channel();
+                let mut app = Box::new(App::new(host.clone(), ui, app_tx, 80, 24));
+                app.renderer.anchor(0);
+                while let Ok(c) = ui_rx.try_recv() {
+                    app.handle_cmd(c);
+                }
+
+                app.handle_cmd(UiCmd::BlockPush {
+                    id: 1,
+                    kind: "assistant".into(),
+                    patch: mare_shared::ui::BlockPatch {
+                        markdown: Some("Visible prefix and `partial_inline".into()),
+                        ..Default::default()
+                    },
+                });
+                app.handle_cmd(UiCmd::BlockPush {
+                    id: 2,
+                    kind: "assistant".into(),
+                    patch: mare_shared::ui::BlockPatch {
+                        markdown: Some("| ColA | ColB |\n| --- | --- |\n| r1a | r1b |\n| r2a | partial_row".into()),
+                        ..Default::default()
+                    },
+                });
+
+                // Before shutdown, streaming blocks hold unclosed inline backticks and incomplete table rows.
+                let theme = app.theme();
+                let live_1: String = app.blocks[0]
+                    .render(80, &theme, 0, false, false, None)
+                    .iter()
+                    .map(Line::plain)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let live_2: String = app.blocks[1]
+                    .render(80, &theme, 0, false, false, None)
+                    .iter()
+                    .map(Line::plain)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(!live_1.contains("partial_inline"), "streaming render should hold unclosed backtick: {live_1}");
+                assert!(!live_2.contains("partial_row"), "streaming render should hold incomplete table row: {live_2}");
+
+                // Shutdown finalizes every block's Markdown renderer and flushes the held tails into scrollback.
+                let committed: String =
+                    finalize_shutdown_scrollback(&mut app).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+                assert!(
+                    committed.contains("partial_inline"),
+                    "shutdown scrollback must flush trailing partial inline backtick: {committed}"
+                );
+                assert!(
+                    committed.contains("partial_row"),
+                    "shutdown scrollback must flush trailing partial table row: {committed}"
+                );
+                assert!(app.blocks.iter().all(|b| b.finished && App::block_ended(b)));
+                assert_eq!(app.committed, app.blocks.len());
+
                 let _ = host.shutdown().await;
             })
             .await;

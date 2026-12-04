@@ -904,6 +904,10 @@ return function(prims)
 		-- the restarts this reload set off (a dependent of a replaced provider restarts after the
 		-- replace returns) have settled before anything is reported
 		loader():await():await()
+		if type(mare) == "table" and mare.proc and mare.proc.drop_unclaimed_retained_jobs then
+			local gen = prims.reload and prims.reload.generation and prims.reload.generation() or nil
+			pcall(mare.proc.drop_unclaimed_retained_jobs, gen)
+		end
 		-- one dump serves the report (what waits, what failed, what runs)
 		local dump = loader():dump(DUMP_NO_EFFECTS)
 		pending = booted.pending(dump)

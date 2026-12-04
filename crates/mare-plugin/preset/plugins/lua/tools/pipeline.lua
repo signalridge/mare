@@ -5,7 +5,8 @@ return function(D)
 	local protected_call = pcall
 	local projection = require("tools.projection")
 	local result_codes = require("tools.result_codes")
-	local same_state = require("mare_lib").same_state
+	local mare_lib = require("mare_lib")
+	local same_state, clean_error = mare_lib.same_state, mare_lib.clean_error
 	projection.observe(ctx)
 	local clone, coded_failure = D.results.clone, D.results.coded_failure
 	local tools, registry = D.registry.tools, D.registry.registry
@@ -13,6 +14,21 @@ return function(D)
 	local guard = require("tools.pipeline_guard")(D, projection)
 	local call_cwd, definition_current, metadata_current, guarded =
 		guard.call_cwd, guard.definition_current, guard.metadata_current, guard.guarded
+
+	local function log_debug_diagnostic(label, tool_name, detail)
+		local diag = ("%s for %s: %s"):format(label, tostring(tool_name), tostring(detail))
+		if type(mare.projection) == "table" and type(mare.projection.project) == "function" then
+			local ok_p, projected = pcall(mare.projection.project, diag, { preserve_invalid = true })
+			if ok_p and type(projected) == "string" then
+				diag = projected
+			else
+				diag = ("%s (diagnostic suppressed: projection failed)"):format(label)
+			end
+		else
+			diag = ("%s (diagnostic suppressed: projection unavailable)"):format(label)
+		end
+		mare.log("debug", diag)
+	end
 
 	--- execute(call, opts) -> result, frozen_call. The built-in tools service's entry: rewrite,
 	--- policy vote, approval, snapshot re-check, persistence hooks and controlled execution all
@@ -123,7 +139,8 @@ return function(D)
 			if type(refused) == "table" and refused[guard.PROPAGATE] then
 				error(refused.err, 0)
 			end
-			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
+			log_debug_diagnostic("tool guard failed", call and call.name, refused)
+			return { content = "Invalid arguments: " .. clean_error(refused), is_error = true, refused = true }, call
 		end
 		if refused then
 			return refused, frozen or call
@@ -329,7 +346,11 @@ return function(D)
 				local _output_guard <close> = close_output and setmetatable({}, { __close = close_output }) or nil
 				local success, result = protected_call(execute, restored, tctx)
 				if not success then
-					result = coded_failure(result) or { content = tostring(result), is_error = true }
+					local coded = coded_failure(result)
+					if not coded then
+						log_debug_diagnostic("tool execute failed", call.name, result)
+					end
+					result = coded or { content = clean_error(result), is_error = true }
 				elseif type(result) == "string" then
 					result = { content = result }
 				end
@@ -338,10 +359,13 @@ return function(D)
 				-- completion is still recorded.
 				local projected_ok, projected =
 					pcall(mare.projection.project, result or { content = "" }, { preserve_invalid = true })
+				if not projected_ok then
+					log_debug_diagnostic("tool result projection failed", call.name, projected)
+				end
 				result = projected_ok and projected
 					or {
 						content = "Tool result could not be projected; completed effects were not rolled back: "
-							.. tostring(projected),
+							.. clean_error(projected),
 						is_error = true,
 						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
@@ -351,8 +375,11 @@ return function(D)
 				local captured
 				if opts.audience == "program" then
 					local pok, value = pcall(D.results.program, result)
+					if not pok then
+						log_debug_diagnostic("tool program result formatting failed", call.name, value)
+					end
 					captured = pok and value
-						or { content = "Invalid tool program value: " .. tostring(value), is_error = true }
+						or { content = "Invalid tool program value: " .. clean_error(value), is_error = true }
 				end
 				if opts.on_settled then
 					opts.on_settled(clone(frozen), table.copy(info))
@@ -376,9 +403,10 @@ return function(D)
 					route_snapshot = route_snapshot,
 				})
 				if not finished then
+					log_debug_diagnostic("tool postprocessing failed", call.name, display)
 					display = {
 						content = "Tool postprocessing failed; completed effects were not rolled back: "
-							.. tostring(display),
+							.. clean_error(display),
 						is_error = true,
 						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
@@ -440,7 +468,11 @@ return function(D)
 			)
 		end
 		if not ok then
-			res = coded_failure(res) or { content = tostring(res), is_error = true }
+			local coded = coded_failure(res)
+			if not coded then
+				log_debug_diagnostic("tool run failed", call.name, res)
+			end
+			res = coded or { content = clean_error(res), is_error = true }
 		elseif type(res) == "string" then
 			res = { content = res }
 		end

@@ -277,6 +277,12 @@ pub(crate) async fn serve_with_io<R>(
         inflight: Cell::new(0),
         inflight_notify: tokio::sync::Notify::new(),
         principal,
+        owns_process_lifecycle,
+        transport_dropped: Cell::new(false),
+        approvals_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+        ui_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+        replaced_hosts: RefCell::new(std::collections::HashSet::new()),
+        answerer_activation_inflight: Cell::new(0),
         remote_transport,
         peer_pid,
         #[cfg(test)]
@@ -579,7 +585,7 @@ pub(crate) async fn serve_with_io<R>(
                                 trace.finish(&Err(err.clone()), 0);
                                 let _ = c.send(&Message::rpc_error(Some(id.clone()), err));
                             } else if !c.closed.get() {
-                                c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
+                                c.refresh_post_flush_filter_outcome(&mut outcome, &mut activations);
                                 shutdown_ok = is_shutdown && outcome.is_ok();
                                 trace.finish(&outcome, activations.len());
                                 let reply_ok = outcome.is_ok();
@@ -645,6 +651,14 @@ pub(crate) async fn serve_with_io<R>(
     // No more replies can arrive after input EOF or connection loss.
     if conn.output_lost.get() || input_closed {
         conn.closed.set(true);
+    }
+    if !owns_process_lifecycle
+        && (input_closed || conn.output_lost.get())
+        && !conn.shutdown_requested.get()
+        && !conn.shutdown.get()
+        && !signaled
+    {
+        conn.transport_dropped.set(true);
     }
     conn.conn_cancel.cancel();
     conn.cancel_pending(None, "disconnected");

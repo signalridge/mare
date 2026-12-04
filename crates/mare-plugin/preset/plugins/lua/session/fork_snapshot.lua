@@ -180,25 +180,29 @@ return function(D)
 			return path
 		end
 		local ends = collect_run_ends(source)
-		local turns, first = {}, nil
+		local turns, first, first_turn_id = {}, nil, nil
 		for i, entry in ipairs(path) do
 			local message = entry.type == "message" and entry.message
 			if
 				message and (message.turn_aborted or (message.role == "assistant" and message.stop_reason == "error"))
 			then
-				first = nil
+				first, first_turn_id = nil, nil
 			elseif
 				message
 				and message.role == "user"
 				and not message.notification
 				and not message.compaction
-				and (not first or not entry.input_id)
+				and (
+					not first
+					or not entry.input_id
+					or (first_turn_id and message.turn_id and message.turn_id ~= first_turn_id)
+				)
 			then
-				first = i
+				first, first_turn_id = i, message.turn_id
 			end
 			if first and ends[entry.entry_id] then
 				turns[#turns + 1] = { first, i }
-				first = nil
+				first, first_turn_id = nil, nil
 			end
 		end
 		local selected = {}

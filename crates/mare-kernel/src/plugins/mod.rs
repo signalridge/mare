@@ -10,3 +10,6 @@ pub(crate) mod reload;
 pub(crate) mod rows;
 pub(crate) mod stalls;
 pub(crate) mod tree;
+
+#[cfg(test)]
+mod acceptance_tests;

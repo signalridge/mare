@@ -366,7 +366,7 @@ return function(D)
 		end
 	end
 	start()
-	emit_first_launch_notice()
+	ctx:on("ui/prepare", emit_first_launch_notice)
 	ctx:on("session/changed", function()
 		D.reset_session_grants()
 	end)
@@ -510,6 +510,7 @@ return function(D)
 	end)
 
 	ctx:on("app/ready", function()
+		D.shared.refresh()
 		notice_partial()
 		if not mare.ui.connected() or child then
 			return

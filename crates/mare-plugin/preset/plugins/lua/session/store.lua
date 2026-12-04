@@ -382,6 +382,7 @@ return function(D)
 		S.crashed = nil -- the run that wrote this session last ended without a clean close
 		S.parent_session_id = nil
 		S.cwd = nil
+		S.recorded_cwd = nil
 		S.created_at_ms = lib.to_epoch_ms(mare.task.now())
 		S.id = sw.new_session_id()
 		S.generation = mare.crypto.uuid()
@@ -394,9 +395,9 @@ return function(D)
 	end
 
 	--- session/changed {session_id, path, reason}: reason = "resume"|"new"|"fork"
-	local function changed(reason)
+	local function changed(reason, preserve_epoch)
 		S.started = true
-		sw.commit_identity(S.id, true)
+		sw.commit_identity(S.id, not preserve_epoch)
 		ctx.bus:emit("session/changed", { session_id = S.id, path = S.path or S.planned, reason = reason })
 	end
 
@@ -714,26 +715,7 @@ return function(D)
 		local projected = {}
 		local ok_proj, proj_err = pcall(function()
 			for i, entry in ipairs(entries) do
-				local msg_turn_id = type(entry) == "table"
-						and entry.type == "message"
-						and type(entry.message) == "table"
-						and entry.message.turn_id
-					or nil
-				if msg_turn_id ~= nil then
-					local cleaned_entry = table.copy(entry)
-					local cleaned_msg = table.copy(entry.message)
-					cleaned_msg.turn_id = nil
-					cleaned_entry.message = cleaned_msg
-					local out = mare.projection.project(cleaned_entry, { preserve_invalid = true })
-					if type(out) == "table" and type(out.message) == "table" then
-						out.message.turn_id = type(msg_turn_id) == "string"
-								and (mare.projection.project(msg_turn_id, { preserve_invalid = true }))
-							or msg_turn_id
-					end
-					projected[i] = out
-				else
-					projected[i] = mare.projection.project(entry, { preserve_invalid = true })
-				end
+				projected[i] = mare.projection.project(entry, { preserve_invalid = true, schema = "journal_entry" })
 			end
 		end)
 		if not ok_proj then

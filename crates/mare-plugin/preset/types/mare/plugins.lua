@@ -179,8 +179,9 @@ function mare.plugins.watched() end
 ---@return string? err a conflict with an enabled plugin
 function mare.plugins.set_enabled(name, on, source) end
 ---@async
----@return {ok: boolean, log: string[], error?: string}
-function mare.plugins.fetch_catalog() end
+---@param opts? {on_line?: fun(line: string), cancel?: mare.Token} on_line: log lines as they arrive; cancel aborts the fetch
+---@return {ok: boolean, cancelled?: boolean, log: string[], error?: string}
+function mare.plugins.fetch_catalog(opts) end
 ---@return string text mare's NEWS.md
 function mare.plugins.mare_news() end
 --- Ensure mare's bundled runtime assets (`mare.paths.runtime`, including `skills/`, `types/`, and

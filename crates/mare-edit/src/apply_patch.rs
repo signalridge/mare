@@ -948,10 +948,9 @@ pub fn apply_patch(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError
     apply_patch_with_max_bytes(text, cwd, DEFAULT_FILE_MAX_BYTES)
 }
 
-/// Compute and apply all changes with an explicit per-file maximum read size (`max_bytes`).
-pub fn apply_patch_with_max_bytes(text: &str, cwd: &Path, max_bytes: u64) -> Result<Vec<FileChange>, PatchError> {
-    let changes = compute_changes_with_max_bytes(text, cwd, max_bytes)?;
-    for c in &changes {
+/// Apply an already-computed patch plan without re-parsing or re-planning from disk.
+pub fn apply_changes(changes: &[FileChange]) -> Result<(), PatchError> {
+    for c in changes {
         match c.kind {
             ChangeKind::Add => write(&c.path, c.new.as_deref().unwrap_or_default())?,
             ChangeKind::Delete => std::fs::remove_file(&c.path).map_err(|source| PatchError::Io {
@@ -983,6 +982,13 @@ pub fn apply_patch_with_max_bytes(text: &str, cwd: &Path, max_bytes: u64) -> Res
             }
         }
     }
+    Ok(())
+}
+
+/// Compute and apply all changes with an explicit per-file maximum read size (`max_bytes`).
+pub fn apply_patch_with_max_bytes(text: &str, cwd: &Path, max_bytes: u64) -> Result<Vec<FileChange>, PatchError> {
+    let changes = compute_changes_with_max_bytes(text, cwd, max_bytes)?;
+    apply_changes(&changes)?;
     Ok(changes)
 }
 

@@ -24,9 +24,10 @@ local function unchanged(graph)
 			return false
 		end
 		local count = 0
+		local values = saved.values
 		for k, v in next, original do
 			count = count + 1
-			if not rawequal(rawget(saved.values, k), v) then
+			if not rawequal(values[k], v) then
 				return false
 			end
 		end

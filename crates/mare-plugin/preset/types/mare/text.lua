@@ -302,8 +302,10 @@ function mare.projection.register(value) end
 --- Always returns a fresh copy. Non-UTF-8 string values fail unless opts.lossy (replace with
 --- U+FFFD, second result true when replaced) or opts.preserve_invalid (keep the bytes, projecting
 --- registered values inside their valid UTF-8 runs); the two are exclusive. Keys must be UTF-8.
+--- opts.schema ("message" | "journal_entry") preserves protocol schema keys/enums while still
+--- projecting payload strings and validating freeform keys (including registered projected keys).
 ---@param value any
----@param opts? {lossy?: boolean, preserve_invalid?: boolean}
+---@param opts? {lossy?: boolean, preserve_invalid?: boolean, schema?: "message"|"journal_entry"}
 ---@return any projected
 ---@return boolean? lossy
 function mare.projection.project(value, opts) end
@@ -357,18 +359,3 @@ function ProjectionStream:finish() end
 function ProjectionStream:close() end
 ---@return mare.ProjectionStream
 function mare.projection.stream() end
-
----@class mare.json
-local JsonInternal = {}
---- Deep-clone a Lua value through strict JSON value representation without JSON text encode/decode.
----@generic T
----@param v T
----@return T
-function JsonInternal._clone_lossless(v) end
-
----@class mare.text
-local TextInternal = {}
---- Parse patch paths and resolve relative targets literally against cwd (matching `apply_patch`).
----@param patch string
----@return {kind: 'add'|'delete'|'update', path: string, move_to?: string}[]|nil, string|nil
-function TextInternal._patch_paths_resolved(patch) end

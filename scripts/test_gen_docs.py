@@ -44,6 +44,8 @@ class LuaApiPageTests(unittest.TestCase):
             page,
         )
         self.assertIn("## ctx.theme", page)
+        self.assertIn('## ctx:get("update-check")', page)
+        self.assertIn('| `ctx:get("update-check"):check()` |', page)
         self.assertIn("| `ctx:get(name)` |", page)
         self.assertIn("## mare.RegistrationContext", page)
         self.assertIn("| `registration.id` |", page)

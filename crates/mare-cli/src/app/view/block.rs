@@ -50,14 +50,19 @@ impl Block {
         }
         if let Some(m) = p.markdown {
             let mut sm = StreamingMarkdown::with_doc_id(mare_tui::markdown::doc_id_for_block(self.id, 0));
+            sm.set_finished(self.finished);
             sm.set_text(&m);
             self.md = Some(sm);
             self.reasoning_cache = None;
         }
         if let Some(a) = p.append {
-            self.md
-                .get_or_insert_with(|| StreamingMarkdown::with_doc_id(mare_tui::markdown::doc_id_for_block(self.id, 0)))
-                .push(&a);
+            let finished = self.finished;
+            let md = self.md.get_or_insert_with(|| {
+                let mut sm = StreamingMarkdown::with_doc_id(mare_tui::markdown::doc_id_for_block(self.id, 0));
+                sm.set_finished(finished);
+                sm
+            });
+            md.push(&a);
         }
     }
 

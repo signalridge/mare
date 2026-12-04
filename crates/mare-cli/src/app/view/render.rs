@@ -201,29 +201,8 @@ impl App {
         let w = self.width.max(10);
         let frame = self.anim_frame();
 
-        // 0. captured external output: at most 8 lines a frame, above everything else
-        let mut commit = self.take_external_output(&theme);
-        let ext_count = commit.len();
-
-        // 1. commit finished leading blocks & streaming answer into scrollback
-        let committed_before = self.committed;
-        self.commit_finished_blocks(&mut commit, w, &theme, frame);
-        let committed_after = self.committed;
-        let partial_before =
-            (self.committed < self.blocks.len()).then(|| (self.committed, self.blocks[self.committed].partial));
-        let mut stream_rows = self.commit_streaming_block(&mut commit, w, &theme, frame);
-        let partial_held = partial_before
-            .filter(|&(idx, before)| idx < self.blocks.len() && self.blocks[idx].partial > before)
-            .map(|(idx, before)| (idx, before, self.blocks[idx].partial));
-
-        // 1c. `ui/commit-before` may rewrite or append to the lines (held until it answers;
-        //     they stay visible in the live area meanwhile, and commits keep their order)
-        let commit = self.route_commit(commit, ext_count, committed_before, committed_after, partial_held);
-
-        // 2. stacked regions in configured order (`ui.layout`)
-        // notifications: expire old cards (drawn later in overlay z-order)
+        // Prepare expiring notices and clear stale interrupt markers before measuring regions.
         self.notices.prepare(now, self.modal.is_some());
-        // the interrupted work has stopped: the next Ctrl+C is a normal one again
         if self.interrupted.is_some() && !self.stopping() {
             self.interrupted = None;
         }
@@ -231,6 +210,7 @@ impl App {
         let order = self.layout.order.clone();
         let mut completion_list_h = 0usize;
         let mut regions: Vec<RegionLines> = Vec::with_capacity(order.len());
+        let mut live_idx: Option<usize> = None;
         let mut live_stream_end = 0usize;
         let mut below_pre_global_lines: Vec<Line> = Vec::new();
         let mut below_post_mh_owners: Vec<bool> = Vec::new();
@@ -238,12 +218,13 @@ impl App {
         let mut below_tasks_submitted = 0usize;
         let mut below_other_submitted = 0usize;
         let mut below_other_priority_sig: u64 = 0xcbf29ce484222325;
+        // Build chrome regions first so `avail_live_rows` bounds inline image heights cleanly (#788).
         for kind in order {
             let mut lines = Vec::new();
             let mut region_cursor = None;
             match kind {
                 StackRegion::Live => {
-                    live_stream_end = self.append_live_blocks(&mut lines, stream_rows.take(), w, &theme, frame);
+                    live_idx = Some(regions.len());
                 }
                 StackRegion::Working => {
                     if !self.layout.is_hidden(StackRegion::Working) {
@@ -330,11 +311,43 @@ impl App {
             regions.push(RegionLines { kind, lines, cursor: region_cursor });
         }
 
+        let chrome_rows: usize = regions.iter().map(|r| r.lines.len()).sum();
+        let avail_live_rows = max_h.saturating_sub(chrome_rows).max(1);
+        let commit = {
+            let _vp = mare_tui::image::viewport_rows(avail_live_rows);
+            // 0. captured external output: at most 8 lines a frame, above everything else
+            let mut commit = self.take_external_output(&theme);
+            let ext_count = commit.len();
+
+            // 1. commit finished leading blocks & streaming answer into scrollback
+            let committed_before = self.committed;
+            self.commit_finished_blocks(&mut commit, w, &theme, frame);
+            let committed_after = self.committed;
+            let partial_before =
+                (self.committed < self.blocks.len()).then(|| (self.committed, self.blocks[self.committed].partial));
+            let mut stream_rows = self.commit_streaming_block(&mut commit, w, &theme, frame);
+            let partial_held = partial_before
+                .filter(|&(idx, before)| idx < self.blocks.len() && self.blocks[idx].partial > before)
+                .map(|(idx, before)| (idx, before, self.blocks[idx].partial));
+
+            // 1c. `ui/commit-before` may rewrite or append to the lines (held until it answers;
+            //     they stay visible in the live area meanwhile, and commits keep their order)
+            let commit = self.route_commit(commit, ext_count, committed_before, committed_after, partial_held);
+            if let Some(idx) = live_idx {
+                live_stream_end =
+                    self.append_live_blocks(&mut regions[idx].lines, stream_rows.take(), w, &theme, frame);
+            }
+            commit
+        };
+
         // 3. height-insufficient clipping: `live` -> slots -> `working` -> `status` non-`keep`
         //    -> `editor` (keeping at least the cursor row)
         let pre_clip_completion_h =
             regions.iter().find(|r| r.kind == StackRegion::Completion).map_or(0, |r| r.lines.len());
         clip_regions(&mut regions, max_h, &mut live_stream_end, || self.status_line(w, &theme, frame, true));
+        if let Some(idx) = live_idx {
+            mare_tui::image::strip_clipped_raw_images(&mut regions[idx].lines);
+        }
         let mut rendered_list_h = 0usize;
         let mut completion_visible = false;
         if let Some(r) = regions.iter_mut().find(|r| r.kind == StackRegion::Completion && !r.lines.is_empty()) {
@@ -448,6 +461,7 @@ impl App {
         if live.len() > max_h {
             let cut = live.len() - max_h;
             live.drain(..cut);
+            mare_tui::image::strip_clipped_raw_images(&mut live);
             cursor = cursor.map(|(r, c)| (r.saturating_sub(cut), c));
         }
         // select mode: keep what's drawn (the text to copy) and where it sits on screen; the
@@ -507,7 +521,11 @@ impl App {
             if partial == 0 && (idx > 0 || !commit.is_empty()) {
                 commit.push(Line::empty());
             }
-            commit.extend(lines.into_iter().skip(partial));
+            let mut tail: Vec<Line> = lines.into_iter().skip(partial).collect();
+            if partial > 0 {
+                mare_tui::image::strip_clipped_raw_images(&mut tail);
+            }
+            commit.extend(tail);
             // drop streaming caches of committed blocks to save memory
             // scrollback holds the final text; keep only the source (Ctrl+T re-renders on demand)
             if let Some(md) = self.blocks[idx].md.as_mut() {
@@ -1251,6 +1269,7 @@ impl App {
 /// How a select action key is shown, including control characters as `Ctrl+D`.
 fn key_name(c: char) -> String {
     match c {
+        ' ' => mare_shared::bindings::key_label("space"),
         '\t' => mare_shared::bindings::key_label("tab"),
         c if (c as u32) < 0x20 => mare_shared::bindings::key_label(&format!("ctrl+{}", ((c as u8) | 0x60) as char)),
         c => c.to_string(),
@@ -1324,20 +1343,22 @@ fn box_fit_metrics(text: &str, is_first: bool, w: usize, cw: usize) -> (usize, u
     let body_at = |cw: usize| {
         let inner = cw.saturating_sub(4).max(1);
         let mut body = vec![];
-        for part in text.lines().take(4) {
+        for part in text.lines().take(5) {
             body.extend(wrap_line(&Line::raw(expand_tabs(part)), inner));
         }
         body
     };
+    let line_count = text.lines().count().clamp(1, 5);
     let first = text.lines().next().unwrap_or_default();
-    let max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw.saturating_sub(4).max(1)).len().clamp(1, 5);
+    let max_rows =
+        wrap_line(&Line::raw(expand_tabs(first)), cw.saturating_sub(4).max(1)).len().max(line_count).clamp(1, 5);
     let mut card_w = cw;
     let mut body = body_at(cw);
     while body.len() > max_rows && card_w < w {
         card_w = (card_w + 4).min(w);
         body = body_at(card_w);
     }
-    (card_w, max_rows)
+    (card_w, max_rows.max(body.len()).clamp(1, 5))
 }
 
 fn build_notice_card(

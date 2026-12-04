@@ -371,7 +371,7 @@ return function(D)
 				end
 			end
 			-- a connection the server dropped between turns: reconnect once (unless retired)
-			if entry and not pcall(entry.conn.send, entry.conn, text) then
+			if entry and not pcall(entry.conn.send, entry.conn, text, { cancel = cancel }) then
 				local retired_now = disposed
 					or entry.retired
 					or current_gen(key) ~= gen_at_start
@@ -426,11 +426,7 @@ return function(D)
 				cancel = dial_cancel,
 			})
 			pending_dials[dial] = nil
-			if cancel_watcher then
-				cancel_watcher:abort()
-			end
-			_dial_guard:disarm()
-			local cancelled_now = (cancel and cancel:is_cancelled()) or false
+			local cancelled_now = (cancel and cancel:is_cancelled()) or dial_cancel:is_cancelled()
 			if not ok then
 				local retired = disposed or dial.cancelled or current_gen(key) ~= gen_at_start or cancelled_now
 				prune_gen(key)
@@ -460,12 +456,13 @@ return function(D)
 			if can_pool then
 				ws_conns[key] = entry
 			end
-			local sok, serr = pcall(c.send, c, text)
+			local sok, serr = pcall(c.send, c, text, { cancel = dial_cancel })
 			if not sok then
 				local retired_now = disposed
 					or dial.cancelled
 					or entry.retired
 					or current_gen(key) ~= gen_at_start
+					or dial_cancel:is_cancelled()
 					or (cancel and cancel:is_cancelled())
 				setup_entry = nil
 				evict_conn(key, entry, true)
@@ -474,6 +471,10 @@ return function(D)
 				end
 				return nil, tostring(serr)
 			end
+			if cancel_watcher then
+				cancel_watcher:abort()
+			end
+			_dial_guard:disarm()
 		end
 		setup_entry = nil
 		_setup_guard:disarm()

@@ -286,6 +286,39 @@ pub(super) fn merge_child_config(
         .and_then(|v| lua_to_json(lua, v).ok())
         .filter(|v| v.is_object())
         .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(obj) = config.as_object_mut() {
+        // Host-local `mare.status.hook` entries are not config options and are never inherited by children.
+        obj.remove("status_hooks");
+        // Drop top-level state.json runtime keys that are not declared options so they do not re-enter
+        // child `cli` config validation and log `unknown option ... (cli)`.
+        let declared_options = lua.globals().get::<Table>("mare").and_then(|m| m.get::<Table>("options")).ok();
+        let sources = lua
+            .globals()
+            .get::<Table>("mare")
+            .and_then(|m| m.get::<Function>("config_sources"))
+            .and_then(|f| f.call::<Table>(()))
+            .ok();
+        if let Some(sources) = sources {
+            let state_only_keys: Vec<String> = obj
+                .keys()
+                .filter(|key| {
+                    let is_state = sources
+                        .get::<Option<Table>>(key.as_str())
+                        .ok()
+                        .flatten()
+                        .and_then(|s| s.get::<Option<String>>("layer").ok().flatten())
+                        .is_some_and(|l| l == "state");
+                    let is_declared =
+                        declared_options.as_ref().is_some_and(|opts| opts.contains_key(key.as_str()).unwrap_or(false));
+                    is_state && !is_declared
+                })
+                .cloned()
+                .collect();
+            for key in state_only_keys {
+                obj.remove(&key);
+            }
+        }
+    }
     let parent_enabled = string_list(config.get("tools_enabled"));
     let parent_excluded = string_list(config.get("tools_excluded")).unwrap_or_default();
     let parent_disabled = string_list(config.get("tools_disabled")).unwrap_or_default();

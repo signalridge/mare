@@ -16,12 +16,35 @@ pub(crate) fn prune_empty_parents(p: &Path) {
 }
 
 /// A single git status snapshot shared by update, restore, clean, reporting, and hashing.
+#[derive(Clone)]
 pub(crate) struct WorktreeStatus {
     pub modified_or_staged: bool,
     pub untracked: bool,
     pub ignored: bool,
     pub error: Option<String>,
     entries: String,
+}
+
+static WORKTREE_STATUS_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Number of actual `git status` worktree invocations performed in this process.
+#[doc(hidden)]
+pub fn worktree_status_call_count() -> u64 {
+    WORKTREE_STATUS_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn status_cache_key(dir: &Path) -> PathBuf {
+    let resolved = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    for anc in resolved.ancestors() {
+        match mare_shared::git::marker(anc) {
+            mare_shared::git::Marker::Found(git_dir) => {
+                return crate::lock::checkout_identity_key(&git_dir);
+            }
+            mare_shared::git::Marker::Stop => break,
+            mare_shared::git::Marker::Skip => continue,
+        }
+    }
+    crate::lock::checkout_identity_key(dir)
 }
 
 impl WorktreeStatus {
@@ -35,6 +58,7 @@ impl WorktreeStatus {
 }
 
 pub(crate) fn worktree_status(o: &PkgOptions, dir: &Path) -> WorktreeStatus {
+    WORKTREE_STATUS_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (entries, error) = match o.git(Some(dir), &["status", "--porcelain", "--ignored", "--untracked-files=all"]) {
         Ok(entries) => (entries, None),
         Err(err) => (String::new(), Some(format!("{err:#}"))),
@@ -50,6 +74,20 @@ pub(crate) fn worktree_status(o: &PkgOptions, dir: &Path) -> WorktreeStatus {
         }
     }
     state
+}
+
+/// Read-only `worktree_status` query reusing the scoped `IntegrityCache` when active.
+pub(crate) fn cached_worktree_status(o: &PkgOptions, dir: &Path) -> WorktreeStatus {
+    if let Some(cache) = crate::repo::hash::current_integrity_cache() {
+        let key = status_cache_key(dir);
+        if let Some(cached) = cache.get_status(&key) {
+            return cached;
+        }
+        let state = worktree_status(o, dir);
+        cache.set_status(key, state.clone());
+        return state;
+    }
+    worktree_status(o, dir)
 }
 
 /// Flag local work without hiding a failure to inspect the checkout.
@@ -181,6 +219,32 @@ impl PreCheckout {
     }
 }
 
+/// Record every fetched remote tag under `refs/remote-tags/origin/*` so `clean` can distinguish
+/// upstream tags pointing to off-branch commits from local-only tags offline.
+fn mirror_local_tags_to_remote(o: &PkgOptions, dir: &Path) {
+    let Ok(list) =
+        o.git(Some(dir), &["for-each-ref", "--format=%(objectname)\t%(refname:lstrip=2)", "--", "refs/tags"])
+    else {
+        return;
+    };
+    for line in list.lines() {
+        let Some((oid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        if !oid.is_empty() && !name.is_empty() && !name.starts_with('-') {
+            let target = format!("refs/remote-tags/origin/{name}");
+            let _ = o.git(Some(dir), &["update-ref", &target, oid]);
+        }
+    }
+}
+
+fn fetch_remote_tags_mirror(o: &PkgOptions, dir: &Path) {
+    let _ = o.git(
+        Some(dir),
+        &["fetch", "--quiet", "--no-tags", "--prune", "--", "origin", "+refs/tags/*:refs/remote-tags/origin/*"],
+    );
+}
+
 /// Clone into a temporary directory next to the checkout, then rename it into place (lazy.nvim
 /// clones with a `.cloning` marker; Yazi `git.rs` the same idea): an interrupted clone never
 /// looks installed. `core.autocrlf=false`, `--filter=blob:none`, submodules unless
@@ -209,13 +273,36 @@ fn safe_clone(o: &PkgOptions, s: &PackageSpec, dir: &Path) -> Result<()> {
         let _ = std::fs::remove_dir_all(&tmp);
         bail!("{} has an invalid or newly created .git entry; refusing to replace it", dir.display());
     }
-    if dir.exists() {
-        // a leftover without .git (an interrupted older clone): replaced
-        let _ = std::fs::remove_dir_all(dir);
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                let _ = std::fs::remove_dir_all(&tmp);
+                bail!("{} already exists without a .git marker; refusing to replace it", dir.display());
+            }
+            let non_empty = std::fs::read_dir(dir)
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                })?
+                .next()
+                .is_some();
+            if non_empty {
+                let _ = std::fs::remove_dir_all(&tmp);
+                bail!("{} is non-empty without a .git marker; refusing to replace it", dir.display());
+            }
+            std::fs::remove_dir(dir).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&tmp);
+            })?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e.into());
+        }
     }
     std::fs::rename(&tmp, dir).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&tmp);
     })?;
+    mirror_local_tags_to_remote(o, dir);
     Ok(())
 }
 
@@ -260,6 +347,7 @@ pub(crate) fn ensure_clone_at(o: &PkgOptions, s: &PackageSpec, dir: &Path, log: 
         }
         o.git(Some(dir), &["fetch", "--quiet", "--tags", "--force", "--", "origin"])
             .map_err(|e| remote_error(e, &s.url))?;
+        fetch_remote_tags_mirror(o, dir);
         let _ = o.git(Some(dir), &["remote", "set-head", "origin", "--auto"]);
         crate::repo::hash::invalidate_checkout(dir);
         return Ok((dir.to_path_buf(), true));
@@ -363,7 +451,7 @@ pub(crate) fn head(o: &PkgOptions, dir: &Path) -> Option<String> {
 /// Read-only `HEAD` query reusing the scoped `IntegrityCache` when active.
 pub(crate) fn cached_head(o: &PkgOptions, dir: &Path) -> Option<String> {
     if let Some(cache) = crate::repo::hash::current_integrity_cache() {
-        let key = crate::lock::checkout_identity_key(dir);
+        let key = status_cache_key(dir);
         if let Some(cached) = cache.get_head(&key) {
             return cached;
         }
@@ -378,6 +466,7 @@ pub(crate) fn cached_head(o: &PkgOptions, dir: &Path) -> Option<String> {
 /// cancellation still stops the operation.
 pub(crate) fn fetch(o: &PkgOptions, dir: &Path) -> Result<()> {
     let _ = o.git(Some(dir), &["fetch", "--quiet", "--tags", "--", "origin"]);
+    fetch_remote_tags_mirror(o, dir);
     stop_if_cancelled()
 }
 
