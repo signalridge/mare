@@ -84,6 +84,33 @@ end
 function M.create(ctx)
 	local cordis = require("cordis")
 	local mare_lib = require("mare_lib")
+	local await_by_co = setmetatable({}, { __mode = "k" })
+	local await_stack = {}
+
+	local function with_command_await(flag, fn)
+		local co = coroutine.running()
+		if not co then
+			return fn()
+		end
+		local prev = await_by_co[co]
+		local val = flag == true
+		await_by_co[co] = val
+		local entry = { flag = val }
+		await_stack[#await_stack + 1] = entry
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				await_by_co[co] = prev
+				for i = #await_stack, 1, -1 do
+					if await_stack[i] == entry then
+						table.remove(await_stack, i)
+						break
+					end
+				end
+			end,
+		})
+		return fn()
+	end
+
 	-- name -> stack of definitions; disposing an override restores the previous command
 	local stacks = {}
 	local registry = setmetatable({}, {
@@ -318,7 +345,7 @@ function M.create(ctx)
 			error({ code = "commands.command_unavailable", message = why }, 0)
 		end
 		local await_async = not return_outcome and coroutine.isyieldable()
-		local ok, res, extra = mare_lib.with_command_await(await_async, function()
+		local ok, res, extra = with_command_await(await_async, function()
 			return pcall(target.run, args, input)
 		end)
 		if return_outcome then
@@ -330,6 +357,15 @@ function M.create(ctx)
 			return true, avail.normalize_result(res, extra)
 		end
 		return avail.settle_contract(name, ok, res, extra, notify)
+	end
+
+	function Commands:awaiting_async()
+		local co = coroutine.running()
+		if co ~= nil and await_by_co[co] ~= nil then
+			return await_by_co[co] == true
+		end
+		local top = await_stack[#await_stack]
+		return top ~= nil and top.flag == true
 	end
 
 	function Commands:run(line, input, opts)
