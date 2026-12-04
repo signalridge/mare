@@ -5,8 +5,19 @@ use mlua::{Lua, Table};
 
 use mare_shared::lua::{json_to_lua, reg, rt_err};
 
-use super::host_only;
 use super::session::{LuaSessionFile, SnapshotRevision, read_session};
+use super::{host_only, sessions_root};
+
+fn is_under_sessions_root(path: &Path) -> bool {
+    let Ok(root) = mare_shared::paths::normalize_workspace_path(&sessions_root()) else {
+        return false;
+    };
+    let target = mare_store::compression::resolve_existing_path(path).unwrap_or_else(|| path.to_path_buf());
+    let Ok(resolved) = mare_shared::paths::normalize_workspace_path(&target) else {
+        return false;
+    };
+    resolved != root && resolved.starts_with(&root)
+}
 
 pub(super) fn install_read_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // read(path, {lenient?}) -> entries, skipped, intact, stable (async: parsing runs on the
@@ -18,22 +29,28 @@ pub(super) fn install_read_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // and also returns how many. Never migrates or rewrites the file.
     reg::set_async_fn(lua, t, "mare.store", "read", |lua, (p, opts): (String, Option<Table>)| {
         let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
+        let is_host = mare_shared::exec_ctx::current(&lua).is_none();
         async move {
             let p = path?;
             let lenient = opts.and_then(|o| o.get::<Option<bool>>("lenient").ok().flatten()).unwrap_or(false);
-            let (entries, skipped, intact, stable) = crate::blocking::spawn(&lua, move || {
-                if lenient {
+            let ((entries, skipped, intact, stable), trusted_session) = crate::blocking::spawn(&lua, move || {
+                let trusted = is_host && is_under_sessions_root(&p);
+                let res = if lenient {
                     mare_store::read_entries_lenient_stable(&p)
                 } else {
                     mare_store::read_entries_stable(&p).map(|(e, stable)| {
                         let n = e.len();
                         (e, 0, n, stable)
                     })
-                }
+                };
+                res.map(|r| (r, trusted))
             })?
             .await
             .map_err(rt_err)?
             .map_err(rt_err)?;
+            if trusted_session {
+                crate::projection::record_persisted_keys(&lua, &entries);
+            }
             Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped, intact, stable))
         }
     })?;
@@ -46,6 +63,7 @@ pub(super) fn install_read_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                     .await
                     .map_err(rt_err)?
                     .map_err(rt_err)?;
+            crate::projection::record_persisted_keys(&lua, &entries);
             Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped))
         }
     })?;
@@ -59,6 +77,7 @@ pub(super) fn install_read_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                     .await
                     .map_err(rt_err)?
                     .map_err(rt_err)?;
+            crate::projection::record_persisted_keys(&lua, &entries);
             json_to_lua(&lua, &serde_json::Value::Array(entries))
         }
     })?;
@@ -79,16 +98,24 @@ pub(super) fn install_read_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // Strict (CORRUPT on a bad line in the region read), lock-free, frozen end, read-only.
     reg::set_async_fn(lua, t, "mare.store", "read_from_compaction", |lua, p: String| {
         let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
+        let is_host = mare_shared::exec_ctx::current(&lua).is_none();
         async move {
             let p = path?;
-            let (tail, header) = crate::blocking::spawn(&lua, move || {
+            let (tail, header, trusted_session) = crate::blocking::spawn(&lua, move || {
                 let tail = mare_store::reverse::read_from_compaction(&p)?;
                 let header = mare_store::read_header(&p);
-                anyhow::Ok((tail, header))
+                let trusted = is_host && is_under_sessions_root(&p);
+                anyhow::Ok((tail, header, trusted))
             })?
             .await
             .map_err(rt_err)?
             .map_err(rt_err)?;
+            if trusted_session {
+                if let Some(h) = &header {
+                    crate::projection::record_persisted_keys(&lua, std::slice::from_ref(h));
+                }
+                crate::projection::record_persisted_keys(&lua, &tail.entries);
+            }
             let t = lua.create_table()?;
             if let Some(h) = header {
                 t.set("header", json_to_lua(&lua, &h)?)?;
@@ -102,12 +129,20 @@ pub(super) fn install_read_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // read_tail(path, n) -> last n entries
     reg::set_async_fn(lua, t, "mare.store", "read_tail", |lua, (p, n): (String, usize)| {
         let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
+        let is_host = mare_shared::exec_ctx::current(&lua).is_none();
         async move {
             let p = path?;
-            let v = crate::blocking::spawn(&lua, move || mare_store::reverse::read_tail(&p, n))?
-                .await
-                .map_err(rt_err)?
-                .map_err(rt_err)?;
+            let (v, trusted_session) = crate::blocking::spawn(&lua, move || {
+                let entries = mare_store::reverse::read_tail(&p, n)?;
+                let trusted = is_host && is_under_sessions_root(&p);
+                anyhow::Ok((entries, trusted))
+            })?
+            .await
+            .map_err(rt_err)?
+            .map_err(rt_err)?;
+            if trusted_session {
+                crate::projection::record_persisted_keys(&lua, &v);
+            }
             json_to_lua(&lua, &serde_json::Value::Array(v))
         }
     })?;
@@ -158,6 +193,7 @@ pub(super) fn install_snapshot_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)?;
+                crate::projection::record_persisted_keys(&lua, &entries);
                 json_to_lua(&lua, &serde_json::Value::Array(entries))
             }
         },
@@ -174,6 +210,8 @@ pub(super) fn install_snapshot_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
                     .await
                     .map_err(rt_err)?
                     .map_err(rt_err)?;
+            crate::projection::record_persisted_keys(&lua, std::slice::from_ref(&header));
+            crate::projection::record_persisted_keys(&lua, &tail.entries);
             let out = lua.create_table()?;
             out.set("header", json_to_lua(&lua, &header)?)?;
             out.set("entries", json_to_lua(&lua, &serde_json::Value::Array(tail.entries))?)?;

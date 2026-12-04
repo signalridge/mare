@@ -49,7 +49,7 @@ impl JsonProjector {
             return Ok(Self(None));
         };
         let r = state.0.lock().map_err(|_| error("projection registry unavailable"))?.clone();
-        Ok(Self(if r.entries.is_empty() { None } else { Some(r) }))
+        Ok(Self(if r.entries.is_empty() && r.historical_refs.is_empty() { None } else { Some(r) }))
     }
 
     pub fn check_json_keys(&self, value: &serde_json::Value) -> Result<(), String> {
@@ -82,6 +82,9 @@ impl JsonProjector {
         let Some(r) = &self.0 else {
             return;
         };
+        if r.entries.is_empty() {
+            return;
+        }
         fn walk(r: &Registry, value: &mut serde_json::Value) {
             match value {
                 serde_json::Value::String(text) => *text = r.project(text),
@@ -132,20 +135,30 @@ impl JsonProjector {
                     }
                 }
                 serde_json::Value::Object(items) => {
+                    let record_type = (mode == SchemaMode::JournalEntry)
+                        .then(|| items.get("type").and_then(serde_json::Value::as_str).map(str::to_owned))
+                        .flatten();
                     for (key, item) in items.iter_mut() {
                         if *budget == 0 {
                             return Err(error("PROJECTION_LIMIT: value exceeds resource limit"));
                         }
                         let is_container = item.is_object() || item.is_array();
                         let is_array = item.is_array();
-                        match r.classify_schema_field(mode, key, item.as_str(), is_container, is_array)? {
+                        match r.classify_schema_field(
+                            mode,
+                            record_type.as_deref(),
+                            key,
+                            item.as_str(),
+                            is_container,
+                            is_array,
+                        )? {
                             EntryAction::Preserve => {
                                 if depth + 1 > 64 {
                                     return Err(error("PROJECTION_LIMIT: value exceeds depth limit"));
                                 }
                                 *budget -= 1;
                             }
-                            EntryAction::Walk(next_mode) => walk(r, item, next_mode, depth + 1, budget)?,
+                            EntryAction::Walk { mode: next_mode, .. } => walk(r, item, next_mode, depth + 1, budget)?,
                         }
                     }
                 }
