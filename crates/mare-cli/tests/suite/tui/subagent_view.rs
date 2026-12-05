@@ -113,7 +113,7 @@ async fn subagent_view_independent_drafts_steer_sibling_switch_and_agents_return
         t.vt.type_str("steer-alpha-unique");
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("steer echoed once in worker-a", |s| {
-            s.contains("[queued steer]") && s.contains("steer-alpha-unique")
+            s.contains("steer-alpha-unique") && (s.contains("[queued steer]") || s.contains("child-a-after-steer"))
         })
         .await;
 

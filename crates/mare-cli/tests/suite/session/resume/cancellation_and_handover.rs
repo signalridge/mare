@@ -223,9 +223,11 @@ async fn cancelling_during_target_read_releases_its_handle_and_keeps_old_writer(
             &h,
             r#"
             local original = mare.store.read_tail_snapshot
-            mare.store.read_tail_snapshot = function(...) mare.task.sleep(500); return original(...) end
-            local finished = mare.task.timeout(40, function() S:load({ path = TARGET }) end)
+            local entered = false
+            mare.store.read_tail_snapshot = function(...) entered = true; mare.task.sleep(5000); return original(...) end
+            local finished = mare.task.timeout(500, function() S:load({ path = TARGET }) end)
             mare.store.read_tail_snapshot = original
+            assert(entered, "timed out before entering read_tail_snapshot")
             local ok, f = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then f:close() end
             return finished, S:switching(), ok, tostring(f)
@@ -578,10 +580,11 @@ async fn select_cancellation_releases_target_before_returning() {
             &h,
             r#"
             local read = mare.store.read_tail_snapshot
-            mare.store.read_tail_snapshot = function(...) mare.task.sleep(500); return read(...) end
+            local entered_tx, entered_rx = mare.task.channel()
+            mare.store.read_tail_snapshot = function(...) entered_tx:send(true); mare.task.sleep(5000); return read(...) end
             local selected = mare.task.select(
                 function() S:load({ path = TARGET }) end,
-                function() mare.task.sleep(40); return true end)
+                function() entered_rx:recv(); return true end)
             mare.store.read_tail_snapshot = read
             local ok, file = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then file:close() end

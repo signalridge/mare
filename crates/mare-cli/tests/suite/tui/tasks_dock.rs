@@ -624,7 +624,8 @@ async fn post_turn_child_approval_and_queued_main_isolation_427() {
                 "plugins": {
                     "permissions": {
                         "enabled": true,
-                        "preset": "read-only",
+                        "preset": "auto",
+                        "untrusted_preset": "auto",
                         "network": true,
                         "rules": [{ "argv": ["python3"], "decision": "allow" }]
                     }
@@ -647,16 +648,20 @@ async fn post_turn_child_approval_and_queued_main_isolation_427() {
                 mare.subagent.start = function(opts)
                     opts = opts or {{}}
                     opts.no_session = true
-                    opts.permission = "read-only"
+                    opts.permission = "auto"
                     opts.config = {{
                         model = "faux/echo",
                         plugins = {{
                             ["provider-faux"] = {{ script_json = cs }},
                             ["permissions"] = {{
                                 enabled = true,
-                                preset = "read-only",
+                                preset = "auto",
+                                untrusted_preset = "auto",
                                 network = true,
-                                rules = {{ {{ argv = {{ "python3" }}, decision = "allow" }} }},
+                                rules = {{
+                                    {{ argv = {{ "python3" }}, decision = "allow" }},
+                                    {{ tool = "write", decision = "prompt" }},
+                                }},
                             }},
                         }},
                     }}
