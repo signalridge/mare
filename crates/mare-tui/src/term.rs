@@ -243,6 +243,8 @@ pub struct Renderer {
     cursor_visible: bool,
     /// absolute screen row (1-based) of the live area's top, when known
     top: Option<usize>,
+    /// transient blank rows above a bottom-anchored live area after shrinking on a full screen
+    gap: usize,
     /// visible committed-history rows currently occupying the viewport above the live area
     /// (retained across `resize_bytes` while `top` is cleared awaiting a fresh CPR anchor)
     visible_history_rows: Option<usize>,
@@ -271,6 +273,7 @@ impl Renderer {
             cursor: None,
             cursor_visible: true,
             top: None,
+            gap: 0,
             visible_history_rows: None,
             position_epoch: 0,
             rendered_width: width,
@@ -286,8 +289,9 @@ impl Renderer {
     /// `row - cursor_row` as of when the query was queued (no frame is drawn in between).
     pub fn anchor(&mut self, cursor_abs_row: usize) {
         self.top = cursor_abs_row.checked_sub(self.cursor_row).filter(|t| *t >= 1);
+        self.gap = self.top.map_or(0, |t| self.gap.min(t.saturating_sub(1)));
         if let Some(top) = self.top {
-            self.visible_history_rows = Some(top.saturating_sub(1));
+            self.visible_history_rows = Some(top.saturating_sub(1 + self.gap));
         }
     }
 
@@ -300,7 +304,7 @@ impl Renderer {
     /// derived from the renderer's anchored or pre-resize live-area boundary.
     pub fn visible_history_rows(&self) -> usize {
         if let Some(top) = self.top {
-            return top.saturating_sub(1);
+            return top.saturating_sub(1 + self.gap);
         }
         if let Some(above) = self.visible_history_rows {
             return above.min(self.height);
@@ -387,7 +391,7 @@ impl Renderer {
         let old_height = self.height;
         let old_above = self
             .top
-            .map(|t| t.saturating_sub(1))
+            .map(|t| t.saturating_sub(1 + self.gap))
             .or(self.visible_history_rows)
             .unwrap_or_else(|| old_height.saturating_sub(self.prev.len()));
         let new_height = height.max(1);
@@ -395,6 +399,7 @@ impl Renderer {
         self.height = new_height;
         self.visible_history_rows = Some(adjusted_above);
         self.top = None;
+        self.gap = 0;
         self.position_epoch = self.position_epoch.wrapping_add(1);
         if changed_w {
             self.width = width;
@@ -407,7 +412,7 @@ impl Renderer {
             self.prev[..self.cursor_row.min(self.prev.len())].iter().map(|r| wrapped_cell_rows(r, w)).sum()
         } else {
             self.cursor_row
-        };
+        } + self.gap;
         let mut s = String::new();
         if cursor_rows > 0 {
             let _ = write!(s, "\x1b[{cursor_rows}A");
@@ -502,6 +507,7 @@ impl Renderer {
         self.prev.clear();
         self.prev_lines.clear();
         self.prev_has_raw = false;
+        self.gap = 0;
         self.cursor_row = 0;
         self.cursor = None;
     }
@@ -539,11 +545,11 @@ impl Renderer {
 
     fn erase_inner(&mut self) -> (String, Option<crate::reflow::RebuildTrigger>) {
         let s = self.erase_live_prefix(self.width);
-        let top = self.top;
+        let top = self.top.map(|t| t.saturating_sub(self.gap).max(1));
         let visible_history_rows = self.visible_history_rows;
         let dropped = self.invalidate();
         self.rendered_width = self.width;
-        // the cursor is back at the live area's top: its absolute row is unchanged
+        // the cursor is back at the live area's top (above any transient gap): its absolute row is unchanged
         self.top = top;
         self.visible_history_rows = visible_history_rows;
         (s, dropped)
@@ -650,6 +656,37 @@ impl Renderer {
         }
         let mut at = self.cursor_row; // the live-area row the cursor is on
         let h = self.height.max(1);
+
+        // Before committing or diffing: if the live area is bottom-anchored on a full screen and
+        // shrinks to a smaller non-empty height, release rows from its top into `self.gap` so the
+        // editor and status line stay anchored on the bottom screen row instead of rising by the
+        // shrunk rows.
+        if let Some(top) = self.top
+            && !new_rows.is_empty()
+            && new_rows.len() < h
+            && self.prev.len() > new_rows.len()
+            && top - 1 + self.prev.len() == h
+        {
+            let shift = self.prev.len() - new_rows.len();
+            // Materialize cached `None` slots against the pre-drain `self.prev` before dropping
+            // leading rows so Step 2 diffs against the shifted rows cleanly.
+            for (i, slot) in new_rows.iter_mut().enumerate() {
+                if slot.is_none() && i < self.prev.len() {
+                    *slot = Some(self.prev[i].clone());
+                }
+            }
+            let new_top = top + shift;
+            for row in top..new_top {
+                let _ = write!(s, "\x1b[{row};1H\x1b[0m\x1b[K");
+            }
+            let _ = write!(s, "\x1b[{new_top};1H");
+            at = 0;
+            self.prev.drain(0..shift);
+            self.prev_lines.drain(0..shift);
+            self.top = Some(new_top);
+            self.gap += shift;
+            self.position_epoch = self.position_epoch.wrapping_add(1);
+        }
         let old_len = self.prev.len();
 
         // 1. commit into scrollback
@@ -668,22 +705,37 @@ impl Renderer {
                 .max()
                 .unwrap_or(0);
             let rows: usize = commit.iter().map(|l| wrapped_line_rows(l, w)).sum();
-            let region_end = self.top.filter(|_| self.caps.scroll_region && old_len > 0).and_then(|t| t.checked_sub(1));
-            let fast_path = region_end.and_then(|r| {
-                let shift = rows.min(h.saturating_sub(r + old_len));
-                let scroll_bottom = r + shift;
-                (r >= 1 && scroll_bottom >= 2 && max_committed_img_rows <= scroll_bottom).then_some(r)
-            });
+            let fast_path = if self.caps.scroll_region && old_len > 0 {
+                self.top.and_then(|top| {
+                    let hist_end = top.saturating_sub(1 + self.gap);
+                    let use_gap = rows.min(self.gap);
+                    let rem_rows = rows - use_gap;
+                    let below = h.saturating_sub(top - 1 + old_len);
+                    let shift = rem_rows.min(below);
+                    let scroll_bottom = hist_end + use_gap + shift;
+                    (hist_end >= 1 && scroll_bottom >= 2 && max_committed_img_rows <= scroll_bottom).then_some((
+                        top,
+                        hist_end,
+                        use_gap,
+                        shift,
+                        scroll_bottom,
+                    ))
+                })
+            } else {
+                None
+            };
             match fast_path {
-                Some(r) => {
-                    // DECSTBM: rows 1..=r scroll, the live area below them stays as it is. Empty
-                    // rows below the live area are used first: it moves down into them, and the
-                    // commit fills the rows it left instead of pushing history into scrollback
-                    let shift = room_below(&mut s, r + 1, old_len, h, rows);
+                Some((top, hist_end, use_gap, shift, scroll_bottom)) => {
+                    // DECSTBM: rows 1..=scroll_bottom scroll, the live area below them stays as it
+                    // is. Empty gap rows above the live area are consumed first, then empty rows
+                    // below the live area move it down, and remaining rows scroll history.
                     if shift > 0 {
-                        self.top = Some(r + 1 + shift);
+                        let moved = room_below(&mut s, top, old_len, h, shift);
+                        self.top = Some(top + moved);
                     }
-                    let _ = write!(s, "\x1b[1;{}r\x1b[{r};1H", r + shift);
+                    self.gap -= use_gap;
+                    let new_top = self.top.unwrap();
+                    let _ = write!(s, "\x1b[1;{scroll_bottom}r\x1b[{hist_end};1H");
                     for l in commit {
                         s.push_str("\r\n");
                         // inside the scroll region an over-wide line (an unwrapped code line,
@@ -694,12 +746,14 @@ impl Renderer {
                     // Back to the cursor's live row by absolute position, never DECSC/DECRC:
                     // xterm.js restores a saved cursor too high once lines have scrolled into
                     // its scrollback. Every later write sets its own column.
-                    let _ = write!(s, "\x1b[r\x1b[{};1H", r + 1 + shift + at);
+                    let _ = write!(s, "\x1b[r\x1b[{};1H", new_top + at);
                 }
                 _ => {
-                    // at the live area's top: commit, then repaint the live area below it
-                    if at > 0 {
-                        let _ = write!(s, "\x1b[{at}A");
+                    // at the live area's top (above any transient gap): commit, then repaint the live area below it
+                    let old_gap = std::mem::take(&mut self.gap);
+                    let up = at + old_gap;
+                    if up > 0 {
+                        let _ = write!(s, "\x1b[{up}A");
                     }
                     s.push_str("\r\x1b[0m\x1b[J");
                     // over-wide lines (unwrapped code, a URL that is never broken) are written
@@ -712,8 +766,20 @@ impl Renderer {
                     }
                     at = 0;
                     if let Some(t) = self.top {
-                        // the live area now starts `rows` rows lower (minus any scroll)
-                        let bottom = t + rows; // row the cursor is on now
+                        // the live area now starts `rows` rows lower (minus any scroll), keeping
+                        // remaining unused gap rows if there is still room below
+                        let base = t.saturating_sub(old_gap).max(1);
+                        let commit_end = base + rows;
+                        let keep_gap = if old_gap > rows && !new_rows.is_empty() {
+                            (old_gap - rows).min(h.saturating_sub(commit_end.saturating_sub(1) + new_rows.len()))
+                        } else {
+                            0
+                        };
+                        for _ in 0..keep_gap {
+                            s.push_str("\r\n");
+                        }
+                        self.gap = keep_gap;
+                        let bottom = commit_end + keep_gap;
                         self.top = if bottom > h { Some(h) } else { Some(bottom) };
                     } else if let Some(above) = self.visible_history_rows {
                         self.visible_history_rows = Some((above + rows).min(h.saturating_sub(new_rows.len())));
@@ -739,6 +805,18 @@ impl Renderer {
         };
         let have = self.prev.len();
         if new_rows.len() > have {
+            if self.gap > 0
+                && let Some(top) = self.top
+            {
+                let reclaim = (new_rows.len() - have).min(self.gap);
+                if reclaim > 0 {
+                    let new_top = top - reclaim;
+                    let _ = write!(s, "\x1b[0m\x1b[{new_top};1H\x1b[{reclaim}M");
+                    at = 0;
+                    self.top = Some(new_top);
+                    self.gap -= reclaim;
+                }
+            }
             // Growing the live area writes newlines that may scroll the terminal and shift `top`.
             self.position_epoch = self.position_epoch.wrapping_add(1);
             if self.top.is_none()
@@ -810,8 +888,14 @@ impl Renderer {
         if new_rows.len() < have {
             // shrink: clear the rows that are gone
             if new_rows.is_empty() {
-                move_to(&mut s, &mut at, 0);
+                let old_gap = std::mem::take(&mut self.gap);
+                let up = at + old_gap;
+                if up > 0 {
+                    let _ = write!(s, "\x1b[{up}A");
+                }
                 s.push_str("\r\x1b[0m\x1b[J");
+                at = 0;
+                self.top = self.top.map(|t| t.saturating_sub(old_gap).max(1));
             } else {
                 move_to(&mut s, &mut at, new_rows.len() - 1);
                 s.push_str("\r\n\x1b[0m\x1b[J");
@@ -855,7 +939,7 @@ impl Renderer {
         self.prev_color = self.color;
         self.prev_has_raw = new_has_raw;
         if let Some(top) = self.top {
-            self.visible_history_rows = Some(top.saturating_sub(1));
+            self.visible_history_rows = Some(top.saturating_sub(1 + self.gap));
         }
         s.into_bytes()
     }
@@ -1391,124 +1475,185 @@ mod tests {
         );
     }
 
-    #[test]
-    fn full_width_row_skips_eol_erase_and_preserves_last_column_under_pending_autowrap() {
-        struct PendingAutowrapScreen {
-            w: usize,
-            h: usize,
-            grid: Vec<Vec<char>>,
-            row: usize,
-            col: usize,
-            pending_wrap: bool,
+    struct TestVtScreen {
+        w: usize,
+        h: usize,
+        grid: Vec<Vec<char>>,
+        scrollback: Vec<String>,
+        scroll_top: usize,
+        scroll_bottom: usize,
+        row: usize,
+        col: usize,
+        pending_wrap: bool,
+    }
+
+    impl TestVtScreen {
+        fn new(w: usize, h: usize) -> Self {
+            Self {
+                w,
+                h,
+                grid: vec![vec![' '; w]; h],
+                scrollback: vec![],
+                scroll_top: 0,
+                scroll_bottom: h - 1,
+                row: 0,
+                col: 0,
+                pending_wrap: false,
+            }
         }
 
-        impl PendingAutowrapScreen {
-            fn new(w: usize, h: usize) -> Self {
-                Self { w, h, grid: vec![vec![' '; w]; h], row: 0, col: 0, pending_wrap: false }
+        fn scroll_up_region(&mut self, top: usize, bottom: usize, n: usize) {
+            for _ in 0..n {
+                if top == 0 && bottom + 1 == self.h {
+                    self.scrollback.push(self.grid[0].iter().collect());
+                } else if top == 0 {
+                    self.scrollback.push(self.grid[0].iter().collect());
+                }
+                self.grid.remove(top);
+                self.grid.insert(bottom, vec![' '; self.w]);
             }
+        }
 
-            fn feed(&mut self, bytes: &[u8]) {
-                let text = std::str::from_utf8(bytes).expect("valid UTF-8 terminal frame");
-                let mut chars = text.chars().peekable();
-                while let Some(ch) = chars.next() {
-                    match ch {
-                        '\x1b' if chars.peek() == Some(&'[') => {
-                            chars.next();
-                            let mut params = String::new();
-                            let mut final_byte = '\0';
-                            for c in chars.by_ref() {
-                                if ('@'..='~').contains(&c) {
-                                    final_byte = c;
-                                    break;
-                                }
-                                params.push(c);
+        fn line_feed(&mut self) {
+            if self.row == self.scroll_bottom {
+                self.scroll_up_region(self.scroll_top, self.scroll_bottom, 1);
+            } else if self.row + 1 < self.h {
+                self.row += 1;
+            } else {
+                self.scroll_up_region(0, self.h - 1, 1);
+            }
+            self.pending_wrap = false;
+        }
+
+        fn feed(&mut self, bytes: &[u8]) {
+            let text = std::str::from_utf8(bytes).expect("valid UTF-8 terminal frame");
+            let mut chars = text.chars().peekable();
+            while let Some(ch) = chars.next() {
+                match ch {
+                    '\x1b' if chars.peek() == Some(&'[') => {
+                        chars.next();
+                        let mut params = String::new();
+                        let mut final_byte = '\0';
+                        for c in chars.by_ref() {
+                            if ('@'..='~').contains(&c) {
+                                final_byte = c;
+                                break;
                             }
-                            let private = params.starts_with('?');
-                            let first_num = || {
-                                params
-                                    .trim_start_matches('?')
-                                    .split(';')
-                                    .next()
-                                    .and_then(|p| p.parse::<usize>().ok())
-                                    .unwrap_or(0)
-                            };
-                            match final_byte {
-                                'A' if !private => {
-                                    self.row = self.row.saturating_sub(first_num().max(1));
-                                    self.pending_wrap = false;
-                                }
-                                'B' if !private => {
-                                    self.row = (self.row + first_num().max(1)).min(self.h - 1);
-                                    self.pending_wrap = false;
-                                }
-                                'G' if !private => {
-                                    self.col = first_num().max(1).saturating_sub(1).min(self.w - 1);
-                                    self.pending_wrap = false;
-                                }
-                                'K' if !private => {
-                                    // Under pending autowrap, cursor stays at col `w - 1`, so CSI K
-                                    // erases the rightmost cell if emitted right after column `w`.
-                                    match first_num() {
-                                        0 => self.grid[self.row][self.col..].fill(' '),
-                                        1 => self.grid[self.row][..=self.col].fill(' '),
-                                        2 => self.grid[self.row].fill(' '),
-                                        _ => {}
-                                    }
-                                    self.pending_wrap = false;
-                                }
-                                'J' if !private => {
-                                    if first_num() == 0 {
-                                        self.grid[self.row][self.col..].fill(' ');
-                                        for r in &mut self.grid[self.row + 1..] {
-                                            r.fill(' ');
-                                        }
-                                    }
-                                    self.pending_wrap = false;
-                                }
-                                'm' | 'h' | 'l' => {}
-                                other => panic!("unexpected CSI sequence: \\x1b[{params}{other}"),
+                            params.push(c);
+                        }
+                        let private = params.starts_with('?');
+                        let nums: Vec<usize> = params
+                            .trim_start_matches('?')
+                            .split(';')
+                            .map(|p| p.parse::<usize>().unwrap_or(0))
+                            .collect();
+                        let first_num = nums.first().copied().unwrap_or(0);
+                        match final_byte {
+                            'A' if !private => {
+                                self.row = self.row.saturating_sub(first_num.max(1));
+                                self.pending_wrap = false;
                             }
-                        }
-                        '\r' => {
-                            self.col = 0;
-                            self.pending_wrap = false;
-                        }
-                        '\n' => {
-                            if self.row + 1 < self.h {
-                                self.row += 1;
-                            } else {
-                                self.grid.remove(0);
-                                self.grid.push(vec![' '; self.w]);
+                            'B' if !private => {
+                                self.row = (self.row + first_num.max(1)).min(self.h - 1);
+                                self.pending_wrap = false;
                             }
-                            self.pending_wrap = false;
-                        }
-                        c => {
-                            if self.pending_wrap {
-                                if self.row + 1 < self.h {
-                                    self.row += 1;
+                            'G' if !private => {
+                                self.col = first_num.max(1).saturating_sub(1).min(self.w - 1);
+                                self.pending_wrap = false;
+                            }
+                            'H' if !private => {
+                                let r = first_num.max(1).saturating_sub(1).min(self.h - 1);
+                                let c = nums.get(1).copied().unwrap_or(1).max(1).saturating_sub(1).min(self.w - 1);
+                                self.row = r;
+                                self.col = c;
+                                self.pending_wrap = false;
+                            }
+                            'L' if !private => {
+                                let n = first_num.max(1).min(self.h - self.row);
+                                for _ in 0..n {
+                                    self.grid.remove(self.h - 1);
+                                    self.grid.insert(self.row, vec![' '; self.w]);
+                                }
+                                self.pending_wrap = false;
+                            }
+                            'M' if !private => {
+                                let n = first_num.max(1).min(self.h - self.row);
+                                for _ in 0..n {
+                                    self.grid.remove(self.row);
+                                    self.grid.insert(self.h - 1, vec![' '; self.w]);
+                                }
+                                self.pending_wrap = false;
+                            }
+                            'r' if !private => {
+                                let t = first_num;
+                                let b = nums.get(1).copied().unwrap_or(0);
+                                if t == 0 && b == 0 {
+                                    self.scroll_top = 0;
+                                    self.scroll_bottom = self.h - 1;
                                 } else {
-                                    self.grid.remove(0);
-                                    self.grid.push(vec![' '; self.w]);
+                                    self.scroll_top = t.max(1).saturating_sub(1).min(self.h - 1);
+                                    self.scroll_bottom = b.max(1).saturating_sub(1).min(self.h - 1);
                                 }
+                                self.row = 0;
                                 self.col = 0;
                                 self.pending_wrap = false;
                             }
-                            self.grid[self.row][self.col] = c;
-                            if self.col + 1 < self.w {
-                                self.col += 1;
-                            } else {
-                                self.pending_wrap = true;
+                            'K' if !private => {
+                                // Under pending autowrap, cursor stays at col `w - 1`, so CSI K
+                                // erases the rightmost cell if emitted right after column `w`.
+                                match first_num {
+                                    0 => self.grid[self.row][self.col..].fill(' '),
+                                    1 => self.grid[self.row][..=self.col].fill(' '),
+                                    2 => self.grid[self.row].fill(' '),
+                                    _ => {}
+                                }
+                                self.pending_wrap = false;
                             }
+                            'J' if !private => {
+                                if first_num == 0 {
+                                    self.grid[self.row][self.col..].fill(' ');
+                                    for r in &mut self.grid[self.row + 1..] {
+                                        r.fill(' ');
+                                    }
+                                }
+                                self.pending_wrap = false;
+                            }
+                            'm' | 'h' | 'l' => {}
+                            other => panic!("unexpected CSI sequence: \\x1b[{params}{other}"),
+                        }
+                    }
+                    '\r' => {
+                        self.col = 0;
+                        self.pending_wrap = false;
+                    }
+                    '\n' => self.line_feed(),
+                    c => {
+                        if self.pending_wrap {
+                            self.line_feed();
+                            self.col = 0;
+                        }
+                        self.grid[self.row][self.col] = c;
+                        if self.col + 1 < self.w {
+                            self.col += 1;
+                        } else {
+                            self.pending_wrap = true;
                         }
                     }
                 }
             }
-
-            fn row_str(&self, row: usize) -> String {
-                self.grid[row].iter().collect()
-            }
         }
 
+        fn row_str(&self, row: usize) -> String {
+            self.grid[row].iter().collect()
+        }
+
+        fn row_trim(&self, row: usize) -> String {
+            self.grid[row].iter().collect::<String>().trim_end().to_string()
+        }
+    }
+
+    #[test]
+    fn full_width_row_skips_eol_erase_and_preserves_last_column_under_pending_autowrap() {
         let full_a = format!("{}Z", "A".repeat(79));
         let full_b = format!("{}Z", "B".repeat(79));
         let full_c = format!("{}Z", "C".repeat(79));
@@ -1516,7 +1661,7 @@ mod tests {
         let short_79 = "B".repeat(79);
 
         let mut tr = r(80, 10);
-        let mut vt = PendingAutowrapScreen::new(80, 10);
+        let mut vt = TestVtScreen::new(80, 10);
 
         // 1. Newly appended 80-column unfilled row must emit `\x1b[0m` without `\x1b[K`,
         //    preserving the final `Z` at column 80.
@@ -1562,5 +1707,87 @@ mod tests {
         assert!(shrink_s.contains("\x1b[0m\x1b[K"), "shrinking below width must clear stale col 80: {shrink_s:?}");
         vt.feed(&shrink);
         assert_eq!(vt.row_str(1), format!("{short_79} "));
+    }
+
+    #[test]
+    fn bottom_anchored_shrink_keeps_status_line_on_last_row_and_preserves_history() {
+        let mut tr = r(30, 10);
+        let mut vt = TestVtScreen::new(30, 10);
+
+        // Fill a 10-row screen: rows 1..=6 history, rows 7..=10 live area anchored at row 7.
+        let hist = ["hist 1", "hist 2", "hist 3", "hist 4", "hist 5", "hist 6"];
+        let init_live = ["  |", "", "> editor", "status"];
+        let f0 = tr.frame(&lines(&hist), &lines(&init_live), Some((2, 2)));
+        assert_eq!(crate::out::guard(&f0, crate::out::Origin::Frame), (f0.clone(), 0));
+        vt.feed(&f0);
+        tr.anchor(7 + tr.cursor_row());
+        assert_eq!(vt.row_trim(9), "status");
+        assert_eq!(vt.row_trim(5), "hist 6");
+
+        // 1. Plain shrink from 4 to 3 live rows keeps "status" on row 10 and leaves history intact.
+        let f1 = tr.frame(&[], &lines(&["", "> editor", "status"]), Some((1, 2)));
+        assert_eq!(crate::out::guard(&f1, crate::out::Origin::Frame), (f1.clone(), 0));
+        vt.feed(&f1);
+        assert_eq!(vt.row_trim(9), "status", "status line must stay on bottom row after shrink");
+        assert_eq!(vt.row_trim(8), "> editor");
+        assert_eq!(vt.row_trim(6), "", "gap row at row 7 must be cleared");
+        for (i, hrow) in hist.iter().enumerate() {
+            assert_eq!(vt.row_trim(i), *hrow, "history row {i} must stay untouched");
+        }
+        assert_eq!(tr.visible_history_rows(), 6);
+
+        // 2. Grow back from 3 to 4 rows reclaims the gap via CSI M with zero phantom blank rows.
+        let f2 = tr.frame(&[], &lines(&["  | next", "", "> editor", "status"]), Some((2, 2)));
+        assert_eq!(crate::out::guard(&f2, crate::out::Origin::Frame), (f2.clone(), 0));
+        vt.feed(&f2);
+        assert_eq!(vt.row_trim(9), "status");
+        assert_eq!(vt.row_trim(6), "  | next");
+        for (i, hrow) in hist.iter().enumerate() {
+            assert_eq!(vt.row_trim(i), *hrow, "history row {i} must stay directly above row 7");
+        }
+        assert!(vt.scrollback.is_empty(), "grow back must not push history into scrollback");
+
+        // 3. Same-frame commit + shrink replaces the partial row with a committed row seamlessly.
+        let f3 = tr.frame(&lines(&["| row 1 |"]), &lines(&["", "> editor", "status"]), Some((1, 2)));
+        assert_eq!(crate::out::guard(&f3, crate::out::Origin::Frame), (f3.clone(), 0));
+        vt.feed(&f3);
+        assert_eq!(vt.row_trim(9), "status");
+        assert_eq!(vt.row_trim(6), "| row 1 |");
+        assert_eq!(vt.row_trim(5), "hist 6");
+        assert!(vt.scrollback.is_empty(), "gap released by shrink should absorb committed row");
+
+        // 4. Multi-step shrink (2 rows) -> commit 1 -> commit 2 -> grow 1 keeps status anchored.
+        let mut t4 = r(30, 10);
+        let mut v4 = TestVtScreen::new(30, 10);
+        let b0 = t4.frame(&lines(&hist), &lines(&init_live), Some((2, 2)));
+        v4.feed(&b0);
+        t4.anchor(7 + t4.cursor_row());
+        for frame in [
+            t4.frame(&[], &lines(&["> editor", "status"]), Some((0, 2))),
+            t4.frame(&lines(&["commit A"]), &lines(&["> editor", "status"]), Some((0, 2))),
+            t4.frame(&lines(&["commit B", "commit C"]), &lines(&["> editor", "status"]), Some((0, 2))),
+            t4.frame(&[], &lines(&["new line", "> editor", "status"]), Some((1, 2))),
+        ] {
+            assert_eq!(crate::out::guard(&frame, crate::out::Origin::Frame), (frame.clone(), 0));
+            v4.feed(&frame);
+            assert_eq!(v4.row_trim(9), "status", "status must stay on row 10 at every frame");
+        }
+        let all_hist: Vec<String> = v4
+            .scrollback
+            .iter()
+            .chain(v4.grid[..7].iter().map(|r| r.iter().collect::<String>()).collect::<Vec<_>>().iter())
+            .map(|s| s.trim_end().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let expected: Vec<String> =
+            hist.iter().chain(&["commit A", "commit B", "commit C"]).map(|s| s.to_string()).collect();
+        assert_eq!(all_hist, expected, "history order and gap reuse must be exact");
+
+        // 5. Non-full screen shrink keeps top-anchored CSI J behavior unchanged.
+        let mut nf = r(20, 10);
+        nf.frame(&[], &lines(&["a", "b", "c", "d"]), None);
+        nf.anchor(3 + nf.cursor_row()); // rows 3..=6, rows 7..=10 empty
+        let out = s(nf.frame(&[], &lines(&["a", "b"]), None));
+        assert!(out.contains("\x1b[J") && !out.contains("\x1b[M"), "{out:?}");
     }
 }
