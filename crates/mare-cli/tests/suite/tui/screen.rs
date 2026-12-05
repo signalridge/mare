@@ -1990,3 +1990,74 @@ async fn retry_working_line_includes_short_failure_reason_repro_436() {
     })
     .await
 }
+
+/// Issue #801: once a 160x53 screen fills during streaming (e.g. a 30-row markdown table followed
+/// by emoji lines), shrinking the live area must keep the status line on the bottom row of every
+/// completed synchronized frame instead of leaving the last screen row blank.
+#[tokio::test]
+async fn streaming_markdown_table_shrink_keeps_status_line_on_bottom_row_801() {
+    local(async {
+        let mut md = String::from("| Col A | Col B | Col C |\n| --- | --- | --- |\n");
+        for i in 1..=45 {
+            use std::fmt::Write as _;
+            let _ = writeln!(md, "| row {i:02} | value {i:02} | detail cell {i:02} |");
+        }
+        md.push('\n');
+        for emoji in ["🚀 alpha", "🎯 beta", "✨ gamma", "🔥 delta"] {
+            md.push_str(emoji);
+            md.push('\n');
+        }
+        let mut t = Term::new(json!([{ "text": md, "delay_ms": 4 }]), 160, 53).await;
+        t.until_vt("startup to finish", |t| !t.vt.starting()).await;
+        t.step().await;
+        let cur_row = t.parser.screen().cursor_position().0 as usize + 1;
+        t.vt.anchor(cur_row);
+        assert!(t.vt.scroll_insert_ready(), "virtual terminal should anchor before streaming");
+
+        t.submit("stream table").await;
+
+        let status_on_bottom_row = |screen: &vt100::Screen| -> bool {
+            let h = screen.size().0.get();
+            let last: String =
+                (0..screen.size().1.get()).filter_map(|c| screen.cell(h - 1, c)).map(|cell| cell.contents()).collect();
+            let trimmed = last.trim();
+            !trimmed.is_empty() && (trimmed.contains("Echo") || trimmed.contains("tokens") || trimmed.contains('%'))
+        };
+
+        let mut saw_full_screen = false;
+        let deadline = Instant::now() + WAIT;
+        let mut pending = Vec::new();
+        loop {
+            t.vt.frame().await;
+            let bytes = t.vt.output();
+            if !bytes.is_empty() {
+                pending.extend_from_slice(&bytes);
+                let marker = b"\x1b[?2026l";
+                while let Some(pos) = pending.windows(marker.len()).position(|w| w == marker) {
+                    let end = pos + marker.len();
+                    let completed_frame: Vec<u8> = pending.drain(..end).collect();
+                    t.parser.process(&completed_frame);
+                    let screen = t.parser.screen();
+                    let on_bottom = status_on_bottom_row(screen);
+                    if on_bottom {
+                        saw_full_screen = true;
+                    } else if saw_full_screen {
+                        let contents = screen.contents();
+                        panic!("status line left bottom row on a completed frame after screen filled:\n{contents}");
+                    }
+                }
+                if bytes.windows(4).any(|w| w == b"\x1b[6n") {
+                    let (r, c) = t.parser.screen().cursor_position();
+                    t.vt.send_cpr(r + 1, c + 1);
+                }
+            }
+            if !t.vt.busy() && t.vt.turns_ended() > 0 && pending.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for table stream; screen:\n{}", t.screen());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(saw_full_screen, "expected 45-row table to fill 160x53 screen:\n{}", t.screen());
+    })
+    .await
+}
