@@ -12,6 +12,9 @@ impl App {
         self.keymap.hint(action, &chain).first().map(|key| mare_shared::bindings::key_label(key))
     }
     pub(super) fn modal_has_animation(&self) -> bool {
+        if !self.modal_visible_in_current_view() {
+            return false;
+        }
         match self.modal.as_ref() {
             Some(Modal::Select { kind, .. }) if kind == "confirm" => self.component_caches.confirm_has_anim.get(),
             Some(m) => m.has_animation(),
@@ -40,8 +43,8 @@ impl App {
                     || self.widgets.iter().any(|((slot, _, _), w)| {
                         w.has_anim
                             && match slot.as_str() {
-                                "above-editor" => !self.layout.is_hidden(StackRegion::AboveEditor),
-                                "below-editor" => !self.layout.is_hidden(StackRegion::BelowEditor),
+                                "above-editor" => self.layout.is_region_active(StackRegion::AboveEditor),
+                                "below-editor" => self.layout.is_region_active(StackRegion::BelowEditor),
                                 _ => true,
                             }
                     })
@@ -66,6 +69,104 @@ impl App {
         } else {
             format!("{} to run in background", mare_shared::bindings::key_label(key))
         })
+    }
+
+    fn is_selected_dock_row(line: &Line) -> bool {
+        line.spans.first().is_some_and(|s| s.text.ends_with("▸ "))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_tasks_dock_clip(
+        &mut self,
+        regions: &[RegionLines],
+        below_pre_global_lines: &[Line],
+        below_post_mh_owners: &[bool],
+        had_selected_before_clip: bool,
+        tasks_submitted: usize,
+        other_submitted: usize,
+        other_priority_sig: u64,
+        max_h: usize,
+    ) {
+        let final_below_len = regions.iter().find(|r| r.kind == StackRegion::BelowEditor).map_or(0, |r| r.lines.len());
+        let total_final_rows: usize = regions.iter().map(|r| r.lines.len()).sum();
+        let (tasks_kept, has_selected_after_clip) = if below_pre_global_lines.len() > final_below_len {
+            let kept =
+                mare_shared::layout::kept_indices_preserving_priority(below_pre_global_lines, final_below_len, false);
+            let mut kept_n = 0usize;
+            let mut sel_after = false;
+            for ((line, &is_t), &k) in below_pre_global_lines.iter().zip(below_post_mh_owners.iter()).zip(kept.iter()) {
+                if is_t && k {
+                    kept_n += 1;
+                    if Self::is_selected_dock_row(line) {
+                        sel_after = true;
+                    }
+                }
+            }
+            (kept_n, sel_after)
+        } else {
+            let mut kept_n = 0usize;
+            let mut sel_after = false;
+            for (line, &is_t) in below_pre_global_lines.iter().zip(below_post_mh_owners.iter()) {
+                if is_t {
+                    kept_n += 1;
+                    if Self::is_selected_dock_row(line) {
+                        sel_after = true;
+                    }
+                }
+            }
+            (kept_n, sel_after)
+        };
+
+        let below_hidden = !self.layout.is_region_active(StackRegion::BelowEditor);
+        let layout_mh = self.layout.max_height(StackRegion::BelowEditor);
+        if below_hidden
+            || (tasks_submitted > 0 && tasks_kept == 0)
+            || (had_selected_before_clip && !has_selected_after_clip)
+        {
+            self.blur_tasks_dock();
+        }
+
+        let prev_budget = self.tasks_dock_clip.and_then(|s| s.budget);
+        let relaxed = self.tasks_dock_clip.is_none_or(|prev| {
+            self.width != prev.width
+                || self.height != prev.height
+                || layout_mh != prev.layout_mh
+                || below_hidden != prev.below_hidden
+                || other_submitted < prev.other_submitted
+                || other_priority_sig != prev.other_priority_sig
+                || (tasks_kept == tasks_submitted
+                    && total_final_rows < max_h
+                    && layout_mh.is_none_or(|m| final_below_len < m)
+                    && (other_submitted + tasks_submitted) == final_below_len)
+        });
+        let next_budget = if below_hidden {
+            Some(0)
+        } else if tasks_submitted == 0 {
+            if prev_budget == Some(0) && !relaxed { Some(0) } else { None }
+        } else if tasks_kept < tasks_submitted {
+            Some(tasks_kept)
+        } else if relaxed || (prev_budget == Some(0) && tasks_kept > 0) {
+            None
+        } else {
+            prev_budget
+        };
+
+        let next_state = TasksDockClipState {
+            budget: next_budget,
+            last_kept: if below_hidden { 0 } else { tasks_kept },
+            width: self.width,
+            height: self.height,
+            layout_mh,
+            below_hidden,
+            other_submitted,
+            other_priority_sig,
+        };
+        if next_budget != prev_budget || (self.tasks_dock_clip.is_none() && next_budget.is_some()) {
+            self.tasks_dock_clip = Some(next_state);
+            self.emit_layout_changed(next_budget);
+        } else {
+            self.tasks_dock_clip = Some(next_state);
+        }
     }
 
     // --------------------------------------------------------------
@@ -100,39 +201,30 @@ impl App {
         let w = self.width.max(10);
         let frame = self.anim_frame();
 
-        // 0. captured external output: at most 8 lines a frame, above everything else
-        let mut commit = self.take_external_output(&theme);
-
-        // 1. commit finished leading blocks & streaming answer into scrollback
-        let committed_before = self.committed;
-        self.commit_finished_blocks(&mut commit, w, &theme, frame);
-        let partial_before =
-            (self.committed < self.blocks.len()).then(|| (self.committed, self.blocks[self.committed].partial));
-        let mut stream_rows = self.commit_streaming_block(&mut commit, w, &theme, frame);
-        let partial_held =
-            partial_before.filter(|&(idx, before)| idx < self.blocks.len() && self.blocks[idx].partial > before);
-
-        // 1c. `ui/commit-before` may rewrite or append to the lines (held until it answers;
-        //     they stay visible in the live area meanwhile, and commits keep their order)
-        let commit = self.route_commit(commit, committed_before, partial_held);
-
-        // 2. stacked regions in configured order (`ui.layout`)
-        // notifications: expire old cards (drawn later in overlay z-order)
+        // Prepare expiring notices and clear stale interrupt markers before measuring regions.
         self.notices.prepare(now, self.modal.is_some());
-        // the interrupted work has stopped: the next Ctrl+C is a normal one again
         if self.interrupted.is_some() && !self.stopping() {
             self.interrupted = None;
         }
         let max_h = self.height.saturating_sub(1).max(4);
         let order = self.layout.order.clone();
+        let mut completion_list_h = 0usize;
         let mut regions: Vec<RegionLines> = Vec::with_capacity(order.len());
+        let mut live_idx: Option<usize> = None;
         let mut live_stream_end = 0usize;
+        let mut below_pre_global_lines: Vec<Line> = Vec::new();
+        let mut below_post_mh_owners: Vec<bool> = Vec::new();
+        let mut below_had_selected = false;
+        let mut below_tasks_submitted = 0usize;
+        let mut below_other_submitted = 0usize;
+        let mut below_other_priority_sig: u64 = 0xcbf29ce484222325;
+        // Build chrome regions first so `avail_live_rows` bounds inline image heights cleanly (#788).
         for kind in order {
             let mut lines = Vec::new();
             let mut region_cursor = None;
             match kind {
                 StackRegion::Live => {
-                    live_stream_end = self.append_live_blocks(&mut lines, stream_rows.take(), w, &theme, frame);
+                    live_idx = Some(regions.len());
                 }
                 StackRegion::Working => {
                     if !self.layout.is_hidden(StackRegion::Working) {
@@ -141,30 +233,66 @@ impl App {
                 }
                 StackRegion::AboveEditor => {
                     if !self.layout.is_hidden(StackRegion::AboveEditor) {
+                        let mut region_lines = Vec::new();
                         for ((slot, _, _), item) in &self.widgets {
                             if slot == "above-editor" {
-                                lines.extend(render_node(&item.node, w, &theme, frame));
+                                region_lines.extend(render_node(&item.node, w, &theme, frame));
                             }
                         }
                         if let Some(mh) = self.layout.max_height(StackRegion::AboveEditor) {
-                            lines.truncate(mh);
+                            mare_shared::layout::truncate_preserving_priority(&mut region_lines, mh, true);
                         }
+                        lines.extend(region_lines);
                     }
                 }
                 StackRegion::BelowEditor => {
-                    if !self.layout.is_hidden(StackRegion::BelowEditor) {
-                        for ((slot, _, _), item) in &self.widgets {
+                    if self.layout.is_region_active(StackRegion::BelowEditor) {
+                        let mut region_lines = Vec::new();
+                        let mut line_is_tasks: Vec<bool> = Vec::new();
+                        for ((slot, _, widget_id), item) in &self.widgets {
                             if slot == "below-editor" {
-                                lines.extend(render_node(&item.node, w, &theme, frame));
+                                let rendered = render_node(&item.node, w, &theme, frame);
+                                let is_tasks = widget_id == "tasks";
+                                if is_tasks {
+                                    below_tasks_submitted += rendered.len();
+                                    if rendered.iter().any(Self::is_selected_dock_row) {
+                                        below_had_selected = true;
+                                    }
+                                } else {
+                                    below_other_submitted += rendered.len();
+                                    for l in &rendered {
+                                        below_other_priority_sig = below_other_priority_sig.wrapping_mul(0x100000001b3)
+                                            ^ u64::from(l.priority);
+                                    }
+                                }
+                                line_is_tasks.resize(line_is_tasks.len() + rendered.len(), is_tasks);
+                                region_lines.extend(rendered);
                             }
                         }
-                        if let Some(mh) = self.layout.max_height(StackRegion::BelowEditor) {
-                            lines.truncate(mh);
+                        if let Some(mh) = self.layout.max_height(StackRegion::BelowEditor)
+                            && region_lines.len() > mh
+                        {
+                            let kept = mare_shared::layout::kept_indices_preserving_priority(&region_lines, mh, false);
+                            let mut idx = 0usize;
+                            region_lines.retain(|_| {
+                                let k = kept[idx];
+                                idx += 1;
+                                k
+                            });
+                            let mut idx2 = 0usize;
+                            line_is_tasks.retain(|_| {
+                                let k = kept[idx2];
+                                idx2 += 1;
+                                k
+                            });
                         }
+                        below_post_mh_owners = line_is_tasks;
+                        below_pre_global_lines = region_lines.clone();
+                        lines.extend(region_lines);
                     }
                 }
                 StackRegion::Completion => {
-                    self.append_completion_popup(
+                    completion_list_h = self.append_completion_popup(
                         &mut lines,
                         w,
                         &theme,
@@ -183,11 +311,70 @@ impl App {
             regions.push(RegionLines { kind, lines, cursor: region_cursor });
         }
 
+        let chrome_rows: usize = regions.iter().map(|r| r.lines.len()).sum();
+        let avail_live_rows = max_h.saturating_sub(chrome_rows).max(1);
+        let commit = {
+            let _vp = mare_tui::image::viewport_rows(avail_live_rows);
+            // 0. captured external output: at most 8 lines a frame, above everything else
+            let mut commit = self.take_external_output(&theme);
+            let ext_count = commit.len();
+
+            // 1. commit finished leading blocks & streaming answer into scrollback
+            let committed_before = self.committed;
+            self.commit_finished_blocks(&mut commit, w, &theme, frame);
+            let committed_after = self.committed;
+            let partial_before =
+                (self.committed < self.blocks.len()).then(|| (self.committed, self.blocks[self.committed].partial));
+            let mut stream_rows = self.commit_streaming_block(&mut commit, w, &theme, frame);
+            let partial_held = partial_before
+                .filter(|&(idx, before)| idx < self.blocks.len() && self.blocks[idx].partial > before)
+                .map(|(idx, before)| (idx, before, self.blocks[idx].partial));
+
+            // 1c. `ui/commit-before` may rewrite or append to the lines (held until it answers;
+            //     they stay visible in the live area meanwhile, and commits keep their order)
+            let commit = self.route_commit(commit, ext_count, committed_before, committed_after, partial_held);
+            if let Some(idx) = live_idx {
+                live_stream_end =
+                    self.append_live_blocks(&mut regions[idx].lines, stream_rows.take(), w, &theme, frame);
+            }
+            commit
+        };
+
         // 3. height-insufficient clipping: `live` -> slots -> `working` -> `status` non-`keep`
         //    -> `editor` (keeping at least the cursor row)
+        let pre_clip_completion_h =
+            regions.iter().find(|r| r.kind == StackRegion::Completion).map_or(0, |r| r.lines.len());
         clip_regions(&mut regions, max_h, &mut live_stream_end, || self.status_line(w, &theme, frame, true));
-        let completion_visible = regions.iter().any(|r| r.kind == StackRegion::Completion && !r.lines.is_empty());
-        self.completion.set_rendered_visible(completion_visible);
+        if let Some(idx) = live_idx {
+            mare_tui::image::strip_clipped_raw_images(&mut regions[idx].lines);
+        }
+        let mut rendered_list_h = 0usize;
+        let mut completion_visible = false;
+        if let Some(r) = regions.iter_mut().find(|r| r.kind == StackRegion::Completion && !r.lines.is_empty()) {
+            let post_clip_h = r.lines.len();
+            if post_clip_h < pre_clip_completion_h {
+                // Re-render at the clipped height so `CompletionPopup` / `Fallback` re-windows
+                // around `c.selected`, keeps borders/footer when `post_clip_h >= 3`, and records
+                // the exact visible list height for `completion.page_up` / `completion.page_down`.
+                let mut re_lines = Vec::new();
+                rendered_list_h = self.append_completion_popup(&mut re_lines, w, &theme, Some(post_clip_h));
+                r.lines = re_lines;
+            } else {
+                rendered_list_h = completion_list_h;
+            }
+            completion_visible = rendered_list_h > 0 && !r.lines.is_empty();
+        }
+        self.completion.set_rendered(completion_visible, rendered_list_h);
+        self.reconcile_tasks_dock_clip(
+            &regions,
+            &below_pre_global_lines,
+            &below_post_mh_owners,
+            below_had_selected,
+            below_tasks_submitted,
+            below_other_submitted,
+            below_other_priority_sig,
+            max_h,
+        );
 
         let mut live: Vec<Line> = vec![];
         let mut stream_end = 0usize;
@@ -274,6 +461,7 @@ impl App {
         if live.len() > max_h {
             let cut = live.len() - max_h;
             live.drain(..cut);
+            mare_tui::image::strip_clipped_raw_images(&mut live);
             cursor = cursor.map(|(r, c)| (r.saturating_sub(cut), c));
         }
         // select mode: keep what's drawn (the text to copy) and where it sits on screen; the
@@ -333,7 +521,11 @@ impl App {
             if partial == 0 && (idx > 0 || !commit.is_empty()) {
                 commit.push(Line::empty());
             }
-            commit.extend(lines.into_iter().skip(partial));
+            let mut tail: Vec<Line> = lines.into_iter().skip(partial).collect();
+            if partial > 0 {
+                mare_tui::image::strip_clipped_raw_images(&mut tail);
+            }
+            commit.extend(tail);
             // drop streaming caches of committed blocks to save memory
             // scrollback holds the final text; keep only the source (Ctrl+T re-renders on demand)
             if let Some(md) = self.blocks[idx].md.as_mut() {
@@ -479,13 +671,19 @@ impl App {
     }
 
     /// Completion popup: Lua `mare.ui.CompletionPopup:render(p)` with generic `Fallback::Frame` + `Fallback::Lines`.
-    fn append_completion_popup(&self, live: &mut Vec<Line>, w: usize, theme: &Theme, max_height: Option<usize>) {
+    fn append_completion_popup(
+        &self,
+        live: &mut Vec<Line>,
+        w: usize,
+        theme: &Theme,
+        max_height: Option<usize>,
+    ) -> usize {
         let Some(c) = &self.completion.popup else {
             *self.component_caches.completion_popup.borrow_mut() = None;
-            return;
+            return 0;
         };
         if c.items.is_empty() {
-            return;
+            return 0;
         }
         let cw = w.min(72);
         let cap = max_height.map(|mh| mh.saturating_sub(2).max(1)).unwrap_or(10);
@@ -534,7 +732,7 @@ impl App {
             STATIC_FRAME,
         ) {
             live.extend(boxed);
-            return;
+            return height;
         }
         let ascii = theme.icons == "ascii";
         let fb_lines: Vec<Line> = c
@@ -570,6 +768,7 @@ impl App {
             boxed.truncate(mh);
         }
         live.extend(boxed);
+        height
     }
 
     /// Which-key popup: Lua `mare.ui.WhichKey:render(p)` with `Fallback::Frame` + `Fallback::Lines`.
@@ -585,6 +784,7 @@ impl App {
         };
         let allow_with_modal = match &self.modal {
             None => true,
+            _ if !self.modal_visible_in_current_view() => true,
             Some(Modal::Select { kind, .. }) if kind != "confirm" && *focus == KeyFocus::Select => true,
             _ => false,
         };
@@ -598,7 +798,12 @@ impl App {
                 ed_chain.iter().map(String::as_str).collect()
             }
             KeyFocus::Transcript => self.transcript_chain(),
-            KeyFocus::Select => vec!["select"],
+            KeyFocus::Select => match &self.modal {
+                Some(Modal::Select { searching, vim, approval, .. }) => {
+                    crate::app::input::select_chain(*searching, *vim, *approval).to_vec()
+                }
+                _ => vec!["select"],
+            },
         };
         let prefix = format!("{p} ");
         let state = self.key_state();
@@ -915,7 +1120,7 @@ impl App {
             let rank = |desc: &str| match desc {
                 "all keys" => 9,
                 "preview" | "toggle preview" | "scroll" => 8,
-                "search" | "switch tab" => 7,
+                "search" | "switch tab" | "transcript" => 7,
                 "move" => 6,
                 "this session" | "remember" => 5,
                 "toggle" => 4,
@@ -1064,6 +1269,7 @@ impl App {
 /// How a select action key is shown, including control characters as `Ctrl+D`.
 fn key_name(c: char) -> String {
     match c {
+        ' ' => mare_shared::bindings::key_label("space"),
         '\t' => mare_shared::bindings::key_label("tab"),
         c if (c as u32) < 0x20 => mare_shared::bindings::key_label(&format!("ctrl+{}", ((c as u8) | 0x60) as char)),
         c => c.to_string(),
@@ -1137,20 +1343,22 @@ fn box_fit_metrics(text: &str, is_first: bool, w: usize, cw: usize) -> (usize, u
     let body_at = |cw: usize| {
         let inner = cw.saturating_sub(4).max(1);
         let mut body = vec![];
-        for part in text.lines().take(4) {
+        for part in text.lines().take(5) {
             body.extend(wrap_line(&Line::raw(expand_tabs(part)), inner));
         }
         body
     };
+    let line_count = text.lines().count().clamp(1, 5);
     let first = text.lines().next().unwrap_or_default();
-    let max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw.saturating_sub(4).max(1)).len().clamp(1, 5);
+    let max_rows =
+        wrap_line(&Line::raw(expand_tabs(first)), cw.saturating_sub(4).max(1)).len().max(line_count).clamp(1, 5);
     let mut card_w = cw;
     let mut body = body_at(cw);
     while body.len() > max_rows && card_w < w {
         card_w = (card_w + 4).min(w);
         body = body_at(card_w);
     }
-    (card_w, max_rows)
+    (card_w, max_rows.max(body.len()).clamp(1, 5))
 }
 
 fn build_notice_card(

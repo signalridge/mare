@@ -30,6 +30,7 @@ local function browse(commands, run_local, title, filter)
 		ui.notify(title .. ": nothing to show", "info")
 		return
 	end
+	---@type mare.SelectItem[]
 	local items = {}
 	for i, d in ipairs(list) do
 		items[i] = { label = "/" .. d.name, detail = d.description }
@@ -58,23 +59,58 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("help", {
 		description = "Show commands and keyboard shortcuts",
-		acp_args = false,
 		run = function()
+			local connected = ui.connected and ui.connected()
+			local entries
+			if connected then
+				entries = commands:list().data
+			else
+				entries = commands:list({ available = true }).data
+			end
+			local text_lines = { "Commands" }
 			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
-			for _, d in ipairs(commands:list().data) do
+			local rows = {}
+			local max_text_w, max_tui_w = 0, 0
+			for _, d in ipairs(entries) do
 				local al = aliases_of(stacks, d.name)
-				lines[#lines + 1] = ui.Line({
-					ui.Span(("/%-14s"):format(d.name)):hl("MareAccent"),
-					ui.Span(d.description or ""):hl("MareMuted"),
-					ui.Span(#al > 0 and ("  (" .. table.concat(al, ", ") .. ")") or ""):hl("MareDim"),
-				})
+				local alias_suffix = #al > 0 and ("  (" .. table.concat(al, ", ") .. ")") or ""
+				local args_suffix = (not connected and d.args and d.args ~= "") and (" " .. d.args) or ""
+				local tui_cmd = "/" .. d.name
+				local text_cmd = tui_cmd .. args_suffix
+				max_tui_w = math.max(max_tui_w, mare.text.width(tui_cmd))
+				max_text_w = math.max(max_text_w, mare.text.width(text_cmd))
+				rows[#rows + 1] = {
+					tui_cmd = tui_cmd,
+					text_cmd = text_cmd,
+					desc = d.description or "",
+					alias_suffix = alias_suffix,
+				}
 			end
-			lines[#lines + 1] = ui.Gap()
-			for _, l in ipairs(require("commands.keys").lines(16)) do
-				lines[#lines + 1] = l
+			local text_col = math.max(16, max_text_w + 2)
+			local tui_col = math.max(16, max_tui_w + 2)
+			local function pad_col(s, col_w)
+				local w = mare.text.width(s)
+				return s .. string.rep(" ", math.max(2, col_w - w))
 			end
-			ui.overlay("Help", ui.Lines(lines))
+			for _, row in ipairs(rows) do
+				text_lines[#text_lines + 1] = pad_col(row.text_cmd, text_col) .. row.desc .. row.alias_suffix
+				if connected then
+					lines[#lines + 1] = ui.Line({
+						ui.Span(pad_col(row.tui_cmd, tui_col)):hl("MareAccent"),
+						ui.Span(row.desc):hl("MareMuted"),
+						ui.Span(row.alias_suffix):hl("MareDim"),
+					})
+				end
+			end
+			if connected then
+				lines[#lines + 1] = ui.Gap()
+				for _, l in ipairs(require("commands.keys").lines(16)) do
+					lines[#lines + 1] = l
+				end
+				ui.overlay("Help", ui.Lines(lines))
+			end
+			return table.concat(text_lines, "\n")
 		end,
 	})
 	alias("h", "help")
@@ -97,7 +133,6 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("status", {
 		description = "Show version, model, session and working directory",
-		acp_args = false,
 		run = function()
 			return require("commands.status")(ctx)
 		end,
@@ -129,7 +164,8 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("config", {
 		description = "Show options, their values and where each was set",
-		acp_args = false,
+		args = "[filter]",
+		auto_execute = true,
 		run = function(args)
 			return require("commands.config")(ctx, args)
 		end,
@@ -138,7 +174,6 @@ local function register_core(ctx, commands, stacks, registry)
 
 	reg("model", {
 		description = "Select model",
-		acp_args = "provider/id",
 		args = "[provider/id]",
 		auto_execute = true,
 		complete = function(prefix)
@@ -163,6 +198,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("commands", {
 		description = "Browse slash commands; Enter runs one",
+		availability = "tui",
 		acp_args = false,
 		run = function()
 			browse(commands, run_local, "Commands", function(n)
@@ -173,6 +209,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("skills", {
 		description = "Browse skills; Enter loads one",
+		availability = "tui",
 		acp_args = false,
 		run = function()
 			browse(commands, run_local, "Skills", function(n)
@@ -184,6 +221,7 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 	local show_reasoning = false
 	reg("show-reasoning", {
 		description = "Toggle showing full reasoning instead of “Thought for N s”",
+		availability = "tui",
 		acp_args = false,
 		run = function(args)
 			if args == "on" then
@@ -200,7 +238,6 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	reg("effort", {
 		description = "Set reasoning effort (/effort [level] [--session]; lists the model's levels)",
-		acp_args = "level",
 		args = "[level]",
 		auto_execute = true,
 		complete = function(prefix)
@@ -228,9 +265,8 @@ local function register_ops(ctx, commands)
 		description = "Check the installation, credentials, plugins and MCP servers",
 		acp_args = false,
 		run = function()
-			ctx:spawn(function()
-				require("commands.doctor")(ctx)
-			end)
+			local _, text = require("commands.doctor")(ctx)
+			return text
 		end,
 	})
 
@@ -240,14 +276,13 @@ local function register_ops(ctx, commands)
 		args = "[flavor]",
 		auto_execute = true,
 		run = function(args)
-			ctx:spawn(function()
-				require("commands.theme")(ctx, args)
-			end)
+			return require("commands.theme")(ctx, args)
 		end,
 	})
 
 	reg("terminal-setup", {
 		description = "Check this terminal's keys (Shift+Enter, Alt+Enter) and show how to fix them",
+		availability = "tui",
 		acp_args = false,
 		run = function()
 			require("commands.terminal_setup")(ctx)
@@ -256,13 +291,10 @@ local function register_ops(ctx, commands)
 
 	reg("memory", {
 		description = "Show the instruction files (AGENTS.md) in effect; /memory add [--user] <text>",
-		acp_args = "add [--user] <text>",
 		args = "[add [--user] <text>]",
 		auto_execute = true,
 		run = function(args)
-			ctx:spawn(function()
-				require("commands.memory")(ctx, args)
-			end)
+			return require("commands.memory")(ctx, args)
 		end,
 	})
 
@@ -289,6 +321,7 @@ local function register_ops(ctx, commands)
 
 	reg("hotkeys", {
 		description = "Show key bindings",
+		availability = "tui",
 		acp_args = false,
 		run = function()
 			return require("commands.hotkeys")(ctx)

@@ -51,15 +51,39 @@ return {
 			end
 		end
 
+		local function compact_chunks(session)
+			local head, tail = session.chunk_head, session.chunk_tail
+			if head <= 64 or (head - 1) * 2 <= tail then
+				return
+			end
+			local new_chunks, new_ends = {}, {}
+			local out = 0
+			for i = head, tail do
+				out = out + 1
+				new_chunks[out] = session.chunks[i]
+				new_ends[out] = session.chunk_ends[i]
+			end
+			session.chunks = new_chunks
+			session.chunk_ends = new_ends
+			session.chunk_head = 1
+			session.chunk_tail = out
+		end
+
 		local function append_stream(session, chunk)
-			session.chunks[#session.chunks + 1] = chunk
+			session.chunk_tail = session.chunk_tail + 1
+			local idx = session.chunk_tail
+			session.chunks[idx] = chunk
 			session.chunk_bytes = session.chunk_bytes + #chunk
 			session.cursor = session.cursor + #chunk
-			while session.chunk_bytes > session.log_limit and #session.chunks > 0 do
+			session.chunk_ends[idx] = session.cursor
+			while session.chunk_bytes > session.log_limit and session.chunk_head <= session.chunk_tail do
+				local h = session.chunk_head
 				local excess = session.chunk_bytes - session.log_limit
-				local head = session.chunks[1]
+				local head = session.chunks[h]
 				if excess >= #head then
-					table.remove(session.chunks, 1)
+					session.chunks[h] = nil
+					session.chunk_ends[h] = nil
+					session.chunk_head = h + 1
 					session.chunk_bytes = session.chunk_bytes - #head
 					session.base_offset = session.base_offset + #head
 				else
@@ -72,38 +96,61 @@ return {
 						drop = drop + 1
 					end
 					if drop >= #head then
-						table.remove(session.chunks, 1)
+						session.chunks[h] = nil
+						session.chunk_ends[h] = nil
+						session.chunk_head = h + 1
 						session.chunk_bytes = session.chunk_bytes - #head
 						session.base_offset = session.base_offset + #head
 					else
-						session.chunks[1] = head:sub(drop + 1)
+						session.chunks[h] = head:sub(drop + 1)
 						session.chunk_bytes = session.chunk_bytes - drop
 						session.base_offset = session.base_offset + drop
 					end
 				end
 				session.truncated = true
 			end
+			compact_chunks(session)
 		end
 
 		local function slice_stream(session, from_cursor, max_bytes)
 			local wanted = math.max(0, math.floor(from_cursor or 0))
 			local dropped = wanted < session.base_offset
 			local start = math.max(wanted, session.base_offset)
-			if start >= session.cursor then
+			if start >= session.cursor or session.chunk_head > session.chunk_tail then
 				return "", session.cursor, dropped
 			end
-			local parts, pos = {}, session.base_offset
-			for _, chunk in ipairs(session.chunks) do
-				local chunk_end = pos + #chunk
-				if chunk_end > start then
-					local s = start > pos and (start - pos + 1) or 1
-					parts[#parts + 1] = chunk:sub(s)
+			local avail = session.cursor - start
+			local raw_cap = max_bytes and math.max(0, math.floor(max_bytes)) or avail
+			-- Read up to `raw_cap + 4` bytes so `truncate_utf8` sees any multi-byte UTF-8
+			-- scalar straddling `raw_cap` and trims back to a valid scalar boundary.
+			local remaining = max_bytes and math.min(avail, raw_cap + 4) or avail
+			local lo, hi = session.chunk_head, session.chunk_tail
+			while lo < hi do
+				local mid = math.floor((lo + hi) / 2)
+				if session.chunk_ends[mid] > start then
+					hi = mid
+				else
+					lo = mid + 1
 				end
-				pos = chunk_end
 			end
-			local text = table.concat(parts)
-			local capped, cut = lib.truncate_utf8(text, { max_bytes = max_bytes, floor_one_char = true })
-			return capped, start + #capped, dropped or cut
+			local parts = {}
+			local idx = lo
+			while idx <= session.chunk_tail and remaining > 0 do
+				local chunk = session.chunks[idx]
+				local chunk_start = idx == session.chunk_head and session.base_offset or session.chunk_ends[idx - 1]
+				local s = start > chunk_start and (start - chunk_start + 1) or 1
+				local take = math.min(#chunk - s + 1, remaining)
+				if take > 0 then
+					parts[#parts + 1] = chunk:sub(s, s + take - 1)
+					remaining = remaining - take
+				end
+				idx = idx + 1
+			end
+			local text = #parts == 1 and parts[1] or table.concat(parts)
+			local capped, cut =
+				lib.truncate_utf8(text, { max_bytes = max_bytes and raw_cap or nil, floor_one_char = true })
+			local next_cursor = start + #capped
+			return capped, next_cursor, dropped or cut or (next_cursor < session.cursor)
 		end
 
 		local function finished_status(session)
@@ -296,6 +343,9 @@ return {
 				emulate = emulate,
 				log_limit = log_limit,
 				chunks = {},
+				chunk_ends = {},
+				chunk_head = 1,
+				chunk_tail = 0,
 				chunk_bytes = 0,
 				base_offset = 0,
 				cursor = 0,

@@ -18,6 +18,62 @@ local ui_core = core and core.ui
 local cfg_core = core and core.config
 local ui = mare.ui
 
+local function strip_lua_error_prefix(s)
+	return s:match("^runtime error:%s*(.*)$")
+		or s:match('^%[string "[^\r\n]-"%]:%d+:%s*(.*)$')
+		or s:match("^%[C%]:%s*(.*)$")
+		or s:match("^%a:[^:\r\n]*%.lua:%d+:%s*(.*)$")
+		or s:match("^[^:\r\n]*%.lua:%d+:%s*(.*)$")
+		or s:match("^=[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^@[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^core/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^preset/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^builtin/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^kernel/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^forward_callable:%d+:%s*(.*)$")
+		or s:match("^callback:%d+:%s*(.*)$")
+		or s:match("^rpc%-invoke:%d+:%s*(.*)$")
+		or s:match("^release:%d+:%s*(.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(runtime error:.*)$")
+		or s:match('^[^:\r\n]+:%d+:%s*(%[string ".*)$')
+		or s:match("^[^:\r\n]+:%d+:%s*(%a:[^:\r\n]*%.lua:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*([^:\r\n]*%.lua:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(core/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(preset/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(builtin/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(kernel/[^:\r\n]+:%d+:.*)$")
+end
+
+local function sanitize_error_text(err)
+	if err == nil then
+		return ""
+	end
+	local s = type(err) == "table" and type(err.message) == "string" and err.message or tostring(err)
+	s = string.match(s, "^(.-)%s*stack traceback:") or s
+	while true do
+		local next_s = strip_lua_error_prefix(s)
+		if not next_s then
+			break
+		end
+		s = next_s
+	end
+	return (string.gsub(s, "%s+$", ""))
+end
+
+local function has_lua_error_wrapper(s)
+	return type(s) == "string"
+		and (
+			s:find("^runtime error:") ~= nil
+			or s:find('^%[string "') ~= nil
+			or s:find("^preset/") ~= nil
+			or s:find("^builtin/") ~= nil
+			or s:find("^core/") ~= nil
+			or s:find("^kernel/") ~= nil
+			or s:find("^[^:\r\n]+%.lua:%d+:") ~= nil
+			or s:find("^%a:[^:\r\n]*%.lua:%d+:") ~= nil
+		)
+end
+
 -- Config Lua can yield; only registrations made by its own coroutine belong to its reload.
 local function config_state()
 	return cfg_core and cfg_core.state or nil
@@ -130,6 +186,7 @@ end
 --- entry_renderer(kind, fn | { compact?, expanded?, render? }) -> remove()
 function ui.entry_renderer(kind, r)
 	assert(type(kind) == "string" and kind ~= "", "entry kind must be a non-empty string")
+	---@type mare.Renderer|nil
 	local norm
 	if type(r) == "function" then
 		norm = { compact = r, expanded = r }
@@ -265,7 +322,7 @@ function ui.Reasoning:render(text, secs)
 	local mark = (ui.icon_set and ui.icon_set() == "ascii") and "o " or "◇ "
 	return ui.Line({
 		ui.Span(mark):hl("MareReasoning"),
-		ui.Span(("Thought for %.1fs"):format(secs)):hl("MareReasoning"),
+		ui.Span(("Thought for %.1fs"):format(math.max(0.1, secs))):hl("MareReasoning"),
 	})
 end
 --- expanded form (Ctrl+T)
@@ -431,7 +488,13 @@ end
 
 --- default result text when a tool has no renderer
 function ui.ToolCall:result_text(text, is_error, expanded)
-	text = string.gsub(text or "", "%s+$", "")
+	if type(text) ~= "string" then
+		text = tostring(text or "")
+	end
+	if is_error and has_lua_error_wrapper(text) then
+		text = sanitize_error_text(text)
+	end
+	text = string.gsub(text, "%s+$", "")
 	if text == "" then
 		text = "(no output)"
 	end
@@ -448,31 +511,6 @@ ui.ToolCall.diff_fold = nil
 
 local function is_diff_node(node)
 	return type(node) == "table" and (node.type == "diff" or node.type == "unified")
-end
-
-local function diff_rendered_rows(node)
-	local unified = node.unified or node.diff
-	if type(unified) ~= "string" and node.type == "diff" and mare.text and mare.text.diff then
-		unified = mare.text.diff(node.old or "", node.new or "", { path = node.path })
-	end
-	if type(unified) ~= "string" then
-		return nil
-	end
-	local rows, hunks, in_hunk = 1, 0, false -- row 1 is the `+A −D` stats line
-	for _, line in ipairs(mare.text.split_lines(unified)) do
-		if line:match("^@@ %-%d+,?%d* %+%d+,?%d* @@") then
-			if hunks > 0 then
-				rows = rows + 1 -- separator between hunks
-			end
-			hunks = hunks + 1
-			in_hunk = true
-		elseif line:sub(1, 5) == "diff " or line:sub(1, 6) == "index " then
-			in_hunk = false
-		elseif in_hunk and line:sub(1, 1) ~= "\\" then
-			rows = rows + 1
-		end
-	end
-	return rows
 end
 
 --- has_diff(node) -> the node is, or holds, a diff (edit / write / apply_patch results)
@@ -514,47 +552,34 @@ function ui.ToolCall:render(call, result, expanded, info)
 	if r then
 		local f = expanded and (r.expanded or r.compact) or r.compact
 		if f then
-			node = f(call, result)
+			local ok, n = pcall(f, call, result)
+			if ok then
+				node = n
+			else
+				if mare and mare.log then
+					mare.log("debug", ("tool renderer %s failed: %s"):format(tostring(call.name), tostring(n)))
+				end
+				node = ui.Line({ ui.Span("(render error: " .. sanitize_error_text(n) .. ")"):hl("MareError") })
+			end
 		end
 	end
 	if node == nil and info.tool and info.tool.render then
 		local ok, n = pcall(info.tool.render, call.arguments or {}, result, expanded)
 		if ok then
 			node = n
+		elseif mare and mare.log then
+			mare.log("debug", ("tool render method %s failed: %s"):format(tostring(call.name), tostring(n)))
 		end
 	end
 	-- a long diff folds like command output (`diff_fold` rows, then "… N more lines"; nil keeps
 	-- today's full diff). The expanded view (ctrl+o, the Ctrl+T transcript) always shows it all.
-	-- Multi-item `ui.Lines` (e.g. multi-file apply_patch) clips each diff individually so later
-	-- file headers and status lines are not hidden behind the first file.
+	-- Multi-item `ui.Lines` (e.g. multi-file apply_patch) shares the total `fold_lines` budget
+	-- in the Rust renderer so per-file headers and status lines stay visible without re-estimating rows in Lua.
 	if node ~= nil and not expanded and self.diff_fold and self:has_diff(node) then
 		local fold_lines = self.diff_fold == true and 8 or self.diff_fold
 		if type(fold_lines) == "number" and fold_lines > 0 then
 			if node.type == "lines" and type(node.items) == "table" and #node.items > 1 then
-				local diffs_left = 0
-				for _, c in ipairs(node.items) do
-					if is_diff_node(c) then
-						diffs_left = diffs_left + 1
-					end
-				end
-				local remaining = fold_lines
-				local folded = {}
-				for i, c in ipairs(node.items) do
-					if is_diff_node(c) then
-						-- Share `fold_lines` sequentially across diffs while reserving 1 row
-						-- (`+A −D` stats) per later diff so total diff rows stay within budget
-						-- and uneven small patches that fit never emit a fold hint.
-						local allow = math.max(1, remaining - (diffs_left - 1))
-						local rows = diff_rendered_rows(c)
-						local used = rows and math.min(rows, allow) or allow
-						remaining = math.max(0, remaining - used)
-						diffs_left = diffs_left - 1
-						folded[i] = ui.Clip(c, allow, false)
-					else
-						folded[i] = c
-					end
-				end
-				node = ui.Lines(folded)
+				node = { type = "diff_fold", child = node, max = fold_lines }
 			else
 				node = ui.Clip(node, fold_lines, false)
 			end
@@ -993,6 +1018,7 @@ end
 
 --- HelpModal: keymap help modal frame.
 ui.HelpModal = {}
+---@param s {title: string, tabs: string[], tab: integer, searching: boolean}
 function ui.HelpModal:frame(s)
 	return ui.Select:frame(s)
 end
@@ -1074,19 +1100,25 @@ end
 -- table; confirm is built on select. Replace any of them and every caller uses yours.
 ---------------------------------------------------------------------------
 --- confirm(prompt, default?, opts?) -> boolean
+---@param prompt string|{prompt?: string, title?: string, default?: boolean, cancel?: mare.Token}
+---@param default? boolean
+---@param opts? {default?: boolean, cancel?: mare.Token}
 function ui.confirm(prompt, default, opts)
 	-- centered dialog with [Y]es [N]o (Yazi confirm); y / n answer directly
+	local cancel
 	if type(prompt) == "table" then
-		opts = prompt
-		prompt = opts.prompt or opts.title or ""
-		default = opts.default
+		cancel = prompt.cancel
+		default = prompt.default
+		prompt = prompt.prompt or prompt.title or ""
+	elseif type(opts) == "table" then
+		cancel = opts.cancel
 	end
 	local i, err = ui.select({
 		title = prompt,
 		kind = "confirm",
 		items = { "Yes", "No" },
 		selected = default == false and 2 or 1,
-		cancel = opts and opts.cancel or nil,
+		cancel = cancel,
 	})
 	if i == nil then
 		return nil, err or "cancelled"

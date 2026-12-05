@@ -130,8 +130,7 @@ local function begin_session_op(s, rid, kind, fp, opts, on_error, expected_owner
 		request_id = rid,
 		kind = kind,
 		fingerprint = fp,
-		session_id = expected_owner and expected_owner.session_id or nil,
-		session_epoch = expected_owner and expected_owner.session_epoch or nil,
+		owner = expected_owner and expected_owner.owner or nil,
 	}
 	local claim, claim_err, claim_code = session:claim_operation(identity, op_cancel_token(opts))
 	if not claim then
@@ -407,29 +406,14 @@ local function complete_run(s, ok, res)
 	return ok, res
 end
 
-local function project_messages(messages, opts)
+local function project_messages(s, messages, opts)
 	if not messages then
 		return nil
 	end
 	if not mare.projection.active() then
 		return messages
 	end
-	local out = mare.json.array()
-	for i, msg in ipairs(messages) do
-		if type(msg) == "table" and msg.turn_id ~= nil then
-			local tid = msg.turn_id
-			local cleaned = table.copy(msg)
-			cleaned.turn_id = nil
-			local proj = mare.projection.project(cleaned, opts)
-			if type(proj) == "table" then
-				proj.turn_id = type(tid) == "string" and (mare.projection.project(tid, opts)) or tid
-			end
-			out[i] = proj
-		else
-			out[i] = mare.projection.project(msg, opts)
-		end
-	end
-	return out
+	return (s.D.persist.project_messages(messages, opts))
 end
 
 local function publish_end(s, res, turn_id)
@@ -509,7 +493,7 @@ local function publish_end(s, res, turn_id)
 		save_warning = res.save_warning and mare.projection.project(res.save_warning, { lossy = true }) or nil,
 		usage = res.usage or { input = 0, output = 0, total = 0 },
 		text = res.text and mare.projection.project(res.text, { lossy = true }) or nil,
-		messages = project_messages(res.messages, { lossy = true }),
+		messages = project_messages(s, res.messages, { lossy = true }),
 		structured = res.structured and mare.projection.project(res.structured, { lossy = true }) or nil,
 		not_sent = res.not_sent,
 		truncated = res.truncated,
@@ -584,17 +568,25 @@ local function finish_prompt(s, text, opts, turn_id)
 			turn_id = turn_id,
 			trigger = opts.source or (opts.queued and "queued") or "prompt",
 			text = text and mare.projection.project(text),
-			images = opts.images and mare.projection.project(opts.images),
-			content = opts.content and mare.projection.project(opts.content),
+			images = opts.images and s.D.persist.project_content(opts.images),
+			content = opts.content and s.D.persist.project_content(opts.content),
 			image_markers = opts.image_markers and mare.projection.project(opts.image_markers),
 			source = opts.source,
 		})
 		if run_opts.queued then
 			return s.run(nil, run_opts)
 		end
-		local user = s.build_user(text, run_opts.images, run_opts.content, run_opts.source, run_opts.peer_message)
+		local user = s.build_user(
+			text,
+			run_opts.images,
+			run_opts.content,
+			run_opts.source,
+			run_opts.peer_message,
+			nil,
+			run_opts.image_markers
+		)
 		if run_opts.transition_id then
-			user._transition_id = run_opts.transition_id
+			user.transition_id = run_opts.transition_id
 		end
 		return s.run(user, run_opts)
 	end)
@@ -789,7 +781,10 @@ local function agent_prompt(s, _, _, raw_input, opts)
 			fail_settled("busy", "agent is busy")
 		end
 		if not s.A.busy and compacting(s) then
-			fail_settled("busy", "compaction in progress; retry")
+			fail_settled(
+				"busy",
+				"Cannot send message while compaction in progress; please wait until compaction finishes and try again."
+			)
 		end
 		if opts.output_schema ~= nil then
 			fail_settled(
@@ -833,7 +828,10 @@ local function agent_prompt(s, _, _, raw_input, opts)
 		session_op = nil
 	end
 	if compacting(s) then
-		fail_settled("busy", "compaction in progress; retry")
+		fail_settled(
+			"busy",
+			"Cannot send message while compaction in progress; please wait until compaction finishes and try again."
+		)
 	end
 	if when_busy == "reject" then
 		local _, _, ready_err = writable_session_state(s, false, true)
@@ -903,7 +901,10 @@ local function agent_continue(s, self, caller, opts)
 		lib.fail("busy", "agent is busy")
 	end
 	if compacting(s) then
-		lib.fail("busy", "compaction in progress; retry")
+		lib.fail(
+			"busy",
+			"Cannot continue turn while compaction in progress; please wait until compaction finishes and try again."
+		)
 	end
 	local run_opts = table.copy(opts)
 	if not self.interrupted(self, caller) then
@@ -1017,7 +1018,11 @@ local function agent_steer(s, _, _, raw_input, opts)
 		if not s.A.busy then
 			wakeup.wake_pending(s)
 		end
-		return { input_id = input_id }
+		return {
+			input_id = input_id,
+			client_id = (type(run_opts.client_id) == "string" and run_opts.client_id ~= "") and run_opts.client_id
+				or nil,
+		}
 	end)
 	if not ok then
 		if claim then
@@ -1036,7 +1041,7 @@ local function agent_notify(s, _, _, text, opts)
 	if failure then
 		error(failure, 0)
 	end
-	s.D.inputs.notify_enqueue(text, switching(s))
+	s.D.inputs.notify_enqueue(text, switching(s), opts and opts.display)
 	if opts and opts.wake then
 		s.A.wake = true
 	end
@@ -1057,13 +1062,13 @@ local function agent_append(s, _, _, msg, opts)
 		local prepared = {}
 		if msg ~= nil then
 			if mare.projection.active() then
-				local out, lossy = mare.projection.project(msg, { lossy = true })
+				local out, lossy = s.D.persist.project_message(msg, { lossy = true })
 				if lossy and mare.ui and mare.ui.notify then
 					mare.ui.notify("session entry contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
 				end
 				msg = out
 			else
-				msg = mare.projection.project(msg)
+				msg = s.D.persist.project_message(msg)
 			end
 			msg.timestamp = msg.timestamp or mare.task.now()
 			prepared[1] = msg
@@ -1076,7 +1081,7 @@ local function agent_append(s, _, _, msg, opts)
 		end
 		return true
 	end
-	msg = mare.projection.project(msg)
+	msg = s.D.persist.project_message(msg)
 	msg.timestamp = msg.timestamp or mare.task.now()
 	return s.append(msg)
 end
@@ -1086,7 +1091,7 @@ local function agent_queue_custom(s, _, _, msg, mode, opts)
 	if failure then
 		error(failure, 0)
 	end
-	msg = copy_result(mare.projection.project(msg))
+	msg = copy_result(s.D.persist.project_message(msg))
 	if type(msg) == "table" then
 		msg.notification = nil
 	end
@@ -1120,7 +1125,9 @@ local function agent_queue_custom(s, _, _, msg, mode, opts)
 end
 
 local function restore_queued_editor(queued)
-	local texts, images, markers, text_offset = {}, {}, {}, 0
+	local texts, images, text_offset = {}, {}, 0
+	---@type {text: string, offset: integer}[]
+	local markers = {}
 	for _, q in ipairs(queued) do
 		local text, shift = q.text or "", 0
 		for i, image in ipairs(q.images or {}) do
@@ -1532,6 +1539,12 @@ return function(D)
 				session_epoch = info.session_epoch,
 			}
 		end
+		local sess_owner = sess.identity and sess:identity() or nil
+		local enqueue_owner = {
+			session_id = owner.session_id,
+			session_epoch = owner.session_epoch,
+			owner = sess_owner,
+		}
 		local failure = poison_reason()
 		if failure then
 			return { status = "rejected", durable = false, error = tostring(failure) }
@@ -1614,7 +1627,7 @@ return function(D)
 		local session_op, session_replayed, op_err = begin_session_op(s, rid, "agent.enqueue", fp, {
 			cancel = opts.cancel,
 			return_typed_error = true,
-		}, nil, owner, sess)
+		}, nil, enqueue_owner, sess)
 		if op_err then
 			if op_err.code == "cancelled" then
 				return { status = "cancelled", durable = false, error = "cancelled" }
@@ -1654,7 +1667,7 @@ return function(D)
 			if rid then
 				record_receipt(s.enqueue_receipts, skey, rid, fp, committed_receipt)
 			end
-		end, owner, post_sess)
+		end, enqueue_owner, post_sess)
 		if not input_id then
 			local err_code = type(err) == "table" and err.code or nil
 			local err_phase = type(err) == "table" and err.phase or nil
@@ -1667,8 +1680,7 @@ return function(D)
 					request_id = rid,
 					kind = "agent.enqueue",
 					fingerprint = fp,
-					session_id = owner.session_id,
-					session_epoch = owner.session_epoch,
+					owner = sess_owner,
 				})
 				if
 					ok_rec
@@ -1717,34 +1729,47 @@ return function(D)
 		if opts.input_id ~= nil and (type(opts.input_id) ~= "string" or opts.input_id == "") then
 			lib.fail("invalid_arguments", "input_id must be a non-empty string")
 		end
+		if
+			type(owner) ~= "table"
+			or type(owner.session_id) ~= "string"
+			or owner.session_id == ""
+			or type(owner.session_epoch) ~= "string"
+			or owner.session_epoch == ""
+		then
+			lib.fail("invalid_arguments", "session owner must provide non-empty session_id and session_epoch")
+		end
+		local function fail_resume_state(status, msg)
+			if status == "stale" then
+				lib.fail("stale_session", tostring(msg or "session owner mismatch"))
+			elseif status == "busy" then
+				lib.fail("busy", tostring(msg or "agent is busy"))
+			end
+			lib.fail("agent.rejected", tostring(msg or "input resume rejected"))
+		end
 		for _ = 1, 4 do
 			local gen = s.A.run_id
 			local seq = s.A.session_seq
 			local sess, info, pre_err, pre_status = writable_session_state(s, true, true)
 			if not info then
-				return { status = pre_status, error = pre_err }
+				fail_resume_state(pre_status, pre_err)
 			end
-			if
-				type(owner) ~= "table"
-				or owner.session_id ~= info.session_id
-				or owner.session_epoch ~= info.session_epoch
-			then
-				return { status = "stale", error = "session owner mismatch" }
+			if owner.session_id ~= info.session_id or owner.session_epoch ~= info.session_epoch then
+				lib.fail("stale_session", "session owner mismatch")
 			end
 			if s.A.busy then
-				return { status = "busy", error = "agent is busy" }
+				lib.fail("busy", "agent is busy")
 			end
 			local sw_busy = switching(s)
 			local cmp_busy = compacting(s)
 			if sw_busy or cmp_busy then
-				return { status = "busy", error = "compaction or switch in progress" }
+				lib.fail("busy", "compaction or switch in progress")
 			end
 			local failure = poison_reason()
 			if failure then
-				return { status = "rejected", error = tostring(failure) }
+				lib.fail("agent.rejected", tostring(failure))
 			end
 			if s.A.busy then
-				return { status = "busy", error = "agent is busy" }
+				lib.fail("busy", "agent is busy")
 			end
 			local cur_sess, cur_info, cur_err, cur_status
 			local ok_sync, sync_err = pcall(mare.task.call_sync, function()
@@ -1761,17 +1786,17 @@ return function(D)
 				end
 			end)
 			if not ok_sync then
-				return { status = "busy", error = tostring(sync_err or "session state check failed") }
+				lib.fail("busy", tostring(sync_err or "session state check failed"))
 			end
 			if cur_err then
-				return { status = cur_status, error = cur_err }
+				fail_resume_state(cur_status, cur_err)
 			end
 			if
 				not cur_info
 				or owner.session_id ~= cur_info.session_id
 				or owner.session_epoch ~= cur_info.session_epoch
 			then
-				return { status = "stale", error = "session owner mismatch" }
+				lib.fail("stale_session", "session owner mismatch")
 			end
 			if
 				not s.A.busy
@@ -1822,7 +1847,7 @@ return function(D)
 				return { status = "started", turn_id = turn_id, input_id = target_id }
 			end
 		end
-		return { status = "busy", error = "agent state changed while resuming" }
+		lib.fail("busy", "agent state changed while resuming")
 	end
 	function agent.register_activity(_, caller, name, provider)
 		return D.activity.register(caller, name, provider)
@@ -1902,10 +1927,11 @@ return function(D)
 	function agent.queue_custom(self, caller, msg, mode, opts)
 		return agent_queue_custom(s, self, caller, msg, mode, opts)
 	end
+	---@param opts? {cursor?: string, limit?: integer}
 	function agent.list_messages(_, _, opts)
-		local projected = project_messages(s.A.messages, { preserve_invalid = true }) or {}
+		local projected = project_messages(s, s.A.messages, { preserve_invalid = true }) or {}
 		if type(opts) == "table" and (opts.cursor ~= nil or opts.limit ~= nil) then
-			return require("mare_lib").paginate(projected, opts)
+			return require("mare_lib").paginate(projected, { cursor = opts.cursor, limit = opts.limit })
 		end
 		return { data = mare.json.array(projected) }
 	end

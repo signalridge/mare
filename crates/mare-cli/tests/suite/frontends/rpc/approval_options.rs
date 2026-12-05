@@ -4,14 +4,10 @@
 //! session starts from the policy now configured, and a leaf reads the same live state as its
 //! option.
 //!
-//! Reference tests: Kimi `packages/agent-core-v2/test/app/config/config.test.ts:3244` (a failed
-//! write leaves memory and file unchanged) and `:3048` (a multi-domain write is all or nothing);
-//! reference implementation (a nested update keeps its
-//! siblings) and `editor-failures.spec.ts` (an injected I/O failure leaves the patch unchanged —
-//! the failure here is injected the same way, by a double over the store); Codex
-//! `codex-rs/app-server/src/config_manager_service_tests.rs:1717` (an invalid `approval_policy`
-//! write is refused, the file unchanged). None of them tests a new session's default after a
-//! runtime write; that case is written here.
+//! Guarantees verified by these tests: a failed write leaves memory and file unchanged; a
+//! multi-domain write is all or nothing; a nested update keeps its siblings; an injected I/O
+//! failure leaves the patch unchanged; an invalid `approval_policy` write is refused with the
+//! file unchanged; and a new session's default reflects the runtime write.
 use crate::common::*;
 use serde_json::{Value, json};
 use std::process::Stdio;
@@ -19,25 +15,30 @@ use std::process::Stdio;
 /// A store double (as in session/metadata_and_transitions.rs:905): writing the record that saves
 /// approval policy `never` fails, every other write goes through.
 const FAIL_NEVER_SAVE: &str = r#"
-local open = mare.store.open
-mare.store.open = function(path, opts)
-  local f = open(path, opts)
-  if not f then return f end
-  return setmetatable({}, { __index = function(_, k)
-    if k == "append" or k == "append_batch" then
-      return function(_, entry, o)
-        local ok, s = pcall(mare.json.encode, entry)
-        if ok and s:find("approval/policy", 1, true) and s:find('"never"', 1, true) then
-          error("injected policy save failure", 0)
+local orig_open = mare.store.open
+local orig_open_async = mare.store.open_async
+local function wrap_open(open_fn)
+  return function(path, opts)
+    local f = open_fn(path, opts)
+    if not f then return f end
+    return setmetatable({}, { __index = function(_, k)
+      if k == "append" or k == "append_batch" then
+        return function(_, entry, o)
+          local ok, s = pcall(mare.json.encode, entry)
+          if ok and s:find("approval/policy", 1, true) and s:find('"never"', 1, true) then
+            error("injected policy save failure", 0)
+          end
+          return f[k](f, entry, o)
         end
-        return f[k](f, entry, o)
       end
-    end
-    local v = f[k]
-    if type(v) == "function" then return function(_, ...) return v(f, ...) end end
-    return v
-  end })
+      local v = f[k]
+      if type(v) == "function" then return function(_, ...) return v(f, ...) end end
+      return v
+    end })
+  end
 end
+mare.store.open = wrap_open(orig_open)
+mare.store.open_async = wrap_open(orig_open_async)
 "#;
 
 /// A plugin whose option is applied live and refused on apply when set to "no"; "leak" is refused
@@ -228,10 +229,8 @@ fn a_new_session_starts_from_the_policy_written_at_runtime() {
 }
 
 /// the primary connection subscribed to every event sees no `option/apply` or
-/// `option/current` frame and no credential: only an `option/changed` for the one leaf written.
-/// Reference: reference implementation (an edit keeps
-/// sibling secrets); Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:791` (redaction on
-/// what is read out).
+/// `option/current` frame and no credential: only an `option/changed` for the one leaf written,
+/// while keeping sibling secrets and redacting sensitive values on read-out.
 #[test]
 fn nothing_carries_a_credential_out_of_the_process() {
     let home = tempfile::tempdir().unwrap();
@@ -277,8 +276,7 @@ fn nothing_carries_a_credential_out_of_the_process() {
 }
 
 /// the full `config.describe` lists a plugin option declared sensitive with its
-/// default redacted and flagged. Reference: reference implementation
-/// `packages/api/settings-controller/tests/settings-controller.host.spec.ts:24`.
+/// default redacted and flagged.
 #[test]
 fn config_describe_redacts_a_declared_sensitive_default() {
     let home = tempfile::tempdir().unwrap();
@@ -345,5 +343,156 @@ fn a_root_plugins_write_is_refused() {
     let r = set(&mut rpc, json!({ "plugins": { "alpha": { "extra": "replaced" } } }));
     assert!(r["error"]["message"].as_str().unwrap_or_default().contains("plugins.<plugin>.<option>"), "{r}");
     assert_eq!(get(&mut rpc, "plugins.alpha.extra"), "kept");
+    finish(rpc);
+}
+
+#[test]
+fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_masked() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("coldplug.lua"),
+        r#"return {
+          name = "coldplug",
+          config_schema = {
+            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+            opaque_handle = { type = "string", sensitive = true, desc = "opaque" },
+          },
+          apply = function(_, cfg)
+            if cfg.mode == "boom" then
+              error("coldplug rejected boom (opaque=" .. tostring(cfg.opaque_handle) .. ")")
+            end
+            mare._coldplug_mode = cfg.mode
+          end,
+        }"#,
+    )
+    .unwrap();
+    let mut rpc = spawn(
+        home.path(),
+        "mare.setup { model = 'faux/echo', border = 'rounded', plugins = { allow_insecure = false } }\n",
+        true,
+    );
+    let sid = rpc.session_id();
+    let sub =
+        rpc.call_raw("events.subscribe", json!({ "scope": "all", "include": ["option/changed"] }), |_| json!(null));
+    assert!(sub.get("error").is_none(), "{sub}");
+
+    // 1. Pure plugin batch reload failure returns structured `options.reload_failed` without leaking sensitive values.
+    let rpc_secret = "rpc-arbitrary-sentinel-value-77";
+    let pure_err =
+        set(&mut rpc, json!({ "plugins.coldplug.mode": "boom", "plugins.coldplug.opaque_handle": rpc_secret }));
+    assert!(!pure_err.to_string().contains(rpc_secret), "secret leaked in RPC error: {pure_err}");
+    assert_eq!(pure_err["error"]["data"]["code"], "options.reload_failed", "{pure_err}");
+    assert_eq!(
+        pure_err["error"]["data"]["data"],
+        json!({
+            "kind": "reload_failed",
+            "committed": true,
+            "plugins": ["coldplug"]
+        }),
+        "{pure_err}"
+    );
+
+    // Wait for the initial commit's `option/changed` notifications before testing retry.
+    let mut initial_changed = 0usize;
+    while initial_changed < 2 {
+        let m = rpc.read();
+        if m.get("method").is_some() && m["params"]["type"] == "option/changed" {
+            initial_changed += 1;
+        }
+    }
+
+    // Short (< 4 byte) sensitive value also never leaks over RPC.
+    let short_rpc_secret = "z7";
+    let short_err =
+        set(&mut rpc, json!({ "plugins.coldplug.mode": "boom", "plugins.coldplug.opaque_handle": short_rpc_secret }));
+    assert_eq!(short_err["error"]["data"]["code"], "options.reload_failed", "{short_err}");
+    assert!(
+        !short_err["error"]["message"].as_str().unwrap_or_default().contains(short_rpc_secret),
+        "short sensitive value leaked in RPC error: {short_err}"
+    );
+    loop {
+        let m = rpc.read();
+        if m.get("method").is_some() && m["params"]["type"] == "option/changed" {
+            break;
+        }
+    }
+
+    // 2. Same-value retry surfaces `options.reload_failed` and emits NO duplicate `option/changed`.
+    let req_id =
+        rpc.request("options.set", json!({ "session_id": sid, "values": { "plugins.coldplug.mode": "boom" } }));
+    let mut retry_frames: Vec<Value> = vec![];
+    let retry_err = loop {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            retry_frames.push(m);
+            continue;
+        }
+        if m["id"] == req_id {
+            break m;
+        }
+    };
+    assert_eq!(retry_err["error"]["data"]["code"], "options.reload_failed", "{retry_err}");
+    assert_eq!(
+        retry_err["error"]["data"]["data"],
+        json!({
+            "kind": "reload_failed",
+            "committed": true,
+            "plugins": ["coldplug"]
+        }),
+        "{retry_err}"
+    );
+    // Sync events via options.get barrier.
+    let barrier_id = rpc.request("options.get", json!({ "session_id": sid, "keys": ["border"] }));
+    loop {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            retry_frames.push(m);
+            continue;
+        }
+        if m["id"] == barrier_id {
+            break;
+        }
+    }
+    let changed_on_retry: Vec<&Value> =
+        retry_frames.iter().filter(|f| f["params"]["type"] == "option/changed").collect();
+    assert!(changed_on_retry.is_empty(), "same-value retry must not emit duplicate option/changed: {retry_frames:?}");
+
+    // 3. Mixed batch rolls back core/model/manager writes and reports exact key lists.
+    let mixed_err = set(
+        &mut rpc,
+        json!({
+            "model": "faux/echo2",
+            "border": "thick",
+            "plugins.allow_insecure": true,
+            "plugins.concurrency": 4,
+            "plugins.coldplug.mode": "boom"
+        }),
+    );
+    assert_eq!(mixed_err["error"]["data"]["code"], "options.reload_failed", "{mixed_err}");
+    assert_eq!(
+        mixed_err["error"]["data"]["data"],
+        json!({
+            "kind": "reload_failed",
+            "committed": ["plugins.coldplug.mode"],
+            "plugins": ["coldplug"],
+            "rolled_back": ["border", "model", "plugins.allow_insecure", "plugins.concurrency"]
+        }),
+        "{mixed_err}"
+    );
+    assert!(
+        mixed_err["error"]["data"]["data"].get("unconfirmed").is_none(),
+        "empty unconfirmed must be omitted: {mixed_err}"
+    );
+    assert_eq!(get(&mut rpc, "model"), "faux/echo");
+    assert_eq!(get(&mut rpc, "border"), "rounded");
+    assert_eq!(get(&mut rpc, "plugins.allow_insecure"), false);
+    assert_eq!(get(&mut rpc, "plugins.concurrency"), 8);
+    assert_eq!(get(&mut rpc, "plugins.coldplug.mode"), "boom");
+
+    // 4. Fixing the option succeeds cleanly.
+    let ok = set(&mut rpc, json!({ "plugins.coldplug.mode": "ok" }));
+    assert!(ok.get("error").is_none(), "{ok}");
     finish(rpc);
 }

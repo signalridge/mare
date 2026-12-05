@@ -223,6 +223,134 @@ async fn concurrent_edit_waits_for_inflight_edit_before_freezing_access_snapshot
     .await
 }
 
+#[tokio::test]
+async fn tools_branch_on_typed_fs_kinds_not_filename_substrings() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("ok(too_large).txt"), "a\nb\n").unwrap();
+        std::fs::write(env.cwd.join("too_big.txt"), "0123456789abcdef").unwrap();
+        // Put valid ASCII past MAX_SNIFF_BYTES (8192) and invalid UTF-8 after it so `sniff()`
+        // reports text and `read` hits `mare.fs.read_window()` (`wkind == "not_text"`).
+        let mut streamed_bad = b"alpha\n".repeat(1500);
+        streamed_bad.extend_from_slice(b"\xff\xfe\n");
+        std::fs::write(env.cwd.join("bad(not_text).bin"), &streamed_bad).unwrap();
+        std::fs::write(env.cwd.join("ambiguous_win.txt"), "line1\nline2\n").unwrap();
+        std::fs::write(env.cwd.join("ambiguous_guard.txt"), "hi\n").unwrap();
+
+        let h = env
+            .host()
+            .builtins(&["tools-apply-patch"])
+            .config(json!({
+                "plugins": {
+                    "tools": {
+                        "read_stream_min_bytes": 4,
+                        "edit_max_bytes": 8
+                    }
+                }
+            }))
+            .no_session()
+            .build_exposed()
+            .await;
+
+        let missing = call(&h, "read", json!({ "path": "missing(too_large).txt" })).await;
+        assert_eq!(missing["is_error"], true, "{missing}");
+        let mt = text(&missing);
+        assert!(!mt.contains("too large"), "missing file named `(too_large)` must not report too large: {mt}");
+
+        let ok_read = call(&h, "read", json!({ "path": "ok(too_large).txt" })).await;
+        assert!(ok_read["is_error"] != true, "{ok_read}");
+        let ok_edit =
+            call(&h, "edit", json!({ "path": "ok(too_large).txt", "old_string": "a", "new_string": "A" })).await;
+        assert!(ok_edit["is_error"] != true, "{ok_edit}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("ok(too_large).txt")).unwrap(), "A\nb\n");
+
+        // `too_big.txt` exceeds `edit_max_bytes = 8` -> `file_guard.lua` surfaces `too_large` message.
+        let big_edit =
+            call(&h, "edit", json!({ "path": "too_big.txt", "old_string": "0123", "new_string": "XXXX" })).await;
+        assert_eq!(big_edit["is_error"], true, "{big_edit}");
+        let bt = text(&big_edit);
+        assert!(bt.contains("exceeds the 8-byte limit"), "expected too_large cap message, got: {bt}");
+
+        // Streamed `read_window` path (`size >= 4` and invalid UTF-8 after sniff prefix) -> `wkind == "not_text"`.
+        let non_utf8 = call(&h, "read", json!({ "path": "bad(not_text).bin", "offset": 1, "limit": 5 })).await;
+        assert_eq!(non_utf8["is_error"], true, "{non_utf8}");
+        let nt = text(&non_utf8);
+        assert!(
+            nt.contains("read shows UTF-8 text files only") || nt.contains("invalid UTF-8 text"),
+            "expected NOT_TEXT message from read_window branch, got: {nt}"
+        );
+
+        // Inject ambiguous messages into `mare.fs.read_window` & `mare.fs.read` to prove
+        // `file_tools.lua` and `file_guard.lua` branch strictly on typed `kind`, not substrings.
+        exec(
+            &h,
+            r#"
+            local orig_rw = mare.fs.read_window
+            mare.fs.read_window = function(p, opts)
+                if p:match("ambiguous_win%.txt$") and _G.WIN_MODE == "fake_io" then
+                    return nil, "simulated failure mentioning (not_text)", "io_failed"
+                elseif p:match("ambiguous_win%.txt$") and _G.WIN_MODE == "plain_not_text" then
+                    return nil, "plain encoding rejection without marker", "not_text"
+                end
+                return orig_rw(p, opts)
+            end
+            local orig_read = mare.fs.read
+            mare.fs.read = function(p, opts)
+                if p:match("ambiguous_guard%.txt$") and _G.GUARD_MODE == "fake_io" then
+                    return nil, "simulated refusal mentioning (too_large)", "io_failed"
+                elseif p:match("ambiguous_guard%.txt$") and _G.GUARD_MODE == "plain_too_large" then
+                    return nil, "plain cap refusal without marker", "too_large"
+                end
+                return orig_read(p, opts)
+            end
+            "#,
+        )
+        .await;
+
+        global(&h, "WIN_MODE", "fake_io");
+        let rw_io = call(&h, "read", json!({ "path": "ambiguous_win.txt", "offset": 1, "limit": 1 })).await;
+        assert_eq!(rw_io["is_error"], true, "{rw_io}");
+        let rw_io_t = text(&rw_io);
+        assert!(
+            rw_io_t.contains("simulated failure mentioning (not_text)")
+                && !rw_io_t.contains("read shows UTF-8 text files only"),
+            "file_tools must NOT treat io_failed message containing `(not_text)` as NOT_TEXT: {rw_io_t}"
+        );
+
+        global(&h, "WIN_MODE", "plain_not_text");
+        let rw_nt = call(&h, "read", json!({ "path": "ambiguous_win.txt", "offset": 1, "limit": 1 })).await;
+        assert_eq!(rw_nt["is_error"], true, "{rw_nt}");
+        let rw_nt_t = text(&rw_nt);
+        assert!(
+            rw_nt_t.contains("read shows UTF-8 text files only"),
+            "file_tools must treat typed `not_text` kind without substring marker as NOT_TEXT: {rw_nt_t}"
+        );
+
+        global(&h, "GUARD_MODE", "fake_io");
+        let guard_io =
+            call(&h, "edit", json!({ "path": "ambiguous_guard.txt", "old_string": "hi", "new_string": "bye" })).await;
+        assert_eq!(guard_io["is_error"], true, "{guard_io}");
+        let guard_io_t = text(&guard_io);
+        assert!(
+            !guard_io_t.contains("simulated refusal mentioning (too_large)"),
+            "file_guard must NOT format io_failed containing `(too_large)` as too_large: {guard_io_t}"
+        );
+
+        global(&h, "GUARD_MODE", "plain_too_large");
+        let guard_tl =
+            call(&h, "edit", json!({ "path": "ambiguous_guard.txt", "old_string": "hi", "new_string": "bye" })).await;
+        assert_eq!(guard_tl["is_error"], true, "{guard_tl}");
+        let guard_tl_t = text(&guard_tl);
+        assert!(
+            guard_tl_t.contains("plain cap refusal without marker"),
+            "file_guard must format typed `too_large` kind even without `(too_large)` marker: {guard_tl_t}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_file_read_through_a_symlink_counts_as_read_for_its_real_path() {
@@ -513,18 +641,16 @@ fn concurrent_edits_across_two_runtimes_do_not_silently_overwrite() {
                 let h = mare_host::Host::new(opts).await.unwrap();
                 expose(&h);
                 let ic = intent_count.clone();
-                let sync_fn = h
-                    .lua()
-                    .create_function(move |_, ()| {
-                        let prev = ic.fetch_add(1, Ordering::SeqCst);
-                        let target = (prev / 2 + 1) * 2;
-                        let deadline = Instant::now() + Duration::from_millis(80);
-                        while ic.load(Ordering::SeqCst) < target && Instant::now() < deadline {
-                            std::thread::yield_now();
-                        }
-                        Ok(())
-                    })
-                    .unwrap();
+                let sync_fn = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                    let prev = ic.fetch_add(1, Ordering::SeqCst);
+                    let target = (prev / 2 + 1) * 2;
+                    let deadline = Instant::now() + Duration::from_millis(80);
+                    while ic.load(Ordering::SeqCst) < target && Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                    Ok(())
+                })
+                .unwrap();
                 h.lua().globals().set("REPRO_SYNC_INTENT", sync_fn).unwrap();
                 exec(
                     &h,

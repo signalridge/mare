@@ -14,6 +14,7 @@ accepted = [
     "MPL-2.0",
     "BSL-1.0",
     "CDLA-Permissive-2.0",
+    "WTFPL",
 ]
 
 ignore-dev-dependencies = true

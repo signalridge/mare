@@ -7,8 +7,7 @@
 //!   startup probe's XTVERSION / DA1 replies (sixel = DA1 attribute 4);
 //!   `mare.o.images_protocol` overrides;
 //! - **encoding**: decode / scale with `image`; Kitty and iTerm2 get PNG (Kitty chunked 4096
-//!   base64 bytes per APC, a stable image id per picture); sixel is quantized
-//!   with `quantette` (Wu) and encoded to sixel;
+//!   base64 bytes per APC, a stable image id per picture); sixel is encoded with `icy_sixel`;
 //!   the work runs off the UI thread on at most 2 workers, deduplicated per picture, queued
 //!   requests wait and are never dropped ([`super::image_queue`]); until a picture is ready
 //!   its final rows are reserved blank (size from
@@ -83,7 +82,7 @@ pub fn generation() -> u64 {
     GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
 
-fn changed() {
+pub(crate) fn changed() {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
@@ -109,58 +108,115 @@ pub fn cell_size_from_terminal_pixels(pixel_width: u16, pixel_height: u16, cols:
     (pixel_width as u32 / cols as u32, pixel_height as u32 / rows as u32)
 }
 
-/// What the environment says. `Some(None)`: known to
-/// have no usable protocol (multiplexers, terminals without one); `None`: unknown — the probe
-/// decides.
-pub fn detect_env(var: &dyn Fn(&str) -> Option<String>) -> Option<Protocol> {
-    let lower = |k: &str| var(k).unwrap_or_default().to_ascii_lowercase();
-    let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
-    // image protocols are unreliable under tmux; Zellij doesn't pass them
-    if var("TMUX").is_some() || term.starts_with("tmux") || var("ZELLIJ").is_some() || term.starts_with("screen") {
-        return Some(Protocol::None);
+/// Resolve the cell size in pixels from TTY device-pixel metrics and `CSI 16t` probe replies.
+///
+/// On iTerm2 Retina, `CSI 16t` reports logical points while the TTY `TIOCGWINSZ` pixel size
+/// carries backing device pixels, so valid TTY device-pixel metrics are preferred for iTerm2.
+/// Other terminals prefer `CSI 16t` and fall back to TTY metrics when `CSI 16t` is absent.
+pub fn resolve_cell_px(
+    is_iterm2: bool,
+    tty_cell_px: Option<(u32, u32)>,
+    probe_cell_px: Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    let valid = |px: Option<(u32, u32)>| px.filter(|&(w, h)| w > 0 && h > 0);
+    let tty = valid(tty_cell_px);
+    let probe = valid(probe_cell_px);
+    if is_iterm2 { tty.or(probe) } else { probe.or(tty) }
+}
+
+fn env_non_empty(var: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    var(key).filter(|v| !v.is_empty())
+}
+
+fn env_lower(var: &dyn Fn(&str) -> Option<String>, key: &str) -> String {
+    env_non_empty(var, key).unwrap_or_default().to_ascii_lowercase()
+}
+
+fn protocol_for_term_program(prog: &str) -> Option<Protocol> {
+    match prog {
+        "herdr" | "rex" | "kitty" | "ghostty" | "wezterm" | "warpterminal" => Some(Protocol::Kitty),
+        "iterm.app" => Some(Protocol::Iterm2),
+        "apple_terminal" | "vscode" | "zed" | "alacritty" => Some(Protocol::None),
+        _ => None,
     }
-    // herdr supports Kitty graphics; check it before the outer terminal's variables
-    if prog == "herdr" || prog == "rex" {
+}
+
+fn protocol_for_xtversion(xtversion: Option<&str>, da1: &[u32]) -> Option<Protocol> {
+    let v = xtversion.unwrap_or("").trim().to_ascii_lowercase();
+    if v.is_empty() {
+        return None;
+    }
+    if ["kitty", "ghostty", "wezterm", "konsole", "warp"].iter().any(|t| v.contains(t)) {
         return Some(Protocol::Kitty);
     }
-    if var("KITTY_WINDOW_ID").is_some() || prog == "kitty" || term.contains("kitty") {
-        return Some(Protocol::Kitty);
-    }
-    if prog == "ghostty" || term.contains("ghostty") || var("GHOSTTY_RESOURCES_DIR").is_some() {
-        return Some(Protocol::Kitty);
-    }
-    if var("WEZTERM_PANE").is_some() || prog == "wezterm" {
-        return Some(Protocol::Kitty);
-    }
-    if prog == "warpterminal" || var("WARP_SESSION_ID").is_some() {
-        return Some(Protocol::Kitty);
-    }
-    if var("ITERM_SESSION_ID").is_some() || prog == "iterm.app" {
+    if v.contains("iterm2") {
         return Some(Protocol::Iterm2);
     }
-    if prog == "apple_terminal" || prog == "vscode" || prog == "zed" || term == "linux" || term == "dumb" {
+    Some(if da1.contains(&4) { Protocol::Sixel } else { Protocol::None })
+}
+
+fn detect_tiered(
+    var: &dyn Fn(&str) -> Option<String>,
+    xtversion: Option<&str>,
+    da1: &[u32],
+    use_da1: bool,
+) -> Option<Protocol> {
+    if mare_shared::ansi::detect_multiplexer_name(var).is_some() {
         return Some(Protocol::None);
+    }
+    let (prog, term) = (env_lower(var, "TERM_PROGRAM"), env_lower(var, "TERM"));
+    if term == "linux" || term == "dumb" {
+        return Some(Protocol::None);
+    }
+    if matches!(prog.as_str(), "herdr" | "rex") {
+        return Some(Protocol::Kitty);
+    }
+    if let Some(probed) = protocol_for_xtversion(xtversion, da1) {
+        return Some(probed);
+    }
+    // Terminal-specific TERM values (e.g. Kitty/Alacritty launched inside another terminal
+    // inheriting TERM_PROGRAM) take precedence over generic TERM_PROGRAM and DA1 fallbacks.
+    if term.contains("kitty") || term.contains("ghostty") {
+        return Some(Protocol::Kitty);
+    }
+    if term == "alacritty" || term.starts_with("alacritty-") {
+        return Some(Protocol::None);
+    }
+    if !prog.is_empty() {
+        if let Some(known) = protocol_for_term_program(&prog) {
+            return Some(known);
+        }
+        return (use_da1 && da1.contains(&4)).then_some(Protocol::Sixel);
+    }
+    if use_da1 && da1.contains(&4) {
+        return Some(Protocol::Sixel);
+    }
+    if env_non_empty(var, "KITTY_WINDOW_ID").is_some()
+        || env_non_empty(var, "GHOSTTY_RESOURCES_DIR").is_some()
+        || env_non_empty(var, "WEZTERM_PANE").is_some()
+        || env_non_empty(var, "WARP_SESSION_ID").is_some()
+    {
+        return Some(Protocol::Kitty);
+    }
+    if env_non_empty(var, "ITERM_SESSION_ID").is_some() {
+        return Some(Protocol::Iterm2);
     }
     None
 }
 
-/// Environment first, then the probe: XTVERSION names the terminal, DA1
-/// attribute 4 means sixel.
+/// What the environment says. `Some(None)`: known to
+/// have no usable protocol (multiplexers, terminals without one); `None`: unknown — the probe
+/// decides.
+pub fn detect_env(var: &dyn Fn(&str) -> Option<String>) -> Option<Protocol> {
+    detect_tiered(var, None, &[], false)
+}
+
+/// Environment reconciled with the startup probe: multiplexers and non-graphics `TERM` (`linux`/`dumb`)
+/// stay off, `herdr`/`rex` keep Kitty graphics, live `XTVERSION` overrides active/inherited env,
+/// specific active `TERM`/`TERM_PROGRAM` beat DA1/inherited markers, DA1 sixel overrides inherited
+/// outer markers (`KITTY_WINDOW_ID`, `ITERM_SESSION_ID`, etc.), and outer markers are last resort.
 pub fn detect(var: &dyn Fn(&str) -> Option<String>, xtversion: Option<&str>, da1: &[u32]) -> Protocol {
-    if let Some(p) = detect_env(var) {
-        return p;
-    }
-    let v = xtversion.unwrap_or("").to_ascii_lowercase();
-    if ["kitty", "ghostty", "wezterm", "konsole", "warp"].iter().any(|t| v.contains(t)) {
-        return Protocol::Kitty;
-    }
-    if v.contains("iterm2") {
-        return Protocol::Iterm2;
-    }
-    if da1.contains(&4) {
-        return Protocol::Sixel;
-    }
-    Protocol::None
+    detect_tiered(var, xtversion, da1, true).unwrap_or(Protocol::None)
 }
 
 // ---- layout -------------------------------------------------------------------------------------
@@ -221,68 +277,26 @@ pub fn encode_iterm2(png: &[u8], cols: usize, rows: usize) -> String {
     )
 }
 
-/// Sixel, after Yazi `yazi-adapter/src/drivers/sixel.rs` (MIT): Wu quantization by `quantette`
-/// (256 colors, index 0 transparent when the image has alpha), one run-length line per pixel row.
+/// Sixel via `icy_sixel`: Wu quantization (256 colors), transparent background (`P2=1`), and
+/// square pixels (`P1=9`, `1:1` raster attributes).
 pub fn encode_sixel(img: &DynamicImage) -> Option<String> {
-    use quantette::PaletteSize;
-    use quantette::deps::palette::{Srgb, cast::ComponentsAs};
-    use quantette::wu::{BinnerU8x3, WuU8x3};
-    use std::fmt::Write as _;
-    if img.width() == 0 || img.height() == 0 {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w == 0 || h == 0 {
         return None;
     }
-    let alpha = img.color().has_alpha();
-    let rgb = img.to_rgb8();
-    let rgba = img.to_rgba8();
-    let colors: &[Srgb<u8>] = rgb.as_raw()[..(rgb.pixels().len() * 3)].components_as();
-    let wu = WuU8x3::run_slice(colors, BinnerU8x3::rgb()).ok()?;
-    let map = wu.color_map(PaletteSize::try_from(256u16 - alpha as u16).ok()?);
-    let indices = {
-        use quantette::color_map::IndexedColorMap as _;
-        map.map_to_indices(colors)
-    };
-    let palette = map.into_palette().into_vec();
-    let (w, h) = (img.width(), img.height());
-    let mut s = String::with_capacity(indices.len());
-    let _ = write!(s, "\x1bP9;1q\"1;1;{w};{h}");
-    for (i, c) in palette.iter().enumerate() {
-        let _ = write!(
-            s,
-            "#{};2;{};{};{}",
-            i + alpha as usize,
-            c.red as u16 * 100 / 255,
-            c.green as u16 * 100 / 255,
-            c.blue as u16 * 100 / 255
-        );
-    }
-    for y in 0..h {
-        let ch = (b'?' + (1 << (y % 6))) as char;
-        let (mut last, mut repeat) = (0u8, 0usize);
-        let flush = |s: &mut String, last: u8, repeat: usize| {
-            if repeat > 1 {
-                let _ = write!(s, "#{last}!{repeat}{ch}");
-            } else {
-                let _ = write!(s, "#{last}{ch}");
-            }
-        };
-        for x in 0..w {
-            let idx =
-                if alpha && rgba.get_pixel(x, y)[3] == 0 { 0 } else { indices[(y * w + x) as usize] + alpha as u8 };
-            if idx == last || repeat == 0 {
-                (last, repeat) = (idx, repeat + 1);
-                continue;
-            }
-            flush(&mut s, last, repeat);
-            (last, repeat) = (idx, 1);
-        }
-        flush(&mut s, last, repeat);
-        s.push('$');
-        if y % 6 == 5 {
-            s.push('-');
+    let mut raw = img.to_rgba8().into_raw();
+    // icy_sixel treats alpha < 128 as transparent, whereas mare preserves all non-zero alpha
+    // pixels as visible colors (only alpha == 0 stays transparent under P2=1).
+    for px in raw.as_chunks_mut::<4>().0 {
+        if px[3] > 0 {
+            px[3] = 255;
         }
     }
-    s.push_str("\x1b\\");
-    Some(s)
+    let sixel = icy_sixel::SixelImage::try_from_rgba(raw, w, h)
+        .ok()?
+        .with_aspect_ratio(icy_sixel::PixelAspectRatio::Square)
+        .with_background_mode(icy_sixel::BackgroundMode::Transparent);
+    sixel.encode_with(&icy_sixel::EncodeOptions::default()).ok()
 }
 
 fn png_bytes(img: &DynamicImage) -> Option<Vec<u8>> {
@@ -334,6 +348,12 @@ fn path_label(p: &str) -> String {
     std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string())
 }
 
+enum LoadOutcome {
+    Loaded(DynamicImage),
+    DeterministicErr(String),
+    Transient,
+}
+
 impl Source {
     fn label(&self) -> String {
         match self {
@@ -342,45 +362,88 @@ impl Source {
             Self::Bytes(b) => format!("{} bytes", b.len()),
         }
     }
-    fn load(&self) -> Result<DynamicImage, String> {
-        let bytes: Vec<u8> = match self {
+
+    fn load_with_meta(&self) -> (LoadOutcome, Option<FileStamp>, Option<u64>) {
+        match self {
             Self::Path(p) => {
                 use std::io::Read as _;
-                let file = std::fs::File::open(p).map_err(|e| e.to_string())?;
-                let mut buf = Vec::new();
-                file.take(MAX_FILE + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
-                if buf.len() as u64 > MAX_FILE {
-                    return Err("too large".into());
+                let file = match open_regular_or_injected_encode(p) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        return if classify_open_error_is_deterministic(&e) {
+                            (LoadOutcome::DeterministicErr(e.to_string()), None, None)
+                        } else {
+                            (LoadOutcome::Transient, None, None)
+                        };
+                    }
+                };
+                let Ok(meta) = file.metadata() else {
+                    return (LoadOutcome::Transient, None, None);
+                };
+                let Some(stamp) = stamp_from_metadata_for_path(p, &meta) else {
+                    return (LoadOutcome::DeterministicErr("not a regular file".into()), None, None);
+                };
+                if meta.len() > MAX_FILE {
+                    return (LoadOutcome::DeterministicErr("too large".into()), Some(stamp), None);
                 }
-                buf
+                let mut bytes = Vec::with_capacity(meta.len() as usize);
+                if let Err(e) = file.take(MAX_FILE + 1).read_to_end(&mut bytes) {
+                    return if classify_open_error_is_deterministic(&e) {
+                        (LoadOutcome::DeterministicErr(e.to_string()), Some(stamp), None)
+                    } else {
+                        (LoadOutcome::Transient, Some(stamp), None)
+                    };
+                }
+                if bytes.len() as u64 > MAX_FILE {
+                    return (LoadOutcome::DeterministicErr("too large".into()), Some(stamp), None);
+                }
+                match decode_image_bytes(&bytes, None) {
+                    Ok(img) => (LoadOutcome::Loaded(img), Some(stamp), None),
+                    Err(err) => {
+                        let sample = sample_hash_from_slice(&bytes);
+                        (LoadOutcome::DeterministicErr(err), Some(stamp), Some(sample))
+                    }
+                }
             }
             Self::Bytes(b) => {
                 if b.len() as u64 > MAX_FILE {
-                    return Err("too large".into());
+                    return (LoadOutcome::DeterministicErr("too large".into()), None, None);
                 }
-                b.to_vec()
+                match decode_image_bytes(b, None) {
+                    Ok(img) => (LoadOutcome::Loaded(img), None, None),
+                    Err(err) => (LoadOutcome::DeterministicErr(err), None, None),
+                }
             }
             Self::Resource(reference) => {
-                let b = reference.load()?;
+                let b = match reference.load() {
+                    Ok(b) => b,
+                    Err(e) => return (LoadOutcome::DeterministicErr(e), None, None),
+                };
                 if b.len() as u64 > MAX_FILE {
-                    return Err("too large".into());
+                    return (LoadOutcome::DeterministicErr("too large".into()), None, None);
                 }
-                b.to_vec()
+                match decode_image_bytes(&b, Some((reference.width, reference.height))) {
+                    Ok(img) => (LoadOutcome::Loaded(img), None, None),
+                    Err(err) => (LoadOutcome::DeterministicErr(err), None, None),
+                }
             }
-        };
-        let reader =
-            image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|e| e.to_string())?;
-        let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
-        if let Self::Resource(reference) = self
-            && (w, h) != (reference.width, reference.height)
-        {
-            return Err("image resource dimensions changed".into());
         }
-        if w as u64 * h as u64 > MAX_PIXELS * 4 {
-            return Err(format!("{w}×{h} is too large"));
-        }
-        image::load_from_memory(&bytes).map_err(|e| e.to_string())
     }
+}
+
+fn decode_image_bytes(bytes: &[u8], expected_dims: Option<(u32, u32)>) -> Result<DynamicImage, String> {
+    let reader =
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
+    if let Some(expected) = expected_dims
+        && (w, h) != expected
+    {
+        return Err("image resource dimensions changed".into());
+    }
+    if w as u64 * h as u64 > MAX_PIXELS * 4 {
+        return Err(format!("{w}×{h} is too large"));
+    }
+    image::load_from_memory(bytes).map_err(|e| e.to_string())
 }
 
 /// Metadata fingerprint for a local path image so in-place overwrites and recovered partial
@@ -397,11 +460,104 @@ pub(crate) struct FileStamp {
     ctime_nsec: i64,
 }
 
-pub(crate) fn source_stamp(src: &Source) -> Option<FileStamp> {
-    let Source::Path(p) = src else {
+pub(crate) fn classify_open_error_is_deterministic(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        err.kind(),
+        ErrorKind::InvalidInput
+            | ErrorKind::NotFound
+            | ErrorKind::IsADirectory
+            | ErrorKind::NotADirectory
+            | ErrorKind::InvalidFilename
+    )
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenFaultScope {
+    Any,
+    EncodeOnly,
+}
+
+#[cfg(test)]
+type OpenFaultMap =
+    Mutex<std::collections::HashMap<String, std::collections::VecDeque<(OpenFaultScope, std::io::ErrorKind)>>>;
+
+#[cfg(test)]
+static INJECTED_OPEN_ERRS: LazyLock<OpenFaultMap> = LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn fail_next_open_with(path: &str, kind: std::io::ErrorKind) {
+    INJECTED_OPEN_ERRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(path.to_string())
+        .or_default()
+        .push_back((OpenFaultScope::Any, kind));
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_encode_open_with(path: &str, kind: std::io::ErrorKind) {
+    INJECTED_OPEN_ERRS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(path.to_string())
+        .or_default()
+        .push_back((OpenFaultScope::EncodeOnly, kind));
+}
+
+#[cfg(test)]
+fn take_injected_open_err(path: &str, is_encode: bool) -> Option<std::io::ErrorKind> {
+    let mut g = INJECTED_OPEN_ERRS.lock().unwrap_or_else(|e| e.into_inner());
+    let q = g.get_mut(path)?;
+    let pos = q.iter().position(|&(scope, _)| scope == OpenFaultScope::Any || is_encode)?;
+    let (_, kind) = q.remove(pos)?;
+    if q.is_empty() {
+        g.remove(path);
+    }
+    Some(kind)
+}
+
+pub(crate) fn open_regular_or_injected(path: &str) -> std::io::Result<std::fs::File> {
+    #[cfg(test)]
+    if let Some(kind) = take_injected_open_err(path, false) {
+        return Err(std::io::Error::new(kind, "injected open error"));
+    }
+    mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path)
+}
+
+fn open_regular_or_injected_encode(path: &str) -> std::io::Result<std::fs::File> {
+    #[cfg(test)]
+    if let Some(kind) = take_injected_open_err(path, true) {
+        return Err(std::io::Error::new(kind, "injected open error"));
+    }
+    mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path)
+}
+
+#[cfg(test)]
+static STAMP_OVERRIDES: LazyLock<Mutex<std::collections::HashMap<String, FileStamp>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub(crate) struct StampOverrideGuard(String);
+
+#[cfg(test)]
+impl Drop for StampOverrideGuard {
+    fn drop(&mut self) {
+        STAMP_OVERRIDES.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn override_stamp_for_test(path: &str, stamp: FileStamp) -> StampOverrideGuard {
+    STAMP_OVERRIDES.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_string(), stamp);
+    StampOverrideGuard(path.to_string())
+}
+
+pub(crate) fn stamp_from_metadata(meta: &std::fs::Metadata) -> Option<FileStamp> {
+    if !meta.is_file() {
         return None;
-    };
-    let meta = std::fs::metadata(p).ok()?;
+    }
     #[cfg(unix)]
     let (ino, ctime, ctime_nsec) = {
         use std::os::unix::fs::MetadataExt as _;
@@ -419,109 +575,516 @@ pub(crate) fn source_stamp(src: &Source) -> Option<FileStamp> {
     })
 }
 
-pub(crate) fn path_sample_hash(path: &str) -> Option<u64> {
-    use std::hash::{Hash as _, Hasher as _};
-    use std::io::{Read as _, Seek as _, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut h = rustc_hash::FxHasher::default();
-    len.hash(&mut h);
-    let mut head = [0u8; 64];
-    let n = file.read(&mut head).ok()?;
-    head[..n].hash(&mut h);
-    if len > 64 {
-        let _ = file.seek(SeekFrom::End(-(len.min(64) as i64)));
-        let mut tail = [0u8; 64];
-        let m = file.read(&mut tail).ok()?;
-        tail[..m].hash(&mut h);
+pub(crate) fn stamp_from_metadata_for_path(path: &str, meta: &std::fs::Metadata) -> Option<FileStamp> {
+    #[cfg(test)]
+    if let Some(fixed) = STAMP_OVERRIDES.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied() {
+        return Some(fixed);
     }
-    Some(h.finish())
+    #[cfg(not(test))]
+    let _ = path;
+    stamp_from_metadata(meta)
 }
 
-/// Encoded image for one (source, file stamp, size, protocol, cell size): cached, since nodes re-render every frame.
+#[cfg(test)]
+pub(crate) fn source_stamp(src: &Source) -> Option<FileStamp> {
+    let Source::Path(p) = src else {
+        return None;
+    };
+    let meta = std::fs::metadata(p).ok()?;
+    stamp_from_metadata_for_path(p, &meta)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RevalidateResult {
+    Unchanged,
+    Changed,
+    Transient,
+}
+
+/// Revalidate `path` in a single open+fstat+read pass so `FileStamp` and content sample hash
+/// come from the exact same opened file handle.
+pub(crate) fn revalidate_path_single_handle(
+    path: &str,
+    expected_stamp: Option<FileStamp>,
+    expected_sample: Option<u64>,
+    check_sample: bool,
+) -> RevalidateResult {
+    #[cfg(test)]
+    tests::gate_recheck(path);
+    #[cfg(test)]
+    tests::gate_meta(path);
+    let mut file = match open_regular_or_injected(path) {
+        Ok(f) => f,
+        Err(e) => {
+            return if classify_open_error_is_deterministic(&e) {
+                if expected_stamp.is_some() { RevalidateResult::Changed } else { RevalidateResult::Unchanged }
+            } else {
+                RevalidateResult::Transient
+            };
+        }
+    };
+    let Ok(meta) = file.metadata() else {
+        return RevalidateResult::Transient;
+    };
+    let cur_stamp = stamp_from_metadata_for_path(path, &meta);
+    if cur_stamp != expected_stamp {
+        return RevalidateResult::Changed;
+    }
+    if check_sample && let Some(st) = cur_stamp {
+        #[cfg(test)]
+        tests::gate_sample(path);
+        let Some(s) = sample_hash_from_file(&mut file, st.len) else {
+            return RevalidateResult::Transient;
+        };
+        if Some(s) != expected_sample {
+            return RevalidateResult::Changed;
+        }
+    }
+    RevalidateResult::Unchanged
+}
+
+fn compute_sample_hash(len: u64, head: &[u8], tail: &[u8]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = rustc_hash::FxHasher::default();
+    len.hash(&mut h);
+    head.hash(&mut h);
+    tail.hash(&mut h);
+    h.finish()
+}
+
+fn sample_hash_from_slice(bytes: &[u8]) -> u64 {
+    let len = bytes.len() as u64;
+    let head = &bytes[..bytes.len().min(64)];
+    let tail = if bytes.len() > 64 { &bytes[bytes.len() - 64..] } else { &[][..] };
+    compute_sample_hash(len, head, tail)
+}
+
+pub(crate) fn sample_hash_from_file(file: &mut std::fs::File, len: u64) -> Option<u64> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    if len > MAX_FILE {
+        return None;
+    }
+    let mut head = [0u8; 64];
+    let n = file.read(&mut head).ok()?;
+    let mut tail = [0u8; 64];
+    let tail_slice = if len > 64 {
+        let _ = file.seek(SeekFrom::End(-64));
+        let m = file.read(&mut tail).ok()?;
+        &tail[..m]
+    } else {
+        &[][..]
+    };
+    Some(compute_sample_hash(len, &head[..n], tail_slice))
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn path_sample_hash(path: &str) -> Option<u64> {
+    let mut file = mare_shared::paths::open_regular_nonblocking(std::path::Path::new(path), path).ok()?;
+    let len = file.metadata().ok()?.len();
+    sample_hash_from_file(&mut file, len)
+}
+
+/// Encoded image for one (source, size, protocol, cell size): cached, since nodes re-render every frame.
 #[derive(Clone)]
 struct Encoded {
     rows: usize,
+    dims: (u32, u32),
     seqs: Arc<[String]>,
 }
 
-/// One prepared picture: source, optional local file metadata stamp, size limits, protocol and
-/// cell size — the id the cache and the preprocessing queue deduplicate by.
-type CacheKey = (Source, Option<FileStamp>, usize, usize, Protocol, (u32, u32));
+/// One prepared picture: source, size limits, protocol and cell size — keyed purely in memory
+/// so the render thread never calls `std::fs` synchronously.
+type CacheKey = (Source, usize, usize, Protocol, (u32, u32));
 type Done = Result<Encoded, String>;
 #[derive(Clone)]
 struct CacheEntry {
     done: Done,
+    stamp: Option<FileStamp>,
     /// Content head/tail sample hash recorded when a local `Source::Path` failed to decode, so an
     /// in-place overwrite within the same filesystem timestamp tick still invalidates the cached `Err`.
     err_sample: Option<u64>,
+    seq: u64,
+    verified_at: std::time::Instant,
 }
 static CACHE: Mutex<Option<lru::LruCache<CacheKey, CacheEntry>>> = Mutex::new(None);
 const CACHE_MAX: std::num::NonZeroUsize = std::num::NonZeroUsize::new(32).unwrap();
+const CACHE_CHECK_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(20);
+static DECODE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn cached(key: &CacheKey) -> Option<Done> {
-    let entry = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|c| c.get(key).cloned())?;
-    if entry.done.is_err()
-        && let Source::Path(p) = &key.0
-        && entry.err_sample != path_sample_hash(p)
-    {
-        return None;
+fn next_decode_seq() -> u64 {
+    DECODE_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+}
+
+enum CacheLookup {
+    Hit(Done),
+    Revalidating,
+    Miss,
+}
+
+fn cached(key: &CacheKey, blocking_mode: bool) -> CacheLookup {
+    let entry = {
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_mut().and_then(|c| c.get(key).cloned())
+    };
+    let Some(entry) = entry else {
+        return CacheLookup::Miss;
+    };
+    if let Source::Path(_) = &key.0 {
+        let is_err = entry.done.is_err();
+        if blocking_mode {
+            let job = SAMPLE_QUEUE.submit((key.clone(), entry.stamp, entry.err_sample, entry.seq, is_err));
+            match job.try_wait() {
+                Some(RevalidateResult::Changed) => return CacheLookup::Miss,
+                Some(RevalidateResult::Transient) | None if is_err => {
+                    mark_replay_pending();
+                    schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
+                    return CacheLookup::Revalidating;
+                }
+                _ => {}
+            }
+        } else if entry.verified_at.elapsed() >= CACHE_CHECK_COOLDOWN {
+            let job = SAMPLE_QUEUE.submit((key.clone(), entry.stamp, entry.err_sample, entry.seq, is_err));
+            match job.poll() {
+                super::image_queue::Poll::Ready(RevalidateResult::Changed) => return CacheLookup::Miss,
+                super::image_queue::Poll::Pending | super::image_queue::Poll::Ready(RevalidateResult::Transient)
+                    if is_err =>
+                {
+                    return CacheLookup::Revalidating;
+                }
+                super::image_queue::Poll::Dropped if is_err => {
+                    schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
+                    return CacheLookup::Revalidating;
+                }
+                _ => {}
+            }
+        }
     }
-    Some(entry.done)
+    CacheLookup::Hit(entry.done)
+}
+
+pub(crate) fn invalidate_path_cache_if_stamp(path: &str, stale_stamp: Option<FileStamp>) {
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(cache) = guard.as_mut() else {
+        return;
+    };
+    let doomed: Vec<CacheKey> = cache
+        .iter()
+        .filter(|&(k, entry)| matches!(&k.0, Source::Path(p) if p == path) && entry.stamp == stale_stamp)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in doomed {
+        cache.pop(&k);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn has_cached_path_stamp(path: &str, expected_stamp: Option<FileStamp>) -> bool {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| {
+        c.iter().any(|(k, entry)| matches!(&k.0, Source::Path(p) if p == path) && entry.stamp == expected_stamp)
+    })
 }
 
 // ---- preprocessing --
 //
-// The draw path never decodes: a picture that isn't in the cache is queued and keeps its final
-// rows blank until a worker has prepared it; the worker stores it and wakes the UI loop
-// ([`ready`]), whose next frame draws it. Every key carries the cell size and the size limits, so
-// a resize that changes them queues the new size instead of reusing an old encoding.
+// The draw path never decodes or opens files synchronously: a picture that isn't in the cache is
+// queued and keeps its final rows blank until a worker has prepared it; the worker stores it and
+// wakes the UI loop ([`ready`]), whose next frame draws it. Every key carries the cell size and
+// the size limits, so a resize that changes them queues the new size instead of reusing an old
+// encoding.
 
 /// Pictures prepared at once.
 const WORKERS: usize = 2;
 
-static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Done>> = LazyLock::new(|| {
-    super::image_queue::Queue::new(
+static ENCODE_BACKOFF: super::image_queue::TransientBackoff<CacheKey> = super::image_queue::TransientBackoff::new();
+
+#[derive(Clone)]
+enum PreparedResult {
+    Ready(Done),
+    Transient,
+}
+
+#[derive(Clone)]
+struct Prepared {
+    result: PreparedResult,
+    stamp: Option<FileStamp>,
+    err_sample: Option<u64>,
+    decoded_dims: Option<(u32, u32)>,
+    seq: u64,
+}
+
+static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Prepared>> = LazyLock::new(|| {
+    super::image_queue::Queue::with_hooks(
         WORKERS,
-        |key| std::panic::catch_unwind(|| prepare(key)).unwrap_or_else(|_| Err("decode failed".into())),
+        super::image_queue::DEFAULT_MAX_WAITING,
+        |key| {
+            let seq = next_decode_seq();
+            let (result, stamp, err_sample, decoded_dims) = std::panic::catch_unwind(|| prepare(key))
+                .unwrap_or_else(|_| (PreparedResult::Ready(Err("decode failed".into())), None, None, None));
+            Prepared { result, stamp, err_sample, decoded_dims, seq }
+        },
         |key, res| {
-            // If a local file already changed while we failed to decode a partial write, skip
-            // caching the stale Err so the next frame immediately re-queues the updated file.
-            if res.is_err() && matches!(key.0, Source::Path(_)) && source_stamp(&key.0) != key.1 {
-                ready_notify().notify_one();
-                return;
-            }
-            // least recently used out (a picture on screen is hit every frame and stays)
+            let done = match &res.result {
+                PreparedResult::Transient => {
+                    ENCODE_BACKOFF.record_failure(key.clone());
+                    return;
+                }
+                PreparedResult::Ready(d) => {
+                    ENCODE_BACKOFF.clear(key);
+                    d
+                }
+            };
             let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
             let cache = guard.get_or_insert_with(|| lru::LruCache::new(CACHE_MAX));
-            if matches!(key.0, Source::Path(_)) {
-                let stale: Vec<CacheKey> = cache
-                    .iter()
-                    .filter(|(k, _)| {
-                        k.0 == key.0 && k.1 != key.1 && k.2 == key.2 && k.3 == key.3 && k.4 == key.4 && k.5 == key.5
-                    })
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for old in stale {
-                    cache.pop(&old);
+            if cache.peek(key).is_some_and(|existing| existing.seq > res.seq) {
+                return;
+            }
+            cache.put(
+                key.clone(),
+                CacheEntry {
+                    done: done.clone(),
+                    stamp: res.stamp,
+                    err_sample: res.err_sample,
+                    seq: res.seq,
+                    verified_at: std::time::Instant::now(),
+                },
+            );
+            drop(guard);
+            if done.is_ok()
+                && let Source::Path(p) = &key.0
+                && let Some(dims) = res.decoded_dims
+            {
+                super::image_header::record_decoded_dimensions(p, dims, res.stamp);
+            }
+        },
+        |key, res| match &res.result {
+            PreparedResult::Transient => {
+                if let Some((attempt, retry_at)) = ENCODE_BACKOFF.pending_deadline(key) {
+                    schedule_delayed_notify_at(retry_at);
+                    #[cfg(test)]
+                    if let Source::Path(p) = &key.0 {
+                        tests::emit_path_event(p, tests::TestEvent::EncodeTransient(attempt));
+                    }
+                    let _ = attempt;
+                    return;
+                }
+                notify_ready();
+                #[cfg(test)]
+                if let Source::Path(p) = &key.0 {
+                    let attempt = ENCODE_BACKOFF.peek(key).map_or(0, |(n, _)| n);
+                    tests::emit_path_event(p, tests::TestEvent::EncodeTransient(attempt));
                 }
             }
-            let err_sample = if res.is_err() {
-                match &key.0 {
-                    Source::Path(p) => path_sample_hash(p),
-                    _ => None,
+            PreparedResult::Ready(_) => {
+                notify_ready();
+                #[cfg(test)]
+                if let Some(ev_key) = test_source_key(&key.0) {
+                    tests::emit_path_event(&ev_key, tests::TestEvent::EncodeDone);
                 }
-            } else {
-                None
-            };
-            cache.put(key.clone(), CacheEntry { done: res.clone(), err_sample });
-            drop(guard);
-            ready_notify().notify_one();
+            }
+        },
+        |key| {
+            notify_ready();
+            #[cfg(test)]
+            if let Some(ev_key) = test_source_key(&key.0) {
+                tests::emit_path_event(&ev_key, tests::TestEvent::EncodeDropped);
+            }
+            let _ = key;
         },
     )
 });
 
+#[cfg(test)]
+fn test_source_key(src: &Source) -> Option<String> {
+    match src {
+        Source::Path(p) => Some(p.clone()),
+        Source::Resource(r) => Some(format!("resource:{}", r.key)),
+        Source::Bytes(_) => None,
+    }
+}
+
+type SampleKey = (CacheKey, Option<FileStamp>, Option<u64>, u64, bool);
+
+static SAMPLE_QUEUE: LazyLock<super::image_queue::Queue<SampleKey, RevalidateResult>> = LazyLock::new(|| {
+    super::image_queue::Queue::with_hooks(
+        1,
+        super::image_queue::DEFAULT_MAX_WAITING,
+        |(key, expected_stamp, expected_sample, _seq, is_err): &SampleKey| match &key.0 {
+            Source::Path(p) => revalidate_path_single_handle(p, *expected_stamp, *expected_sample, *is_err),
+            _ => RevalidateResult::Unchanged,
+        },
+        |(key, expected_stamp, _expected_sample, expected_seq, _is_err): &SampleKey, &outcome| match outcome {
+            RevalidateResult::Changed => {
+                let mut popped = false;
+                let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(cache) = guard.as_mut()
+                    && cache.peek(key).is_some_and(|e| e.seq == *expected_seq)
+                {
+                    cache.pop(key);
+                    popped = true;
+                }
+                drop(guard);
+                if popped {
+                    if let Source::Path(p) = &key.0 {
+                        super::image_header::invalidate_path_if_stamp(p, *expected_stamp);
+                    }
+                    changed();
+                }
+            }
+            RevalidateResult::Unchanged => {
+                let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(cache) = guard.as_mut()
+                    && let Some(entry) = cache.peek_mut(key)
+                    && entry.seq == *expected_seq
+                {
+                    entry.verified_at = std::time::Instant::now();
+                }
+            }
+            RevalidateResult::Transient => {}
+        },
+        |(key, _, _, _, was_err), &outcome| {
+            match outcome {
+                RevalidateResult::Changed => notify_ready(),
+                RevalidateResult::Unchanged if *was_err => notify_ready(),
+                RevalidateResult::Transient if *was_err => schedule_delayed_notify(CACHE_CHECK_COOLDOWN),
+                RevalidateResult::Unchanged | RevalidateResult::Transient => {}
+            }
+            #[cfg(test)]
+            if let Source::Path(p) = &key.0 {
+                tests::emit_path_event(p, tests::TestEvent::EncodeRecheckDone(outcome));
+            }
+            let _ = key;
+        },
+        |(key, _, _, _, _)| {
+            notify_ready();
+            #[cfg(test)]
+            if let Source::Path(p) = &key.0 {
+                tests::emit_path_event(p, tests::TestEvent::EncodeDropped);
+            }
+            let _ = key;
+        },
+    )
+});
+
+struct DelayedWakeState {
+    deadlines: Vec<std::time::Instant>,
+    active: bool,
+    #[cfg(test)]
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+static DELAYED_WAKE: Mutex<DelayedWakeState> = Mutex::new(DelayedWakeState {
+    deadlines: Vec::new(),
+    active: false,
+    #[cfg(test)]
+    handle: None,
+});
+static DELAYED_WAKE_CV: std::sync::Condvar = std::sync::Condvar::new();
+
+#[cfg(test)]
+static FAIL_NEXT_DELAYED_WAKE_SPAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn instant_abs_diff(a: std::time::Instant, b: std::time::Instant) -> std::time::Duration {
+    if a >= b { a - b } else { b - a }
+}
+
+pub(crate) fn schedule_delayed_notify(delay: std::time::Duration) {
+    schedule_delayed_notify_at(std::time::Instant::now() + delay);
+}
+
+pub(crate) fn schedule_delayed_notify_at(target: std::time::Instant) {
+    let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    st.deadlines.retain(|&d| d > now || d == target);
+    if !st.deadlines.iter().any(|&d| instant_abs_diff(d, target) <= std::time::Duration::from_millis(1)) {
+        if st.deadlines.len() >= 64
+            && let Some((idx, _)) = st.deadlines.iter().enumerate().max_by_key(|&(_, d)| *d)
+        {
+            st.deadlines.swap_remove(idx);
+        }
+        st.deadlines.push(target);
+    }
+    if st.active {
+        DELAYED_WAKE_CV.notify_one();
+        return;
+    }
+
+    #[cfg(test)]
+    if FAIL_NEXT_DELAYED_WAKE_SPAWN.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+
+    // Hold `DELAYED_WAKE` across `spawn` so concurrent callers cannot observe `active == true`
+    // while a spawn attempt is failing and strand their deadlines without a wake thread.
+    if let Ok(handle) = std::thread::Builder::new().name("mare-image-wake".into()).spawn(|| {
+        loop {
+            let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            if st.deadlines.iter().any(|&d| d <= now) {
+                st.deadlines.retain(|&d| d > now);
+                drop(st);
+                notify_ready();
+                #[cfg(test)]
+                tests::emit_delayed_wake();
+                continue;
+            }
+            let Some(next) = st.deadlines.iter().copied().min() else {
+                st.active = false;
+                return;
+            };
+            let wait = next.saturating_duration_since(now);
+            let (guard, _) = DELAYED_WAKE_CV.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner());
+            drop(guard);
+        }
+    }) {
+        st.active = true;
+        #[cfg(test)]
+        {
+            if let Some(prev) = st.handle.replace(handle) {
+                drop(st);
+                let _ = prev.join();
+            }
+        }
+        #[cfg(not(test))]
+        let _ = handle;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_delayed_wake_for_test() {
+    FAIL_NEXT_DELAYED_WAKE_SPAWN.store(false, std::sync::atomic::Ordering::Release);
+    let handle = {
+        let mut st = DELAYED_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+        st.deadlines.clear();
+        DELAYED_WAKE_CV.notify_all();
+        st.handle.take()
+    };
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct DelayedWakeResetGuard;
+
+#[cfg(test)]
+impl DelayedWakeResetGuard {
+    pub(crate) fn new() -> Self {
+        reset_delayed_wake_for_test();
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for DelayedWakeResetGuard {
+    fn drop(&mut self) {
+        reset_delayed_wake_for_test();
+    }
+}
+
 static REPLAY_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn mark_replay_pending() {
+    REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
+}
 pub fn take_replay_pending() -> bool {
     REPLAY_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel)
 }
@@ -530,6 +1093,14 @@ static READY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::ne
 
 fn ready_notify() -> &'static tokio::sync::Notify {
     READY.get_or_init(tokio::sync::Notify::new)
+}
+
+pub(crate) fn notify_ready() {
+    ready_notify().notify_one();
+}
+
+pub(crate) fn is_blocking() -> bool {
+    BLOCKING.with(|b| b.get())
 }
 
 /// Resolves when a queued picture has been prepared: the UI loop draws a frame (a wake-up that
@@ -542,6 +1113,7 @@ thread_local! {
     static WINDOW:std::cell::Cell<Option<(usize,usize)>>=const {std::cell::Cell::new(None)};
     static BASE_ROW:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
     static SUPPRESSED:std::cell::Cell<u64>=const {std::cell::Cell::new(0)};
+    static VIEWPORT_ROWS:std::cell::Cell<Option<usize>>=const {std::cell::Cell::new(None)};
 }
 pub fn layout_pass_active() -> bool {
     MEASURE_ONLY.with(|v| v.get()) || WINDOW.with(|v| v.get().is_some())
@@ -557,6 +1129,49 @@ impl Drop for Window {
     fn drop(&mut self) {
         WINDOW.with(|v| v.set(self.0));
         BASE_ROW.with(|v| v.set(self.1));
+    }
+}
+/// Clamp inline image height (`max_rows`) to the visible viewport height while this guard is active.
+pub fn viewport_rows(rows: usize) -> ViewportRows {
+    ViewportRows(VIEWPORT_ROWS.with(|v| v.replace(Some(rows.max(1)))))
+}
+pub struct ViewportRows(Option<usize>);
+impl Drop for ViewportRows {
+    fn drop(&mut self) {
+        VIEWPORT_ROWS.with(|v| v.set(self.0));
+    }
+}
+fn clamped_rows(max_rows: usize, with_caption: bool) -> (usize, bool) {
+    let m = max_rows.max(1);
+    match VIEWPORT_ROWS.with(|v| v.get()) {
+        Some(vp) => {
+            let vp = vp.max(1);
+            if with_caption && vp >= 2 {
+                (m.min(vp - 1).max(1), true)
+            } else if with_caption {
+                (1, false)
+            } else {
+                (m.min(vp).max(1), false)
+            }
+        }
+        None => (m, with_caption),
+    }
+}
+/// Clear any raw graphic placement sequences whose preceding rows were trimmed from the top of a
+/// visible slice (`up > idx`), so cursor-up sequences can never seek above the viewport top edge.
+pub fn strip_clipped_raw_images(lines: &mut [Line]) {
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let Some(raw) = line.raw.as_deref() else {
+            continue;
+        };
+        let up = raw
+            .strip_prefix("\r\x1b[")
+            .and_then(|rest| rest.split_once('A'))
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+            .unwrap_or(0);
+        if up > idx {
+            line.raw = None;
+        }
     }
 }
 pub fn row_offset(rows: usize) -> RowOffset {
@@ -637,45 +1252,139 @@ impl Drop for Blocking {
     }
 }
 
-/// The prepared picture, or `None` while it is queued (then it is queued now, at most once).
+pub(crate) fn note_pending_local_image() {
+    if DEGRADE.with(|d| d.get()) {
+        DEGRADED.with(|d| d.set(d.get() + 1));
+    } else if !MEASURE_ONLY.with(|v| v.get()) {
+        WAITED.with(|w| w.set(w.get() + 1));
+    }
+}
+
+/// The prepared picture, or `None` while it is queued or awaiting retry backoff (then it is queued now, at most once).
 fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Option<Done> {
-    let key = (src.clone(), source_stamp(src), max_cols, max_rows, proto, cell_px());
-    if let Some(v) = cached(&key) {
-        return Some(v);
+    let blocking_mode = BLOCKING.with(|b| b.get());
+    let key = (src.clone(), max_cols, max_rows, proto, cell_px());
+    if let Some((_, retry_after)) = ENCODE_BACKOFF.pending_deadline(&key) {
+        if blocking_mode {
+            mark_replay_pending();
+        }
+        schedule_delayed_notify_at(retry_after);
+        return None;
+    }
+    match cached(&key, blocking_mode) {
+        CacheLookup::Hit(v) => return Some(v),
+        CacheLookup::Revalidating => return None,
+        CacheLookup::Miss => {}
     }
     let job = QUEUE.submit(key);
-    if BLOCKING.with(|b| b.get()) && !matches!(src, Source::Resource(_)) {
-        return Some(job.wait());
+    if blocking_mode && !matches!(src, Source::Resource(_)) {
+        return match job.try_wait() {
+            Some(Prepared { result: PreparedResult::Ready(done), .. }) => Some(done),
+            Some(Prepared { result: PreparedResult::Transient, .. }) => {
+                mark_replay_pending();
+                None
+            }
+            None => {
+                mark_replay_pending();
+                schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
+                None
+            }
+        };
     }
     // Resource loaders need the Lua event loop; never block that thread during replay.
-    let result = job.get();
-    if result.is_none() && BLOCKING.with(|b| b.get()) && matches!(src, Source::Resource(_)) {
-        REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
+    match job.poll() {
+        super::image_queue::Poll::Ready(p) => match p.result {
+            PreparedResult::Ready(done) => Some(done),
+            PreparedResult::Transient => {
+                if blocking_mode {
+                    mark_replay_pending();
+                }
+                None
+            }
+        },
+        super::image_queue::Poll::Dropped => {
+            if blocking_mode {
+                mark_replay_pending();
+            }
+            schedule_delayed_notify(CACHE_CHECK_COOLDOWN);
+            None
+        }
+        super::image_queue::Poll::Pending => {
+            if blocking_mode && matches!(src, Source::Resource(_)) {
+                mark_replay_pending();
+            }
+            None
+        }
     }
-    result
+}
+
+/// Cache-only decoded dimensions and final encoded row count for layout & measurement consistency.
+fn cached_encoded_info(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Option<((u32, u32), usize)> {
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|c| c.peek(&(src.clone(), max_cols, max_rows, proto, cell_px())))
+        .and_then(|entry| entry.done.as_ref().ok().map(|enc| (enc.dims, enc.rows)))
+}
+
+fn sixel_scaled_height(w: u32, h: u32, tw: u32, th: u32) -> u32 {
+    if w == 0 || h == 0 {
+        return 1;
+    }
+    if tw >= w && th >= h {
+        return h;
+    }
+    let ratio = f64::min(f64::from(tw) / f64::from(w), f64::from(th) / f64::from(h));
+    (f64::from(h) * ratio).round().max(1.0) as u32
+}
+
+fn initial_reserved_rows(
+    w: u32,
+    h: u32,
+    max_cols: usize,
+    max_rows: usize,
+    proto: Protocol,
+    (cw, ch): (u32, u32),
+) -> usize {
+    let (cols, rows) = fit_in(w, h, max_cols, max_rows, (cw, ch));
+    if proto == Protocol::Sixel {
+        let tw = (cols as u32 * cw).min(w);
+        let th = (rows as u32 * ch).min(h);
+        let scaled_h = sixel_scaled_height(w, h, tw, th);
+        (scaled_h.div_ceil(ch) as usize).max(1)
+    } else {
+        rows
+    }
 }
 
 /// Cache-only failure observation for a node's complete source fallback; never performs IO.
 pub fn failed(src: &Source, max_cols: usize, max_rows: usize, width: usize) -> bool {
-    let (mc, mr, proto, px) = (max_cols.min(width).max(1), max_rows.max(1), protocol(), cell_px());
-    if !matches!(src, Source::Path(_)) {
-        return matches!(cached(&(src.clone(), None, mc, mr, proto, px)), Some(Err(_)));
-    }
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|cache| {
-        cache
-            .iter()
-            .find(|(k, _)| &k.0 == src && k.2 == mc && k.3 == mr && k.4 == proto && k.5 == px)
-            .is_some_and(|(_, entry)| entry.done.is_err())
-    })
+    let (mr, _) = clamped_rows(max_rows, true);
+    let (mc, proto, px) = (max_cols.min(width).max(1), protocol(), cell_px());
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|c| c.get(&(src.clone(), mc, mr, proto, px)))
+        .is_some_and(|entry| entry.done.is_err())
 }
 
-fn prepare(key: &CacheKey) -> Done {
-    let (src, _stamp, max_cols, max_rows, proto, (cw, ch)) = key;
+type PrepareOutcome = (PreparedResult, Option<FileStamp>, Option<u64>, Option<(u32, u32)>);
+
+fn prepare(key: &CacheKey) -> PrepareOutcome {
+    let (src, max_cols, max_rows, proto, (cw, ch)) = key;
     let (max_cols, max_rows, proto, cw, ch) = (*max_cols, *max_rows, *proto, *cw, *ch);
-    (|| {
-        #[cfg(test)]
-        tests::gate(src);
-        let img = src.load()?;
+    #[cfg(test)]
+    tests::gate(src);
+    let (img_res, stamp, err_sample) = src.load_with_meta();
+    let img = match img_res {
+        LoadOutcome::Loaded(i) => i,
+        LoadOutcome::DeterministicErr(e) => return (PreparedResult::Ready(Err(e)), stamp, err_sample, None),
+        LoadOutcome::Transient => return (PreparedResult::Transient, stamp, None, None),
+    };
+    let decoded_dims = (img.width(), img.height());
+    let done = (|| {
         // the same layout the reserved area had (from the header's size)
         let (cols, rows) = fit_in(img.width(), img.height(), max_cols, max_rows, (cw, ch));
         // pixels the cells hold: never send more than that (and never more than the cap)
@@ -710,8 +1419,9 @@ fn prepare(key: &CacheKey) -> Done {
             th = (th / 2).max(1);
         }
         let seqs = out.ok_or("too large to send")?;
-        Ok(Encoded { rows: final_rows, seqs: seqs.into() })
-    })()
+        Ok(Encoded { rows: final_rows, dims: decoded_dims, seqs: seqs.into() })
+    })();
+    (PreparedResult::Ready(done), stamp, err_sample, Some(decoded_dims))
 }
 
 /// Narrowest room (cells) a picture is drawn in; narrower gets the text placeholder.
@@ -731,9 +1441,24 @@ pub fn placeholder_with_label(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line> {
+    let dims = match super::image_header::lookup_nonblocking(src) {
+        super::image_header::Lookup::Ready(d) => d,
+        super::image_header::Lookup::BudgetExceeded | super::image_header::Lookup::Pending => None,
+    };
+    placeholder_inner(src, path_hint, note, width, theme, dims)
+}
+
+fn placeholder_inner(
+    src: &Source,
+    path_hint: Option<&str>,
+    note: Option<&str>,
+    width: usize,
+    theme: &Theme,
+    dims: Option<(u32, u32)>,
+) -> Vec<Line> {
     let label = path_hint.filter(|p| !p.is_empty()).map(path_label).unwrap_or_else(|| src.label());
     let mut t = format!("[image: {label}");
-    if let Some((w, h)) = super::image_header::dimensions(src) {
+    if let Some((w, h)) = dims {
         use std::fmt::Write as _;
         let _ = write!(t, " {w}×{h}");
     }
@@ -747,7 +1472,7 @@ pub fn placeholder_with_label(
 
 /// An image as layout lines (`mare.ui.image`, Markdown images, the `images` plugin).
 pub fn render(src: &Source, max_rows: usize, max_cols: usize, width: usize, theme: &Theme) -> Vec<Line> {
-    render_inner(src, max_rows, max_cols, width, theme, None, None)
+    render_inner(src, max_rows, max_cols, width, theme, None, None, false)
 }
 
 /// A stable image occurrence, independent of the shared source/PNG encoding cache. Reusing a
@@ -760,11 +1485,11 @@ pub fn render_with_id(
     theme: &Theme,
     image_id: u32,
 ) -> Vec<Line> {
-    render_inner(src, max_rows, max_cols, width, theme, Some(image_id), None)
+    render_inner(src, max_rows, max_cols, width, theme, Some(image_id), None, false)
 }
 
 /// Like [`render_with_id`], carrying an optional path hint for placeholder display when `src`
-/// holds decoded bytes.
+/// holds decoded bytes, plus a one-line text cue below the reserved image rows.
 pub fn render_with_label(
     src: &Source,
     max_rows: usize,
@@ -774,9 +1499,10 @@ pub fn render_with_label(
     image_id: u32,
     path_hint: Option<&str>,
 ) -> Vec<Line> {
-    render_inner(src, max_rows, max_cols, width, theme, Some(image_id), path_hint)
+    render_inner(src, max_rows, max_cols, width, theme, Some(image_id), path_hint, true)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_inner(
     src: &Source,
     max_rows: usize,
@@ -785,47 +1511,104 @@ fn render_inner(
     theme: &Theme,
     occurrence: Option<u32>,
     path_hint: Option<&str>,
+    emit_caption: bool,
 ) -> Vec<Line> {
     let proto = protocol();
     if matches!(src,Source::Resource(reference) if reference.resolver.closed()) {
-        return placeholder_with_label(src, path_hint, Some("image resolver closed"), width, theme);
+        return placeholder_inner(src, path_hint, Some("image resolver closed"), width, theme, None);
     }
-    let (max_cols, max_rows) = (max_cols.min(width).max(1), max_rows.max(1));
+    let max_cols = max_cols.min(width).max(1);
+    let (max_rows, caption_allowed) = clamped_rows(max_rows, emit_caption);
     if proto == Protocol::None || max_cols < MIN_COLS {
-        return placeholder_with_label(src, path_hint, None, width, theme);
+        return match super::image_header::lookup_nonblocking(src) {
+            super::image_header::Lookup::Ready(dims) => placeholder_inner(src, path_hint, None, width, theme, dims),
+            super::image_header::Lookup::BudgetExceeded => placeholder_inner(src, path_hint, None, width, theme, None),
+            super::image_header::Lookup::Pending => {
+                note_pending_local_image();
+                placeholder_inner(src, path_hint, None, width, theme, None)
+            }
+        };
     }
-    // the size from the header (no decode): unreadable means it can't be drawn
-    let Some((w, h)) = super::image_header::dimensions(src) else {
-        return placeholder_with_label(src, path_hint, None, width, theme);
+    // the size from the header (non-blocking cache lookup + background probe): unreadable means it can't be drawn
+    let cached_info = cached_encoded_info(src, max_cols, max_rows, proto);
+    let known_dims = match super::image_header::lookup_nonblocking(src) {
+        super::image_header::Lookup::Ready(Some(dims)) => Some(dims),
+        super::image_header::Lookup::BudgetExceeded => cached_info.map(|(dims, _)| dims),
+        super::image_header::Lookup::Ready(None) => {
+            return placeholder_inner(src, path_hint, None, width, theme, None);
+        }
+        super::image_header::Lookup::Pending => {
+            if MEASURE_ONLY.with(|v| v.get()) {
+                SUPPRESSED.with(|v| v.set(v.get() + 1));
+                return vec![Line::empty()];
+            }
+            if DEGRADE.with(|d| d.get()) {
+                DEGRADED.with(|d| d.set(d.get() + 1));
+                return placeholder_inner(src, path_hint, None, width, theme, None);
+            }
+            WAITED.with(|w| w.set(w.get() + 1));
+            return vec![Line::empty()];
+        }
     };
-    if w as u64 * h as u64 > MAX_PIXELS * 4 {
-        return placeholder_with_label(src, path_hint, Some(&format!("{w}×{h} is too large")), width, theme);
+    if let Some((w, h)) = known_dims
+        && w as u64 * h as u64 > MAX_PIXELS * 4
+    {
+        return placeholder_inner(src, path_hint, Some(&format!("{w}×{h} is too large")), width, theme, Some((w, h)));
     }
-    let rows = fit_in(w, h, max_cols, max_rows, cell_px()).1;
-    let outside = WINDOW.with(|window| {
-        window.get().is_some_and(|(start, end)| {
-            BASE_ROW.with(|base| base.get() >= end || base.get().saturating_add(rows) <= start)
-        })
-    });
+    let reserved_rows = match (known_dims, cached_info) {
+        (Some(kdims), Some((edims, enc_rows))) if kdims == edims => enc_rows,
+        (Some((w, h)), _) => initial_reserved_rows(w, h, max_cols, max_rows, proto, cell_px()),
+        (None, _) => 1,
+    };
+    let show_caption = caption_allowed && reserved_rows >= 2;
+    let append_caption = |mut lines: Vec<Line>| -> Vec<Line> {
+        if show_caption {
+            lines.extend(placeholder_inner(src, path_hint, None, width, theme, known_dims));
+        }
+        lines
+    };
+    let outside = known_dims.is_some()
+        && WINDOW.with(|window| {
+            window.get().is_some_and(|(start, end)| {
+                BASE_ROW.with(|base| {
+                    let b = base.get();
+                    b >= end || b.saturating_add(reserved_rows) <= start
+                })
+            })
+        });
     if MEASURE_ONLY.with(|v| v.get()) || outside {
         SUPPRESSED.with(|v| v.set(v.get() + 1));
-        return vec![Line::empty(); rows];
+        return append_caption(vec![Line::empty(); reserved_rows]);
     }
     let enc = match encode(src, max_cols, max_rows, proto) {
         Some(Ok(e)) => e,
-        Some(Err(e)) => return placeholder_with_label(src, path_hint, Some(&e), width, theme),
+        Some(Err(e)) => return placeholder_inner(src, path_hint, Some(&e), width, theme, known_dims),
         None if DEGRADE.with(|d| d.get()) => {
             DEGRADED.with(|d| d.set(d.get() + 1));
-            return placeholder_with_label(src, path_hint, None, width, theme);
+            return placeholder_inner(src, path_hint, None, width, theme, known_dims);
         }
         None => {
             // still being prepared: its final rows, blank, so nothing moves when it arrives
-            //
             WAITED.with(|w| w.set(w.get() + 1));
-            return vec![Line::empty(); fit_in(w, h, max_cols, max_rows, cell_px()).1];
+            return append_caption(vec![Line::empty(); reserved_rows]);
         }
     };
-    finish_encoded(&enc, proto, occurrence)
+    let mut lines = finish_encoded(&enc, proto, occurrence);
+    let clipped_window = WINDOW.with(|window| {
+        window.get().is_some_and(|(start, end)| {
+            BASE_ROW.with(|base| {
+                let b = base.get();
+                b < start || b.saturating_add(enc.rows) > end
+            })
+        })
+    });
+    if clipped_window {
+        SUPPRESSED.with(|v| v.set(v.get() + 1));
+        for line in &mut lines {
+            line.raw = None;
+        }
+    }
+    append_caption(lines)
 }
 
 fn finish_encoded(enc: &Encoded, proto: Protocol, occurrence: Option<u32>) -> Vec<Line> {
@@ -879,4 +1662,4 @@ fn finish_encoded(enc: &Encoded, proto: Protocol, occurrence: Option<u32>) -> Ve
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

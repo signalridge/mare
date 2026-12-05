@@ -89,15 +89,13 @@ async fn once_timers_inner() {
     let seen = std::rc::Rc::new(std::cell::Cell::new(false));
     let s2 = seen.clone();
     let (ctx, owner) = (k.host_ctx().unwrap(), k.host_owner().unwrap());
-    let f = k
-        .lua()
-        .create_function(move |_, ev: mlua::Table| {
-            if ev.get::<String>("message")?.contains("dispose boom") {
-                s2.set(true);
-            }
-            Ok(())
-        })
-        .unwrap();
+    let f = mare_shared::lua::reg::test_sync_fn(k.lua(), move |_, ev: mlua::Table| {
+        if ev.get::<String>("message")?.contains("dispose boom") {
+            s2.set(true);
+        }
+        Ok(())
+    })
+    .unwrap();
     k.host_on(&ctx, owner, "kernel/error", f, mare_kernel::HostOn::default()).unwrap();
     crate::common::unload_plugin(&k, "t").await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -258,7 +256,7 @@ async fn process_only_events_reach_every_listener_once_and_no_tap() {
             k.start().await.unwrap();
             let mut cursor = k.open_cursor(std::sync::Arc::new(|_| Some(true)));
             let value = k.lua().create_table().unwrap();
-            value.set("callback", k.lua().create_function(|_, ()| Ok(())).unwrap()).unwrap();
+            value.set("callback", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| Ok(())).unwrap()).unwrap();
             k.emit("channels/shared", mlua::MultiValue::from_vec(vec![mlua::Value::Table(value)])).await;
             assert!(cursor.try_recv().unwrap().is_none());
             assert!(cursor.failure().borrow().is_none());
@@ -466,7 +464,12 @@ async fn ordinary_tap_projects_request_prepare_cancel_token_and_real_prompt_has_
                     request = {
                         owner = "agent",
                         events = {
-                            prepare = { doc = "prepare", mode = "serial", expose = "lua" },
+                            prepare = {
+                                doc = "prepare",
+                                mode = "serial",
+                                expose = "lua",
+                                projection = { token_fields = { "cancel" } },
+                            },
                         },
                     },
                 }"#,
@@ -547,7 +550,12 @@ async fn ordinary_tap_handles_large_history_above_10k_nodes() {
                             request = {
                                 owner = "req_probe",
                                 events = {
-                                    build = { doc = "build", mode = "emit", expose = "lua" },
+                                    build = {
+                                        doc = "build",
+                                        mode = "emit",
+                                        expose = "lua",
+                                        projection = { token_fields = { "cancel" } },
+                                    },
                                 },
                             },
                         },
@@ -572,7 +580,6 @@ async fn ordinary_tap_handles_large_history_above_10k_nodes() {
                         model = { provider = "faux", id = "echo" },
                         messages = messages,
                         cancel = mare.task.token(),
-                        _rebuild_tool_declarations = function(r) return r end,
                     }
                     "#,
                 )
@@ -589,7 +596,6 @@ async fn ordinary_tap_handles_large_history_above_10k_nodes() {
             assert_eq!(ev.name, "request/build");
             assert_eq!(ev.payload["messages"].as_array().map(|a| a.len()), Some(2500));
             assert!(ev.payload.get("cancel").is_none());
-            assert!(ev.payload.get("_rebuild_tool_declarations").is_none());
             assert!(k.problems().is_empty(), "unexpected tap problems: {:?}", k.problems());
         })
         .await;

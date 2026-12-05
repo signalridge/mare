@@ -3,9 +3,32 @@
 use super::prompt_history::HistNav;
 use crate::app::*;
 
+/// Modified character input (Windows AltGr `Ctrl+Alt`, Option-composed `Alt+<non-ASCII>`)
+/// that must check editor/global/modal shortcuts before falling back to text insertion.
+pub(in crate::app) fn modified_text_char(key: &KeyEvent) -> Option<char> {
+    if key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) {
+        mare_tui::keys::printable_char(key)
+    } else {
+        None
+    }
+}
+
+/// Filter line-editing ops to single-line actions so multi-line navigation/newlines pass through
+/// to dialog list handlers (up/down, accept).
+fn is_single_line_text_op(op: mare_tui::editor::TextOp) -> bool {
+    !matches!(
+        op,
+        mare_tui::editor::TextOp::Newline
+            | mare_tui::editor::TextOp::Up
+            | mare_tui::editor::TextOp::Down
+            | mare_tui::editor::TextOp::SelectUp
+            | mare_tui::editor::TextOp::SelectDown
+    )
+}
+
 impl App {
     /// Whether the first active binding of a key is the requested core action.
-    pub(super) fn key_selects_action(&self, chain: &[&str], key: &str, action: &str) -> bool {
+    pub(in crate::app) fn key_selects_action(&self, chain: &[&str], key: &str, action: &str) -> bool {
         let state = if self.keymap.chain_needs_state(chain, key) { self.key_state() } else { 0 };
         self.keymap.chain_resolve(chain, key, state, false).0.first().is_some_and(|(_, name)| *name == action)
     }
@@ -40,6 +63,7 @@ impl App {
                 // scrollback (via debounced reflow) and live blocks.
                 self.expand_all = !self.expand_all;
                 self.transcript.invalidate_cache();
+                self.refresh_held_commits();
                 self.reflow.force_invalidated(app_now());
                 let mode = if self.expand_all { "expanded" } else { "compact" };
                 self.push_notice_with_id(
@@ -94,7 +118,7 @@ impl App {
             "history-search" => self.history_search(),
             "follow-up" => self.send_special("input/follow-up"),
             "complete" => {
-                if self.completion.is_open() && self.completion_matches_current_token() {
+                if self.completion.is_rendered_visible() && self.completion_matches_current_token() {
                     if let Some(c) = self.completion.popup.take() {
                         self.completion.invalidate();
                         self.accept_completion(c);
@@ -110,7 +134,7 @@ impl App {
             }
             "external-editor" => self.external_editor_requested = true,
             "paste-image" => return self.paste_clipboard(),
-            "text.up" | "text.down" if self.completion.is_open() => {
+            "text.up" | "text.down" if self.completion.is_rendered_visible() => {
                 let c = self.completion.popup.as_mut().expect("open completion");
                 c.selected = if action == "text.up" {
                     c.selected.checked_sub(1).unwrap_or(c.items.len().saturating_sub(1))
@@ -118,12 +142,49 @@ impl App {
                     (c.selected + 1) % c.items.len().max(1)
                 };
             }
+            "completion.page_up" | "completion.page_down" => {
+                if !self.completion.is_rendered_visible() {
+                    return false;
+                }
+                let page = self.completion.rendered_height().max(1);
+                let c = self.completion.popup.as_mut().expect("open completion");
+                c.selected = if action == "completion.page_up" {
+                    c.selected.saturating_sub(page)
+                } else {
+                    (c.selected + page).min(c.items.len().saturating_sub(1))
+                };
+            }
             "editor.submit" => {
                 if self.modal.is_some() {
                     return false;
                 }
                 if self.completion.is_rendered_visible() {
+                    if self.completion_exact_argument_match() {
+                        if self.block_submit_while_pasting() {
+                            return true;
+                        }
+                        self.completion.invalidate();
+                        let act = self.ed().enter();
+                        return self.apply_editor_action(act);
+                    }
                     if self.completion_matches_current_token() {
+                        let verbatim_auto_command = self.completion.popup.as_ref().is_some_and(|c| {
+                            c.items.get(c.selected).is_some_and(|i| {
+                                i.insert.starts_with('/')
+                                    && i.auto_execute
+                                    && i.cursor_offset.is_none()
+                                    && i.consume_trailing.as_deref().is_none_or(str::is_empty)
+                                    && self.ed().raw_text() == i.insert.trim_end()
+                            })
+                        });
+                        if verbatim_auto_command {
+                            if self.block_submit_while_pasting() {
+                                return true;
+                            }
+                            self.completion.invalidate();
+                            let act = self.ed().enter();
+                            return self.apply_editor_action(act);
+                        }
                         if let Some(c) = self.completion.popup.take() {
                             self.completion.invalidate();
                             let auto =
@@ -174,6 +235,31 @@ impl App {
                 if let Some(op) = mare_tui::editor::TextOp::parse(other) {
                     if let Some(Modal::Input { editor, .. }) = self.modal.as_mut() {
                         return editor.apply(op) != EditorAction::Unhandled;
+                    }
+                    if let Some(Modal::Select { filter, searching, selected, .. }) = self.modal.as_mut()
+                        && *searching
+                    {
+                        if !is_single_line_text_op(op) {
+                            return false;
+                        }
+                        let act = filter.apply(op);
+                        if act == EditorAction::Changed {
+                            *selected = 0;
+                        }
+                        if op == mare_tui::editor::TextOp::DeleteBack && filter.is_empty() {
+                            *searching = false;
+                        }
+                        return act != EditorAction::Unhandled;
+                    }
+                    if let Some(Modal::Help { filter, .. }) = self.modal.as_mut() {
+                        if !is_single_line_text_op(op) {
+                            return false;
+                        }
+                        let act = filter.apply(op);
+                        if act == EditorAction::Changed {
+                            self.reset_help_selection();
+                        }
+                        return act != EditorAction::Unhandled;
                     }
                     if self.modal.is_some() {
                         return false;
@@ -273,7 +359,7 @@ impl App {
     }
 
     fn handle_key_inner(&mut self, key: KeyEvent, at: Instant) {
-        if key.kind == KeyEventKind::Release {
+        if key.kind == KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)) {
             return;
         }
         if mare_tui::keys::is_ctrl_c(&key) {
@@ -282,23 +368,41 @@ impl App {
         }
         self.disarm_quit();
         self.keymap.sync_from(&self.ui.keymap.read().unwrap());
-        // an overlay (the transcript, a child's view) with a modal over it: the modal takes the
-        // keys, Esc included; the overlay stays open underneath
+        // an overlay (the transcript, a child's view) with a visible modal over it: the modal takes
+        // the keys, Esc included; the overlay stays open underneath. A child approval belonging to a
+        // different subagent is hidden and non-interactive while another child view is open.
         if self.transcript.is_open() {
-            match self.modal {
-                Some(_) => self.handle_modal_key_at(key, at),
-                None => self.handle_transcript_key(key),
+            if self.modal_visible_in_current_view() {
+                let _ = self.handle_modal_key_at(key, at);
+            } else {
+                self.handle_transcript_key(key);
             }
             return;
         }
-        if self.handle_paste_burst_key(key, at) {
+        let is_modified_text = modified_text_char(&key).is_some();
+        let editor_modified_text = self.modal.is_none() && is_modified_text;
+        let modal_modified_text = self.modal.is_some() && is_modified_text;
+        if !editor_modified_text && !modal_modified_text && self.handle_paste_burst_key(key, at) {
+            self.blur_tasks_dock();
             return;
         }
         if self.modal.is_some() {
-            self.handle_modal_key_at(key, at);
+            if modal_modified_text {
+                // Match modal shortcuts before treating modified composed text (AltGr/Option) as paste text.
+                // If the modal falls back to text, restore the prior burst and classify it then.
+                self.paste_guard.clear();
+                let saved_burst = std::mem::take(&mut self.burst);
+                if !self.handle_modal_key_at(key, at) {
+                    self.burst = saved_burst;
+                    self.handle_paste_burst_key(key, at);
+                }
+            } else {
+                self.handle_modal_key_at(key, at);
+            }
             return;
         }
         let ks = key_to_string(&key);
+        self.last_key_select = None;
         // The interrupt binding leaves select mode; other keys leave it and keep their normal action.
         let select_active = self.select.active();
         if select_active {
@@ -310,6 +414,12 @@ impl App {
                 return;
             }
         }
+        // Treat a modified key as a shortcut while resolving bindings; restore the
+        // prior burst only if the key actually falls back to text.
+        let saved_burst = editor_modified_text.then(|| {
+            self.paste_guard.clear();
+            std::mem::take(&mut self.burst)
+        });
         let chain = self.current_editor_chain();
         let chain_refs: Vec<&str> = chain.iter().map(String::as_str).collect();
         // which-key (Yazi): after a prefix of multi-key bindings (`ctrl+x` of `ctrl+x g`), the next
@@ -327,14 +437,16 @@ impl App {
             _ => (&chain_refs[..], false),
         };
         let prev_rev = self.ed().text_revision();
-        let printable =
-            mare_tui::keys::printable_char(&key).is_some() || mare_shared::bindings::is_printable_key_name(&ks);
+        let modified_text = modified_text_char(&key);
+        let printable = modified_text.is_some()
+            || mare_tui::keys::printable_char(&key).is_some()
+            || mare_shared::bindings::is_printable_key_name(&ks);
         let mut handled_in_editor = false;
         if self.dispatch_editor_bindings_stops(before_global, &ks) {
             handled_in_editor = true;
-        } else if printable && self.keymap.should_swallow_printable(before_global) {
+        } else if modified_text.is_none() && printable && self.keymap.should_swallow_printable(before_global) {
             handled_in_editor = true;
-        } else if self.handle_editor_key(key) {
+        } else if modified_text.is_none() && self.handle_editor_key(key) {
             handled_in_editor = true;
         }
         let is_enter = ks == "enter" || ks.ends_with("+enter");
@@ -344,14 +456,26 @@ impl App {
         if handled_in_editor {
             return;
         }
-        if has_global && !mare_shared::bindings::is_printable_key_name(&ks) {
-            self.run_bindings(&["global"], &ks, false);
+        if has_global
+            && (modified_text.is_some() || !mare_shared::bindings::is_printable_key_name(&ks))
+            && self.dispatch_bindings_stops(&["global"], &ks, false)
+        {
+            return;
+        }
+        if let Some(burst) = saved_burst
+            && !self.keymap.should_swallow_printable(before_global)
+        {
+            self.burst = burst;
+            self.handle_paste_burst_key(key, at);
+            self.handle_editor_key(key);
         }
     }
 
     /// The reserved interrupt key acts on the topmost focus before any keymap lookup.
     fn handle_ctrl_c_at(&mut self, now: Instant) {
-        if let Some(modal) = self.take_modal() {
+        if (!self.transcript.is_open() || self.modal_visible_in_current_view())
+            && let Some(modal) = self.take_modal()
+        {
             self.disarm_quit();
             if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
                 self.pending_prefix = None;
@@ -375,6 +499,9 @@ impl App {
         if self.transcript.is_open() {
             self.disarm_quit();
             if !self.transcript.cancel_typing_search() {
+                if self.transcript.is_plugin_view() {
+                    let _ = self.lua_action("tasks.parent", None);
+                }
                 self.close_transcript();
             }
             return;
@@ -421,7 +548,7 @@ impl App {
     /// newline, not a submit; the Enter Windows Terminal sends right after
     /// a bracketed paste is dropped. Timed by arrival timestamp (`now`), not processing time.
     fn handle_paste_burst_key(&mut self, key: KeyEvent, now: Instant) -> bool {
-        let plain = !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT);
+        let printable = mare_tui::keys::printable_char(&key).is_some();
         let is_approval = self.is_approval_modal();
         match key.code {
             KeyCode::Enter if key.modifiers.is_empty() => {
@@ -438,7 +565,22 @@ impl App {
                     return true;
                 }
             }
-            KeyCode::Char(_) if plain => {
+            KeyCode::Tab if key.modifiers.is_empty() => {
+                self.paste_guard.clear();
+                if self.burst_enabled
+                    && (self.burst.tab_is_literal(now) || (is_approval && self.burst.in_burst_sequence(now)))
+                {
+                    if self.modal.is_none() {
+                        self.completion.invalidate();
+                        self.history.reset();
+                        self.ed().insert_str("\t");
+                        self.record_editor_activity(now);
+                    }
+                    return true;
+                }
+                self.burst.clear();
+            }
+            KeyCode::Char(_) if printable => {
                 self.burst.on_char(now);
                 self.paste_guard.clear();
                 if self.burst_enabled && is_approval && self.burst.in_burst_sequence(now) {

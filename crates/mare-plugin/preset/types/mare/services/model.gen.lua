@@ -2,7 +2,7 @@
 -- GENERATED from types/mare/services/contracts/llm.lua (service `llm`, type `model`): do not edit.
 -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current
 
----@class mare.Model
+---@class (exact) mare.Model
 ---@field id string
 ---@field ref string
 ---@field provider string
@@ -20,6 +20,7 @@
 ---@field listed? boolean
 ---@field max_output? integer
 ---@field max_output_default? boolean
+---@field max_request_body_bytes? integer
 ---@field model_id? string
 ---@field name? string
 ---@field parameters? ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[]

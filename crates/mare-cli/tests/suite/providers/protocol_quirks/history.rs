@@ -806,3 +806,68 @@ async fn encrypted_content_absent_from_gateway_keeps_summary_only() {
     })
     .await
 }
+
+#[tokio::test]
+async fn repro_615_google_prefixed_gemini3_encodes_tool_call_ids_and_thought_signature() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/google", vec![Resp::sse(fixture("google.sse")), Resp::sse(fixture("google.sse"))]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "models": {
+                    "google/vendor/gemini-3-pro": { "reasoning": true },
+                    "google/models/gemini-live-3-flash": { "reasoning": true }
+                }
+            }),
+        )
+        .await;
+
+        for model_ref in ["google/vendor/gemini-3-pro", "google/models/gemini-live-3-flash"] {
+            let history = json!([
+                { "role": "user", "content": [{ "type": "text", "text": "read" }] },
+                {
+                    "role": "assistant",
+                    "provider_id": "google",
+                    "model_id": model_ref.strip_prefix("google/").unwrap(),
+                    "content": [
+                        { "type": "tool_call", "id": "call_prefixed_1", "name": "read", "arguments": { "path": "a.txt" } }
+                    ]
+                },
+                {
+                    "role": "tool_result",
+                    "tool_call_id": "call_prefixed_1",
+                    "tool_name": "read",
+                    "content": [{ "type": "text", "text": "ok" }]
+                }
+            ]);
+
+            let msg = stream_with_history(&h, model_ref, history, Some(read_tool_decl())).await;
+            assert_eq!(msg["stop_reason"], "tool_use", "{model_ref}: {msg}");
+
+            let req = server.requests().pop().unwrap().json();
+            let contents = req["contents"].as_array().unwrap();
+            let model_turn = contents.iter().find(|c| c["role"] == "model").unwrap();
+            let fc_part = &model_turn["parts"][0];
+            assert_eq!(
+                fc_part["functionCall"]["id"], "call_prefixed_1",
+                "{model_ref}: prefixed Gemini 3+ must include functionCall.id: {fc_part}"
+            );
+            assert_eq!(
+                fc_part["thoughtSignature"], "skip_thought_signature_validator",
+                "{model_ref}: prefixed Gemini 3+ must include fallback thoughtSignature: {fc_part}"
+            );
+            let tool_turn = contents.iter().find(|c| c["role"] == "user" && c["parts"][0].get("functionResponse").is_some()).unwrap();
+            assert_eq!(
+                tool_turn["parts"][0]["functionResponse"]["id"], "call_prefixed_1",
+                "{model_ref}: prefixed Gemini 3+ must include functionResponse.id: {tool_turn}"
+            );
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}

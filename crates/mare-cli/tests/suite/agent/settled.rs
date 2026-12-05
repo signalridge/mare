@@ -1,7 +1,6 @@
 //! `agent/settled`: published once per run after every `turn/completed` listener has returned, with
 //! `busy` telling whether another run (or an outer end dispatch) is still in progress.
-//! Reference: pi `packages/agent/test/agent.test.ts:400` ("waitForIdle should wait for async
-//! subscribers") — idle is reported only after asynchronous end subscribers finish.
+//! Idle is reported only after asynchronous end subscribers finish.
 
 use crate::common::*;
 use serde_json::json;
@@ -101,12 +100,11 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
         global(
             &h,
             "SIGNAL_FINISHED",
-            h.lua()
-                .create_function(move |_, ()| {
-                    signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         exec(
             &h,
@@ -119,12 +117,12 @@ async fn deferred_transition_waits_while_busy_at_end_and_runs_once_idle() {
               side_effect = "read",
               parameters = { type = "object" },
               execute = function()
-                local info = C.cordis:get("session"):info()
-                SOURCE_ID = info.session_id
-                local res = C.cordis:get("session"):transition({
+                local sess = C.cordis:get("session")
+                SOURCE_ID = sess:info().session_id
+                local res = sess:transition({
                   mode = "new",
                   records = { { kind = "handoff/context", data = { plan = "p" }, scope = "session" } },
-                }, { session_id = info.session_id, session_epoch = info.session_epoch, defer = true })
+                }, { owner = sess:identity(), defer = true })
                 assert(res.status == "deferred", tostring(res.status))
                 return { content = "deferred" }
               end,

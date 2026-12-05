@@ -14,7 +14,7 @@
 | `/clone` | Duplicate this session into a new one |  |
 | `/commands` | Browse slash commands; Enter runs one |  |
 | `/compact` | Compact the conversation (/compact [focus]) |  |
-| `/config` | Show options, their values and where each was set | `/settings` |
+| `/config [filter]` | Show options, their values and where each was set | `/settings` |
 | `/context [all]` | Show what the context is made of (/context all: per item) |  |
 | `/continue` | Continue an interrupted turn (after a crash or kill) |  |
 | `/copy` | Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown |  |
@@ -34,12 +34,13 @@
 | `/login` | Log in to a provider (/login [provider]) |  |
 | `/logout` | Remove a provider's stored credentials (/logout [provider]) |  |
 | `/lua [code]` | Run Lua in mare's running state (/lua [code]) (TUI local command) |  |
-| `/mcp` | MCP servers (/mcp [filter], /mcp reconnect\|enable\|disable\|login\|logout\|tools &lt;server&gt;) |  |
+| `/mcp` | MCP servers (/mcp [filter], /mcp reconnect\|enable\|disable\|login\|cancel\|logout\|tools &lt;server&gt;) |  |
 | `/memory [add [--user] <text>]` | Show the instruction files (AGENTS.md) in effect; /memory add [--user] &lt;text&gt; |  |
 | `/model [provider/id]` | Select model |  |
 | `/name` | Name this session (/name &lt;title&gt;) | `/rename`, `/title` |
 | `/new` | Start a new session | `/clear` |
 | `/news` | Show the update notes of mare and the enabled plugins again |  |
+| `/notifications` | Show recent notifications (TUI only) |  |
 | `/permission [read-only\|auto\|full-access\|log\|caps]` | Permission preset (read-only / auto / full-access) · /permission log · /permission caps | `/permissions` |
 | `/plugins` | Manage plugins or show the runtime tree |  |
 | `/profile` | Startup timeline and plugin load times |  |

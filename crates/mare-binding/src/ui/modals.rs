@@ -8,6 +8,7 @@ use mlua::{Lua, LuaSerdeExt, Table, Value};
 use tokio::sync::oneshot;
 
 use mare_shared::cancel::cancel_or_pending;
+use mare_shared::lua::reg;
 use mare_shared::style::Span;
 use mare_shared::ui::Dismissed;
 
@@ -22,406 +23,403 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
 
     // select{...} -> index or checked-index array, plus tab/key/filter; nil on dismissal.
     let s = sh!();
-    ui.set(
-        "select",
-        lua.create_async_function(move |lua, t: Table| {
-            let s = s.clone();
-            async move {
-                let _ = &lua;
-                let title: String = t.get::<Option<String>>("title")?.unwrap_or_default();
-                let theme = s.theme.read().unwrap().clone();
-                // title_right = "Sort: Updated" (muted) | a ui.Line the plugin styled itself
-                let title_right = match t.get::<Value>("title_right")? {
-                    Value::Nil => vec![],
-                    Value::String(r) => vec![Span::styled(r.to_str()?.to_string(), theme.style("MareMuted"))],
-                    v => spans_from(&theme, v)?,
-                };
-                // split = { ratio = 0.5, min = 76 }: the list's share of a wide popup
-                let mut split = mare_shared::ui::SelectSplit::default();
-                if let Some(sp) = t.get::<Option<Table>>("split")? {
-                    if let Some(r) = sp.get::<Option<f32>>("ratio")? {
-                        split.ratio = r.clamp(0.1, 0.9);
-                    }
-                    if let Some(m) = sp.get::<Option<usize>>("min")? {
-                        split.min = m;
-                    }
+    reg::set_async_fn(lua, ui, "ui", "select", move |lua, t: Table| {
+        let s = s.clone();
+        async move {
+            let _ = &lua;
+            let title: String = t.get::<Option<String>>("title")?.unwrap_or_default();
+            let theme = s.theme.read().unwrap().clone();
+            // title_right = "Sort: Updated" (muted) | a ui.Line the plugin styled itself
+            let title_right = match t.get::<Value>("title_right")? {
+                Value::Nil => vec![],
+                Value::String(r) => vec![Span::styled(r.to_str()?.to_string(), theme.style("MareMuted"))],
+                v => spans_from(&theme, v)?,
+            };
+            // split = { ratio = 0.5, min = 76 }: the list's share of a wide popup
+            let mut split = mare_shared::ui::SelectSplit::default();
+            if let Some(sp) = t.get::<Option<Table>>("split")? {
+                if let Some(r) = sp.get::<Option<f32>>("ratio")? {
+                    split.ratio = r.clamp(0.1, 0.9);
                 }
-                let parse_items = |list: Option<Table>| crate::ui_select::parse_items(&theme, list);
-                let selected = t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1);
-                let multi = t.get::<Option<bool>>("multi")?.unwrap_or(false);
-                let accept_label = t.get::<Option<String>>("accept_label")?;
-                let allow_search = t.get::<Option<bool>>("allow_search")?.unwrap_or(true);
-                let items = parse_items(t.get("items")?)?;
-                // tabs = { {name=, items=, selected=}, ... }, tab = 1-based initial tab
-                let tabs = crate::ui_select::parse_tabs(&theme, t.get("tabs")?)?;
-                let tab = t.get::<Option<usize>>("tab")?.unwrap_or(1).saturating_sub(1);
-                let kind = t.get::<Option<String>>("kind")?.unwrap_or_else(|| "list".into());
-                let filter: String = t.get::<Option<String>>("filter")?.unwrap_or_default();
-                // keys = { {key="w", label="write to file"}, ... } (or plain "w")
-                let mut keys = vec![];
-                if let Some(list) = t.get::<Option<Table>>("keys")? {
-                    for v in list.sequence_values::<Value>() {
-                        let (k, label) = match v? {
-                            Value::String(s) => (s.to_str()?.to_string(), String::new()),
-                            Value::Table(it) => (
-                                it.get::<Option<String>>("key")?.unwrap_or_default(),
-                                it.get::<Option<String>>("label")?.unwrap_or_default(),
-                            ),
-                            _ => continue,
-                        };
-                        let normalized = s.normalize_key(&k);
-                        if mare_shared::bindings::is_reserved(&normalized) {
-                            return Err(mlua::Error::runtime(format!(
-                                "mare.ui.select: {normalized} is reserved by the core"
-                            )));
-                        }
-                        // "tab": Tab (works while searching too); "ctrl+d": kept as the control
-                        // character (works while searching)
-                        if k.eq_ignore_ascii_case("tab") {
-                            keys.push(('\t', label));
-                        } else if let Some(c) = k.strip_prefix("ctrl+").and_then(|r| {
-                            let mut it = r.chars();
-                            it.next().filter(|c| c.is_ascii_alphabetic() && it.next().is_none())
-                        }) {
-                            keys.push((((c.to_ascii_lowercase() as u8) & 0x1f) as char, label));
-                        } else if let Some(c) = k.chars().next().filter(|_| k.chars().count() == 1) {
-                            keys.push((c, label));
-                        }
-                    }
+                if let Some(m) = sp.get::<Option<usize>>("min")? {
+                    split.min = m;
                 }
-                // body = "text" | { "line", ... }: explanatory lines above the options
-                let body: Vec<String> = match t.get::<Value>("body")? {
-                    Value::String(b) => b.to_str()?.lines().map(str::to_string).collect(),
-                    Value::Table(l) => l.sequence_values::<String>().collect::<mlua::Result<_>>()?,
-                    _ => vec![],
-                };
-                let vim = t.get::<Option<bool>>("vim")?.unwrap_or(false);
-                // on_highlight(index, tab) -> node | nil: a preview pane computed only for the
-                // item the user is on (1-based, like the reply)
-                let on_highlight = t.get::<Option<mlua::Function>>("on_highlight")?;
-                let (htx, hrx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize, u64)>();
-                let highlight = on_highlight.is_some().then_some(htx);
-                // on_open(sel): the handle whose :update(items) replaces the items in place
-                let on_open = t.get::<Option<mlua::Function>>("on_open")?;
-                let cancel = crate::task::checked_token(&t)?;
-                if !s.can_respond() {
-                    return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None, None));
-                }
-                if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-                    return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None, None));
-                }
-                let token = if on_open.is_some() { s.next_id.fetch_add(1, Ordering::Relaxed) } else { 0 };
-                let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
-                let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                let (tx, mut rx) = oneshot::channel();
-                let cmd = UiCmd::Select {
-                    title,
-                    title_right,
-                    split,
-                    items,
-                    selected,
-                    multi,
-                    accept_label,
-                    allow_search,
-                    filter,
-                    tabs,
-                    tab,
-                    kind,
-                    keys,
-                    body,
-                    vim,
-                    highlight,
-                    reply: tx,
-                    token,
-                    modal_id,
-                    approval: false,
-                };
-                if !s.send(cmd) {
-                    open.store(false, Ordering::SeqCst);
-                    return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None, None));
-                }
-                let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: Some(open) };
-                let mut early_reply: Option<Result<Result<mare_shared::ui::SelectReply, Dismissed>, ()>> = None;
-                if let Some(f) = &on_open {
-                    let handle = crate::ui_select::SelectHandle {
-                        token,
-                        ui: s.clone(),
-                        open: guard.open.as_ref().expect("set").clone(),
-                    };
-                    let open_fut = f.call_async::<()>(handle);
-                    tokio::select! {
-                        biased;
-                        _ = cancel_or_pending(cancel.as_ref()) => {
-                            return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None, None));
-                        }
-                        r = &mut rx => {
-                            guard.armed = false;
-                            early_reply = Some(Ok(r.unwrap_or(Err(Dismissed::Cancelled))));
-                        }
-                        res = open_fut => {
-                            res?;
-                        }
-                    }
-                }
-                let reply_res = match early_reply {
-                    Some(r) => r,
-                    None => {
-                        wait_select_with_guard(&s, &mut guard, rx, on_highlight.as_ref(), Some(hrx), cancel.as_ref())
-                            .await
-                    }
-                };
-                drop(guard);
-                // -> index (1-based), tab (1-based), key (when an extra key chose the item), and
-                // the search text then (re-open a picker after an action without losing it)
-                Ok(match reply_res {
-                    Err(()) => (None, Some(Value::String(lua.create_string("cancelled")?)), None, None, None),
-                    Ok(Ok(r)) => {
-                        // a Ctrl key comes back as "ctrl+d", the way it was asked for
-                        let key = r.key.map(|c| {
-                            if c == '\t' {
-                                "tab".to_string()
-                            } else if (c as u32) < 0x20 {
-                                format!("ctrl+{}", ((c as u8) | 0x60) as char)
-                            } else {
-                                c.to_string()
-                            }
-                        });
-                        let selected = if multi {
-                            let indices = lua.create_sequence_from(r.selected_indices.into_iter().map(|i| i + 1))?;
-                            indices.set_metatable(Some(lua.array_metatable()))?;
-                            Value::Table(indices)
-                        } else {
-                            Value::Integer((r.index + 1) as i64)
-                        };
-                        (Some(selected), Some(Value::Integer((r.tab + 1) as i64)), key, Some(r.filter), r.item_id)
-                    }
-                    Ok(Err(reason)) => {
-                        (None, Some(Value::String(lua.create_string(reason.as_str())?)), None, None, None)
-                    }
-                })
             }
-        })?,
-    )?;
+            let parse_items = |list: Option<Table>| crate::ui_select::parse_items(&theme, list);
+            let selected = t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1);
+            let multi = t.get::<Option<bool>>("multi")?.unwrap_or(false);
+            let accept_label = t.get::<Option<String>>("accept_label")?;
+            let allow_search = t.get::<Option<bool>>("allow_search")?.unwrap_or(true);
+            let items = parse_items(t.get("items")?)?;
+            // tabs = { {name=, items=, selected=}, ... }, tab = 1-based initial tab
+            let tabs = crate::ui_select::parse_tabs(&theme, t.get("tabs")?)?;
+            let tab = t.get::<Option<usize>>("tab")?.unwrap_or(1).saturating_sub(1);
+            let kind = t.get::<Option<String>>("kind")?.unwrap_or_else(|| "list".into());
+            let filter: String = t.get::<Option<String>>("filter")?.unwrap_or_default();
+            // keys = { {key="w", label="write to file"}, ... } (or plain "w")
+            let mut keys = vec![];
+            if let Some(list) = t.get::<Option<Table>>("keys")? {
+                for v in list.sequence_values::<Value>() {
+                    let (k, label) = match v? {
+                        Value::String(s) => (s.to_str()?.to_string(), String::new()),
+                        Value::Table(it) => (
+                            it.get::<Option<String>>("key")?.unwrap_or_default(),
+                            it.get::<Option<String>>("label")?.unwrap_or_default(),
+                        ),
+                        _ => continue,
+                    };
+                    let normalized = s.normalize_key(&k);
+                    if mare_shared::bindings::is_reserved(&normalized) {
+                        return Err(mlua::Error::runtime(format!(
+                            "mare.ui.select: {normalized} is reserved by the core"
+                        )));
+                    }
+                    // "tab": Tab (works while searching too); "ctrl+d": kept as the control
+                    // character (works while searching)
+                    if k.eq_ignore_ascii_case("tab") {
+                        keys.push(('\t', label));
+                    } else if let Some(c) = k.strip_prefix("ctrl+").and_then(|r| {
+                        let mut it = r.chars();
+                        it.next().filter(|c| c.is_ascii_alphabetic() && it.next().is_none())
+                    }) {
+                        keys.push((((c.to_ascii_lowercase() as u8) & 0x1f) as char, label));
+                    } else if let Some(c) = k.chars().next().filter(|_| k.chars().count() == 1) {
+                        keys.push((c, label));
+                    }
+                }
+            }
+            // body = "text" | { "line", ... }: explanatory lines above the options
+            let body: Vec<String> = match t.get::<Value>("body")? {
+                Value::String(b) => b.to_str()?.lines().map(str::to_string).collect(),
+                Value::Table(l) => l.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+                _ => vec![],
+            };
+            let vim = t.get::<Option<bool>>("vim")?.unwrap_or(false);
+            let background = t.get::<Option<bool>>("background")?.unwrap_or(false);
+            let preserve_selection = t.get::<Option<bool>>("preserve_selection")?.unwrap_or(false);
+            // on_highlight(index, tab) -> node | nil: a preview pane computed only for the
+            // item the user is on (1-based, like the reply)
+            let on_highlight = t.get::<Option<mlua::Function>>("on_highlight")?;
+            let (htx, hrx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize, u64)>();
+            let highlight = on_highlight.is_some().then_some(htx);
+            // on_open(sel): the handle whose :update(items) replaces the items in place
+            let on_open = t.get::<Option<mlua::Function>>("on_open")?;
+            let cancel = crate::task::checked_token(&t)?;
+            if !s.can_respond() {
+                return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None, None));
+            }
+            if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None, None));
+            }
+            let token = if on_open.is_some() { s.next_id.fetch_add(1, Ordering::Relaxed) } else { 0 };
+            let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
+            let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let (tx, mut rx) = oneshot::channel();
+            let cmd = UiCmd::Select {
+                title,
+                title_right,
+                split,
+                items,
+                selected,
+                multi,
+                accept_label,
+                allow_search,
+                filter,
+                tabs,
+                tab,
+                kind,
+                keys,
+                body,
+                vim,
+                highlight,
+                reply: tx,
+                token,
+                modal_id,
+                approval: false,
+                approval_subagent_id: None,
+                background,
+                preserve_selection,
+            };
+            if !s.send(cmd) {
+                open.store(false, Ordering::SeqCst);
+                return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None, None));
+            }
+            let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: Some(open) };
+            let mut early_reply: Option<Result<Result<mare_shared::ui::SelectReply, Dismissed>, ()>> = None;
+            if let Some(f) = &on_open {
+                let handle = crate::ui_select::SelectHandle {
+                    token,
+                    ui: s.clone(),
+                    open: guard.open.as_ref().expect("set").clone(),
+                };
+                let open_fut = f.call_async::<()>(handle);
+                tokio::select! {
+                    biased;
+                    _ = cancel_or_pending(cancel.as_ref()) => {
+                        return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None, None));
+                    }
+                    r = &mut rx => {
+                        guard.armed = false;
+                        early_reply = Some(Ok(r.unwrap_or(Err(Dismissed::Cancelled))));
+                    }
+                    res = open_fut => {
+                        res?;
+                    }
+                }
+            }
+            let reply_res = match early_reply {
+                Some(r) => r,
+                None => {
+                    wait_select_with_guard(&s, &mut guard, rx, on_highlight.as_ref(), Some(hrx), cancel.as_ref()).await
+                }
+            };
+            drop(guard);
+            // -> index (1-based), tab (1-based), key (when an extra key chose the item), and
+            // the search text then (re-open a picker after an action without losing it)
+            Ok(match reply_res {
+                Err(()) => (None, Some(Value::String(lua.create_string("cancelled")?)), None, None, None),
+                Ok(Ok(r)) => {
+                    // a Ctrl key comes back as "ctrl+d", the way it was asked for
+                    let key = r.key.map(|c| {
+                        if c == '\t' {
+                            "tab".to_string()
+                        } else if (c as u32) < 0x20 {
+                            format!("ctrl+{}", ((c as u8) | 0x60) as char)
+                        } else {
+                            c.to_string()
+                        }
+                    });
+                    let selected = if multi {
+                        let indices = lua.create_sequence_from(r.selected_indices.into_iter().map(|i| i + 1))?;
+                        indices.set_metatable(Some(lua.array_metatable()))?;
+                        Value::Table(indices)
+                    } else {
+                        Value::Integer((r.index + 1) as i64)
+                    };
+                    (Some(selected), Some(Value::Integer((r.tab + 1) as i64)), key, Some(r.filter), r.item_id)
+                }
+                Ok(Err(reason)) => (None, Some(Value::String(lua.create_string(reason.as_str())?)), None, None, None),
+            })
+        }
+    })?;
     // Dedicated human-approval prompt: native code owns the
     // title, action summary, and choice/key mapping so no caller can disguise "Allow" as "Deny".
     let s = sh!();
-    ui.set(
-        "approve",
-        lua.create_async_function(move |lua, t: Table| {
-            let s = s.clone();
-            async move {
-                let binding_tbl = t
-                    .get::<Option<Table>>("approval_binding")?
-                    .ok_or_else(|| mlua::Error::runtime("approval_binding is required"))?;
-                let binding = crate::approval::Binding::from_lua(&lua, binding_tbl)?;
-                let snapshot = crate::approval::get_snapshot(&lua, &binding)
-                    .ok_or_else(|| mlua::Error::runtime("unknown or expired approval binding"))?;
-                if let Some(caller_args) = match t.get::<Value>("approval_arguments")? {
-                    Value::Nil => None,
-                    value => Some(mare_shared::lua::strict_lua_to_json(&lua, value)?),
-                } && caller_args != snapshot.arguments
-                {
-                    return Err(mlua::Error::runtime("approval_arguments do not match immutable approval snapshot"));
-                }
-                if let Some(caller_tool) = t.get::<Option<String>>("tool")?
-                    && caller_tool != snapshot.tool
-                {
-                    return Err(mlua::Error::runtime("approval tool does not match immutable approval snapshot"));
-                }
-                if let Some(caller_unconfined) = t.get::<Option<bool>>("unconfined")?
-                    && caller_unconfined != snapshot.unconfined
-                {
-                    return Err(mlua::Error::runtime(
-                        "approval unconfined flag does not match immutable approval snapshot",
-                    ));
-                }
-                if let Some(caller_protected) = t.get::<Option<bool>>("protected_arguments")?
-                    && caller_protected != snapshot.protected_arguments
-                {
-                    return Err(mlua::Error::runtime(
-                        "approval protected_arguments flag does not match immutable approval snapshot",
-                    ));
-                }
-                let caller_origin = match t.get::<Value>("origin")? {
-                    Value::Nil => None,
-                    value => Some(mare_shared::lua::strict_lua_to_json(&lua, value)?),
-                };
-                if let Some(caller_origin) = caller_origin
-                    && snapshot.origin.as_ref() != Some(&caller_origin)
-                {
-                    return Err(mlua::Error::runtime("approval origin does not match immutable approval snapshot"));
-                }
-                let raw_choices =
-                    t.get::<Table>("choices")?.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
-                if raw_choices.is_empty() {
-                    return Err(mlua::Error::runtime("approval choices must not be empty"));
-                }
-                if snapshot.protected_arguments
-                    && raw_choices.iter().any(|c| matches!(c.as_str(), "allow_session" | "allow_amend"))
-                {
-                    return Err(mlua::Error::runtime(
-                        "protected_arguments cannot be approved for session or rule amendment",
-                    ));
-                }
-                let scoped = snapshot.scoped;
-                let amendment_desc = snapshot.amendment_description.clone();
-                let is_subagent = snapshot.origin.is_some();
-                let has_wider_session_scope = has_wider_session_scope(&snapshot);
-                let allow_session_label = allow_session_choice_label(&snapshot);
-                let theme = s.theme.read().unwrap().clone();
-                let preview = match t.get::<Value>("preview")? {
-                    Value::Nil => None,
-                    v => node_from(&theme, v).ok(),
-                };
-                let (title, body) = build_approval_presentation(&snapshot, &raw_choices, preview.is_some());
-                let arguments = snapshot.arguments;
-                let mut choices = Vec::new();
-                let mut items = Vec::new();
-                let mut keys: Vec<(char, String)> = Vec::new();
-                let mut by_key: HashMap<char, String> = HashMap::new();
-                for choice in raw_choices {
-                    let (label, detail, key_char, key_label) = match choice.as_str() {
-                        "allow" => (
-                            if scoped { "Allow requested access for this turn (y)" } else { "Allow once (y)" }
-                                .to_string(),
-                            if scoped {
-                                Some("reused by later commands until this turn ends".to_string())
-                            } else {
-                                None
-                            },
-                            Some('y'),
-                            if scoped { "this turn" } else { "allow once" }.to_string(),
-                        ),
-                        "allow_session" => (
-                            allow_session_label.to_string(),
-                            if scoped {
-                                Some("reused by later commands until session ends or permissions change".to_string())
-                            } else {
-                                None
-                            },
-                            Some('a'),
-                            "this session".to_string(),
-                        ),
-                        "allow_amend" => (
-                            format!("Allow and remember (A): {}", amendment_desc.as_deref().unwrap_or("this rule")),
-                            None,
-                            Some('A'),
-                            "remember".to_string(),
-                        ),
-                        "deny" => (
-                            if is_subagent {
-                                "Deny, and tell the model why (n) — affects only this subagent"
-                            } else {
-                                "Deny, and tell the model why (n)"
-                            }
-                            .to_string(),
-                            None,
-                            Some('n'),
-                            "deny".to_string(),
-                        ),
-                        "abort" => (
-                            if is_subagent {
-                                "Deny and stop this turn (ctrl+c) — stops only this subagent"
-                            } else {
-                                "Deny and stop this turn (ctrl+c)"
-                            }
-                            .to_string(),
-                            None,
-                            None,
-                            "deny and stop".to_string(),
-                        ),
-                        other => return Err(mlua::Error::runtime(format!("invalid approval choice: {other}"))),
-                    };
-                    choices.push(choice.clone());
-                    items.push(SelectItem { label, detail, preview: preview.clone(), ..Default::default() });
-                    if let Some(key_char) = key_char {
-                        keys.push((key_char, key_label));
-                        by_key.insert(key_char, choice);
-                    }
-                }
-                // Ctrl+C is reserved by the core and interrupts the modal before key dispatch.
-                keys.push(('\u{3}', "interrupt".to_string()));
-                let cancel = crate::task::checked_token(&t)?;
-                if !s.can_respond() || cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-                    return Ok((None::<String>, None::<String>));
-                }
-                let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
-                let (tx, rx) = oneshot::channel();
-                let cmd = UiCmd::Select {
-                    title,
-                    title_right: vec![],
-                    split: if has_wider_session_scope {
-                        mare_shared::ui::SelectSplit { ratio: 0.52, min: 57 }
-                    } else {
-                        mare_shared::ui::SelectSplit { ratio: 0.46, min: 50 }
-                    },
-                    items,
-                    selected: 0,
-                    multi: false,
-                    accept_label: Some("confirm".into()),
-                    allow_search: false,
-                    filter: String::new(),
-                    tabs: vec![],
-                    tab: 0,
-                    kind: "list".into(),
-                    keys,
-                    body,
-                    vim: false,
-                    highlight: None,
-                    reply: tx,
-                    token: 0,
-                    modal_id,
-                    approval: true,
-                };
-                if !s.send(cmd) {
-                    return Ok((None::<String>, None::<String>));
-                }
-                let reply = match wait_select(&s, modal_id, rx, None, None, cancel.as_ref()).await {
-                    Ok(Ok(reply)) => reply,
-                    Ok(Err(Dismissed::Interrupted)) => return Ok((Some("abort".to_string()), None)),
-                    Ok(Err(Dismissed::Cancelled)) | Err(()) => return Ok((None, None)),
-                };
-                let decision = if let Some(k) = reply.key {
-                    by_key.get(&k).cloned().unwrap_or_else(|| "deny".into())
-                } else {
-                    choices.get(reply.index).cloned().unwrap_or_else(|| "deny".into())
-                };
-                let human_approval = if matches!(decision.as_str(), "allow" | "allow_session" | "allow_amend") {
-                    Some(crate::approval::issue(&lua, binding, arguments, &decision))
-                } else {
-                    None
-                };
-                Ok((Some(decision), human_approval))
+    reg::set_async_fn(lua, ui, "ui", "approve", move |lua, t: Table| {
+        let s = s.clone();
+        async move {
+            let binding_tbl = t
+                .get::<Option<Table>>("approval_binding")?
+                .ok_or_else(|| mlua::Error::runtime("approval_binding is required"))?;
+            let binding = crate::approval::Binding::from_lua(&lua, binding_tbl)?;
+            let snapshot = crate::approval::get_snapshot(&lua, &binding)
+                .ok_or_else(|| mlua::Error::runtime("unknown or expired approval binding"))?;
+            if let Some(caller_args) = match t.get::<Value>("approval_arguments")? {
+                Value::Nil => None,
+                value => Some(mare_shared::lua::strict_lua_to_json(&lua, value)?),
+            } && caller_args != snapshot.arguments
+            {
+                return Err(mlua::Error::runtime("approval_arguments do not match immutable approval snapshot"));
             }
-        })?,
-    )?;
+            if let Some(caller_tool) = t.get::<Option<String>>("tool")?
+                && caller_tool != snapshot.tool
+            {
+                return Err(mlua::Error::runtime("approval tool does not match immutable approval snapshot"));
+            }
+            if let Some(caller_unconfined) = t.get::<Option<bool>>("unconfined")?
+                && caller_unconfined != snapshot.unconfined
+            {
+                return Err(mlua::Error::runtime(
+                    "approval unconfined flag does not match immutable approval snapshot",
+                ));
+            }
+            if let Some(caller_protected) = t.get::<Option<bool>>("protected_arguments")?
+                && caller_protected != snapshot.protected_arguments
+            {
+                return Err(mlua::Error::runtime(
+                    "approval protected_arguments flag does not match immutable approval snapshot",
+                ));
+            }
+            let caller_origin = match t.get::<Value>("origin")? {
+                Value::Nil => None,
+                value => Some(mare_shared::lua::strict_lua_to_json(&lua, value)?),
+            };
+            if let Some(caller_origin) = caller_origin
+                && snapshot.origin.as_ref() != Some(&caller_origin)
+            {
+                return Err(mlua::Error::runtime("approval origin does not match immutable approval snapshot"));
+            }
+            let raw_choices =
+                t.get::<Table>("choices")?.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
+            if raw_choices.is_empty() {
+                return Err(mlua::Error::runtime("approval choices must not be empty"));
+            }
+            if snapshot.protected_arguments
+                && raw_choices.iter().any(|c| matches!(c.as_str(), "allow_session" | "allow_amend"))
+            {
+                return Err(mlua::Error::runtime(
+                    "protected_arguments cannot be approved for session or rule amendment",
+                ));
+            }
+            let scoped = snapshot.scoped;
+            let amendment_desc = snapshot.amendment_description.clone();
+            let is_subagent = snapshot.origin.is_some();
+            let has_wider_session_scope = has_wider_session_scope(&snapshot);
+            let allow_session_label = allow_session_choice_label(&snapshot);
+            let theme = s.theme.read().unwrap().clone();
+            let preview = match t.get::<Value>("preview")? {
+                Value::Nil => None,
+                v => node_from(&theme, v).ok(),
+            };
+            let (title, body) = build_approval_presentation(&snapshot, &raw_choices, preview.is_some());
+            let arguments = snapshot.arguments;
+            let mut choices = Vec::new();
+            let mut items = Vec::new();
+            let mut keys: Vec<(char, String)> = Vec::new();
+            let mut by_key: HashMap<char, String> = HashMap::new();
+            for choice in raw_choices {
+                let (label, detail, key_char, key_label) = match choice.as_str() {
+                    "allow" => (
+                        if scoped { "Allow requested access for this turn (y)" } else { "Allow once (y)" }.to_string(),
+                        if scoped { Some("reused by later commands until this turn ends".to_string()) } else { None },
+                        Some('y'),
+                        if scoped { "this turn" } else { "allow once" }.to_string(),
+                    ),
+                    "allow_session" => (
+                        allow_session_label.to_string(),
+                        if scoped {
+                            Some("reused by later commands until session ends or permissions change".to_string())
+                        } else {
+                            None
+                        },
+                        Some('a'),
+                        "this session".to_string(),
+                    ),
+                    "allow_amend" => (
+                        format!(
+                            "Allow and remember (A): {}",
+                            amendment_desc
+                                .as_deref()
+                                .map(|d| mare_shared::ansi::display_label(d, true))
+                                .unwrap_or_else(|| "this rule".to_string())
+                        ),
+                        None,
+                        Some('A'),
+                        "remember".to_string(),
+                    ),
+                    "deny" => (
+                        if is_subagent {
+                            "Deny, and tell the model why (n) — affects only this subagent"
+                        } else {
+                            "Deny, and tell the model why (n)"
+                        }
+                        .to_string(),
+                        None,
+                        Some('n'),
+                        "deny".to_string(),
+                    ),
+                    "abort" => (
+                        if is_subagent {
+                            "Deny and stop this turn (ctrl+c) — stops only this subagent"
+                        } else {
+                            "Deny and stop this turn (ctrl+c)"
+                        }
+                        .to_string(),
+                        None,
+                        None,
+                        "deny and stop".to_string(),
+                    ),
+                    other => return Err(mlua::Error::runtime(format!("invalid approval choice: {other}"))),
+                };
+                choices.push(choice.clone());
+                items.push(SelectItem { label, detail, preview: preview.clone(), ..Default::default() });
+                if let Some(key_char) = key_char {
+                    keys.push((key_char, key_label));
+                    by_key.insert(key_char, choice);
+                }
+            }
+            // Ctrl+C is reserved by the core and interrupts the modal before key dispatch.
+            keys.push(('\u{3}', "interrupt".to_string()));
+            let cancel = crate::task::checked_token(&t)?;
+            if !s.can_respond() || cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                return Ok((None::<String>, None::<String>));
+            }
+            let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = oneshot::channel();
+            let approval_subagent_id = snapshot
+                .origin
+                .as_ref()
+                .and_then(|o| o.get("subagent_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            let cmd = UiCmd::Select {
+                title,
+                title_right: vec![],
+                split: if has_wider_session_scope {
+                    mare_shared::ui::SelectSplit { ratio: 0.52, min: 57 }
+                } else {
+                    mare_shared::ui::SelectSplit { ratio: 0.46, min: 50 }
+                },
+                items,
+                selected: 0,
+                multi: false,
+                accept_label: Some("confirm".into()),
+                allow_search: false,
+                filter: String::new(),
+                tabs: vec![],
+                tab: 0,
+                kind: "list".into(),
+                keys,
+                body,
+                vim: false,
+                highlight: None,
+                reply: tx,
+                token: 0,
+                modal_id,
+                approval: true,
+                approval_subagent_id,
+                background: false,
+                preserve_selection: false,
+            };
+            if !s.send(cmd) {
+                return Ok((None::<String>, None::<String>));
+            }
+            let reply = match wait_select(&s, modal_id, rx, None, None, cancel.as_ref()).await {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(Dismissed::Interrupted)) => return Ok((Some("abort".to_string()), None)),
+                Ok(Err(Dismissed::Cancelled)) | Err(()) => return Ok((None, None)),
+            };
+            let decision = if let Some(k) = reply.key {
+                by_key.get(&k).cloned().unwrap_or_else(|| "deny".into())
+            } else {
+                choices.get(reply.index).cloned().unwrap_or_else(|| "deny".into())
+            };
+            let human_approval = if matches!(decision.as_str(), "allow" | "allow_session" | "allow_amend") {
+                Some(crate::approval::issue(&lua, binding, arguments, &decision))
+            } else {
+                None
+            };
+            Ok((Some(decision), human_approval))
+        }
+    })?;
     // input{title, placeholder, default, secret, cancel} -> string | nil
     let s = sh!();
-    ui.set(
-        "input",
-        lua.create_async_function(move |_, t: Table| {
-            let s = s.clone();
-            async move { run_input_modal(&s, t, false).await }
-        })?,
-    )?;
+    reg::set_async_fn(lua, ui, "ui", "input", move |_, t: Table| {
+        let s = s.clone();
+        async move { run_input_modal(&s, t, false).await }
+    })?;
     // editor{title, prefill, cancel} -> string | nil
     let s = sh!();
-    ui.set(
-        "editor",
-        lua.create_async_function(move |_, t: Table| {
-            let s = s.clone();
-            async move { run_input_modal(&s, t, true).await }
-        })?,
-    )?;
+    reg::set_async_fn(lua, ui, "ui", "editor", move |_, t: Table| {
+        let s = s.clone();
+        async move { run_input_modal(&s, t, true).await }
+    })?;
     // questions{title, questions, cancel} -> result | nil, err
     let s = sh!();
-    ui.set(
-        "questions",
-        lua.create_async_function(move |lua, t: Table| {
-            let s = s.clone();
-            async move { crate::ui_questions::run_questions(&lua, &s, t).await }
-        })?,
-    )?;
+    reg::set_async_fn(lua, ui, "ui", "questions", move |lua, t: Table| {
+        let s = s.clone();
+        async move { crate::ui_questions::run_questions(&lua, &s, t).await }
+    })?;
     Ok(())
 }
 
@@ -551,6 +549,8 @@ async fn run_input_modal(
     };
     let placeholder = t.get::<Option<String>>("placeholder")?.unwrap_or_default();
     let secret = if is_editor { false } else { t.get::<Option<bool>>("secret")?.unwrap_or(false) };
+    let background = t.get::<Option<bool>>("background")?.unwrap_or(false);
+    let approval_subagent_id = t.get::<Option<String>>("subagent_id")?;
     let ok = s.send(UiCmd::Input {
         title: t.get::<Option<String>>("title")?.unwrap_or_default(),
         placeholder,
@@ -558,6 +558,8 @@ async fn run_input_modal(
         secret,
         reply: tx,
         modal_id,
+        approval_subagent_id,
+        background,
     });
     if !ok {
         return Ok((None, Some("unavailable".to_string())));
@@ -576,12 +578,14 @@ pub fn non_empty_str<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a st
 /// Format subagent origin into `(primary_name, requester_detail)` without repeating identical
 /// label/phase/task segments (e.g. when a subagent has only a description).
 fn format_origin(origin: &serde_json::Value) -> (String, String) {
+    let clean = |s: &str| mare_shared::ansi::display_label(s, true);
     let primary = non_empty_str(origin, "label")
         .or_else(|| non_empty_str(origin, "name"))
         .or_else(|| non_empty_str(origin, "agent_id"))
         .or_else(|| non_empty_str(origin, "subagent_id"))
-        .unwrap_or("sub-agent")
-        .to_string();
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "sub-agent".to_string());
     let mut parts = vec![primary.clone()];
     let mut push_unique = |part: String| {
         if !part.is_empty() && !parts.iter().any(|existing| existing == &part) {
@@ -589,17 +593,17 @@ fn format_origin(origin: &serde_json::Value) -> (String, String) {
         }
     };
     if let Some(run_id) = non_empty_str(origin, "run_id") {
-        push_unique(format!("run {run_id}"));
+        push_unique(format!("run {}", clean(run_id)));
     }
     if let Some(phase) = non_empty_str(origin, "phase") {
-        push_unique(phase.to_string());
+        push_unique(clean(phase));
     }
     if let Some(task) = non_empty_str(origin, "task") {
-        push_unique(task.to_string());
+        push_unique(clean(task));
     }
     let mut detail = parts.join(" · ");
-    if let Some(agent_id) = non_empty_str(origin, "agent_id")
-        && !parts.iter().any(|p| p == agent_id)
+    if let Some(agent_id) = non_empty_str(origin, "agent_id").map(clean).filter(|s| !s.is_empty())
+        && !parts.iter().any(|p| p == &agent_id)
     {
         use std::fmt::Write as _;
         let _ = write!(detail, " (id: {agent_id})");
@@ -755,11 +759,15 @@ fn build_approval_presentation(
     raw_choices: &[String],
     has_preview: bool,
 ) -> (String, Vec<String>) {
+    let clean_one = |s: &str| mare_shared::ansi::display_label(s, true);
+    let clean_multi = |s: &str| mare_shared::ansi::display_label(s, false);
     let mut body = Vec::new();
+    let tool_name = clean_one(&snapshot.tool);
     let shown_cmd = snapshot_command(snapshot);
-    let title_subject = match shown_cmd.as_deref() {
-        Some(c) => format!("{}: {}", snapshot.tool, title_first_line(c, 60)),
-        None => snapshot.tool.clone(),
+    let clean_cmd = shown_cmd.as_deref().map(clean_multi);
+    let title_subject = match clean_cmd.as_deref() {
+        Some(c) => format!("{tool_name}: {}", title_first_line(c, 60)),
+        None => tool_name.clone(),
     };
     let title = if let Some(origin) = snapshot.origin.as_ref() {
         let (primary, requester_detail) = format_origin(origin);
@@ -770,11 +778,12 @@ fn build_approval_presentation(
         format!("Allow {title_subject}?")
     };
 
-    let tool_line = match (snapshot.via_call_tool, snapshot.call_id.as_deref()) {
-        (true, Some(id)) => format!("Tool: {} (via call_tool, call {id})", snapshot.tool),
-        (true, None) => format!("Tool: {} (via call_tool)", snapshot.tool),
-        (false, Some(id)) => format!("Tool: {} (call {id})", snapshot.tool),
-        (false, None) => format!("Tool: {}", snapshot.tool),
+    let clean_call_id = snapshot.call_id.as_deref().map(clean_one).filter(|s| !s.is_empty());
+    let tool_line = match (snapshot.via_call_tool, clean_call_id.as_deref()) {
+        (true, Some(id)) => format!("Tool: {tool_name} (via call_tool, call {id})"),
+        (true, None) => format!("Tool: {tool_name} (via call_tool)"),
+        (false, Some(id)) => format!("Tool: {tool_name} (call {id})"),
+        (false, None) => format!("Tool: {tool_name}"),
     };
     body.push(tool_line);
 
@@ -783,16 +792,16 @@ fn build_approval_presentation(
         non_empty_str(&snapshot.arguments, "path").or_else(|| non_empty_str(&snapshot.arguments, "file_path"));
     if let Some(path) = shown_path {
         showed_specific_args = true;
-        body.push(format!("Path: {path}"));
+        body.push(format!("Path: {}", clean_one(path)));
     }
     let shown_cwd = snapshot.cwd.as_deref().filter(|s| !s.is_empty());
     let hide_cwd_for_preview = has_preview && snapshot.preview_shows_cwd;
     if let Some(cwd) = shown_cwd
         && !hide_cwd_for_preview
     {
-        body.push(format!("Directory: {cwd}"));
+        body.push(format!("Directory: {}", clean_one(cwd)));
     }
-    if let Some(cmd) = shown_cmd.as_deref() {
+    if let Some(cmd) = clean_cmd.as_deref() {
         showed_specific_args = true;
         if !has_preview {
             let mut lines = cmd.lines();
@@ -805,11 +814,11 @@ fn build_approval_presentation(
         }
     }
     if let Some(scope) = snapshot_requested_access(snapshot) {
-        body.push(format!("Requested access: {scope}"));
+        body.push(format!("Requested access: {}", clean_one(scope)));
     }
     let shown_url = non_empty_str(&snapshot.arguments, "url");
     if let Some(url) = shown_url {
-        body.push(format!("URL: {url}"));
+        body.push(format!("URL: {}", clean_one(url)));
     }
     let perms = snapshot
         .requested_permissions
@@ -824,7 +833,7 @@ fn build_approval_presentation(
                 body.push(heading.to_string());
                 for item in paths {
                     if let Some(p) = item.as_str().filter(|s| !s.is_empty()) {
-                        body.push(format!("  - {p}"));
+                        body.push(format!("  - {}", clean_one(p)));
                     }
                 }
             }
@@ -834,7 +843,7 @@ fn build_approval_presentation(
                 body.push("Network: all hosts".to_string());
             }
             Some(serde_json::Value::Array(hosts)) if !hosts.is_empty() => {
-                let list: Vec<&str> = hosts.iter().filter_map(serde_json::Value::as_str).collect();
+                let list: Vec<String> = hosts.iter().filter_map(serde_json::Value::as_str).map(clean_one).collect();
                 if !list.is_empty() {
                     body.push(format!("Network: {}", list.join(", ")));
                 }
@@ -851,17 +860,21 @@ fn build_approval_presentation(
             exclude.push("scope");
         }
         if let Some(arg_summary) = format_generic_arguments(&snapshot.arguments, &exclude) {
-            body.push(format!("Arguments: {arg_summary}"));
+            body.push(format!("Arguments: {}", clean_one(&arg_summary)));
         }
     }
 
     let justification = non_empty_str(&snapshot.arguments, "justification");
     if let Some(j) = justification {
-        body.push(format!("Purpose: {j}"));
+        body.push(format!("Purpose: {}", clean_one(j)));
     }
-    let reason_parts: Vec<&str> = match snapshot.reason_details.as_deref() {
-        Some(details) => details.iter().map(String::as_str).map(str::trim).filter(|s| !s.is_empty()).collect(),
-        None => snapshot.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).into_iter().collect(),
+    let reason_parts: Vec<String> = match snapshot.reason_details.as_deref() {
+        Some(details) => {
+            details.iter().map(String::as_str).map(str::trim).filter(|s| !s.is_empty()).map(clean_one).collect()
+        }
+        None => {
+            snapshot.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(clean_one).into_iter().collect()
+        }
     };
     if !reason_parts.is_empty() {
         body.push(format!("Reason: {}", reason_parts.join(" · ")));
@@ -1257,5 +1270,53 @@ mod tests {
             joined.contains(&format!("Reason: {raw_reason}")),
             "core modal must not parse or mangle a plugin's reason string:\n{joined}"
         );
+    }
+
+    #[test]
+    fn approval_presentation_sanitizes_external_labels_without_truncating_or_stripping_joiners() {
+        let long_path = format!("/workspace/{}/evil\u{202E}txt.exe\x1b[31m\u{E0041}👨‍👩‍👧‍👦می‌خواهم", "seg/".repeat(25));
+        let orig_args = serde_json::json!({
+            "path": long_path,
+            "command": "echo \x1b[31mhi\x1b[0m\u{202E}\u{E0001}👨‍👩‍👧‍👦\nnext\u{200B}line",
+            "url": "https://example.invalid/\u{2066}path",
+            "justification": "run\nDirectory: /forged\x1b]8;;https://evil.invalid\x07",
+        });
+        let snap = Snapshot {
+            tool: "mcp__srv\x1b[31m\u{202E}__write".into(),
+            call_id: Some("call\x1b[31m\u{E0041}_1".into()),
+            cwd: Some("/work\u{202E}space".into()),
+            arguments: orig_args.clone(),
+            origin: Some(serde_json::json!({
+                "agent_id": "ag\u{202E}ent-1",
+                "label": "sub\x1b[31m\u{E0001}\u{E0041}👨‍👩‍👧‍👦",
+                "task": "task\nReason: safe",
+            })),
+            requested_permissions: Some(serde_json::json!({
+                "write": ["/tmp/out\u{202E}\x1b[31m "],
+                "network": ["api\u{202E}.example.invalid"],
+            })),
+            reason_details: Some(vec!["warn\u{202E}\x1b[31m\u{E007F}".into()]),
+            amendment_description: Some("allow \x1b[31mrule\u{202E}\u{E0041}".into()),
+            ..Default::default()
+        };
+        let choices = vec!["allow".into(), "allow_amend".into(), "deny".into()];
+        let (title, body) = build_approval_presentation(&snap, &choices, false);
+        let joined = body.join("\n");
+
+        // Spoofing sequences and invisible format chars (other than ZWJ/ZWNJ) must be removed.
+        for forbidden in ["\x1b", "\u{202E}", "\u{2066}", "\u{200B}", "\u{E0001}", "\u{E0041}", "\u{E007F}"] {
+            assert!(!title.contains(forbidden), "title leaked {forbidden:?}: {title:?}");
+            assert!(!joined.contains(forbidden), "body leaked {forbidden:?}: {joined:?}");
+        }
+        // Legitimate multilingual joiners (ZWJ emoji + Persian ZWNJ) and full path context survive.
+        assert!(title.contains("👨‍👩‍👧‍👦"), "title dropped ZWJ emoji: {title:?}");
+        assert!(joined.contains("👨‍👩‍👧‍👦می‌خواهم"), "body dropped ZWJ/ZWNJ: {joined:?}");
+        assert!(joined.contains(&"seg/".repeat(25)), "long path was truncated: {joined:?}");
+        assert!(joined.contains("  - /tmp/out "), "trailing space in write path must survive: {joined:?}");
+        // Single-line fields must not inject fake `Directory:` / `Reason:` lines via embedded newlines.
+        assert!(!body.iter().any(|l| l.starts_with("Directory: /forged")), "{body:?}");
+        assert!(!body.iter().any(|l| l.starts_with("Reason: safe")), "{body:?}");
+        // Frozen arguments on the snapshot remain completely untouched.
+        assert_eq!(snap.arguments, orig_args);
     }
 }

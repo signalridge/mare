@@ -2,7 +2,7 @@
 -- cycle, explain) and its persistence (state.json `model_params`); part of the `llm` plugin
 -- (plugins/llm.lua). The engine itself is llm/params.
 return function(D)
-	local ctx, state, llm = D.ctx, D.state, D.llm
+	local ctx, state, llm, lib = D.ctx, D.state, D.llm, D.lib
 	local P = D.params
 
 	--- define_params(rule, layer?) — a plugin's parameters and wire mappings (provider layer by
@@ -59,27 +59,30 @@ return function(D)
 		return P.apply(req, wire, route, opts)
 	end
 
-	--- remember(ref, name, value): state.json `model_params[ref][name]`; never from a child
-	local function remember(ref, name, value)
-		if mare.mode == "child" then
-			return
-		end
-		local ok, err = pcall(mare.state.update, function(st)
-			st.model_params = type(st.model_params) == "table" and st.model_params or {}
-			st.model_params[ref] = type(st.model_params[ref]) == "table" and st.model_params[ref] or {}
-			st.model_params[ref][name] = value
-			return st
-		end)
-		if not ok then
-			mare.log("warn", "state.json: " .. tostring(err))
+	--- remember(ref, name, value, opts?): state.json `model_params[ref][name]`; never from a child
+	local function remember(ref, name, value, opts)
+		if mare.mode ~= "child" and not (type(opts) == "table" and opts.memory_only == true) then
+			local update_fn = (coroutine.isyieldable() and mare.state.update_async) or mare.state.update
+			local ok, err = pcall(update_fn, function(st)
+				st.model_params = type(st.model_params) == "table" and st.model_params or {}
+				st.model_params[ref] = type(st.model_params[ref]) == "table" and st.model_params[ref] or {}
+				st.model_params[ref][name] = value
+				return st
+			end)
+			if not ok then
+				if type(opts) == "table" and opts.strict == true then
+					error("state.json: " .. tostring(err), 0)
+				end
+				mare.log("warn", "state.json: " .. tostring(err))
+			end
 		end
 		state.remembered = type(state.remembered) == "table" and state.remembered or {}
 		state.remembered[ref] = state.remembered[ref] or {}
 		state.remembered[ref][name] = value
 	end
-	--- remember_param(ref, name, value) — state.json `model_params` (the /effort command's memory)
-	function llm.remember_param(_, _, ref, name, value)
-		remember(ref, name, value)
+	--- remember_param(ref, name, value, opts?) — state.json `model_params` and in-memory remembered params
+	function llm.remember_param(_, _, ref, name, value, opts)
+		remember(ref, name, value, opts)
 	end
 
 	--- remember_scoped_param(scope, ref, name, value) — state.json `scoped_model_params[scope][ref][name]`
@@ -89,7 +92,8 @@ return function(D)
 			return
 		end
 		if mare.mode ~= "child" then
-			local ok, err = pcall(mare.state.update, function(st)
+			local update_fn = (coroutine.isyieldable() and mare.state.update_async) or mare.state.update
+			local ok, err = pcall(update_fn, function(st)
 				st.scoped_model_params = type(st.scoped_model_params) == "table" and st.scoped_model_params or {}
 				if value == nil then
 					if
@@ -154,6 +158,9 @@ return function(D)
 	--- parameter for this session; remembered for the model unless opts.save == false. An
 	--- option the model doesn't offer is adjusted to the nearest one (the result says so).
 	function llm.set_param(self, caller, name, value, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "set_param options must be a table")
+		end
 		opts = opts or {}
 		local m = self:current(caller)
 		if not m then
@@ -185,14 +192,9 @@ return function(D)
 		end
 		ctx.bus:emit("llm/params-changed", { model = m, param = name, value = used, requested = value })
 		if name == "effort" then
-			ctx.bus:emit("llm/model-changed", {
-				model = m,
-				effort = self:effort(caller),
-				global_effort = self.global_effort and self:global_effort(caller, m) or nil,
-				scope = state.active_scope,
-				scoped_only = false,
-				-- the same model with a new effort: recorded (resume restores it), not a switch
-				params_only = true,
+			D.emit_model_changed(self, caller, m, opts, false, true, {
+				change_kind = "effort",
+				also_global = false,
 			})
 		end
 		return used
@@ -404,9 +406,12 @@ return function(D)
 		if not check then
 			return out
 		end
-		for i, r in ipairs(type(mare.config.param_rules) == "table" and mare.config.param_rules or {}) do
-			for _, p in ipairs(check(r)) do
-				out[#out + 1] = ("mare.params (%s): %s"):format(type(r) == "table" and r._where or ("#" .. i), p)
+		for i, entry in ipairs(type(mare.config.param_rules) == "table" and mare.config.param_rules or {}) do
+			if type(entry) == "table" and type(entry.rule) == "table" then
+				local where = type(entry.source) == "table" and entry.source.where or nil
+				for _, p in ipairs(check(entry.rule)) do
+					out[#out + 1] = ("mare.params (%s): %s"):format(where or ("#" .. i), p)
+				end
 			end
 		end
 		for ref, m in pairs(type(mare.config.models) == "table" and mare.config.models or {}) do

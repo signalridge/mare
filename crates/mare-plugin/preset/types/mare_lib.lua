@@ -4,6 +4,10 @@
 -- grants nothing a plugin couldn't write itself. Load it at run time
 -- (inside `apply` or later).
 
+---@class mare_lib.host_match
+---@field host_of fun(url: any): string
+---@field host_matches fun(host: any, domain: string): boolean
+
 ---@class mare_lib
 local M = {}
 
@@ -66,6 +70,10 @@ function M.trim_start(text) end
 ---@return string
 function M.trim_end(text) end
 
+---@param text any
+---@return boolean
+function M.has_non_whitespace(text) end
+
 ---@param text string
 ---@param strip_unquoted fun(segment: string): string
 ---@return string
@@ -123,11 +131,31 @@ function M.stream_append(record, key, delta, empty_if_nil) end
 ---@return T
 function M.stream_materialize(record) end
 
+--- Cache a decoded JSON table for a stream event table keyed by its raw `data` string.
+---@param ev table
+---@param data string
+---@param decoded table
+function M.cache_event_decoded(ev, data, decoded) end
+
+--- Decode stream event JSON once per raw event frame, reusing the cached table when `ev.data`
+--- matches `data`.
+---@param ev table|nil
+---@param data string
+---@return any
+function M.decode_event_data(ev, data) end
+
+--- Consume a producer-cached decoded table for `ev` if `ev.data` matches `data`, removing the
+--- cache entry, or decode `data` directly without populating the cache on single-decode SSE frames.
+---@param ev table|nil
+---@param data string
+---@return any
+function M.consume_event_data(ev, data) end
+
 --- Capture provider-specific tool/function declarations before request hooks. The returned
 --- guard rejects changes to either the captured values or wire.body and restores the original
 --- declaration objects after validating them, preserving schema property-order metadata.
 ---@param body table
----@return fun(wire: {body: table})
+---@return fun(wire: {body: table, [string]: any})
 function M.guard_tool_declarations(body) end
 
 --- Tool-call arguments as a table. A parse failure is never silently `{}`: the second value is
@@ -376,6 +404,7 @@ function M.escape_closing_tags(text, tags) end
 --- runtime can close the block. When `opts.max_bytes` is set, bounds the rendered block to
 --- `<= opts.max_bytes` bytes (reserving space for `opts.truncate_suffix` when truncated and
 --- preserving UTF-8 and escape units), returning `nil` if the budget cannot fit wrapper + content.
+---@overload fun(tag: string, attrs?: table<string, string|number|boolean>, body?: string, opts?: {escape_tags?: string|string[]}): string
 ---@param tag string
 ---@param attrs? table<string, string|number|boolean>
 ---@param body? string
@@ -607,10 +636,15 @@ function M.structured_error(err, code, data) end
 ---@return string|nil
 function M.error_message(err) end
 
+--- Strip `runtime error:`, `stack traceback:`, and Lua `file:line:` prefixes for model/UI display.
+---@param err any
+---@return string
+function M.clean_error(err) end
+
 --- Read every custom record of `kind` via paginated `session:list_records` (default branch = "all").
 ---@param session mare.SessionService|table|nil
 ---@param kind string
----@param opts? {branch?: "current"|"all", current?: boolean, session_id?: string, session_epoch?: string, loaded_only?: boolean}
+---@param opts? {branch?: "current"|"all", current?: boolean, owner?: mare.SessionOwner, loaded_only?: boolean}
 ---@return table[]|nil, string|nil
 function M.all_records(session, kind, opts) end
 
@@ -660,5 +694,41 @@ function M.usage_length_window(u) end
 ---@param u table|nil
 ---@return number
 function M.usage_context_tokens(u) end
+
+--- Validate an encoded JSON request body against a declared `max_request_body_bytes` endpoint or
+--- model ceiling. Returns a preflight `payload_too_large` error descriptor if exceeded, else `nil`.
+---@param req table|nil
+---@param endpoint table|nil
+---@param wire table|nil
+---@param fallback_cfg? table|nil
+---@return {kind: "payload_too_large", code: "payload_too_large", retryable: boolean, source: "preflight", message: string}|nil
+function M.check_request_body_limit(req, endpoint, wire, fallback_cfg) end
+
+--- Resolve `(used_tokens, is_estimated, compact_svc)` for user-visible context gauges.
+---@param ctx any
+---@param usage_service? table
+---@param compact_service? table
+---@return integer, boolean, table|nil
+function M.context_display_usage(ctx, usage_service, compact_service) end
+
+--- Strip ANSI sequences, control bytes, and invisible Unicode format characters while
+--- preserving newlines.
+---@param value any
+---@return string
+function M.sanitize_text(value) end
+
+--- Normalize untrusted external values into a single-line safe diagnostic label.
+---@param value any
+---@return string
+function M.sanitize_label(value) end
+
+--- Retain `text` within `(max_bytes, max_lines)` with `suffix` appended, compacting `suffix`
+--- instead of erroring when the budget is smaller than `suffix`.
+---@param text string
+---@param max_bytes integer
+---@param max_lines integer
+---@param suffix string
+---@return string
+function M.retain_with_notice(text, max_bytes, max_lines, suffix) end
 
 return M

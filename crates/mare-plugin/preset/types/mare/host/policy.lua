@@ -3,13 +3,13 @@
 -- host primitive. A plugin reaches it as `ctx.policy` (`inject = { "policy" }`).
 
 --- A voter's options.
----@class mare.PolicyRegisterOptions
+---@class (exact) mare.PolicyRegisterOptions
 ---@field timeout_ms? number a vote not given in time is a deny
 ---@field slot? string one decision slot: only the earliest registered voter of a slot runs
 ---@field prepend? boolean run before the ones registered earlier
 
 --- A rewriter's options.
----@class mare.PolicyRewriteOptions
+---@class (exact) mare.PolicyRewriteOptions
 ---@field timeout_ms? number a rewrite not given in time is a failure
 ---@field prepend? boolean run before the ones registered earlier
 
@@ -63,6 +63,7 @@ function PolicyService:has_voters(point) end
 local Policy = {}
 
 --- The fail-closed fold of `point` (Kernel::policy_with: the service's voters through `attach`).
+---@async
 ---@param point string
 ---@param options? {require_explicit_approval?: boolean}
 ---@param ... any the decision's arguments
@@ -70,6 +71,7 @@ local Policy = {}
 function Policy.decide(point, options, ...) end
 
 --- The strict rewrite chain of `point` (Kernel::rewrite).
+---@async
 ---@param point string
 ---@param call table
 ---@return boolean ok

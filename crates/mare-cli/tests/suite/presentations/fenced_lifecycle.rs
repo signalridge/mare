@@ -213,7 +213,7 @@ async fn supersede_cancel_timeout_and_invalid_nodes_keep_source() {
     .await
 }
 
-// Adapted from DeepSeek Harness `python/sdk/tests/test_client.py:506`
+// Render completion correlates unique request IDs across re-renders of the same block.
 #[tokio::test]
 async fn render_done_correlates_unique_requests_across_same_block_rerender() {
     local(async {

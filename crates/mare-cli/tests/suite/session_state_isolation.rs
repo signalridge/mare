@@ -1256,3 +1256,238 @@ async fn clamping_custom_approval_read_preset_to_workspace_write_preserves_write
     })
     .await;
 }
+
+/// #684 & #691: Ephemeral (`--no-session`) snapshot journals must be isolated across consecutive
+/// ephemeral sessions (`session/changed`), and `changes/turn` retrieval failures must warn
+/// without masking in-memory turn metadata.
+#[tokio::test]
+async fn ephemeral_snapshot_journals_isolate_across_session_changes_and_warn_on_read_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "first.txt", "content": "from-session-1\n" } }] },
+            { "text": "done-1" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "second.txt", "content": "from-session-2\n" } }] },
+            { "text": "done-2" }
+        ]);
+        let h = env.host().builtins(&["changes"]).faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+
+        h.prompt("write first", json!({})).await.unwrap();
+        let (t1_count, t1_file, t1_id): (usize, String, String) = eval(
+            &h,
+            r#"local ts = CH:turns(); return #ts, ts[1].files[1].path, ts[1].turn"#,
+        )
+        .await;
+        assert_eq!(t1_count, 1);
+        assert!(t1_file.ends_with("first.txt"), "{t1_file}");
+
+        // Switch to a new ephemeral session: snapshot journal must reset and isolate from session 1.
+        global(&h, "T1_ID", t1_id);
+        let (after_switch_turns, after_switch_diffs, raw_turns, rewind_ok): (usize, usize, usize, bool) = eval(
+            &h,
+            r#"
+            S:create()
+            local ok = pcall(CH.rewind, CH, T1_ID, {})
+            return #CH:turns(), #CH:diffs(), #(mare.snapshot.turns() or {}), ok
+            "#,
+        )
+        .await;
+        assert_eq!(after_switch_turns, 0, "new ephemeral session must not inherit prior turns");
+        assert_eq!(after_switch_diffs, 0, "new ephemeral session must not inherit prior diffs");
+        assert_eq!(raw_turns, 0, "mare.snapshot.turns() must be empty in new ephemeral session");
+        assert!(!rewind_ok, "rewinding an ephemeral turn from a previous session must fail");
+        assert!(env.cwd.join("first.txt").exists(), "old ephemeral session file must stay untouched");
+
+        h.prompt("write second", json!({})).await.unwrap();
+        let (t2_count, t2_file): (usize, String) = eval(
+            &h,
+            r#"local ts = CH:turns(); return #ts, ts[1].files[1].path"#,
+        )
+        .await;
+        assert_eq!(t2_count, 1, "session 2 must only see its own turn, got {t2_count}");
+        assert!(t2_file.ends_with("second.txt"), "{t2_file}");
+
+        // Record retrieval failure in changes must warn rather than silently returning empty (#691).
+        let warned: bool = eval(
+            &h,
+            r#"
+            local warns = {}
+            local orig_log = mare.log
+            mare.log = function(level, msg, ...)
+                if level == "warn" then warns[#warns + 1] = tostring(msg) end
+                return orig_log(level, msg, ...)
+            end
+            local orig_list = S.list_records
+            S.list_records = function(self, kind, opts)
+                if kind == "changes/turn" then error("injected changes read failure") end
+                return orig_list(self, kind, opts)
+            end
+            C.cordis:get("bus"):emit("session/loaded", {})
+            mare.log = orig_log
+            S.list_records = orig_list
+            for _, w in ipairs(warns) do
+                if w:find("injected changes read failure", 1, true) then return true end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(warned, "changes must log/report record retrieval failures");
+
+        // P2-2: failed remove on ephemeral snapshot dir must warn and retain tracking for retry on teardown.
+        let (saw_warn, retried_dir): (bool, String) = eval(
+            &h,
+            r#"
+            local warns = {}
+            local orig_log = mare.log
+            local orig_remove = mare.fs.remove
+            local fail_once = true
+            local retried_dir = nil
+            mare.log = function(level, msg, ...)
+                if level == "warn" then warns[#warns + 1] = tostring(msg) end
+                return orig_log(level, msg, ...)
+            end
+            mare.fs.remove = function(p, rec)
+                if fail_once and tostring(p):find("snapshots/run-", 1, true) then
+                    fail_once = false
+                    retried_dir = p
+                    error("injected ephemeral remove failure")
+                end
+                return orig_remove(p, rec)
+            end
+            S:create()
+            mare.fs.remove = orig_remove
+            mare.log = orig_log
+            local saw_warn = false
+            for _, w in ipairs(warns) do
+                if w:find("injected ephemeral remove failure", 1, true) then saw_warn = true end
+            end
+            return saw_warn, tostring(retried_dir or "")
+            "#,
+        )
+        .await;
+        assert!(saw_warn && !retried_dir.is_empty(), "ephemeral remove failure must log warning");
+        assert!(
+            std::path::Path::new(&retried_dir).exists(),
+            "failed remove must leave dir intact before teardown retry: {retried_dir}"
+        );
+        h.shutdown().await;
+        assert!(
+            !std::path::Path::new(&retried_dir).exists(),
+            "retained ephemeral dir tracking must remove dir during host teardown: {retried_dir}"
+        );
+    })
+    .await;
+}
+
+/// #694 & #691: Draining outgoing-session jobs during session replacement must emit
+/// `jobs/changed` updates so `statusline` and `status` clear running-job projections; and
+/// `jobs` record retrieval failure during `session/loaded` must warn instead of failing silently.
+#[tokio::test]
+async fn draining_jobs_on_session_change_refreshes_statusline_and_status_projections() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["ui", "jobs", "statusline", "status"]).build().await;
+        expose(&h);
+        let (before_status, before_sl_text, after_status, after_sl_text, saw_cancelled, warned): (
+            String,
+            String,
+            String,
+            String,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            local J = C.cordis:get("jobs")
+            local ST = C.cordis:get("status")
+            local right_text = ""
+            local orig_conn = mare.ui.connected
+            local orig_set_status = mare.ui.set_status
+            mare.ui.connected = function() return true end
+            mare.ui.set_status = function(id, align, node, order, keep)
+                if id == "right" and node then
+                    right_text = mare.ui.render_text(node, 160)
+                end
+                if orig_set_status then
+                    return orig_set_status(id, align, node, order, keep)
+                end
+            end
+            local cancelled_events = {}
+            C.cordis:on("jobs/changed", function(ev)
+                if ev and ev.job and ev.job.status == "cancelled" then
+                    cancelled_events[ev.job.job_id] = true
+                end
+            end)
+
+            local gate_tx, gate_rx = mare.task.channel()
+            local job = J:track({
+                kind = "probe",
+                description = "long bg task",
+                handle = {
+                    wait = function() gate_rx:recv(); return { state = "exited", code = 0 } end,
+                    status = function() return { state = "running", unread = 0 } end,
+                    stop = function() gate_tx:send(true); return {} end,
+                    kill = function() gate_tx:send(true) end,
+                    read = function() return { text = "", dropped = 0, done = true } end,
+                    read_at = function() return { text = "", next = 0, dropped = 0 } end,
+                    tail = function() return "" end,
+                },
+            })
+            local before_status = ST:get().message
+            mare.ui.status_redraw("right")
+            local before_sl_text = right_text
+
+            S:create()
+            local after_status = ST:get().message
+            mare.ui.status_redraw("right")
+            local after_sl_text = right_text
+            mare.ui.set_status = orig_set_status
+            mare.ui.connected = orig_conn
+            local saw_cancelled = cancelled_events[job.job_id] == true
+
+            -- Verify #691 for lua/jobs/registry.lua: warn when job records fail to load.
+            local warns = {}
+            local orig_log = mare.log
+            mare.log = function(level, msg, ...)
+                if level == "warn" then warns[#warns + 1] = tostring(msg) end
+                return orig_log(level, msg, ...)
+            end
+            local orig_list = S.list_records
+            S.list_records = function(self, kind, opts)
+                if kind == "job" then error("injected job read failure") end
+                return orig_list(self, kind, opts)
+            end
+            C.cordis:get("bus"):emit("session/loaded", {})
+            mare.log = orig_log
+            S.list_records = orig_list
+            local warned = false
+            for _, w in ipairs(warns) do
+                if w:find("injected job read failure", 1, true) then warned = true end
+            end
+
+            return tostring(before_status), before_sl_text, tostring(after_status), after_sl_text, saw_cancelled, warned
+            "#,
+        )
+        .await;
+        assert!(before_status.contains("long bg task"), "expected running job in status: {before_status}");
+        assert!(
+            before_sl_text.contains("[1 job running]"),
+            "expected 1 running job in statusline before drain, got: {before_sl_text}"
+        );
+        assert!(saw_cancelled, "drain_jobs must emit jobs/changed with cancelled status");
+        assert!(
+            !after_sl_text.contains("job running") && !after_sl_text.contains("jobs running"),
+            "statusline must clear running jobs after session drain, got: {after_sl_text}"
+        );
+        assert!(
+            !after_status.contains("long bg task") && !after_status.contains("background"),
+            "status message must not keep stale running job after session drain: {after_status}"
+        );
+        assert!(warned, "jobs session/loaded must log/report record retrieval failures");
+        h.shutdown().await;
+    })
+    .await;
+}

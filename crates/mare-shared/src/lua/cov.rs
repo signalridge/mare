@@ -123,7 +123,7 @@ pub async fn call_async<R: mlua::FromLuaMulti>(
         let wrapper = match lua.named_registry_value::<mlua::Function>(KEY) {
             Ok(wrapper) => wrapper,
             Err(_) => {
-                let attach = lua.create_function(|lua, ()| {
+                let attach = super::reg::internal_sync_fn(lua, |lua, ()| {
                     attach_cov_hook(lua, &lua.current_thread());
                     Ok(())
                 })?;

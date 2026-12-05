@@ -413,14 +413,24 @@ function MareLoader:replace(name, component)
 			end
 		end
 		local registry = self.ctx.registry
-		local fibers = registry:replace(old, component)
-		local failure
-		for _, f in ipairs(fibers) do
-			local ok, err = pcall(function()
-				cordis.await(f:await())
+		local okRep, fibersOrErr = pcall(registry.replace, registry, old, component)
+		local fibers = okRep and fibersOrErr or {}
+		local failure = not okRep and fibersOrErr or nil
+		local switched = fiber.uid ~= nil and not rawequal(fiber.runtime and fiber.runtime.callback, old)
+		if not okRep and switched then
+			-- registry:replace swapped the runtime before an observer threw (C-14);
+			-- wait for the new attempt to settle before rolling back to `old`.
+			pcall(function()
+				cordis.await(fiber:await())
 			end)
-			if not ok then
-				failure = failure or err
+		else
+			for _, f in ipairs(fibers) do
+				local ok, err = pcall(function()
+					cordis.await(f:await())
+				end)
+				if not ok then
+					failure = failure or err
+				end
 			end
 		end
 		settle(self)
@@ -431,13 +441,18 @@ function MareLoader:replace(name, component)
 			end
 		end
 		if failure ~= nil then
-			-- the new definition did not apply: the old one runs again
-			for _, f in ipairs(registry:replace(component, old)) do
-				pcall(function()
-					cordis.await(f:await())
-				end)
+			-- the new definition did not apply: put the old one back if the runtime switched
+			if okRep or (fiber.uid ~= nil and not rawequal(fiber.runtime and fiber.runtime.callback, old)) then
+				local okBack, backFibers = pcall(registry.replace, registry, component, old)
+				if okBack then
+					for _, f in ipairs(backFibers) do
+						pcall(function()
+							cordis.await(f:await())
+						end)
+					end
+				end
+				settle(self)
 			end
-			settle(self)
 			error(failure, 0)
 		end
 	end)

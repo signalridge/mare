@@ -61,15 +61,14 @@ async fn svc(host: &mare_host::Host) {
 fn json_caller_as_owner(host: &mare_host::Host) -> (mlua::Table, u64) {
     let owner = host.kernel.open_owner("<root>", "root").unwrap();
     let kernel = host.kernel.clone();
-    let raw = host
-        .lua()
-        .create_async_function(
-            move |_, (name, method, args, opts): (String, String, mlua::Value, Option<mlua::Table>)| {
-                let kernel = kernel.clone();
-                async move { kernel.call_export_from_lua(owner, &name, &method, args, opts).await }
-            },
-        )
-        .unwrap();
+    let raw = mare_shared::lua::reg::test_async_fn(
+        host.lua(),
+        move |_, (name, method, args, opts): (String, String, mlua::Value, Option<mlua::Table>)| {
+            let kernel = kernel.clone();
+            async move { kernel.call_export_from_lua(owner, &name, &method, args, opts).await }
+        },
+    )
+    .unwrap();
     let caller: mlua::Table = host
         .lua()
         .load(

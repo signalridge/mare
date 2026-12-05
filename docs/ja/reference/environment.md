@@ -16,6 +16,10 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `XDG_DATA_HOME` | データディレクトリは `$XDG_DATA_HOME/mare` になります。既定は `~/.local/share/mare`。 |
 | `XDG_CACHE_HOME` | キャッシュディレクトリは `$XDG_CACHE_HOME/mare` になります。既定は `~/.cache/mare`。 |
 | `HOME`、`USERPROFILE` | 上記の既定値の元になるホームディレクトリで、パス中の `~` の元でもあります。`USERPROFILE` は Windows でのフォールバックです。 |
+| `XDG_RUNTIME_DIR` | Unix のランタイムディレクトリ。askpass ソケットやサンドボックスのネットワーク名前空間パスに使われます。 |
+| `TMPDIR` | サンドボックスの書き込み可能 / 許可パスに含まれる一時ディレクトリのルート。 |
+| `MARE_INSTALL_DIR` | `mare update` やインストールチャネル検出が参照するインストールディレクトリを上書きします。 |
+| `HOMEBREW_PREFIX`、`SCOOP`、`SCOOP_GLOBAL`、`LOCALAPPDATA` | インストールチャネル (Homebrew、Scoop) や Windows Terminal 設定の検出時に参照されるディレクトリ。 |
 
 空の値は、未設定として扱われます。
 
@@ -34,6 +38,9 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `MARE_WEB_SEARCH_PROVIDER`、`MARE_WEB_FETCH_PROVIDER` | `web` プラグインの `search_provider` と `fetch_provider` オプションを上書きします。 |
 | `MARE_MCP_CONFIG` | 追加の MCP 設定ファイルのパス。そのサーバーは承認後にのみ起動します (`--approve-mcps` を指定すると、確認なしで承認されます)。 |
 | `MARE_DEV_PLUGINS` | バイナリに埋め込まれたコピーの代わりに、ディスクから読み込む組み込みプラグインのソースのディレクトリ。mare 自体の開発用です。 |
+| `MARE_OFFLINE` | 真値 (`1`、`true`、`yes`、`on`) でオフラインモードとなり、バックグラウンドと CLI の更新確認を無効にします。 |
+| `MARE_NO_UPDATE_CHECK` | 真値でオフラインモードを強制せずにバックグラウンドと CLI の更新確認を無効にします。 |
+| `MARE_UPDATE_URL`、`MARE_UPDATE_DOWNLOAD_URL` | `mare update` や更新確認が使うリリース参照 API URL とアーカイブ / チェックサムのダウンロードベース URL を上書きします。 |
 
 無効な `MARE_<OPTION>` の値は起動時に報告されます。`--strict-config` を指定すると、その警告は起動の拒否になります。
 
@@ -87,7 +94,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 | `MARE_NO_TERM_PROBE` | 設定すると、背景色と機能のプローブを含む起動時の問い合わせをすべてスキップします。 |
 | `MARE_NO_OSC11` | 設定すると、OSC 11 による背景色の問い合わせだけをスキップします。他の機能のプローブは実行されます。 |
 
-mare は、キー、画像、クリップボードの動作を選ぶために、ターミナルが設定する変数からもターミナルを識別します: `KITTY_WINDOW_ID`、`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`ALACRITTY_SOCKET`、`WT_SESSION`、`KONSOLE_VERSION`、`VTE_VERSION`、`VSCODE_INJECTION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`、およびマルチプレクサーのマーカー `TMUX`、`TMUX_PANE`、`STY`、`ZELLIJ` です。これらを自分で設定する必要はありません。クリップボードへのコピーは、ネイティブのコピーと OSC 52 によるコピーのどちらを使うかを選ぶために、`SSH_TTY`、`SSH_CONNECTION`、`WSL_DISTRO_NAME` も参照します。
+mare は、キー、画像、クリップボードの動作を選ぶために、ターミナルが設定する変数からもターミナルを識別します: `KITTY_WINDOW_ID`、`GHOSTTY_RESOURCES_DIR`、`WEZTERM_EXECUTABLE`、`WEZTERM_PANE`、`ALACRITTY_WINDOW_ID`、`ALACRITTY_SOCKET`、`WT_SESSION`、`ConEmuPID`、`MSYSTEM`、`KONSOLE_VERSION`、`VTE_VERSION`、`VSCODE_INJECTION`、`ITERM_SESSION_ID`、`WARP_SESSION_ID`、およびマルチプレクサーのマーカー `TMUX`、`TMUX_PANE`、`STY`、`ZELLIJ` です。これらを自分で設定する必要はありません。クリップボードへのコピーは、ネイティブのコピーと OSC 52 によるコピーのどちらを使うかを選ぶために、`SSH_TTY`、`SSH_CONNECTION`、`WSL_DISTRO_NAME` も参照します。
 
 ## エディター、シェル、ログイン
 
@@ -95,6 +102,9 @@ mare は、キー、画像、クリップボードの動作を選ぶために、
 |---|---|
 | `VISUAL`、`EDITOR` | 外部エディター。`editor` オプションの後に、この順で使われます（空白のみの値は無視されます）。いずれも未設定のときは、プラットフォーム既定の候補から最初に見つかったものを使います（Unix は `vi`、`nano`、`vim`、Windows は `notepad`、`nano`、`vim`、`nvim`）。値には `code --wait` のように引数を含められます。 |
 | `SHELL` | `tools` プラグインの `shell` オプションが設定されていない場合の、bash ツール用のシェル。`$SHELL` が bash または zsh ならそれを、そうでなければ `bash` を使います。 |
+| `COMSPEC` | Windows のコマンドインタープリターのフォールバック (未設定時は `cmd.exe`)。コマンド解決や外部 statusline コマンドで使われます。 |
+| `PATHEXT` | `PATH` 上のコマンドを解決するときに使われる Windows の実行ファイル拡張子リスト。 |
+| `BROWSER` | ログインや OAuth の URL を開くときに使うブラウザーコマンド。 |
 | `SSH_CONNECTION`、`SSH_TTY` | どちらかが設定されていると、`mare login` はローカルのブラウザーがないものと見なし、まずデバイスコードのフローを提示します。MCP の OAuth ログインでは、リダイレクトされたアドレスを貼り付けるよう求められます。 |
 | `DISPLAY`、`WAYLAND_DISPLAY` | Linux で両方が空の場合、`mare login` はブラウザーがないものと見なします。 |
 
@@ -110,9 +120,13 @@ mare は、キー、画像、クリップボードの動作を選ぶために、
 | `MARE_SANDBOX_DIR` | Windows: 拡張サンドボックスのディレクトリ。既定は `%ProgramData%\mare\sandbox`。 |
 | `MARE_SANDBOX_HELPER` | Windows: `mare` 自身の代わりに、サンドボックスランナーとして使う実行ファイル。 |
 | `MARE_UPDATE_SNAPSHOTS` | `mare test` のスナップショット更新を制御します (`always` で `--update-snapshots` と同様にスナップショットファイルを直接更新)。 |
+| `CI` | `0` と `false` 以外の空でない値が設定されていると、`mare test` の既定のスナップショットモードを `"new"` ではなく `"no"` にします。 |
 | `MARE_PROFILE_LUA_EVERY` | 起動プロファイリング時の Lua 命令サンプリング間隔。正の整数、既定は `1000000`。 |
+| `MARE_PROFILE_STARTUP_EXIT` | 設定すると、起動プロファイリングの完了直後に終了します。 |
 | `MARE_VALIDATE_RECORDS` | `1` を指定するとリリースビルドでもストレージレコード検証を有効にします。 |
 | `MARE_FAUX_SCRIPT` | `faux` テストプロバイダーを動かす JSON 配列を含むファイル (デバッグビルドまたは `faux` 機能付きビルドでのみ有効。リリースバイナリには含まれません)。 |
+| `MARE_RECORD_CASSETTE`、`MARE_RECORD_PHASE` | デバッグ / テストビルドにおける HTTP 録画のカセットファイルパスとフェーズラベル (リリースバイナリには含まれません)。 |
+| `MARE_LUA_COV_DIR` | カバレッジ対応ビルドで Lua カバレッジファイルを書き出すディレクトリ。 |
 
 ## mare が起動するコマンド
 
@@ -145,4 +159,4 @@ mare.plugin("tools", {
 
 `status` プラグインのコマンド ([サービスとイベント](../extend/services-and-events.md) を参照) は、`MARE_STATE`、`MARE_MESSAGE`、`MARE_SESSION_ID`、`MARE_SESSION_PATH`、`MARE_CWD`、`MARE_SESSION_MODEL`、`MARE_PEER_SOCKET` も受け取ります。
 
-TUI を開いている間、mare はコマンド用に `SUDO_ASKPASS`、`MARE_ASKPASS_SOCK`、`MARE_ASKPASS_TOKEN` も設定します。これにより、`sudo` のパスワード入力は、端末がなくて失敗するのではなく、TUI の伏せ字入力ボックスに届きます。
+TUI を開いている間、mare はコマンド用に `SUDO_ASKPASS`、`MARE_ASKPASS_SOCK`、`MARE_ASKPASS_TOKEN` も設定します。これにより、`sudo` のパスワード入力は、端末がなくて失敗するのではなく、TUI の伏せ字入力ボックスに届きます。シェルコマンドがプラットフォームのコマンドライン長の上限を超える場合、mare はスクリプト片を一時的な `MARE_BASH_COMMAND_*` または `MARE_POWERSHELL_COMMAND_*` 変数に入れて渡し、シェルラッパーが読み取り直後に削除します。

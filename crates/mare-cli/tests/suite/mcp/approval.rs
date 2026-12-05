@@ -132,6 +132,7 @@ async fn required_mcp_request_waits_for_interactive_approval() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         *ui.tx.write().unwrap() = Some(tx);
         let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        h.emit_app_ready().await;
         let reply = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {
             loop {
                 if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
@@ -171,6 +172,7 @@ async fn declined_required_mcp_approval_blocks_request_without_hanging() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         *ui.tx.write().unwrap() = Some(tx);
         let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        h.emit_app_ready().await;
         let reply = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {
             loop {
                 if let Some(mare_shared::ui::UiCmd::Select { title, reply, .. }) = rx.recv().await
@@ -572,7 +574,7 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
 
 /// A project overlay that changes only `enabled` or `required` on an approved server is a new
 /// identity: an approval written by this version for the plain definition does not cover it
-/// (CFG-SEC terra sec-0210 #2).
+/// (CFG-SEC).
 #[tokio::test]
 async fn mcp_overlay_of_enabled_or_required_invalidates_existing_approval() {
     local(async {

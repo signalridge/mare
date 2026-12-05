@@ -22,11 +22,13 @@ pub const EDITOR_EMPTY: u8 = 1;
 pub const COMPLETION_OPEN: u8 = 2;
 pub const PASTE_BURST: u8 = 4;
 pub const WORKING: u8 = 8;
-const PREDICATES: [(&str, u8); 4] = [
+pub const KITTY_KEYBOARD: u8 = 16;
+const PREDICATES: [(&str, u8); 5] = [
     ("editor_empty", EDITOR_EMPTY),
     ("completion_open", COMPLETION_OPEN),
     ("paste_burst", PASTE_BURST),
     ("working", WORKING),
+    ("kitty_keyboard", KITTY_KEYBOARD),
 ];
 
 /// A binding's condition: every predicate of `all` holds and none of `none` does.
@@ -71,12 +73,12 @@ impl When {
         (self.all & other.none) == 0 && (self.none & other.all) == 0
     }
 
-    /// 16-bit mask of all combinations of the 4 predicate bits (`0..16`) for which `self.holds(s)`.
-    pub fn state_mask(self) -> u16 {
-        let mut mask = 0u16;
-        for s in 0..16u8 {
+    /// 32-bit mask of all combinations of the 5 predicate bits (`0..32`) for which `self.holds(s)`.
+    pub fn state_mask(self) -> u32 {
+        let mut mask = 0u32;
+        for s in 0..32u8 {
             if self.holds(s) {
-                mask |= 1u16 << s;
+                mask |= 1u32 << s;
             }
         }
         mask
@@ -92,7 +94,8 @@ impl When {
         }
         for (idx, (_, bit)) in PREDICATES.iter().enumerate() {
             if (self.none & bit) != 0 {
-                const NEG: [&str; 4] = ["!editor_empty", "!completion_open", "!paste_burst", "!working"];
+                const NEG: [&str; 5] =
+                    ["!editor_empty", "!completion_open", "!paste_burst", "!working", "!kitty_keyboard"];
                 out.push(NEG[idx]);
             }
         }
@@ -189,13 +192,13 @@ impl LayerMap {
     }
 }
 
-/// Whether a canonical key string represents an unmodified printable character (without Ctrl/Alt).
+/// Whether a canonical key string represents an unmodified printable character (without Ctrl/Alt/Super).
 pub fn is_printable_key_name(key: &str) -> bool {
     if key.contains(' ') {
         return false;
     }
     let mut rest = key;
-    while let Some(r) = rest.strip_prefix("shift+").or_else(|| rest.strip_prefix("super+")) {
+    while let Some(r) = rest.strip_prefix("shift+") {
         rest = r;
     }
     rest == "space" || rest.chars().count() == 1
@@ -247,6 +250,11 @@ impl Keymap {
 
     pub fn context_def(&self, name: &str) -> Option<&ContextDef> {
         self.contexts.get(name)
+    }
+
+    /// True before any binding has been installed (e.g. hosts without `keymap-default`).
+    pub fn is_unconfigured(&self) -> bool {
+        self.generation == 0
     }
 
     /// Check that `context` exists and can be bound in this wave.
@@ -478,9 +486,9 @@ impl Keymap {
     /// and a longer sequence whose `when` does not hold in `state` does not enter prefix mode.
     pub fn is_prefix_for_state(&self, chain: &[&str], key: &str, state: u8) -> bool {
         let prefix = format!("{key} ");
-        let state_bit = 1u16 << (state & 0xF);
+        let state_bit = 1u32 << (state & 0x1F);
         let mut key_blocked = false;
-        let mut seq_blocked: HashMap<&str, u16> = HashMap::new();
+        let mut seq_blocked: HashMap<&str, u32> = HashMap::new();
         for &ctx in chain {
             let Some(l) = self.maps.get(ctx) else { continue };
             if !key_blocked && let Some(stack) = l.binds.get(key) {
@@ -596,11 +604,11 @@ impl Keymap {
         out
     }
 
-    /// Every reachable `(context, key, entry)` along `chain` using the 16-state `When` coverage:
+    /// Every reachable `(context, key, entry)` along `chain` using the 32-state `When` coverage:
     /// disjoint predicates, declining Lua actions (`declines = true`), and non-masked fallbacks
     /// stay visible, while masks and non-declining core actions block the states they cover.
     pub fn reachable_in_chain<'a>(&'a self, chain: &[&'a str]) -> Vec<(&'a str, &'a str, &'a Entry)> {
-        let mut blocked: HashMap<&str, u16> = HashMap::new();
+        let mut blocked: HashMap<&str, u32> = HashMap::new();
         let mut out: Vec<(&'a str, &'a str, &'a Entry)> = Vec::new();
         let mut past_text = false;
         for &ctx in chain {
@@ -683,6 +691,15 @@ impl Keymap {
             Reverse(*ra).cmp(&Reverse(*rb)).then(Reverse(*pa).cmp(&Reverse(*pb))).then(sa.cmp(sb)).then(ka.cmp(kb))
         });
         items.into_iter().map(|(k, _)| k).collect()
+    }
+
+    /// Primary key label for `action` resolved along `chain_for(context)` (including active subcontexts).
+    pub fn action_key_label(&self, action: &str, context: &str) -> Option<String> {
+        let base = self.chain_for(context).ok()?;
+        let active = self.active_subcontexts_for(context);
+        let mut chain: Vec<&str> = active.iter().map(String::as_str).collect();
+        chain.extend(base);
+        self.hint(action, &chain).first().map(|key| key_label(key))
     }
 
     /// Compute [`Self::hint`] for every reachable action along `chain` in a single pass.
@@ -954,7 +971,7 @@ mod tests {
     fn printable_rule_and_bindings_in_chain_skip_printable_global_keys() {
         assert!(is_printable_key_name("q"));
         assert!(is_printable_key_name("shift+a"));
-        assert!(is_printable_key_name("super+x"));
+        assert!(!is_printable_key_name("super+x"));
         assert!(is_printable_key_name("space"));
         assert!(!is_printable_key_name("ctrl+x"));
         assert!(!is_printable_key_name("alt+x"));
@@ -965,8 +982,11 @@ mod tests {
         km.set("global", "super+x".into(), vec![e("g_sx", 2)]);
         km.set("global", "f5".into(), vec![e("redraw", 3)]);
         let ed = km.chain_for("editor").unwrap();
-        assert_eq!(km.bindings_in_chain(&ed), [("f5".to_string(), "redraw".to_string())]);
-        assert!(km.hint("g_sx", &ed).is_empty());
+        assert_eq!(
+            km.bindings_in_chain(&ed),
+            [("f5".to_string(), "redraw".to_string()), ("super+x".to_string(), "g_sx".to_string())]
+        );
+        assert_eq!(km.hint("g_sx", &ed), ["super+x"]);
 
         let mask = Entry { unbound: true, ..e("", 4) };
         km.set("transcript.search", "j".into(), vec![mask]);
@@ -1004,6 +1024,10 @@ mod tests {
     #[test]
     fn when_and_contexts_reject_unknown_or_wrong_targets() {
         assert_eq!(When::parse(["working", "!paste_burst"]), Ok(When { all: WORKING, none: PASTE_BURST }));
+        let kitty_when = When::parse(["working", "kitty_keyboard"]).unwrap();
+        assert_ne!(kitty_when.state_mask(), 0);
+        assert_eq!(kitty_when.labels(), ["working", "kitty_keyboard"]);
+        assert_eq!(When::parse(["!kitty_keyboard"]).unwrap().labels(), ["!kitty_keyboard"]);
         assert!(When::parse(["typing"]).unwrap_err().contains("editor_empty"), "the error lists the known ones");
         let mut km = Keymap::default();
         assert!(km.check_bindable("n").unwrap_err().contains("unknown context \"n\""));
@@ -1163,5 +1187,23 @@ mod tests {
             let actual = all.get(action).cloned().unwrap_or_default();
             assert_eq!(actual, expected, "mismatch for action `{action}`");
         }
+    }
+
+    #[test]
+    fn action_key_label_resolves_via_context_chain() {
+        let mut km = Keymap::new();
+        let entry = |rank, seq| Entry {
+            action: "toggle-expand".into(),
+            unbound: false,
+            when: When::default(),
+            declines: false,
+            rank,
+            priority: Priority::default(),
+            seq,
+        };
+        km.set("global", "ctrl+g".into(), vec![entry(1, 1)]);
+        assert_eq!(km.action_key_label("toggle-expand", "editor").as_deref(), Some("Ctrl+G"));
+        km.set("editor", "ctrl+x".into(), vec![entry(3, 2)]);
+        assert_eq!(km.action_key_label("toggle-expand", "editor").as_deref(), Some("Ctrl+X"));
     }
 }

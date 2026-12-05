@@ -3,9 +3,7 @@
 //! control fields after projecting the content, so file-ref still sees a peer and gives the
 //! peer's `@path` only a mention.
 //!
-//! Reference: Codex core/src/session/turn_input_tests.rs:1108 (an input keeps its source) and
-//! reference implementation (origin
-//! kept); neither registers a value colliding with the origin label.
+//! An input preserves its origin source and avoids collisions with the origin label.
 use crate::common::*;
 use serde_json::json;
 

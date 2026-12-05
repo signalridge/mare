@@ -118,38 +118,43 @@ fn run_end_save_failure_after_response_outputs_answer_quarantines_and_exits_5() 
   name = "fail_run_end",
   apply = function()
     local orig_open = mare.store.open
-    mare.store.open = function(path, opts)
-      local f = orig_open(path, opts)
-      if type(f) ~= "userdata" and type(f) ~= "table" then return f end
-      local wrap = {}
-      return setmetatable(wrap, {
-        __index = function(_, k)
-          if k == "append" then
-            return function(_, entry, aopts)
-              if type(entry) == "table" and entry.type == "custom" and entry.kind == "agent/run-end" then
-                error("run-end disk full", 0)
-              end
-              return f:append(entry, aopts)
-            end
-          end
-          if k == "append_batch" then
-            return function(_, entries, aopts)
-              for _, entry in ipairs(entries or {}) do
+    local orig_open_async = mare.store.open_async
+    local function wrap_open(open_fn)
+      return function(path, opts)
+        local f = open_fn(path, opts)
+        if type(f) ~= "userdata" and type(f) ~= "table" then return f end
+        local wrap = {}
+        return setmetatable(wrap, {
+          __index = function(_, k)
+            if k == "append" then
+              return function(_, entry, aopts)
                 if type(entry) == "table" and entry.type == "custom" and entry.kind == "agent/run-end" then
                   error("run-end disk full", 0)
                 end
+                return f:append(entry, aopts)
               end
-              return f:append_batch(entries, aopts)
             end
-          end
-          local v = f[k]
-          if type(v) == "function" then
-            return function(_, ...) return v(f, ...) end
-          end
-          return v
-        end,
-      })
+            if k == "append_batch" then
+              return function(_, entries, aopts)
+                for _, entry in ipairs(entries or {}) do
+                  if type(entry) == "table" and entry.type == "custom" and entry.kind == "agent/run-end" then
+                    error("run-end disk full", 0)
+                  end
+                end
+                return f:append_batch(entries, aopts)
+              end
+            end
+            local v = f[k]
+            if type(v) == "function" then
+              return function(_, ...) return v(f, ...) end
+            end
+            return v
+          end,
+        })
+      end
     end
+    mare.store.open = wrap_open(orig_open)
+    mare.store.open_async = wrap_open(orig_open_async)
   end
 }"#,
     )
@@ -197,30 +202,35 @@ fn save_failure_does_not_override_max_turns_and_still_warns() {
   name = "fail_tool_result",
   apply = function()
     local orig_open = mare.store.open
-    mare.store.open = function(path, opts)
-      local f = orig_open(path, opts)
-      if type(f) ~= "userdata" and type(f) ~= "table" then return f end
-      local wrap = {}
-      return setmetatable(wrap, {
-        __index = function(_, k)
-          if k == "append_batch" then
-            return function(_, entries, aopts)
-              for _, entry in ipairs(entries or {}) do
-                if entry.type == "message" and entry.message and entry.message.role == "tool_result" then
-                  error("tool_result disk full", 0)
+    local orig_open_async = mare.store.open_async
+    local function wrap_open(open_fn)
+      return function(path, opts)
+        local f = open_fn(path, opts)
+        if type(f) ~= "userdata" and type(f) ~= "table" then return f end
+        local wrap = {}
+        return setmetatable(wrap, {
+          __index = function(_, k)
+            if k == "append_batch" then
+              return function(_, entries, aopts)
+                for _, entry in ipairs(entries or {}) do
+                  if entry.type == "message" and entry.message and entry.message.role == "tool_result" then
+                    error("tool_result disk full", 0)
+                  end
                 end
+                return f:append_batch(entries, aopts)
               end
-              return f:append_batch(entries, aopts)
             end
-          end
-          local v = f[k]
-          if type(v) == "function" then
-            return function(_, ...) return v(f, ...) end
-          end
-          return v
-        end,
-      })
+            local v = f[k]
+            if type(v) == "function" then
+              return function(_, ...) return v(f, ...) end
+            end
+            return v
+          end,
+        })
+      end
     end
+    mare.store.open = wrap_open(orig_open)
+    mare.store.open_async = wrap_open(orig_open_async)
   end
 }"#,
     )
@@ -391,29 +401,34 @@ async fn save_failure_after_open_file_and_initial_model_failure_quarantine_relia
         exec(
             &h,
             r#"local real_open = mare.store.open
-               mare.store.open = function(p, opts)
-                 local f = real_open(p, opts)
-                 local calls = 0
-                 return setmetatable({
-                   append_batch = function(_, batch, o)
-                     calls = calls + 1
-                     if calls >= 3 then
-                       return nil, "injected append_batch failure after open"
-                     end
-                     return f:append_batch(batch, o)
-                   end,
-                 }, {
-                   __index = function(_, k)
-                     local v = f[k]
-                     if type(v) == "function" then
-                       return function(_, ...)
-                         return v(f, ...)
+               local real_open_async = mare.store.open_async
+               local function wrap_open(open_fn)
+                 return function(p, opts)
+                   local f = open_fn(p, opts)
+                   local calls = 0
+                   return setmetatable({
+                     append_batch = function(_, batch, o)
+                       calls = calls + 1
+                       if calls >= 3 then
+                         return nil, "injected append_batch failure after open"
                        end
-                     end
-                     return v
-                   end,
-                 })
-               end"#,
+                       return f:append_batch(batch, o)
+                     end,
+                   }, {
+                     __index = function(_, k)
+                       local v = f[k]
+                       if type(v) == "function" then
+                         return function(_, ...)
+                           return v(f, ...)
+                         end
+                       end
+                       return v
+                     end,
+                   })
+                 end
+               end
+               mare.store.open = wrap_open(real_open)
+               mare.store.open_async = wrap_open(real_open_async)"#,
         )
         .await;
         let opened: String = eval(
@@ -514,29 +529,34 @@ async fn partial_quarantine_failure_initial_model_fails_then_recovers_on_retry()
         exec(
             &h,
             r#"local real_open = mare.store.open
-               mare.store.open = function(p, opts)
-                 local f = real_open(p, opts)
-                 local calls = 0
-                 return setmetatable({
-                   append_batch = function(_, batch, o)
-                     calls = calls + 1
-                     if calls >= 3 then
-                       return nil, "injected append_batch failure"
-                     end
-                     return f:append_batch(batch, o)
-                   end,
-                 }, {
-                   __index = function(_, k)
-                     local v = f[k]
-                     if type(v) == "function" then
-                       return function(_, ...)
-                         return v(f, ...)
+               local real_open_async = mare.store.open_async
+               local function wrap_open(open_fn)
+                 return function(p, opts)
+                   local f = open_fn(p, opts)
+                   local calls = 0
+                   return setmetatable({
+                     append_batch = function(_, batch, o)
+                       calls = calls + 1
+                       if calls >= 3 then
+                         return nil, "injected append_batch failure"
                        end
-                     end
-                     return v
-                   end,
-                 })
+                       return f:append_batch(batch, o)
+                     end,
+                   }, {
+                     __index = function(_, k)
+                       local v = f[k]
+                       if type(v) == "function" then
+                         return function(_, ...)
+                           return v(f, ...)
+                         end
+                       end
+                       return v
+                     end,
+                   })
+                 end
                end
+               mare.store.open = wrap_open(real_open)
+               mare.store.open_async = wrap_open(real_open_async)
                local real_write = mare.fs.write
                local failed_once = false
                mare.fs.write = function(p, data, opts)
@@ -590,29 +610,34 @@ async fn partial_quarantine_failure_current_message_fails_then_recovers_on_retry
         exec(
             &h,
             r#"local real_open = mare.store.open
-               mare.store.open = function(p, opts)
-                 local f = real_open(p, opts)
-                 local calls = 0
-                 return setmetatable({
-                   append_batch = function(_, batch, o)
-                     calls = calls + 1
-                     if calls >= 3 then
-                       return nil, "injected append_batch failure"
-                     end
-                     return f:append_batch(batch, o)
-                   end,
-                 }, {
-                   __index = function(_, k)
-                     local v = f[k]
-                     if type(v) == "function" then
-                       return function(_, ...)
-                         return v(f, ...)
+               local real_open_async = mare.store.open_async
+               local function wrap_open(open_fn)
+                 return function(p, opts)
+                   local f = open_fn(p, opts)
+                   local calls = 0
+                   return setmetatable({
+                     append_batch = function(_, batch, o)
+                       calls = calls + 1
+                       if calls >= 3 then
+                         return nil, "injected append_batch failure"
                        end
-                     end
-                     return v
-                   end,
-                 })
+                       return f:append_batch(batch, o)
+                     end,
+                   }, {
+                     __index = function(_, k)
+                       local v = f[k]
+                       if type(v) == "function" then
+                         return function(_, ...)
+                           return v(f, ...)
+                         end
+                       end
+                       return v
+                     end,
+                   })
+                 end
                end
+               mare.store.open = wrap_open(real_open)
+               mare.store.open_async = wrap_open(real_open_async)
                local real_write = mare.fs.write
                local failed_once = false
                mare.fs.write = function(p, data, opts)
@@ -666,29 +691,34 @@ async fn retry_initial_model_does_not_overwrite_earlier_quarantine_path() {
         exec(
             &h,
             r#"local real_open = mare.store.open
-               mare.store.open = function(p, opts)
-                 local f = real_open(p, opts)
-                 local calls = 0
-                 return setmetatable({
-                   append_batch = function(_, batch, o)
-                     calls = calls + 1
-                     if calls >= 3 then
-                       return nil, "injected append_batch failure"
-                     end
-                     return f:append_batch(batch, o)
-                   end,
-                 }, {
-                   __index = function(_, k)
-                     local v = f[k]
-                     if type(v) == "function" then
-                       return function(_, ...)
-                         return v(f, ...)
+               local real_open_async = mare.store.open_async
+               local function wrap_open(open_fn)
+                 return function(p, opts)
+                   local f = open_fn(p, opts)
+                   local calls = 0
+                   return setmetatable({
+                     append_batch = function(_, batch, o)
+                       calls = calls + 1
+                       if calls >= 3 then
+                         return nil, "injected append_batch failure"
                        end
-                     end
-                     return v
-                   end,
-                 })
+                       return f:append_batch(batch, o)
+                     end,
+                   }, {
+                     __index = function(_, k)
+                       local v = f[k]
+                       if type(v) == "function" then
+                         return function(_, ...)
+                           return v(f, ...)
+                         end
+                       end
+                       return v
+                     end,
+                   })
+                 end
                end
+               mare.store.open = wrap_open(real_open)
+               mare.store.open_async = wrap_open(real_open_async)
                local real_write = mare.fs.write
                local failed_once = false
                mare.fs.write = function(p, data, opts)

@@ -872,3 +872,235 @@ fn semantic_item_search_filters_by_semantic_event_types() {
         msg_res["data"].as_array().unwrap().iter().map(|item| item["item_id"].as_str().unwrap().to_owned()).collect();
     assert_eq!(msg_ids, vec!["assistant".to_owned()]);
 }
+
+/// #721: Multi-page session search must reuse bounded prepared batch + FTS5 index across pages
+/// while strictly invalidating on source/file/live changes and isolating by owner/scope.
+#[tokio::test]
+async fn paginated_search_reuses_prepared_batch_and_fts_across_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    for s in 1..=3 {
+        let p = dir.path().join(format!("2026-01-0{s}T00-00-00Z_s{s}.jsonl"));
+        let mut lines = vec![
+            json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":format!("s{s}"),"cwd":"/work","created_at_ms":1000 + s}).to_string(),
+        ];
+        let n_msgs = if s == 1 { 60 } else { 5 };
+        for i in 0..n_msgs {
+            lines.push(
+                json!({
+                    "type": "message",
+                    "entry_id": format!("s{s}-m{i}"),
+                    "created_at_ms": 2000 + s * 100 + i,
+                    "message": { "role": "assistant", "content": format!("shared_fts_needle item {i} in session {s}") }
+                })
+                .to_string(),
+            );
+        }
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+    }
+    let cancel = CancellationToken::new();
+    let run_page = |owner: &str, cursor: Option<String>| {
+        let scope = SourceScope { cwd: "/work".into(), owner: owner.into(), dir: dir.path().into(), policy: None };
+        let args = Search {
+            query: "shared_fts_needle".into(),
+            session_id: Some("s1".into()),
+            limit: Some(5),
+            cursor,
+            ..Default::default()
+        };
+        let predicate = args.filters.clone().unwrap_or_default();
+        let (eligible, headers, disk, incomplete) =
+            build_eligible_sources(&scope, &cancel, &args, true, &[], &predicate).unwrap();
+        search_sources(
+            eligible,
+            &headers,
+            &disk,
+            incomplete,
+            args,
+            true,
+            false,
+            &scope.owner,
+            &cancel,
+            &crate::projection::JsonProjector::default(),
+        )
+    };
+
+    let (b0, f0) = search::search_cache_counts();
+    let t0 = std::time::Instant::now();
+    let mut cursor = None;
+    let mut seen_ids = Vec::new();
+    for _ in 0..12 {
+        let page = run_page("owner-1", cursor).unwrap();
+        for hit in page["data"].as_array().unwrap() {
+            seen_ids.push(hit["event_id"].as_str().unwrap().to_owned());
+        }
+        cursor = page.get("next_cursor").and_then(Value::as_str).map(str::to_owned);
+    }
+    assert!(cursor.is_none(), "expected exact 12 pages of 5 for 60 matches");
+    assert_eq!(seen_ids.len(), 60);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (b1, f1) = search::search_cache_counts();
+    let batch_builds = b1 - b0;
+    let fts_builds = f1 - f0;
+    eprintln!(
+        "[bench #721] 12 pages (60 docs): elapsed={elapsed_ms:.2}ms batch_builds={batch_builds} fts_builds={fts_builds}"
+    );
+
+    // Must reuse prepared batch & FTS index across pages 2..12.
+    assert_eq!(batch_builds, 1, "expected 1 batch collect across 12 pages, got {batch_builds}");
+    assert_eq!(fts_builds, 1, "expected 1 FTS5 prepare across 12 pages, got {fts_builds}");
+
+    // Owner isolation: owner-2 must not reuse owner-1's cursor or skip owner-2 preparation.
+    let first = run_page("owner-1", None).unwrap();
+    let first_cur = first["next_cursor"].as_str().unwrap().to_owned();
+    let err = run_page("owner-2", Some(first_cur.clone())).unwrap_err();
+    assert!(err.to_string().contains("stale"), "{err}");
+
+    // Freshness invalidation: modifying a disk session file invalidates the old cursor and triggers fresh preparation.
+    let p1 = dir.path().join("2026-01-01T00-00-00Z_s1.jsonl");
+    let mut extra = std::fs::read_to_string(&p1).unwrap();
+    extra.push_str(
+        &json!({"type":"message","entry_id":"s1-m99","created_at_ms":9999,"message":{"role":"assistant","content":"shared_fts_needle fresh update"}}).to_string(),
+    );
+    extra.push('\n');
+    std::fs::write(&p1, extra).unwrap();
+    let stale = run_page("owner-1", Some(first_cur)).unwrap_err();
+    assert!(stale.to_string().contains("stale"), "{stale}");
+    let (b2, f2) = search::search_cache_counts();
+    let fresh_page = run_page("owner-1", None).unwrap();
+    assert_eq!(fresh_page["data"].as_array().unwrap().len(), 5);
+    let (b3, f3) = search::search_cache_counts();
+    assert_eq!(b3 - b2, 1, "changed file must rebuild batch");
+    assert_eq!(f3 - f2, 1, "changed file must rebuild FTS5 index");
+}
+
+#[test]
+fn search_cache_isolates_distinct_projections_and_tracks_fts_and_meta_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("2026-01-01T00-00-00Z_proj.jsonl");
+    let lines = [
+        json!({"type":"session","version":mare_store::CURRENT_VERSION,"session_id":"proj-s","cwd":"/work","created_at_ms":1000}).to_string(),
+        json!({"type":"name","name":"Session proj_secret_needle"}).to_string(),
+        json!({"type":"message","entry_id":"pm1","created_at_ms":1010,"message":{"role":"assistant","content":"payload contains proj_secret_needle text"}}).to_string(),
+    ];
+    std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+
+    let cancel = CancellationToken::new();
+    let run_with = |projector: &crate::projection::JsonProjector, q: &str| {
+        let scope =
+            SourceScope { cwd: "/work".into(), owner: "proj-owner".into(), dir: dir.path().into(), policy: None };
+        let args = Search { query: q.into(), session_id: Some("proj-s".into()), limit: Some(10), ..Default::default() };
+        let predicate = args.filters.clone().unwrap_or_default();
+        let (eligible, headers, disk, incomplete) =
+            build_eligible_sources(&scope, &cancel, &args, true, &[], &predicate).unwrap();
+        search_sources(eligible, &headers, &disk, incomplete, args, true, false, &scope.owner, &cancel, projector)
+    };
+
+    let proj_a =
+        crate::projection::JsonProjector::for_test(vec![("proj_secret_needle", "[[mare-value:ref_alpha]]", true)]);
+    let proj_b =
+        crate::projection::JsonProjector::for_test(vec![("proj_secret_needle", "[[mare-value:ref_beta]]", true)]);
+    let proj_revoked =
+        crate::projection::JsonProjector::for_test(vec![("proj_secret_needle", "[[mare-value:ref_alpha]]", false)]);
+
+    assert_ne!(proj_a.cache_key(), proj_b.cache_key());
+    assert_ne!(proj_a.cache_key(), proj_revoked.cache_key());
+
+    let (b0, f0) = search::search_cache_counts();
+    let res_a = run_with(&proj_a, "ref_alpha").unwrap();
+    assert_eq!(res_a["data"].as_array().unwrap().len(), 1);
+    assert!(res_a["data"][0]["snippet"].as_str().unwrap().contains("ref_alpha"), "{res_a}");
+
+    // Cache must account for SQLite FTS5 + HitMeta bytes, not just raw doc text len.
+    let (entries_after, total_bytes_after) = search::search_cache_stats();
+    assert!(entries_after >= 1);
+    assert!(total_bytes_after >= 4096, "expected SQLite FTS5 page memory >= 4096 bytes, got {total_bytes_after}");
+
+    // Switching to proj_b must NOT hit proj_a's FTS5/snippet cache entry.
+    let res_b_alpha = run_with(&proj_b, "ref_alpha").unwrap();
+    assert!(res_b_alpha["data"].as_array().unwrap().is_empty(), "cross-projection hit leaked: {res_b_alpha}");
+    let res_b = run_with(&proj_b, "ref_beta").unwrap();
+    assert_eq!(res_b["data"].as_array().unwrap().len(), 1);
+    assert!(res_b["data"][0]["snippet"].as_str().unwrap().contains("ref_beta"), "{res_b}");
+
+    // Changing active state (proj_a -> proj_revoked) also misses cache and rebuilds batch/FTS5.
+    let res_rev = run_with(&proj_revoked, "ref_alpha").unwrap();
+    assert_eq!(res_rev["data"].as_array().unwrap().len(), 1);
+    let (b1, f1) = search::search_cache_counts();
+    assert_eq!(b1 - b0, 4, "distinct projection states must rebuild batches independently");
+    assert_eq!(f1 - f0, 4, "distinct projection states must rebuild FTS5 indexes independently");
+}
+
+#[test]
+fn estimate_batch_bytes_counts_fts_and_meta_and_evicts_at_budget() {
+    use search::{CachedSearchBatch, HitMeta, SearchBatchCache, estimate_batch_bytes};
+    use std::sync::Arc;
+
+    let docs = vec![mare_store::search::Document {
+        session_id: "s1".into(),
+        seq: 1,
+        text: "hello needle".into(),
+        timestamp: 1000,
+        created_at: 1000,
+        updated_at: 1000,
+    }];
+    let large_payload = "x".repeat(4096);
+    let metas_with_item = vec![HitMeta {
+        session_id: "s1".into(),
+        session_digest: "d1".into(),
+        title: "Title".into(),
+        archived: false,
+        is_live: false,
+        created_at: 1000,
+        updated_at: 1000,
+        surface: "message",
+        event_type: "message".into(),
+        timestamp: json!("2026-01-01T00:00:00Z"),
+        seq: 1,
+        item_id: Some("item-1".into()),
+        item: Some(json!({ "item_id": "item-1", "text": large_payload })),
+    }];
+
+    let docs_only = estimate_batch_bytes(&docs, &[], None, None);
+    let with_meta = estimate_batch_bytes(&docs, &metas_with_item, None, None);
+    assert!(with_meta >= docs_only + 4096, "HitMeta + item JSON bytes must be accounted: {docs_only} vs {with_meta}");
+
+    let prepared = mare_store::search::PreparedSearch::prepare(&docs, &|| false).unwrap();
+    let fts_mem = prepared.memory_bytes();
+    assert!(fts_mem >= 4096, "expected SQLite FTS5 page memory >= 4096, got {fts_mem}");
+    let with_fts = estimate_batch_bytes(&docs, &metas_with_item, None, Some(&prepared));
+    assert!(
+        with_fts >= with_meta + fts_mem,
+        "PreparedSearch memory_bytes must be accounted: with_fts={with_fts} with_meta={with_meta} fts_mem={fts_mem}"
+    );
+
+    let max_bytes = TOTAL_BYTES as usize;
+    let make_stub = |approx_bytes: usize| {
+        Arc::new(CachedSearchBatch {
+            documents: Vec::new(),
+            metas: Vec::new(),
+            next_batch: 0,
+            incomplete: false,
+            fts: None,
+            sorted_positions: Some(Vec::new()),
+            approx_bytes,
+        })
+    };
+
+    let mut cache = SearchBatchCache::default();
+    cache.insert(("g".into(), "oversize".into(), 0), make_stub(max_bytes + 1));
+    assert_eq!(cache.entries.len(), 0, "oversize batch > TOTAL_BYTES must not be cached");
+    assert_eq!(cache.total_bytes, 0);
+
+    let half_plus = (max_bytes / 2) + 1024;
+    let k1 = ("g".into(), "first".into(), 0);
+    let k2 = ("g".into(), "second".into(), 0);
+    cache.insert(k1.clone(), make_stub(half_plus));
+    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(cache.total_bytes, half_plus);
+
+    cache.insert(k2.clone(), make_stub(half_plus));
+    assert_eq!(cache.entries.len(), 1, "inserting second >half-budget batch must evict first");
+    assert!(!cache.entries.contains_key(&k1));
+    assert!(cache.entries.contains_key(&k2));
+    assert_eq!(cache.total_bytes, half_plus);
+}

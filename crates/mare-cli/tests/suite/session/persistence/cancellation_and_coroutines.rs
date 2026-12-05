@@ -26,14 +26,19 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
         global(&h, "NESTED", nested);
         let (queued_record, queued_child, running_closed, delivered_closed): (i64, i64, bool, bool) = eval(&h, r#"
             local open = mare.store.open
+            local open_async = mare.store.open_async
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
-            mare.store.open = function(path, opts)
-              if opts and opts.auxiliary and path:find('001%-running') then
-                entered_tx:send(true); release_rx:recv()
+            local function wrap_open(open_fn)
+              return function(path, opts)
+                if opts and opts.auxiliary and path:find('001%-running') then
+                  entered_tx:send(true); release_rx:recv()
+                end
+                return open_fn(path, opts)
               end
-              return open(path, opts)
             end
+            mare.store.open = wrap_open(open)
+            mare.store.open_async = wrap_open(open_async)
             local function launch(id, fn)
               assert(type(S:record_tool_state({tool_call_id=id, name='probe', state='started', durable=true})) == 'string')
               return mare.task.spawn(function()
@@ -54,25 +59,31 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
             record:abort(); child:abort(); running:abort()
             pcall(record.wait, record); pcall(child.wait, child); pcall(running.wait, running)
             release_tx:send(true)
-            mare.task.sleep(50)
             mare.store.open = open
-            local list = S:children('cancel')
-            local running_closed, queued_child = true, 0
-            for _, c in ipairs(list) do
-              if c.path:find('001%-running') then
-                local running, closed = false, false
-                for _, e in ipairs(mare.store.read(c.path)) do
-                  if e.type == 'state' and e.state == 'running' then running = true end
-                  if e.type == 'state' and e.state == 'closed' then closed = true end
+            mare.store.open_async = open_async
+            local deadline = mare.task.now() + 5000
+            local running_closed, queued_child
+            repeat
+              running_closed, queued_child = true, 0
+              for _, c in ipairs(S:children('cancel')) do
+                if c.path:find('001%-running') then
+                  local running, closed = false, false
+                  for _, e in ipairs(mare.store.read(c.path)) do
+                    if e.type == 'state' and e.state == 'running' then running = true end
+                    if e.type == 'state' and e.state == 'closed' then closed = true end
+                  end
+                  running_closed = not running or closed
+                  if running_closed then
+                    local ok, file = pcall(mare.store.open, c.path, {auxiliary=true})
+                    if ok then file:close() end
+                    running_closed = ok
+                  end
+                elseif c.path:find('002%-queued') then
+                  queued_child = queued_child + 1
                 end
-                running_closed = not running or closed
-                local ok, file = pcall(mare.store.open, c.path, {auxiliary=true})
-                if ok then file:close() end
-                running_closed = running_closed and ok
-              elseif c.path:find('002%-queued') then
-                queued_child = queued_child + 1
               end
-            end
+              if not running_closed then mare.task.sleep(20) end
+            until running_closed or mare.task.now() >= deadline
             local channel = mare.task.channel
             local ready_tx, ready_rx = channel()
             mare.task.channel = function(...)
@@ -87,15 +98,18 @@ async fn probe_cancelled_tool_writer_requests(nested: bool) {
             local delivered = launch('delivered', function() return S:child({run_id='cancel', seq=3, label='delivered'}) end)
             assert(mare.task.timeout(2000, function() ready_rx:recv() end), 'worker did not deliver')
             delivered:abort(); pcall(delivered.wait, delivered)
-            mare.task.sleep(50)
+            local delivered_deadline = mare.task.now() + 5000
             local delivered_closed = false
-            for _, c in ipairs(S:children('cancel')) do
-              if c.path:find('003%-delivered') then
-                for _, e in ipairs(mare.store.read(c.path)) do
-                  if e.type == 'state' and e.state == 'closed' then delivered_closed = true end
+            repeat
+              for _, c in ipairs(S:children('cancel')) do
+                if c.path:find('003%-delivered') then
+                  for _, e in ipairs(mare.store.read(c.path)) do
+                    if e.type == 'state' and e.state == 'closed' then delivered_closed = true end
+                  end
                 end
               end
-            end
+              if not delivered_closed then mare.task.sleep(20) end
+            until delivered_closed or mare.task.now() >= delivered_deadline
             return #S:list_records('cancel-queued').data, queued_child, running_closed, delivered_closed
         "#).await;
         assert_eq!((queued_record, queued_child, running_closed, delivered_closed), (0, 0, true, true));
@@ -460,17 +474,16 @@ async fn committed_session_append_publishes_when_rpc_caller_ctx_disposes() {
             .globals()
             .set(
                 "_TEST_APPEND_BARRIER",
-                h.lua()
-                    .create_async_function(move |_, ()| {
-                        let entered = entered_fn.clone();
-                        let release = release_fn.clone();
-                        async move {
-                            entered.notify_waiters();
-                            release.notified().await;
-                            Ok(())
-                        }
-                    })
-                    .unwrap(),
+                mare_shared::lua::reg::test_async_fn(h.lua(), move |_, ()| {
+                    let entered = entered_fn.clone();
+                    let release = release_fn.clone();
+                    async move {
+                        entered.notify_waiters();
+                        release.notified().await;
+                        Ok(())
+                    }
+                })
+                .unwrap(),
             )
             .unwrap();
         exec(

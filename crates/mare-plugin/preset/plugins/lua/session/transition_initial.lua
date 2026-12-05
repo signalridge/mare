@@ -81,8 +81,7 @@ return function(T)
 		local ok, res = pcall(session.add_record, session, ctx, "session/transition-initial", data, {
 			persist = persist,
 			sync = persist,
-			session_id = target.session_id,
-			session_epoch = target.session_epoch,
+			owner = D.store.current_owner(),
 		})
 		if not ok then
 			return nil, type(res) == "table" and res.message or tostring(res)

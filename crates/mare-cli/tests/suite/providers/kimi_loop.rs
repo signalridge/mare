@@ -1,7 +1,5 @@
-//! ScriptedModel port (Kimi Code): agent loop order, multi-turn tools, steer/follow-up insertion
-//! points, post-abort history, partial-output-then-error, and retry-after edge cases ported from
-//! `MoonshotAI/reference implementation` (`packages/agent-core-v2/test/agent/loop/loop.test.ts` and
-//! `packages/agent-core-v2/test/app/llmProtocol/errors.test.ts`) onto `ScriptedModel`.
+//! ScriptedModel agent loop order, multi-turn tools, steer/follow-up insertion points,
+//! post-abort history, partial-output-then-error, and retry-after edge-case tests.
 //!
 //! Each test exercises a real mare public path (`Host::prompt`/`steer`/`follow_up`/`abort` ->
 //! `agent` plugin -> provider plugin -> `ScriptedModel`) and asserts outcomes (`text`,
@@ -31,8 +29,8 @@ async fn scripted_host(env: &mut TestEnv, mock: &ScriptedModel, llm_cfg: Value, 
     h
 }
 
-/// Kimi `loop.test.ts:262-287` (`stops the turn when provider reports tool_calls without any tool
-/// call structure`): when the model finishes with `Finish::ToolCalls` but emits no tool_call
+/// Stops the turn when provider reports `tool_calls` without any tool call structure:
+/// when the model finishes with `Finish::ToolCalls` but emits no tool_call
 /// blocks, the agent loop completes the turn cleanly in 1 request without hanging or erroring.
 #[tokio::test]
 async fn tool_calls_finish_reason_without_calls_completes_cleanly() {
@@ -55,8 +53,8 @@ async fn tool_calls_finish_reason_without_calls_completes_cleanly() {
     .await
 }
 
-/// Kimi `loop.test.ts:524-626` (`runs an agent turn through registered tool approval and
-/// execution`): multi-turn tool loop across two sequential tool steps accumulates usage across
+/// Runs an agent turn through registered tool approval and execution:
+/// multi-turn tool loop across two sequential tool steps accumulates usage across
 /// steps and sends both tool rounds in exact model order on the final request.
 #[tokio::test]
 async fn multi_turn_tool_loop_preserves_request_history_and_usage() {
@@ -111,8 +109,8 @@ async fn multi_turn_tool_loop_preserves_request_history_and_usage() {
     .await
 }
 
-/// Kimi `loop.test.ts:628-698` (`does not abort sibling tools when a parallel batch tool
-/// completes first`): a fast concurrency-safe tool finishing does not cancel a slower sibling
+/// Does not abort sibling tools when a parallel tool completes first:
+/// a fast concurrency-safe tool finishing does not cancel a slower sibling
 /// in the same parallel batch; both results reach the next model step in model order.
 #[tokio::test]
 async fn parallel_batch_fast_sibling_does_not_abort_slow_sibling() {
@@ -184,7 +182,7 @@ async fn parallel_batch_fast_sibling_does_not_abort_slow_sibling() {
     .await
 }
 
-/// Kimi `loop.test.ts:897-959` (`keeps the terminal real 503 after an earlier real 429`):
+/// Keeps the terminal real 503 after an earlier real 429:
 /// when attempt 1 fails with 429 (`rate_limit`) and attempt 2 fails with 503 (`overloaded`),
 /// the terminal turn error reports the final 503 status/kind, not the earlier 429.
 #[tokio::test]
@@ -224,7 +222,7 @@ async fn terminal_503_after_earlier_429_preserves_final_status_and_kind() {
     .await
 }
 
-/// Kimi `loop.test.ts:1094-1138` + steer insertion semantics: when two sequential (non-readonly)
+/// Steer insertion semantics: when two sequential (non-readonly)
 /// tool calls `[t1, t2]` are returned and a `steer` arrives while `t1` is running, `t2` is
 /// skipped without executing and the steer message is injected after the tool results before
 /// the next LLM request.
@@ -297,7 +295,7 @@ async fn steer_mid_tool_batch_skips_remaining_tools_and_injects_before_next_requ
     .await
 }
 
-/// Kimi `loop.test.ts:1094-1138, 1247-1339`: when both `follow_up` and `steer` are queued while
+/// Queued `follow_up` and `steer`: when both `follow_up` and `steer` are queued while
 /// a tool is executing, `steer` runs inside the next step of the current turn and `follow_up`
 /// waits until the current turn finishes before starting a new turn.
 #[tokio::test]
@@ -366,8 +364,8 @@ async fn steer_and_follow_up_queued_together_respect_insertion_points() {
     .await
 }
 
-/// Kimi `loop.test.ts:1094-1138` (`queues consecutive nextTurn requests in FIFO order without
-/// overlapping turns`): multiple follow-up prompts queued while the first turn is held do not
+/// Queues consecutive `nextTurn` requests in FIFO order without overlapping turns:
+/// multiple follow-up prompts queued while the first turn is held do not
 /// overlap the active turn and are delivered in strict FIFO order on the next step.
 #[tokio::test]
 async fn follow_up_fifo_order_without_overlapping_turns() {
@@ -409,8 +407,8 @@ async fn follow_up_fifo_order_without_overlapping_turns() {
     .await
 }
 
-/// Kimi `loop.test.ts:2094-2152, 2266-2285`: aborting mid-stream preserves the streamed partial
-/// assistant text in history and the next prompt continues cleanly with valid request structure.
+/// Aborting mid-stream preserves the streamed partial assistant text in history and the next
+/// prompt continues cleanly with valid request structure.
 #[tokio::test]
 async fn post_abort_mid_stream_preserves_partial_and_continues_cleanly() {
     local(async {
@@ -462,8 +460,8 @@ async fn post_abort_mid_stream_preserves_partial_and_continues_cleanly() {
     .await
 }
 
-/// Kimi `loop.test.ts:2449-2523` (`does not duplicate recorded content when cancelled during
-/// tool execution`): aborting during step-2 tool execution records every tool result once
+/// Does not duplicate recorded content when cancelled during tool execution:
+/// aborting during step-2 tool execution records every tool result once
 /// without duplicating messages, and both the next prompt and session resume remain valid.
 #[tokio::test]
 async fn post_abort_during_tool_execution_records_results_once_and_resumes_cleanly() {
@@ -557,8 +555,8 @@ async fn post_abort_during_tool_execution_records_results_once_and_resumes_clean
     .await
 }
 
-/// Kimi `loop.test.ts:414-460`: when a request emits partial text and then hits a terminal
-/// stream cut (`max_retries = 0`), the turn fails without retrying and the next prompt still
+/// When a request emits partial text and then hits a terminal stream cut (`max_retries = 0`),
+/// the turn fails without retrying and the next prompt still
 /// sends valid request history.
 #[tokio::test]
 async fn partial_output_then_stream_error_with_no_retry_keeps_history_valid_for_next_turn() {
@@ -587,8 +585,7 @@ async fn partial_output_then_stream_error_with_no_retry_keeps_history_valid_for_
     .await
 }
 
-/// Kimi `app/llmProtocol/errors.test.ts:464-478` (`parseRetryAfterMs`): `Retry-After: 0`
-/// is honored as a `0ms` delay instead of falling back to `retry_base_ms`.
+/// `Retry-After: 0` is honored as a `0ms` delay instead of falling back to `retry_base_ms`.
 #[tokio::test]
 async fn retry_after_zero_seconds_retries_without_exponential_backoff() {
     local(async {
@@ -620,7 +617,7 @@ async fn retry_after_zero_seconds_retries_without_exponential_backoff() {
     .await
 }
 
-/// Kimi `app/llmProtocol/errors.test.ts:469-478`: a past HTTP-date `Retry-After` clamps to `0ms`,
+/// A past HTTP-date `Retry-After` clamps to `0ms`,
 /// whereas a non-numeric/invalid `Retry-After` header falls back to exponential backoff.
 #[tokio::test]
 async fn retry_after_past_http_date_and_invalid_header_edge_cases() {
@@ -665,7 +662,7 @@ async fn retry_after_past_http_date_and_invalid_header_edge_cases() {
     .await
 }
 
-/// Kimi `loop.test.ts:1053-1092`: when a tool returns `terminate = true`, the agent loop
+/// When a tool returns `terminate = true`, the agent loop
 /// commits the tool result and stops the turn without issuing another LLM request.
 #[tokio::test]
 async fn tool_stopping_turn_with_terminate_skips_further_steps() {
@@ -706,7 +703,7 @@ async fn tool_stopping_turn_with_terminate_skips_further_steps() {
     .await
 }
 
-/// Kimi `loop.test.ts:462-480`: cancelling a turn during retry backoff aborts immediately
+/// Cancelling a turn during retry backoff aborts immediately
 /// without sleeping the remaining backoff or sending a second request.
 #[tokio::test]
 async fn abort_during_retry_backoff_cancels_immediately_without_second_request() {

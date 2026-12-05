@@ -20,12 +20,227 @@ end
 
 local OVERFLOW = require("mare_lib.context_overflow")
 
+-- Total per-stream budget for signature-only replay blocks across SSE events;
+-- per-line / per-event SSE caps alone do not bound many small signature-only events.
+local MAX_SIGNATURE_ONLY_BLOCKS = 256
+local MAX_SIGNATURE_ONLY_BYTES = 1024 * 1024
+
+local GOOGLE_LONG_DELAY_MS = 5 * 60 * 1000
+
+local GOOGLE_LONG_QUOTA_WORDS = {
+	"perday",
+	"per_day",
+	"per day",
+	"daily",
+	"perhour",
+	"per_hour",
+	"per hour",
+	"hourly",
+	"perweek",
+	"per_week",
+	"per week",
+	"weekly",
+	"permonth",
+	"per_month",
+	"per month",
+	"monthly",
+	"billing",
+	"spending",
+	"spend_limit",
+	"budget",
+	"credit",
+	"balance",
+}
+
+local GOOGLE_SHORT_QUOTA_WORDS = {
+	"perminute",
+	"per_minute",
+	"per minute",
+	"persecond",
+	"per_second",
+	"per second",
+	"per100seconds",
+	"per_100_seconds",
+}
+
+local function has_any_word(s, words)
+	for _, w in ipairs(words) do
+		if s:find(w, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function ends_with(s, suffix)
+	return type(s) == "string" and #s >= #suffix and s:sub(-#suffix) == suffix
+end
+
+-- Parse Google protobuf JSON Duration strings (e.g. "0.05s", "34.074824224s", "500ms") into ms.
+local function parse_google_duration_ms(raw)
+	if type(raw) ~= "string" then
+		return nil
+	end
+	local s = raw:match("^%s*(.-)%s*$")
+	if not s or s == "" then
+		return nil
+	end
+	local ms_str = s:match("^(%d+%.?%d*)ms$") or s:match("^(%.%d+)ms$")
+	if ms_str then
+		local v = tonumber(ms_str)
+		if v and v >= 0 and v < math.huge then
+			return v == 0 and 0 or math.ceil(v - 1e-9)
+		end
+		return nil
+	end
+	local sec_str = s:match("^(%d+%.?%d*)s$") or s:match("^(%.%d+)s$")
+	if sec_str then
+		local v = tonumber(sec_str)
+		if v and v >= 0 and v < math.huge then
+			return v == 0 and 0 or math.ceil(v * 1000 - 1e-9)
+		end
+		return nil
+	end
+	return nil
+end
+
+local function google_error_details(api_err, body)
+	if type(api_err) == "table" and type(api_err.details) == "table" then
+		return api_err.details
+	end
+	if type(body) == "table" then
+		if type(body.error) == "table" and type(body.error.details) == "table" then
+			return body.error.details
+		elseif
+			type(body[1]) == "table"
+			and type(body[1].error) == "table"
+			and type(body[1].error.details) == "table"
+		then
+			return body[1].error.details
+		end
+	end
+	return nil
+end
+
+-- Interpret Google RPC structured details (`ErrorInfo`, `QuotaFailure`, `RetryInfo`) so
+-- short-window per-minute throttles retry with the server's `retryDelay` while account,
+-- zero-entitlement, and daily/long-window exhaustions stay terminal `quota`.
+local function google_error_map(raw, api_err, body)
+	local details = google_error_details(api_err, body)
+	if type(details) ~= "table" or #details == 0 then
+		return nil
+	end
+
+	local retry_ms
+	for _, detail in ipairs(details) do
+		if type(detail) == "table" and ends_with(detail["@type"], "google.rpc.RetryInfo") then
+			local ms = parse_google_duration_ms(detail.retryDelay)
+			if ms ~= nil and (retry_ms == nil or ms > retry_ms) then
+				retry_ms = ms
+			end
+		end
+	end
+
+	local api_type = string.upper(tostring(raw.api_type or raw.type or ""))
+	local is_resource_exhausted = raw.status == 429 or api_type == "RESOURCE_EXHAUSTED"
+	if not is_resource_exhausted then
+		if retry_ms ~= nil then
+			return { retry_after_ms = retry_ms }
+		end
+		return nil
+	end
+
+	-- 1. `ErrorInfo`: terminal quota/capacity reasons win immediately; generic `RATE_LIMIT_EXCEEDED`
+	-- is held until `QuotaFailure` is checked so a co-reported daily or zero-allowance cap wins.
+	local saw_rate_limit_info = false
+	for _, detail in ipairs(details) do
+		if type(detail) == "table" and ends_with(detail["@type"], "google.rpc.ErrorInfo") then
+			local reason = type(detail.reason) == "string" and string.upper(detail.reason:match("^%s*(.-)%s*$") or "")
+				or ""
+			if
+				reason == "QUOTA_EXHAUSTED"
+				or reason == "INSUFFICIENT_G1_CREDITS_BALANCE"
+				or reason == "BILLING_DISABLED"
+			then
+				return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+			elseif reason == "MODEL_CAPACITY_EXHAUSTED" or reason == "MODEL_CAPACITY_EXCEEDED" then
+				return { kind = "overloaded", retryable = true, retry_after_ms = retry_ms }
+			elseif reason == "RATE_LIMIT_EXCEEDED" then
+				saw_rate_limit_info = true
+			end
+		end
+	end
+
+	-- 2. `QuotaFailure`: scan all violations before returning a short-window verdict so any
+	-- zero-entitlement (`quotaValue == 0`) or daily/long-window violation dominates.
+	local saw_quota_failure = false
+	local saw_short_window = false
+	for _, detail in ipairs(details) do
+		if
+			type(detail) == "table"
+			and ends_with(detail["@type"], "google.rpc.QuotaFailure")
+			and type(detail.violations) == "table"
+		then
+			saw_quota_failure = true
+			for _, v in ipairs(detail.violations) do
+				if type(v) == "table" then
+					if v.quotaValue ~= nil then
+						local qv = tonumber(v.quotaValue)
+						if qv ~= nil and qv == 0 then
+							return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+						end
+					end
+					local combined = string.lower(table.concat({
+						type(v.quotaId) == "string" and v.quotaId or "",
+						type(v.quotaMetric) == "string" and v.quotaMetric or "",
+						type(v.description) == "string" and v.description or "",
+					}, " "))
+					if has_any_word(combined, GOOGLE_LONG_QUOTA_WORDS) then
+						return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+					end
+					if has_any_word(combined, GOOGLE_SHORT_QUOTA_WORDS) then
+						saw_short_window = true
+					end
+				end
+			end
+		end
+	end
+
+	-- Explicit structured short-window `QuotaFailure` / `ErrorInfo(RATE_LIMIT_EXCEEDED)` takes
+	-- precedence over generic "check your plan and billing details" prose.
+	if saw_short_window or saw_rate_limit_info then
+		if retry_ms ~= nil and retry_ms >= GOOGLE_LONG_DELAY_MS then
+			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+		end
+		return { kind = "rate_limit", retryable = true, retry_after_ms = retry_ms }
+	end
+
+	-- 3. Standalone `RetryInfo` without `ErrorInfo`/`QuotaFailure`: short delays are throttles
+	-- unless prose indicates billing/plan/long-window exhaustion.
+	if not saw_quota_failure and retry_ms ~= nil then
+		local msg_l = string.lower(tostring(raw.raw_message or raw.message or ""))
+		if has_any_word(msg_l, GOOGLE_LONG_QUOTA_WORDS) or msg_l:find("check your plan", 1, true) ~= nil then
+			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+		end
+		if retry_ms >= GOOGLE_LONG_DELAY_MS then
+			return { kind = "quota", retryable = false, retry_after_ms = retry_ms }
+		end
+		return { kind = "rate_limit", retryable = true, retry_after_ms = retry_ms }
+	end
+
+	if retry_ms ~= nil then
+		return { retry_after_ms = retry_ms }
+	end
+	return nil
+end
+
 M.IMAGE_LIMIT = IMAGE_LIMIT
 M.OVERFLOW = OVERFLOW
 M.ERRORS = {
 	codes = { RESOURCE_EXHAUSTED = "rate_limit" },
 	overflow = OVERFLOW,
 	image_limit = IMAGE_LIMIT,
+	map = google_error_map,
 }
 
 local function gemini_major_version(model_id)
@@ -33,7 +248,7 @@ local function gemini_major_version(model_id)
 		return nil
 	end
 	local lower = string.lower(model_id)
-	local major = lower:match("^gemini%-live%-(%d+)") or lower:match("^gemini%-(%d+)")
+	local major = lower:match("gemini%-live%-(%d+)") or lower:match("gemini%-(%d+)")
 	return major and tonumber(major) or nil
 end
 
@@ -341,8 +556,38 @@ local function parse_json_path(raw_path)
 	return #segments > 0 and segments or nil, is_array_term
 end
 
---- Apply Gemini 3 streaming `partialArgs` into `target` table. Returns an error string if invalid.
-local function apply_partial_args(target, partial_args, lossless_partial_args, incomplete_paths)
+local function malformed_partial_args(path, detail)
+	error({
+		message = ("Google: malformed partialArgs at %s: %s"):format(tostring(path or "<missing>"), detail),
+		kind = "malformed_response",
+	}, 0)
+end
+
+local function check_partial_container(tbl, next_seg, path)
+	if type(tbl) ~= "table" then
+		malformed_partial_args(path, "conflicting non-container intermediate value")
+	end
+	local is_arr = mare.json.is_array(tbl)
+	if type(next_seg) == "number" and not is_arr then
+		malformed_partial_args(path, "expected array container")
+	end
+	if type(next_seg) == "string" and is_arr then
+		malformed_partial_args(path, "expected object container")
+	end
+end
+
+local function clear_string_chunk(string_chunks, tbl, key)
+	local by_tbl = string_chunks and string_chunks[tbl]
+	local entry = by_tbl and by_tbl[key]
+	if entry then
+		entry.chunks = nil
+		by_tbl[key] = nil
+	end
+end
+
+--- Apply Gemini 3 streaming `partialArgs` into `target` table. Returns an error string if invalid,
+--- or raises `malformed_response` on conflicting intermediate structures.
+local function apply_partial_args(target, partial_args, lossless_partial_args, incomplete_paths, string_chunks)
 	local json_null = mare.json and mare.json.null
 	for i, arg in ipairs(partial_args) do
 		if type(arg) ~= "table" then
@@ -363,30 +608,73 @@ local function apply_partial_args(target, partial_args, lossless_partial_args, i
 		local cur = target
 		for s = 1, #segments - 1 do
 			local seg = segments[s]
+			check_partial_container(cur, seg, arg.jsonPath)
 			local key = type(seg) == "number" and (seg + 1) or seg
 			local next_seg = segments[s + 1]
-			if cur[key] == nil or cur[key] == json_null then
+			local existing_mid = cur[key]
+			if existing_mid == nil or existing_mid == json_null then
+				clear_string_chunk(string_chunks, cur, key)
 				cur[key] = type(next_seg) == "number" and mare.json.array() or {}
+			else
+				check_partial_container(existing_mid, next_seg, arg.jsonPath)
 			end
 			cur = cur[key]
 		end
 		local leaf = segments[#segments]
+		check_partial_container(cur, leaf, arg.jsonPath)
 		local leaf_key = type(leaf) == "number" and (leaf + 1) or leaf
 		local existing = cur[leaf_key]
 		if arg.stringValue ~= nil then
-			if type(existing) == "string" then
-				cur[leaf_key] = existing .. arg.stringValue
+			if type(existing) == "table" then
+				malformed_partial_args(arg.jsonPath, "cannot assign string into container")
+			end
+			local by_tbl = string_chunks and string_chunks[cur]
+			local entry = by_tbl and by_tbl[leaf_key]
+			if entry and entry.chunks then
+				entry.chunks[#entry.chunks + 1] = arg.stringValue
+			elseif type(existing) == "string" then
+				if string_chunks then
+					if not by_tbl then
+						by_tbl = {}
+						string_chunks[cur] = by_tbl
+					end
+					local rec = { tbl = cur, key = leaf_key, chunks = { existing, arg.stringValue } }
+					by_tbl[leaf_key] = rec
+					string_chunks.pending[#string_chunks.pending + 1] = rec
+				else
+					cur[leaf_key] = existing .. arg.stringValue
+				end
 			else
 				cur[leaf_key] = arg.stringValue
 			end
 		elseif arg.numberValue ~= nil then
+			if type(existing) == "table" then
+				malformed_partial_args(arg.jsonPath, "cannot assign number into container")
+			end
+			clear_string_chunk(string_chunks, cur, leaf_key)
 			cur[leaf_key] = larg and larg.numberValue or arg.numberValue
 		elseif arg.boolValue ~= nil then
+			if type(existing) == "table" then
+				malformed_partial_args(arg.jsonPath, "cannot assign boolean into container")
+			end
+			clear_string_chunk(string_chunks, cur, leaf_key)
 			cur[leaf_key] = arg.boolValue
 		elseif arg.nullValue ~= nil or (larg and larg.nullValue ~= nil) then
+			if type(existing) == "table" then
+				malformed_partial_args(arg.jsonPath, "cannot assign null into container")
+			end
+			clear_string_chunk(string_chunks, cur, leaf_key)
 			cur[leaf_key] = json_null
-		elseif existing == nil and arg.willContinue ~= true then
-			cur[leaf_key] = is_array_term and mare.json.array() or {}
+		else
+			if existing ~= nil and existing ~= json_null and type(existing) ~= "table" then
+				malformed_partial_args(arg.jsonPath, "cannot replace scalar with container")
+			end
+			if type(existing) == "table" and is_array_term ~= mare.json.is_array(existing) then
+				malformed_partial_args(arg.jsonPath, "conflicting container type")
+			end
+			if existing == nil and arg.willContinue ~= true then
+				cur[leaf_key] = is_array_term and mare.json.array() or {}
+			end
 		end
 	end
 	return nil
@@ -399,6 +687,8 @@ function M.new_parser(sink, on_error)
 	local P = { content = {}, usage = nil, finish = nil, ids = {}, active_tool = nil }
 	local current_record_id = nil
 	local parser_call_seq = 0
+	local signature_only_blocks = 0
+	local signature_only_bytes = 0
 
 	local function finalize_active_tool(from_end)
 		local tc = P.active_tool
@@ -406,6 +696,13 @@ function M.new_parser(sink, on_error)
 			return
 		end
 		P.active_tool = nil
+		if tc.string_chunks then
+			for _, entry in ipairs(tc.string_chunks.pending) do
+				if entry.chunks then
+					entry.tbl[entry.key] = table.concat(entry.chunks)
+				end
+			end
+		end
 		local perr = tc.parse_error
 		if not perr and (next(tc.incomplete_paths) ~= nil or (from_end and tc.incomplete_call)) then
 			perr = "incomplete streaming functionCall (willContinue=true)"
@@ -468,12 +765,7 @@ function M.new_parser(sink, on_error)
 		return b
 	end
 
-	function P.feed(ev)
-		local data = ev.data or ""
-		if not data:match("%S") then
-			return
-		end
-		local d = mare.json.decode(data)
+	local function feed_chunk(d, get_lossless)
 		if type(d) ~= "table" then
 			error({ message = "Google: malformed stream event", kind = "malformed_response" })
 		end
@@ -497,7 +789,7 @@ function M.new_parser(sink, on_error)
 					-- Text-only chunks do not need a second parse. Decode only chunks that
 					-- actually carry tool arguments, retaining null and empty containers.
 					if not lossless_parts then
-						local lossless = mare.json.decode_lossless(data)
+						local lossless = get_lossless()
 						local candidate = lossless.candidates[1]
 						lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
 					end
@@ -520,6 +812,7 @@ function M.new_parser(sink, on_error)
 								signature = part.thoughtSignature,
 								incomplete_call = fc.willContinue == true,
 								incomplete_paths = {},
+								string_chunks = { pending = {} },
 							}
 						end
 						if P.active_tool and type(fc.partialArgs) == "table" then
@@ -530,7 +823,8 @@ function M.new_parser(sink, on_error)
 								P.active_tool.args,
 								fc.partialArgs,
 								lfc and lfc.partialArgs,
-								P.active_tool.incomplete_paths
+								P.active_tool.incomplete_paths,
+								P.active_tool.string_chunks
 							)
 							if perr and not P.active_tool.parse_error then
 								P.active_tool.parse_error = perr
@@ -578,6 +872,17 @@ function M.new_parser(sink, on_error)
 					end
 				elseif type(part.thoughtSignature) == "string" and part.thoughtSignature ~= "" then
 					if is_signature_only_part(part) then
+						signature_only_blocks = signature_only_blocks + 1
+						signature_only_bytes = signature_only_bytes + #part.thoughtSignature
+						if
+							signature_only_blocks > MAX_SIGNATURE_ONLY_BLOCKS
+							or signature_only_bytes > MAX_SIGNATURE_ONLY_BYTES
+						then
+							error({
+								message = "Google: signature-only replay blocks exceeded stream budget",
+								kind = "malformed_response",
+							}, 0)
+						end
 						-- Replay-only signed part without any other payload: store as an invisible
 						-- `reasoning` block with `signature_only = true` metadata so shared stream
 						-- visibility still treats signature-only STOP responses as empty output.
@@ -597,7 +902,7 @@ function M.new_parser(sink, on_error)
 						-- preserve the full lossless part payload in a wire-scoped extension block
 						-- so same-model replay retains both the payload and its thoughtSignature.
 						if not lossless_parts then
-							local lossless = mare.json.decode_lossless(data)
+							local lossless = get_lossless()
 							local candidate = lossless.candidates[1]
 							lossless_parts = type(candidate.content) == "table" and candidate.content.parts or {}
 						end
@@ -637,6 +942,51 @@ function M.new_parser(sink, on_error)
 				cache_write = 0,
 				reasoning = tonumber(u.thoughtsTokenCount),
 			}
+		end
+	end
+
+	function P.feed(ev)
+		local data = ev.data or ""
+		if not data:match("%S") then
+			return
+		end
+		local d = stream.consume_event_data(ev, data)
+		feed_chunk(d, function()
+			return mare.json.decode_lossless(data)
+		end)
+	end
+
+	function P.feed_body(text)
+		local raw = text or ""
+		local ok, j = pcall(mare.json.decode, raw)
+		if not ok or type(j) ~= "table" then
+			error({ message = "Google: response is neither SSE nor JSON", kind = "malformed_response" }, 0)
+		end
+		local is_array = mare.json.is_array(j)
+		local lossless_body
+		local function ensure_lossless()
+			if not lossless_body then
+				lossless_body = mare.json.decode_lossless(raw)
+			end
+			return lossless_body
+		end
+		local function get_lossless(idx)
+			return function()
+				local jl = ensure_lossless()
+				return is_array and jl[idx] or jl
+			end
+		end
+		if is_array and raw:find("null", 1, true) then
+			local jl = ensure_lossless()
+			for idx = 1, #jl do
+				feed_chunk(type(jl[idx]) == "table" and j[idx] or nil, get_lossless(idx))
+			end
+		elseif is_array then
+			for idx, chunk in ipairs(j) do
+				feed_chunk(chunk, get_lossless(idx))
+			end
+		else
+			feed_chunk(j, get_lossless(1))
 		end
 	end
 

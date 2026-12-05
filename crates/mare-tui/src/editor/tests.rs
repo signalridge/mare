@@ -72,13 +72,14 @@ fn history_signals() {
     let mut e = Editor::new();
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
     assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::HistoryNext);
-    // a typed (not recalled) draft: Up/Down move the cursor and never leave the draft
+    // a typed (not recalled) draft: Up moves through lines then to (0, 0), and enters history at (0, 0);
+    // Down stays within the draft.
     e.set_text("one\ntwo");
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
     assert_eq!(e.cursor(), (0, 3));
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
     assert_eq!(e.cursor(), (0, 0), "top row: Up jumps to the start");
-    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None, "draft gate: no history");
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev, "top-start boundary enters history");
     assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
     assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
     assert_eq!(e.cursor(), (1, 3), "bottom row: Down jumps to the end");
@@ -140,11 +141,13 @@ fn multiline_history_recall_gate() {
     assert_eq!(e.cursor(), (0, 0));
     // back at the start of the untouched entry: history again
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
-    // an edited entry is a draft: no history even at the edges
+    // an edited entry becomes a draft: Down stays at end, Up jumps to (0, 0) then enters history
     e.recall("abc", false);
     typ(&mut e, "d");
+    assert_eq!(e.handle_key(key(KeyCode::Down)), EditorAction::None);
     assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
-    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::None);
+    assert_eq!(e.cursor(), (0, 0));
+    assert_eq!(e.handle_key(key(KeyCode::Up)), EditorAction::HistoryPrev);
     assert_eq!(e.raw_text(), "abcd");
 }
 
@@ -426,6 +429,14 @@ fn tokens_for_completion() {
     assert_eq!(e.current_token(), None);
     typ(&mut e, "x\"y z");
     assert_eq!(e.current_token(), Some((27, "z".into())), "a quote inside a word is no reference");
+    // single-quoted reference (e.g. paths containing `"` completed with `@'...'`) also preserves spaces
+    e.clear();
+    typ(&mut e, "see @'dir \"dq\"/fi");
+    assert_eq!(e.current_token(), Some((4, "@'dir \"dq\"/fi".into())));
+    // escaped double quote inside `@"..."` also stays part of the unclosed token
+    e.clear();
+    typ(&mut e, "see @\"both \\\"q\\\" 's'/fi");
+    assert_eq!(e.current_token(), Some((4, "@\"both \\\"q\\\" 's'/fi".into())));
 }
 
 /// The input box draws with `theme.border` (`mare.o.border`); the default is the rounded box.
@@ -592,6 +603,15 @@ fn handle_key_and_default_text_keys_cover_all_legacy_branches() {
         assert_eq!(e.cursor().0, 0);
         assert_eq!(e.handle_key(ctrl('n')), EditorAction::None);
         assert_eq!(e.cursor().0, 1);
+
+        let mut wrap_ed = Editor::new();
+        wrap_ed.last_width.set(12);
+        typ(&mut wrap_ed, "first second third fourth");
+        assert!(wrap_ed.on_last_visual_row(), "caret at end sits on last visual row");
+        wrap_ed.handle_key(key(KeyCode::Up));
+        assert!(!wrap_ed.on_last_visual_row(), "after Up inside wrapped draft, caret is not on last visual row");
+        wrap_ed.handle_key(key(KeyCode::Down));
+        assert!(wrap_ed.on_last_visual_row(), "after Down inside wrapped draft, caret returns to last visual row");
     }
 
     // 5. Backspace / Shift+Backspace / Ctrl+H (including shell-mode step back) & word deletes
@@ -961,4 +981,78 @@ fn masked_render_preserves_cursor_and_scroll() {
     assert!(!plain.contains("secret"), "secret must be masked: {plain}");
     assert!(plain.contains("••••••••"), "mask bullets expected: {plain}");
     assert!(r.cursor.0 >= 1 && r.cursor.1 > 0);
+}
+
+#[test]
+fn repro_292_backspace_deletes_thai_nonspacing_mark_individually() {
+    let mut e = Editor::new();
+    e.insert_str("ที่");
+    assert_eq!(e.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "ที", "first Backspace after 'ที่' must delete only tone mark U+0E48");
+    assert_eq!(e.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "ท", "second Backspace must delete vowel mark U+0E35");
+    assert_eq!(e.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "", "third Backspace must delete base consonant U+0E17");
+
+    // Cursor navigation still steps over the entire grapheme cluster.
+    let mut nav = Editor::new();
+    nav.insert_str("ที่");
+    assert_eq!(nav.apply(TextOp::Left), EditorAction::None);
+    assert_eq!(nav.cursor(), (0, 0));
+
+    // Thai spacing vowel U+0E33 is not a nonspacing mark and follows mare's extended grapheme boundary.
+    let mut spacing = Editor::new();
+    spacing.insert_str("ซ้ำ");
+    assert_eq!(spacing.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(spacing.raw_text(), "");
+
+    // Non-Thai combining marks and ZWJ emoji clusters still delete as whole graphemes.
+    let mut latin = Editor::new();
+    latin.insert_str("e\u{301}");
+    assert_eq!(latin.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(latin.raw_text(), "");
+
+    let mut family = Editor::new();
+    family.insert_str("👨\u{200d}👩\u{200d}👧\u{200d}👦");
+    assert_eq!(family.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(family.raw_text(), "");
+
+    // Atomic attachment/paste tokens ending in Thai marks still delete atomically.
+    let mut tok = Editor::new();
+    tok.insert_str("before ");
+    tok.insert_token("ที่", "attachment-thai");
+    tok.insert_str(" after");
+    tok.set_cursor(0, "before ที่".len());
+    assert_eq!(tok.apply(TextOp::DeleteBack), EditorAction::Changed);
+    assert_eq!(tok.raw_text(), "before  after");
+    assert_eq!(tok.text_with_elements().1.len(), 0);
+}
+
+#[test]
+fn up_at_first_row_boundary_of_draft_enters_history() {
+    let mut e = Editor::new();
+    e.set_text("unsent draft");
+    e.set_cursor(0, 0);
+    assert_eq!(
+        e.handle_key(key(KeyCode::Up)),
+        EditorAction::HistoryPrev,
+        "Up at the top-start boundary of an unsent draft should enter prompt history"
+    );
+}
+
+#[test]
+fn undo_back_to_recalled_multiline_clears_recalled_marker_so_down_moves_cursor() {
+    let mut e = Editor::new();
+    e.recall("first\nsecond", true);
+    assert_eq!(e.cursor(), (0, 0));
+    typ(&mut e, "x");
+    assert_eq!(e.handle_key(ctrl('z')), EditorAction::Changed);
+    assert_eq!(e.raw_text(), "first\nsecond");
+    assert_eq!(e.cursor(), (0, 0));
+    assert_eq!(
+        e.handle_key(key(KeyCode::Down)),
+        EditorAction::None,
+        "Down after undo back to recalled text must move to row 1, not trap in HistoryNext"
+    );
+    assert_eq!(e.cursor(), (1, 0));
 }

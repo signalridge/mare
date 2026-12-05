@@ -54,7 +54,53 @@ fn lock_file_with_timeout(p: &Path, timeout: std::time::Duration) -> Result<std:
 }
 
 fn key(cwd: &Path) -> Result<String> {
-    Ok(mare_shared::paths::normalize_workspace_path(cwd)?.to_string_lossy().into_owned())
+    let norm = mare_shared::paths::normalize_workspace_path(cwd)?;
+    encode_os_key(&norm)
+}
+
+const UNIX_BYTES_PREFIX: &str = "os-bytes-v1:";
+const WINDOWS_UTF16_PREFIX: &str = "os-utf16-v1:";
+
+#[cfg(any(windows, test))]
+fn encode_utf16_units_lossless(units: &[u16]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(WINDOWS_UTF16_PREFIX.len() + units.len() * 4);
+    out.push_str(WINDOWS_UTF16_PREFIX);
+    for unit in units {
+        let _ = write!(&mut out, "{unit:04x}");
+    }
+    out
+}
+
+fn encode_os_key(path: &Path) -> Result<String> {
+    if let Some(s) = path.to_str()
+        && !s.starts_with(UNIX_BYTES_PREFIX)
+        && !s.starts_with(WINDOWS_UTF16_PREFIX)
+    {
+        return Ok(s.to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::fmt::Write as _;
+        use std::os::unix::ffi::OsStrExt as _;
+        let bytes = path.as_os_str().as_bytes();
+        let mut out = String::with_capacity(UNIX_BYTES_PREFIX.len() + bytes.len() * 2);
+        out.push_str(UNIX_BYTES_PREFIX);
+        for &b in bytes {
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        Ok(out)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+        Ok(encode_utf16_units_lossless(&units))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        anyhow::bail!("non-UTF-8 workspace trust path is not supported on this platform")
+    }
 }
 
 fn lookup_at(p: &Path, cwd: &Path) -> Result<Option<bool>> {
@@ -725,5 +771,64 @@ mod tests {
         assert!(protected.iter().any(|p| p.ends_with(".mare/plugins.json")), "{protected:?}");
         let summary = summarize(&proj);
         assert!(summary.iter().any(|(cat, n)| *cat == "plugins" && *n >= 1), "{summary:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_project_paths_preserve_distinct_trust_decisions() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let trust_path = tmp.path().join("trust.json");
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+
+        let dir_a = root.join(OsString::from_vec(b"proj-\x80".to_vec()));
+        let dir_b = root.join(OsString::from_vec(b"proj-\xff".to_vec()));
+        let dir_rep = root.join("proj-\u{FFFD}");
+
+        // Lossless key encoding must stay distinct across all Unix platforms (including filesystems
+        // such as macOS APFS that reject non-UTF-8 filenames with EILSEQ on disk).
+        let key_a = encode_os_key(&dir_a).unwrap();
+        let key_b = encode_os_key(&dir_b).unwrap();
+        let key_rep = encode_os_key(&dir_rep).unwrap();
+        assert!(key_a.starts_with(UNIX_BYTES_PREFIX));
+        assert!(key_b.starts_with(UNIX_BYTES_PREFIX));
+        assert_ne!(key_a, key_b);
+        assert_ne!(key_a, key_rep);
+        assert_ne!(key_b, key_rep);
+
+        match std::fs::create_dir_all(&dir_a) {
+            Ok(()) => {
+                std::fs::create_dir_all(&dir_b).unwrap();
+                std::fs::create_dir_all(&dir_rep).unwrap();
+
+                set_at(&trust_path, &dir_a, true).unwrap();
+                set_at(&trust_path, &dir_b, false).unwrap();
+
+                assert_eq!(lookup_at(&trust_path, &dir_a).unwrap(), Some(true));
+                assert_eq!(lookup_at(&trust_path, &dir_b).unwrap(), Some(false));
+                assert_eq!(lookup_at(&trust_path, &dir_rep).unwrap(), None);
+            }
+            // macOS APFS rejects non-UTF-8 filenames in VFS (EILSEQ = 92).
+            #[cfg(target_os = "macos")]
+            Err(err) if err.raw_os_error() == Some(92) => {}
+            Err(err) => panic!("failed to create non-UTF-8 test dir {}: {err}", dir_a.display()),
+        }
+    }
+
+    #[test]
+    fn windows_utf16_surrogate_trust_keys_are_distinct() {
+        let mut units_a: Vec<u16> = r"C:\proj-".encode_utf16().collect();
+        units_a.push(0xD800);
+        let mut units_b: Vec<u16> = r"C:\proj-".encode_utf16().collect();
+        units_b.push(0xD801);
+        let rep = "C:\\proj-\u{FFFD}".to_string();
+
+        let key_a = encode_utf16_units_lossless(&units_a);
+        let key_b = encode_utf16_units_lossless(&units_b);
+        assert!(key_a.starts_with(WINDOWS_UTF16_PREFIX));
+        assert_ne!(key_a, key_b);
+        assert_ne!(key_a, rep);
     }
 }

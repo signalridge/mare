@@ -20,9 +20,9 @@ use mare_tui::keys::key_to_string;
 use mare_tui::markdown::StreamingMarkdown;
 use mare_tui::render::{STATIC_FRAME, render_node};
 use mare_tui::term::Renderer;
-use mare_tui::term_input::{decode_events, is_dark};
 #[cfg(unix)]
-use mare_tui::term_input::{parse_osc11, strip_replies};
+use mare_tui::term_input::parse_osc11;
+use mare_tui::term_input::{decode_events, is_dark};
 
 mod constructor;
 mod editor_bridge;
@@ -62,7 +62,7 @@ const QUIT_WINDOW: Duration = Duration::from_secs(2);
 const QUIT_HINT: &str = "Press Ctrl+C again to exit";
 const STOP_HINT: &str = "stopping… (Ctrl+C again to force)";
 /// Wait this long after the last editor typing activity before popping an incoming approval modal
-/// (Codex `PROMPT_TYPING_IDLE_DELAY`).
+/// Typing idle threshold before resetting burst state.
 const PROMPT_TYPING_IDLE_DELAY: Duration = Duration::from_secs(1);
 
 enum AppMsg {
@@ -92,11 +92,25 @@ enum AppMsg {
         report_error: bool,
         result: std::result::Result<Option<ClipboardPaste>, String>,
     },
+    /// Settled outcome of a slash command submitted from the TUI (`sent_gen` tracks UI feedback).
+    CommandOutcome(u64, serde_json::Value),
 }
 
 /// Why startup was blocked, which decides what lifts the block: a `-c` / `--resume` that found
 /// no session lifts with a new or loaded session (`/new`, `/resume`), a failed trust / project
 /// configuration with a successful `/reload`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct TasksDockClipState {
+    pub(in crate::app) budget: Option<usize>,
+    pub(in crate::app) last_kept: usize,
+    pub(in crate::app) width: usize,
+    pub(in crate::app) height: usize,
+    pub(in crate::app) layout_mh: Option<usize>,
+    pub(in crate::app) below_hidden: bool,
+    pub(in crate::app) other_submitted: usize,
+    pub(in crate::app) other_priority_sig: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum KeyFocus {
     Editor,
@@ -119,6 +133,13 @@ pub(in crate::app) struct StatusSegment {
     pub(super) node: Node,
     pub(super) keep: bool,
     pub(super) has_anim: bool,
+}
+
+pub(in crate::app) struct KeyReopenSelect {
+    pub(super) items: Vec<SelectItem>,
+    pub(super) selected: usize,
+    pub(super) tab: usize,
+    pub(super) filter: String,
 }
 
 struct App {
@@ -144,6 +165,12 @@ struct App {
     modal: Option<Modal>,
     /// modals under the current one (`?` help opened from a list returns to it)
     modal_stack: Vec<Modal>,
+    /// Approval modal temporarily hidden while inspecting the transcript (`<C-t>`),
+    /// restored with its reply channel, selection, and scroll state on transcript close.
+    suspended_approval: Option<Box<Modal>>,
+    /// Prior searchable `Modal::Select` closed via a custom action key (e.g. Ctrl+X / Ctrl+D),
+    /// preserved across confirmation dialogs so reopening retains item identity or visible position.
+    last_key_select: Option<KeyReopenSelect>,
     /// Last time the user typed, edited, submitted, or pasted into the main editor.
     last_editor_activity: Option<Instant>,
     /// True between emitting `input/queue-edit` and receiving the initial editor load from
@@ -185,6 +212,10 @@ struct App {
     deferred_clear: bool,
     /// Number of `UiCmd::Clear` commands processed by the app.
     clear_count: usize,
+    /// Number of `App::dispatch` (`Host::submit_draft`) tasks currently in flight.
+    dispatch_in_flight: std::rc::Rc<std::cell::Cell<usize>>,
+    /// Monotonic counter bumped when a UI command renders visible feedback (notice, block, modal, print).
+    ui_feedback_gen: u64,
     /// Monotonic generation bumped whenever the active modal changes (open, replace, close, pop).
     modal_generation: u64,
     /// Monotonic generation bumped whenever the main editor draft resets (submit, steer/follow-up,
@@ -243,12 +274,25 @@ struct App {
     select: SelectMode,
     /// validated stacked region layout (`ui.layout`)
     layout: mare_shared::layout::LayoutConfig,
-    /// cumulative terminal capability replies (startup probe + late in-band replies)
+    /// Post-clip row budget published to `tasks` dock so Lua reachability mirrors rendered rows.
+    tasks_dock_clip: Option<TasksDockClipState>,
+    /// cumulative terminal capability replies (startup probe + late in-band replies;
+    /// `probe_state.theme_dark` tracks authoritative DEC 2031 polarity when a mux owns it)
     probe_state: mare_tui::term_input::Probe,
+    /// latest valid TTY pixel-derived cell size (`TIOCGWINSZ` / `WindowResized`)
+    tty_cell_px: Option<(u32, u32)>,
+    /// latest valid `CSI 16t` cell pixel size reply
+    probed_cell_px: Option<(u32, u32)>,
     /// whether the terminal has answered our probe fence (DA1) at least once
     probe_complete: bool,
     /// whether we already triggered a one-shot in-band re-probe after a startup timeout
     late_reprobed: bool,
+    /// Coalesced follow-up OSC 11 query deadline after DEC 2031 theme-change notifications.
+    theme_osc11_due: Option<Instant>,
+    /// Periodic Windows Terminal / console appearance poll deadline (when DEC 2031 is absent).
+    win_appearance_due: Option<Instant>,
+    /// Last Windows console background RGB read via `winprobe::console_background`.
+    last_win_console_bg: Option<[u8; 3]>,
 }
 
 impl App {
@@ -257,6 +301,7 @@ impl App {
     }
 
     pub(in crate::app) fn sync_editor_state(&mut self) {
+        self.editor.sync_attachments(&self.attachments);
         let Some(synced) = self.editor.sync_state(&self.ui.editor_snapshot, self.last_editor_revision) else {
             let shell_level = self.ed().shell_level();
             self.completion.set_shell_level(shell_level);
@@ -265,6 +310,7 @@ impl App {
         self.completion.set_shell_level(synced.shell_level);
         if let Some(live) = synced.live_elements {
             self.attachments.retain(|(id, _, _)| live.contains(id));
+            self.editor.sync_attachments(&self.attachments);
             if synced.lua_text_changed {
                 self.prune_paste_queues();
                 self.history.reset();
@@ -420,6 +466,8 @@ impl App {
         if cw == 0 || ch == 0 {
             return false;
         }
+        self.tty_cell_px = Some((cw, ch));
+        self.probed_cell_px = None;
         self.probe_state.cell_px = Some((cw, ch));
         if let Some(obj) = self.ui.caps.write().unwrap().as_object_mut() {
             obj.insert("cell_px".into(), serde_json::json!([cw, ch]));
@@ -434,6 +482,26 @@ impl App {
         changed
     }
 
+    pub(in crate::app) fn requeue_dropped_replay(
+        &mut self,
+        dropped: Option<mare_tui::reflow::RebuildTrigger>,
+        now: Instant,
+    ) {
+        if let Some(trigger) = dropped {
+            self.reflow.requeue(trigger, now);
+        }
+    }
+
+    pub(in crate::app) fn erase_live_area(&mut self, now: Instant) {
+        let dropped = self.renderer.erase();
+        self.requeue_dropped_replay(dropped, now);
+    }
+
+    pub(in crate::app) fn invalidate_live_area(&mut self, now: Instant) {
+        let dropped = self.renderer.invalidate();
+        self.requeue_dropped_replay(dropped, now);
+    }
+
     /// Single entry point for terminal dimension updates (resize event, post-handoff sync).
     pub(in crate::app) fn apply_terminal_size(&mut self, cols: u16, rows: u16, now: Instant) {
         let lw = self.layout_width(cols);
@@ -444,9 +512,10 @@ impl App {
         if self.transcript.is_open() {
             self.renderer.width = cols as usize;
             self.renderer.height = (rows as usize).max(1);
-            self.renderer.invalidate();
+            self.invalidate_live_area(now);
         } else {
-            self.renderer.resize(cols as usize, rows as usize);
+            let dropped = self.renderer.stage_resize(cols as usize, rows as usize);
+            self.requeue_dropped_replay(dropped, now);
         }
         self.invalidate_cpr();
         self.sync_position_known();
@@ -457,7 +526,7 @@ impl App {
     /// Unified post-handoff terminal reacquisition (`SIGCONT` and external editor return).
     pub(in crate::app) fn reacquire_terminal(&mut self, now: Instant) {
         self.ui.focus_known.store(false, std::sync::atomic::Ordering::Relaxed);
-        self.renderer.invalidate();
+        self.invalidate_live_area(now);
         self.cpr_pending = false;
         self.cpr_stale_replies = 0;
         self.sync_position_known();
@@ -517,9 +586,45 @@ impl App {
         self.interrupted.is_some() && (self.working.is_some() || mare_binding::stopping::active())
     }
 
+    pub(in crate::app) fn bump_ui_feedback(&mut self) {
+        self.ui_feedback_gen = self.ui_feedback_gen.wrapping_add(1);
+    }
+
+    pub(in crate::app) fn handle_command_outcome(&mut self, sent_gen: u64, outcome: serde_json::Value) {
+        if self.ui_feedback_gen == sent_gen
+            && outcome.get("ok").and_then(|v| v.as_bool()) == Some(true)
+            && let Some(msg) = outcome.get("message").and_then(|v| v.as_str()).map(str::trim)
+            && !msg.is_empty()
+        {
+            self.push_notice((msg.to_string(), "info".to_string(), app_now()));
+        }
+    }
+
     fn dispatch(&mut self, text: String, images: Vec<serde_json::Value>, image_markers: Vec<serde_json::Value>) {
+        struct InFlightGuard(std::rc::Rc<std::cell::Cell<usize>>);
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                self.0.set(self.0.get().saturating_sub(1));
+            }
+        }
         let h = self.host.clone();
-        tokio::task::spawn_local(async move { h.submit_draft(&text, images, image_markers).await });
+        self.dispatch_in_flight.set(self.dispatch_in_flight.get() + 1);
+        let guard = InFlightGuard(self.dispatch_in_flight.clone());
+        let is_slash_cmd = text.trim_start().starts_with('/') && images.is_empty() && image_markers.is_empty();
+        if is_slash_cmd {
+            let tx = self.app_tx.clone();
+            let sent_gen = self.ui_feedback_gen;
+            tokio::task::spawn_local(async move {
+                let _guard = guard;
+                let outcome = h.submit_command(&text).await;
+                let _ = tx.send(AppMsg::CommandOutcome(sent_gen, outcome));
+            });
+        } else {
+            tokio::task::spawn_local(async move {
+                let _guard = guard;
+                h.submit_draft(&text, images, image_markers).await;
+            });
+        }
     }
 
     /// The width layout uses for a terminal `w` cells wide (the tmux / screen margin taken off).
@@ -544,10 +649,11 @@ impl App {
     }
 
     pub(in crate::app) fn delayed_prompt_deadline(&self, now: Instant) -> Option<Instant> {
-        if self.delayed_approvals.is_empty() || self.modal.is_some() {
+        if self.delayed_approvals.is_empty() || self.modal.is_some() || self.suspended_approval.is_some() {
             return None;
         }
-        Some(match self.prompt_delay_remaining(now) {
+        let needs_idle_delay = matches!(self.delayed_approvals.front(), Some(Modal::Select { approval: true, .. }));
+        Some(match needs_idle_delay.then(|| self.prompt_delay_remaining(now)).flatten() {
             Some(delay) => now + delay,
             None => now,
         })
@@ -555,6 +661,9 @@ impl App {
 
     pub(in crate::app) fn set_modal(&mut self, modal: Option<Modal>) {
         self.modal = modal;
+        if self.modal.is_some() {
+            self.blur_tasks_dock();
+        }
         self.modal_generation += 1;
         self.prune_paste_queues();
     }
@@ -585,10 +694,11 @@ impl App {
     }
 
     pub(in crate::app) fn maybe_show_delayed_prompts(&mut self, now: Instant) -> bool {
-        if self.delayed_approvals.is_empty() || self.modal.is_some() {
+        if self.delayed_approvals.is_empty() || self.modal.is_some() || self.suspended_approval.is_some() {
             return false;
         }
-        if self.prompt_delay_remaining(now).is_some() {
+        let needs_idle_delay = matches!(self.delayed_approvals.front(), Some(Modal::Select { approval: true, .. }));
+        if needs_idle_delay && self.prompt_delay_remaining(now).is_some() {
             return false;
         }
         let Some(modal) = self.delayed_approvals.pop_front() else {
@@ -598,10 +708,55 @@ impl App {
         true
     }
 
+    /// Suspend an active approval modal and open (or uncover) the transcript overlay so the user
+    /// can inspect conversation context without dropping or answering the pending approval.
+    pub(in crate::app) fn inspect_transcript_from_approval(&mut self) {
+        if !self.is_approval_modal() {
+            return;
+        }
+        if let Some(modal) = self.take_modal()
+            && let Some(prev) = self.suspended_approval.replace(Box::new(modal))
+        {
+            self.modal_stack.push(*prev);
+        }
+        if self.transcript.is_open() && !self.transcript.is_plugin_view() {
+            self.pending_prefix = None;
+            self.transcript.frame.clear();
+        } else {
+            if self.transcript.is_plugin_view() {
+                self.save_current_view_scroll();
+                self.transcript.clear_plugin_view();
+                *self.ui.transcript_title.write().unwrap() = None;
+                *self.ui.transcript_view_id.write().unwrap() = None;
+            }
+            self.transcript_overlay();
+        }
+    }
+
     pub(in crate::app) fn mark_modal_drawn(&mut self) {
+        if !self.modal_visible_in_current_view() {
+            return;
+        }
         if let Some(Modal::Select { drawn, .. }) = self.modal.as_mut() {
             *drawn = true;
         }
+    }
+
+    /// Whether the active modal should draw and receive input in the current view.
+    /// Child-originated approval dialogs only show in the parent main view or in the matching
+    /// child's `ui.transcript` view; when viewing another child or the parent transcript, they stay
+    /// hidden and non-interactive without cancelling.
+    pub(in crate::app) fn modal_visible_in_current_view(&self) -> bool {
+        let Some(modal) = &self.modal else {
+            return false;
+        };
+        let Some(owner) = modal.approval_subagent_id() else {
+            return true;
+        };
+        if !self.transcript.is_open() {
+            return true;
+        }
+        self.transcript.subagent_id.as_deref() == Some(owner)
     }
 
     pub(in crate::app) fn pop_modal_or_promote_delayed(&mut self) {

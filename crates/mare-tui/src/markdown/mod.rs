@@ -3,7 +3,7 @@
 //! Every element has a named theme style (`md.h1` … `md.link`) and its symbols come from
 //! [`Theme::md`]`.glyphs` (`mare.o.markdown.glyphs`), so both can be changed. Sources per element
 //! are in the table: headings without `#`;
-//! inline code on `code_bg` with padding (Crush); code blocks as a `code_bg` card with half-block
+//! inline code on `code_bg` with padding; code blocks as a `code_bg` card with half-block
 //! edges (render-markdown), never wrapped; rotating bullets (render-markdown) with hanging
 //! indents; quotes with only the bar colored; GitHub alerts (render-markdown);
 //! tables without an outer frame, degrading to key/value and then source.
@@ -41,7 +41,23 @@ const IMAGE_ROWS: usize = 16;
 /// they're never wrapped — the live area cuts them, scrollback lets the terminal wrap them).
 /// Footnote definitions are collected at the end of the document.
 pub fn render_markdown(src: &str, width: usize, theme: &Theme) -> Vec<Line> {
-    let (mut body, notes) = render_parts(src, width, theme);
+    render_markdown_with_doc_id(src, width, theme, next_md_doc_id())
+}
+
+/// Map `(block_id, path_hash)` deterministically into a non-zero block-scoped document ID in
+/// `[(1 << 30) | 1, (1 << 31) - 1]`, disjoint from [`next_md_doc_id`].
+pub fn doc_id_for_block(block_id: u64, path_hash: u64) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    (block_id, path_hash).hash(&mut h);
+    let low = (h.finish() as u32) & ((1 << 30) - 1);
+    (1 << 30) | low.max(1)
+}
+
+/// Like [`render_markdown`], using a caller-supplied document ID so cached or image-layout
+/// re-renders of the same document keep identical OSC 8 `id=` values.
+pub fn render_markdown_with_doc_id(src: &str, width: usize, theme: &Theme, link_doc_id: u32) -> Vec<Line> {
+    let (mut body, notes) = render_parts_with_link_ctx(src, width, theme, None, link_doc_id, 0);
     join_blocks(&mut body, notes);
     body
 }
@@ -51,16 +67,53 @@ type Ev<'a> = (Event<'a>, std::ops::Range<usize>);
 /// The body and the footnote definitions of `src`, rendered separately so a streaming message
 /// can keep its footnotes after the still-growing tail.
 fn render_parts(src: &str, width: usize, theme: &Theme) -> (Vec<Line>, Vec<Line>) {
-    render_parts_streaming(src, width, theme, None)
+    render_parts_with_link_ctx(src, width, theme, None, next_md_doc_id(), 0)
 }
 
-fn render_parts_streaming(
+pub(super) fn render_parts_with_link_ctx(
     src: &str,
     width: usize,
     theme: &Theme,
     highlight: Option<&mut super::highlight::StreamingHighlight>,
+    link_doc_id: u32,
+    link_base_offset: usize,
 ) -> (Vec<Line>, Vec<Line>) {
-    render_parts_presented(src, width, theme, highlight, &std::collections::BTreeMap::new(), 0)
+    render_parts_presented_ctx(
+        src,
+        width,
+        theme,
+        highlight,
+        &std::collections::BTreeMap::new(),
+        0,
+        link_doc_id,
+        link_base_offset,
+    )
+}
+
+pub(super) fn render_parts_with_trim(
+    src: &str,
+    width: usize,
+    theme: &Theme,
+    link_doc_id: u32,
+    link_base_offset: usize,
+    strip_lead_space: bool,
+) -> (Vec<Line>, Vec<Line>) {
+    if !strip_lead_space {
+        return render_parts_with_link_ctx(src, width, theme, None, link_doc_id, link_base_offset);
+    }
+    let width = width.max(4);
+    let events: Vec<_> = Parser::new_ext(src, options()).into_offset_iter().collect();
+    let empty_blocks = std::collections::BTreeMap::new();
+    let mut r = Renderer::new(width, theme, src, None);
+    r.presentations = empty_blocks;
+    r.link_doc_id = link_doc_id;
+    r.link_base_offset = link_base_offset;
+    r.strip_lead_space = true;
+    for (ev, range) in events {
+        r.range = range;
+        r.event(ev);
+    }
+    (r.finish(), Vec::new())
 }
 
 /// Render cached, pure-node presentations in the original parser context (lists and quotes
@@ -72,18 +125,34 @@ pub fn render_presented(
     blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
     frame: usize,
 ) -> Vec<Line> {
-    let (mut body, notes) = render_parts_presented(src, width, theme, None, blocks, frame);
+    render_presented_with_doc_id(src, width, theme, blocks, frame, next_md_doc_id())
+}
+
+/// Like [`render_presented`], binding a caller-supplied document ID for OSC 8 hyperlink
+/// stability across frame redraws.
+pub fn render_presented_with_doc_id(
+    src: &str,
+    width: usize,
+    theme: &Theme,
+    blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
+    frame: usize,
+    link_doc_id: u32,
+) -> Vec<Line> {
+    let (mut body, notes) = render_parts_presented_ctx(src, width, theme, None, blocks, frame, link_doc_id, 0);
     join_blocks(&mut body, notes);
     body
 }
 
-fn render_parts_presented(
+#[allow(clippy::too_many_arguments)]
+fn render_parts_presented_ctx(
     src: &str,
     width: usize,
     theme: &Theme,
     mut highlight: Option<&mut super::highlight::StreamingHighlight>,
     blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
     frame: usize,
+    link_doc_id: u32,
+    link_base_offset: usize,
 ) -> (Vec<Line>, Vec<Line>) {
     let width = width.max(4);
     let events = loose_footnote_refs(Parser::new_ext(src, options()).into_offset_iter().collect());
@@ -100,12 +169,13 @@ fn render_parts_presented(
         }
         if into_notes { notes.push((ev, range)) } else { body.push((ev, range)) }
     }
-    let body = run(&body, width, theme, src, highlight.as_deref_mut(), blocks, frame);
+    let body = run(&body, width, theme, src, highlight.as_deref_mut(), blocks, frame, link_doc_id, link_base_offset);
     let _offset = crate::image::row_offset(if body.is_empty() { 0 } else { body.len() + 1 });
-    let notes = run(&notes, width, theme, src, highlight, blocks, frame);
+    let notes = run(&notes, width, theme, src, highlight, blocks, frame, link_doc_id, link_base_offset);
     (body, notes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     events: &[Ev],
     width: usize,
@@ -114,10 +184,14 @@ fn run(
     highlight: Option<&mut super::highlight::StreamingHighlight>,
     blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
     frame: usize,
+    link_doc_id: u32,
+    link_base_offset: usize,
 ) -> Vec<Line> {
     let mut r = Renderer::new(width, theme, src, highlight);
     r.presentations = blocks.clone();
     r.presentation_frame = frame;
+    r.link_doc_id = link_doc_id;
+    r.link_base_offset = link_base_offset;
     for i in 0..events.len() {
         let (ev, range) = events[i].clone();
         if let Event::Start(Tag::List(Some(_))) = &ev {
@@ -244,9 +318,15 @@ struct TableState {
 
 struct Link {
     url: String,
-    /// where the link text starts: (inline line index, span count)
-    text_start: (usize, usize),
+    /// where the link text starts: (inline line index, span index, byte offset in that span)
+    text_start: (usize, usize, usize),
     local: bool,
+}
+
+struct RemoteImage {
+    url: String,
+    text_start: (usize, usize, usize),
+    range_start: usize,
 }
 
 struct Renderer<'t> {
@@ -274,6 +354,10 @@ struct Renderer<'t> {
     links: Vec<Link>,
     /// a local Markdown image being shown: its path (alt text is not printed)
     image: Option<String>,
+    remote_images: Vec<Option<RemoteImage>>,
+    link_doc_id: u32,
+    link_base_offset: usize,
+    strip_lead_space: bool,
 }
 
 impl<'t> Renderer<'t> {
@@ -305,7 +389,47 @@ impl<'t> Renderer<'t> {
             table: None,
             links: Vec::new(),
             image: None,
+            remote_images: Vec::new(),
+            link_doc_id: 0,
+            link_base_offset: 0,
+            strip_lead_space: false,
         }
+    }
+
+    fn link_occ_at(&self, range_start: usize) -> u64 {
+        let off = (self.link_base_offset + range_start) as u64 + 1;
+        ((self.link_doc_id as u64) << 32) | off
+    }
+
+    fn inline_cursor(&self) -> (usize, usize, usize) {
+        let Some(last_line) = self.inline.last() else {
+            return (0, 0, 0);
+        };
+        let li = self.inline.len() - 1;
+        match last_line.spans.last() {
+            Some(last_span) => (li, last_line.spans.len() - 1, last_span.text.len()),
+            None => (li, 0, 0),
+        }
+    }
+
+    fn inline_text_since(&self, text_start: (usize, usize, usize)) -> String {
+        let (li, si, bi) = text_start;
+        let mut out = String::new();
+        for (i, l) in self.inline.iter().enumerate().skip(li) {
+            for (j, s) in l.spans.iter().enumerate() {
+                if i == li && j < si {
+                    continue;
+                }
+                if i == li && j == si {
+                    if let Some(tail) = s.text.get(bi..) {
+                        out.push_str(tail);
+                    }
+                } else {
+                    out.push_str(&s.text);
+                }
+            }
+        }
+        out
     }
 
     fn st(&self, name: &str) -> Style {
@@ -425,9 +549,18 @@ impl<'t> Renderer<'t> {
         }
         let lines = std::mem::take(&mut self.inline);
         let avail = self.avail();
-        for logical in lines {
-            for wrapped in wrap_line(&logical, avail) {
-                self.emit(wrapped, true);
+        for mut logical in lines {
+            if std::mem::take(&mut self.strip_lead_space)
+                && let Some(first) = logical.spans.first_mut()
+                && first.text.starts_with(' ')
+            {
+                first.text.remove(0);
+            }
+            expand_line_tabs(&mut logical);
+            let wrapped = super::render::cache::WRAP
+                .get_or_insert(super::render::cache::key(&logical, avail), || wrap_line(&logical, avail));
+            for line in wrapped {
+                self.emit(line, true);
             }
         }
     }
@@ -456,7 +589,7 @@ impl<'t> Renderer<'t> {
             Event::End(tag) => self.end(tag),
             Event::Text(t) => self.text(&t),
             Event::Code(t) | Event::InlineMath(t) => {
-                // no backticks; padding on both sides (Crush `styles.go:38-47`), plain spaces;
+                // no backticks; padding on both sides, plain spaces;
                 // `$…$` math is not rendered either: its source shows in the code style
                 let st = self.style().patch(self.st("md.code"));
                 if self.image.is_none() {
@@ -497,7 +630,7 @@ impl<'t> Renderer<'t> {
                 if let Some(f) = self.frames.iter_mut().rev().find(|f| f.is_item)
                     && !f.used
                 {
-                    // the checkbox takes the bullet's place (Crush)
+                    // the checkbox takes the bullet's place
                     let w = str_width(&glyph);
                     f.first = vec![Span::styled(glyph.clone(), st)];
                     f.rest = vec![Span::raw(" ".repeat(w))];
@@ -646,7 +779,7 @@ impl<'t> Renderer<'t> {
                 self.push_style(|s| s.patch(st).strike())
             }
             Tag::Link { dest_url, .. } => {
-                let pos = (self.inline.len(), self.inline.last().map_or(0, |l| l.spans.len()));
+                let pos = self.inline_cursor();
                 let local = is_local_path(&dest_url);
                 self.links.push(Link { url: dest_url.to_string(), text_start: pos, local });
                 let st = if local {
@@ -655,7 +788,7 @@ impl<'t> Renderer<'t> {
                     let mut st = self.st("md.link");
                     // OSC 8: the text is clickable where the terminal supports it
                     if self.theme.md.osc8 && !dest_url.starts_with('#') {
-                        st = st.link(&dest_url);
+                        st = st.link_occurrence(&dest_url, self.link_occ_at(self.range.start));
                     }
                     st
                 };
@@ -663,12 +796,40 @@ impl<'t> Renderer<'t> {
             }
             Tag::Image { dest_url, .. } => {
                 let url = dest_url.to_string();
-                if is_local_path(&url) && std::path::Path::new(&url).is_file() {
+                let use_local_image = if is_local_path(&url) {
+                    match super::image_header::lookup_nonblocking(&super::image::Source::Path(url.clone())) {
+                        super::image_header::Lookup::Ready(Some(_)) | super::image_header::Lookup::BudgetExceeded => {
+                            true
+                        }
+                        super::image_header::Lookup::Ready(None) => false,
+                        super::image_header::Lookup::Pending => {
+                            if super::image::protocol() == super::image::Protocol::None {
+                                super::image::note_pending_local_image();
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                } else {
+                    false
+                };
+                if use_local_image {
                     self.image = Some(url);
                 } else {
                     let st = self.st("md.image");
                     self.styles.push(st);
                     self.text("[image: ");
+                    if !is_local_path(&url) {
+                        let pos = self.inline_cursor();
+                        self.remote_images.push(Some(RemoteImage {
+                            url,
+                            text_start: pos,
+                            range_start: self.range.start,
+                        }));
+                    } else {
+                        self.remote_images.push(None);
+                    }
                 }
             }
             Tag::FootnoteDefinition(label) => {
@@ -760,6 +921,7 @@ impl<'t> Renderer<'t> {
                         cell.push(s);
                     }
                 }
+                expand_line_tabs(&mut cell);
                 if let Some(t) = &mut self.table {
                     t.cur.push(cell);
                 }
@@ -787,16 +949,7 @@ impl<'t> Renderer<'t> {
             TagEnd::Link => {
                 self.pop_style();
                 if let Some(link) = self.links.pop() {
-                    let text: String = self
-                        .inline
-                        .iter()
-                        .enumerate()
-                        .skip(link.text_start.0.saturating_sub(1))
-                        .flat_map(|(i, l)| {
-                            let skip = if i + 1 == link.text_start.0 { link.text_start.1 } else { 0 };
-                            l.spans.iter().skip(skip).map(|s| s.text.clone()).collect::<Vec<_>>()
-                        })
-                        .collect();
+                    let text = expand_tabs(&self.inline_text_since(link.text_start));
                     let url = link.url.trim_start_matches("mailto:");
                     // without OSC 8 the URL follows the text, dim; the same text and URL once
                     let osc8 = self.theme.md.osc8 && mare_shared::ansi::valid_link(url) && !link.local;
@@ -820,6 +973,21 @@ impl<'t> Renderer<'t> {
                         self.emit(l, true);
                     }
                 } else {
+                    if let Some(Some(img)) = self.remote_images.pop() {
+                        let alt = self.inline_text_since(img.text_start);
+                        if alt.trim().is_empty() && !img.url.is_empty() {
+                            let safe_dest = sanitize(&img.url).replace('\n', " ");
+                            if self.theme.md.osc8 && mare_shared::ansi::valid_link(&img.url) {
+                                let link_st =
+                                    self.st("md.link").link_occurrence(&img.url, self.link_occ_at(img.range_start));
+                                self.push_style(|s| s.patch(link_st));
+                                self.text(&safe_dest);
+                                self.pop_style();
+                            } else {
+                                self.text(&safe_dest);
+                            }
+                        }
+                    }
                     self.text("]");
                     self.pop_style();
                 }

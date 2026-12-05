@@ -79,7 +79,7 @@ async fn logout_removes_every_credential_of_the_provider_and_revokes_the_token()
     .await
 }
 
-/// A revoke that fails doesn't keep the login (best effort, Codex revoke.rs).
+/// A revoke that fails doesn't keep the login (best effort).
 #[tokio::test]
 async fn a_failed_revoke_still_logs_out() {
     local(async {
@@ -136,7 +136,7 @@ async fn logout_without_a_provider_opens_a_picker_of_the_logged_in_ones() {
     .await
 }
 
-/// Device-code login (Codex device_code_auth.rs): user code, a pending poll, then the code
+/// Device-code login: user code, a pending poll, then the code
 /// exchange with the device redirect URI; the login is stored with the account and e-mail.
 #[tokio::test]
 async fn device_code_login_polls_until_approved_and_stores_the_login() {
@@ -548,19 +548,24 @@ async fn login_subcommands() {
         }
         drop(sin);
         let o = wait_output_timeout(child, DEFAULT_CMD_TIMEOUT);
-        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
     };
-    let (code, out) = run(&["login", "anthropic", "--with-api-key"], Some("sk-ant-cli-0123456789\n"));
-    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = run(&["login", "anthropic", "--with-api-key"], Some("sk-ant-cli-0123456789\n"));
+    assert_eq!(code, 0, "{out}\n{err}");
     let auth = std::fs::read_to_string(env.config_dir().join("auth.json")).unwrap();
     assert!(auth.contains("sk-ant-cli-0123456789"));
-    let (code, out) = run(&["login", "status"], None);
-    assert_eq!(code, 0);
+    let (code, out, err) = run(&["login", "status"], None);
+    assert_eq!(code, 0, "{err}");
     assert!(out.contains("anthropic: API key (sk-…6789, auth.json)"), "{out}");
-    let (code, out) = run(&["login", "anthropic"], None);
-    assert_eq!(code, 2, "an API key never comes from a visible prompt: {out}");
-    let (code, out) = run(&["logout"], None);
-    assert_eq!(code, 0, "{out}");
+    let (code, _out, err) = run(&["login", "anthropic"], None);
+    assert_eq!(code, 2, "an API key never comes from a visible prompt: {err}");
+    assert!(err.contains("ANTHROPIC") || err.contains("printenv"), "{err}");
+    let (code, out, err) = run(&["logout"], None);
+    assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("logged out of anthropic"), "{out}");
     assert!(!std::fs::read_to_string(env.config_dir().join("auth.json")).unwrap().contains("sk-ant"));
     assert_registered(env.home.path());
@@ -601,29 +606,42 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let o = c.run_output();
-        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
     };
-    let (code, out) = run(&["login", "acme"]);
-    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = run(&["login", "acme"]);
+    assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("acme-method=auto"), "expected method=auto from oauth_key declaration, got: {out}");
-    let (code, out) = run(&["login", "acme", "--oauth"]);
-    assert_eq!(code, 0, "{out}");
+    let (code, out, err) = run(&["login", "acme", "--oauth"]);
+    assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("acme-method=oauth"), "expected method=oauth from --oauth, got: {out}");
-    let (code, out) = run(&["login"]);
-    assert_eq!(code, 2, "bare non-TTY `mare login` without default model must exit 2: {out}");
+    let (code, out, err) = run(&["login"]);
+    assert_eq!(code, 2, "bare non-TTY `mare login` without default model must exit 2: stdout={out}\nstderr={err}");
     assert!(
-        out.contains("acme") && out.contains("openai") && out.contains("anthropic"),
-        "expected login-capable providers list, got: {out}"
+        err.contains("acme") && err.contains("openai") && err.contains("anthropic"),
+        "expected login-capable providers list on stderr, got: stdout={out}\nstderr={err}"
     );
-    assert!(!out.contains("acme-method="), "bare `mare login` must not invoke a provider before resolution: {out}");
-    let (code, out) = run(&["login", "anthropic", "--device-auth"]);
-    assert_eq!(code, 2, "unsupported method --device-auth on anthropic must exit 2 before login: {out}");
-    assert!(out.contains("supported") && out.contains("api_key"), "expected supported methods in error: {out}");
-    let (code, out) = run(&["login", "anthropic", "--oauth"]);
-    assert_eq!(code, 2, "unsupported method --oauth on anthropic must exit 2 before login: {out}");
-    assert!(out.contains("supported") && out.contains("api_key"), "expected supported methods in error: {out}");
-    let (code, out) = run(&["login", "acme", "--device-auth"]);
-    assert_eq!(code, 0, "{out}");
+    assert!(
+        !out.contains("acme-method=") && !err.contains("acme-method="),
+        "bare `mare login` must not invoke a provider before resolution: {out}\n{err}"
+    );
+    let (code, _out, err) = run(&["login", "anthropic", "--device-auth"]);
+    assert_eq!(code, 2, "unsupported method --device-auth on anthropic must exit 2 before login: {err}");
+    assert!(
+        err.contains("supported") && err.contains("api_key"),
+        "expected supported methods in error on stderr: {err}"
+    );
+    let (code, _out, err) = run(&["login", "anthropic", "--oauth"]);
+    assert_eq!(code, 2, "unsupported method --oauth on anthropic must exit 2 before login: {err}");
+    assert!(
+        err.contains("supported") && err.contains("api_key"),
+        "expected supported methods in error on stderr: {err}"
+    );
+    let (code, out, err) = run(&["login", "acme", "--device-auth"]);
+    assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("acme-method=device"), "{out}");
 
     // With configured default model, bare `mare login` resolves that model's provider.
@@ -651,8 +669,8 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
 }"#,
     )
     .unwrap();
-    let (code, out) = run(&["login"]);
-    assert_eq!(code, 0, "bare `mare login` with configured default model must resolve provider: {out}");
+    let (code, out, err) = run(&["login"]);
+    assert_eq!(code, 0, "bare `mare login` with configured default model must resolve provider: {out}\n{err}");
     assert!(
         out.contains("acme-method=oauth") || out.contains("acme-method=device"),
         "expected resolved concrete method for descriptor provider, got: {out}"
@@ -694,8 +712,8 @@ async fn login_cli_derives_auto_method_from_provider_oauth_declaration() {
 }"#,
     )
     .unwrap();
-    let (code, out) = run(&["login", "acme"]);
-    assert_ne!(code, 0, "erroring login/cli handler must return non-zero exit code; stdout={out}");
+    let (code, out, err) = run(&["login", "acme"]);
+    assert_ne!(code, 0, "erroring login/cli handler must return non-zero exit code; stdout={out}\nstderr={err}");
 }
 
 /// mare.provider{ proxy }: the request goes through that proxy; NO_PROXY still applies
@@ -1087,10 +1105,10 @@ async fn openai_login_auto_selects_device_code_without_browser_and_supports_port
                      say = function(msg) url_seen = tostring(msg) end,
                      ask = function()
                        local st = assert(url_seen:match("state=([^&%s]+)"))
-                       return "http://localhost:{p2}/auth/callback?code=pasted-1&state=" .. st
+                       return "http://127.0.0.1:{p2}/auth/callback?code=pasted-1&state=" .. st
                      end,
                    }})
-                   local used_fallback = url_seen ~= nil and url_seen:find("localhost:{p2}/auth/callback", 1, true) ~= nil
+                   local used_fallback = url_seen ~= nil and url_seen:find("127.0.0.1:{p2}/auth/callback", 1, true) ~= nil
                    return used_fallback, tostring((LLM:auth_get("openai-codex") or {{}}).account_id)"#
             ),
         )
@@ -1106,7 +1124,7 @@ async fn openai_login_auto_selects_device_code_without_browser_and_supports_port
                      method = "oauth",
                      say = function() end,
                      ask = function()
-                       return "http://localhost:{p2}/auth/callback?code=bad&state=wrong-state"
+                       return "http://127.0.0.1:{p2}/auth/callback?code=bad&state=wrong-state"
                      end,
                    }})
                    assert(not ok)
@@ -1115,6 +1133,150 @@ async fn openai_login_auto_selects_device_code_without_browser_and_supports_port
         )
         .await;
         assert!(mismatch_err.contains("state mismatch"), "{mismatch_err}");
+
+        drop(occupied);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #560: OpenAI browser OAuth uses `http://127.0.0.1:<port>/auth/callback` (matching the
+/// `127.0.0.1` loopback listener) in the authorize URL, user hints, and token exchange, while
+/// preserving port fallback and completing via direct `127.0.0.1` callback request.
+#[tokio::test]
+async fn repro_560_openai_oauth_uses_127_0_0_1_redirect_matching_bound_listener() {
+    local(async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/auth/oauth/token",
+            vec![Resp::status(
+                200,
+                json!({
+                    "access_token": ACCESS,
+                    "refresh_token": "ref-loopback",
+                    "expires_in": 3600,
+                    "id_token": ID_TOKEN,
+                })
+                .to_string(),
+            )],
+        );
+
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p1 = occupied.local_addr().unwrap().port();
+        let free_probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p2 = free_probe.local_addr().unwrap().port();
+        drop(free_probe);
+
+        let h = host(
+            &env,
+            &server,
+            json!({ "plugins": { "provider-openai": { "callback_ports": [p1, p2] } } }),
+        )
+        .await;
+
+        exec(
+            &h,
+            r#"
+            OPENED_URL = nil
+            SAID_MSG = nil
+            PROMPT_PLACEHOLDER = nil
+            LOGIN_DONE = false
+            LOGIN_OK = false
+            LOGIN_ERR = nil
+            mare.proc.open = function(u) OPENED_URL = tostring(u) end
+            mare.task.spawn(function()
+              LOGIN_OK, LOGIN_ERR = pcall(LLM.login, LLM, "openai", {
+                method = "oauth",
+                say = function(msg) SAID_MSG = tostring(msg) end,
+                ask = function(_prompt, opts)
+                  PROMPT_PLACEHOLDER = opts and opts.placeholder or ""
+                  -- Keep ask pending until the loopback HTTP callback wins task.select.
+                  mare.task.sleep(5000)
+                  return ""
+                end,
+              })
+              LOGIN_DONE = true
+            end)
+            "#,
+        )
+        .await;
+
+        wait_until(5, "openai oauth login opened browser URL", || {
+            let hc = h.clone();
+            async move { eval::<bool>(&hc, "return OPENED_URL ~= nil and SAID_MSG ~= nil").await }
+        })
+        .await;
+
+        let (opened_url, said_msg, placeholder): (String, String, String) = eval(
+            &h,
+            "return tostring(OPENED_URL), tostring(SAID_MSG), tostring(PROMPT_PLACEHOLDER)",
+        )
+        .await;
+
+        let expected_redirect = format!("http://127.0.0.1:{p2}/auth/callback");
+        let parsed_auth = url::Url::parse(&opened_url).unwrap();
+        let redirect_param = parsed_auth
+            .query_pairs()
+            .find_map(|(k, v)| (k == "redirect_uri").then(|| v.into_owned()))
+            .unwrap();
+        let state = parsed_auth
+            .query_pairs()
+            .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+            .unwrap();
+
+        assert_eq!(
+            redirect_param, expected_redirect,
+            "#560 authorize redirect_uri must match bound 127.0.0.1:{p2} listener: {opened_url}"
+        );
+        assert!(
+            said_msg.contains(&format!("{expected_redirect}?code=")),
+            "#560 user hint must show 127.0.0.1 redirect URI: {said_msg}"
+        );
+        assert!(
+            !said_msg.contains(&format!("localhost:{p2}")),
+            "#560 user hint must not advertise localhost: {said_msg}"
+        );
+        assert!(
+            placeholder.starts_with(&expected_redirect),
+            "#560 input placeholder must use 127.0.0.1 redirect URI: {placeholder}"
+        );
+
+        // Deliver the browser callback directly to the bound 127.0.0.1:<p2> listener.
+        let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", p2)).await.unwrap();
+        let req = format!(
+            "GET /auth/callback?code=cb-code-1&state={state} HTTP/1.1\r\nHost: 127.0.0.1:{p2}\r\nConnection: close\r\n\r\n"
+        );
+        sock.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        sock.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+
+        wait_until(5, "openai oauth login completed after callback", || {
+            let hc = h.clone();
+            async move { eval::<bool>(&hc, "return LOGIN_DONE == true").await }
+        })
+        .await;
+
+        let (ok, err, acct): (bool, String, String) = eval(
+            &h,
+            r#"return LOGIN_OK == true, tostring(LOGIN_ERR), tostring((LLM:auth_get("openai-codex") or {}).account_id)"#,
+        )
+        .await;
+        assert!(ok, "login must succeed: {err}");
+        assert_eq!(acct, "acct-1");
+
+        let tok = server.requests().into_iter().find(|r| r.path.starts_with("/auth/oauth/token")).unwrap();
+        let form: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(tok.body.as_bytes()).into_owned().collect();
+        assert_eq!(
+            form.get("redirect_uri").map(String::as_str),
+            Some(expected_redirect.as_str()),
+            "#560 token exchange redirect_uri must match 127.0.0.1:{p2}: {}",
+            tok.body
+        );
 
         drop(occupied);
         h.shutdown().await;
@@ -1515,4 +1677,201 @@ async fn model_picker_updates_in_place_when_catalog_refreshes() {
         h.shutdown().await;
     })
     .await
+}
+
+/// Issue #275: Empty stored API keys in auth.json (`{"type":"api_key","key":""}`) must be treated
+/// as unset across availability, status, and request preparation, with and without env fallback.
+#[tokio::test]
+async fn repro_275_empty_stored_api_key_treated_as_unset() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let h = host(&env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        // 1. Legacy auth.json with empty stored API key and NO env fallback.
+        let no_env_json: String = eval(
+            &h,
+            r#"
+            mare.fs.write(mare.paths.auth, mare.json.encode({
+                version = 1,
+                openai = { type = "api_key", key = "" },
+            }), { mode = 384 })
+            local k = LLM:api_key("openai", { "OPENAI_API_KEY" })
+            local src = LLM:api_key_source("openai", { "OPENAI_API_KEY" })
+            local has_key = LLM:has_api_key("openai", { "OPENAI_API_KEY" })
+            local has_auth = LLM:has_auth("openai")
+            local active = LLM:active_credential("openai", { "OPENAI_API_KEY" })
+            local srcs = LLM:credential_sources("openai")
+            return mare.json.encode({
+                key = k == nil and mare.json.null or k,
+                source = src == nil and mare.json.null or src,
+                has_api_key = has_key,
+                has_auth = has_auth,
+                active = active == nil and mare.json.null or active,
+                srcs = mare.json.array(srcs),
+            })
+            "#,
+        )
+        .await;
+        let no_env: Value = serde_json::from_str(&no_env_json).unwrap();
+        assert!(
+            no_env["key"].is_null()
+                && no_env["source"].is_null()
+                && no_env["has_api_key"] == false
+                && no_env["has_auth"] == false
+                && no_env["active"].is_null()
+                && no_env["srcs"].as_array().unwrap().is_empty(),
+            "empty stored API key must be treated as unset without env fallback: {no_env}"
+        );
+
+        // 2. With OPENAI_API_KEY set: env fallback must win across availability, status, and request prep.
+        env.set_var("OPENAI_API_KEY", "sk-env-fallback-275");
+        let with_env_json: String = eval(
+            &h,
+            r#"
+            local k = LLM:api_key("openai", { "OPENAI_API_KEY" })
+            local src = LLM:api_key_source("openai", { "OPENAI_API_KEY" })
+            local has_key = LLM:has_api_key("openai", { "OPENAI_API_KEY" })
+            local has_auth = LLM:has_auth("openai")
+            local active = LLM:active_credential("openai", { "OPENAI_API_KEY" })
+            local openai_lines = {}
+            for _, l in ipairs(LLM:status_lines()) do
+                if l.provider == "openai" then
+                    openai_lines[#openai_lines + 1] = l
+                end
+            end
+            local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local msg = LLM:stream({
+                model = m,
+                system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            }, function() end)
+            return mare.json.encode({
+                key = k == nil and mare.json.null or k,
+                source = src == nil and mare.json.null or src,
+                has_api_key = has_key,
+                has_auth = has_auth,
+                active = active == nil and mare.json.null or active,
+                openai_lines = mare.json.array(openai_lines),
+                stop_reason = msg.stop_reason,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let with_env: Value = serde_json::from_str(&with_env_json).unwrap();
+        assert_eq!(with_env["key"], "sk-env-fallback-275", "{with_env}");
+        assert_eq!(with_env["source"], "env OPENAI_API_KEY", "{with_env}");
+        assert_eq!(with_env["has_api_key"], true, "{with_env}");
+        assert_eq!(with_env["has_auth"], false, "{with_env}");
+        assert_eq!(with_env["active"]["source"], "env OPENAI_API_KEY", "{with_env}");
+        let lines = with_env["openai_lines"].as_array().unwrap();
+        assert!(!lines.is_empty(), "expected openai status line: {with_env}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l["logged_in"] == true && l["text"].as_str().unwrap_or("").contains("env OPENAI_API_KEY")),
+            "expected openai status line showing env OPENAI_API_KEY: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|l| l["warning"].is_null() && !l["text"].as_str().unwrap_or("").contains("auth.json")),
+            "empty stored key must not appear as active auth.json or warn about overriding env: {lines:?}"
+        );
+        assert_ne!(with_env["stop_reason"], "error", "{with_env}");
+        let req = server.requests().pop().expect("outgoing openai request");
+        assert_eq!(req.header("authorization"), Some("Bearer sk-env-fallback-275"));
+    })
+    .await
+}
+
+/// Regression for #768: `mare model refresh` must soften/skip unreachable built-in optional keyless
+/// local providers (like `ollama`/`lmstudio`) when not explicitly configured, exit 0 when
+/// configured providers succeed (or none fail), and report explicit failures cleanly on stderr
+/// without raw Lua tracebacks.
+#[tokio::test]
+async fn model_refresh_softens_optional_offline_local_providers_and_writes_explicit_errors_to_stderr() {
+    let closed_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+
+    // 1. Offline optional local providers + reachable configured provider -> exit 0, no traceback.
+    let env_ok = TestEnv::new().await;
+    let mock = MockServer::start().await;
+    mock.route("/models", vec![Resp::status(200, json!({ "data": [{ "id": "gpt-refreshed-768" }] }).to_string())]);
+    std::fs::create_dir_all(env_ok.config_dir()).unwrap();
+    std::fs::write(
+        env_ok.config_dir().join("init.lua"),
+        format!(
+            "mare.setup {{ providers = {{ openai = {{ base_url = {:?}, api_key = \"sk-mock-768\" }} }} }}\n",
+            mock.base
+        ),
+    )
+    .unwrap();
+    let out_ok = tokio::task::spawn_blocking(move || {
+        mare_cmd()
+            .args(["model", "refresh"])
+            .current_dir(&env_ok.cwd)
+            .env("MARE_HOME", env_ok.home.path())
+            .stdin(std::process::Stdio::null())
+            .run_output()
+    })
+    .await
+    .unwrap();
+    let stdout_ok = String::from_utf8_lossy(&out_ok.stdout).into_owned();
+    let stderr_ok = String::from_utf8_lossy(&out_ok.stderr).into_owned();
+    if std::net::TcpStream::connect(("127.0.0.1", 11434)).is_err()
+        && std::net::TcpStream::connect(("127.0.0.1", 1234)).is_err()
+    {
+        assert_eq!(
+            out_ok.status.code(),
+            Some(0),
+            "offline optional local providers must not fail model refresh:\nstdout={stdout_ok}\nstderr={stderr_ok}"
+        );
+    }
+    assert!(
+        stdout_ok.contains("openai: refreshed"),
+        "configured openai provider should still refresh:\nstdout={stdout_ok}\nstderr={stderr_ok}"
+    );
+    assert!(
+        !stdout_ok.contains("stack traceback") && !stderr_ok.contains("stack traceback"),
+        "traceback leaked in model refresh:\nstdout={stdout_ok}\nstderr={stderr_ok}"
+    );
+
+    // 2. Explicitly configured local provider that is offline -> exits 1, clean error on stderr only.
+    let env_fail = TestEnv::new().await;
+    std::fs::create_dir_all(env_fail.config_dir()).unwrap();
+    std::fs::write(
+        env_fail.config_dir().join("init.lua"),
+        format!(
+            "mare.setup {{ providers = {{ custom_local = {{ wire = \"openai-chat\", base_url = \"http://127.0.0.1:{closed_port}/v1\", no_key = true }} }} }}\n"
+        ),
+    )
+    .unwrap();
+    let out_fail = mare_cmd()
+        .args(["model", "refresh"])
+        .current_dir(&env_fail.cwd)
+        .env("MARE_HOME", env_fail.home.path())
+        .stdin(std::process::Stdio::null())
+        .run_output();
+    let stdout_fail = String::from_utf8_lossy(&out_fail.stdout).into_owned();
+    let stderr_fail = String::from_utf8_lossy(&out_fail.stderr).into_owned();
+    assert_eq!(
+        out_fail.status.code(),
+        Some(1),
+        "explicitly configured unreachable provider must fail with exit 1:\nstdout={stdout_fail}\nstderr={stderr_fail}"
+    );
+    assert!(
+        stderr_fail.contains("custom_local"),
+        "expected explicit provider failure on stderr:\nstdout={stdout_fail}\nstderr={stderr_fail}"
+    );
+    assert!(
+        !stdout_fail.contains("custom_local:"),
+        "explicit failure must not print on stdout:\nstdout={stdout_fail}\nstderr={stderr_fail}"
+    );
+    assert!(
+        !stderr_fail.contains("stack traceback") && !stderr_fail.contains("runtime error:"),
+        "raw Lua error details leaked to stderr:\nstderr={stderr_fail}"
+    );
 }

@@ -5,7 +5,7 @@
 -- primitives
 -- ---------------------------------------------------------------------------
 
----@class mare.Token
+---@class (exact) mare.Token
 local Token = {}
 function Token:cancel() end
 ---@return boolean
@@ -15,7 +15,7 @@ function Token:child() end
 ---@async
 function Token:wait() end
 
----@class mare.Task
+---@class (exact) mare.Task
 local Task = {}
 ---@async
 ---@return any ...
@@ -38,7 +38,7 @@ function mare.task.spawn(fn, ...) end
 ---@param cancel? mare.Token
 ---@return boolean elapsed false when cancelled
 function mare.task.sleep(ms, cancel) end
----@class mare.Sender
+---@class (exact) mare.Sender
 local Sender = {}
 ---@param v any
 ---@return boolean
@@ -46,7 +46,7 @@ function Sender:send(v) end
 ---@return boolean
 function Sender:is_closed() end
 
----@class mare.BoundedSender
+---@class (exact) mare.BoundedSender
 local BoundedSender = {}
 ---@async
 ---@param v any
@@ -58,7 +58,7 @@ function BoundedSender:try_send(v) end
 ---@return boolean
 function BoundedSender:is_closed() end
 
----@class mare.Receiver
+---@class (exact) mare.Receiver
 local Receiver = {}
 ---@async
 ---@return any
@@ -98,13 +98,17 @@ function mare.task.now() end
 ---@return ... any
 function mare.task.call_sync(fn, ...) end
 
---- Host-only synchronous publication. A thrown error or yield poisons readiness before
---- returning. Does not roll back callbacks/IO; prepare everything before publishing.
+--- Synchronous publication outside active tool execution. Callable by trusted plugins (refused
+--- inside an active tool call). A thrown error or yield poisons the session and blocks
+--- subsequent admissions until rebuilt. Does not roll back callbacks/IO; prepare everything
+--- before publishing.
 ---@param fn function
 ---@param ... any
 ---@return ... any
 function mare.task.publish(fn, ...) end
---- Host-only unrecoverable publication diagnostic; blocks future admission until rebuilt.
+--- Unrecoverable session-poisoning diagnostic outside active tool execution. Callable by
+--- trusted plugins (refused inside an active tool call); poisons the session and blocks
+--- subsequent admissions until rebuilt.
 ---@param reason string
 function mare.task.fail_session(reason) end
 --- Current unrecoverable session publication diagnostic, or nil when healthy.

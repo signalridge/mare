@@ -12,29 +12,27 @@ return function(D)
 			return nil, "session_id must be a non-empty string", "invalid_arguments"
 		end
 		local cross_project = not mare.contracts.is_peer(caller)
-		local path_like = arg:find("[/\\]") or arg:find("%.jsonl$")
+		local path_like = arg:find("[/\\]") or arg:find("%.jsonl$") or arg:find("%.jsonl%.gz$")
 		if path_like then
 			if not mare.contracts.allows_session_path(caller) then
 				return nil, "restricted callers cannot address sessions by file path", "denied"
 			end
-			if mare.fs.exists(arg) then
-				local resolved = mare.fs.resolve(arg)
-				local rows = mare.store.index_read({ scope = "all", archived = "any" })
+			local resolved = mare.store.resolve_path(mare.fs.resolve(arg))
+			if resolved then
+				local plain = mare.store.plain_path(resolved)
+				local rows = mare.store.index_read({ scope = "all", archived = "any", path = resolved })
 				for _, row in ipairs(rows) do
-					if row.path == resolved or row.path == arg then
-						return { id = row.session_id, path = row.path }
+					if row.path == resolved or row.path == arg or mare.store.plain_path(row.path) == plain then
+						return { id = row.session_id, path = resolved }
 					end
 				end
-				local id = (S.path == resolved or S.path == arg) and S.id or nil
+				local id = (S.path == resolved or S.path == arg or (S.path and mare.store.plain_path(S.path) == plain))
+						and S.id
+					or nil
 				if not id then
-					local ok_rc, rc = pcall(mare.store.read_from_compaction, resolved)
-					if
-						ok_rc
-						and type(rc) == "table"
-						and type(rc.header) == "table"
-						and type(rc.header.session_id) == "string"
-					then
-						id = rc.header.session_id
+					local ok_h, hdr = pcall(mare.store.read_header, resolved)
+					if ok_h and type(hdr) == "table" and type(hdr.session_id) == "string" then
+						id = hdr.session_id
 					end
 				end
 				return { id = id, path = resolved }
@@ -44,7 +42,13 @@ return function(D)
 		local function same_project(cwd)
 			return type(cwd) == "string" and cwd ~= "" and D.normalize_cwd(cwd) == resolved_host_cwd
 		end
-		local rows = mare.store.index_read({ scope = "all", archived = "any" })
+		local exact_rows = mare.store.index_read({ scope = "all", archived = "any", session_id = arg })
+		for _, row in ipairs(exact_rows) do
+			if (cross_project or same_project(row.cwd)) and row.session_id == arg then
+				return { id = row.session_id, path = row.path }
+			end
+		end
+		local rows = mare.store.index_read({ scope = "all", archived = "any", session_id_prefix = arg })
 		local hits = {}
 		for _, row in ipairs(rows) do
 			if cross_project or same_project(row.cwd) then
@@ -79,7 +83,11 @@ return function(D)
 		if
 			target.path
 			and S.path
-			and (target.path == S.path or mare.fs.resolve(target.path) == mare.fs.resolve(S.path))
+			and (
+				target.path == S.path
+				or mare.store.plain_path(mare.fs.resolve(target.path))
+					== mare.store.plain_path(mare.fs.resolve(S.path))
+			)
 		then
 			return true
 		end
@@ -87,19 +95,31 @@ return function(D)
 	end
 
 	local function annotate(path, entry)
-		local okf, f = pcall(mare.store.open, path, { existing = true, auxiliary = true })
+		local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
+		local okf, f = pcall(open_fn, path, { existing = true, auxiliary = true })
 		if not okf then
 			if tostring(f):find("session locked", 1, true) then
 				return nil, "the session is open in another window"
 			end
 			return nil, tostring(f)
 		end
-		local ok, err = pcall(f.append, f, entry, { sync = true })
-		pcall(f.close, f)
+		local actual_path = f:path()
+		local ok, err
+		if
+			require("session.load_helpers").is_userdata(f)
+			and type(f.append_batch_async) == "function"
+			and coroutine.isyieldable()
+		then
+			ok, err = pcall(f.append_batch_async, f, { entry }, { sync = true })
+		else
+			ok, err = pcall(f.append, f, entry, { sync = true })
+		end
+		local close_fn = require("session.load_helpers").session_io_fn(f, f.close_async, f.close)
+		pcall(close_fn, f)
 		if not ok then
 			return nil, tostring(err)
 		end
-		local iok, ierr = pcall(mare.store.index_append, { path = path })
+		local iok, ierr = pcall(mare.store.index_append, { path = actual_path })
 		if not iok then
 			mare.log("warn", "session index not updated: " .. tostring(ierr))
 		end
@@ -160,14 +180,6 @@ return function(D)
 		return failures
 	end
 
-	local function format_child_failures(failures, verb)
-		local parts = {}
-		for _, f in ipairs(failures) do
-			parts[#parts + 1] = ("%s (%s)"):format(tostring(f.session_id or f.path or "?"), tostring(f.error))
-		end
-		return ("%s parent, but %d child session(s) failed: %s"):format(verb, #failures, table.concat(parts, "; "))
-	end
-
 	local function lock_or_persist_code(err)
 		local msg = tostring(err)
 		if
@@ -178,6 +190,43 @@ return function(D)
 			return "busy"
 		end
 		return "persist_failed"
+	end
+
+	local function escape_lua_pattern(s)
+		return (s:gsub("[%(%)%.%%%+%-%*%?%[%]%^%$]", "%%%1"))
+	end
+
+	local function sanitize_persist_error(err, code, known_path)
+		if code == "busy" then
+			local raw = tostring(err)
+			if raw:find("already open in this process", 1, true) then
+				return "session is already open in this process"
+			end
+			if raw:find("open in another window", 1, true) or raw:find("session locked", 1, true) then
+				return "session is locked by another process"
+			end
+		end
+		local msg = lib.clean_error(err)
+		if type(known_path) == "string" and known_path ~= "" then
+			local dir = known_path:match("^(.*)[/\\][^/\\]+$")
+			msg = msg:gsub(escape_lua_pattern(known_path), "<session>")
+			if dir and dir ~= "" then
+				msg = msg:gsub(escape_lua_pattern(dir), "<sessions>")
+			end
+		end
+		return msg ~= "" and msg or "session operation failed"
+	end
+
+	local function format_child_failures(failures, verb)
+		local parts = {}
+		for _, f in ipairs(failures) do
+			local code = lock_or_persist_code(f.error)
+			parts[#parts + 1] = ("%s (%s)"):format(
+				tostring(f.session_id or "?"),
+				sanitize_persist_error(f.error, code, f.path)
+			)
+		end
+		return ("%s parent, but %d child session(s) failed: %s"):format(verb, #failures, table.concat(parts, "; "))
 	end
 
 	local function delete_files(path, id)
@@ -266,7 +315,8 @@ return function(D)
 		local ts = lib.to_epoch_ms(mare.task.now())
 		local ok, err = annotate(target.path, { type = "archive", archived = true, created_at_ms = ts })
 		if not ok then
-			lib.fail(lock_or_persist_code(err), tostring(err))
+			local code = lock_or_persist_code(err)
+			lib.fail(code, sanitize_persist_error(err, code, target.path))
 		end
 		local failures = archive_children(target.id, true, ts)
 		if #failures > 0 then
@@ -282,7 +332,8 @@ return function(D)
 		local ts = lib.to_epoch_ms(mare.task.now())
 		local ok, err = annotate(target.path, { type = "archive", archived = false, created_at_ms = ts })
 		if not ok then
-			lib.fail(lock_or_persist_code(err), tostring(err))
+			local code = lock_or_persist_code(err)
+			lib.fail(code, sanitize_persist_error(err, code, target.path))
 		end
 		local failures = archive_children(target.id, false, ts)
 		if #failures > 0 then
@@ -311,7 +362,8 @@ return function(D)
 		end
 		local ok, err = delete_and_emit(target.path, target.id)
 		if not ok then
-			lib.fail(lock_or_persist_code(err), tostring(err))
+			local code = lock_or_persist_code(err)
+			lib.fail(code, sanitize_persist_error(err, code, target.path))
 		end
 		return {}
 	end

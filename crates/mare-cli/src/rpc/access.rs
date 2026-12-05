@@ -38,6 +38,8 @@ pub(super) enum Op<'a> {
     HookEvent(&'a str),
     /// Reading a local filesystem path as an image attachment.
     ImagePath,
+    /// Accessing features gated behind `remote_admin` privilege.
+    RemoteAdmin,
 }
 
 /// Structured reason an authorization check was denied.
@@ -302,7 +304,7 @@ pub(super) fn authorize(conn: &Conn, host: &Host, op: Op<'_>) -> Decision {
                 Decision::Deny(DenyReason::PrimaryOnly)
             }
         }
-        Op::GlobalRegistrations | Op::Answerer | Op::SessionLoadByPath => {
+        Op::GlobalRegistrations | Op::Answerer | Op::SessionLoadByPath | Op::RemoteAdmin => {
             if !conn.is_owner() {
                 Decision::Deny(DenyReason::PrimaryOnly)
             } else if conn.is_remote_admin_on(host) {
@@ -747,6 +749,7 @@ pub(super) mod tests {
                         explicit_sessions: RefCell::new(std::collections::HashSet::new()),
                         suppressed_subscriptions: RefCell::new(std::collections::HashSet::new()),
                         deferred_subscriptions: RefCell::new(HashMap::new()),
+                        pending_registration_notes: RefCell::new(HashMap::new()),
                         subscriptions: RefCell::new(HashMap::new()),
                         tracking_failures: RefCell::new(HashMap::new()),
                         sub_wake: Arc::new(tokio::sync::Notify::new()),
@@ -763,8 +766,16 @@ pub(super) mod tests {
                         inflight: Cell::new(0),
                         inflight_notify: tokio::sync::Notify::new(),
                         principal,
+                        owns_process_lifecycle: false,
+                        transport_dropped: Cell::new(false),
+                        approvals_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+                        ui_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+                        replaced_hosts: RefCell::new(std::collections::HashSet::new()),
+                        answerer_activation_inflight: Cell::new(0),
                         remote_transport: !principal.is_remote_admin(),
                         peer_pid: None,
+                        test_flush_barrier: RefCell::new(None),
+                        test_disconnect_barrier: RefCell::new(None),
                     }
                 };
 

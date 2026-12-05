@@ -3,6 +3,47 @@
 
 ---@class mare.subagent
 mare.subagent = {}
+---@alias mare.SubagentFork "none"|"all"|integer
+
+---@class (exact) mare.SubagentStartOptions
+---@field prompt string
+---@field name? string
+---@field run_id? string
+---@field seq? integer
+---@field label? string
+---@field phase? string
+---@field task? string
+---@field description? string
+---@field model? string
+---@field effort? string
+---@field params? table<string, any>
+---@field system? string
+---@field persona? string
+---@field sections? table[]
+---@field cwd? string
+---@field tools? string[]
+---@field messages? table[]
+---@field fork? mare.SubagentFork
+---@field config? table
+---@field output_schema? table
+---@field permission? string
+---@field permission_ceiling? string
+---@field approval_policy? string
+---@field approval_policy_ceilings? string[]
+---@field approval_review_required? boolean
+---@field required_services? string[]
+---@field no_session? boolean
+---@field agent_label? string
+---@field agent_type? string
+---@field tool_explicit_declarations? string[]
+---@field tool_discovery_sources? string[]
+---@field tool_discovery_names? string[]
+---@field tool_ceiling_denied? string[]
+
+---@class (exact) mare.SubagentWaitOpts
+---@field timeout_ms? integer
+---@field cancel? mare.Token
+
 --- Low-level host primitive: start an independent child agent VM + thread directly.
 --- Distinct from the `subagent` contract service's `ctx.subagent:start`, which layers agent
 --- type lookup, tool ceilings, and session fork snapshots on top of this primitive.
@@ -26,39 +67,47 @@ mare.subagent = {}
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
----@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table}
+---@async
+---@param opts mare.SubagentStartOptions
 ---@return mare.SubagentHandle
 function mare.subagent.start(opts) end
 --- Close admission for the current session and wait for its children and lifecycle events.
 ---@async
 function mare.subagent.drain_session() end
---- Whether the host's inherited tool ceiling permits this tool name.
+--- Whether the host's inherited tool ceiling permits this tool name (optionally qualified by its discovery source).
 ---@param name string
+---@param source? string
 ---@return boolean
-function mare.subagent.tool_allowed(name) end
----@class mare.SubagentHandle
+function mare.subagent.tool_allowed(name, source) end
+--- Whether the host's inherited tool ceiling permits dynamically declaring this newly discovered tool from `source`.
+---@param name string
+---@param source? string
+---@return boolean
+function mare.subagent.tool_discovered_allowed(name, source) end
+---@class (exact) mare.SubagentHandle
 ---@field subagent_id fun(self: mare.SubagentHandle): string
 ---@field info fun(self: mare.SubagentHandle): mare.SubagentInfo
 ---@field next_event async fun(self: mare.SubagentHandle): {name: string, payload: any}|nil
 ---@field wait async fun(self: mare.SubagentHandle): {text: string, structured?: any, messages: table[], usage: table, error?: string, error_kind?: string}
 ---@field cancel fun(self: mare.SubagentHandle)
 ---@field steer fun(self: mare.SubagentHandle, text: string): boolean
----@class mare.SubagentInfo
+---@class (exact) mare.SubagentInfo
 ---@field subagent_id string
+---@field type? string
 ---@field name? string
 ---@field label? string
 ---@field run_id? string
 ---@field seq? integer
 ---@field task? string
 ---@field parent_session_id? string
----@field status "running"|"completed"|"failed"|"cancelled"
+---@field status "running"|"completed"|"failed"|"cancelled"|"interrupted"
 ---@field started_at_ms integer
 ---@field ended_at_ms? integer
 ---@field error? string
 
----@class mare.SubagentWaitResult
+---@class (exact) mare.SubagentWaitResult
 ---@field subagent_id string
----@field status "running"|"completed"|"failed"|"cancelled"
+---@field status "running"|"completed"|"failed"|"cancelled"|"interrupted"
 ---@field timed_out boolean
 ---@field cancelled? boolean
 ---@field text? string
@@ -78,7 +127,7 @@ function mare.subagent.get(id) end
 --- Wait for a subagent to finish (non-consuming; timeout/cancel does not cancel the child).
 ---@async
 ---@param id string
----@param opts? {timeout_ms?: integer, cancel?: mare.Token}
+---@param opts? mare.SubagentWaitOpts
 ---@return mare.SubagentWaitResult
 function mare.subagent.wait(id, opts) end
 --- Steer a running subagent.
@@ -86,6 +135,23 @@ function mare.subagent.wait(id, opts) end
 ---@param text string
 ---@return boolean
 function mare.subagent.steer(id, text) end
+--- Steer a running subagent and await its child `agent.steer` receipt (`input_id`).
+---@async
+---@param id string
+---@param text string
+---@param opts? {client_id?: string}
+---@return {accepted: boolean, input_id?: string, client_id?: string, error?: string}
+function mare.subagent.steer_with_receipt(id, text, opts) end
+---@alias mare.SubagentTranscriptRecord {kind: "event", seq: integer, name: string, payload?: any}|{kind: "cursor_lagged", from_seq: integer, to_seq: integer}|{kind: "cursor_dropped", count: integer}
+---@class mare.SubagentTranscriptReader
+---@field snapshot fun(self: mare.SubagentTranscriptReader): table
+---@field next_event async fun(self: mare.SubagentTranscriptReader): mare.SubagentTranscriptRecord|nil
+---@field close fun(self: mare.SubagentTranscriptReader)
+--- Attach to a running or retained child subagent transcript without consuming `AgentHandle:next_event()`.
+---@async
+---@param id string
+---@return mare.SubagentTranscriptReader
+function mare.subagent.open_transcript(id) end
 --- Cancel a subagent by subagent_id or name.
 ---@param id string
 ---@return boolean

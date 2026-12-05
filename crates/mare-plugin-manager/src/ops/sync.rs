@@ -21,77 +21,79 @@ pub fn install_missing_with_progress(
     on_installed: &mut dyn FnMut(&str),
     on_progress: &mut dyn FnMut(String),
 ) -> Vec<String> {
-    let o = PkgOptions::from_config(cfg);
-    let all = specs(cfg);
-    if let Err(err) = validate_checkout_constraints(&all) {
-        return vec![format!("packages not installed: {err:#}")];
-    }
-    let disk_lock = match read_lock(cfg) {
-        Ok(lock) => lock,
-        Err(err) => return vec![format!("packages not installed: {err:#}")],
-    };
-    let user_cfg = serde_json::json!({});
-    let user_disk = match read_lock(&user_cfg) {
-        Ok(lock) => lock,
-        Err(err) => return vec![format!("packages not installed: {err:#}")],
-    };
-    let missing: Vec<PackageSpec> = all
-        .into_iter()
-        .filter(|s| {
-            s.dir.is_none() && !checkout_matches_lock(&o, s, if s.project_lock { &disk_lock } else { &user_disk })
-        })
-        .collect();
-    if missing.is_empty() {
-        return vec![];
-    }
-    if mare_shared::env::is_offline_env() {
-        return missing.into_iter().map(|s| format!("package {} not installed (MARE_OFFLINE=1)", s.name)).collect();
-    }
-    let lock = match SharedLock::new(cfg) {
-        Ok(l) => l,
-        Err(e) => return vec![format!("packages not installed: {e:#}")],
-    };
-    let user_lock = match SharedLock::new(&user_cfg) {
-        Ok(l) => l,
-        Err(e) => return vec![format!("packages not installed: {e:#}")],
-    };
-    let total = missing.len();
-    let shown = |s: &PackageSpec| s.display.clone().unwrap_or_else(|| s.name.clone());
-    on_progress(format!(
-        "Installing packages (0/{total}): {}",
-        missing.iter().map(shown).collect::<Vec<_>>().join(", ")
-    ));
-    let mut done = 0;
-    let results = run_each(
-        &o,
-        &missing,
-        &mut |l| {
-            // run_each opens each finished package's block with `● name`
-            if let Some(name) = l.strip_prefix("● ") {
-                done += 1;
-                on_progress(format!("Installing packages ({done}/{total}): {name} done"));
-            }
-        },
-        |s, log| install_one(&o, s, if s.project_lock { &lock } else { &user_lock }, log),
-    );
-    let mut notices = vec![];
-    for (name, r) in results {
-        match r {
-            Ok(()) => on_installed(&name),
-            Err(e) => {
-                let msg = format!("{e:#}");
-                if msg == "cancelled" {
-                    if !notices.iter().any(|n: &String| n == "package installation cancelled") {
-                        notices.push("package installation cancelled".into());
-                    }
-                    continue;
+    crate::repo::hash::ensure_integrity_cache(|| {
+        let o = PkgOptions::from_config(cfg);
+        let all = specs(cfg);
+        if let Err(err) = validate_checkout_constraints(&all) {
+            return vec![format!("packages not installed: {err:#}")];
+        }
+        let disk_lock = match read_lock(cfg) {
+            Ok(lock) => lock,
+            Err(err) => return vec![format!("packages not installed: {err:#}")],
+        };
+        let user_cfg = serde_json::json!({});
+        let user_disk = match read_lock(&user_cfg) {
+            Ok(lock) => lock,
+            Err(err) => return vec![format!("packages not installed: {err:#}")],
+        };
+        let missing: Vec<PackageSpec> = all
+            .into_iter()
+            .filter(|s| {
+                s.dir.is_none() && !checkout_matches_lock(&o, s, if s.project_lock { &disk_lock } else { &user_disk })
+            })
+            .collect();
+        if missing.is_empty() {
+            return vec![];
+        }
+        if mare_shared::env::is_offline_env() {
+            return missing.into_iter().map(|s| format!("package {} not installed (MARE_OFFLINE=1)", s.name)).collect();
+        }
+        let lock = match SharedLock::new(cfg) {
+            Ok(l) => l,
+            Err(e) => return vec![format!("packages not installed: {e:#}")],
+        };
+        let user_lock = match SharedLock::new(&user_cfg) {
+            Ok(l) => l,
+            Err(e) => return vec![format!("packages not installed: {e:#}")],
+        };
+        let total = missing.len();
+        let shown = |s: &PackageSpec| s.display.clone().unwrap_or_else(|| s.name.clone());
+        on_progress(format!(
+            "Installing packages (0/{total}): {}",
+            missing.iter().map(shown).collect::<Vec<_>>().join(", ")
+        ));
+        let mut done = 0;
+        let results = run_each(
+            &o,
+            &missing,
+            &mut |l| {
+                // run_each opens each finished package's block with `● name`
+                if let Some(name) = l.strip_prefix("● ") {
+                    done += 1;
+                    on_progress(format!("Installing packages ({done}/{total}): {name} done"));
                 }
-                let why = if msg.starts_with("authentication failed") { "" } else { " (offline?)" };
-                notices.push(format!("package {name} not installed{why}: {msg}"));
+            },
+            |s, log| install_one(&o, s, if s.project_lock { &lock } else { &user_lock }, log),
+        );
+        let mut notices = vec![];
+        for (name, r) in results {
+            match r {
+                Ok(()) => on_installed(&name),
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    if msg == "cancelled" {
+                        if !notices.iter().any(|n: &String| n == "package installation cancelled") {
+                            notices.push("package installation cancelled".into());
+                        }
+                        continue;
+                    }
+                    let why = if msg.starts_with("authentication failed") { "" } else { " (offline?)" };
+                    notices.push(format!("package {name} not installed{why}: {msg}"));
+                }
             }
         }
-    }
-    notices
+        notices
+    })
 }
 
 /// Install missing packages; respect the lock file (lazy.nvim `sync`).
@@ -134,13 +136,11 @@ pub fn sync_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resul
                 .map(|spec| spec.name)
                 .collect();
             for checkout in lock.prune_undeclared(&keep)? {
-                let _pkg_lock = crate::lock::checkout_lock(&checkout)?;
-                crate::lock::unregister_checkout_reference(&checkout, lock.path());
+                crate::lock::unregister_checkout_reference_if_unused(&checkout, lock.path())?;
             }
         } else {
             for checkout in user_lock.prune_undeclared(&declared_names(cfg))? {
-                let _pkg_lock = crate::lock::checkout_lock(&checkout)?;
-                crate::lock::unregister_checkout_reference(&checkout, user_lock.path());
+                crate::lock::unregister_checkout_reference_if_unused(&checkout, user_lock.path())?;
             }
         }
     } else {

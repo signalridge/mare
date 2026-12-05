@@ -22,6 +22,10 @@ impl App {
         let mut renderer = Renderer::new(w as usize);
         renderer.color =
             mare_shared::style::ColorMode::resolve(term_color.as_deref(), &|k| std::env::var(k).ok(), None);
+        if ui.theme.read().unwrap().color_mode != renderer.color {
+            ui.theme.write().unwrap().color_mode = renderer.color;
+            mare_shared::style::theme_changed();
+        }
         let mut app = Self {
             host,
             ui,
@@ -40,6 +44,8 @@ impl App {
             hint: None,
             modal: None,
             modal_stack: vec![],
+            suspended_approval: None,
+            last_key_select: None,
             last_editor_activity: None,
             queue_edit_loading: false,
             delayed_approvals: Default::default(),
@@ -53,7 +59,7 @@ impl App {
             height: h as usize,
             quit_armed: None,
             interrupted: None,
-            in_tmux: std::env::var_os("TMUX").is_some(),
+            in_tmux: mare_shared::ansi::is_tmux_env(|k| std::env::var(k).ok()),
             quit: false,
             exit_guard: false,
             suspend_requested: false,
@@ -63,6 +69,8 @@ impl App {
             external_editor: None,
             deferred_clear: false,
             clear_count: 0,
+            dispatch_in_flight: Default::default(),
+            ui_feedback_gen: 0,
             modal_generation: 0,
             draft_generation,
             paste_queues: std::collections::HashMap::new(),
@@ -97,9 +105,15 @@ impl App {
             component_caches: Default::default(),
             select: SelectMode::new(),
             layout,
+            tasks_dock_clip: None,
             probe_state: Default::default(),
+            tty_cell_px: None,
+            probed_cell_px: None,
             probe_complete: false,
             late_reprobed: false,
+            theme_osc11_due: None,
+            win_appearance_due: None,
+            last_win_console_bg: None,
         };
         app.renderer.height = h as usize;
         if let Some(text) = startup_hint {

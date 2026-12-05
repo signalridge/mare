@@ -24,6 +24,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 pub mod bounded;
+pub mod compression;
 pub mod index;
 pub mod record;
 pub mod reverse;
@@ -38,10 +39,14 @@ mod stable;
 mod validate;
 
 pub use entries::{
-    check_file, read_entries, read_entries_bound, read_entries_lenient, read_entries_lenient_stable,
-    read_entries_stable, read_fork_snapshot, read_header,
+    check_file, read_checked_header, read_entries, read_entries_bound, read_entries_lenient,
+    read_entries_lenient_stable, read_entries_stable, read_fork_snapshot, read_header, read_reopen_header,
 };
-pub use files::{SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, session_files};
+#[cfg(any(test, feature = "test-support"))]
+pub use entries::{read_header_calls, reset_read_header_calls};
+pub use files::{
+    SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, list_stamp, session_files,
+};
 pub use format::{CURRENT_VERSION, check_header};
 pub use lock::{LockGuard, commit_path, file_identity, lock_path, lock_session, private_dir, rollback_path, sync_dir};
 pub use session_file::{SessionFile, SessionSnapshot};
@@ -55,7 +60,7 @@ pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
         id: mare_shared::artifact::ArtifactId::SessionJournal,
         root: mare_shared::artifact::Root::State,
         pattern: "sessions/*/*.jsonl",
-        sidecars: &["sessions/*/agents/*/*.jsonl"],
+        sidecars: &["sessions/*/*.jsonl.gz", "sessions/*/agents/*/*.jsonl", "sessions/*/agents/*/*.jsonl.gz"],
         owner: "mare-store",
         format: mare_shared::artifact::Format::Jsonl,
         version: Some(CURRENT_VERSION as u32),
@@ -121,6 +126,7 @@ pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
             "sessions/index.sqlite-shm",
             "sessions/index.sqlite-journal",
             "sessions/index.sqlite.bad-*",
+            "sessions/compression.lock",
         ],
         owner: "mare-store::index",
         format: mare_shared::artifact::Format::Sqlite,
@@ -160,6 +166,18 @@ pub(crate) const ROLLBACK_IN_PROGRESS: &str = "session rollback in progress";
 /// forked child holds copies of every fd (close-on-exec only closes them at exec).
 #[cfg(test)]
 pub(crate) static FORK_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    pub fn set_fail_next_sync(fail: bool) {
+        crate::session_file::FAIL_NEXT_SYNC.with(|f| f.set(fail));
+    }
+
+    pub fn set_fail_write_rollback_marker(count: usize) {
+        crate::lock::FAIL_WRITE_ROLLBACK_MARKER.with(|f| f.set(count));
+    }
+}
 
 #[cfg(test)]
 mod tests;

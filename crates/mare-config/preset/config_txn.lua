@@ -211,6 +211,7 @@ function state.config_run(job)
 			candidate[o.p][o.k] = copy(value)
 		end
 		o.new_eff = snap(effective(o.p, o.k, o.new_c))
+		o.committed_changes = diff(o.old_eff.value, o.new_eff.value, o.path, o.one, {})
 		-- what the owner saw before: its live value when it reports one
 		local base = o.live_pre
 		if base == nil then
@@ -324,17 +325,29 @@ function state.config_run(job)
 			end
 		end
 	end
-	-- 5: announce the changed leaves; reload a plugin with an option that is not applied live
-	local notices, reload, seen = {}, {}, {}
+	-- 5: announce the changed leaves; reload a plugin with a changed option that is not applied live
+	local notices, reload, reconcile, touched, seen_reload, seen_reconcile, seen_touched = {}, {}, {}, {}, {}, {}, {}
 	for _, o in ipairs(ops) do
-		for _, leaf in ipairs(o.changes) do
+		if not seen_touched[o.p] then
+			seen_touched[o.p] = true
+			touched[#touched + 1] = o.p
+		end
+		local notice_leaves = live(o.p, o.k) and o.changes or o.committed_changes
+		for _, leaf in ipairs(notice_leaves) do
 			-- announced redacted (the one redactor); the kernel copy and running cfg keep real values
 			local safe, redacted = mare.config_redact(leaf.path, copy(leaf.new.value))
 			notices[#notices + 1] = { name = leaf.path, value = safe, redacted = redacted or nil }
 		end
-		if not live(o.p, o.k) and not seen[o.p] then
-			seen[o.p] = true
-			reload[#reload + 1] = o.p
+		if not live(o.p, o.k) then
+			if #o.committed_changes > 0 then
+				if not seen_reload[o.p] then
+					seen_reload[o.p] = true
+					reload[#reload + 1] = o.p
+				end
+			elseif #o.changes > 0 and not seen_reconcile[o.p] then
+				seen_reconcile[o.p] = true
+				reconcile[#reconcile + 1] = o.p
+			end
 		end
 	end
 	if #unconfirmed > 0 then
@@ -344,14 +357,37 @@ function state.config_run(job)
 			info = { committed = true, unconfirmed = unconfirmed },
 			notices = notices,
 			reload = reload,
+			reconcile = reconcile,
+			touched = touched,
 		}
 	end
-	return { ok = true, notices = notices, reload = reload }
+	return { ok = true, notices = notices, reload = reload, reconcile = reconcile, touched = touched }
 end
 
 -- the caller's error for a failed answer
 local function raise(msg, info)
 	local text = tostring(msg):gsub("\nstack traceback:.*", "")
+	if type(info) == "table" and info.kind == "reload_failed" then
+		local data = {
+			kind = "reload_failed",
+			committed = true,
+			plugins = info.plugins or {},
+		}
+		if type(info.unconfirmed) == "table" and #info.unconfirmed > 0 then
+			data.unconfirmed = info.unconfirmed
+		end
+		local err = {
+			code = "options.reload_failed",
+			message = text,
+			data = data,
+		}
+		setmetatable(err, {
+			__tostring = function(self)
+				return self.code .. ": " .. self.message
+			end,
+		})
+		error(err, 0)
+	end
 	if type(info) == "table" and type(info.unconfirmed) == "table" and #info.unconfirmed > 0 then
 		if not info.committed then
 			text = text .. "; owner state unconfirmed: " .. table.concat(info.unconfirmed, ", ")

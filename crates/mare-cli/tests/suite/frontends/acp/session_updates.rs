@@ -721,3 +721,276 @@ fn acp_overwrite_write_replays_unified_diff_and_custom_tool_public_changes_emit_
 
     rpc2.kill_and_wait();
 }
+
+#[test]
+fn acp_usage_updates_include_known_session_cost_and_omit_unknown_or_subscription_only() {
+    // 1. Priced (`faux/echo`) -> `usage_update` carries `used`, `size`, and `cost` in USD.
+    let home_priced = tempfile::tempdir().unwrap();
+    let work_priced = tempfile::tempdir().unwrap();
+    let cwd_priced = dunce::canonicalize(work_priced.path()).unwrap();
+    let mut rpc_priced = acp_in_home(
+        home_priced.path(),
+        json!([{ "text": "priced reply" }]),
+        &["--permission", "auto", "--approval-policy", "never"],
+        &[],
+    );
+    let _ =
+        rpc_priced.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s1 = rpc_priced.call_raw("session/new", json!({ "cwd": cwd_priced, "mcpServers": [] }), |_| json!(null));
+    let sid1 = s1["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s1}")).to_string();
+    let p1 = rpc_priced.request(
+        "session/prompt",
+        json!({ "sessionId": sid1, "prompt": [{ "type": "text", "text": "hello priced" }] }),
+    );
+    let (r1, u1) = read_until(&mut rpc_priced, p1, Some(&sid1));
+    assert_eq!(r1["result"]["stopReason"], "end_turn", "{r1}");
+    let usage1 = u1
+        .iter()
+        .rfind(|u| u["sessionUpdate"] == "usage_update")
+        .unwrap_or_else(|| panic!("expected usage_update for priced turn: {u1:?}"));
+    assert_valid_session_update(&sid1, usage1);
+    assert!(usage1["used"].as_u64().unwrap_or(0) > 0, "{usage1}");
+    assert_eq!(usage1["size"], 100_000, "{usage1}");
+    assert_eq!(usage1["cost"]["currency"], "USD", "{usage1}");
+    assert!(usage1["cost"]["amount"].as_f64().unwrap_or(0.0) > 0.0, "{usage1}");
+    rpc_priced.kill_and_wait();
+
+    // 2. Unknown-cost (`faux/echo2`, which omits pricing) -> `usage_update` omits `cost`.
+    let home_unknown = tempfile::tempdir().unwrap();
+    let work_unknown = tempfile::tempdir().unwrap();
+    let cwd_unknown = dunce::canonicalize(work_unknown.path()).unwrap();
+    let mut rpc_unknown = acp_in_home(
+        home_unknown.path(),
+        json!([{ "text": "unpriced reply" }]),
+        &["--permission", "auto", "--approval-policy", "never"],
+        &[],
+    );
+    let _ =
+        rpc_unknown.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s2 = rpc_unknown.call_raw("session/new", json!({ "cwd": cwd_unknown, "mcpServers": [] }), |_| json!(null));
+    let sid2 = s2["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s2}")).to_string();
+    let set_model = rpc_unknown.call_raw(
+        "session/set_config_option",
+        json!({ "sessionId": sid2, "configId": "model", "value": "faux/echo2" }),
+        |_| json!(null),
+    );
+    assert!(set_model["result"]["configOptions"].is_array(), "{set_model}");
+    let p2 = rpc_unknown.request(
+        "session/prompt",
+        json!({ "sessionId": sid2, "prompt": [{ "type": "text", "text": "hello unpriced" }] }),
+    );
+    let (r2, u2) = read_until(&mut rpc_unknown, p2, Some(&sid2));
+    assert_eq!(r2["result"]["stopReason"], "end_turn", "{r2}");
+    let usage2 = u2
+        .iter()
+        .rfind(|u| u["sessionUpdate"] == "usage_update")
+        .unwrap_or_else(|| panic!("expected usage_update for unknown-cost turn: {u2:?}"));
+    assert_valid_session_update(&sid2, usage2);
+    assert!(usage2["used"].as_u64().unwrap_or(0) > 0, "{usage2}");
+    assert_eq!(usage2["size"], 100_000, "{usage2}");
+    assert!(usage2.get("cost").is_none(), "unknown-cost usage_update must omit cost: {usage2}");
+    rpc_unknown.kill_and_wait();
+
+    // 3. Subscription-only provider (`subscription = true`) -> `usage_update` omits `cost`.
+    let home_sub = tempfile::tempdir().unwrap();
+    let work_sub = tempfile::tempdir().unwrap();
+    let cwd_sub = dunce::canonicalize(work_sub.path()).unwrap();
+    let plugins_dir = home_sub.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("sub-provider.lua"),
+        r#"return {
+            name = "sub-provider",
+            inject = { "llm" },
+            apply = function(ctx)
+                ctx.llm:register_provider({
+                    provider = "subplan",
+                    models_dev = false,
+                    default_model = "plan1",
+                    is_configured = function() return true end,
+                    models = {
+                        { model_id = "plan1", name = "Sub Plan 1", context_window = 64000, max_output = 2048 },
+                    },
+                    stream = function(_req, sink)
+                        sink({ type = "text_delta", delta = "sub ok" })
+                        return {
+                            role = "assistant",
+                            content = { { type = "text", text = "sub ok" } },
+                            stop_reason = "stop",
+                            subscription = true,
+                            usage = { input = 120, output = 30, cache_read = 0, cache_write = 0 },
+                        }
+                    end,
+                })
+            end,
+        }"#,
+    )
+    .unwrap();
+    let mut cmd_sub = mare_cmd();
+    cmd_sub
+        .args(["--model", "subplan/plan1", "--permission", "auto", "--approval-policy", "never", "acp"])
+        .env("MARE_HOME", home_sub.path())
+        .stderr(Stdio::piped());
+    let mut rpc_sub = RpcClient::spawn_cmd(&mut cmd_sub);
+    let _ = rpc_sub.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let s3 = rpc_sub.call_raw("session/new", json!({ "cwd": cwd_sub, "mcpServers": [] }), |_| json!(null));
+    let sid3 = s3["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s3}")).to_string();
+    let p3 = rpc_sub
+        .request("session/prompt", json!({ "sessionId": sid3, "prompt": [{ "type": "text", "text": "hello sub" }] }));
+    let (r3, u3) = read_until(&mut rpc_sub, p3, Some(&sid3));
+    assert_eq!(r3["result"]["stopReason"], "end_turn", "{r3}");
+    let usage3 = u3
+        .iter()
+        .rfind(|u| u["sessionUpdate"] == "usage_update")
+        .unwrap_or_else(|| panic!("expected usage_update for subscription-only turn: {u3:?}"));
+    assert_valid_session_update(&sid3, usage3);
+    assert_eq!(usage3["used"], 150, "{usage3}");
+    assert_eq!(usage3["size"], 64_000, "{usage3}");
+    assert!(usage3.get("cost").is_none(), "subscription-only usage_update must omit cost: {usage3}");
+    rpc_sub.kill_and_wait();
+}
+
+#[test]
+fn repro_613_cold_acp_session_refreshes_dynamic_provider_catalog() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let models_hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&models_hits);
+    let stop_srv = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop_srv);
+    // Hold `/v1/models` until `session/new` has returned so the test deterministically
+    // exercises async `config_option_update` delivery on a cold ACP session.
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let gate_srv = Arc::clone(&gate);
+
+    listener.set_nonblocking(true).unwrap();
+    let srv_thread = std::thread::spawn(move || {
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                    let mut buf = [0u8; 4096];
+                    let n = match stream.read(&mut buf) {
+                        Ok(n) => n,
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                            continue;
+                        }
+                        Err(_) => continue,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /v1/models ") {
+                        hits_srv.fetch_add(1, Ordering::SeqCst);
+                        let (lock, cv) = &*gate_srv;
+                        let mut released = lock.lock().unwrap();
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                        while !*released && !stop_flag.load(Ordering::Relaxed) {
+                            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                            if rem.is_zero() {
+                                break;
+                            }
+                            let (guard, _) = cv.wait_timeout(released, rem).unwrap();
+                            released = guard;
+                        }
+                        drop(released);
+                        let body = r#"{"data":[{"id":"cold-acp-model","name":"Cold ACP Model"}]}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let cfg_dir = home.path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        format!(
+            r#"mare.setup {{
+    providers = {{
+        llm = {{ models_dev = false }},
+        openai = {{
+            base_url = "http://127.0.0.1:{port}/v1",
+            api_key = "test-cold-acp-key",
+            models = {{
+                {{ model_id = "seed-only-model", name = "Seed Only" }},
+            }},
+        }},
+    }},
+}}"#
+        ),
+    )
+    .unwrap();
+
+    let mut rpc = acp_in_home(
+        home.path(),
+        json!([{ "text": "ok" }]),
+        &["--permission", "auto", "--approval-policy", "never"],
+        &[],
+    );
+    let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    assert!(
+        !s["result"]["configOptions"].to_string().contains("openai/cold-acp-model"),
+        "initial session/new configOptions must not already contain gated model: {s}"
+    );
+
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
+    let mut saw_discovered = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let Some(msg) = rpc.read_timeout(std::time::Duration::from_millis(100))
+            && msg["method"] == "session/update"
+            && msg["params"]["sessionId"] == sid
+            && msg["params"]["update"]["sessionUpdate"] == "config_option_update"
+            && msg["params"]["update"]["configOptions"].to_string().contains("openai/cold-acp-model")
+        {
+            saw_discovered = true;
+            break;
+        }
+    }
+
+    rpc.kill_and_wait();
+    stop_srv.store(true, Ordering::Relaxed);
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let _ = srv_thread.join();
+
+    assert!(
+        models_hits.load(Ordering::SeqCst) >= 1,
+        "cold ACP session must actively fetch /v1/models without ui/ready"
+    );
+    assert!(
+        saw_discovered,
+        "cold ACP session must surface dynamically discovered openai/cold-acp-model via config_option_update"
+    );
+}

@@ -1,0 +1,295 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1000 564" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="plugin-service-lifecycle-title plugin-service-lifecycle-desc" id="plugin-service-lifecycle-root" data-diagram="plugin-service-lifecycle">
+        <title id="plugin-service-lifecycle-title">Cordis-Lua fiber and service lifecycle</title>
+        <desc id="plugin-service-lifecycle-desc">Lifecycle phase map of a mare plugin fiber from Defined, LOADING, and Providing to ACTIVE; with PENDING and Reload/Rollback in a recovery band, and FAILED and DISPOSED effect-cleanup outcomes.</desc>
+        <defs>
+      <style>
+      #plugin-service-lifecycle-root,
+      svg[data-diagram="plugin-service-lifecycle"] {
+        font-family: 'Inter Variable', Inter, system-ui, sans-serif;
+        --dd-paper: #0e0f17;
+        --dd-ink: #f3f4fb;
+        --dd-muted: #b2b7d1;
+        --dd-soft: #959ab8;
+        --dd-accent: #f59d88;
+        --dd-link: #a5a9ff;
+        --dd-zone-fill: rgba(243,244,251,0.03);
+        --dd-zone-stroke: rgba(243,244,251,0.14);
+        --dd-link-zone-fill: rgba(165,169,255,0.05);
+        --dd-card-fill: #171927;
+        --dd-proc-fill: rgba(23,25,39,0.96);
+        --dd-input-fill: rgba(178,183,209,0.10);
+        --dd-ext-fill: rgba(243,244,251,0.04);
+        --dd-ext-stroke: rgba(243,244,251,0.34);
+        --dd-store-fill: rgba(243,244,251,0.06);
+        --dd-focal-fill: rgba(245,157,136,0.13);
+        --dd-optional-fill: rgba(243,244,251,0.03);
+        --dd-link-fill: rgba(165,169,255,0.12);
+        --dd-link-stroke: rgba(165,169,255,0.48);
+        --dd-tag-ink: rgba(243,244,251,0.38);
+        --dd-tag-soft: rgba(149,154,184,0.45);
+        --dd-tag-ext: rgba(243,244,251,0.30);
+        --dd-tag-muted: rgba(178,183,209,0.45);
+        --dd-tag-accent: rgba(245,157,136,0.55);
+        --dd-rule: rgba(243,244,251,0.14);
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme='dark']) #plugin-service-lifecycle-root,
+        :root:not([data-theme='dark']) svg[data-diagram="plugin-service-lifecycle"] {
+          --dd-paper: #f6f7fb;
+          --dd-ink: #141624;
+          --dd-muted: #42465e;
+          --dd-soft: #5b607a;
+          --dd-accent: #b8421e;
+          --dd-link: #4043be;
+          --dd-zone-fill: rgba(20,22,36,0.025);
+          --dd-zone-stroke: rgba(20,22,36,0.12);
+          --dd-link-zone-fill: rgba(64,67,190,0.035);
+          --dd-card-fill: #ffffff;
+          --dd-proc-fill: rgba(255,255,255,0.92);
+          --dd-input-fill: rgba(66,70,94,0.08);
+          --dd-ext-fill: rgba(20,22,36,0.03);
+          --dd-ext-stroke: rgba(20,22,36,0.32);
+          --dd-store-fill: rgba(20,22,36,0.05);
+          --dd-focal-fill: rgba(184,66,30,0.08);
+          --dd-optional-fill: rgba(20,22,36,0.02);
+          --dd-link-fill: rgba(64,67,190,0.10);
+          --dd-link-stroke: rgba(64,67,190,0.42);
+          --dd-tag-ink: rgba(20,22,36,0.38);
+          --dd-tag-soft: rgba(91,96,122,0.45);
+          --dd-tag-ext: rgba(20,22,36,0.28);
+          --dd-tag-muted: rgba(66,70,94,0.45);
+          --dd-tag-accent: rgba(184,66,30,0.50);
+          --dd-rule: rgba(20,22,36,0.12);
+        }
+      }
+      :root[data-theme='light'] #plugin-service-lifecycle-root,
+      :root[data-theme='light'] svg[data-diagram="plugin-service-lifecycle"] {
+        --dd-paper: #f6f7fb;
+        --dd-ink: #141624;
+        --dd-muted: #42465e;
+        --dd-soft: #5b607a;
+        --dd-accent: #b8421e;
+        --dd-link: #4043be;
+        --dd-zone-fill: rgba(20,22,36,0.025);
+        --dd-zone-stroke: rgba(20,22,36,0.12);
+        --dd-link-zone-fill: rgba(64,67,190,0.035);
+        --dd-card-fill: #ffffff;
+        --dd-proc-fill: rgba(255,255,255,0.92);
+        --dd-input-fill: rgba(66,70,94,0.08);
+        --dd-ext-fill: rgba(20,22,36,0.03);
+        --dd-ext-stroke: rgba(20,22,36,0.32);
+        --dd-store-fill: rgba(20,22,36,0.05);
+        --dd-focal-fill: rgba(184,66,30,0.08);
+        --dd-optional-fill: rgba(20,22,36,0.02);
+        --dd-link-fill: rgba(64,67,190,0.10);
+        --dd-link-stroke: rgba(64,67,190,0.42);
+        --dd-tag-ink: rgba(20,22,36,0.38);
+        --dd-tag-soft: rgba(91,96,122,0.45);
+        --dd-tag-ext: rgba(20,22,36,0.28);
+        --dd-tag-muted: rgba(66,70,94,0.45);
+        --dd-tag-accent: rgba(184,66,30,0.50);
+        --dd-rule: rgba(20,22,36,0.12);
+      }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-paper,
+      svg[data-diagram="plugin-service-lifecycle"] .dd-mask { fill: var(--dd-paper); fill-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-zone { fill: var(--dd-zone-fill); stroke: var(--dd-zone-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-link-zone { fill: var(--dd-link-zone-fill); stroke: var(--dd-link-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-card { fill: var(--dd-card-fill); stroke: var(--dd-ink); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-proc { fill: var(--dd-proc-fill); stroke: var(--dd-ink); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-focal,
+      svg[data-diagram="plugin-service-lifecycle"] .dd-accent-box { fill: var(--dd-focal-fill); stroke: var(--dd-accent); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-input { fill: var(--dd-input-fill); stroke: var(--dd-soft); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-ext { fill: var(--dd-ext-fill); stroke: var(--dd-ext-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-store { fill: var(--dd-store-fill); stroke: var(--dd-muted); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-optional { fill: var(--dd-optional-fill); stroke: var(--dd-muted); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-link-box { fill: var(--dd-link-fill); stroke: var(--dd-link-stroke); fill-opacity: 1; stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-tag-ink { fill: transparent; stroke: var(--dd-tag-ink); stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-tag-soft { fill: transparent; stroke: var(--dd-tag-soft); stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-tag-ext { fill: transparent; stroke: var(--dd-tag-ext); stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-tag-muted { fill: transparent; stroke: var(--dd-tag-muted); stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-tag-accent { fill: transparent; stroke: var(--dd-tag-accent); stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-ink,
+      svg[data-diagram="plugin-service-lifecycle"] .dd-ink-fill { fill: var(--dd-ink); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-muted { fill: var(--dd-muted); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-soft { fill: var(--dd-soft); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-accent { fill: var(--dd-accent); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-link { fill: var(--dd-link); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-stroke-ink { stroke: var(--dd-ink); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-stroke-muted { stroke: var(--dd-muted); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-stroke-soft { stroke: var(--dd-soft); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-stroke-accent { stroke: var(--dd-accent); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-stroke-link { stroke: var(--dd-link); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-stroke-zone { stroke: var(--dd-link-stroke); stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-rule,
+      svg[data-diagram="plugin-service-lifecycle"] .dd-divider { stroke: var(--dd-rule); stroke-opacity: 1; }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-arrow-muted { fill: var(--dd-muted); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-arrow-accent { fill: var(--dd-accent); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-arrow-link { fill: var(--dd-link); }
+      svg[data-diagram="plugin-service-lifecycle"] .dd-arrow-open-link { stroke: var(--dd-link); }
+    </style>
+          <marker id="plugin-service-lifecycle-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-muted" points="0 0, 8 3, 0 6" fill="#42465e"/></marker>
+          <marker id="plugin-service-lifecycle-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-accent" points="0 0, 8 3, 0 6" fill="#b8421e"/></marker>
+          <marker id="plugin-service-lifecycle-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="dd-arrow-link" points="0 0, 8 3, 0 6" fill="#4043be"/></marker>
+        </defs>
+
+        <rect class="dd-paper" width="100%" height="100%" fill="#f6f7fb"/>
+
+        <!-- Bands (drawn before connectors and states) -->
+        <rect class="dd-zone" x="28" y="40" width="944" height="124" rx="8" fill="#141624" stroke="#141624" stroke-width="0.8" fill-opacity="0.025" stroke-opacity="0.12"/>
+        <rect class="dd-mask" x="44" y="44" width="164" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-soft" x="126" y="53" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">WAIT &amp; RELOAD RECOVERY</text>
+
+        <text class="dd-soft" x="44" y="196" fill="#5b607a" font-size="7.5" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.14em">PRIMARY PHASES</text>
+
+        <rect class="dd-zone" x="28" y="356" width="944" height="124" rx="8" fill="#141624" stroke="#141624" stroke-width="0.8" fill-opacity="0.025" stroke-opacity="0.12"/>
+        <rect class="dd-mask" x="44" y="360" width="196" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-soft" x="142" y="369" fill="#5b607a" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">DISPOSAL &amp; TERMINAL OUTCOMES</text>
+
+        <!-- Ten labeled transitions (drawn before states) -->
+        <!-- 1. Start -> Defined -->
+        <line class="dd-stroke-muted" x1="50" y1="254" x2="96" y2="254" stroke="#42465e" stroke-width="1.2" marker-end="url(#plugin-service-lifecycle-arrow)"/>
+        <!-- 2. Defined -> LOADING -->
+        <line class="dd-stroke-muted" x1="252" y1="254" x2="324" y2="254" stroke="#42465e" stroke-width="1.2" marker-end="url(#plugin-service-lifecycle-arrow)"/>
+        <!-- 3. Defined -> PENDING -->
+        <path class="dd-stroke-muted" d="M 160,216 V 114 Q 160,106 168,106 H 224" fill="none" stroke="#42465e" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#plugin-service-lifecycle-arrow)"/>
+        <!-- 4. PENDING -> LOADING -->
+        <line class="dd-stroke-link" x1="368" y1="144" x2="368" y2="216" stroke="#4043be" stroke-width="1.2" marker-end="url(#plugin-service-lifecycle-arrow-link)"/>
+        <!-- 5. LOADING -> Providing -->
+        <line class="dd-stroke-muted" x1="488" y1="254" x2="556" y2="254" stroke="#42465e" stroke-width="1.2" marker-end="url(#plugin-service-lifecycle-arrow)"/>
+        <!-- 6. Providing -> ACTIVE (focal coral) -->
+        <line class="dd-stroke-accent" x1="720" y1="254" x2="788" y2="254" stroke="#b8421e" stroke-width="1.4" marker-end="url(#plugin-service-lifecycle-arrow-accent)"/>
+        <!-- 7. ACTIVE -> Reload / Rollback -->
+        <path class="dd-stroke-muted" d="M 872,216 V 114 Q 872,106 864,106 H 808" fill="none" stroke="#42465e" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#plugin-service-lifecycle-arrow)"/>
+        <!-- 8. Reload / Rollback -> LOADING -->
+        <path class="dd-stroke-link" d="M 600,106 H 444 Q 436,106 436,114 V 216" fill="none" stroke="#4043be" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#plugin-service-lifecycle-arrow-link)"/>
+        <!-- 9. LOADING -> FAILED -->
+        <line class="dd-stroke-muted" x1="406" y1="292" x2="406" y2="384" stroke="#42465e" stroke-width="1.2" marker-end="url(#plugin-service-lifecycle-arrow)"/>
+        <!-- 10. ACTIVE -> DISPOSED -->
+        <line class="dd-stroke-muted" x1="872" y1="292" x2="872" y2="384" stroke="#42465e" stroke-width="1.2" marker-end="url(#plugin-service-lifecycle-arrow)"/>
+
+        <!-- Transition label masks & labels -->
+        <rect class="dd-mask" x="56" y="234" width="32" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="72" y="243" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ROW</text>
+
+        <rect class="dd-mask" x="256" y="234" width="64" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="288" y="243" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DEPS MET</text>
+
+        <rect class="dd-mask" x="80" y="156" width="72" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="116" y="165" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">MISSING SVC</text>
+
+        <rect class="dd-mask" x="292" y="174" width="68" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="326" y="183" fill="#4043be" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SVC READY</text>
+
+        <rect class="dd-mask" x="492" y="234" width="60" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="522" y="243" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CTX:PLUGIN</text>
+
+        <rect class="dd-mask" x="724" y="234" width="60" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-accent" x="754" y="243" fill="#b8421e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ADMITTED</text>
+
+        <rect class="dd-mask" x="880" y="156" width="56" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="908" y="165" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">/RELOAD</text>
+
+        <rect class="dd-mask" x="480" y="86" width="76" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-link" x="518" y="95" fill="#4043be" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RE-APPLY DEF</text>
+
+        <rect class="dd-mask" x="414" y="322" width="72" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="450" y="331" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">APPLY ERR</text>
+
+        <rect class="dd-mask" x="776" y="322" width="88" height="12" rx="2" fill="#f6f7fb"/>
+        <text class="dd-muted" x="820" y="331" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EFFECT CLEANUP</text>
+
+        <!-- Start dot -->
+        <circle class="dd-ink-fill" cx="44" cy="254" r="6" fill="#141624"/>
+
+        <!-- Primary rail: 4 phases -->
+        <!-- 1. Defined -->
+        <rect class="dd-mask" x="96" y="216" width="156" height="76" rx="8" fill="#f6f7fb"/>
+        <rect class="dd-card" x="96" y="216" width="156" height="76" rx="8" fill="#ffffff" stroke="#141624" stroke-width="1"/>
+        <rect class="dd-tag-ink" x="104" y="224" width="32" height="12" rx="2" fill="none" stroke="#141624" stroke-width="0.8" stroke-opacity="0.38"/>
+        <text class="dd-ink" x="120" y="233" fill="#141624" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DEF</text>
+        <text class="dd-ink" x="174" y="254" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">Defined</text>
+        <text class="dd-muted" x="174" y="272" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">prims.rows · override</text>
+
+        <!-- 2. LOADING -->
+        <rect class="dd-mask" x="324" y="216" width="164" height="76" rx="8" fill="#f6f7fb"/>
+        <rect class="dd-card" x="324" y="216" width="164" height="76" rx="8" fill="#ffffff" stroke="#141624" stroke-width="1"/>
+        <rect class="dd-tag-ink" x="332" y="224" width="40" height="12" rx="2" fill="none" stroke="#141624" stroke-width="0.8" stroke-opacity="0.38"/>
+        <text class="dd-ink" x="352" y="233" fill="#141624" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">FIBER</text>
+        <text class="dd-ink" x="406" y="254" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">LOADING</text>
+        <text class="dd-muted" x="406" y="272" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">apply(ctx, cfg) · inject</text>
+
+        <!-- 3. Providing -->
+        <rect class="dd-mask" x="556" y="216" width="164" height="76" rx="8" fill="#f6f7fb"/>
+        <rect class="dd-card" x="556" y="216" width="164" height="76" rx="8" fill="#ffffff" stroke="#141624" stroke-width="1"/>
+        <rect class="dd-tag-ink" x="564" y="224" width="32" height="12" rx="2" fill="none" stroke="#141624" stroke-width="0.8" stroke-opacity="0.38"/>
+        <text class="dd-ink" x="580" y="233" fill="#141624" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SVC</text>
+        <text class="dd-ink" x="638" y="254" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">Providing</text>
+        <text class="dd-muted" x="638" y="272" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">mare.Service · admit</text>
+
+        <!-- 4. ACTIVE (focal coral) -->
+        <rect class="dd-mask" x="788" y="216" width="168" height="76" rx="8" fill="#f6f7fb"/>
+        <rect class="dd-focal" x="788" y="216" width="168" height="76" rx="8" fill="#b8421e" stroke="#b8421e" stroke-width="1.2" fill-opacity="0.08"/>
+        <rect class="dd-tag-accent" x="796" y="224" width="36" height="12" rx="2" fill="none" stroke="#b8421e" stroke-width="0.8" stroke-opacity="0.50"/>
+        <text class="dd-accent" x="814" y="233" fill="#b8421e" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">LIVE</text>
+        <text class="dd-ink" x="872" y="254" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">ACTIVE</text>
+        <text class="dd-muted" x="872" y="272" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">mark_active · effects</text>
+
+        <!-- Wait / Recovery band: 2 supporting states -->
+        <!-- 5. PENDING -->
+        <rect class="dd-mask" x="224" y="68" width="184" height="76" rx="8" fill="#f6f7fb"/>
+        <rect class="dd-optional" x="224" y="68" width="184" height="76" rx="8" fill="#141624" stroke="#42465e" stroke-width="1" stroke-dasharray="5,4" fill-opacity="0.02"/>
+        <rect class="dd-tag-muted" x="232" y="76" width="36" height="12" rx="2" fill="none" stroke="#42465e" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text class="dd-muted" x="250" y="85" fill="#42465e" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">WAIT</text>
+        <text class="dd-ink" x="316" y="106" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">PENDING</text>
+        <text class="dd-muted" x="316" y="124" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">awaits inject service</text>
+
+        <!-- 6. Reload / Rollback -->
+        <rect class="dd-mask" x="600" y="68" width="208" height="76" rx="8" fill="#f6f7fb"/>
+        <rect class="dd-optional" x="600" y="68" width="208" height="76" rx="8" fill="#141624" stroke="#42465e" stroke-width="1" stroke-dasharray="5,4" fill-opacity="0.02"/>
+        <rect class="dd-tag-muted" x="608" y="76" width="48" height="12" rx="2" fill="none" stroke="#42465e" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text class="dd-muted" x="632" y="85" fill="#42465e" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">RELOAD</text>
+        <text class="dd-ink" x="704" y="106" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">Reload / Rollback</text>
+        <text class="dd-muted" x="704" y="124" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">loader:replace · restore</text>
+
+        <!-- Terminal Outcomes band: 2 distinct terminal states -->
+        <!-- 7. FAILED -->
+        <rect class="dd-mask" x="308" y="384" width="196" height="76" rx="8" fill="#f6f7fb"/>
+        <rect class="dd-store" x="308" y="384" width="196" height="76" rx="8" fill="#141624" stroke="#42465e" stroke-width="1.5" stroke-dasharray="3,3" fill-opacity="0.05"/>
+        <rect class="dd-tag-muted" x="316" y="392" width="36" height="12" rx="2" fill="none" stroke="#42465e" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text class="dd-muted" x="334" y="401" fill="#42465e" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">TERM</text>
+        <text class="dd-ink" x="406" y="422" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">FAILED</text>
+        <text class="dd-muted" x="406" y="440" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">apply err · block if req</text>
+
+        <!-- 8. DISPOSED -->
+        <rect class="dd-mask" x="760" y="384" width="196" height="76" rx="8" fill="#f6f7fb"/>
+        <rect class="dd-store" x="760" y="384" width="196" height="76" rx="8" fill="#141624" stroke="#42465e" stroke-width="1" fill-opacity="0.05"/>
+        <rect class="dd-tag-muted" x="768" y="392" width="36" height="12" rx="2" fill="none" stroke="#42465e" stroke-width="0.8" stroke-opacity="0.45"/>
+        <text class="dd-muted" x="786" y="401" fill="#42465e" font-size="7" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">TERM</text>
+        <circle class="dd-stroke-ink" cx="936" cy="400" r="7" fill="none" stroke="#141624" stroke-width="1"/>
+        <circle class="dd-ink-fill" cx="936" cy="400" r="4" fill="#141624"/>
+        <text class="dd-ink" x="858" y="422" fill="#141624" font-size="12" font-weight="600" font-family="'Inter Variable', Inter, system-ui, sans-serif" text-anchor="middle">DISPOSED</text>
+        <text class="dd-muted" x="858" y="440" fill="#42465e" font-size="9" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" text-anchor="middle">withdraw · unload_modules</text>
+
+        <!-- Legend strip -->
+        <line class="dd-rule" x1="28" y1="504" x2="972" y2="504" stroke="#141624" stroke-width="0.8" stroke-opacity="0.12"/>
+        <text class="dd-muted" x="28" y="520" fill="#42465e" font-size="8" font-family="'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>
+
+        <rect class="dd-focal" x="28" y="536" width="14" height="10" rx="2" fill="#b8421e" stroke="#b8421e" stroke-width="1" fill-opacity="0.08"/>
+        <text class="dd-muted" x="48" y="544" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Active live fiber</text>
+
+        <rect class="dd-card" x="156" y="536" width="14" height="10" rx="2" fill="#ffffff" stroke="#141624" stroke-width="1"/>
+        <text class="dd-muted" x="176" y="544" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Lifecycle phase</text>
+
+        <rect class="dd-optional" x="284" y="536" width="14" height="10" rx="2" fill="#141624" stroke="#42465e" stroke-width="1" stroke-dasharray="5,4" fill-opacity="0.02"/>
+        <text class="dd-muted" x="304" y="544" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Wait / recovery</text>
+
+        <rect class="dd-store" x="412" y="536" width="14" height="10" rx="2" fill="#141624" stroke="#42465e" stroke-width="1" fill-opacity="0.05"/>
+        <text class="dd-muted" x="432" y="544" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Terminal outcome</text>
+
+        <line class="dd-stroke-accent" x1="552" y1="541" x2="580" y2="541" stroke="#b8421e" stroke-width="1.4" marker-end="url(#plugin-service-lifecycle-arrow-accent)"/>
+        <text class="dd-muted" x="588" y="544" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Contract admitted</text>
+
+        <line class="dd-stroke-link" x1="708" y1="541" x2="736" y2="541" stroke="#4043be" stroke-width="1.2" marker-end="url(#plugin-service-lifecycle-arrow-link)"/>
+        <text class="dd-muted" x="744" y="544" fill="#42465e" font-size="8.5" font-family="'Inter Variable', Inter, system-ui, sans-serif">Re-entry / ready</text>
+      </svg>

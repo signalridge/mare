@@ -4,6 +4,8 @@
 
 ## 服务
 
+![Cordis-Lua 插件纤程与服务生命周期：从 Defined、LOADING、Providing 到 ACTIVE，以及 PENDING、重载回滚与 effect 清理](../../assets/diagrams/plugin-service-lifecycle.svg)
+
 ### 使用服务
 
 在 `inject` 中列出你需要的服务。之后可以通过 `ctx.<name>` 或 `ctx:get(name)` 使用。调用方法时用冒号。
@@ -93,6 +95,8 @@ return {
 服务在发布前要按契约检查。没有契约，或缺少必需的方法时，它会被拒绝：服务不会被提供，原因记为该插件的问题。内置插件已经定义过的名称，其契约不能被重新声明。
 
 契约也可以逐个描述方法，从而把方法发布给 Lua 之外的调用方。不写 `required` 列表，而是给出 `methods`：每个方法写上 `doc`、`params` 与 `result` 的 JSON Schema、位置参数顺序 `order` 和 `expose = "both"`。内核按这些 Schema 检查参数和结果，并按契约派生 JSON 适配，该方法即成为 RPC 方法 `service.method`。
+
+对于注册方法（`registration = true`），还可以在契约中设置 `registration_context = true`，让内核在已声明参数之后传入 `mare.RegistrationContext`（包含 `id`、`on_abort`、`on_commit`）。注册 `on_abort` 后，若初始化在提交前失败或被取消，提供方可以回收已分配资源（返回的异步清理函数会通过 `spawn_local` 异步调度，中止完成不会等待其结束）；`on_commit` 则在注册提交成功后执行，若在首次提交阶段抛出异常，内核会回滚并销毁该注册（若在提交之后追加注册，则立即执行且错误仅向上传播而不触发回滚）。
 
 ### 替换内置服务
 
@@ -227,7 +231,7 @@ ctx.policy:voter("tool/before", function(call, info)
 end)
 ```
 
-插件像上面这样用 policy 服务的 `voter` 投票（`inject = { "policy" }`）；决定点上的监听者（`ctx:on`）不是投票者。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。
+插件像上面这样用 policy 服务的 `voter` 投票（`inject = { "policy" }`）；决定点上的监听者（`ctx:on`）不是投票者。在 `init.lua` 中对应的是 `mare.policy.voter(point, fn, opts)`。注意子代理宿主以 `load_init = false` 启动，因此 `init.lua` 中的 `mare.policy.voter` 仅对父会话生效；若需在父子会话中同时生效，请在插件中注册 `ctx.policy:voter`。
 
 重写发生得更早，在 `tool/rewrite` 链中。每个改写者收到带有当前参数的调用副本，并返回 `nil` 或新的参数表。错误、超时或非表的结果会使重写失败，调用被拒绝。
 
@@ -276,7 +280,7 @@ end)
 | `provider/request` | waterfall | 发送之前的 `{ provider, url, headers, body, model }`。 |
 | `llm/usage` | 通知 | 每次 provider 请求之后的用量（`usage.cache_write_1h?` 为 `cache_write` 子集、`usage.cost?`）。 |
 | `compact/before` | bail | `false` 取消一次压缩。 |
-| `option/changed` | 通知 | 在 `mare.o.<name> = value` 或重新加载之后的 `{ name, value }`。 |
+| `option/changed` | 通知 | 在 `mare.o.<name> = value` 或重新加载之后的 `{ name, value?, redacted? }`；`redacted = true` 表示敏感值已被替换，普通更新会省略该标志。 |
 | `option/apply` | checked | 运行时写入插件选项时、宣布之前的 `{ name = "plugins.<p>.<path>", value }`：所属插件在此应用，出错则写入失败并全部恢复。 |
 | `theme/changed` | 通知 | 主题快照。 |
 | `theme/palette` | waterfall | 在构建样式之前调整某个风格的调色板。 |

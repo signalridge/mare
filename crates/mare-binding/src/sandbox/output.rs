@@ -1,5 +1,5 @@
 //! Exact per-run JSON output accounting, shared by VM output and public host helpers.
-use mare_shared::lua::{json_to_lua_lossless, strict_lua_to_json};
+use mare_shared::lua::{json_to_lua_lossless, reg, strict_lua_to_json};
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 use serde_json::Value as Json;
 
@@ -127,32 +127,36 @@ impl Ledger {
 }
 impl UserData for Ledger {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method_mut("admit", |lua, this, value: Value| Ok(this.admit(strict_lua_to_json(lua, value)?)));
-        methods.add_method("finish", |lua, this, (value, error): (Value, Option<String>)| {
-            let value = if matches!(value, Value::Nil) { None } else { Some(strict_lua_to_json(lua, value)?) };
-            let result = this.finish(value, error);
-            let out = lua.create_table()?;
-            out.set("items", json_to_lua_lossless(lua, &Json::Array(result.items))?)?;
-            if let Some(value) = result.value {
-                out.set("result", json_to_lua_lossless(lua, &value)?)?;
-            }
-            out.set("error", result.error)?;
-            out.set("limited", result.limited)?;
-            out.set("bytes", result.bytes)?;
-            Ok(out)
+        reg::sync_method_mut(methods, "mare.OutputLedger", "admit", |lua, this, value: Value| {
+            Ok(this.admit(strict_lua_to_json(lua, value)?))
         });
+        reg::sync_method(
+            methods,
+            "mare.OutputLedger",
+            "finish",
+            |lua, this, (value, error): (Value, Option<String>)| {
+                let value = if matches!(value, Value::Nil) { None } else { Some(strict_lua_to_json(lua, value)?) };
+                let result = this.finish(value, error);
+                let out = lua.create_table()?;
+                out.set("items", json_to_lua_lossless(lua, &Json::Array(result.items))?)?;
+                if let Some(value) = result.value {
+                    out.set("result", json_to_lua_lossless(lua, &value)?)?;
+                }
+                out.set("error", result.error)?;
+                out.set("limited", result.limited)?;
+                out.set("bytes", result.bytes)?;
+                Ok(out)
+            },
+        );
     }
 }
 pub(super) fn install(lua: &Lua, sandbox: &Table) -> mlua::Result<()> {
-    sandbox.set(
-        "output_ledger",
-        lua.create_function(|_, max: usize| {
-            if !(4..=16 * 1024 * 1024).contains(&max) {
-                return Err(mlua::Error::runtime("output ledger max_bytes must be 4..16777216"));
-            }
-            Ok(Ledger::new(max))
-        })?,
-    )
+    reg::set_sync_fn(lua, sandbox, "mare.sandbox", "output_ledger", |_, max: usize| {
+        if !(4..=16 * 1024 * 1024).contains(&max) {
+            return Err(mlua::Error::runtime("output ledger max_bytes must be 4..16777216"));
+        }
+        Ok(Ledger::new(max))
+    })
 }
 #[cfg(test)]
 mod tests {

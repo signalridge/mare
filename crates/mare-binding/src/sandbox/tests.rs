@@ -129,8 +129,7 @@ async fn instruction_hook_does_not_lose_async_callback_wakeup() {
         // local task on the next turn. Sweeping instruction padding guarantees the
         // 1000-instruction hook fires inside mlua's `=__mlua_async_poll` wrapper between
         // `poll()` returning `Poll::Pending` and `yield(PENDING)`.
-        let async_ping = lua
-            .create_async_function(|_, x: i64| async move {
+        let async_ping = mare_shared::lua::reg::test_async_fn(&lua, |_, x: i64| async move {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 tokio::task::spawn_local(async move {
                     let _ = tx.send(x + 1);
@@ -176,4 +175,49 @@ async fn instruction_hook_does_not_lose_async_callback_wakeup() {
     })
     .await
     .expect("sandbox must not deadlock on lost async wakeup");
+}
+
+#[tokio::test]
+async fn preamble_runs_in_env_without_charging_user_max_bytes() {
+    run(r#"
+      local preamble = "-- " .. string.rep("p", 64) .. "\n_wrapped = function(x) return x + 1 end"
+      local user_code = "-- " .. string.rep("u", 50) .. "\nreturn _wrapped(41)"
+      assert(#preamble + #user_code > 80)
+      assert(#user_code <= 80)
+      local vm = mare.sandbox.new { max_bytes = 80, preamble = preamble }
+      local r, e = vm:run(user_code)
+      assert(r and r.result == 42, tostring(e))
+    "#)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn call_argument_conversion_errors_tag_argument_index() {
+    run(r#"
+      local vm = mare.sandbox.new {
+        expose = {
+          two_args = function(a, b) return { a = a, b = b } end,
+          bad_return = function() return function() end end,
+        },
+      }
+      local r, e = vm:run([[
+        local ok1, err1 = pcall(two_args, function() end, {})
+        local ok2, err2 = pcall(two_args, {}, function() end)
+        local ok3, err3 = pcall(bad_return)
+        return {
+          ok1 = ok1, err1 = tostring(err1),
+          ok2 = ok2, err2 = tostring(err2),
+          ok3 = ok3, err3 = tostring(err3),
+        }
+      ]])
+      assert(r, tostring(e))
+      local res = r.result
+      assert(not res.ok1 and res.err1:find("sandbox argument #1:", 1, true), res.err1)
+      assert(not res.ok2 and res.err2:find("sandbox argument #2:", 1, true), res.err2)
+      assert(not res.ok3 and not res.err3:find("sandbox argument #", 1, true), res.err3)
+      assert(res.err3:find("unsupported JSON value", 1, true), res.err3)
+    "#)
+    .await
+    .unwrap();
 }

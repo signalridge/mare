@@ -9,12 +9,40 @@ use mlua::{MultiValue, Value};
 use crate::plugins::overrides;
 use crate::{Kernel, OverrideRefusal, PluginDef};
 
+pub(super) struct RetainedJobsCleanupGuard {
+    lua: mlua::Lua,
+    generation: u64,
+}
+
+impl RetainedJobsCleanupGuard {
+    pub(super) fn new(lua: &mlua::Lua, generation: u64) -> Self {
+        Self { lua: lua.clone(), generation }
+    }
+}
+
+impl Drop for RetainedJobsCleanupGuard {
+    fn drop(&mut self) {
+        if let Ok(mare) = self.lua.globals().get::<mlua::Table>("mare")
+            && let Ok(proc) = mare.get::<mlua::Table>("proc")
+            && let Ok(drop_fn) = proc.get::<mlua::Function>("drop_unclaimed_retained_jobs")
+        {
+            let _ = drop_fn.call::<()>(self.generation);
+        }
+    }
+}
+
 /// Outcome of a reload, including failures recovered by restoring an old definition.
 pub struct ReloadReport {
     pub applied: Vec<String>,
+    /// Plugins that transitioned from unapplied/failed/disabled into `ACTIVE` during this reload.
+    pub started: Vec<String>,
     pub failures: Vec<String>,
+    /// Plugins structurally identified as failing preparation, startup/apply, or cycle admission.
+    pub failed_plugins: Vec<String>,
     /// Plugins whose new definition failed and that were restored to run on their previous one.
     pub restored: Vec<String>,
+    /// Plugins whose new definition could not replace the running one, so the old one was kept.
+    pub kept: Vec<String>,
     /// plugins left waiting for a service nobody provides (Cordis PENDING; not a failure), with
     /// the services they wait for
     pub pending: Vec<String>,
@@ -61,6 +89,15 @@ impl Kernel {
             }
         }
         self.sync_defs_state();
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "sync_defs",
+            added = added.len(),
+            removed = removed.len(),
+            replaced = replaced.len(),
+            refused = refused.len(),
+            "plugin definitions synchronized"
+        );
         (added, removed, replaced, refused)
     }
 
@@ -139,14 +176,32 @@ impl Kernel {
 
     /// Caller must hold `reload_gate`; used to include plugin reload in the host transaction.
     pub async fn reload_report_in_host_transaction(&self, name: Option<&str>) -> anyhow::Result<ReloadReport> {
+        let started = std::time::Instant::now();
+        let target = name.unwrap_or("<all>").to_string();
         if let Some(n) = name
             && !self.st().defs.iter().any(|d| d.name == n)
         {
+            tracing::debug!(
+                target: "mare::plugin_lifecycle",
+                phase = "reload_finish",
+                plugin = %target,
+                outcome = "error",
+                error_code = "unknown_plugin",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "plugin reload failed"
+            );
             anyhow::bail!("unknown plugin `{n}`");
         }
-        let target = name.unwrap_or("<all>").to_string();
         self.0.reload_incomplete.lock().unwrap().insert(target.clone());
-        self.0.reload_generation.fetch_add(1, Ordering::Relaxed);
+        let generation = self.0.reload_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let _retained_jobs_guard = RetainedJobsCleanupGuard::new(self.lua(), generation);
+        tracing::debug!(
+            target: "mare::plugin_lifecycle",
+            phase = "reload_start",
+            plugin = %target,
+            generation,
+            "plugin reload started"
+        );
         let _hold = self.reload_hold();
         let result = self.reload_inner(name).await;
         {
@@ -157,11 +212,44 @@ impl Kernel {
                 incomplete.remove(&target);
             }
         }
+        match &result {
+            Ok(report) => {
+                let outcome = if report.failures.is_empty() && report.restored.is_empty() { "ok" } else { "degraded" };
+                tracing::debug!(
+                    target: "mare::plugin_lifecycle",
+                    phase = "reload_finish",
+                    plugin = %target,
+                    generation,
+                    outcome = %outcome,
+                    applied = report.applied.len(),
+                    restored = report.restored.len(),
+                    pending = report.pending.len(),
+                    failures = report.failures.len(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugin reload finished"
+                );
+            }
+            Err(err) => {
+                let error_code =
+                    err.downcast_ref::<mare_shared::errors::Coded>().map(|c| c.code).unwrap_or("reload_failed");
+                tracing::debug!(
+                    target: "mare::plugin_lifecycle",
+                    phase = "reload_finish",
+                    plugin = %target,
+                    generation,
+                    outcome = "error",
+                    error_code = %error_code,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugin reload failed"
+                );
+            }
+        }
         result
     }
 
     async fn reload_inner(&self, name: Option<&str>) -> anyhow::Result<ReloadReport> {
         let mut failures = Vec::new();
+        let mut failed_plugins: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         if let Some(n) = name
             && !self.st().defs.iter().any(|d| d.name == n)
         {
@@ -203,6 +291,7 @@ impl Kernel {
                     let message = format!("{e} (keeping the running definition)");
                     self.st().problems.push(message.clone());
                     failures.push(message);
+                    failed_plugins.insert(d.name.clone());
                     new_defs.push(d.clone());
                 }
             }
@@ -231,6 +320,7 @@ impl Kernel {
                     format!("plugin {n}: new definition can't start ({}); keeping the running one", c.reason());
                 self.st().problems.push(message.clone());
                 failures.push(message);
+                failed_plugins.insert(n.clone());
                 new_defs[i] = old.clone();
                 targets.retain(|t| t != n);
             }
@@ -245,6 +335,7 @@ impl Kernel {
         let reload: mlua::Function = booted.get("reload")?;
         let report: mlua::Table = mare_shared::lua::call_async(self.lua(), &reload, (name, targets)).await?;
         let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+        let started = report.get::<Option<Vec<String>>>("started")?.unwrap_or_default();
         let pending = report.get::<Option<Vec<String>>>("pending")?.unwrap_or_default();
         // plugins whose new definition failed and that run on their previous one again
         let restored = report.get::<Option<Vec<String>>>("restored")?.unwrap_or_default();
@@ -256,13 +347,16 @@ impl Kernel {
             }
             self.st().problems.push(format!("plugin {n} re-enabled on its previous definition"));
         }
-        // plugins whose new definition cannot start and that keep running on the previous one
-        for n in report.get::<Option<Vec<String>>>("kept")?.unwrap_or_default() {
-            if let Some(old) = old_defs.get(&n)
-                && let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == n)
+        let kept = report.get::<Option<Vec<String>>>("kept")?.unwrap_or_default();
+        for n in &kept {
+            if let Some(old) = old_defs.get(n)
+                && let Some(slot) = self.st().defs.iter_mut().find(|x| x.name == *n)
             {
                 *slot = old.clone();
             }
+        }
+        for n in report.get::<Option<Vec<String>>>("failed_plugins")?.unwrap_or_default() {
+            failed_plugins.insert(n);
         }
         for msg in report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default() {
             self.st().problems.push(msg.clone());
@@ -291,7 +385,15 @@ impl Kernel {
             failures.extend(km_diags);
         }
         self.emit("kernel/reloaded", MultiValue::new()).await;
-        Ok(ReloadReport { applied, failures, restored, pending })
+        Ok(ReloadReport {
+            applied,
+            started,
+            failures,
+            failed_plugins: failed_plugins.into_iter().collect(),
+            restored,
+            kept,
+            pending,
+        })
     }
 }
 

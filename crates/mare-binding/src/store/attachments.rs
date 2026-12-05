@@ -4,12 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, UserData, UserDataMethods};
 
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 
 use super::host_only;
 
 pub(super) fn attachment_dir(path: &Path) -> PathBuf {
-    let mut name = path.with_extension("").into_os_string();
+    let mut name = mare_store::compression::plain_path(path).with_extension("").into_os_string();
     name.push(".attachments");
     PathBuf::from(name)
 }
@@ -76,7 +76,10 @@ pub fn before_attachment_directory_sync(lua: &Lua, callback: impl Fn(&Path) -> s
     lua.set_app_data(BeforeAttachmentDirectorySync(Box::new(callback)));
 }
 
-pub(super) fn install_staged_attachments(lua: &Lua, stage: &StagingDir, journal: &Path) -> std::io::Result<()> {
+pub(super) fn prepare_and_move_staged_attachments(
+    stage: &StagingDir,
+    journal: &Path,
+) -> std::io::Result<crate::fs::DirectorySyncPlan> {
     stage.directories.verify()?;
     let entries = std::fs::read_dir(&stage.path)?.collect::<std::io::Result<Vec<_>>>()?;
     for entry in &entries {
@@ -136,14 +139,31 @@ pub(super) fn install_staged_attachments(lua: &Lua, stage: &StagingDir, journal:
             std::fs::OpenOptions::new().write(true).open(installed)?.sync_all()?;
         }
     }
+    Ok(publication)
+}
+
+pub(super) fn run_before_attachment_directory_sync_hook(lua: &Lua, journal: &Path) -> std::io::Result<()> {
     #[cfg(any(debug_assertions, test))]
     if let Some(callback) = lua.remove_app_data::<BeforeAttachmentDirectorySync>() {
         (callback.0)(journal)?;
     }
     #[cfg(not(any(debug_assertions, test)))]
-    let _ = lua;
+    let _ = (lua, journal);
+    Ok(())
+}
+
+pub(super) fn finish_staged_attachment_sync(
+    publication: crate::fs::DirectorySyncPlan,
+    stage: &StagingDir,
+) -> std::io::Result<()> {
     publication.sync()?;
     stage.directories.sync()
+}
+
+pub(super) fn install_staged_attachments(lua: &Lua, stage: &StagingDir, journal: &Path) -> std::io::Result<()> {
+    let publication = prepare_and_move_staged_attachments(stage, journal)?;
+    run_before_attachment_directory_sync_hook(lua, journal)?;
+    finish_staged_attachment_sync(publication, stage)
 }
 
 impl Drop for StagingDir {
@@ -233,12 +253,12 @@ impl AttachmentStage {
 
 impl UserData for AttachmentStage {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("close", |lua, this, ()| {
+        reg::sync_method(m, "mare.AttachmentStage", "close", |lua, this, ()| {
             host_only(lua, "close attachment staging")?;
             this.inner.lock().unwrap().take();
             Ok(())
         });
-        m.add_async_method("write", |lua, this, (name, data): (String, mlua::LuaString)| {
+        reg::async_method(m, "mare.AttachmentStage", "write", |lua, this, (name, data): (String, mlua::LuaString)| {
             let allowed = host_only(&lua, "write staged attachment");
             let stage = this.acquire();
             let bytes = data.as_bytes().to_vec();

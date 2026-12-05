@@ -2,7 +2,7 @@
 -- Public pure-Lua table graph observations, usable by every plugin through the reserved
 -- shared module loader. The helper holds references; it is not a serialization format.
 
----@class mare.TableRevision
+---@class (exact) mare.TableRevision
 --- Opaque in-memory observation of raw table entries, their identities and visible
 --- metatables, including table keys and cycles. Do not modify or serialize it.
 

@@ -136,4 +136,17 @@ mod tests {
         // Plain Ctrl+C on empty box cancels startup.
         assert!(!input.handle(Event::Key(ctrl_c), &ui));
     }
+
+    #[test]
+    fn cyrillic_ctrl_c_clears_draft_then_cancels_startup() {
+        let ui = UiShared::new();
+        let mut input = StartupInput::new(80, 24, 0);
+        input.editor.set_text("draft while installing");
+        // Issue #244: a Cyrillic layout reports `с` with base layout `c`; it must behave as Ctrl+C.
+        let cyrillic_ctrl_c = KeyEvent::new(KeyCode::Char('с'), Modifiers::CONTROL).with_base_layout_key(Some('c'));
+
+        assert!(input.handle(Event::Key(cyrillic_ctrl_c), &ui), "Cyrillic Ctrl+C must not cancel with a draft");
+        assert!(input.editor.text().is_empty(), "Cyrillic Ctrl+C must clear the draft");
+        assert!(!input.handle(Event::Key(cyrillic_ctrl_c), &ui), "Cyrillic Ctrl+C on an empty box cancels startup");
+    }
 }

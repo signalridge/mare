@@ -388,7 +388,6 @@ fn rpc_pkg_update_cancels_lock_wait_on_cancel_and_disconnect() {
 
 /// `plugins.list`, `plugins.update`, `plugins.install`, and `plugins.uninstall` report clear
 /// errors under a corrupt lockfile without touching disk, and `--clean` returns empty `packages`/`dirs`/`flags`.
-/// Ref: Kimi Code `packages/node-sdk/test/config.test.ts:34-59`; `packages/kap-server/test/plugins.test.ts:563-571`.
 #[test]
 fn rpc_pkg_corrupt_lock_and_no_plugins_boundaries() {
     let home = tempfile::tempdir().unwrap();
@@ -463,7 +462,6 @@ fn rpc_pkg_corrupt_lock_and_no_plugins_boundaries() {
 
 /// SPEC D16: `plugins.install`, `plugins.update`, and `plugins.uninstall` are `primary`-only and cannot be
 /// granted to a peer even under wildcard `peer.allow = { "plugins.*", "*" }`; only `plugins.list` is `peer`.
-/// Ref: reference implementation.
 #[test]
 fn rpc_pkg_peer_access_requires_grant() {
     let home = tempfile::tempdir().unwrap();
@@ -524,7 +522,6 @@ fn rpc_pkg_peer_access_requires_grant() {
 
 /// Credentialed URLs and git stderr auth strings are redacted before reaching `plugins.list[].url`,
 /// `plugins.failed` error messages, and `plugins.failed.data.log`.
-/// Ref: reference implementation.
 #[test]
 fn rpc_pkg_redacts_url_credentials_and_logs() {
     let home = tempfile::tempdir().unwrap();
@@ -568,7 +565,6 @@ fn rpc_pkg_redacts_url_credentials_and_logs() {
 /// Remote failure keeps checkout and lockfile clean and returns `plugins.failed` with `data.log`; when
 /// `reload_gate` is busy during `plugins.install { reload = true }`, disk install succeeds and
 /// `plugins.failed` carries both the retry reason and the install log.
-/// Ref: reference implementation.
 #[test]
 fn rpc_pkg_reload_gate_and_remote_failure_keep_disk_consistent() {
     let home = tempfile::tempdir().unwrap();

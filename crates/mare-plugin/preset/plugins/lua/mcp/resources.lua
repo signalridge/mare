@@ -11,8 +11,14 @@ return function(D)
 	local function images_supported(...)
 		return D.results.images_supported(...)
 	end
+	local function validate_image(...)
+		return D.results.validate_image(...)
+	end
 	local client_of = D.connection.client_of
 	local ctx, has_tier = D.ctx, D.discovery.has_tier
+	local clean_meta = D.clean_meta or function(s)
+		return s
+	end
 	local resource_defs = {} -- name → tool definition
 
 	-- resources: the widest tier among the
@@ -69,6 +75,9 @@ return function(D)
 				for _, r in ipairs(e.resources or {}) do
 					local x = table.copy(r)
 					x.server = e.name
+					x.name = clean_meta(x.name)
+					x.description = clean_meta(x.description)
+					x.title = clean_meta(x.title)
 					x.icons = nil
 					if not tostring(x.uri or ""):match("^ui://") then
 						out[#out + 1] = x
@@ -102,6 +111,9 @@ return function(D)
 				for _, r in ipairs(e.templates or {}) do
 					local x = table.copy(r)
 					x.server = e.name
+					x.name = clean_meta(x.name)
+					x.description = clean_meta(x.description)
+					x.title = clean_meta(x.title)
 					out[#out + 1] = x
 				end
 			end)
@@ -130,11 +142,13 @@ return function(D)
 		side_effect = "read",
 		unconfined = true,
 		execute = function(a)
+			local req_client = nil
 			local ok, r = pcall(function()
 				if not servers[a.server] then
 					error("no MCP server named " .. tostring(a.server))
 				end
 				local client = client_of(a.server)
+				req_client = client
 				local e = servers[a.server]
 				return client:read_resource(
 					tostring(a.uri),
@@ -142,6 +156,7 @@ return function(D)
 				)
 			end)
 			if not ok then
+				D.connection.handle_request_error(servers[a.server], r, true, req_client)
 				return { content = ("MCP %s: %s"):format(tostring(a.server), tostring(r)), is_error = true }
 			end
 			local parts = mare.json.array()
@@ -149,7 +164,12 @@ return function(D)
 				if c.text then
 					parts[#parts + 1] = { type = "text", text = limit_text(c.text) }
 				elseif c.blob and tostring(c.mimeType or ""):match("^image/") and images_supported() then
-					parts[#parts + 1] = { type = "image", data = c.blob, mime = c.mimeType }
+					local block, omitted = validate_image({ data = c.blob, mimeType = c.mimeType })
+					if block then
+						parts[#parts + 1] = block
+					else
+						parts[#parts + 1] = { type = "text", text = omitted }
+					end
 				elseif c.blob then
 					local bok, bytes = pcall(mare.crypto.base64_decode, c.blob)
 					if not bok then
@@ -189,14 +209,19 @@ return function(D)
 			return { content = parts }
 		end,
 	}
-	if next(servers) then
-		local exposure = has_tier("direct") and "direct" or has_tier("deferred") and "deferred" or nil
-		if exposure then
-			for rname, def in pairs(resource_defs) do
-				def = table.copy(def)
-				def.exposure = exposure == "deferred" and "deferred" or nil
-				ctx.tools:register(rname, def)
+	local registered_resources = false
+	local function sync_registrations()
+		if not registered_resources and next(servers) then
+			local exposure = has_tier("direct") and "direct" or has_tier("deferred") and "deferred" or nil
+			if exposure then
+				registered_resources = true
+				for rname, def in pairs(resource_defs) do
+					def = table.copy(def)
+					def.exposure = exposure == "deferred" and "deferred" or nil
+					ctx.tools:register(rname, def)
+				end
 			end
 		end
 	end
+	return { sync_registrations = sync_registrations }
 end

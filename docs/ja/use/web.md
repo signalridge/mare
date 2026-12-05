@@ -1,6 +1,6 @@
 # ローカル WebSocket / HTTP リスナー
 
-mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.0 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。mare 単体にフロントエンドアプリは同梱されておらず、UI はプラグインや外部クライアントがこれらのエンドポイント越しに提供します。
+mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.2 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。mare 単体にフロントエンドアプリは同梱されておらず、UI はプラグインや外部クライアントがこれらのエンドポイント越しに提供します。
 
 ## リスナーの起動
 
@@ -36,7 +36,7 @@ mare web url
 | パス | 認証 | 役割 |
 |---|---|---|
 | `/readyz`, `/healthz` | 不要 | ヘルスチェック (`GET` は `{"status":"ready"}` を返し、`HEAD` はステータス `200`・空ボディを返す) |
-| `/rpc`, `/` (WebSocket upgrade) | 必要 | JSON-RPC 2.0 エンベロープによる双方向 mare RPC プロトコル 3.0 ストリーム (1 テキストフレーム 1 JSON オブジェクト、バイナリフレームは `1003` で切断)。接続終了や切断時は待機中のコールバックをキャンセルし、その接続が所有する購読と登録を解放する |
+| `/rpc`, `/` (WebSocket upgrade) | 必要 | JSON-RPC 2.0 エンベロープによる双方向 mare RPC プロトコル 3.2 ストリーム (1 テキストフレーム 1 JSON オブジェクト、バイナリフレームは `1003` で切断)。接続終了や切断時は待機中のコールバックをキャンセルし、その接続が所有する購読と登録を解放する |
 | プラグインルート (`webserver.register_route`) | 必要 | Lua プラグインまたは RPC から登録された動的 HTTP ハンドラー (`GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`ANY`、上限 256 件) |
 | 静的アセット (`web = { dir }`) | 必要 | プラグイン定義または `webserver.register_assets` でマウントされた静的ファイル (上限 64 マウント、1 ファイル最大 32 MiB) |
 
@@ -113,12 +113,27 @@ mare.setup {
 
 ## プラグインのアセットとルートの提供
 
-プラグインは自身の定義テーブルの `web` フィールドで静的ディレクトリを公開したり、`webserver` サービスからハンドラーを登録したりできます。
+プラグインは自身の定義テーブルの `web` フィールド (または `mare-plugin.toml` の `[web]`) で静的ディレクトリ、`build_manifest` (例: `web-build.json`)、宣言的な `panels` を公開したり、`webserver` サービスからハンドラーを登録したりできます。
 
 ```lua
 return {
   name = "my-panel",
-  web = { dir = "dist", prefix = "/panel", index = "index.html", fallback = "index.html" },
+  web = {
+    dir = "dist",
+    prefix = "/panel",
+    index = "index.html",
+    fallback = "index.html",
+    build_manifest = "web-build.json",
+    panels = {
+      {
+        panel_id = "overview",
+        title = "Overview",
+        slot = "sidebar",
+        entry = "panels/overview.html",
+        scope = "session",
+      },
+    },
+  },
   inject = { "webserver" },
   apply = function(ctx)
     ctx.webserver:register_route("/api/ping", {
@@ -131,10 +146,15 @@ return {
 }
 ```
 
+- **検証済みアセットインデックス (`web-build.json`) とキャッシュ制御**: `build_manifest` (`schema_version = 1`、正規ダイジェスト `mare-dist-v1`) が有効なアセットはメモリ上で検証され、`/_mare/assets/v1/<dist-hex>/<path>` の不変 URL から配信されます。この不変パスの非 HTML アセットには `Cache-Control: private, max-age=31536000, immutable` が付与され、HTML・パネルエントリ・SPA フォールバックは常に `Cache-Control: no-store` を返します。同一ソース・同一アセットルートで正規化仕様が衝突したパネルは `webserver.panel_conflict` を報告して公開を停止します。
+- **来歴状態 (`provenance_status`)**: `webserver.list_assets` は各マウントの `dist_digest`、`asset_epoch`、`content_hash_status` (`matched` / `mismatch` / `skipped` / `absent`)、`provenance_status` (`release_verified` / `commit_pin` / `local_dev` / `unverified` / `mismatch`) を返します。`web-build.json` の検証に失敗したマウントはファイルを配信しません。
+- **パネルエントリのトランスポート制約**: 非ループバックの平文 HTTP (`plain_http = true`) では、可変プレフィックスおよび `/_mare/assets/v1/` のいずれでも宣言済みパネルエントリへのリクエストは `403` で拒否されます（ループバックまたは TLS が必須です）。
+- **予約済み名前空間**: 動的ルートやアセットの `prefix` で `/_mare` 配下を登録することはできません。
+
 登録されたマウントとルートは `HostManager` 全体で有効になり、所有するプラグインまたはセッションが破棄されると自動で解除されます。
 
 ## 関連項目
 
-- [mare RPC プロトコル 3.0](../integrate/rpc.md): `/rpc` で使われるプロトコル仕様
+- [mare RPC プロトコル 3.2](../integrate/rpc.md): `/rpc` で使われるプロトコル仕様
 - [オプション](../configure/options.md): `webserver` の全オプションと既定値
 - [プラグイン](../extend/plugins.md): プラグインのライフサイクルと `web` 定義

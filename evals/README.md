@@ -45,4 +45,4 @@
 
 The same tasks can be run with Harbor's other built-in agent adapters for comparison
 (run `just eval-sync` first so each task's `tests/mare_log.py` is populated, then
-`harbor run -p evals/tasks -a claude-code -m …`); not done by default.
+`harbor run -p evals/tasks -a <agent> -m …`); not done by default.

@@ -142,15 +142,18 @@ fn logout_only_removes_url_keyed_oauth_file() {
     assert!(old_name_only.exists(), "logout must not touch unhashed <key>.json files");
 }
 
-#[test]
-fn mcp_oauth_callback_surfaces_error_and_description() {
+#[tokio::test]
+async fn mcp_oauth_callback_surfaces_error_and_description() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     let base = "http://127.0.0.1:5555";
     assert_eq!(
-        parse_callback("GET /callback?code=abc&state=xyz HTTP/1.1\r\nHost: x\r\n\r\n", base, "/callback"),
+        classify_callback_parts("/callback", Some("code=abc&state=xyz"), base, "/callback"),
         Callback::Url(format!("{base}/callback?code=abc&state=xyz"))
     );
-    match parse_callback(
-        "GET /callback?error=access_denied&error_description=User%20said%20no&state=s HTTP/1.1\r\n\r\n",
+    match classify_callback_parts(
+        "/callback",
+        Some("error=access_denied&error_description=User%20said%20no&state=s"),
         base,
         "/callback",
     ) {
@@ -160,8 +163,49 @@ fn mcp_oauth_callback_surfaces_error_and_description() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(parse_callback("GET /favicon.ico HTTP/1.1\r\n\r\n", base, "/callback"), Callback::Other);
-    assert_eq!(parse_callback("garbage", base, "/callback"), Callback::Other);
+    assert_eq!(classify_callback_parts("/favicon.ico", None, base, "/callback"), Callback::Other);
+
+    // Hyper path: /favicon.ico returns 404 without producing an outcome, and malformed HTTP is
+    // rejected cleanly without invoking the callback handler.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+
+    let client = tokio::spawn(async move {
+        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s1.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut resp1 = String::new();
+        let _ = s1.read_to_string(&mut resp1).await;
+
+        let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s2.write_all(b"garbage\r\n\r\n").await.unwrap();
+        let _ = s2.shutdown().await;
+        let mut resp2 = String::new();
+        let _ = s2.read_to_string(&mut resp2).await;
+        (resp1, resp2)
+    });
+
+    let (sock1, _) = listener.accept().await.unwrap();
+    let out1: Option<Callback> =
+        serve_callback_connection(sock1, &base, "/callback", CALLBACK_READ_TIMEOUT, |cb| async move {
+            match cb {
+                Callback::Other => (http::StatusCode::NOT_FOUND, String::new(), None),
+                other => (http::StatusCode::OK, String::new(), Some(other)),
+            }
+        })
+        .await;
+    assert!(out1.is_none(), "non-/callback request must not settle login: {out1:?}");
+
+    let (sock2, _) = listener.accept().await.unwrap();
+    let out2: Option<Callback> =
+        serve_callback_connection(sock2, &base, "/callback", CALLBACK_READ_TIMEOUT, |cb| async move {
+            (http::StatusCode::OK, String::new(), Some(cb))
+        })
+        .await;
+    assert!(out2.is_none(), "malformed HTTP must not invoke callback handler: {out2:?}");
+
+    let (resp1, _resp2) = client.await.unwrap();
+    assert!(resp1.starts_with("HTTP/1.1 404"), "unexpected /favicon.ico response: {resp1}");
 }
 
 /// The real listener: a browser redirect carrying `error=` ends the login with that error
@@ -173,7 +217,7 @@ async fn mcp_oauth_callback_listener_reports_error_param() {
     let port = listener.local_addr().unwrap().port();
     let client = tokio::spawn(async move {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        // the request line arrives in two writes: the reader must not stop at the first
+        // the request line arrives in two writes: Hyper must not stop at the first
         s.write_all(b"GET /callback?error=access_denied&error_descr").await.unwrap();
         // sleep-ok: moved unchanged from mcp/oauth.rs; the gap splits the request line across two reads
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -182,14 +226,189 @@ async fn mcp_oauth_callback_listener_reports_error_param() {
         s.read_to_string(&mut out).await.unwrap();
         out
     });
-    let (mut sock, _) = listener.accept().await.unwrap();
-    let head = read_head(&mut sock).await.unwrap();
-    let cb = parse_callback(&head, &format!("http://127.0.0.1:{port}"), "/callback");
+    let (sock, _) = listener.accept().await.unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let cb = serve_callback_connection(sock, &base, "/callback", CALLBACK_READ_TIMEOUT, |cb| async move {
+        match cb {
+            Callback::Error { message: e, state } => (
+                http::StatusCode::BAD_REQUEST,
+                format!("mare: login failed — {e}"),
+                Some(Callback::Error { message: e, state }),
+            ),
+            other => (http::StatusCode::NOT_FOUND, String::new(), Some(other)),
+        }
+    })
+    .await
+    .expect("callback error must be returned");
     let Callback::Error { message: e, .. } = cb else { panic!("{cb:?}") };
-    respond(&mut sock, "400 Bad Request", &format!("mare: login failed — {e}")).await;
-    drop(sock);
+    assert!(e.contains("access_denied") && e.contains("nope"), "{e}");
     let page = client.await.unwrap();
-    assert!(page.starts_with("HTTP/1.1 400") && page.contains("access_denied") && page.contains("nope"), "{page}");
+    assert!(
+        page.starts_with("HTTP/1.1 400")
+            && page.to_ascii_lowercase().contains("content-type: text/plain; charset=utf-8")
+            && page.contains("access_denied")
+            && page.contains("nope"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn hyper_callback_enforces_header_read_timeout_and_max_head_size() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+
+    // 1. Stalled client that never finishes request headers times out cleanly.
+    let stalled = tokio::spawn(async move {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(b"GET /callback?code=abc HTTP/1.1\r\nHost: 127.0.0.1\r\n").await.unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out).await;
+    });
+    let (sock, _) = listener.accept().await.unwrap();
+    let t0 = std::time::Instant::now();
+    let timed_out: Option<Callback> =
+        serve_callback_connection(sock, &base, "/callback", Duration::from_millis(100), |cb| async move {
+            (http::StatusCode::OK, String::new(), Some(cb))
+        })
+        .await;
+    assert!(timed_out.is_none(), "stalled request must time out without invoking handler");
+    assert!(t0.elapsed() < Duration::from_secs(2), "timeout took too long: {:?}", t0.elapsed());
+    stalled.await.unwrap();
+
+    // 2. Oversized request head (> 64 KiB) is rejected by Hyper without invoking callback handler.
+    let oversized = tokio::spawn(async move {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let pad = "a".repeat(CALLBACK_MAX_HEAD_BYTES + 4096);
+        let req = format!("GET /callback?code=abc HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: {pad}\r\n\r\n");
+        let _ = s.write_all(req.as_bytes()).await;
+        let _ = s.shutdown().await;
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp).await;
+        resp
+    });
+    let (sock, _) = listener.accept().await.unwrap();
+    let big_out: Option<Callback> =
+        serve_callback_connection(sock, &base, "/callback", CALLBACK_READ_TIMEOUT, |cb| async move {
+            (http::StatusCode::OK, String::new(), Some(cb))
+        })
+        .await;
+    assert!(big_out.is_none(), "oversized request head must not reach callback handler");
+    let resp = oversized.await.unwrap();
+    assert!(resp.is_empty() || resp.starts_with("HTTP/1.1 431") || resp.starts_with("HTTP/1.1 400"), "{resp}");
+}
+
+#[tokio::test]
+async fn file_credential_store_invalidates_only_matching_rejected_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileCredentialStore(dir.path().join("mcp-oauth").join("gen.json"));
+
+    let gen1: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "client-1",
+        "token_response": {
+            "access_token": "acc-1",
+            "token_type": "Bearer",
+            "expires_in": 60,
+            "refresh_token": "rt-1"
+        },
+        "granted_scopes": ["mcp:read"],
+        "token_received_at": 100
+    }))
+    .unwrap();
+    let gen2: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "client-1",
+        "token_response": {
+            "access_token": "acc-2",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "refresh_token": "rt-2"
+        },
+        "granted_scopes": ["mcp:read"],
+        "token_received_at": 200
+    }))
+    .unwrap();
+
+    // 1. If a newer generation was saved before a stale rejection runs, keep the newer generation.
+    store.save(gen2.clone()).await.unwrap();
+    store.on_refresh_token_rejected(&gen1).await.unwrap();
+    let kept = store.load().await.unwrap().expect("newer credential generation must remain on disk");
+    assert_eq!(kept.token_received_at, Some(200));
+
+    // 2. When the rejected credentials match the active generation on disk, clear them.
+    store.on_refresh_token_rejected(&gen2).await.unwrap();
+    assert!(store.load().await.unwrap().is_none(), "matching rejected credential generation must be cleared");
+}
+
+#[tokio::test]
+async fn oauth_http_clients_records_retry_after_on_429_and_clears_on_success() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        for idx in 0..2 {
+            let Ok((mut s, _)) = listener.accept().await else { break };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let (status, extra, body) = if idx == 0 {
+                ("429 Too Many Requests", "Retry-After: 7\r\n", r#"{"error":"temporarily_unavailable"}"#)
+            } else {
+                (
+                    "200 OK",
+                    "",
+                    r#"{"access_token":"fresh","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-2"}"#,
+                )
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let origin = format!("http://127.0.0.1:{port}");
+    let base = url::Url::parse(&format!("{origin}/mcp")).unwrap();
+    let observer = Arc::new(RefreshObserver::default());
+    let clients = OAuthHttpClients::build(&base, true, None, &|_| None, observer.clone()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileCredentialStore(dir.path().join("mcp-oauth").join("retry-after.json"));
+    let seeded: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": {
+            "access_token": "old",
+            "token_type": "Bearer",
+            "expires_in": 1,
+            "refresh_token": "rt-1"
+        },
+        "granted_scopes": [],
+        "token_received_at": 1
+    }))
+    .unwrap();
+    store.save(seeded).await.unwrap();
+
+    let mut mgr = AuthorizationManager::new_with_oauth_http_client(base.as_str(), Arc::new(clients)).await.unwrap();
+    mgr.set_credential_store(ObservedCredentialStore::new(store, observer.clone()));
+    let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+        "issuer": origin,
+        "authorization_endpoint": format!("{origin}/authorize"),
+        "token_endpoint": format!("{origin}/token"),
+        "code_challenge_methods_supported": ["S256"]
+    }))
+    .unwrap();
+    mgr.set_metadata(meta);
+    assert!(mgr.initialize_from_store().await.unwrap());
+
+    let err = mgr.refresh_token().await.unwrap_err();
+    assert!(matches!(err, AuthError::TokenRefreshFailed(_)), "expected TokenRefreshFailed, got {err:?}");
+    assert_eq!(observer.take_retry_after_ms(), Some(7000));
+    assert!(!observer.take_rejected(), "429 throttling must not mark refresh token rejected");
+
+    mgr.refresh_token().await.unwrap();
+    assert_eq!(observer.take_retry_after_ms(), None);
+    srv.abort();
 }
 
 #[tokio::test]
@@ -686,7 +905,7 @@ async fn two_processes_refreshing_oauth_concurrently_do_not_overwrite_with_stale
     let base_url = format!("http://127.0.0.1:{port}/mcp");
     let cred_path = {
         let h = sha2::Sha256::digest(base_url.trim_end_matches('/').as_bytes());
-        let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let hex = hex::encode(&h[..8]);
         dir.path().join("state").join("mcp-oauth").join(format!("srv-race-{hex}.json"))
     };
     let seeded: StoredCredentials = serde_json::from_value(serde_json::json!({
@@ -1138,7 +1357,7 @@ async fn oauth_begin_and_finish_honor_scopes_client_secret_callback_port_metadat
     // Verify ::1 listener was also bound whenever IPv6 loopback is available on the host, and
     // deliver the callback over ::1 if bound (otherwise 127.0.0.1).
     let ipv6_bound = {
-        let guard = login.state.lock().await;
+        let guard = login.state.lock().unwrap();
         guard.as_ref().map(|(_, ls)| ls.len()).unwrap_or(0) >= 2
     };
     let cb_path = format!("/callback?code=code-42&state={state}");
@@ -2222,4 +2441,523 @@ async fn oauth_discover_refuses_link_local_token_endpoint_for_a_loopback_resourc
     let err = discover(&mut mgr, &server_url, &opts, &process_env, false).await.unwrap_err();
     server.abort();
     assert!(err.contains("token_endpoint") && err.contains("not allowed"), "{err}");
+}
+
+#[tokio::test]
+async fn repro_610_mcp_ca_bundle_accepts_trusted_self_signed_ca_leaf() {
+    let now = time::OffsetDateTime::now_utc();
+    let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".into(), "localhost".into()]).unwrap();
+    params.distinguished_name.push(rcgen::DnType::CommonName, "127.0.0.1");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature, rcgen::KeyUsagePurpose::KeyCertSign];
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    params.not_before = now - time::Duration::days(1);
+    params.not_after = now + time::Duration::days(30);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.self_signed(&key).unwrap();
+    let ca_pem = cert.pem();
+    let leaf = TestLeaf {
+        certs: vec![cert.der().clone()],
+        key: rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+    };
+
+    let (port, server) = tls_server(
+        &leaf,
+        Arc::new(move |port, req| {
+            let origin = format!("https://127.0.0.1:{port}");
+            match (req.method, req.path) {
+                ("GET", "/mcp") => (
+                    "401 Unauthorized".to_string(),
+                    format!("WWW-Authenticate: Bearer resource_metadata=\"{origin}/prm\"\r\n"),
+                    String::new(),
+                ),
+                ("GET", "/prm") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(r#"{{"resource":"{origin}/mcp","authorization_servers":["{origin}"]}}"#),
+                ),
+                ("GET", "/.well-known/oauth-authorization-server") => (
+                    "200 OK".to_string(),
+                    String::new(),
+                    format!(
+                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":"{origin}/token","response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}}"#
+                    ),
+                ),
+                ("GET", "/health") => ("200 OK".to_string(), String::new(), r#"{"ok":true}"#.to_string()),
+                _ => ("404 Not Found".to_string(), String::new(), String::new()),
+            }
+        }),
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ca_path = dir.path().join("self-signed-ca.pem");
+    std::fs::write(&ca_path, &ca_pem).unwrap();
+    let ca = ca_path.display().to_string();
+
+    // 1. OAuth discovery (`probe_challenge` + `fetch_metadata`) trusts the self-signed CA:TRUE leaf via tls.ca_bundle.
+    let opts =
+        OAuthOpts { client_id: Some("ca-leaf-client".into()), ca_bundle: Some(ca.clone()), ..Default::default() };
+    let login = begin(format!("https://127.0.0.1:{port}/mcp"), "ca-leaf".into(), opts).await;
+    let _login = login.expect("OAuth discovery must trust self-signed CA:TRUE leaf via tls.ca_bundle");
+
+    // 2. MCP transport `http_client` trusts the same self-signed CA:TRUE leaf via tls.ca_bundle.
+    let spec = crate::mcp::conn::Spec::parse(serde_json::json!({
+        "name": "ca-leaf",
+        "url": format!("https://127.0.0.1:{port}/mcp"),
+        "tls": { "ca_bundle": ca }
+    }))
+    .unwrap();
+    let client = crate::mcp::conn_transport::http_client(&spec).await.unwrap();
+    let resp = client.get(format!("https://127.0.0.1:{port}/health")).send().await;
+    server.abort();
+    let resp = resp.expect("MCP http_client must trust self-signed CA:TRUE leaf via tls.ca_bundle");
+    assert_eq!(resp.status(), 200);
+}
+
+#[tokio::test]
+async fn oauth_login_cancel_aborts_finish_and_releases_callback_port_immediately() {
+    let (port, server) = https_oauth_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let cb_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let opts = OAuthOpts {
+        client_id: Some("pre-client".into()),
+        callback_port: Some(cb_port),
+        ca_bundle: Some(ca),
+        ..Default::default()
+    };
+
+    // 1. Cancel before finish(): releases the listener synchronously and finish() reports cancelled.
+    let login1 = begin(format!("https://127.0.0.1:{port}/mcp"), "cancel-pre".into(), opts.clone()).await.unwrap();
+    assert!(std::net::TcpListener::bind(("127.0.0.1", cb_port)).is_err(), "port must be bound while pending");
+    login1.cancel();
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", cb_port)).is_ok(),
+        "cancel() before finish() must release callback_port immediately"
+    );
+    let err1 = login1.finish(Duration::from_secs(60)).await.unwrap_err();
+    assert!(err1.contains("cancelled"), "{err1}");
+
+    // 2. Cancel while finish() is awaiting: aborts the wait and frees callback_port for immediate rebind.
+    let login2 =
+        Arc::new(begin(format!("https://127.0.0.1:{port}/mcp"), "cancel-mid".into(), opts.clone()).await.unwrap());
+    let login2_wait = Arc::clone(&login2);
+    let wait_task = tokio::spawn(async move { login2_wait.finish(Duration::from_secs(300)).await });
+    tokio::task::yield_now().await;
+    login2.cancel();
+    let err2 = tokio::time::timeout(Duration::from_secs(2), wait_task)
+        .await
+        .expect("finish() must abort promptly on cancel()")
+        .unwrap()
+        .unwrap_err();
+    assert!(err2.contains("cancelled"), "{err2}");
+    // Idempotent repeat cancel and immediate reuse of the same fixed callback_port.
+    login2.cancel();
+    let login3 = begin(format!("https://127.0.0.1:{port}/mcp"), "cancel-rebind".into(), opts).await.unwrap();
+    login3.cancel();
+    server.abort();
+}
+
+#[tokio::test]
+async fn oauth_login_save_with_gate_respects_cancel_and_waits_for_in_flight_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("creds.json");
+    let store = FileCredentialStore(cred_path.clone());
+    let creds = serde_json::from_value::<StoredCredentials>(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "tok", "token_type": "bearer" }
+    }))
+    .unwrap();
+
+    // 1. Pre-cancelled LoginSaveGate refuses to write credentials to disk.
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let gate = LoginSaveGate { cancel, in_flight_save: Arc::new(Mutex::new(())) };
+    let err = store.save_with_gate(creds, Some(&gate)).await.unwrap_err();
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    assert!(!cred_path.exists(), "cancelled login save must not create credential file");
+
+    // 2. OAuthLogin::finish awaits in_flight_save before returning cancelled.
+    let (port, server) = https_oauth_fixture().await;
+    let ca = write_test_ca(&dir);
+    let opts = OAuthOpts { client_id: Some("pre-client".into()), ca_bundle: Some(ca), ..Default::default() };
+    let login = Arc::new(begin(format!("https://127.0.0.1:{port}/mcp"), "cancel-save".into(), opts).await.unwrap());
+    let save_guard = login.in_flight_save.clone().lock_owned().await;
+    let login_wait = Arc::clone(&login);
+    let mut wait_task = tokio::spawn(async move { login_wait.finish(Duration::from_secs(60)).await });
+    tokio::task::yield_now().await;
+    login.cancel();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut wait_task).await.is_err(),
+        "finish() must wait for an in-flight save to settle before returning cancelled"
+    );
+    drop(save_guard);
+    let err2 = tokio::time::timeout(Duration::from_secs(2), wait_task)
+        .await
+        .expect("finish() must return once in-flight save settles")
+        .unwrap()
+        .unwrap_err();
+    assert!(err2.contains("cancelled"), "{err2}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn oauth_login_external_abort_during_save_enforces_settled_boundary() {
+    let (port, server) = https_oauth_fixture().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ca = write_test_ca(&dir);
+    let server_url = format!("https://127.0.0.1:{port}/mcp");
+    let key = format!("abort-real-save-{port}");
+    let opts = OAuthOpts { client_id: Some("ca-client".into()), ca_bundle: Some(ca), ..Default::default() };
+    let login = Arc::new(begin(server_url, key, opts).await.unwrap());
+    let cred_path = login.cred_path.clone();
+    let _ = std::fs::remove_file(&cred_path);
+
+    // 1. Drive the real `OAuthLogin::finish()` -> production `save_with_gate()` path and
+    //    externally abort `finish()` mid-`spawn_blocking` save.
+    let (save_entered_rx, save_release_tx) = install_test_blocking_pause(&cred_path, "save");
+    let state = url_state_param(&login.url).expect("authorization URL must carry state");
+    login.paste(format!("{}?code=code-ca&state={state}", login.redirect));
+
+    let login_wait = Arc::clone(&login);
+    let wait_task = tokio::spawn(async move { login_wait.finish(Duration::from_secs(10)).await });
+    tokio::time::timeout(Duration::from_secs(5), save_entered_rx)
+        .await
+        .expect("finish() must reach production save_with_gate() spawn_blocking")
+        .unwrap();
+
+    wait_task.abort();
+    let _ = wait_task.await;
+
+    let login_idle = Arc::clone(&login);
+    let mut idle_task = tokio::spawn(async move { login_idle.wait_save_idle().await });
+    let store = FileCredentialStore(cred_path.clone());
+    let mut clear_task = tokio::spawn(async move { store.clear().await });
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut idle_task).await.is_err(),
+        "wait_save_idle() must block while aborted finish()'s spawn_blocking write is active"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut clear_task).await.is_err(),
+        "FileCredentialStore::clear() must wait for active spawn_blocking write to settle"
+    );
+
+    save_release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), idle_task).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), clear_task).await.unwrap().unwrap().unwrap();
+    assert!(!cred_path.exists(), "clear() must run after blocking write finishes so no stale file remains");
+
+    // 2. Externally abort `FileCredentialStore::clear()` mid-`spawn_blocking` and verify the path
+    //    lock remains held until `std::fs::remove_file` completes.
+    let store = FileCredentialStore(cred_path.clone());
+    store.save_bearer("tok-clear").await.unwrap();
+    assert!(cred_path.exists());
+
+    let (clear_entered_rx, clear_release_tx) = install_test_blocking_pause(&cred_path, "clear");
+    let store_clear = FileCredentialStore(cred_path.clone());
+    let clear_task2 = tokio::spawn(async move { store_clear.clear().await });
+    tokio::time::timeout(Duration::from_secs(2), clear_entered_rx)
+        .await
+        .expect("clear() must enter spawn_blocking")
+        .unwrap();
+
+    clear_task2.abort();
+    let _ = clear_task2.await;
+
+    let login_idle2 = Arc::clone(&login);
+    let mut idle_task2 = tokio::spawn(async move { login_idle2.wait_save_idle().await });
+    let store_load = FileCredentialStore(cred_path.clone());
+    let mut load_task = tokio::spawn(async move { store_load.load().await });
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut idle_task2).await.is_err(),
+        "wait_save_idle() must block until aborted clear()'s spawn_blocking finishes"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut load_task).await.is_err(),
+        "FileCredentialStore::load() must wait for aborted clear()'s spawn_blocking to settle"
+    );
+
+    clear_release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), idle_task2).await.unwrap().unwrap();
+    let loaded = tokio::time::timeout(Duration::from_secs(2), load_task).await.unwrap().unwrap().unwrap();
+    assert!(loaded.is_none(), "load() after aborted clear()'s spawn_blocking settles must see removed file");
+
+    let _ = std::fs::remove_file(&cred_path);
+    let _ = std::fs::remove_file(mare_shared::paths::sibling_lock_path(&cred_path));
+    server.abort();
+}
+
+#[tokio::test]
+async fn concurrent_refresh_and_logout_across_processes_do_not_resurrect_credentials() {
+    const CHILD_URL: &str = "MARE_TEST_OAUTH_LOGOUT_RACE_URL";
+    if let Ok(url) = std::env::var(CHILD_URL) {
+        let mut mgr = auth_manager(&url, "srv-logout-race").await.unwrap();
+        let meta: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
+            "issuer": url,
+            "authorization_endpoint": format!("{url}/authorize"),
+            "token_endpoint": format!("{url}/token"),
+            "response_types_supported": ["code"]
+        }))
+        .unwrap();
+        mgr.set_metadata(meta);
+        assert!(mgr.initialize_from_store().await.unwrap(), "seeded credentials must initialize");
+        let _ = mgr.refresh_token().await;
+        std::process::exit(0);
+    }
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    mare_shared::private::testing::open_to_everyone(dir.path());
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base_url = format!("http://127.0.0.1:{port}/mcp");
+    let cred_path = {
+        let h = sha2::Sha256::digest(base_url.trim_end_matches('/').as_bytes());
+        let hex = hex::encode(&h[..8]);
+        dir.path().join("state").join("mcp-oauth").join(format!("srv-logout-race-{hex}.json"))
+    };
+    let seeded: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": {
+            "access_token": "acc-1",
+            "token_type": "Bearer",
+            "expires_in": 1,
+            "refresh_token": "rt-1"
+        },
+        "granted_scopes": [],
+        "token_received_at": 0,
+        "issuer": base_url
+    }))
+    .unwrap();
+    write_private(&cred_path, &serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
+
+    let req_seen = Arc::new(tokio::sync::Notify::new());
+    let release_req = Arc::new(tokio::sync::Notify::new());
+    let srv_seen = req_seen.clone();
+    let srv_rel = release_req.clone();
+    let srv = tokio::spawn(async move {
+        let Ok((mut s, _)) = listener.accept().await else { return };
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            let n = s.read(&mut tmp).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..pos]);
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= pos + 4 + content_len {
+                    srv_seen.notify_one();
+                    srv_rel.notified().await;
+                    let body =
+                        r#"{"access_token":"acc-2","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-2"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mcp::oauth::tests::concurrent_refresh_and_logout_across_processes_do_not_resurrect_credentials",
+            "--nocapture",
+        ])
+        .env(CHILD_URL, &base_url)
+        .env("MARE_HOME", dir.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    if tokio::time::timeout(Duration::from_secs(10), req_seen.notified()).await.is_err() {
+        let _ = child.kill();
+        srv.abort();
+        panic!("child refresh process never reached /token");
+    }
+
+    // Run production `logout_at` while child refresh holds the refresh critical section
+    // waiting on /token: logout must wait for the refresh guard and then remove the credentials.
+    let logout_home = dir.path().to_path_buf();
+    let logout_url = base_url.clone();
+    let logout_task = tokio::spawn(async move {
+        let h = sha2::Sha256::digest(logout_url.trim_end_matches('/').as_bytes());
+        let hex = hex::encode(&h[..8]);
+        let path = logout_home.join("state").join("mcp-oauth").join(format!("srv-logout-race-{hex}.json"));
+        logout_at(&path).await.unwrap()
+    });
+
+    // Wait briefly so logout reaches the refresh lock while child is still blocked on /token.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!logout_task.is_finished(), "logout must wait for active refresh lock");
+    release_req.notify_one();
+
+    let status = tokio::task::spawn_blocking(move || child.wait().unwrap()).await.unwrap();
+    assert!(status.success(), "child exited with {status}");
+    let had = logout_task.await.unwrap();
+    assert!(had, "logout must report and remove the credential file");
+    srv.await.unwrap();
+
+    assert!(!cred_path.exists(), "concurrent refresh must not resurrect credentials invalidated by logout");
+}
+
+#[tokio::test]
+async fn observed_credential_store_refuses_to_resurrect_after_logout_or_overwrite_new_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("mcp-oauth").join("srv.json");
+    let store = FileCredentialStore(cred_path.clone());
+    let gen1: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-1", "token_type": "Bearer", "refresh_token": "rt-1" },
+        "granted_scopes": [],
+        "token_received_at": 100
+    }))
+    .unwrap();
+    let gen2: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-2", "token_type": "Bearer", "refresh_token": "rt-2" },
+        "granted_scopes": [],
+        "token_received_at": 200
+    }))
+    .unwrap();
+    let gen_login: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-login", "token_type": "Bearer", "refresh_token": "rt-login" },
+        "granted_scopes": [],
+        "token_received_at": 300
+    }))
+    .unwrap();
+
+    // 1. Logout deletes the file after ObservedCredentialStore loaded gen1 -> save(gen2) refuses.
+    store.save(gen1.clone()).await.unwrap();
+    let observed =
+        ObservedCredentialStore::new(FileCredentialStore(cred_path.clone()), Arc::new(RefreshObserver::default()));
+    assert!(observed.load().await.unwrap().is_some());
+    assert!(logout_at(&cred_path).await.unwrap());
+    let err = observed.save(gen2.clone()).await.unwrap_err();
+    assert!(matches!(err, AuthError::AuthorizationRequired), "expected AuthorizationRequired, got {err:?}");
+    assert!(!cred_path.exists(), "refused save must not resurrect logged-out credentials");
+
+    // 2. Logout + re-login replaces disk with gen_login -> stale save(gen2) refuses and preserves gen_login.
+    store.save(gen1.clone()).await.unwrap();
+    assert!(observed.load().await.unwrap().is_some());
+    assert!(logout_at(&cred_path).await.unwrap());
+    store.save(gen_login.clone()).await.unwrap();
+    let err2 = observed.save(gen2).await.unwrap_err();
+    assert!(matches!(err2, AuthError::AuthorizationRequired), "expected AuthorizationRequired, got {err2:?}");
+    let kept = store.load().await.unwrap().unwrap();
+    assert_eq!(token_generation(&kept), token_generation(&gen_login));
+}
+
+#[tokio::test]
+async fn cancelled_logout_at_holds_cross_process_refresh_lock_until_blocking_unlink_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("mcp-oauth").join("cancel-logout.json");
+    let store = FileCredentialStore(cred_path.clone());
+    store.save_bearer("acc-1").await.unwrap();
+
+    let (entered_rx, release_tx) = install_test_blocking_pause(&cred_path, "logout");
+    let path_bg = cred_path.clone();
+    let handle = tokio::spawn(async move { logout_at(&path_bg).await });
+
+    // Wait until `logout_at` is inside `spawn_blocking`, then abort/drop its async future.
+    entered_rx.await.unwrap();
+    handle.abort();
+    let _ = handle.await;
+
+    // Cross-process lock file (opened independently via OS file handle) AND in-process guard must
+    // still be exclusively locked while the orphaned blocking unlink is in flight.
+    let sibling_lock = mare_shared::paths::sibling_lock_path(&cred_path);
+    let f = std::fs::OpenOptions::new().read(true).write(true).open(&sibling_lock).unwrap();
+    assert!(
+        matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "OS refresh lock must stay held while cancelled logout_at finishes blocking unlink"
+    );
+    drop(f);
+    assert!(
+        store.acquire_refresh_guard_with(Duration::from_millis(40)).await.is_err(),
+        "refresh guard contention must remain active until blocking unlink exits"
+    );
+
+    // Release the blocking unlink and wait briefly for cleanup; lock must free cleanly.
+    let _ = release_tx.send(());
+    let reacquired = store.acquire_refresh_guard_with(Duration::from_secs(2)).await;
+    assert!(reacquired.is_ok(), "refresh lock should release once blocking unlink finishes");
+    assert!(!cred_path.exists());
+}
+
+#[tokio::test]
+async fn cancelled_save_if_present_and_matching_holds_cross_process_refresh_lock_until_blocking_write_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cred_path = dir.path().join("mcp-oauth").join("cancel-save.json");
+    let store = FileCredentialStore(cred_path.clone());
+    let gen1: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-1", "token_type": "Bearer", "refresh_token": "rt-1" },
+        "granted_scopes": [],
+        "token_received_at": 100
+    }))
+    .unwrap();
+    let gen2: StoredCredentials = serde_json::from_value(serde_json::json!({
+        "client_id": "test-client",
+        "token_response": { "access_token": "acc-2", "token_type": "Bearer", "refresh_token": "rt-2" },
+        "granted_scopes": [],
+        "token_received_at": 200
+    }))
+    .unwrap();
+    store.save(gen1.clone()).await.unwrap();
+
+    let refresh_guard = store.acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT).await.unwrap();
+    let (entered_rx, release_tx) = install_test_blocking_pause(&cred_path, "save_matching");
+    let store_bg = FileCredentialStore(cred_path.clone());
+    let g1 = gen1.clone();
+    let g2 = gen2.clone();
+    let save_handle = tokio::spawn(async move { store_bg.save_if_present_and_matching(&g2, Some(&g1)).await });
+
+    // Once blocking write has entered past generation check, drop outer refresh_guard and abort save future.
+    entered_rx.await.unwrap();
+    drop(refresh_guard);
+    save_handle.abort();
+    let _ = save_handle.await;
+
+    // Cross-process OS lock and refresh guard must stay held while blocking write proceeds.
+    let sibling_lock = mare_shared::paths::sibling_lock_path(&cred_path);
+    let f = std::fs::OpenOptions::new().read(true).write(true).open(&sibling_lock).unwrap();
+    assert!(
+        matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "OS refresh lock must stay held while cancelled save_if_present_and_matching finishes write_private"
+    );
+    drop(f);
+    assert!(
+        store.acquire_refresh_guard_with(Duration::from_millis(40)).await.is_err(),
+        "concurrent refresh/logout must wait for active blocking write"
+    );
+
+    let _ = release_tx.send(());
+    let reacquired = store.acquire_refresh_guard_with(Duration::from_secs(2)).await;
+    assert!(reacquired.is_ok());
+    let stored = store.load().await.unwrap().unwrap();
+    assert_eq!(token_generation(&stored), token_generation(&gen2));
 }

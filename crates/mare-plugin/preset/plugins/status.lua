@@ -98,6 +98,7 @@ return {
 	},
 	apply = function(ctx, cfg)
 		local turn = false
+		local compacting = false
 		local tool -- current tool call summary
 		local waits = {} -- stack of {kind, title}
 		local jobs = {} -- id -> label (running only)
@@ -106,6 +107,11 @@ return {
 		local seq = 0
 		local cur -- last published state
 		local exited = false
+		local is_child = mare.mode == "child"
+		local tool_count = 0
+		local tokens = 0
+		local last_action = nil
+		local has_tasks = false
 
 		local function next_seq()
 			-- strictly increasing; epoch-based so it also orders across restarts
@@ -130,6 +136,7 @@ return {
 		-- also mean working
 		local children = {} -- id -> label
 		local workflows = {} -- run id -> {done, total, name}
+		local legacy_workflows = {} -- direct workflow/* fallback events
 		local function child_summary()
 			local n, label = 0, nil
 			for _, l in pairs(children) do
@@ -142,11 +149,13 @@ return {
 			return n == 1 and ("sub-agent" .. (label and (": " .. label) or "")) or (n .. " sub-agents")
 		end
 		local function workflow_summary()
-			for _, w in pairs(workflows) do
-				if w.total and w.total > 0 then
-					return ("workflow %d/%d"):format(w.done or 0, w.total)
+			for _, src in ipairs({ workflows, legacy_workflows }) do
+				for _, w in pairs(src) do
+					if w.total and w.total > 0 then
+						return ("workflow %d/%d"):format(w.done or 0, w.total)
+					end
+					return "workflow" .. (w.name and (" " .. w.name) or "")
 				end
-				return "workflow" .. (w.name and (" " .. w.name) or "")
 			end
 		end
 		local function compute()
@@ -155,9 +164,13 @@ return {
 				local w = waits[#waits]
 				state = "blocked"
 				message = "waiting: " .. tostring((w.title ~= nil and w.title ~= "") and w.title or w.kind or "input")
-			elseif turn or next(jobs) or next(children) or next(workflows) then
+			elseif compacting or turn or next(jobs) or next(children) or next(workflows) or next(legacy_workflows) then
 				state = "working"
-				message = (turn and (tool or "thinking")) or workflow_summary() or child_summary() or job_summary()
+				message = (compacting and "compacting")
+					or (turn and (tool or "thinking"))
+					or workflow_summary()
+					or child_summary()
+					or job_summary()
 			else
 				state = "idle"
 				message = ""
@@ -175,6 +188,11 @@ return {
 				model = model,
 				pid = mare.pid,
 			}
+			if is_child then
+				s.tool_count = tool_count
+				s.tokens = tokens
+				s.last_action = last_action
+			end
 			return s
 		end
 
@@ -321,7 +339,15 @@ return {
 				return
 			end
 			local s = compute()
-			if cur and cur.state == s.state and cur.message == s.message and cur.model == s.model then
+			if
+				cur
+				and cur.state == s.state
+				and cur.message == s.message
+				and cur.model == s.model
+				and cur.tool_count == s.tool_count
+				and cur.tokens == s.tokens
+				and cur.last_action == s.last_action
+			then
 				return
 			end
 			s.seq = next_seq()
@@ -344,15 +370,40 @@ return {
 		-------------------------------------------------------------------------
 		ctx:on("turn/started", function()
 			turn, tool = true, nil
+			if is_child and last_action == nil then
+				last_action = "thinking"
+			end
 			publish()
 		end)
 		ctx:on("item/started", function(ev)
 			local item = type(ev) == "table" and ev.item
 			if item and item.type == "tool_call" then
 				tool = summarize(item)
+				if is_child then
+					tool_count = tool_count + 1
+					if tool and tool ~= "" then
+						last_action = tool
+					end
+				end
 				publish()
 			end
 		end)
+		if is_child then
+			ctx:on("usage/changed", function(ev)
+				if type(ev) ~= "table" then
+					return
+				end
+				local total = (tonumber(ev.input) or 0)
+					+ (tonumber(ev.output) or 0)
+					+ (tonumber(ev.cache_read) or 0)
+					+ (tonumber(ev.cache_write) or 0)
+					+ (tonumber(ev.cache_write_1h) or 0)
+				if total ~= tokens then
+					tokens = total
+					publish()
+				end
+			end)
+		end
 		ctx:on("item/completed", function(ev)
 			local item = type(ev) == "table" and ev.item
 			if item and item.type == "tool_call" then
@@ -360,6 +411,18 @@ return {
 				publish()
 			end
 		end)
+		ctx:on("compact/started", function()
+			compacting = true
+			publish()
+		end)
+		local function end_compact()
+			if compacting then
+				compacting = false
+				publish()
+			end
+		end
+		ctx:on("compact/completed", end_compact)
+		ctx:on("compact/idle", end_compact)
 		ctx:on("turn/completed", function()
 			turn, tool = false, nil
 			publish()
@@ -410,13 +473,73 @@ return {
 				end
 			end, "status peer publication")
 		end
+		local function is_terminal_task(st)
+			return st == "completed" or st == "failed" or st == "cancelled" or st == "interrupted"
+		end
+		ctx:inject({ "tasks" }, function(c)
+			has_tasks = true
+			local function sync_from_tasks(ev)
+				local list
+				if type(ev) == "table" and type(ev.tasks) == "table" then
+					list = type(ev.tasks.data) == "table" and ev.tasks.data or ev.tasks
+				else
+					local res = c.tasks:list({ include_finished = true })
+					list = type(res) == "table" and type(res.data) == "table" and res.data or res
+				end
+				children = {}
+				workflows = {}
+				local wf_counts = {}
+				for _, t in ipairs(list or {}) do
+					if t.kind == "workflow" and not is_terminal_task(t.status) then
+						local tid = t.task_id
+						local total = type(t.meta) == "table" and tonumber(t.meta.total) or nil
+						workflows[tid] = { done = 0, total = total or 0, name = t.label, explicit_total = total ~= nil }
+						wf_counts[tid] = { total = 0, done = 0 }
+					end
+				end
+				for _, t in ipairs(list or {}) do
+					local terminal = is_terminal_task(t.status)
+					if t.parent_id and workflows[t.parent_id] then
+						local wc = wf_counts[t.parent_id]
+						wc.total = wc.total + 1
+						if terminal then
+							wc.done = wc.done + 1
+						end
+					elseif t.kind == "subagent" and not terminal then
+						children[t.subagent_id or t.task_id] = t.label or false
+					end
+				end
+				for id, w in pairs(workflows) do
+					local wc = wf_counts[id]
+					if wc and wc.total > 0 then
+						w.done = wc.done
+						if not w.explicit_total or wc.total > w.total then
+							w.total = wc.total
+						end
+					end
+				end
+				publish()
+			end
+			sync_from_tasks()
+			c:on("tasks/changed", sync_from_tasks)
+			return function()
+				has_tasks = false
+			end
+		end)
+		-- Fallbacks only for stripped test hosts where `tasks` is not loaded.
 		ctx:on("subagent/started", function(ev)
+			if has_tasks then
+				return
+			end
 			if type(ev) == "table" and ev.subagent_id then
 				children[ev.subagent_id] = ev.label or false
 				publish()
 			end
 		end)
 		ctx:on("subagent/completed", function(ev)
+			if has_tasks then
+				return
+			end
 			if type(ev) == "table" and ev.subagent_id then
 				children[ev.subagent_id] = nil
 				publish()
@@ -427,7 +550,7 @@ return {
 		end
 		ctx:on("workflow/started", function(ev)
 			local k = wf_key(ev)
-			workflows[k] = {
+			legacy_workflows[k] = {
 				done = 0,
 				total = type(ev) == "table" and tonumber(ev.total) or nil,
 				name = type(ev) == "table" and ev.name or nil,
@@ -435,7 +558,7 @@ return {
 			publish()
 		end)
 		ctx:on("workflow/agent-started", function(ev)
-			local w = workflows[wf_key(ev)]
+			local w = legacy_workflows[wf_key(ev)]
 			if w and type(ev) == "table" and tonumber(ev.total) then
 				w.total = tonumber(ev.total)
 			end
@@ -443,8 +566,8 @@ return {
 		end)
 		ctx:on("workflow/agent-completed", function(ev)
 			local k = wf_key(ev)
-			local w = workflows[k] or { done = 0 }
-			workflows[k] = w
+			local w = legacy_workflows[k] or { done = 0 }
+			legacy_workflows[k] = w
 			w.done = (w.done or 0) + 1
 			if type(ev) == "table" and tonumber(ev.total) then
 				w.total = tonumber(ev.total)
@@ -452,7 +575,7 @@ return {
 			publish()
 		end)
 		ctx:on("workflow/completed", function(ev)
-			workflows[wf_key(ev)] = nil
+			legacy_workflows[wf_key(ev)] = nil
 			publish()
 		end)
 		ctx:on("jobs/changed", function(ev)
@@ -470,8 +593,15 @@ return {
 		end)
 		local function on_session(ev)
 			if ev and ev.session_id then
+				local changed = ev.session_id ~= session.id
+				if changed then
+					compacting = false
+				end
 				session.id, session.path = ev.session_id, ev.path or session.path
 				publish_session()
+				if changed then
+					publish()
+				end
 			end
 		end
 		ctx:on("session/started", on_session)

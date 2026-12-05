@@ -97,11 +97,16 @@ pub struct ManifestDiagnostic {
 
 /// `[web]` table in `mare-plugin.toml`: pre-built static assets served by the host webserver.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct WebManifest {
     pub dir: String,
     pub prefix: Option<String>,
     pub index: Option<String>,
     pub fallback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_manifest: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<mare_shared::web_panel::PanelSpecV1>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -130,9 +135,112 @@ pub fn manifest(dir: &Path) -> Result<Option<Manifest>> {
             if document.get("extensions").is_some() {
                 bail!("{}: extensions are no longer a supported resource kind", p.display());
             }
-            Ok(Some(document.try_into().with_context(|| format!("{} is not valid", p.display()))?))
+            let mut parsed: Manifest = document.try_into().with_context(|| format!("{} is not valid", p.display()))?;
+            if let Some(web) = &mut parsed.web {
+                if web.dir.trim().is_empty() {
+                    bail!("{}: web.dir must be a non-empty string", p.display());
+                }
+                if let Some(bm) = &web.build_manifest {
+                    mare_shared::web_panel::validate_normalized_relative_path(bm)
+                        .map_err(|e| anyhow::anyhow!("{}: web.build_manifest: {e}", p.display()))?;
+                }
+                web.panels = mare_shared::web_panel::validate_panel_list(std::mem::take(&mut web.panels))
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+            }
+            Ok(Some(parsed))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("reading {}", p.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mare_shared::web_panel::PanelScope;
+
+    #[test]
+    fn toml_web_manifest_panels_parse_and_reject_invalid_specs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("mare-plugin.toml"),
+            r#"
+name = "usage-ui"
+[web]
+dir = "dist"
+build_manifest = "web-build.json"
+
+[[web.panels]]
+panel_id = "overview"
+title = "Session Usage"
+icon = "chart"
+slot = "sidebar"
+entry = "panels/overview.html"
+scope = "session"
+requires_services = [{ service = "usage", methods = ["list", "get"] }]
+requires_remote_admin = false
+order = 20
+"#,
+        )
+        .unwrap();
+
+        let m = manifest(dir.path()).unwrap().unwrap();
+        let web = m.web.unwrap();
+        assert_eq!(web.dir, "dist");
+        assert_eq!(web.build_manifest.as_deref(), Some("web-build.json"));
+        assert_eq!(web.panels.len(), 1);
+        assert_eq!(web.panels[0].panel_id, "overview");
+        assert_eq!(web.panels[0].scope, PanelScope::Session);
+        assert_eq!(web.panels[0].requires_services[0].methods, vec!["get", "list"]);
+
+        // Reject plugin forgery in [[web.panels]]
+        std::fs::write(
+            dir.path().join("mare-plugin.toml"),
+            r#"
+[web]
+dir = "dist"
+[[web.panels]]
+plugin = "forged"
+panel_id = "overview"
+title = "Overview"
+slot = "main"
+entry = "index.html"
+"#,
+        )
+        .unwrap();
+        assert!(manifest(dir.path()).is_err());
+
+        // Reject duplicate panel_id in [[web.panels]]
+        std::fs::write(
+            dir.path().join("mare-plugin.toml"),
+            r#"
+[web]
+dir = "dist"
+[[web.panels]]
+panel_id = "overview"
+title = "A"
+slot = "main"
+entry = "a.html"
+[[web.panels]]
+panel_id = "overview"
+title = "B"
+slot = "main"
+entry = "b.html"
+"#,
+        )
+        .unwrap();
+        assert!(manifest(dir.path()).is_err());
+
+        // Reject unknown fields in [web]
+        std::fs::write(
+            dir.path().join("mare-plugin.toml"),
+            r#"
+[web]
+dir = "dist"
+unexpected_key = true
+"#,
+        )
+        .unwrap();
+        assert!(manifest(dir.path()).is_err());
     }
 }

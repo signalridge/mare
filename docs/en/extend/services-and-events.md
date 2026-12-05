@@ -4,6 +4,8 @@ How plugins talk to each other: providing and replacing services, the event disp
 
 ## Services
 
+![Cordis-Lua fiber and service lifecycle from Defined, LOADING, and Providing to ACTIVE, with PENDING, reload rollback, and effect cleanup](../../assets/diagrams/plugin-service-lifecycle.svg)
+
 ### Use a service
 
 Name the services you need in `inject`. They are then available as `ctx.<name>`, or through `ctx:get(name)`. Call methods with a colon.
@@ -93,6 +95,8 @@ return {
 A service is checked against its contract before it is published. With no contract, or a required method missing, it is refused: the service is not provided, and the reason is recorded as the plugin's problem. A contract for a name the built-ins already define cannot be redeclared.
 
 A contract can also describe each method, which publishes it to callers outside Lua. Instead of the `required` list, give `methods`: per method a `doc`, `params` and `result` JSON Schemas, the positional `order`, and `expose = "both"`. The kernel checks arguments and results against the schemas and derives the JSON adapter from the contract, and the method becomes the RPC method `service.method`.
+
+For a registration method (`registration = true`), you can also set `registration_context = true` in the contract so the kernel passes a `mare.RegistrationContext` (`id`, `on_abort`, `on_commit`) after the declared parameters. Registering `on_abort` lets a provider clean up initialized resources if setup fails or is cancelled before commit (any cleanup function returned by `on_abort` is spawned asynchronously via `spawn_local`, so abort completion does not wait for it), while `on_commit` runs once the registration commits (throwing during initial commit rolls back and disposes the registration; callbacks registered after commit run immediately and propagate errors without rollback).
 
 ### Replace a built-in service
 
@@ -227,7 +231,7 @@ ctx.policy:voter("tool/before", function(call, info)
 end)
 ```
 
-A plugin votes with the policy service's `voter`, as above (`inject = { "policy" }`); a listener of a decision point (`ctx:on`) is not a voter. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`.
+A plugin votes with the policy service's `voter`, as above (`inject = { "policy" }`); a listener of a decision point (`ctx:on`) is not a voter. In `init.lua` the same is `mare.policy.voter(point, fn, opts)`. Note that child subagent hosts start with `load_init = false`, so `mare.policy.voter` in `init.lua` applies only to the parent session; register `ctx.policy:voter` in a plugin to apply the policy in both parent and child hosts.
 
 Rewriting happens earlier, in the `tool/rewrite` chain. Each rewriter gets a copy of the call with the arguments so far and returns `nil` or a new arguments table. An error, a timeout or a non-table result fails the rewrite, and the call is refused.
 
@@ -276,7 +280,7 @@ Public stream and protocol events are generated from the registry in [Event refe
 | `provider/request` | waterfall | `{ provider, url, headers, body, model }` before it is sent. |
 | `llm/usage` | notify | Usage after every provider request (`usage.cache_write_1h?` subset of `cache_write`, `usage.cost?`). |
 | `compact/before` | bail | `false` cancels a compaction. |
-| `option/changed` | notify | `{ name, value }` after `mare.o.<name> = value` or a reload. |
+| `option/changed` | notify | `{ name, value?, redacted? }` after `mare.o.<name> = value` or a reload; `redacted = true` indicates sensitive values were replaced and the flag is omitted for ordinary updates. |
 | `option/apply` | checked | `{ name = "plugins.<p>.<path>", value }` for a runtime plugin option write, before it is announced: the owner applies it, and an error fails the write and puts everything back. |
 | `theme/changed` | notify | A theme snapshot. |
 | `theme/palette` | waterfall | Adjust a flavor's palette before styles are built. |

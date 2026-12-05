@@ -32,7 +32,7 @@ pub fn local(dt: DateTime, tz: &TimeZone) -> Result<Option<i64>, String> {
     Ok((MIN_MS..=MAX_MS).contains(&ms).then_some(ms))
 }
 pub fn civil(ms: i64, tz: &TimeZone) -> Result<DateTime, String> {
-    Ok(timestamp(ms)?.to_zoned(tz.clone()).datetime())
+    Ok(timestamp(ms)?.to_zoned_datetime(tz.clone()).datetime())
 }
 pub fn wall(dt: DateTime) -> Result<i64, String> {
     Ok(TimeZone::UTC.to_timestamp(dt).map_err(|e| e.to_string())?.as_millisecond())

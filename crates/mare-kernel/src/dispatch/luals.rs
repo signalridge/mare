@@ -70,16 +70,20 @@ fn wrap(t: &str) -> String {
     }
 }
 
+fn schema_additional_properties(schema: &Json) -> Option<String> {
+    match schema.get("additionalProperties") {
+        Some(Json::Object(values)) => Some(luals_type(&Json::Object(values.clone()))),
+        Some(Json::Bool(true)) => Some("any".to_owned()),
+        _ => None,
+    }
+}
+
 fn object_type(schema: &Json) -> String {
     let required: BTreeSet<&str> =
         schema.get("required").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).collect();
     // `additionalProperties`: a schema types the other fields; `true` allows any; absent or
     // false closes the object
-    let extra = match schema.get("additionalProperties") {
-        Some(Json::Object(values)) => Some(luals_type(&Json::Object(values.clone()))),
-        Some(Json::Bool(true)) => Some("any".to_owned()),
-        _ => None,
-    };
+    let extra = schema_additional_properties(schema);
     match schema.get("properties").and_then(Json::as_object) {
         Some(properties) if !properties.is_empty() => {
             let mut fields: Vec<String> = properties
@@ -138,25 +142,38 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
             names.push(name.clone());
         }
         if spec.rest {
-            // the trailing opts: the params not named in order, with their required list and
-            // their additionalProperties; opts itself is optional only when nothing in it is
-            let mut rest: serde_json::Map<String, Json> = properties
-                .into_iter()
-                .flatten()
-                .filter(|(k, _)| !spec.order.contains(k))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            for (name, kind) in spec.callbacks.iter().filter(|(name, _)| !spec.order.contains(name)) {
-                rest.insert(name.clone(), json!({ "luals": kind }));
+            if spec.order.is_empty()
+                && spec.callbacks.is_empty()
+                && let Some(Json::String(title)) = spec.params.get("title")
+                && title.strip_prefix("mare.").is_some_and(|rest| {
+                    rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+            {
+                let optional = if required.is_empty() { "?" } else { "" };
+                let _ = writeln!(out, "---@param opts{optional} {title}");
+                names.push("opts".to_owned());
+            } else {
+                // the trailing opts: the params not named in order, with their required list and
+                // their additionalProperties; opts itself is optional only when nothing in it is
+                let mut rest: serde_json::Map<String, Json> = properties
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| !spec.order.contains(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                for (name, kind) in spec.callbacks.iter().filter(|(name, _)| !spec.order.contains(name)) {
+                    rest.insert(name.clone(), json!({ "luals": kind }));
+                }
+                let rest_required: Vec<&str> = required.iter().copied().filter(|k| rest.contains_key(*k)).collect();
+                let mut schema = json!({ "type": "object", "properties": rest, "required": rest_required });
+                if let Some(extra) = spec.params.get("additionalProperties") {
+                    schema["additionalProperties"] = extra.clone();
+                }
+                let optional = if rest_required.is_empty() { "?" } else { "" };
+                let _ = writeln!(out, "---@param opts{optional} {}", object_type(&schema));
+                names.push("opts".to_owned());
             }
-            let rest_required: Vec<&str> = required.iter().copied().filter(|k| rest.contains_key(*k)).collect();
-            let mut schema = json!({ "type": "object", "properties": rest, "required": rest_required });
-            if let Some(extra) = spec.params.get("additionalProperties") {
-                schema["additionalProperties"] = extra.clone();
-            }
-            let optional = if rest_required.is_empty() { "?" } else { "" };
-            let _ = writeln!(out, "---@param opts{optional} {}", object_type(&schema));
-            names.push("opts".to_owned());
         }
         if let Some(returns) = &spec.lua_result {
             for ret in returns {
@@ -164,10 +181,79 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
             }
         } else if spec.registration {
             out.push_str("---@return fun() dispose releases this registration\n");
+            if spec.registration_context {
+                out.push_str("---@return string registration_id kernel registration identifier\n");
+            }
         } else {
             let _ = writeln!(out, "---@return {}", luals_type(&spec.result));
         }
+        if spec.lua_async {
+            out.push_str("---@async\n");
+        }
         let _ = writeln!(out, "function M:{method}({}) end", names.join(", "));
+    }
+    let reg_ctx_methods: Vec<_> = contract
+        .methods
+        .iter()
+        .filter(|(_, s)| matches!(s.expose, Expose::Lua | Expose::Both) && s.registration && s.registration_context)
+        .collect();
+    if !reg_ctx_methods.is_empty() {
+        let _ = write!(
+            out,
+            "\n--- Provider implementation interface for `{service}` methods receiving a kernel `mare.RegistrationContext`.\n\
+             ---@class {class}Provider\nlocal P = {{}}\n"
+        );
+        for (method, spec) in reg_ctx_methods {
+            out.push('\n');
+            for line in spec.doc.lines().filter(|l| !l.is_empty()) {
+                let _ = writeln!(out, "--- {line}");
+            }
+            let properties = spec.params.get("properties").and_then(Json::as_object);
+            let required: BTreeSet<&str> = spec
+                .params
+                .get("required")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_str)
+                .collect();
+            let mut names = vec![];
+            for name in &spec.order {
+                if let Some(kind) = spec.callbacks.get(name) {
+                    let (kind, optional) = kind.strip_suffix('?').map_or((kind.as_str(), ""), |k| (k, "?"));
+                    let _ = writeln!(out, "---@param {name}{optional} {kind}");
+                    names.push(name.clone());
+                    continue;
+                }
+                let schema = properties.and_then(|p| p.get(name)).cloned().unwrap_or(Json::Null);
+                let optional = if required.contains(name.as_str()) { "" } else { "?" };
+                let _ = writeln!(out, "---@param {name}{optional} {}", luals_type(&schema));
+                names.push(name.clone());
+            }
+            if spec.rest {
+                let mut rest: serde_json::Map<String, Json> = properties
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| !spec.order.contains(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                for (name, kind) in spec.callbacks.iter().filter(|(name, _)| !spec.order.contains(name)) {
+                    rest.insert(name.clone(), json!({ "luals": kind }));
+                }
+                let rest_required: Vec<&str> = required.iter().copied().filter(|k| rest.contains_key(*k)).collect();
+                let mut schema = json!({ "type": "object", "properties": rest, "required": rest_required });
+                if let Some(extra) = spec.params.get("additionalProperties") {
+                    schema["additionalProperties"] = extra.clone();
+                }
+                let optional = if rest_required.is_empty() { "?" } else { "" };
+                let _ = writeln!(out, "---@param opts{optional} {}", object_type(&schema));
+                names.push("opts".to_owned());
+            }
+            out.push_str("---@param registration mare.RegistrationContext kernel registration context\n");
+            names.push("registration".to_owned());
+            out.push_str("---@return fun() dispose releases this registration\n");
+            let _ = writeln!(out, "function P:{method}({}) end", names.join(", "));
+        }
     }
     out
 }
@@ -261,16 +347,17 @@ pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContra
         "---@meta _\n\
          -- GENERATED from mare-protocol event registry and built-in service contracts: do not edit.\n\
          -- Regenerate: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current\n\n\
-         ---@class mare.EventEnvelope\n\
+         ---@class (exact) mare.EventEnvelope\n\
          ---@field type string\n\
          ---@field session_id? string\n\
          ---@field session_epoch string\n\
          ---@field seq? integer\n\
          ---@field turn_id? string\n\
          ---@field next? fun(data?: any): any\n\n\
-         ---@class mare.OnOptions\n\
+         ---@class (exact) mare.OnOptions\n\
          ---@field prepend? boolean\n\
-         ---@field global? boolean\n",
+         ---@field global? boolean\n\
+         ---@field timeout_ms? number|false\n",
     );
 
     let mut overloads = Vec::new();
@@ -294,13 +381,18 @@ pub fn luals_events(contracts: &std::collections::BTreeMap<String, ServiceContra
             .flatten()
             .filter_map(Json::as_str)
             .collect();
+        let extra = schema_additional_properties(&entry.data);
         if let Some(props) = props
             && !props.is_empty()
         {
-            let _ = writeln!(out, "---@class {ident}");
+            let class_tag = if extra.is_some() { "---@class" } else { "---@class (exact)" };
+            let _ = writeln!(out, "{class_tag} {ident}");
             for (k, v) in props {
                 let opt = if required.contains(k.as_str()) { "" } else { "?" };
                 let _ = writeln!(out, "---@field {k}{opt} {}", luals_type(v));
+            }
+            if let Some(values) = extra {
+                let _ = writeln!(out, "---@field [string] {values}");
             }
         } else {
             let _ = writeln!(out, "---@alias {ident} {}", luals_type(&entry.data));
@@ -348,7 +440,9 @@ pub fn luals_named_type(service: &str, name: &str, spec: &NamedTypeSpec) -> Stri
             let _ = writeln!(out, "--- {line}");
         }
     }
-    let _ = writeln!(out, "---@class {}", spec.class);
+    let extra = schema_additional_properties(&spec.schema);
+    let class_tag = if extra.is_some() { "---@class" } else { "---@class (exact)" };
+    let _ = writeln!(out, "{class_tag} {}", spec.class);
 
     let mut fields: BTreeMap<&str, String> = BTreeMap::new();
     if let Some(properties) = spec.schema.get("properties").and_then(Json::as_object) {
@@ -384,6 +478,9 @@ pub fn luals_named_type(service: &str, name: &str, spec: &NamedTypeSpec) -> Stri
         if emitted.insert(*k) {
             let _ = writeln!(out, "---@field {k}? {ty}");
         }
+    }
+    if let Some(values) = extra {
+        let _ = writeln!(out, "---@field [string] {values}");
     }
     out
 }
@@ -446,11 +543,68 @@ mod tests {
         let parsed = crate::contracts::parse_contracts(&lua, value).unwrap();
         let generated = luals_named_types(&parsed);
         let widget = generated.get("widget").expect("widget generated");
-        assert!(widget.contains("---@class mare.Widget\n"), "{widget}");
+        assert!(widget.contains("---@class (exact) mare.Widget\n"), "{widget}");
         assert!(widget.contains("---@field id string\n"), "{widget}");
         assert!(widget.contains("---@field kind string\n"), "{widget}");
         assert!(widget.contains("---@field count? integer\n"), "{widget}");
         assert!(widget.contains("---@field cached? boolean\n"), "{widget}");
+
+        let svc = luals_types("demo", "mare.DemoService", parsed.get("demo").unwrap());
+        assert!(svc.contains("---@class mare.DemoService\n"), "{svc}");
+        assert!(!svc.contains("---@class (exact) mare.DemoService\n"), "{svc}");
+
+        let open_val: mlua::Value = lua
+            .load(
+                r#"return {
+                    demo = {
+                        methods = { ping = { doc = "ping", result = { type = "boolean" } } },
+                        events = {
+                            ["opened"] = {
+                                doc = "open event",
+                                data = {
+                                    type = "object",
+                                    properties = { kind = { type = "string" } },
+                                    required = { "kind" },
+                                    additionalProperties = true,
+                                },
+                            },
+                            ["sealed"] = {
+                                doc = "closed event",
+                                data = {
+                                    type = "object",
+                                    properties = { kind = { type = "string" } },
+                                    required = { "kind" },
+                                },
+                            },
+                        },
+                        types = {
+                            bag = {
+                                class = "mare.OpenBag",
+                                schema = {
+                                    type = "object",
+                                    properties = { id = { type = "string" } },
+                                    required = { "id" },
+                                    additionalProperties = { type = "number" },
+                                },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let open_parsed = crate::contracts::parse_contracts(&lua, open_val).unwrap();
+        let open_types = luals_named_types(&open_parsed);
+        let bag = open_types.get("bag").expect("bag generated");
+        assert!(bag.contains("---@class mare.OpenBag\n"), "{bag}");
+        assert!(!bag.contains("---@class (exact) mare.OpenBag\n"), "{bag}");
+        assert!(bag.contains("---@field [string] number\n"), "{bag}");
+
+        let events = luals_events(&open_parsed);
+        assert!(events.contains("---@class mare.event.demo__opened\n"), "{events}");
+        assert!(!events.contains("---@class (exact) mare.event.demo__opened\n"), "{events}");
+        assert!(events.contains("---@field [string] any\n"), "{events}");
+        assert!(events.contains("---@class (exact) mare.event.demo__sealed\n"), "{events}");
     }
 
     #[test]

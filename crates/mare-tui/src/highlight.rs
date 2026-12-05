@@ -169,7 +169,16 @@ thread_local! {
     static TEST_SYNTAX_SET: std::cell::RefCell<Option<&'static SyntaxSet>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+static FULL_SYNTAX_SET_CLONE_VALIDATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn is_syntax_valid(ss: &'static SyntaxSet, syntax: &'static SyntaxReference) -> bool {
+    // Both bundled static syntax sets (curated packdump and syntect's defaults) are exhaustively
+    // verified by `all_selectable_syntaxes_compile_every_pattern`; skip runtime `into_builder()`
+    // cloning on them (~50-80ms per uncached grammar).
+    if std::ptr::eq(ss, syntax_set()) || std::ptr::eq(ss, full_syntax_set()) {
+        return true;
+    }
     let key = syntax as *const SyntaxReference as usize;
     if let Some(&ok) = VALIDATED_SYNTAXES.lock().unwrap().as_ref().and_then(|m| m.get(&key)) {
         return ok;
@@ -177,6 +186,10 @@ fn is_syntax_valid(ss: &'static SyntaxSet, syntax: &'static SyntaxReference) -> 
     let Some(idx) = ss.syntaxes().iter().position(|s| std::ptr::eq(s, syntax)) else {
         return false;
     };
+    #[cfg(test)]
+    if std::ptr::eq(ss, full_syntax_set()) {
+        FULL_SYNTAX_SET_CLONE_VALIDATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     let defs = ss.clone().into_builder();
     let ok = syntax_patterns_valid(ss, defs.syntaxes(), idx);
     if !ok {
@@ -303,13 +316,8 @@ fn identity(theme: &Theme) -> u64 {
     h.finish()
 }
 
-/// Resolve the first explicitly styled scope, preserving UI defaults for unspecified fields.
-pub(crate) fn scope_style(theme: &Theme, scopes: &[&str], fallback: Style) -> Style {
-    if theme.syntax.is_none() {
-        return fallback;
-    }
-    let selected = selected_theme(theme, is_light(theme));
-    let highlighter = syntect::highlighting::Highlighter::new(&selected);
+fn scope_style_with(selected: &SynTheme, scopes: &[&str], fallback: Style) -> Style {
+    let highlighter = syntect::highlighting::Highlighter::new(selected);
     let mut style = fallback;
     for name in scopes {
         let Ok(scope) = syntect::parsing::Scope::new(name) else {
@@ -335,7 +343,16 @@ pub(crate) fn scope_style(theme: &Theme, scopes: &[&str], fallback: Style) -> St
     style
 }
 
-fn diff_one_line(raw: &str, theme: &Theme) -> Line {
+/// Resolve the first explicitly styled scope, preserving UI defaults for unspecified fields.
+pub(crate) fn scope_style(theme: &Theme, scopes: &[&str], fallback: Style) -> Style {
+    if theme.syntax.is_none() {
+        return fallback;
+    }
+    let selected = selected_theme(theme, is_light(theme));
+    scope_style_with(&selected, scopes, fallback)
+}
+
+fn diff_one_line_with(raw: &str, theme: &Theme, resolve_scope: impl FnOnce(&[&str], Style) -> Style) -> Line {
     let l = expand_tabs(raw.trim_end_matches(['\n', '\r']));
     let st = if l.starts_with("+++") || l.starts_with("---") {
         theme.fg("MareMuted").bold()
@@ -359,11 +376,15 @@ fn diff_one_line(raw: &str, theme: &Theme) -> Line {
     } else {
         &["source.diff"]
     };
-    let mut st = scope_style(theme, scopes, st);
+    let mut st = resolve_scope(scopes, st);
     if st.bg == Some(Color::Reset) {
         st.bg = None;
     }
     Line::styled(l, st)
+}
+
+fn diff_one_line(raw: &str, theme: &Theme) -> Line {
+    diff_one_line_with(raw, theme, |scopes, st| scope_style(theme, scopes, st))
 }
 
 /// Unified-diff fences: colored by line prefix (no grammar needed).
@@ -655,15 +676,117 @@ impl StreamingHighlight {
     }
 }
 
-/// Highlight a single line using the syntax guessed from a file path (stateless; good enough for diffs).
-pub fn highlight_line_for_path(line: &str, path: &str, theme: &Theme) -> Line {
-    if line.trim_end_matches(['\n', '\r']).len() > MAX_HIGHLIGHT_LINE_BYTES {
-        return Line::styled(expand_tabs(line.trim_end_matches(['\n', '\r'])), theme.fg("text"));
-    }
+fn is_diff_lang(lang: &str) -> bool {
+    matches!(lang.trim().to_ascii_lowercase().as_str(), "diff" | "patch" | "udiff")
+}
+
+fn lang_for_path(path: &str) -> &str {
     let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
     let name = std::path::Path::new(path).file_name().and_then(|e| e.to_str()).unwrap_or("");
-    let lang = if ext.is_empty() { name } else { ext };
-    highlight(line, lang, theme).into_iter().next().unwrap_or_default()
+    if ext.is_empty() { name } else { ext }
+}
+
+#[derive(Clone, Copy)]
+enum ResolvedPathSyntax {
+    Plain,
+    Diff,
+    Syntect(&'static SyntaxSet, &'static SyntaxReference),
+}
+
+/// Per-diff syntax and theme lookup state. Resolves theme + path grammars once per diff block and
+/// highlights individual lines directly without inserting line-granularity entries into `CACHE`.
+pub(crate) struct DiffSyntaxContext<'t> {
+    theme: &'t Theme,
+    light: bool,
+    selected: Option<Arc<SynTheme>>,
+    by_lang: FxHashMap<String, ResolvedPathSyntax>,
+}
+
+impl<'t> DiffSyntaxContext<'t> {
+    pub(crate) fn new(theme: &'t Theme) -> Self {
+        Self { theme, light: is_light(theme), selected: None, by_lang: FxHashMap::default() }
+    }
+
+    fn selected_theme(&mut self) -> Arc<SynTheme> {
+        if let Some(s) = &self.selected {
+            return s.clone();
+        }
+        let s = selected_theme(self.theme, self.light);
+        self.selected = Some(s.clone());
+        s
+    }
+
+    pub(crate) fn scope_style(&mut self, scopes: &[&str], fallback: Style) -> Style {
+        if self.theme.syntax.is_none() || scopes.is_empty() {
+            return fallback;
+        }
+        let selected = self.selected_theme();
+        scope_style_with(&selected, scopes, fallback)
+    }
+
+    fn resolve_path_syntax(&mut self, path: &str) -> ResolvedPathSyntax {
+        let lang = lang_for_path(path);
+        if let Some(&cached) = self.by_lang.get(lang) {
+            return cached;
+        }
+        let resolved = if is_diff_lang(lang) {
+            ResolvedPathSyntax::Diff
+        } else if let Some((ss, syntax)) = resolve_syntax(lang) {
+            ResolvedPathSyntax::Syntect(ss, syntax)
+        } else {
+            ResolvedPathSyntax::Plain
+        };
+        self.by_lang.insert(lang.to_owned(), resolved);
+        resolved
+    }
+
+    pub(crate) fn highlight_line(&mut self, line: &str, path: &str) -> Line {
+        if line.is_empty() {
+            return Line::default();
+        }
+        if line.trim_end_matches(['\n', '\r']).len() > MAX_HIGHLIGHT_LINE_BYTES {
+            return Line::styled(expand_tabs(line.trim_end_matches(['\n', '\r'])), self.theme.fg("text"));
+        }
+        match self.resolve_path_syntax(path) {
+            ResolvedPathSyntax::Diff => {
+                let theme = self.theme;
+                let selected = theme.syntax.is_some().then(|| self.selected_theme());
+                diff_one_line_with(line, theme, |scopes, fallback| match selected.as_ref() {
+                    Some(sel) => scope_style_with(sel, scopes, fallback),
+                    None => fallback,
+                })
+            }
+            ResolvedPathSyntax::Plain => {
+                Line::styled(expand_tabs(line.trim_end_matches(['\n', '\r'])), self.theme.fg("text"))
+            }
+            ResolvedPathSyntax::Syntect(ss, syntax) => {
+                let selected = self.selected_theme();
+                let mut h = HighlightLines::new(syntax, &selected);
+                highlight_one(&mut h, ss, line)
+            }
+        }
+    }
+}
+
+/// Highlight a single line using the syntax guessed from a file path (stateless; good enough for diffs).
+pub fn highlight_line_for_path(line: &str, path: &str, theme: &Theme) -> Line {
+    DiffSyntaxContext::new(theme).highlight_line(line, path)
+}
+
+#[cfg(test)]
+pub(crate) fn cache_len() -> usize {
+    CACHE.lock().unwrap().as_ref().map_or(0, lru::LruCache::len)
+}
+
+#[cfg(test)]
+pub(crate) fn cache_contains(code: &str, lang: &str, theme: &Theme) -> bool {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    code.hash(&mut h);
+    lang.hash(&mut h);
+    identity(theme).hash(&mut h);
+    let key = h.finish();
+    CACHE.lock().unwrap().as_ref().is_some_and(|c| c.contains(&key))
 }
 
 #[cfg(test)]
@@ -985,5 +1108,19 @@ contexts:
         assert!(tail.is_none());
         assert_eq!(done, full.as_slice(), "streaming and full highlight must match across per-line parse error");
         assert!(done[3].spans.len() > 1, "lines after a per-line syntect Err must still be highlighted");
+    }
+
+    #[test]
+    fn repro_432_full_syntax_validation_does_not_clone_syntax_set() {
+        FULL_SYNTAX_SET_CLONE_VALIDATIONS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let hs = highlight("module Main where\nmain = putStrLn \"hi\"\n", "haskell", &Theme::default());
+        assert!(hs.iter().any(|l| l.spans.len() > 1), "haskell should highlight");
+        let ml = highlight("let x = 1 + 2\n", "ocaml", &Theme::default());
+        assert!(ml.iter().any(|l| l.spans.len() > 1), "ocaml should highlight");
+        assert_eq!(
+            FULL_SYNTAX_SET_CLONE_VALIDATIONS.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "bundled full syntax set validation must not clone the whole SyntaxSet"
+        );
     }
 }

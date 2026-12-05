@@ -12,11 +12,11 @@ use tokio_util::sync::CancellationToken;
 use super::super::headtail::HeadTail;
 use super::super::ossandbox::Prepared;
 use super::super::outdecode::StreamDecoder;
-use super::super::platform::{self, Signal};
+use super::super::platform::Signal;
 use super::super::task::opt_token;
 use super::build::{PROTECTION_CLEANUP_GRACE, SpawnOpts, build, parse_opts, spawn_monitored};
 use super::{INTERRUPT_WAIT, STOP_GRACE, attach_monitor, open_spill, status_table};
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 
 struct RunOpts {
     spawn: SpawnOpts,
@@ -42,7 +42,7 @@ struct StreamState {
     e_done: bool,
     od: StreamDecoder,
     ed: StreamDecoder,
-    spill: Option<tokio::fs::File>,
+    spill: Option<crate::projection::SpillWriter>,
     merge: bool,
 }
 
@@ -84,13 +84,13 @@ async fn emit_stdout_chunk(
     lua: &Lua,
     ectx: &Option<Table>,
     ob: &mut HeadTail,
-    spill: &mut Option<tokio::fs::File>,
+    spill: &mut Option<crate::projection::SpillWriter>,
     on_output: Option<&Function>,
     text: &str,
 ) -> mlua::Result<()> {
     ob.push(text.as_bytes());
-    if let Some(f) = spill.as_mut() {
-        let _ = f.write_all(text.as_bytes()).await;
+    if let Some(s) = spill.as_mut() {
+        s.write(text.as_bytes()).await;
     }
     if let Some(f) = on_output {
         let _ = mare_shared::exec_ctx::call_in::<()>(lua, ectx.clone(), f.clone(), lua.create_string(text)?).await;
@@ -191,25 +191,26 @@ async fn stream_output_loop(
 
 async fn stop_or_wait_child(
     child: &mut Child,
-    pid: Option<u32>,
+    tree_id: Option<&super::super::trees::TreeIdentity>,
     grace: Duration,
     outcome: &RunOutcome,
 ) -> mlua::Result<(Option<ExitStatus>, bool)> {
     let mut stop_unconfirmed = false;
     // registered while it lasts: a second Ctrl+C SIGKILLs the tree at once
-    let _stopping = (outcome.timed_out || outcome.cancelled).then(|| super::super::stopping::Guard::new(pid));
+    let _stopping =
+        (outcome.timed_out || outcome.cancelled).then(|| super::super::stopping::Guard::new(tree_id.cloned()));
     let st = if outcome.timed_out || outcome.cancelled {
         // an interrupt is an interrupt first (deliver SIGINT before the hard stop):
         // send SIGINT to the group and wait a moment for it to exit
         let mut early = None;
         if outcome.cancelled {
-            platform::signal_tree(pid, Signal::Int);
+            super::super::trees::signal_tree_identity(tree_id, Signal::Int);
             early = tokio::time::timeout(INTERRUPT_WAIT, child.wait()).await.ok().and_then(|r| r.ok());
         }
-        if early.is_some() && !platform::tree_alive(pid) {
+        if early.is_some() && !super::super::trees::tree_alive_identity(tree_id) {
             early
         } else {
-            let (st, confirmed) = super::stop_tree(child, pid, grace).await;
+            let (st, confirmed) = super::stop_tree(child, tree_id, grace).await;
             stop_unconfirmed = !confirmed;
             st
         }
@@ -231,14 +232,21 @@ async fn drain_after_stop(st: &mut StreamState) {
                 let n = r.unwrap_or(0);
                 let text = if n == 0 { st.o_done = true; st.od.finish() } else { st.od.push(&st.obuf[..n]) };
                 st.ob.push(text.as_bytes());
-                if let Some(f) = st.spill.as_mut() {
-                    let _ = f.write_all(text.as_bytes()).await;
+                if let Some(s) = st.spill.as_mut() {
+                    s.write(text.as_bytes()).await;
                 }
             }
             r = st.err.read(&mut st.ebuf), if !st.e_done => {
                 let n = r.unwrap_or(0);
                 let text = if n == 0 { st.e_done = true; st.ed.finish() } else { st.ed.push(&st.ebuf[..n]) };
-                if st.merge { st.ob.push(text.as_bytes()) } else { st.eb.push(text.as_bytes()) }
+                if st.merge {
+                    st.ob.push(text.as_bytes());
+                    if let Some(s) = st.spill.as_mut() {
+                        s.write(text.as_bytes()).await;
+                    }
+                } else {
+                    st.eb.push(text.as_bytes());
+                }
             }
             _ = tokio::time::sleep_until(until) => break,
         }
@@ -297,7 +305,7 @@ fn attach_sandbox_diagnostics(
         // the sandbox itself failed to start: not a denial of the command
         t.set("sandbox_failed", detail.clone())?;
         t.set("sandbox_marker", format!("[sandbox: failed to start ({}): {detail}]", sb.backend.name()))?;
-    } else if !st.success() || sb.proxy.as_ref().is_some_and(|p| !p.denied().is_empty()) {
+    } else if !st.success() || sb.proxy.as_ref().is_some_and(|p| p.has_denied()) {
         let text = format!("{stderr_text}\n{}", String::from_utf8_lossy(ob));
         if let Some(d) = sb.classify(&text) {
             let dt = d.to_lua(lua)?;
@@ -310,19 +318,36 @@ fn attach_sandbox_diagnostics(
     Ok(())
 }
 
+fn pre_cancelled_run_result(lua: &Lua) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("code", mlua::Value::Nil)?;
+    t.set("stdout", lua.create_string("")?)?;
+    t.set("stderr", lua.create_string("")?)?;
+    t.set("timed_out", false)?;
+    t.set("cancelled", true)?;
+    t.set("dropped", 0usize)?;
+    Ok(t)
+}
+
 async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> {
     let ectx = mare_shared::exec_ctx::current(&lua);
     let ro = parse_run_opts(&opts)?;
+    if ro.token.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        if let Some(path) = ro.spill.as_deref() {
+            super::checked_spill_path(&lua, path, ro.spill_prefix.as_deref(), None)?;
+        }
+        return pre_cancelled_run_result(&lua);
+    }
     let mut cmd = build(&lua, &ro.spawn, &cwd)?;
     let sandbox = ro.spawn.prepared.take();
     let spill = open_spill(&lua, ro.spill.as_deref(), ro.spill_prefix.as_deref(), sandbox.as_ref())?
-        .map(tokio::fs::File::from_std);
+        .map(|f| crate::projection::SpillWriter::new(&lua, f));
     let (mut child, monitor) = spawn_monitored(&mut cmd, sandbox.as_ref(), "spawn")?;
     let pid = child.id();
     // registered until the tree is gone: a run abandoned midway (its task aborted,
     // the runtime shutting down) ends the whole tree, not only the root
     let tree = super::super::trees::Tree::new(pid, Some(super::super::trees::Owner::of(&lua)));
-    let monitor = attach_monitor(monitor, &mut child)?;
+    let monitor = attach_monitor(monitor, &mut child, tree.identity())?;
     if let (Some(inp), Some(mut w)) = (ro.input, child.stdin.take()) {
         let data = inp.as_bytes().to_vec();
         tokio::spawn(async move {
@@ -352,13 +377,18 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
         stream_output_loop(&lua, &ectx, &mut child, &mut streams, ro.on_output.as_ref(), deadline, cancel.as_ref())
             .await?;
     // hard stop: SIGTERM → grace → SIGKILL → bounded reap
-    let (st, stop_unconfirmed) = stop_or_wait_child(&mut child, pid, ro.grace, &outcome).await?;
+    let tree_id = tree.identity().cloned();
+    let (st, stop_unconfirmed) = stop_or_wait_child(&mut child, tree_id.as_ref(), ro.grace, &outcome).await?;
     if outcome.timed_out || outcome.cancelled {
         drain_after_stop(&mut streams).await;
     }
-    if let Some(f) = streams.spill.as_mut() {
-        let _ = f.flush().await;
+    if !outcome.background_left
+        && let Some(s) = streams.spill.as_mut()
+    {
+        s.finish().await;
     }
+    let spill_incomplete = streams.spill.as_ref().is_some_and(crate::projection::SpillWriter::had_error);
+    let spill_unfinished = outcome.background_left && streams.spill.is_some();
     // Prefer completing ordinary cleanup before returning, but never tie a finished
     // command to procfs availability. On timeout the independent monitor still owns
     // the lease and will remove the target only after it can verify the group is gone.
@@ -374,6 +404,8 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
         background_left: outcome.background_left,
     };
     let result = build_run_result(&lua, st, streams.ob, streams.eb, meta)?;
+    result.set("spill_incomplete", spill_incomplete)?;
+    result.set("spill_unfinished", spill_unfinished)?;
     if outcome.background_left {
         let bg_job = super::super::job::from_lingering(
             pid,
@@ -396,13 +428,10 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
 pub(super) fn register_run(lua: &Lua, t: &Table, cwd: String) -> mlua::Result<()> {
     // run{cmd, args, cwd, env, input, timeout_ms, kill_grace_ms, cancel, on_output=fn(chunk), max_output}
     //   -> {code, signal, stdout, stderr, timed_out, cancelled, stop_unconfirmed?, dropped}
-    t.set(
-        "run",
-        lua.create_async_function(move |lua, opts: Table| {
-            let cwd = cwd.clone();
-            async move { execute_run(lua, opts, cwd).await }
-        })?,
-    )
+    reg::set_async_fn(lua, t, "mare.proc", "run", move |lua, opts: Table| {
+        let cwd = cwd.clone();
+        async move { execute_run(lua, opts, cwd).await }
+    })
 }
 
 async fn sleep_until(deadline: Option<tokio::time::Instant>) {
@@ -545,5 +574,165 @@ mod tests {
         );
         assert!(!st2.ob.finish().is_empty(), "stdout should have been read");
         assert!(!st2.eb.finish().is_empty(), "stderr was starved by sustained stdout");
+    }
+
+    #[tokio::test]
+    async fn execute_run_precancelled_skips_spawn_and_preserves_existing_spill_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let spill_path = dir.path().join("existing.log");
+        let marker_path = dir.path().join("spawned.marker");
+        std::fs::write(&spill_path, b"keep-existing-spill").unwrap();
+
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::task::install(&lua, &mare).unwrap();
+        super::super::install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.globals().set("SPILL_PATH", spill_path.to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("MARKER_PATH", marker_path.to_string_lossy().into_owned()).unwrap();
+
+        let (cancelled, timed_out, code_nil, stdout, stderr, dropped, unconfirmed_nil): (
+            bool,
+            bool,
+            bool,
+            String,
+            String,
+            i64,
+            bool,
+        ) = lua
+            .load(
+                r#"
+                local tok = mare.task.token()
+                tok:cancel()
+                local r = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "touch '" .. MARKER_PATH .. "'" },
+                    spill = SPILL_PATH,
+                    cancel = tok,
+                    timeout_ms = 50,
+                })
+                return r.cancelled, r.timed_out, r.code == nil, r.stdout, r.stderr, r.dropped, r.stop_unconfirmed == nil
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+
+        assert!(
+            cancelled
+                && !timed_out
+                && code_nil
+                && stdout.is_empty()
+                && stderr.is_empty()
+                && dropped == 0
+                && unconfirmed_nil
+        );
+        assert!(!marker_path.exists(), "pre-cancelled proc.run must not spawn child process");
+        assert_eq!(
+            std::fs::read(&spill_path).unwrap(),
+            b"keep-existing-spill",
+            "pre-cancelled proc.run must not truncate spill file"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn execute_run_propagates_spill_incomplete_on_io_error() {
+        if !std::path::Path::new("/dev/full").exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ok_spill = dir.path().join("ok.log");
+
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::task::install(&lua, &mare).unwrap();
+        super::super::install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.globals().set("OK_SPILL", ok_spill.to_string_lossy().into_owned()).unwrap();
+
+        let (ok_incomplete, ok_unfinished, full_incomplete, full_unfinished): (bool, bool, bool, bool) = lua
+            .load(
+                r#"
+                local r_ok = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "echo fine" },
+                    spill = OK_SPILL,
+                    timeout_ms = 2000,
+                })
+                local r_full = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "echo fail-enospc" },
+                    spill = "/dev/full",
+                    timeout_ms = 2000,
+                })
+                return r_ok.spill_incomplete, r_ok.spill_unfinished, r_full.spill_incomplete, r_full.spill_unfinished
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(!ok_incomplete, "successful spill must report spill_incomplete=false");
+        assert!(!ok_unfinished, "finished spill must report spill_unfinished=false");
+        assert!(full_incomplete, "ENOSPC spill write must report spill_incomplete=true");
+        assert!(!full_unfinished, "finished ENOSPC spill must report spill_unfinished=false");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_run_marks_spill_unfinished_on_background_left_with_spill() {
+        let dir = tempfile::tempdir().unwrap();
+        let spill_path = dir.path().join("bg-left.log");
+
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::task::install(&lua, &mare).unwrap();
+        super::super::install(&lua, &mare, dir.path().to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.globals().set("BG_SPILL", spill_path.to_string_lossy().into_owned()).unwrap();
+
+        let (bg_with_spill, unfinished_with_spill, incomplete_with_spill, bg_no_spill, unfinished_no_spill, incomplete_no_spill): (
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ) = lua
+            .load(
+                r#"
+                local r1 = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "sleep 30 & echo bg-with-spill" },
+                    spill = BG_SPILL,
+                    timeout_ms = 2000,
+                })
+                if r1.background_job then
+                    r1.background_job:stop()
+                end
+                local r2 = mare.proc.run({
+                    cmd = "sh",
+                    args = { "-c", "sleep 30 & echo bg-no-spill" },
+                    timeout_ms = 2000,
+                })
+                if r2.background_job then
+                    r2.background_job:stop()
+                end
+                return r1.background_left == true, r1.spill_unfinished, r1.spill_incomplete, r2.background_left == true, r2.spill_unfinished, r2.spill_incomplete
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+
+        assert!(bg_with_spill, "expected background_left=true with spill");
+        assert!(unfinished_with_spill, "background_left with unfinished spill must report spill_unfinished=true");
+        assert!(!incomplete_with_spill, "background_left without write error must report spill_incomplete=false");
+        assert!(bg_no_spill, "expected background_left=true without spill");
+        assert!(!unfinished_no_spill, "background_left without spill must report spill_unfinished=false");
+        assert!(!incomplete_no_spill, "background_left without spill must report spill_incomplete=false");
     }
 }

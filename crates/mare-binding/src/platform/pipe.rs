@@ -85,7 +85,7 @@ fn random_name(_attempt: usize) -> String {
     }
     let mut b = [0u8; 16];
     rand::fill(&mut b[..]);
-    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = hex::encode(b);
     format!("{PREFIX}{hex}")
 }
 

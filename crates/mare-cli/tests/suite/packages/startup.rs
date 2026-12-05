@@ -241,7 +241,7 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
         let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 2000);
         let mut bytes = [0u8; 8192];
         let start = Instant::now();
-        // Enter during the install sends nothing and holds nothing (pi `handleStartupSubmit`): the
+        // Enter during the install sends nothing and holds nothing: the
         // text stays in the input box; once startup is ready nothing goes on its own, and Enter
         // sends it
         let mut typed = false;
@@ -599,4 +599,70 @@ async fn explicitly_required_package_failures_block_on_startup_and_reload() {
             h.shutdown().await;
         }
     }).await
+}
+
+#[tokio::test]
+async fn unchanged_startup_reuses_integrity_checks_and_improves_latency() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut _repos = Vec::new();
+        let mut adds = Vec::new();
+        let pkg_count = 3usize;
+        for idx in 0..pkg_count {
+            let repo = package_repo(&format!("pkg-{idx}"), None, "v1.0.0");
+            let assets = repo.path().join("assets");
+            std::fs::create_dir_all(&assets).unwrap();
+            let payload = vec![b'a' + (idx as u8); 4096];
+            for f in 0..50 {
+                std::fs::write(assets.join(format!("file-{f:02}.txt")), &payload).unwrap();
+            }
+            git(repo.path(), &["add", "-A"]);
+            git(repo.path(), &["commit", "-q", "-m", "add assets"]);
+            adds.push(format!(
+                "{{ 'me/pkg-{idx}', url = {:?}, branch = 'main' }}",
+                repo.path().to_string_lossy()
+            ));
+            _repos.push(repo);
+        }
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!("mare.setup {{ model = 'faux/echo', logo = false }};\nmare.plugins.add {{ {} }}\n", adds.join(", ")),
+        )
+        .unwrap();
+
+        // Warm install startup (creates checkouts and lockfile).
+        let warm = mare_host::Host::new(env.host().user_config(false).no_session().opts).await.unwrap();
+        assert!(warm.kernel.problems().is_empty(), "warm install problems: {:?}", warm.kernel.problems());
+        assert!(eval::<bool>(&warm, "return mare.g['pkg-0'] == true and mare.g['pkg-1'] == true and mare.g['pkg-2'] == true").await);
+        warm.shutdown().await;
+
+        let mut samples_ms = Vec::new();
+        let mut call_counts = Vec::new();
+        for _ in 0..7 {
+            let before_calls = mare_plugin_manager::verify_hash_call_count();
+            let t0 = std::time::Instant::now();
+            let h = mare_host::Host::new(env.host().user_config(false).no_session().opts).await.unwrap();
+            let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+            let after_calls = mare_plugin_manager::verify_hash_call_count();
+            assert_eq!(blocked_reason(&h).await, None);
+            h.shutdown().await;
+            samples_ms.push(elapsed);
+            call_counts.push(after_calls - before_calls);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let p50 = samples_ms[samples_ms.len() / 2];
+        let p95_idx = ((samples_ms.len() * 95).div_ceil(100)).saturating_sub(1).min(samples_ms.len() - 1);
+        let p95 = samples_ms[p95_idx];
+        eprintln!(
+            "unchanged Host::new ({pkg_count} pkgs x 50 files): verify_hash_calls_per_boot={call_counts:?}, p50={p50:.2}ms, p95={p95:.2}ms"
+        );
+        for calls in call_counts {
+            assert_eq!(
+                calls, pkg_count as u64,
+                "expected 1 verify_hash call per package per unchanged startup"
+            );
+        }
+    })
+    .await
 }

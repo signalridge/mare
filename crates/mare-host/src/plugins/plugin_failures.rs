@@ -540,6 +540,7 @@ mod tests {
             kernel.poisoned_allowed_methods("session"),
             Some(set(&[
                 "switching",
+                "identity",
                 "info",
                 "available",
                 "entries",
@@ -564,6 +565,7 @@ mod tests {
             Some(set(&[
                 "snippets",
                 "capabilities",
+                "result_codes",
                 "register",
                 "shadow",
                 "get",
@@ -586,6 +588,7 @@ mod tests {
                 "env_policy",
                 "executor",
                 "register_search_source",
+                "discovery_sources",
                 "concurrency_safe",
                 "cwd",
                 "revision",
@@ -729,7 +732,7 @@ mod tests {
         let contract = kernel.declared_contract("agent").expect("built-in agent contract");
         let owner = kernel.open_owner("legacy-agent", "user").unwrap();
         let provider = kernel.lua().create_table().unwrap();
-        let method = kernel.lua().create_function(|_, ()| Ok(())).unwrap();
+        let method = mare_shared::lua::reg::test_sync_fn(kernel.lua(), |_, ()| Ok(())).unwrap();
         for name in contract.required.iter().filter(|name| name.as_str() != "input_turn") {
             provider.set(name.as_str(), method.clone()).unwrap();
         }

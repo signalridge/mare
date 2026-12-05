@@ -200,8 +200,7 @@ async fn agent_cancel_interrupts_when_poisoned_or_reloading_via_direct_or_servic
         let gate_release = std::sync::Arc::new(tokio::sync::Notify::new());
         let s_n = started_notify.clone();
         let g_r = gate_release.clone();
-        let hook_fn = lua
-            .create_async_function(move |lua, _: mlua::MultiValue| {
+        let hook_fn = mare_shared::lua::reg::test_async_fn(&lua, move |lua, _: mlua::MultiValue| {
                 let s_n = s_n.clone();
                 let g_r = g_r.clone();
                 async move {
@@ -490,8 +489,7 @@ async fn agent_continue_cancel_during_agent_start_hook_does_not_stick_busy() {
         let start_release = std::sync::Arc::new(tokio::sync::Notify::new());
         let se = start_entered.clone();
         let sr = start_release.clone();
-        let hook = lua
-            .create_async_function(move |_lua, _: mlua::MultiValue| {
+        let hook = mare_shared::lua::reg::test_async_fn(&lua, move |_lua, _: mlua::MultiValue| {
                 let se = se.clone();
                 let sr = sr.clone();
                 async move {

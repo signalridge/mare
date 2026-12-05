@@ -98,6 +98,7 @@ return {
 					command = "table|fun(args: table, ctx: {cwd: string}): table|nil",
 					freeform = "table",
 					param_order = "string[]",
+					transcript = "table",
 					sensitive_inputs = "string[]",
 					timeout_policy = '"managed"',
 					timeout_ms = "number|boolean",
@@ -112,6 +113,7 @@ return {
 					terminate = "boolean",
 					search = "table",
 					sort_key = "string",
+					source = "string",
 					is_current = "fun(): boolean",
 					access = "fun(args: table, ctx?: table): table[]",
 				},
@@ -173,13 +175,15 @@ return {
 			definitions = {
 				doc = "Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). "
 					.. "Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines "
-					.. "that run hooks/constraints and immediately finalize via `bind_declarations`.",
+					.. "that run hooks/constraints and immediately finalize via `bind_declarations`. "
+					.. "Pass `explicit_declarations` when filtering against a synthesized child tool ceiling.",
 				poisoned = "allow",
 				lua_unchecked = true,
 				params = object({
 					names = { type = "array", items = string },
 					step_id = string,
 					include_deferred_candidates = boolean,
+					explicit_declarations = { type = "array", items = string },
 				}),
 				lua = { model = "mare.Model?" },
 				order = { "model", "names", "..." },
@@ -320,13 +324,13 @@ return {
 				result = object({}),
 			},
 			shell_command = {
-				doc = "Build `(shell, args, input?)` for executing a shell command string.",
+				doc = "Build `(shell, args, input?, env?)` for executing a shell command string; merge `env` (a script too long for the Windows command line) into the spawn environment.",
 				poisoned = "deny",
 				lua_unchecked = true,
 				params = object({ cmd = string }, { "cmd" }),
 				order = { "cmd" },
 				result = string,
-				lua_result = { "string", "string[]", "string?" },
+				lua_result = { "string", "string[]", "string?", "table<string,string>?" },
 			},
 			shell = {
 				doc = "Return the default shell configuration (`mare.ShellConfig|nil, err?`) for model commands.",
@@ -374,6 +378,15 @@ return {
 					result_pipeline = integer,
 				}, { "result_pipeline" }, true),
 			},
+			result_codes = {
+				doc = "Return the tool-result error code constants owned by the `tools` service.",
+				expose = "lua",
+				optional = true,
+				poisoned = "allow",
+				params = object({}),
+				order = {},
+				result = { type = "object", additionalProperties = string },
+			},
 			env_policy = {
 				doc = "Return the `{env_include, env_exclude}` filter for child processes.",
 				optional = true,
@@ -401,8 +414,17 @@ return {
 				registration = true,
 				lua_unchecked = true,
 				params = object({}),
-				lua = { definition = "{prepare: async fun()}" },
+				lua = { definition = "{prepare: async fun(), sources?: string[]|fun(): string[]}" },
 				order = { "definition" },
+			},
+			discovery_sources = {
+				doc = "Discovery source identities advertised by registered lazy search sources.",
+				optional = true,
+				poisoned = "allow",
+				lua_unchecked = true,
+				params = object({}),
+				order = {},
+				result = { type = "array", items = string },
 			},
 			output_channel = {
 				doc = "Open an optional streaming output channel owned by the tools service, or `nil, err`.",

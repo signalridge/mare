@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::sync::{Mutex, watch};
 
 use crate::platform::{self, IpcBackend};
+use mare_shared::lua::reg;
 
 /// The local IPC stream of this platform (Unix domain socket; named pipe on Windows).
 type Stream = <platform::Ipc as IpcBackend>::Stream;
@@ -142,15 +143,20 @@ impl UnixConn {
 impl UserData for UnixConn {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // conn:write_line(s [, {timeout_ms}]) -> true | nil, err
-        m.add_async_method("write_line", |lua, this, (line, opts): (mlua::LuaString, Option<Table>)| async move {
-            let d = timeout_of(&opts, DEFAULT_TIMEOUT_MS);
-            match this.write_line(&line.to_str()?, d).await {
-                Ok(()) => Ok(MultiValue::from_vec(vec![Value::Boolean(true)])),
-                Err(e) => fail(&lua, e),
-            }
-        });
+        reg::async_method(
+            m,
+            "mare.UnixConn",
+            "write_line",
+            |lua, this, (line, opts): (mlua::LuaString, Option<Table>)| async move {
+                let d = timeout_of(&opts, DEFAULT_TIMEOUT_MS);
+                match this.write_line(&line.to_str()?, d).await {
+                    Ok(()) => Ok(MultiValue::from_vec(vec![Value::Boolean(true)])),
+                    Err(e) => fail(&lua, e),
+                }
+            },
+        );
         // conn:read_line([{timeout_ms}]) -> line | nil, err ("timeout" | "eof" | io error)
-        m.add_async_method("read_line", |lua, this, opts: Option<Table>| async move {
+        reg::async_method(m, "mare.UnixConn", "read_line", |lua, this, opts: Option<Table>| async move {
             let unbounded =
                 opts.as_ref().is_some_and(|t| matches!(t.get::<Value>("timeout_ms"), Ok(Value::Boolean(false))));
             let deadline = if unbounded { None } else { Some(timeout_of(&opts, DEFAULT_TIMEOUT_MS)) };
@@ -159,7 +165,7 @@ impl UserData for UnixConn {
                 Err(e) => fail(&lua, e),
             }
         });
-        m.add_async_method("close", |_, this, ()| async move {
+        reg::async_method(m, "mare.UnixConn", "close", |_, this, ()| async move {
             this.close().await;
             Ok(())
         });
@@ -202,8 +208,8 @@ impl Drop for UnixServer {
 
 impl UserData for UnixServer {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("path", |_, this, ()| Ok(this.path.to_string_lossy().into_owned()));
-        m.add_method_mut("close", |_, this, ()| {
+        reg::sync_method(m, "mare.UnixServer", "path", |_, this, ()| Ok(this.path.to_string_lossy().into_owned()));
+        reg::sync_method_mut(m, "mare.UnixServer", "close", |_, this, ()| {
             this.close();
             Ok(())
         });
@@ -241,31 +247,31 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     };
     let unix = lua.create_table()?;
     // connect(path [, {timeout_ms}]) -> conn | nil, err
-    unix.set(
-        "connect",
-        lua.create_async_function(|lua, (path, opts): (String, Option<Table>)| {
-            let pre = (|| {
-                let path = crate::exec_ctx::process_path(&lua, &path)?;
-                crate::exec_ctx::check(&lua, "network", &format!("unix:{}", path.display()))?;
-                Ok::<_, mlua::Error>(path)
-            })();
-            async move {
-                let path = match pre {
-                    Ok(p) => p,
-                    Err(e) => return fail(&lua, e.to_string()),
-                };
-                match connect(&path.to_string_lossy(), timeout_of(&opts, DEFAULT_TIMEOUT_MS)).await {
-                    Ok(c) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(c)?)])),
-                    Err(e) => fail(&lua, e),
-                }
+    reg::set_async_fn(lua, &unix, "mare.net.unix", "connect", |lua, (path, opts): (String, Option<Table>)| {
+        let pre = (|| {
+            let path = crate::exec_ctx::process_path(&lua, &path)?;
+            crate::exec_ctx::check(&lua, "network", &format!("unix:{}", path.display()))?;
+            Ok::<_, mlua::Error>(path)
+        })();
+        async move {
+            let path = match pre {
+                Ok(p) => p,
+                Err(e) => return fail(&lua, e.to_string()),
+            };
+            match connect(&path.to_string_lossy(), timeout_of(&opts, DEFAULT_TIMEOUT_MS)).await {
+                Ok(c) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(c)?)])),
+                Err(e) => fail(&lua, e),
             }
-        })?,
-    )?;
+        }
+    })?;
     // request(path, line [, {timeout_ms}]) -> response line | nil, err
     // one connection, one line out, one line back; timeout_ms bounds the whole exchange
-    unix.set(
+    reg::set_async_fn(
+        lua,
+        &unix,
+        "mare.net.unix",
         "request",
-        lua.create_async_function(|lua, (path, line, opts): (String, mlua::LuaString, Option<Table>)| {
+        |lua, (path, line, opts): (String, mlua::LuaString, Option<Table>)| {
             let pre = (|| {
                 let path = crate::exec_ctx::process_path(&lua, &path)?;
                 crate::exec_ctx::check(&lua, "network", &format!("unix:{}", path.display()))?;
@@ -290,13 +296,16 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     Err(e) => fail(&lua, e),
                 }
             }
-        })?,
+        },
     )?;
     // listen(path, handler(conn) [, {mode = 0o600}]) -> server | nil, err
     // handler runs (async) once per accepted connection; server:close() stops and unlinks
-    unix.set(
+    reg::set_sync_fn(
+        lua,
+        &unix,
+        "mare.net.unix",
         "listen",
-        lua.create_function(|lua, (path, handler, opts): (String, mlua::Function, Option<Table>)| {
+        |lua, (path, handler, opts): (String, mlua::Function, Option<Table>)| {
             // Binding can create parents and replace an existing file. Authorize the exact
             // process-cwd path before the platform layer touches it.
             let path = match crate::exec_ctx::checked_process_path(lua, "write", &path) {
@@ -311,7 +320,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 Ok(s) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(s)?)])),
                 Err(e) => fail(lua, e),
             }
-        })?,
+        },
     )?;
     net.set("unix", unix)?;
     Ok(())
@@ -419,7 +428,7 @@ mod tests {
 
                 let sock = std::env::temp_dir().join(format!("mare-net-unix-drop-{}.sock", std::process::id()));
                 let _ = std::fs::remove_file(&sock);
-                let handler = lua.create_function(|_, _: Value| Ok(())).unwrap();
+                let handler = mare_shared::lua::reg::test_sync_fn(&lua, |_, _: Value| Ok(())).unwrap();
                 let listener = listen(&lua, &sock.to_string_lossy(), handler, 0o600).unwrap();
                 assert!(sock.exists());
                 drop(listener);

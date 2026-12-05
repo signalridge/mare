@@ -278,6 +278,18 @@ return function(ctx, svc)
 				current_runs[id] = run
 			end
 		end
+		local tasks_svc = svc.tasks
+		if tasks_svc and tasks_svc.by_subagent then
+			for _, m in ipairs(members) do
+				if m.subagent_id and (m.live or not m.unassociated) then
+					local t = tasks_svc:by_subagent(m.subagent_id)
+					if t then
+						m.activity = t.last_action or m.activity
+						m.type = m.type or t.type
+					end
+				end
+			end
+		end
 		return { members = members, runs = current_runs, jobs = jobs, waiting = waiting }
 	end
 

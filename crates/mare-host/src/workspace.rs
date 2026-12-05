@@ -227,6 +227,13 @@ impl WorkspaceState {
         mare_config::trust::set(&self.id.cwd, trusted)
     }
 
+    pub async fn save_trust_async(&self, trusted: bool) -> Result<()> {
+        let cwd = self.id.cwd.clone();
+        tokio::task::spawn_blocking(move || mare_config::trust::set(&cwd, trusted))
+            .await
+            .map_err(|e| anyhow::anyhow!("trust persistence task failed: {e}"))?
+    }
+
     pub fn summarize_resources(&self) -> Vec<(&'static str, usize)> {
         mare_config::trust::summarize(&self.id.cwd)
     }
@@ -411,25 +418,47 @@ impl WorkspaceRegistry {
     /// overrides so write failures leave state consistent. Returns `Ok(true)` if the workspace is
     /// loaded, `Ok(false)` otherwise.
     pub async fn set_trust(&self, workspace_id: &WorkspaceId, trusted: bool, persist: bool) -> Result<bool> {
+        self.set_trust_with_persist(workspace_id, trusted, persist, |cwd, trusted| async move {
+            tokio::task::spawn_blocking(move || mare_config::trust::set(&cwd, trusted))
+                .await
+                .map_err(|e| anyhow::anyhow!("trust persistence task failed: {e}"))?
+        })
+        .await
+    }
+
+    pub(crate) async fn set_trust_with_persist<F, Fut>(
+        &self,
+        workspace_id: &WorkspaceId,
+        trusted: bool,
+        persist: bool,
+        persist_fn: F,
+    ) -> Result<bool>
+    where
+        F: FnOnce(PathBuf, bool) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        let has_live = {
+            let mut entries = self.entries.borrow_mut();
+            Self::prune_empty(&mut entries);
+            entries.contains_key(workspace_id)
+        };
+        if !has_live {
+            return Ok(false);
+        }
+        if persist {
+            persist_fn(workspace_id.cwd.clone(), trusted).await?;
+        }
         let hosts: Vec<Arc<Host>> = {
             let mut entries = self.entries.borrow_mut();
             Self::prune_empty(&mut entries);
-            let Some(entry) = entries.get(workspace_id) else {
+            let Some(entry) = entries.get_mut(workspace_id) else {
                 return Ok(false);
             };
+            entry.trusted_override = Some(trusted);
             entry.sessions.values().filter_map(Weak::upgrade).collect()
         };
         if hosts.is_empty() {
             return Ok(false);
-        }
-        if persist {
-            mare_config::trust::set(&workspace_id.cwd, trusted)?;
-        }
-        {
-            let mut entries = self.entries.borrow_mut();
-            if let Some(entry) = entries.get_mut(workspace_id) {
-                entry.trusted_override = Some(trusted);
-            }
         }
         let mut failure = None;
         for host in hosts {

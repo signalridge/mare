@@ -2,7 +2,7 @@
 --- Offline, bounded supported JSON Schema validation. Unsupported keywords fail at compile.
 ---@class mare.schema
 mare.schema = {}
----@class mare.ToolSchema
+---@class (exact) mare.ToolSchema
 local Schema = {}
 ---@param value any strict lossless JSON value, no unsupported/cyclic Lua data
 function Schema:validate(value) end
@@ -16,7 +16,7 @@ function Schema:fingerprint() end
 ---@param value any
 ---@param revision integer
 function Schema:validate_projected(value, revision) end
----@class mare.OutputSchema
+---@class (exact) mare.OutputSchema
 local OutputSchema = {}
 ---@return table
 function OutputSchema:value() end

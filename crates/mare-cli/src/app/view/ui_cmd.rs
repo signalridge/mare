@@ -3,6 +3,43 @@
 use crate::app::*;
 
 impl App {
+    /// Finalize a live block's completion state and flush its streaming Markdown renderer.
+    pub(in crate::app) fn finish_block(b: &mut Block) {
+        b.finished = true;
+        b.ended.get_or_insert_with(Instant::now);
+        if let Some(md) = b.md.as_mut() {
+            md.set_finished(true);
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn block_ended(b: &Block) -> bool {
+        b.ended.is_some()
+    }
+
+    pub(in crate::app) fn emit_layout_changed(&self, tasks_budget: Option<usize>) {
+        let mut below = serde_json::Map::new();
+        below.insert(
+            "max_height".into(),
+            serde_json::json!(self.layout.max_height(mare_shared::layout::StackRegion::BelowEditor)),
+        );
+        below.insert(
+            "hidden".into(),
+            serde_json::json!(!self.layout.is_region_active(mare_shared::layout::StackRegion::BelowEditor)),
+        );
+        if let Some(budget) = tasks_budget {
+            below.insert("tasks_max_height".into(), serde_json::json!(budget));
+        }
+        let regions = serde_json::json!({
+            "above-editor": {
+                "max_height": self.layout.max_height(mare_shared::layout::StackRegion::AboveEditor),
+                "hidden": !self.layout.is_region_active(mare_shared::layout::StackRegion::AboveEditor),
+            },
+            "below-editor": serde_json::Value::Object(below),
+        });
+        self.emit("ui/layout-changed", serde_json::json!({ "regions": regions }));
+    }
+
     // --------------------------------------------------------------
     // UI commands from plugins
     // --------------------------------------------------------------
@@ -21,7 +58,8 @@ impl App {
             | UiCmd::CancelModal { .. }
             | UiCmd::Overlay { .. }
             | UiCmd::TranscriptView { .. }
-            | UiCmd::TranscriptClose { .. } => self.handle_modal_cmd(cmd),
+            | UiCmd::TranscriptClose { .. }
+            | UiCmd::TranscriptClearDraft { .. } => self.handle_modal_cmd(cmd),
             UiCmd::SetEditor { .. }
             | UiCmd::EditorConfig { .. }
             | UiCmd::EditorHint { .. }
@@ -37,6 +75,7 @@ impl App {
                     if self.show_reasoning != value {
                         self.show_reasoning = value;
                         self.transcript.invalidate_cache();
+                        self.refresh_held_commits();
                         self.reflow.force_invalidated(app_now());
                     }
                 }
@@ -44,6 +83,7 @@ impl App {
                     if self.expand_all != value {
                         self.expand_all = value;
                         self.transcript.invalidate_cache();
+                        self.refresh_held_commits();
                         self.reflow.force_invalidated(app_now());
                     }
                 }
@@ -72,16 +112,26 @@ impl App {
             }
             UiCmd::Working { label, detail, background } => match label {
                 Some(l) => {
+                    self.notices.remove_by_id("last-turn-interrupted");
                     let started = self.working.as_ref().map(|w| w.2).unwrap_or_else(mare_tui::render::clock_now);
                     self.working = Some((l, detail, started, background));
                 }
                 None => self.working = None,
             },
-            UiCmd::Notify { text, level, id } => self.push_notice_with_id((text, level, app_now()), id),
+            UiCmd::Notify { text, level, id } => {
+                self.bump_ui_feedback();
+                let id = if id.is_none() && text.contains("last turn was interrupted") {
+                    Some("last-turn-interrupted".to_string())
+                } else {
+                    id
+                };
+                self.push_notice_with_id((text, level, app_now()), id);
+            }
             UiCmd::ThemeChanged => self.reflow.invalidated(app_now()),
             UiCmd::Redraw => {}
             UiCmd::ColorMode(mode) => {
                 self.renderer.color = mode;
+                self.ui.theme.write().unwrap().color_mode = mode;
                 {
                     let mut caps = self.ui.caps.write().unwrap();
                     if let Some(obj) = caps.as_object_mut() {
@@ -96,7 +146,14 @@ impl App {
             UiCmd::Exit => self.request_quit(),
             UiCmd::ExitForce => self.quit = true,
             UiCmd::ExitGuard { on } => self.exit_guard = on,
-            UiCmd::Layout(cfg) => self.layout = cfg,
+            UiCmd::Layout(cfg) => {
+                self.layout = cfg;
+                self.tasks_dock_clip = None;
+                if !self.layout.is_region_active(mare_shared::layout::StackRegion::BelowEditor) {
+                    self.blur_tasks_dock();
+                }
+                self.emit_layout_changed(None);
+            }
             UiCmd::Title { text } => {
                 if mare_tui::modes::handed_off() {
                     self.deferred_title = Some(text);
@@ -123,6 +180,10 @@ impl App {
     fn handle_block_cmd(&mut self, cmd: UiCmd) {
         match cmd {
             UiCmd::BlockPush { id, kind, patch } => {
+                self.bump_ui_feedback();
+                if matches!(kind.as_str(), "user" | "assistant" | "turn_end") {
+                    self.notices.remove_by_id("last-turn-interrupted");
+                }
                 let mut b = Block {
                     id,
                     kind,
@@ -137,6 +198,7 @@ impl App {
                     ended: None,
                     partial: 0,
                     sc: Default::default(),
+                    reasoning_cache: None,
                 };
                 b.apply(patch);
                 self.blocks.push(b);
@@ -173,8 +235,7 @@ impl App {
             }
             UiCmd::BlockFinish { id } => {
                 if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.id == id) {
-                    b.finished = true;
-                    b.ended.get_or_insert_with(Instant::now);
+                    Self::finish_block(b);
                 }
             }
             UiCmd::BlockRemove { id } => {
@@ -186,6 +247,7 @@ impl App {
                 }
             }
             UiCmd::Print { node } => {
+                self.bump_ui_feedback();
                 let id = self.ui.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let has_anim = node.has_animation();
                 self.blocks.push(Block {
@@ -202,10 +264,17 @@ impl App {
                     ended: None,
                     partial: 0,
                     sc: Default::default(),
+                    reasoning_cache: None,
                 });
             }
             UiCmd::Clear => {
+                self.bump_ui_feedback();
                 self.clear_count += 1;
+                self.last_key_select = None;
+                if self.select.active() {
+                    self.leave_select_mode();
+                }
+                self.held.clear();
                 self.image_hold.clear();
                 self.blocks.clear();
                 self.committed = 0;
@@ -254,24 +323,56 @@ impl App {
                 token,
                 modal_id,
                 approval,
+                approval_subagent_id,
+                background,
+                preserve_selection,
             } => {
+                self.bump_ui_feedback();
+                let filter = crate::app::view::modal::normalize_search_text(&filter).to_string();
                 // a search given up front is a search: the first Esc clears it
                 let searching = allow_search && !filter.is_empty();
                 // with an initial filter, start at the best match
                 let mut selected = if filter.is_empty() { selected } else { 0 };
                 let tab = tab.min(tabs.len().saturating_sub(1));
+                let has_tabs = !tabs.is_empty();
                 if let Some(t) = tabs.get_mut(tab) {
                     items = std::mem::take(&mut t.items);
                     selected = t.selected;
                 }
-                // never start on a group heading
-                selected = skip_unselectable(&items, &filter_items(&items, &filter), selected, true);
+                let reopened = match self.last_key_select.take() {
+                    Some(prev) if !preserve_selection && (kind == "confirm" || !allow_search) => {
+                        // Confirmation modal (e.g. Archive?/Delete?) before reopening the picker.
+                        self.last_key_select = Some(prev);
+                        None
+                    }
+                    Some(prev) if preserve_selection && prev.tab == tab && prev.filter == filter => {
+                        Some(super::select_update::resolve_selection(
+                            &prev.items,
+                            prev.selected,
+                            &prev.filter,
+                            &items,
+                            &filter,
+                        ))
+                    }
+                    _ => None,
+                };
+                selected = match reopened {
+                    Some(pos) => pos,
+                    None => {
+                        let visible = filter_items(&items, &filter);
+                        if has_tabs && !filter.is_empty() {
+                            selected = visible.iter().position(|&v| v == selected).unwrap_or(0);
+                        }
+                        // never start on a group heading
+                        skip_unselectable(&items, &visible, selected, true)
+                    }
+                };
                 let modal = Modal::Select {
                     title,
                     title_right,
                     split,
                     items,
-                    filter,
+                    filter: crate::app::view::modal::search_editor(&filter),
                     selected,
                     multi,
                     accept_label,
@@ -297,14 +398,19 @@ impl App {
                     list_rev: 0,
                     filter_cache: SelectFilterCache::default(),
                     approval,
+                    approval_subagent_id,
                     drawn: false,
                 };
                 let now = app_now();
-                if approval
-                    && (!self.delayed_approvals.is_empty()
-                        || self.modal.is_some()
-                        || self.prompt_delay_remaining(now).is_some())
-                {
+                let busy_modal = self.modal.is_some() || self.suspended_approval.is_some();
+                let defer = if approval {
+                    !self.delayed_approvals.is_empty() || busy_modal || self.prompt_delay_remaining(now).is_some()
+                } else if background {
+                    !self.delayed_approvals.is_empty() || busy_modal
+                } else {
+                    false
+                };
+                if defer {
                     self.delayed_approvals.push_back(modal);
                 } else {
                     self.activate_select_modal(modal);
@@ -327,7 +433,7 @@ impl App {
                     && *t == token
                     && token != 0
                 {
-                    super::select_update::apply(items, selected, tabs, tab, filter, new, new_tabs);
+                    super::select_update::apply(items, selected, tabs, tab, filter.current_line_str(), new, new_tabs);
                     *list_rev += 1;
                     filter_cache.bump();
                     *last_hl = None;
@@ -347,9 +453,11 @@ impl App {
                         .modal_stack
                         .iter_mut()
                         .rev()
+                        .chain(self.suspended_approval.as_deref_mut())
+                        .chain(self.delayed_approvals.iter_mut())
                         .find(|m| matches!(m, Modal::Select { token: t, .. } if *t == token))
                 {
-                    super::select_update::apply(items, selected, tabs, tab, filter, new, new_tabs);
+                    super::select_update::apply(items, selected, tabs, tab, filter.current_line_str(), new, new_tabs);
                     *list_rev += 1;
                     filter_cache.bump();
                     *last_hl = None;
@@ -364,9 +472,14 @@ impl App {
                 {
                     self.modal.as_mut()
                 } else {
-                    self.modal_stack.iter_mut().rev().find(|m| {
-                        matches!(m, Modal::Select { modal_id: mid, list_rev, .. } if *mid == modal_id && *list_rev == revision)
-                    })
+                    self.modal_stack
+                        .iter_mut()
+                        .rev()
+                        .chain(self.suspended_approval.as_deref_mut())
+                        .chain(self.delayed_approvals.iter_mut())
+                        .find(|m| {
+                            matches!(m, Modal::Select { modal_id: mid, list_rev, .. } if *mid == modal_id && *list_rev == revision)
+                        })
                 };
                 if let Some(Modal::Select { items, tabs, tab, .. }) = target {
                     let list = if t == *tab { Some(items) } else { tabs.get_mut(t).map(|x| &mut x.items) };
@@ -375,20 +488,36 @@ impl App {
                     }
                 }
             }
-            UiCmd::Input { title, placeholder, default, secret, reply, modal_id } => {
-                if self.select.active() {
-                    self.leave_select_mode();
-                }
+            UiCmd::Input { title, placeholder, default, secret, reply, modal_id, approval_subagent_id, background } => {
+                self.bump_ui_feedback();
                 let mut editor = Editor::new();
                 if !default.is_empty() {
                     editor.set_text(&default);
                 }
-                self.disarm_quit();
-                self.push_overlay_under_modal();
-                self.set_modal(Some(Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id }));
+                let modal = Modal::Input {
+                    title,
+                    editor,
+                    secret,
+                    placeholder,
+                    reply: Some(reply),
+                    modal_id,
+                    approval_subagent_id,
+                };
+                if background
+                    && (!self.delayed_approvals.is_empty() || self.modal.is_some() || self.suspended_approval.is_some())
+                {
+                    self.delayed_approvals.push_back(modal);
+                } else {
+                    self.activate_select_modal(modal);
+                }
             }
             UiCmd::CancelModal { modal_id } if modal_id != 0 => {
                 self.delayed_approvals.retain(|m| m.modal_id() != Some(modal_id));
+                let mut cancelled_suspended = false;
+                if self.suspended_approval.as_deref().and_then(Modal::modal_id) == Some(modal_id) {
+                    self.suspended_approval = None;
+                    cancelled_suspended = true;
+                }
                 let mut popped = false;
                 if self.modal.as_ref().and_then(Modal::modal_id) == Some(modal_id) {
                     self.pop_modal_or_promote_delayed();
@@ -401,6 +530,9 @@ impl App {
                     popped = true;
                 } else {
                     self.modal_stack.retain(|m| m.modal_id() != Some(modal_id));
+                    if cancelled_suspended && self.modal.is_none() && !self.transcript.is_open() {
+                        self.maybe_show_delayed_prompts(app_now());
+                    }
                 }
                 if popped {
                     self.notify_highlight();
@@ -408,12 +540,23 @@ impl App {
             }
             UiCmd::CancelModal { .. } => {}
             UiCmd::Overlay { title, node, context, cursor } => {
+                self.bump_ui_feedback();
                 self.disarm_quit();
                 if self.select.active() {
                     self.leave_select_mode();
                 }
-                let info = Modal::Info { title, node, scroll: 0, scroll_max: None, context, cursor };
-                if self.modal.is_none() || matches!(self.modal, Some(Modal::Info { .. })) {
+                let info = Modal::Info {
+                    title,
+                    node,
+                    scroll: 0,
+                    scroll_max: None,
+                    context,
+                    cursor,
+                    render_cache: Default::default(),
+                };
+                if (self.modal.is_none() && self.suspended_approval.is_none())
+                    || matches!(self.modal, Some(Modal::Info { .. }))
+                {
                     self.set_modal(Some(info));
                 } else if let Some(slot) = self.modal_stack.iter_mut().rev().find(|m| matches!(m, Modal::Info { .. })) {
                     *slot = info;
@@ -421,8 +564,13 @@ impl App {
                     self.modal_stack.insert(0, info);
                 }
             }
-            UiCmd::TranscriptView { title, node, keys } => self.show_plugin_transcript(title, node, keys),
-            UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),
+            UiCmd::TranscriptView { id, subagent_id, title, header, footer, node, composer, keys } => {
+                self.bump_ui_feedback();
+                self.last_key_select = None;
+                self.show_plugin_transcript(id, subagent_id, title, header, footer, node, composer, keys)
+            }
+            UiCmd::TranscriptClose { id, title } => self.close_plugin_transcript(id, title),
+            UiCmd::TranscriptClearDraft { view_id, revision } => self.clear_transcript_draft(&view_id, revision),
             _ => unreachable!("non-modal UiCmd routed to handle_modal_cmd"),
         }
     }
@@ -437,6 +585,7 @@ impl App {
         match cmd {
             UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend } => {
                 let empty = self.ed().is_empty();
+                let has_images = !images.is_empty();
                 let (text, restored_elements) = if prepend || !keep_draft || empty {
                     self.restore_images(&text, images, image_markers)
                 } else {
@@ -447,7 +596,7 @@ impl App {
                     self.register_restored_editor_attachments(&text, restored_elements);
                 } else if keep_draft && !empty {
                     // the draft wins; say where the message text would have gone
-                    if !text.is_empty() {
+                    if !text.is_empty() || has_images {
                         self.push_notice((
                             "Kept your draft (the message text was not put in the input)".into(),
                             "info".into(),

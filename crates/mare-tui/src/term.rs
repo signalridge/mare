@@ -33,7 +33,7 @@ pub struct RenderCaps {
 
 impl Default for RenderCaps {
     fn default() -> Self {
-        Self { sync: true, scroll_region: std::env::var_os("ZELLIJ").is_none() }
+        Self { sync: true, scroll_region: !mare_shared::ansi::has_zellij_session(|k| std::env::var(k).ok()) }
     }
 }
 
@@ -212,6 +212,23 @@ fn room_below(s: &mut String, top: usize, len: usize, height: usize, rows: usize
     shift
 }
 
+#[derive(Default)]
+enum StagedOp {
+    #[default]
+    None,
+    ResizeErase,
+    Erase,
+    Replay {
+        rows: Vec<Line>,
+        clear_scrollback: bool,
+        width: usize,
+        /// Present for visible-tail replays whose row count depends on viewport height.
+        height: Option<usize>,
+        trigger: crate::reflow::RebuildTrigger,
+    },
+}
+
+/// Terminal renderer: diffed live area with scrollback commit and synchronized output.
 pub struct Renderer {
     prev: Vec<Vec<Cell>>,
     prev_lines: Vec<Line>,
@@ -231,6 +248,10 @@ pub struct Renderer {
     visible_history_rows: Option<usize>,
     /// incremented whenever a frame or reset may shift the live area's absolute screen row
     position_epoch: u64,
+    /// width at which `prev` and `cursor_row` were rendered
+    rendered_width: usize,
+    /// resize, replay, or erase operation staged to share the next synchronized frame update
+    staged: StagedOp,
     pub color: ColorMode,
     pub width: usize,
     pub height: usize,
@@ -252,6 +273,8 @@ impl Renderer {
             top: None,
             visible_history_rows: None,
             position_epoch: 0,
+            rendered_width: width,
+            staged: StagedOp::None,
             color: ColorMode::detect(),
             width,
             height: 24,
@@ -300,14 +323,67 @@ impl Renderer {
         self.caps.scroll_region && self.top.is_some()
     }
 
+    fn wrap_sync(&self, inner: String) -> Vec<u8> {
+        if !self.caps.sync || inner.is_empty() {
+            return inner.into_bytes();
+        }
+        let mut s = String::with_capacity(inner.len() + 16);
+        s.push_str("\x1b[?2026h");
+        s.push_str(&inner);
+        s.push_str("\x1b[?2026l");
+        s.into_bytes()
+    }
+
     /// Width or height changed: the previous live area may have re-wrapped; compute how many
     /// physical rows it occupies now so we can move back to its top and clear it.
     pub fn resize(&mut self, width: usize, height: usize) {
         crate::out::write(self.resize_bytes(width, height));
     }
 
+    /// Stage width-change live-area reset to flush inside the next synchronized frame without
+    /// discarding `prev`/`cursor_row` until the final target width is rendered. Returns the
+    /// interrupted replay's [`crate::reflow::RebuildTrigger`] when a pending replay is invalidated
+    /// (on width change, or on height change for height-dependent visible-tail replays).
+    pub fn stage_resize(&mut self, width: usize, height: usize) -> Option<crate::reflow::RebuildTrigger> {
+        let changed_w = width != self.width;
+        self.apply_resize_geometry(width, height, changed_w);
+        let new_h = self.height;
+        match &self.staged {
+            // Keep a pending full replay across height-only resizes at that replay's target width;
+            // visible-tail replays (`height: Some`) must match both width and height.
+            StagedOp::Replay { width: replay_width, height: replay_height, .. }
+                if *replay_width == width && replay_height.is_none_or(|h| h == new_h) =>
+            {
+                None
+            }
+            StagedOp::Replay { .. } => {
+                let StagedOp::Replay { trigger, .. } = std::mem::replace(&mut self.staged, StagedOp::ResizeErase)
+                else {
+                    unreachable!();
+                };
+                Some(trigger)
+            }
+            StagedOp::None | StagedOp::ResizeErase | StagedOp::Erase => {
+                if changed_w || width != self.rendered_width {
+                    self.staged = StagedOp::ResizeErase;
+                }
+                None
+            }
+        }
+    }
+
     pub fn resize_bytes(&mut self, width: usize, height: usize) -> Vec<u8> {
         let changed_w = width != self.width;
+        self.apply_resize_geometry(width, height, changed_w);
+        if !changed_w {
+            return vec![];
+        }
+        let inner = self.take_resize_erase(width);
+        self.rendered_width = width;
+        self.wrap_sync(inner)
+    }
+
+    fn apply_resize_geometry(&mut self, width: usize, height: usize, changed_w: bool) {
         let old_height = self.height;
         let old_above = self
             .top
@@ -318,30 +394,32 @@ impl Renderer {
         let adjusted_above = old_above.saturating_sub(old_height.saturating_sub(new_height)).min(new_height);
         self.height = new_height;
         self.visible_history_rows = Some(adjusted_above);
-        if !changed_w {
-            // the terminal keeps content anchored in its own way: position unknown now
-            self.top = None;
-            self.position_epoch = self.position_epoch.wrapping_add(1);
-            return vec![];
-        }
-        let old_cursor_rows: usize =
-            self.prev[..self.cursor_row.min(self.prev.len())].iter().map(|r| wrapped_cell_rows(r, width)).sum();
-        let mut s = String::new();
-        if self.caps.sync {
-            s.push_str("\x1b[?2026h");
-        }
-        if old_cursor_rows > 0 {
-            let _ = write!(s, "\x1b[{old_cursor_rows}A");
-        }
-        s.push_str("\r\x1b[0m\x1b[J");
-        if self.caps.sync {
-            s.push_str("\x1b[?2026l");
-        }
-        self.reset_live_area();
         self.top = None;
         self.position_epoch = self.position_epoch.wrapping_add(1);
-        self.width = width;
-        s.into_bytes()
+        if changed_w {
+            self.width = width;
+        }
+    }
+
+    fn erase_live_prefix(&self, width: usize) -> String {
+        let cursor_rows = if width != self.rendered_width {
+            let w = width.max(1);
+            self.prev[..self.cursor_row.min(self.prev.len())].iter().map(|r| wrapped_cell_rows(r, w)).sum()
+        } else {
+            self.cursor_row
+        };
+        let mut s = String::new();
+        if cursor_rows > 0 {
+            let _ = write!(s, "\x1b[{cursor_rows}A");
+        }
+        s.push_str("\r\x1b[0m\x1b[J");
+        s
+    }
+
+    fn take_resize_erase(&mut self, width: usize) -> String {
+        let s = self.erase_live_prefix(width);
+        self.reset_live_area();
+        s
     }
 
     /// Resize reflow: clear the screen and the terminal's whole scrollback,
@@ -350,37 +428,74 @@ impl Renderer {
     /// down (`CSI H CSI J`, which unlike `CSI 2J` doesn't push the old screen into scrollback on
     /// VTE terminals), then the scrollback (`CSI 3J`).
     pub fn replay_bytes(&mut self, rows: &[Line]) -> Vec<u8> {
-        self.replay_bytes_with_scrollback(rows, true)
+        let inner = self.replay_inner_with_scrollback(rows, true);
+        self.wrap_sync(inner)
     }
 
     /// Replay `rows` on the visible viewport without clearing terminal scrollback (no `CSI 3J`).
     /// Callers pass at most a screenful so redrawing the visible tail preserves older terminal
     /// scrollback above the viewport.
     pub fn replay_visible_bytes(&mut self, rows: &[Line]) -> Vec<u8> {
-        self.replay_bytes_with_scrollback(rows, false)
+        let inner = self.replay_inner_with_scrollback(rows, false);
+        self.wrap_sync(inner)
     }
 
-    fn replay_bytes_with_scrollback(&mut self, rows: &[Line], clear_scrollback: bool) -> Vec<u8> {
+    /// If an un-flushed replay is currently staged, return the [`crate::reflow::RebuildTrigger`]
+    /// that produced it.
+    pub fn pending_replay_trigger(&self) -> Option<crate::reflow::RebuildTrigger> {
+        match &self.staged {
+            StagedOp::Replay { trigger, .. } => Some(*trigger),
+            _ => None,
+        }
+    }
+
+    fn stage_replay_inner(&mut self, rows: &[Line], clear_scrollback: bool, trigger: crate::reflow::RebuildTrigger) {
+        self.staged = StagedOp::Replay {
+            rows: rows.to_vec(),
+            clear_scrollback,
+            width: self.width,
+            height: (!clear_scrollback).then_some(self.height),
+            trigger,
+        };
+    }
+
+    /// Stage full-scrollback replay rows to flush inside the next synchronized frame.
+    pub fn stage_replay(&mut self, rows: &[Line]) {
+        self.stage_replay_inner(rows, true, crate::reflow::RebuildTrigger::Resize);
+    }
+
+    /// Stage visible-tail replay rows (no `CSI 3J`) to flush inside the next synchronized frame.
+    pub fn stage_replay_visible(&mut self, rows: &[Line]) {
+        self.stage_replay_inner(rows, false, crate::reflow::RebuildTrigger::Resize);
+    }
+
+    /// Stage a replay (full or visible-tail) tagged with the [`crate::reflow::RebuildTrigger`]
+    /// that scheduled it, so any pre-flush discard can requeue the exact trigger.
+    pub fn stage_replay_with_trigger(
+        &mut self,
+        rows: &[Line],
+        preserve_scrollback: bool,
+        trigger: crate::reflow::RebuildTrigger,
+    ) {
+        self.stage_replay_inner(rows, !preserve_scrollback, trigger);
+    }
+
+    fn replay_inner_with_scrollback(&mut self, rows: &[Line], clear_scrollback: bool) -> String {
         let w = self.width.max(1);
         let mut s = String::new();
-        if self.caps.sync {
-            s.push_str("\x1b[?2026h");
-        }
         s.push_str(if clear_scrollback { "\x1b[0m\x1b[H\x1b[J\x1b[3J" } else { "\x1b[0m\x1b[H\x1b[J" });
         for r in rows {
             s.push_str(&line_to_ansi(r, w, self.color));
             s.push_str("\x1b[0m\r\n");
         }
-        if self.caps.sync {
-            s.push_str("\x1b[?2026l");
-        }
         self.reset_live_area();
+        self.rendered_width = self.width;
         // rows that fit on screen leave the cursor at a known row; more scroll, and the position
         // is unknown again (the next commit uses the repaint-below fallback until re-anchored)
         self.top = (rows.len() < self.height).then_some(rows.len() + 1);
         self.visible_history_rows = Some(rows.len().min(self.height));
         self.position_epoch = self.position_epoch.wrapping_add(1);
-        s.into_bytes()
+        s
     }
 
     fn reset_live_area(&mut self) {
@@ -392,33 +507,51 @@ impl Renderer {
     }
 
     /// Forget the live area (after leaving the alternate screen, terminal handoff, or clearing the screen).
-    pub fn invalidate(&mut self) {
+    /// Returns any discarded pending replay's [`crate::reflow::RebuildTrigger`].
+    pub fn invalidate(&mut self) -> Option<crate::reflow::RebuildTrigger> {
+        let dropped = match std::mem::take(&mut self.staged) {
+            StagedOp::Replay { trigger, .. } => Some(trigger),
+            _ => None,
+        };
         self.reset_live_area();
         // Handoffs (`modes::leave`) restore `?25h`, so treat cursor visibility as shown until hidden again.
         self.cursor_visible = true;
         self.top = None;
         self.visible_history_rows = None;
         self.position_epoch = self.position_epoch.wrapping_add(1);
+        dropped
     }
 
     /// Erase the live area entirely (used before exit / when handing the terminal to others).
-    pub fn erase(&mut self) {
-        let mut s = String::new();
-        if self.cursor_row > 0 {
-            let _ = write!(s, "\x1b[{}A", self.cursor_row);
+    /// Returns any pending replay's [`crate::reflow::RebuildTrigger`] discarded by the erase.
+    pub fn erase(&mut self) -> Option<crate::reflow::RebuildTrigger> {
+        let (inner, dropped) = self.erase_inner();
+        crate::out::write(inner.into_bytes());
+        dropped
+    }
+
+    /// Stage live-area erase to flush inside the next synchronized frame.
+    pub fn stage_erase(&mut self) {
+        if matches!(self.staged, StagedOp::None) {
+            self.staged = StagedOp::Erase;
         }
-        s.push_str("\r\x1b[0m\x1b[J");
+    }
+
+    fn erase_inner(&mut self) -> (String, Option<crate::reflow::RebuildTrigger>) {
+        let s = self.erase_live_prefix(self.width);
         let top = self.top;
         let visible_history_rows = self.visible_history_rows;
-        self.invalidate();
+        let dropped = self.invalidate();
+        self.rendered_width = self.width;
         // the cursor is back at the live area's top: its absolute row is unchanged
         self.top = top;
         self.visible_history_rows = visible_history_rows;
-        crate::out::write(s.into_bytes());
+        (s, dropped)
     }
 
     /// Clear the screen and reset renderer state via the same replay path as resize (no `CSI 2J`).
     pub fn clear_screen(&mut self) {
+        self.staged = StagedOp::None;
         let bytes = self.replay_bytes(&[]);
         crate::out::write(bytes);
     }
@@ -434,12 +567,21 @@ impl Renderer {
     /// Returns the bytes to write — empty when nothing changed.
     pub fn frame(&mut self, commit: &[Line], lines: &[Line], cursor: Option<(usize, usize)>) -> Vec<u8> {
         let w = self.width.max(1);
+        let staged_op = std::mem::take(&mut self.staged);
+        let staged = match staged_op {
+            StagedOp::None => String::new(),
+            StagedOp::ResizeErase => self.take_resize_erase(w),
+            StagedOp::Erase => self.erase_inner().0,
+            StagedOp::Replay { rows, clear_scrollback, .. } => {
+                self.replay_inner_with_scrollback(&rows, clear_scrollback)
+            }
+        };
         let tgen = super::style::theme_gen();
         let cache_valid = self.prev_cell_width == w && self.prev_theme_gen == tgen && self.prev_color == self.color;
         let all_lines_same = cache_valid
             && lines.len() == self.prev_lines.len()
             && lines.iter().zip(self.prev_lines.iter()).all(|(a, b)| a == b);
-        if commit.is_empty() && all_lines_same && cursor == self.cursor {
+        if staged.is_empty() && commit.is_empty() && all_lines_same && cursor == self.cursor {
             return vec![];
         }
         // live rows never soft-wrap (that would break the row accounting): an over-wide line —
@@ -460,7 +602,12 @@ impl Renderer {
                 new_rows.push(Some(cells));
             }
         }
-        if commit.is_empty() && !any_cell_change && lines.len() == self.prev.len() && cursor == self.cursor {
+        if staged.is_empty()
+            && commit.is_empty()
+            && !any_cell_change
+            && lines.len() == self.prev.len()
+            && cursor == self.cursor
+        {
             self.prev_lines = lines.to_vec();
             self.prev_cell_width = w;
             self.prev_theme_gen = tgen;
@@ -468,13 +615,16 @@ impl Renderer {
             self.prev_has_raw = new_has_raw;
             return vec![];
         }
-        let mut s = String::with_capacity(4096);
+        let mut s = String::with_capacity(4096 + staged.len());
         if self.caps.sync {
             s.push_str("\x1b[?2026h");
         }
         if self.cursor_visible {
             s.push_str("\x1b[?25l");
             self.cursor_visible = false;
+        }
+        if !staged.is_empty() {
+            s.push_str(&staged);
         }
         // a Kitty image that changed or left the live area is deleted by id; one
         // that moved into the scrollback or was redrawn elsewhere replaces its own placement
@@ -602,16 +752,21 @@ impl Renderer {
             let Some(row) = slot.as_deref() else {
                 continue; // identical to self.prev[i]
             };
+            let filled = lines.get(i).is_some_and(|l| l.fill_bg.is_some());
             if i < have {
                 let old = &self.prev[i];
                 if old == row {
                     continue;
                 }
-                // first differing cell; with equal widths also trim the common suffix
+                // First differing cell. Only skip EOL erase (`\x1b[K`) for a middle-only
+                // ASCII edit at unchanged total width (`ow == nw`), or when the row reaches
+                // the terminal width (`nw >= w`, where erasing right after painting column `w`
+                // would clear that final cell under pending autowrap).
                 let fc = old.iter().zip(row.iter()).take_while(|(a, b)| a == b).count();
                 let (ow, nw) = (cells_width(old), cells_width(row));
+                let ascii_only = old.iter().chain(row.iter()).all(|c| c.text.as_str().is_ascii());
                 let mut end = row.len();
-                if ow == nw {
+                if ow == nw && ascii_only && !filled {
                     let common = old.iter().rev().zip(row.iter().rev()).take_while(|(a, b)| a == b).count();
                     end = (row.len() - common).max(fc);
                 }
@@ -621,8 +776,11 @@ impl Renderer {
                 if fc < end {
                     s.push_str(&cells_ansi(&row[fc..end], self.color));
                 }
-                if nw < ow {
-                    s.push_str("\x1b[0m\x1b[K");
+                if !filled && (end == row.len() || nw != ow || !ascii_only) {
+                    s.push_str("\x1b[0m");
+                    if nw < w {
+                        s.push_str("\x1b[K");
+                    }
                 }
             } else {
                 // a new row below the old live area: newline from the last row (may scroll)
@@ -641,6 +799,12 @@ impl Renderer {
                     }
                 }
                 s.push_str(&cells_ansi(row, self.color));
+                if !filled {
+                    s.push_str("\x1b[0m");
+                    if cells_width(row) < w {
+                        s.push_str("\x1b[K");
+                    }
+                }
             }
         }
         if new_rows.len() < have {
@@ -686,6 +850,7 @@ impl Renderer {
             }
         }
         self.prev_cell_width = w;
+        self.rendered_width = w;
         self.prev_theme_gen = tgen;
         self.prev_color = self.color;
         self.prev_has_raw = new_has_raw;
@@ -1012,5 +1177,390 @@ mod tests {
         // Next cursorless frame must emit `?25l` again instead of assuming the cursor stayed hidden.
         let resumed = s(tr.frame(&[], &lines(&["modal row"]), None));
         assert!(resumed.contains("\x1b[?25l"), "post-handoff cursorless frame must re-hide cursor: {resumed:?}");
+    }
+
+    #[test]
+    fn osc8_hyperlink_keeps_same_id_across_partial_cell_redraws() {
+        let mut tr = r(40, 10);
+        let st = Style::new().link("https://example.com/doc");
+        let row1 = Line::new(vec![Span::styled("click here", st)]);
+        let first = s(tr.frame(&[], &[row1], None));
+        let id1 = first
+            .split("\x1b]8;id=")
+            .nth(1)
+            .and_then(|rest| rest.split_once(';'))
+            .map(|(id, _)| id.to_string())
+            .expect("first frame OSC 8 id");
+
+        // Partial redraw: prefix "click " stays unchanged, suffix "here" changes to "now!".
+        let row2 = Line::new(vec![Span::styled("click now!", st)]);
+        let second = s(tr.frame(&[], &[row2], None));
+        let id2 = second
+            .split("\x1b]8;id=")
+            .nth(1)
+            .and_then(|rest| rest.split_once(';'))
+            .map(|(id, _)| id.to_string())
+            .expect("partial redraw OSC 8 id");
+        assert_eq!(id1, id2, "partial redraw must keep the same OSC 8 id: {first:?} vs {second:?}");
+        assert!(!second.contains("click "), "only changed suffix should be redrawn: {second:?}");
+    }
+
+    #[test]
+    fn staged_resize_replay_and_erase_share_next_sync_frame_in_order() {
+        // 1. stage_resize + frame
+        let mut tr = r(40, 10);
+        tr.frame(&[], &lines(&["row0", "row1"]), Some((1, 0)));
+        tr.stage_resize(20, 10);
+        let resize_frame = s(tr.frame(&[], &lines(&["resized live"]), Some((0, 0))));
+        assert_eq!(resize_frame.matches("\x1b[?2026h").count(), 1, "{resize_frame:?}");
+        assert_eq!(resize_frame.matches("\x1b[?2026l").count(), 1, "{resize_frame:?}");
+        let erase_pos = resize_frame.find("\r\x1b[0m\x1b[J").unwrap();
+        let live_pos = resize_frame.find("resized live").unwrap();
+        assert!(erase_pos < live_pos, "resize erase must precede live draw: {resize_frame:?}");
+
+        // 2. stage_replay + frame
+        tr.stage_replay(&lines(&["HIST_1", "HIST_2"]));
+        let replay_frame = s(tr.frame(&[], &lines(&["LIVE_AFTER_REPLAY"]), Some((0, 0))));
+        assert_eq!(replay_frame.matches("\x1b[?2026h").count(), 1, "{replay_frame:?}");
+        assert_eq!(replay_frame.matches("\x1b[?2026l").count(), 1, "{replay_frame:?}");
+        let clear_pos = replay_frame.find("\x1b[0m\x1b[H\x1b[J\x1b[3J").unwrap();
+        let hist_pos = replay_frame.find("HIST_2").unwrap();
+        let live_pos = replay_frame.find("LIVE_AFTER_REPLAY").unwrap();
+        assert!(clear_pos < hist_pos && hist_pos < live_pos, "{replay_frame:?}");
+
+        // 3. stage_replay_visible (no CSI 3J) + frame
+        tr.stage_replay_visible(&lines(&["VIS_1"]));
+        let vis_frame = s(tr.frame(&[], &lines(&["LIVE_VIS"]), Some((0, 0))));
+        assert!(!vis_frame.contains("\x1b[3J"), "{vis_frame:?}");
+        assert_eq!(vis_frame.matches("\x1b[?2026h").count(), 1, "{vis_frame:?}");
+        assert!(vis_frame.find("VIS_1").unwrap() < vis_frame.find("LIVE_VIS").unwrap(), "{vis_frame:?}");
+
+        // 4. stage_erase + frame (even when live lines equal previous lines)
+        tr.stage_erase();
+        let repaint_frame = s(tr.frame(&[], &lines(&["LIVE_VIS"]), Some((0, 0))));
+        assert_eq!(repaint_frame.matches("\x1b[?2026h").count(), 1, "{repaint_frame:?}");
+        assert_eq!(repaint_frame.matches("\x1b[?2026l").count(), 1, "{repaint_frame:?}");
+        assert!(
+            repaint_frame.find("\x1b[J").unwrap() < repaint_frame.find("LIVE_VIS").unwrap(),
+            "staged erase must flush and redraw live area in same sync update: {repaint_frame:?}"
+        );
+    }
+
+    #[test]
+    fn rapid_multiple_stage_resize_computes_erase_against_final_width() {
+        let mut tr = r(120, 24);
+        let long = Line::raw("x".repeat(100));
+        tr.frame(&[], &[long, Line::raw("cursor")], Some((1, 0)));
+
+        // Rapid resize 120 -> 80 -> 40 before any frame flushes:
+        // 100 chars wrap to 3 physical rows at final width 40 (vs 2 at intermediate width 80).
+        tr.stage_resize(80, 24);
+        tr.stage_resize(40, 24);
+        let out = s(tr.frame(&[], &lines(&["FINAL_40"]), Some((0, 0))));
+        assert_eq!(out.matches("\x1b[?2026h").count(), 1, "{out:?}");
+        assert_eq!(out.matches("\x1b[?2026l").count(), 1, "{out:?}");
+        assert_eq!(out.matches("\x1b[J").count(), 1, "must erase once for final width: {out:?}");
+        assert!(out.contains("\x1b[3A\r\x1b[0m\x1b[J"), "must move up 3 rows for width 40, got: {out:?}");
+        assert!(out.find("\x1b[3A").unwrap() < out.find("FINAL_40").unwrap(), "{out:?}");
+    }
+
+    #[test]
+    fn stale_replay_discarded_on_subsequent_resize_before_flush() {
+        let mut tr = r(80, 24);
+        tr.frame(&[], &[Line::raw("L".repeat(50)), Line::raw("cursor")], Some((1, 0)));
+
+        // Stage replay built at 80 cols, then resize to 40 cols before flushing.
+        tr.stage_replay(&lines(&["STALE_HIST_80"]));
+        tr.stage_resize(40, 24);
+        let resize_out = s(tr.frame(&[], &lines(&["LIVE_AT_40"]), Some((0, 0))));
+        assert_eq!(resize_out.matches("\x1b[?2026h").count(), 1, "{resize_out:?}");
+        assert_eq!(resize_out.matches("\x1b[?2026l").count(), 1, "{resize_out:?}");
+        assert!(
+            !resize_out.contains("STALE_HIST_80") && !resize_out.contains("\x1b[3J"),
+            "stale 80-col replay must be invalidated when width resizes to 40 before flush: {resize_out:?}"
+        );
+        assert!(
+            resize_out.contains("\x1b[2A\r\x1b[0m\x1b[J"),
+            "live area (50 chars wraps to 2 rows at width 40) must erase accurately via ResizeErase: {resize_out:?}"
+        );
+        assert!(resize_out.contains("LIVE_AT_40"), "{resize_out:?}");
+
+        // Rebuilt replay at 40 cols flushes in one synchronized frame.
+        tr.stage_replay(&lines(&["REBUILT_HIST_40"]));
+        let replay_out = s(tr.frame(&[], &lines(&["LIVE_AT_40"]), Some((0, 0))));
+        assert_eq!(replay_out.matches("\x1b[?2026h").count(), 1, "{replay_out:?}");
+        assert_eq!(replay_out.matches("\x1b[?2026l").count(), 1, "{replay_out:?}");
+        assert!(replay_out.contains("\x1b[3J"), "{replay_out:?}");
+        assert!(replay_out.find("REBUILT_HIST_40").unwrap() < replay_out.find("LIVE_AT_40").unwrap(), "{replay_out:?}");
+    }
+
+    #[test]
+    fn same_width_height_only_resize_preserves_pending_replay() {
+        let mut tr = r(120, 24);
+        tr.frame(&[], &lines(&["LIVE_120"]), Some((0, 0)));
+
+        // Width changes 120 -> 80 and replay is staged at 80 cols while rendered_width is still 120.
+        tr.stage_resize(80, 24);
+        tr.stage_replay(&lines(&["HIST_80"]));
+
+        // A subsequent height-only resize at 80 cols must keep the pending 80-col replay.
+        tr.stage_resize(80, 20);
+        let out = s(tr.frame(&[], &lines(&["LIVE_80"]), Some((0, 0))));
+        assert_eq!(out.matches("\x1b[?2026h").count(), 1, "{out:?}");
+        assert_eq!(out.matches("\x1b[?2026l").count(), 1, "{out:?}");
+        assert!(out.contains("\x1b[3J"), "height-only resize at replay width must not drop CSI 3J replay: {out:?}");
+        assert!(out.find("HIST_80").unwrap() < out.find("LIVE_80").unwrap(), "{out:?}");
+    }
+
+    #[test]
+    fn visible_replay_invalidated_on_height_change_before_flush() {
+        let mut tr = r(80, 24);
+        tr.frame(&[], &lines(&["LIVE_24"]), Some((0, 0)));
+
+        // Visible-tail replay depends on viewport height (24 rows).
+        tr.stage_replay_visible(&lines(&["VIS_24_A", "VIS_24_B"]));
+        // Same-width height shrink (80x24 -> 80x10) before flush must drop the stale visible replay
+        // and report the interrupted trigger so the caller can rebuild for height 10.
+        let dropped = tr.stage_resize(80, 10);
+        assert!(dropped.is_some(), "height change must invalidate pending visible-tail replay");
+        let out = s(tr.frame(&[], &lines(&["LIVE_10"]), Some((0, 0))));
+        assert!(
+            !out.contains("VIS_24_A") && !out.contains("VIS_24_B"),
+            "stale 24-row visible replay must not flush onto a 10-row screen: {out:?}"
+        );
+        assert!(out.contains("LIVE_10"), "{out:?}");
+    }
+
+    #[test]
+    fn immediate_erase_after_unflushed_resize_uses_final_width_and_returns_trigger() {
+        let mut tr = r(120, 24);
+        let long = Line::raw("x".repeat(100));
+        tr.frame(&[], &[long, Line::raw("cursor")], Some((1, 0)));
+
+        // Narrow to 40 cols (100 chars wrap to 3 physical rows) and erase immediately before frame().
+        tr.stage_resize(40, 24);
+        let (erase_out, dropped) = tr.erase_inner();
+        assert_eq!(dropped, None);
+        assert!(
+            erase_out.contains("\x1b[3A\r\x1b[0m\x1b[J"),
+            "immediate erase before frame must move up 3 wrapped rows at width 40, got: {erase_out:?}"
+        );
+
+        // Staged replay discarded by immediate erase returns its original RebuildTrigger.
+        tr.frame(&[], &[Line::raw("row0"), Line::raw("row1")], Some((1, 0)));
+        tr.stage_replay_with_trigger(&lines(&["HIST"]), false, crate::reflow::RebuildTrigger::Force);
+        let (replay_erase, dropped_trigger) = tr.erase_inner();
+        assert_eq!(dropped_trigger, Some(crate::reflow::RebuildTrigger::Force));
+        assert!(replay_erase.contains("\x1b[1A\r\x1b[0m\x1b[J"), "{replay_erase:?}");
+    }
+
+    #[test]
+    fn render_caps_scroll_region_follows_non_empty_zellij_marker() {
+        assert!(!mare_shared::ansi::has_zellij_session(|k| (k == "ZELLIJ").then(String::new)));
+        assert!(mare_shared::ansi::has_zellij_session(|k| (k == "ZELLIJ").then(|| "0".into())));
+    }
+
+    #[test]
+    fn differential_redraw_and_newly_grown_rows_always_clear_to_eol() {
+        // Simulates a width desync (e.g. `stty cols 150` in a 155-col terminal) or terminal
+        // glyph width disagreement: even when `nw >= ow` (such as a row with ambiguous/emoji/
+        // non-ASCII ellipsis growing over stale wider cells, or a newly grown row `i >= have`),
+        // differential redraw must emit `\x1b[0m\x1b[K` so no stale right-side cells survive.
+        let mut t = r(40, 10);
+        t.frame(&[], &lines(&["hdr", "row one", "row two"]), None);
+        // 1. Overwrite a shorter old row ("row two", 7 cells) with a slightly wider non-filled row
+        //    ("bg3 … 24s", containing non-ASCII ellipsis and nw > ow) -> must still emit \x1b[0m\x1b[K!
+        let grow_same_slot = s(t.frame(&[], &lines(&["hdr", "row one", "bg3 … 24s"]), None));
+        assert!(
+            grow_same_slot.contains("\x1b[0m\x1b[K"),
+            "redrawing a slot with non-ASCII / nw >= ow must clear to EOL: {grow_same_slot:?}"
+        );
+        // 2. Grow live rows (`i >= have`) with a shorter dock line -> new row must clear to EOL
+        //    so stale physical terminal cells on that row cannot survive.
+        let new_row = s(t.frame(&[], &lines(&["hdr", "row one", "bg3 … 24s", "new dock row"]), None));
+        assert!(
+            new_row.contains("new dock row") && new_row.contains("\x1b[0m\x1b[K"),
+            "newly grown live row must clear to EOL: {new_row:?}"
+        );
+        // 3. Redraw equal-width non-ASCII row (`nw == ow`) where terminal glyph width can differ.
+        t.frame(&[], &lines(&["└───1 [general]"]), None);
+        let non_ascii_eq = s(t.frame(&[], &lines(&["abc─1 [general]"]), None));
+        assert!(
+            non_ascii_eq.contains("\x1b[0m\x1b[K"),
+            "equal-width non-ASCII redraw must clear to EOL rather than relying on suffix skip: {non_ascii_eq:?}"
+        );
+    }
+
+    #[test]
+    fn full_width_row_skips_eol_erase_and_preserves_last_column_under_pending_autowrap() {
+        struct PendingAutowrapScreen {
+            w: usize,
+            h: usize,
+            grid: Vec<Vec<char>>,
+            row: usize,
+            col: usize,
+            pending_wrap: bool,
+        }
+
+        impl PendingAutowrapScreen {
+            fn new(w: usize, h: usize) -> Self {
+                Self { w, h, grid: vec![vec![' '; w]; h], row: 0, col: 0, pending_wrap: false }
+            }
+
+            fn feed(&mut self, bytes: &[u8]) {
+                let text = std::str::from_utf8(bytes).expect("valid UTF-8 terminal frame");
+                let mut chars = text.chars().peekable();
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '\x1b' if chars.peek() == Some(&'[') => {
+                            chars.next();
+                            let mut params = String::new();
+                            let mut final_byte = '\0';
+                            for c in chars.by_ref() {
+                                if ('@'..='~').contains(&c) {
+                                    final_byte = c;
+                                    break;
+                                }
+                                params.push(c);
+                            }
+                            let private = params.starts_with('?');
+                            let first_num = || {
+                                params
+                                    .trim_start_matches('?')
+                                    .split(';')
+                                    .next()
+                                    .and_then(|p| p.parse::<usize>().ok())
+                                    .unwrap_or(0)
+                            };
+                            match final_byte {
+                                'A' if !private => {
+                                    self.row = self.row.saturating_sub(first_num().max(1));
+                                    self.pending_wrap = false;
+                                }
+                                'B' if !private => {
+                                    self.row = (self.row + first_num().max(1)).min(self.h - 1);
+                                    self.pending_wrap = false;
+                                }
+                                'G' if !private => {
+                                    self.col = first_num().max(1).saturating_sub(1).min(self.w - 1);
+                                    self.pending_wrap = false;
+                                }
+                                'K' if !private => {
+                                    // Under pending autowrap, cursor stays at col `w - 1`, so CSI K
+                                    // erases the rightmost cell if emitted right after column `w`.
+                                    match first_num() {
+                                        0 => self.grid[self.row][self.col..].fill(' '),
+                                        1 => self.grid[self.row][..=self.col].fill(' '),
+                                        2 => self.grid[self.row].fill(' '),
+                                        _ => {}
+                                    }
+                                    self.pending_wrap = false;
+                                }
+                                'J' if !private => {
+                                    if first_num() == 0 {
+                                        self.grid[self.row][self.col..].fill(' ');
+                                        for r in &mut self.grid[self.row + 1..] {
+                                            r.fill(' ');
+                                        }
+                                    }
+                                    self.pending_wrap = false;
+                                }
+                                'm' | 'h' | 'l' => {}
+                                other => panic!("unexpected CSI sequence: \\x1b[{params}{other}"),
+                            }
+                        }
+                        '\r' => {
+                            self.col = 0;
+                            self.pending_wrap = false;
+                        }
+                        '\n' => {
+                            if self.row + 1 < self.h {
+                                self.row += 1;
+                            } else {
+                                self.grid.remove(0);
+                                self.grid.push(vec![' '; self.w]);
+                            }
+                            self.pending_wrap = false;
+                        }
+                        c => {
+                            if self.pending_wrap {
+                                if self.row + 1 < self.h {
+                                    self.row += 1;
+                                } else {
+                                    self.grid.remove(0);
+                                    self.grid.push(vec![' '; self.w]);
+                                }
+                                self.col = 0;
+                                self.pending_wrap = false;
+                            }
+                            self.grid[self.row][self.col] = c;
+                            if self.col + 1 < self.w {
+                                self.col += 1;
+                            } else {
+                                self.pending_wrap = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            fn row_str(&self, row: usize) -> String {
+                self.grid[row].iter().collect()
+            }
+        }
+
+        let full_a = format!("{}Z", "A".repeat(79));
+        let full_b = format!("{}Z", "B".repeat(79));
+        let full_c = format!("{}Z", "C".repeat(79));
+        let full_x = format!("{}X", "B".repeat(79));
+        let short_79 = "B".repeat(79);
+
+        let mut tr = r(80, 10);
+        let mut vt = PendingAutowrapScreen::new(80, 10);
+
+        // 1. Newly appended 80-column unfilled row must emit `\x1b[0m` without `\x1b[K`,
+        //    preserving the final `Z` at column 80.
+        let initial = tr.frame(&[], &[Line::raw(&full_a), Line::raw("short")], None);
+        let initial_s = s(initial.clone());
+        assert!(initial_s.contains("Z\x1b[0m\x1b[0m\x1b[0m"), "new full-width row must reset SGR: {initial_s:?}");
+        assert!(
+            !initial_s.contains("Z\x1b[0m\x1b[0m\x1b[0m\x1b[K")
+                && !initial_s.contains("Z\x1b[0m\x1b[0m\x1b[K")
+                && !initial_s.contains("Z\x1b[0m\x1b[K"),
+            "new full-width row must not emit CSI K after column 80: {initial_s:?}"
+        );
+        assert!(
+            initial_s.contains("short\x1b[0m\x1b[0m\x1b[0m\x1b[K"),
+            "short new row still clears to EOL: {initial_s:?}"
+        );
+        vt.feed(&initial);
+        assert_eq!(vt.row_str(0), full_a);
+
+        // 2. Differential redraw growing from short ("short") to exact 80 cols ("B...Z") AND
+        //    newly appending a second 80-col row ("C...Z") must both omit `\x1b[K` and keep `Z`.
+        let grow_and_append = tr.frame(&[], &[Line::raw(&full_a), Line::raw(&full_b), Line::raw(&full_c)], None);
+        let grow_s = s(grow_and_append.clone());
+        assert!(!grow_s.contains("\x1b[K"), "80-col diff + 80-col new row must not emit CSI K: {grow_s:?}");
+        vt.feed(&grow_and_append);
+        assert_eq!(vt.row_str(0), full_a);
+        assert_eq!(vt.row_str(1), full_b);
+        assert_eq!(vt.row_str(2), full_c);
+
+        // 3. Differential redraw replacing column 80 at unchanged 80-col width ("B...X" -> "B...Z").
+        let replace_same_width = tr.frame(&[], &[Line::raw(&full_a), Line::raw(&full_x), Line::raw(&full_c)], None);
+        vt.feed(&replace_same_width);
+        assert_eq!(vt.row_str(1), full_x);
+        let back_to_z = tr.frame(&[], &[Line::raw(&full_a), Line::raw(&full_b), Line::raw(&full_c)], None);
+        let back_to_z_s = s(back_to_z.clone());
+        assert!(back_to_z_s.contains("Z\x1b[0m") && !back_to_z_s.contains("\x1b[K"), "{back_to_z_s:?}");
+        vt.feed(&back_to_z);
+        assert_eq!(vt.row_str(1), full_b);
+
+        // 4. Shrinking from 80 cols to 79 cols (`nw < w`) MUST emit `\x1b[0m\x1b[K` and clear col 80.
+        let shrink = tr.frame(&[], &[Line::raw(&full_a), Line::raw(&short_79), Line::raw(&full_c)], None);
+        let shrink_s = s(shrink.clone());
+        assert!(shrink_s.contains("\x1b[0m\x1b[K"), "shrinking below width must clear stale col 80: {shrink_s:?}");
+        vt.feed(&shrink);
+        assert_eq!(vt.row_str(1), format!("{short_79} "));
     }
 }

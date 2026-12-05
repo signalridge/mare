@@ -44,6 +44,9 @@ return function(D)
 		}
 	end
 
+	---@param form table
+	---@param timeout_ms? integer
+	---@param req_opts? { cancel?: mare.Token, proxy?: string|boolean, connect_timeout_ms?: integer }
 	local function token_request(form, timeout_ms, req_opts)
 		local opts = type(req_opts) == "table" and req_opts or {}
 		local http_opts = auth_http_opts(opts)
@@ -84,14 +87,14 @@ return function(D)
 				error({
 					message = ("token refresh failed (HTTP %d, temporary — will retry): %s"):format(
 						r.status,
-						text:sub(1, 300)
+						mare.text.cut(text, 300)
 					),
 					kind = kind,
 					status = r.status,
 					retry_after_ms = mare.http.retry_after(r.headers or {}),
 				})
 			end
-			error("token request failed (" .. r.status .. "): " .. text:sub(1, 300))
+			error("token request failed (" .. r.status .. "): " .. mare.text.cut(text, 300))
 		end
 		local claims = decode_jwt(body.access_token) or {}
 		local acct = claims[JWT_CLAIM] and claims[JWT_CLAIM].chatgpt_account_id
@@ -112,6 +115,9 @@ return function(D)
 	--- A valid ChatGPT token, refreshed 5 minutes early. The shared credential owner keeps the
 	--- cross-process lock and persists a dispatched exchange even if its waiter is cancelled.
 	local EARLY_MS = 5 * 60 * 1000
+	---@param force? boolean
+	---@param cancel? mare.Token
+	---@param req_opts? { cancel?: mare.Token, proxy?: string|boolean, connect_timeout_ms?: integer }
 	local function fresh_oauth(force, cancel, req_opts)
 		local cred, err = llm:refresh_credential("openai", "openai-codex", function(current)
 			local ok, result = pcall(

@@ -1,21 +1,10 @@
 use super::*;
-use crate::rpc::rpc_harness::EnvGuard;
-pub(in crate::rpc) use crate::rpc::rpc_harness::test_host;
+pub(in crate::rpc) use crate::rpc::rpc_harness::{EnvGuard, rpc_read, rpc_send, test_host};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 // Host installs a process-wide network approver; concurrent hosts would steal it.
 pub(in crate::rpc) use crate::HOST_TEST_LOCK as HOST_LOCK;
-
-pub(in crate::rpc) async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), value: J) {
-    writer.write_all(format!("{value}\n").as_bytes()).await.unwrap();
-}
-
-pub(in crate::rpc) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
-    let mut line = String::new();
-    tokio::time::timeout(Duration::from_secs(15), reader.read_line(&mut line)).await.unwrap().unwrap();
-    serde_json::from_str(&line).unwrap()
-}
 
 pub(in crate::rpc) async fn read_reply<T>(reader: &mut (impl AsyncBufReadExt + Unpin), id: T) -> J
 where
@@ -437,12 +426,11 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                 let ctx = host.kernel.host_ctx().unwrap();
                 let owner = host.kernel.host_owner().unwrap();
                 let started = prompt_started.clone();
-                let start_fn = lua
-                    .create_function(move |_, _: mlua::MultiValue| {
-                        started.store(true, Ordering::SeqCst);
-                        Ok(())
-                    })
-                    .unwrap();
+                let start_fn = mare_shared::lua::reg::test_sync_fn(lua, move |_, _: mlua::MultiValue| {
+                    started.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
                 host.kernel
                     .host_on(&ctx, owner, "turn/started", start_fn, mare_kernel::HostOn { prepend: true })
                     .unwrap();
@@ -472,17 +460,16 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                 let lua = host.lua();
                 let entered = entered_pre_start.clone();
                 let release = release_pre_start.clone();
-                let info_fn = lua
-                    .create_async_function(move |lua, _: mlua::MultiValue| {
-                        let entered = entered.clone();
-                        let release = release.clone();
-                        async move {
-                            entered.notify_one();
-                            release.notified().await;
-                            lua.create_table()
-                        }
-                    })
-                    .unwrap();
+                let info_fn = mare_shared::lua::reg::test_async_fn(lua, move |lua, _: mlua::MultiValue| {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        lua.create_table()
+                    }
+                })
+                .unwrap();
                 if let Some(session_tbl) = host.service_table("session") {
                     session_tbl.set("info", info_fn).unwrap();
                 } else {
@@ -499,6 +486,7 @@ async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
                                     function Session:constructor(c)
                                         Session.super.constructor(self, c, "session")
                                     end
+                                    function Session:identity(...) return "rpc-test-session:0" end
                                     function Session:info(...) return rpc_test_session_info(...) end
                                     for _, name in ipairs({
                                         "record", "records", "set_sandbox_mode", "available", "switching",
@@ -970,19 +958,18 @@ async fn rpc_connection_close_cancels_and_waits_for_inflight_requests() {
                 let entered_c = entered.clone();
                 let release_c = release_cleanup.clone();
                 let done_c = cleanup_done.clone();
-                let on_new = lua
-                    .create_async_function(move |_, _: mlua::MultiValue| {
-                        let entered = entered_c.clone();
-                        let release = release_c.clone();
-                        let done = done_c.clone();
-                        async move {
-                            entered.notify_one();
-                            release.notified().await;
-                            done.store(true, Ordering::SeqCst);
-                            Ok(())
-                        }
-                    })
-                    .unwrap();
+                let on_new = mare_shared::lua::reg::test_async_fn(lua, move |_, _: mlua::MultiValue| {
+                    let entered = entered_c.clone();
+                    let release = release_c.clone();
+                    let done = done_c.clone();
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        done.store(true, Ordering::SeqCst);
+                        Ok(())
+                    }
+                })
+                .unwrap();
                 host.kernel.host_on(&ctx, owner, "session/new", on_new, mare_kernel::HostOn::default()).unwrap();
             }
 
@@ -1061,20 +1048,19 @@ async fn rpc_session_scoped_request_observes_session_cancellation() {
                 let orig_info: mlua::Function = session_tbl.get("info").unwrap();
                 let entered_c = entered.clone();
                 let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let info_fn = lua
-                    .create_async_function(move |_, args: mlua::MultiValue| {
-                        let orig = orig_info.clone();
-                        let entered = entered_c.clone();
-                        let paused = paused.clone();
-                        async move {
-                            if !paused.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                                entered.notify_one();
-                                std::future::pending::<()>().await;
-                            }
-                            orig.call_async::<mlua::MultiValue>(args).await
+                let info_fn = mare_shared::lua::reg::test_async_fn(lua, move |_, args: mlua::MultiValue| {
+                    let orig = orig_info.clone();
+                    let entered = entered_c.clone();
+                    let paused = paused.clone();
+                    async move {
+                        if !paused.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            entered.notify_one();
+                            std::future::pending::<()>().await;
                         }
-                    })
-                    .unwrap();
+                        orig.call_async::<mlua::MultiValue>(args).await
+                    }
+                })
+                .unwrap();
                 session_tbl.set("info", info_fn).unwrap();
             }
 
@@ -1140,28 +1126,26 @@ async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel
                 // so we can cancel the RPC caller while post-commit completion is in progress.
                 let entered = hold_completion_entered.clone();
                 let release = release_completion.clone();
-                let on_new = lua
-                    .create_async_function(move |_, _: mlua::MultiValue| {
-                        let entered = entered.clone();
-                        let release = release.clone();
-                        async move {
-                            entered.notify_one();
-                            release.notified().await;
-                            Ok(())
-                        }
-                    })
-                    .unwrap();
+                let on_new = mare_shared::lua::reg::test_async_fn(lua, move |_, _: mlua::MultiValue| {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        Ok(())
+                    }
+                })
+                .unwrap();
                 host.kernel.host_on(&ctx, owner, "session/new", on_new, mare_kernel::HostOn::default()).unwrap();
 
                 let done = switch_complete.clone();
                 let done_notify = switch_complete_notify.clone();
-                let on_complete = lua
-                    .create_function(move |_, _: mlua::MultiValue| {
-                        done.store(true, Ordering::SeqCst);
-                        done_notify.notify_waiters();
-                        Ok(())
-                    })
-                    .unwrap();
+                let on_complete = mare_shared::lua::reg::test_sync_fn(lua, move |_, _: mlua::MultiValue| {
+                    done.store(true, Ordering::SeqCst);
+                    done_notify.notify_waiters();
+                    Ok(())
+                })
+                .unwrap();
                 host.kernel
                     .host_on(&ctx, owner, "session/switch-completed", on_complete, mare_kernel::HostOn::default())
                     .unwrap();
@@ -1285,37 +1269,35 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
         let te = turn_entered.clone();
         let tr = turn_release.clone();
         let gated = Arc::new(AtomicBool::new(false));
-        let turn_gate = lua
-            .create_async_function(move |_, _: mlua::MultiValue| {
-                let te = te.clone();
-                let tr = tr.clone();
-                let gated = gated.clone();
-                async move {
-                    if !gated.swap(true, Ordering::SeqCst) {
-                        te.notify_one();
-                        tr.notified().await;
-                    }
-                    Ok(())
+        let turn_gate = mare_shared::lua::reg::test_async_fn(lua, move |_, _: mlua::MultiValue| {
+            let te = te.clone();
+            let tr = tr.clone();
+            let gated = gated.clone();
+            async move {
+                if !gated.swap(true, Ordering::SeqCst) {
+                    te.notify_one();
+                    tr.notified().await;
                 }
-            })
-            .unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
         host.kernel.host_on(&ctx, owner, "turn/started", turn_gate, mare_kernel::HostOn::default()).unwrap();
 
         let entered_c = pre_commit_entered.clone();
         let release_c = pre_commit_release.clone();
-        let commit_gate = lua
-            .create_async_function(move |lua, _: mlua::MultiValue| {
-                let entered = entered_c.clone();
-                let release = release_c.clone();
-                async move {
-                    if block_pre {
-                        entered.notify_one();
-                        release.notified().await;
-                    }
-                    mare_shared::lua::json_to_lua(&lua, &json!({ "decision": "allow" }))
+        let commit_gate = mare_shared::lua::reg::test_async_fn(lua, move |lua, _: mlua::MultiValue| {
+            let entered = entered_c.clone();
+            let release = release_c.clone();
+            async move {
+                if block_pre {
+                    entered.notify_one();
+                    release.notified().await;
                 }
-            })
-            .unwrap();
+                mare_shared::lua::json_to_lua(&lua, &json!({ "decision": "allow" }))
+            }
+        })
+        .unwrap();
         host.kernel
             .host_voter(
                 &ctx,
@@ -1332,28 +1314,27 @@ async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost
         let pd = pub_done.clone();
         let ps = pub_snapshot.clone();
         let pub_gated = Arc::new(AtomicBool::new(false));
-        let on_queue = lua
-            .create_async_function(move |lua, mut args: mlua::MultiValue| {
-                let pe = pe.clone();
-                let pr = pr.clone();
-                let pc = pc.clone();
-                let pd = pd.clone();
-                let ps = ps.clone();
-                let pub_gated = pub_gated.clone();
-                let val = args.pop_front().unwrap_or(mlua::Value::Nil);
-                let snap = mare_shared::lua::lua_to_json(&lua, val).ok();
-                async move {
-                    pc.store(true, Ordering::SeqCst);
-                    *ps.lock().unwrap() = snap;
-                    if block_publication && !pub_gated.swap(true, Ordering::SeqCst) {
-                        pe.notify_one();
-                        pr.notified().await;
-                        pd.store(true, Ordering::SeqCst);
-                    }
-                    Ok(())
+        let on_queue = mare_shared::lua::reg::test_async_fn(lua, move |lua, mut args: mlua::MultiValue| {
+            let pe = pe.clone();
+            let pr = pr.clone();
+            let pc = pc.clone();
+            let pd = pd.clone();
+            let ps = ps.clone();
+            let pub_gated = pub_gated.clone();
+            let val = args.pop_front().unwrap_or(mlua::Value::Nil);
+            let snap = mare_shared::lua::lua_to_json(&lua, val).ok();
+            async move {
+                pc.store(true, Ordering::SeqCst);
+                *ps.lock().unwrap() = snap;
+                if block_publication && !pub_gated.swap(true, Ordering::SeqCst) {
+                    pe.notify_one();
+                    pr.notified().await;
+                    pd.store(true, Ordering::SeqCst);
                 }
-            })
-            .unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
         host.kernel.host_on(&ctx, owner, "queue/changed", on_queue, mare_kernel::HostOn::default()).unwrap();
     }
 
@@ -1635,8 +1616,7 @@ async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
                 let entered_c = slow_entered.clone();
                 let cancelled_c = slow_cancelled.clone();
                 let done_c = slow_done.clone();
-                let render_slow = lua
-                    .create_async_function(move |_, req: mlua::Table| {
+                let render_slow = mare_shared::lua::reg::test_async_fn(lua, move |_, req: mlua::Table| {
                         let entered = entered_c.clone();
                         let cancelled = cancelled_c.clone();
                         let done = done_c.clone();
@@ -1659,8 +1639,7 @@ async fn rpc_markdown_isolates_dual_connections_and_cancels_on_disconnect() {
                 def.set("render", render_slow).unwrap();
                 register.call_async::<mlua::Value>((ui.clone(), "slowrace", def)).await.unwrap();
 
-                let echo_fn = lua
-                    .create_async_function(|lua, req: mlua::Table| async move {
+                let echo_fn = mare_shared::lua::reg::test_async_fn(lua, |lua, req: mlua::Table| async move {
                         let source: String = req.get("source")?;
                         let mare: mlua::Table = lua.globals().get("mare")?;
                         let ui_tbl: mlua::Table = mare.get("ui")?;
@@ -3347,8 +3326,7 @@ async fn rpc_single_session_load_cancel_before_and_after_commit() {
                 let pe = pre_entered.clone();
                 let pr = pre_release.clone();
                 let pa = pre_armed.clone();
-                let voter = lua
-                    .create_async_function(move |lua, _: mlua::MultiValue| {
+                let voter = mare_shared::lua::reg::test_async_fn(lua, move |lua, _: mlua::MultiValue| {
                         let pe = pe.clone();
                         let pr = pr.clone();
                         let pa = pa.clone();
@@ -3370,8 +3348,7 @@ async fn rpc_single_session_load_cancel_before_and_after_commit() {
                 let poe = post_entered.clone();
                 let por = post_release.clone();
                 let poa = post_armed.clone();
-                let on_replaced = lua
-                    .create_async_function(move |_, _: mlua::MultiValue| {
+                let on_replaced = mare_shared::lua::reg::test_async_fn(lua, move |_, _: mlua::MultiValue| {
                         let poe = poe.clone();
                         let por = por.clone();
                         let poa = poa.clone();
@@ -3487,6 +3464,9 @@ async fn rpc_single_session_load_cancel_before_and_after_commit() {
 async fn custom_session_provider_switch_commit_auto_marks_export_committed() {
     tokio::task::LocalSet::new()
         .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let mare_home = tempfile::tempdir().unwrap();
+            let _env_restore = EnvGuard::set("MARE_HOME", mare_home.path());
             let dir = tempfile::tempdir().unwrap();
             let plugins = dir.path().join(".mare/plugins");
             std::fs::create_dir_all(&plugins).unwrap();
@@ -3731,8 +3711,23 @@ async fn attached_peer_disconnect_cleans_up_orchestrator_ext_and_rekey_hooks() {
 /// Table-driven authorization matrix across local owner, remote non-admin owner, ungranted peer,
 /// and granted peer (exact full-name match, no wildcards, primary-only non-grantable), checking
 /// both direct invocation and `initialize.capabilities.methods` parity.
-#[tokio::test]
-async fn principal_authorization_matrix_for_primary_peer_and_remote_non_admin() {
+#[test]
+fn principal_authorization_matrix_for_primary_peer_and_remote_non_admin() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(principal_authorization_matrix_for_primary_peer_and_remote_non_admin_impl());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn principal_authorization_matrix_for_primary_peer_and_remote_non_admin_impl() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
@@ -5040,6 +5035,8 @@ async fn remote_non_admin_session_create_omitted_cwd_matches_explicit_project_cw
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = crate::HOST_TEST_LOCK.lock().await;
+            let mare_home = tempfile::tempdir().unwrap();
+            let _env_restore = EnvGuard::set("MARE_HOME", mare_home.path());
             let ws_a = tempfile::tempdir().unwrap();
             let ws_b = tempfile::tempdir().unwrap();
 
@@ -5462,6 +5459,453 @@ async fn multi_session_load_and_fork_reject_deleted_header_cwd() {
             let _ = owner_task.await;
             let _ = rpc.manager.shutdown_all().await;
             let _ = std::fs::remove_file(mare_store::lock_path(&path_b));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_debug_logs_correlate_concurrent_requests_rejects_and_reload_wait_cancels() {
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::EnvFilter;
+
+    #[derive(Clone, Default)]
+    struct RpcLogBuf(Arc<Mutex<Vec<u8>>>);
+    impl Write for RpcLogBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RpcLogBuf {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn parse_rpc_records(text: &str) -> Vec<BTreeMap<String, String>> {
+        text.lines()
+            .filter(|line| line.contains("mare::rpc:"))
+            .map(|line| {
+                let mut fields = BTreeMap::new();
+                let rest = line.split_once("mare::rpc:").map(|(_, r)| r.trim()).unwrap_or("");
+                let bytes = rest.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i >= bytes.len() {
+                        break;
+                    }
+                    let start = i;
+                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == b'=' {
+                        let key = rest[start..i].to_owned();
+                        i += 1;
+                        let val = if i < bytes.len() && bytes[i] == b'"' {
+                            i += 1;
+                            let v_start = i;
+                            while i < bytes.len() && bytes[i] != b'"' {
+                                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                                    i += 2;
+                                } else {
+                                    i += 1;
+                                }
+                            }
+                            let s = rest[v_start..i].to_owned();
+                            if i < bytes.len() && bytes[i] == b'"' {
+                                i += 1;
+                            }
+                            s
+                        } else {
+                            let v_start = i;
+                            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                                i += 1;
+                            }
+                            rest[v_start..i].to_owned()
+                        };
+                        fields.insert(key, val);
+                    } else {
+                        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                    }
+                }
+                fields
+            })
+            .collect()
+    }
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let buf = RpcLogBuf::default();
+            let sub = tracing_subscriber::fmt()
+                .with_env_filter(EnvFilter::new("info,mare::rpc=debug"))
+                .with_ansi(false)
+                .with_writer(buf.clone())
+                .finish();
+            let _sub_guard = tracing::subscriber::set_default(sub);
+
+            let dir = tempfile::tempdir().unwrap();
+            let host = test_host(dir.path()).await;
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            async fn wait_for_log_substring(buf: &RpcLogBuf, needle: &str) {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    if String::from_utf8_lossy(&buf.0.lock().unwrap()).contains(needle) {
+                        return;
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "timed out waiting for log entry `{needle}`:\n{}",
+                        String::from_utf8_lossy(&buf.0.lock().unwrap())
+                    );
+                    tokio::task::yield_now().await;
+                }
+            }
+
+            async fn read_replies_any_order(reader: &mut (impl AsyncBufReadExt + Unpin), expected_ids: &[J]) -> Vec<J> {
+                let mut out = Vec::with_capacity(expected_ids.len());
+                let mut remaining: Vec<J> = expected_ids.to_vec();
+                while !remaining.is_empty() {
+                    let msg = rpc_read(reader).await;
+                    if let Some(pos) = remaining.iter().position(|id| msg["id"] == *id) {
+                        remaining.remove(pos);
+                        out.push(msg);
+                    }
+                }
+                out
+            }
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "init-1",
+                    "method": "initialize",
+                    "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} }
+                }),
+            )
+            .await;
+            let init = read_reply(&mut cr, "init-1").await;
+            assert!(init.get("result").is_some(), "{init}");
+
+            // Concurrent requests across number, safe string, numeric-lookalike string ("42" vs 42),
+            // and equal-length unsafe strings: replies are collected in any completion order and
+            // every `request_id` tag must stay distinct and lossless.
+            let eq_a = "bad/req secret=A";
+            let eq_b = "bad/req secret=B";
+            assert_eq!(eq_a.len(), eq_b.len());
+            let concurrent_reqs = [
+                (json!("sess-a"), "session.create", json!({})),
+                (json!("sess-b"), "session.create", json!({})),
+                (json!(42), "session.list", json!({})),
+                (json!("42"), "session.list", json!({})),
+                (json!(eq_a), "unknown.probe_a", json!({})),
+                (json!(eq_b), "unknown.probe_b", json!({})),
+            ];
+            for (req_id, method, params) in &concurrent_reqs {
+                rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": req_id, "method": method, "params": params })).await;
+            }
+            let concurrent_ids: Vec<J> = concurrent_reqs.iter().map(|(id, _, _)| id.clone()).collect();
+            let replies = read_replies_any_order(&mut cr, &concurrent_ids).await;
+            for rep in &replies {
+                if rep["id"] == eq_a || rep["id"] == eq_b {
+                    assert!(rep.get("error").is_some(), "{rep}");
+                } else {
+                    assert!(rep.get("result").is_some(), "{rep}");
+                }
+            }
+
+            // Hold reload barrier so a request stalls inside `envelope::reload_settled` before
+            // `handle_with_activations`, observe its `start` record, then cancel via `$/cancel_request`.
+            let hold = host.kernel.reload_hold();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "reload-cancel-1",
+                    "method": "session.list",
+                    "params": { "secret_leak_probe": "RELOAD_SECRET_PAYLOAD" }
+                }),
+            )
+            .await;
+            wait_for_log_substring(&buf, "request_id=s:reload-cancel-1").await;
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "id": "reload-cancel-1" } }),
+            )
+            .await;
+            let cancel_rep = read_reply(&mut cr, "reload-cancel-1").await;
+            assert_eq!(cancel_rep["error"]["data"]["code"].as_str(), Some("cancelled"), "{cancel_rep}");
+            drop(hold);
+
+            // Duplicate request ID rejection also carries `request_id` (while blocking unsafe ID payloads).
+            let hold2 = host.kernel.reload_hold();
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "dup-id", "method": "session.list", "params": {} }))
+                .await;
+            wait_for_log_substring(&buf, "request_id=s:dup-id").await;
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "dup-id", "method": "session.list", "params": {} }))
+                .await;
+            let dup_err = rpc_read(&mut cr).await;
+            assert_eq!(dup_err["id"], "dup-id", "{dup_err}");
+            assert!(dup_err.get("error").is_some(), "{dup_err}");
+            drop(hold2);
+            let dup_ok = read_reply(&mut cr, "dup-id").await;
+            assert!(dup_ok.get("result").is_some(), "{dup_ok}");
+
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": "shutdown-1", "method": "shutdown", "params": {} }))
+                .await;
+            let _ = read_reply(&mut cr, "shutdown-1").await;
+            drop((cw, cr));
+            let _ = server_task.await;
+
+            let raw_logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+            assert!(!raw_logs.contains("RELOAD_SECRET_PAYLOAD"), "{raw_logs}");
+            assert!(!raw_logs.contains(eq_a), "{raw_logs}");
+            assert!(!raw_logs.contains(eq_b), "{raw_logs}");
+
+            let records = parse_rpc_records(&raw_logs);
+            let all_starts: Vec<&BTreeMap<String, String>> =
+                records.iter().filter(|r| r.get("phase").map(String::as_str) == Some("start")).collect();
+            let all_finishes: Vec<&BTreeMap<String, String>> =
+                records.iter().filter(|r| r.get("phase").map(String::as_str) == Some("finish")).collect();
+            let all_rejects: Vec<&BTreeMap<String, String>> =
+                records.iter().filter(|r| r.get("phase").map(String::as_str) == Some("reject")).collect();
+            // Accepted requests: init-1, 6 concurrent, reload-cancel-1, dup-id (first), shutdown-1 => 10 start + 10 finish.
+            assert_eq!(all_starts.len(), 10, "expected exact total start records:\n{raw_logs}");
+            assert_eq!(all_finishes.len(), 10, "expected exact total finish records:\n{raw_logs}");
+            assert_eq!(all_rejects.len(), 1, "expected exact total reject records:\n{raw_logs}");
+
+            let for_req = |req_id: &str| -> Vec<&BTreeMap<String, String>> {
+                records.iter().filter(|r| r.get("request_id").map(String::as_str) == Some(req_id)).collect()
+            };
+
+            let tag_a = dispatch::safe_request_id(&RequestId::String(eq_a.to_owned()));
+            let tag_b = dispatch::safe_request_id(&RequestId::String(eq_b.to_owned()));
+            assert_ne!(tag_a, tag_b, "distinct equal-length unsafe request IDs must not collide");
+            assert!(tag_a.starts_with("s:sha256:") && tag_b.starts_with("s:sha256:"));
+            assert_eq!(dispatch::safe_request_id(&RequestId::String("/".to_owned())), "s:sha256:8a5edab282632443");
+
+            for (req_id, method, outcome, error_code) in [
+                ("s:init-1", "initialize", "ok", "-"),
+                ("s:sess-a", "session.create", "ok", "-"),
+                ("s:sess-b", "session.create", "ok", "-"),
+                ("n:42", "session.list", "ok", "-"),
+                ("s:42", "session.list", "ok", "-"),
+                (tag_a.as_str(), "unknown.probe_a", "error", "method_not_found"),
+                (tag_b.as_str(), "unknown.probe_b", "error", "method_not_found"),
+                ("s:reload-cancel-1", "session.list", "cancelled", "cancelled"),
+                ("s:shutdown-1", "shutdown", "ok", "-"),
+            ] {
+                let req_recs = for_req(req_id);
+                assert_eq!(req_recs.len(), 2, "expected exact start+finish pair for {req_id}:\n{raw_logs}");
+                assert_eq!(req_recs[0].get("phase").map(String::as_str), Some("start"));
+                assert_eq!(req_recs[0].get("method").map(String::as_str), Some(method));
+                assert_eq!(req_recs[1].get("phase").map(String::as_str), Some("finish"));
+                assert_eq!(req_recs[1].get("method").map(String::as_str), Some(method));
+                assert_eq!(req_recs[1].get("outcome").map(String::as_str), Some(outcome));
+                assert_eq!(req_recs[1].get("error_code").map(String::as_str), Some(error_code));
+            }
+
+            let dup_recs = for_req("s:dup-id");
+            assert_eq!(dup_recs.len(), 3, "expected start + reject + finish for s:dup-id:\n{raw_logs}");
+            assert!(
+                dup_recs.iter().any(|r| {
+                    r.get("phase").map(String::as_str) == Some("reject")
+                        && r.get("error_code").map(String::as_str) == Some("invalid_request")
+                }),
+                "expected duplicate id reject record with s:dup-id:\n{raw_logs}"
+            );
+            assert!(
+                dup_recs.iter().any(|r| {
+                    r.get("phase").map(String::as_str) == Some("finish")
+                        && r.get("outcome").map(String::as_str) == Some("ok")
+                }),
+                "expected first in-flight s:dup-id request to finish ok:\n{raw_logs}"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn subagent_get_transcript_inspects_live_and_finished_ephemeral_children_over_rpc() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let started_flag = dir.path().join("child-started");
+            let release_flag = dir.path().join("child-release");
+            let gate_cmd = format!(
+                "touch '{}' && while [ ! -f '{}' ]; do sleep 0.05; done",
+                started_flag.display(),
+                release_flag.display()
+            );
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "enabled": false },
+                        "provider-faux": {
+                            "script_json": json!([
+                                {"tool_calls": [{"name": "bash", "arguments": {"command": gate_cmd}}]},
+                                {"text": "child finished"}
+                            ])
+                            .to_string()
+                        }
+                    }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(1 << 20);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let parent_sid = super::call_service(&host, "session", "info", vec![]).await.unwrap()["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} }
+                }),
+            )
+            .await;
+            let init = read_reply(&mut cr, 1).await;
+            assert!(init["error"].is_null(), "{init}");
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "subagent.start",
+                    "params": {
+                        "session_id": parent_sid,
+                        "prompt": "run gated step",
+                        "name": "ephemeral-worker",
+                        "tools": ["bash"]
+                    }
+                }),
+            )
+            .await;
+            let started = read_reply(&mut cr, 2).await;
+            assert!(started["error"].is_null(), "{started}");
+            let subagent_id = started["result"]["subagent_id"].as_str().unwrap().to_string();
+
+            // Wait until the child is actively mid-tool inside its turn.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while !started_flag.exists() {
+                assert!(tokio::time::Instant::now() < deadline, "timed out waiting for child bash gate");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            // Inspect LIVE ephemeral child transcript over RPC while still running.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "subagent.get_transcript",
+                    "params": { "session_id": parent_sid, "subagent_id": subagent_id }
+                }),
+            )
+            .await;
+            let live_snap = read_reply(&mut cr, 3).await;
+            assert!(live_snap["error"].is_null(), "subagent.get_transcript failed: {live_snap}");
+            assert_eq!(live_snap["result"]["subagent_id"], subagent_id);
+            assert_eq!(live_snap["result"]["live"], true);
+            assert_eq!(live_snap["result"]["status"], "running");
+            assert_eq!(live_snap["result"]["has_session_file"], false);
+            assert!(live_snap["result"]["messages"].as_array().is_some_and(|m| !m.is_empty()), "{live_snap}");
+
+            // Unblock `bash` gate and wait for child completion.
+            std::fs::write(&release_flag, b"go").unwrap();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "subagent.wait",
+                    "params": { "session_id": parent_sid, "subagent_id": subagent_id }
+                }),
+            )
+            .await;
+            let waited = read_reply(&mut cr, 4).await;
+            assert_eq!(waited["result"]["status"], "completed", "{waited}");
+
+            // Inspect FINISHED ephemeral child transcript over RPC.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "subagent.get_transcript",
+                    "params": { "session_id": parent_sid, "subagent_id": "ephemeral-worker" }
+                }),
+            )
+            .await;
+            let done_snap = read_reply(&mut cr, 5).await;
+            assert!(done_snap["error"].is_null(), "finished subagent.get_transcript failed: {done_snap}");
+            assert_eq!(done_snap["result"]["subagent_id"], subagent_id);
+            assert_eq!(done_snap["result"]["live"], false);
+            assert_eq!(done_snap["result"]["status"], "completed");
+            assert_eq!(done_snap["result"]["has_session_file"], false);
+            assert!(
+                done_snap["result"]["messages"]
+                    .as_array()
+                    .is_some_and(|m| m.iter().any(|x| x.to_string().contains("child finished"))),
+                "finished transcript must retain assistant reply: {done_snap}"
+            );
+
+            // Unknown subagent returns `subagent.unknown_subagent`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "subagent.get_transcript",
+                    "params": { "session_id": parent_sid, "subagent_id": "does-not-exist" }
+                }),
+            )
+            .await;
+            let missing = read_reply(&mut cr, 6).await;
+            assert_eq!(missing["error"]["data"]["code"], "subagent.unknown_subagent", "{missing}");
+
+            drop((cw, cr));
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
         })
         .await;
 }

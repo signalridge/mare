@@ -932,3 +932,145 @@ async fn sensitive_windows_case_and_separator_variants_prompt() {
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sensitive_shell_heredoc_inline_code_cd_tracking_tilde_and_casefold() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let home = env.home.path().to_path_buf();
+        env.set_var("HOME", &home);
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join(".config/gh")).unwrap();
+        std::fs::write(home.join(".ssh/id_rsa"), "ssh-key\n").unwrap();
+        std::fs::write(home.join(".ssh/config"), "Host *\n").unwrap();
+        std::fs::write(home.join(".config/gh/hosts.yml"), "github.com:\n").unwrap();
+        std::fs::write(env.cwd.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::write(env.cwd.join("notes.txt"), "hello\n").unwrap();
+        std::fs::write(env.cwd.join("file.txt"), "b\na\n").unwrap();
+        std::fs::write(env.cwd.join(".ENV"), "CASE_SECRET=1\n").unwrap();
+
+        let denied_dir = env.cwd.join("denied_dir");
+        std::fs::create_dir_all(&denied_dir).unwrap();
+        std::fs::write(denied_dir.join("opaque"), "secret\n").unwrap();
+
+        let h = host(
+            &env,
+            true,
+            json!({
+                "preset": "auto",
+                "deny_read": [denied_dir.to_string_lossy()],
+                "accept_partial": ["fs_deny_read"]
+            }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        global(&h, "TEST_HOME", home.to_string_lossy().to_string());
+        exec(&h, "mare.fs.home = TEST_HOME").await;
+        let result: String = eval(
+            &h,
+            r#"
+            T:register("ps_probe", {
+                description = "powershell probe",
+                side_effect = "external",
+                command_tool = true,
+                command = { shell = "powershell", arg = "command" },
+                parameters = { type = "object", properties = { command = { type = "string" } } },
+                execute = function(a) return { content = a.command } end,
+            })
+
+            local function run_cmd(id, tool, command)
+                local asked, reason = 0, ""
+                local r = T:execute({ id = id, name = tool, arguments = { command = command } }, {
+                    approve = function(_, _, verdict)
+                        asked = asked + 1
+                        reason = tostring(verdict and verdict.reason or "")
+                        return { decision = "deny", source = "user" }
+                    end,
+                })
+                return {
+                    asked = asked,
+                    refused = r.refused == true,
+                    is_error = r.is_error == true,
+                    sensitive = reason:find("credential path", 1, true) ~= nil,
+                    reason = reason,
+                }
+            end
+
+            local out = {}
+            local long_code = string.rep("x", 300)
+            out.heredoc = run_cmd("h1", "bash", "python3 - <<'EOF'\nopen('.env')\n~/.ssh/id_rsa\nEOF")
+            out.inline_long = run_cmd("i1", "bash", "python3 -c '" .. long_code .. "'")
+            out.inline_dotdot = run_cmd("i2", "bash", "python3 -c 'a = \"missing/../b\"'")
+            out.node_dotdot = run_cmd("i3", "bash", "node -e 'const p = \"missing/../b\"'")
+            out.dyn_var = run_cmd("d1", "bash", 'echo "$HOME/.ssh/id_rsa"')
+            out.ansi_c = run_cmd("a1", "bash", "cat $'.env'")
+            out.tilde_user_key = run_cmd("tu1", "bash", "cat ~alice/.ssh/id_rsa")
+            out.tilde_user_dir = run_cmd("tu2", "bash", "cat ~alice/.ssh/config")
+            out.tilde_plus = run_cmd("tp1", "bash", "cat ~+/.env")
+            out.short_sort = run_cmd("s1", "bash", "sort -o.env file.txt")
+            out.short_tar = run_cmd("s2", "bash", "tar -cf~/.ssh/id_rsa notes.txt")
+            out.ls_la_home = run_cmd("s3", "bash", "cd ~ && ls -la")
+            out.cd_home_gh = run_cmd("cd1", "bash", "cd ~ && cat .config/gh/hosts.yml")
+            out.cd_reset_tmp = run_cmd("cd2", "bash", "cd ~ && cd /tmp && cat .config/gh/hosts.yml")
+            -- `cd_reset_tmp` is allowed and updates the persistent shell cwd to `/tmp`; restore workspace cwd before subsequent relative-path checks.
+            local r_restore = T:execute({ id = "cd-restore", name = "bash", arguments = { command = string.format("cd %q", mare.cwd) } }, {})
+            assert(r_restore.is_error ~= true, "failed to restore shell cwd: " .. tostring(r_restore.content))
+            out.cd_subshell = run_cmd("cd3", "bash", "(cd ~ && cat notes.txt) && cat .config/gh/hosts.yml")
+            out.cd_pipe = run_cmd("cd4", "bash", "cd ~ | cat .config/gh/hosts.yml")
+            out.quoted_tilde_dq = run_cmd("qt1", "bash", 'cat "~/.ssh/config"')
+            out.quoted_tilde_sq = run_cmd("qt2", "bash", "cat '~/.ssh/config'")
+            out.quoted_tilde_bare = run_cmd("qt3", "bash", 'ls "~"')
+            out.denied_unresolved = run_cmd("du1", "bash", "cat denied_dir/opaque")
+            out.pwsh_block = run_cmd("pw1", "ps_probe", "<#\n.env\n~/.ssh/id_rsa\n#>\nGet-Content notes.txt")
+
+            local orig_resolve_path = mare.fs.resolve_path
+            mare.fs.resolve_path = function(p, base)
+                local res = orig_resolve_path(p, base)
+                res.case_insensitive = true
+                return res
+            end
+            local ci_read_asked, ci_read_reason = 0, ""
+            local r_ci = T:execute({ id = "ci-read", name = "read", arguments = { path = ".ENV" } }, {
+                approve = function(_, _, verdict)
+                    ci_read_asked = ci_read_asked + 1
+                    ci_read_reason = tostring(verdict and verdict.reason or "")
+                    return { decision = "deny", source = "user" }
+                end,
+            })
+            out.ci_read = {
+                asked = ci_read_asked,
+                refused = r_ci.refused == true,
+                sensitive = ci_read_reason:find("credential path", 1, true) ~= nil,
+            }
+            out.ci_bash = run_cmd("ci-bash", "bash", "cat .ENV")
+            out.ci_home_ssh = run_cmd("ci-ssh", "bash", "cat ~/.SSH/config")
+            mare.fs.resolve_path = orig_resolve_path
+
+            return mare.json.encode_strict(out)
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let v: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(v["heredoc"]["sensitive"], false, "heredoc must not trigger credential reminder: {}", v["heredoc"]);
+        assert_eq!(v["inline_long"]["asked"], 0, "ENAMETOOLONG -c code must not ask: {}", v["inline_long"]);
+        assert_eq!(v["inline_long"]["sensitive"], false, "ENAMETOOLONG -c code must not be sensitive: {}", v["inline_long"]);
+        assert_eq!(v["inline_dotdot"]["asked"], 0, "bad .. under -c must not ask: {}", v["inline_dotdot"]);
+        assert_eq!(v["inline_dotdot"]["sensitive"], false, "bad .. under -c must not be sensitive: {}", v["inline_dotdot"]);
+        assert_eq!(v["node_dotdot"]["asked"], 0, "bad .. under -e must not ask: {}", v["node_dotdot"]);
+        assert_eq!(v["node_dotdot"]["sensitive"], false, "bad .. under -e must not be sensitive: {}", v["node_dotdot"]);
+        assert_eq!(v["dyn_var"]["sensitive"], false, "dynamic $HOME must stay excluded: {}", v["dyn_var"]);
+
+        for key in ["ansi_c", "tilde_user_key", "tilde_user_dir", "tilde_plus", "short_sort", "short_tar", "cd_home_gh", "denied_unresolved", "ci_read", "ci_bash", "ci_home_ssh"] {
+            assert_eq!(v[key]["asked"], 1, "{key} must prompt: {}", v[key]);
+            assert_eq!(v[key]["refused"], true, "{key} must refuse on denial: {}", v[key]);
+            assert_eq!(v[key]["sensitive"], true, "{key} must trigger credential reminder: {}", v[key]);
+        }
+        for key in ["ls_la_home", "cd_reset_tmp", "cd_subshell", "cd_pipe", "quoted_tilde_dq", "quoted_tilde_sq", "quoted_tilde_bare", "pwsh_block"] {
+            assert_eq!(v[key]["sensitive"], false, "{key} must not false-positive as credential path: {}", v[key]);
+        }
+    })
+    .await
+}

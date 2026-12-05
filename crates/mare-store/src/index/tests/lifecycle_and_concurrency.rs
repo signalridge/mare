@@ -269,3 +269,240 @@ fn close_idle_restores_cache_when_sqlite_close_fails() {
     close_idle(&root).unwrap();
     dir.close().unwrap();
 }
+
+#[test]
+fn origin_subagent_header_outside_agents_dir_is_indexed_as_agent() {
+    let dir = OwnedTempDir::new();
+    let root = dir.path().join("sessions");
+    let main_path = root.join("--w--/main.jsonl");
+    let stray_subagent_path = root.join("--w--/stray-subagent.jsonl");
+    append(&main_path, &[header("main-1", "/w"), user("1", "hello", 10)]);
+    append(
+        &stray_subagent_path,
+        &[
+            serde_json::json!({
+                "type": "session",
+                "version": crate::CURRENT_VERSION,
+                "session_id": "stray-subagent-1",
+                "origin": "subagent",
+                "cwd": "/w",
+                "created_at_ms": 20,
+            }),
+            user("1", "child", 21),
+        ],
+    );
+
+    let shared = ready(&root).unwrap();
+    let ix = shared.lock().unwrap();
+    let (rows, _) = ix.list(&Query { kinds: Kinds::Sessions, archived: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(ids(&rows), ["main-1"], "stray origin=subagent session must not appear in Kinds::Sessions");
+
+    let (all_rows, _) = ix.list(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap();
+    let stray = all_rows.iter().find(|r| r.session_id == "stray-subagent-1").expect("stray row indexed");
+    assert_eq!(stray.kind, "agent", "origin=subagent header must be classified as kind='agent'");
+}
+
+#[test]
+fn pre_upgrade_index_migrates_origin_subagent_while_preserving_metadata() {
+    let dir = OwnedTempDir::new();
+    let root = dir.path().join("sessions");
+    let main_path = root.join("--w--/main.jsonl");
+    let stray_path = root.join("--w--/stray-subagent.jsonl");
+    append(&main_path, &[header("main-1", "/w"), user("1", "hello", 10)]);
+    append(
+        &stray_path,
+        &[
+            serde_json::json!({
+                "type": "session",
+                "version": crate::CURRENT_VERSION,
+                "session_id": "stray-subagent-1",
+                "origin": "subagent",
+                "cwd": "/w",
+                "created_at_ms": 20,
+            }),
+            user("1", "child", 21),
+        ],
+    );
+
+    {
+        let shared = ready(&root).unwrap();
+        let mut ix = shared.lock().unwrap();
+        ix.update(&main_path, Some("/writer-override")).unwrap();
+        ix.set_checkpoint(&main_path, &checkpoint(&main_path)).unwrap();
+        ix.conn.execute("UPDATE sessions SET git_branch = 'feat/keep' WHERE session_id = 'main-1'", []).unwrap();
+        ix.conn.execute("UPDATE sessions SET kind = 'main' WHERE session_id = 'stray-subagent-1'", []).unwrap();
+        ix.conn.execute("DELETE FROM kv WHERE k = 'classification_version'", []).unwrap();
+    }
+    close_idle(&root).unwrap();
+
+    let upgraded = ready(&root).unwrap();
+    reconcile(&upgraded).unwrap();
+    let ix = upgraded.lock().unwrap();
+    let (listed, _) = ix.list(&Query { kinds: Kinds::Sessions, archived: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(ids(&listed), ["main-1"], "upgraded index must exclude migrated origin=subagent");
+    assert_eq!(listed[0].cwd, "/writer-override", "writer-override cwd must survive migration");
+    assert_eq!(listed[0].git_branch.as_deref(), Some("feat/keep"), "git_branch must survive migration");
+    assert!(listed[0].verified_len.is_some(), "checkpoint metadata must survive migration");
+
+    let (all_rows, _) = ix.list(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap();
+    let stray = all_rows.iter().find(|r| r.session_id == "stray-subagent-1").unwrap();
+    assert_eq!(stray.kind, "agent");
+    drop(ix);
+    drop(upgraded);
+    close_idle(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn pre_upgrade_index_retries_classification_after_transient_read_error_and_preserves_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = OwnedTempDir::new();
+    let root = dir.path();
+    let main_path = root.join("--w--/main.jsonl");
+    let readable_sub_path = root.join("--w--/readable-subagent.jsonl");
+    let blocked_sub_path = root.join("--w--/blocked-subagent.jsonl");
+    append(&main_path, &[header("main-1", "/w"), user("1", "hello", 10)]);
+    let subagent_entries = |id: &str, created_at_ms: i64| {
+        [
+            serde_json::json!({
+                "type": "session",
+                "version": crate::CURRENT_VERSION,
+                "session_id": id,
+                "origin": "subagent",
+                "cwd": "/w",
+                "created_at_ms": created_at_ms,
+            }),
+            user("1", "child", created_at_ms + 1),
+        ]
+    };
+    append(&readable_sub_path, &subagent_entries("readable-sub-1", 20));
+    append(&blocked_sub_path, &subagent_entries("blocked-sub-1", 30));
+
+    {
+        let shared = ready(root).unwrap();
+        let mut ix = shared.lock().unwrap();
+        ix.update(&main_path, Some("/writer-override")).unwrap();
+        ix.set_checkpoint(&main_path, &checkpoint(&main_path)).unwrap();
+        ix.conn.execute("UPDATE sessions SET git_branch = 'feat/keep' WHERE session_id = 'main-1'", []).unwrap();
+        ix.conn
+            .execute("UPDATE sessions SET kind = 'main' WHERE session_id IN ('readable-sub-1', 'blocked-sub-1')", [])
+            .unwrap();
+        ix.conn.execute("DELETE FROM kv WHERE k = 'classification_version'", []).unwrap();
+    }
+    close_idle(root).unwrap();
+
+    // Simulate a transient read error on `blocked-sub-1` without modifying its content or watermark.
+    std::fs::set_permissions(&blocked_sub_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let first_shared = ready(root).unwrap();
+    reconcile(&first_shared).unwrap();
+    {
+        let ix = first_shared.lock().unwrap();
+        assert_ne!(
+            super::schema::kv_get(&ix.conn, "classification_version").unwrap().as_deref(),
+            Some(super::CLASSIFICATION_VERSION),
+            "transient read failure must prevent marking classification migration complete"
+        );
+        let (all_rows, _) = ix.list(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap();
+        let readable = all_rows.iter().find(|r| r.session_id == "readable-sub-1").unwrap();
+        assert_eq!(readable.kind, "agent", "cleanly readable rows should still migrate");
+    }
+
+    // Recover readability with identical file watermark and retry via reconcile + query.
+    std::fs::set_permissions(&blocked_sub_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    reconcile(&first_shared).unwrap();
+    drop(first_shared);
+    let retried = ready(root).unwrap();
+    let ix = retried.lock().unwrap();
+    assert_eq!(
+        super::schema::kv_get(&ix.conn, "classification_version").unwrap().as_deref(),
+        Some(super::CLASSIFICATION_VERSION),
+        "clean retry should commit classification_version"
+    );
+    let (listed, _) = ix.list(&Query { kinds: Kinds::Sessions, archived: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(ids(&listed), ["main-1"], "retry must exclude recovered origin=subagent session");
+    assert_eq!(listed[0].cwd, "/writer-override", "writer-override cwd must survive migration retry");
+    assert_eq!(listed[0].git_branch.as_deref(), Some("feat/keep"), "git_branch must survive migration retry");
+    assert!(listed[0].verified_len.is_some(), "checkpoint metadata must survive migration retry");
+    drop(ix);
+    drop(retried);
+    close_idle(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn rebuild_preserves_unresolved_non_agent_without_marking_classification_complete() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = OwnedTempDir::new();
+    let root = dir.path();
+    let main_path = root.join("--w--/main.jsonl");
+    let blocked_sub_path = root.join("--w--/blocked-subagent.jsonl");
+    append(&main_path, &[header("main-1", "/w"), user("1", "hello", 10)]);
+    append(
+        &blocked_sub_path,
+        &[
+            serde_json::json!({
+                "type": "session",
+                "version": crate::CURRENT_VERSION,
+                "session_id": "blocked-sub-1",
+                "origin": "subagent",
+                "cwd": "/w",
+                "created_at_ms": 20,
+            }),
+            user("1", "child", 21),
+        ],
+    );
+
+    let orig_seq: i64;
+    {
+        let shared = ready(root).unwrap();
+        let mut ix = shared.lock().unwrap();
+        ix.update(&main_path, Some("/writer-override")).unwrap();
+        ix.set_checkpoint(&main_path, &checkpoint(&main_path)).unwrap();
+        ix.conn.execute("UPDATE sessions SET git_branch = 'feat/keep' WHERE session_id = 'main-1'", []).unwrap();
+        ix.conn.execute("UPDATE sessions SET kind = 'main' WHERE session_id = 'blocked-sub-1'", []).unwrap();
+        ix.conn.execute("DELETE FROM kv WHERE k = 'classification_version'", []).unwrap();
+        orig_seq = ix.conn.query_row("SELECT seq FROM sessions WHERE session_id = 'main-1'", [], |r| r.get(0)).unwrap();
+    }
+    close_idle(root).unwrap();
+
+    // Step 1: Legacy subagent file is temporarily unreadable when Mare opens and rebuilds the index.
+    std::fs::set_permissions(&blocked_sub_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    {
+        let shared = ready(root).unwrap();
+        let mut ix = shared.lock().unwrap();
+        ix.rebuild().unwrap();
+        assert_ne!(
+            super::schema::kv_get(&ix.conn, "classification_version").unwrap().as_deref(),
+            Some(super::CLASSIFICATION_VERSION),
+            "rebuild preserving an unresolved non-agent row must not mark classification complete"
+        );
+    }
+
+    // Step 2: Recover readability without modifying file content/watermark, then re-query.
+    std::fs::set_permissions(&blocked_sub_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let retried = ready(root).unwrap();
+    reconcile(&retried).unwrap();
+    let ix = retried.lock().unwrap();
+    assert_eq!(
+        super::schema::kv_get(&ix.conn, "classification_version").unwrap().as_deref(),
+        Some(super::CLASSIFICATION_VERSION),
+        "retry after rebuild should complete classification migration"
+    );
+    let (listed, _) = ix.list(&Query { kinds: Kinds::Sessions, archived: Some(false), ..Default::default() }).unwrap();
+    assert_eq!(ids(&listed), ["main-1"], "query after rebuild+recovery must exclude origin=subagent");
+    assert_eq!(listed[0].seq, orig_seq, "seq must survive rebuild+migration");
+    assert_eq!(listed[0].cwd, "/writer-override", "writer-override cwd must survive rebuild+migration");
+    assert_eq!(listed[0].git_branch.as_deref(), Some("feat/keep"), "git_branch must survive rebuild+migration");
+    assert!(listed[0].verified_len.is_some(), "checkpoint metadata must survive rebuild+migration");
+    let (all_rows, _) = ix.list(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap();
+    let sub = all_rows.iter().find(|r| r.session_id == "blocked-sub-1").unwrap();
+    assert_eq!(sub.kind, "agent");
+    drop(ix);
+    drop(retried);
+    close_idle(root).unwrap();
+}

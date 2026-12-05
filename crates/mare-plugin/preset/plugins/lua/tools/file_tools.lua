@@ -4,6 +4,9 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 	local tools = D.registry.tools
+	local function result_codes()
+		return require("tools.result_codes")
+	end
 	local function abs(p)
 		return D.file_guard.abs(p)
 	end
@@ -24,6 +27,21 @@ return function(D)
 	end
 	local function commit(...)
 		return D.file_guard.commit(...)
+	end
+	local function list_dir_checked(dir_path, display_path)
+		local ok, entries, err = pcall(mare.fs.list, dir_path, {
+			strict = true,
+			filter_denied = true,
+		})
+		if not ok or not entries then
+			local reason = ok and err or entries or "unknown error"
+			return nil,
+				{
+					content = ("Cannot list directory %s: %s"):format(display_path, tostring(reason)),
+					is_error = true,
+				}
+		end
+		return entries, nil
 	end
 
 	local function preview_read(path)
@@ -54,6 +72,7 @@ return function(D)
 	end
 
 	local function edit_result_display(path, old, new, extra)
+		---@type mare.UiDiffOpts
 		local node = { old = mare.projection.project(old or ""), new = mare.projection.project(new), path = path }
 		if type(extra) == "table" then
 			if extra.full_path ~= nil then
@@ -147,11 +166,15 @@ return function(D)
 			local st = mare.fs.stat(path)
 			if not st then
 				record(path, { kind = "absent" }) -- a later write may create it
-				error("File not found: " .. a.path)
+				error("File not found: " .. a.path, 0)
 			end
 			if st.kind == "dir" then
+				local entries, err_res = list_dir_checked(path, a.path)
+				if not entries then
+					return err_res
+				end
 				local names = {}
-				for _, e in ipairs(mare.fs.list(path) or {}) do
+				for _, e in ipairs(entries) do
 					names[#names + 1] = e.name .. (e.kind == "dir" and "/" or "")
 				end
 				return { content = table.concat(names, "\n") }
@@ -187,7 +210,7 @@ return function(D)
 						sn.size
 					),
 					is_error = true,
-					error_code = "binary_file",
+					error_code = result_codes().BINARY_FILE,
 				}
 			end
 			local offset = a.offset or 1
@@ -197,22 +220,38 @@ return function(D)
 					a.path
 				),
 				is_error = true,
-				error_code = "not_text",
+				error_code = result_codes().NOT_TEXT,
 			}
 			local sel, total
+			local streamed_truncated = false
+			local truncated_line_set = {}
 			if (st.size or 0) >= cfg.read_stream_min_bytes then
-				-- large file: stream it, keep only the window
-				local w, werr = mare.fs.read_window(path, { offset = offset, limit = limit })
+				-- large file: stream it, keep only the bounded window
+				local w, werr, wkind = mare.fs.read_window(path, {
+					offset = offset,
+					limit = limit,
+					max_line_bytes = cfg.read_max_line_bytes,
+					max_output_bytes = MAX_BYTES,
+				})
 				if not w then
-					if string.find(tostring(werr), "(not_text)", 1, true) then
+					if wkind == "not_text" then
 						return not_text
 					end
 					error(werr, 0)
 				end
 				record(path, { kind = "present", size = w.size, mtime = st.mtime, hash = w.hash })
 				sel, total = w.lines, w.total
+				streamed_truncated = w.truncated == true
+				if type(w.truncated_lines) == "table" then
+					for _, idx in ipairs(w.truncated_lines) do
+						truncated_line_set[idx] = true
+					end
+				end
 			else
-				local data = assert(mare.fs.read(path, { max_bytes = cfg.read_stream_min_bytes }))
+				local data, rerr = mare.fs.read(path, { max_bytes = cfg.read_stream_min_bytes })
+				if not data then
+					error(rerr or ("Failed to read file: " .. a.path), 0)
+				end
 				if not mare.text.is_utf8(data) then
 					return not_text
 				end
@@ -223,7 +262,7 @@ return function(D)
 			local MAX_LINE_BYTES = cfg.read_max_line_bytes
 			for i = 1, #sel do
 				local line = sel[i]
-				if #line > MAX_LINE_BYTES then
+				if truncated_line_set[i] or #line > MAX_LINE_BYTES then
 					sel[i] = mare.text.cut(line, MAX_LINE_BYTES)
 						.. " ... [line truncated at "
 						.. MAX_LINE_BYTES
@@ -235,8 +274,20 @@ return function(D)
 			local cut, info = mare.text.truncate(body, { max_lines = limit, max_bytes = MAX_BYTES, keep = "head" })
 			local last = math.min(total, offset + limit - 1)
 			if info.truncated then
-				body = string.gsub(cut, "\n%[… %d+ lines omitted …%]$", "")
-				last = offset + info.shown_lines - 1
+				if info.shown_lines > 0 then
+					body = string.gsub(cut, "\n%[… %d+ lines omitted …%]$", "")
+					last = offset + info.shown_lines - 1
+				else
+					body = ("[line %d omitted: exceeds %d-byte budget]"):format(offset, MAX_BYTES)
+					last = math.min(total, offset)
+				end
+			elseif streamed_truncated then
+				if #sel > 0 then
+					last = offset + #sel - 1
+				else
+					body = ("[line %d omitted: exceeds %d-byte budget]"):format(offset, MAX_BYTES)
+					last = math.min(total, offset)
+				end
 			end
 			if last < total then
 				body = body
@@ -286,12 +337,12 @@ return function(D)
 			return tools.with_file_lock(tools, ctx, { path }, function()
 				local cur, gerr = guard(path, "write", "write")
 				if not cur then
-					return { content = gerr, is_error = true, error_code = "fs_guard" }
+					return { content = gerr, is_error = true, error_code = result_codes().FS_GUARD }
 				end
 				local old = cur.data
 				local ok, werr = commit(path, a.content, cur, "write")
 				if not ok then
-					return { content = werr, is_error = true, error_code = "fs_guard" }
+					return { content = werr, is_error = true, error_code = result_codes().FS_GUARD }
 				end
 				local lines = #mare.text.split_lines(a.content)
 				-- a new file: its content is the call's own `content` argument, stored once; old
@@ -393,17 +444,19 @@ return function(D)
 			return tools.with_file_lock(tools, ctx, { path }, function()
 				local cur, gerr = guard(path, "edit", "edit")
 				if not cur then
-					return { content = gerr, is_error = true, error_code = "fs_guard" }
+					return { content = gerr, is_error = true, error_code = result_codes().FS_GUARD }
 				end
 				local old = cur.data
 				local new, e = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
 				if not new then
 					local msg = tostring(e)
+					local codes = result_codes()
 					return {
 						content = msg,
 						is_error = true,
 						-- distinguish "several matches" from "not found"
-						error_code = string.find(msg, "^ambiguous_edit") and "ambiguous_edit" or "edit_not_found",
+						error_code = string.find(msg, "^ambiguous_edit") and codes.AMBIGUOUS_EDIT
+							or codes.EDIT_NOT_FOUND,
 					}
 				end
 				-- an edit that leaves the bytes unchanged is a mistake, not a success
@@ -415,7 +468,7 @@ return function(D)
 				end
 				local ok, werr = commit(path, new, cur, "edit")
 				if not ok then
-					return { content = werr, is_error = true, error_code = "fs_guard" }
+					return { content = werr, is_error = true, error_code = result_codes().FS_GUARD }
 				end
 				local details, add, del = stored_change(path, old, new)
 				local out = ("Edited %s (+%d -%d)"):format(rel(path), add, del)
@@ -475,9 +528,13 @@ return function(D)
 				if st.kind ~= "dir" then
 					return { content = "Not a directory: " .. (a.path or "."), is_error = true }
 				end
+				local entries, err_res = list_dir_checked(dir, a.path or ".")
+				if not entries then
+					return err_res
+				end
 				local limit = a.limit or cfg.ls_limit
 				local out, n = {}, 0
-				for _, e in ipairs(mare.fs.list(dir) or {}) do
+				for _, e in ipairs(entries) do
 					n = n + 1
 					if n <= limit then
 						out[#out + 1] = e.name .. (e.kind == "dir" and "/" or "")

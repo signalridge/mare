@@ -408,8 +408,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
     .await;
 }
 
-/// Ported from reference implementation and
-/// `packages/acp/acp/tests/edges.spec.ts:120` (missing capability / invalid payloads fail closed).
+/// Missing capability and invalid payloads fail closed.
 #[tokio::test]
 async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
     local(async {
@@ -469,9 +468,8 @@ async fn rpc_custom_message_capabilities_and_invalid_inputs_fail_closed() {
     .await;
 }
 
-/// Ported from reference implementation and
-/// `packages/acp/acp/tests/edges.spec.ts:120` (explicit false capabilities & malformed
-/// `message.render`/`entry.render` results must neither silently pass nor hang later requests).
+/// Explicit false capabilities & malformed
+/// `message.render`/`entry.render` results must neither silently pass nor hang later requests.
 #[tokio::test]
 async fn rpc_malformed_render_callbacks_and_false_capabilities_fail_explicitly_without_hanging() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

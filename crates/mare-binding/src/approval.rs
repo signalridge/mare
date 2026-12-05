@@ -101,14 +101,18 @@ impl Drop for SnapshotLease {
 
 impl mlua::UserData for SnapshotLease {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method_mut("release", |_, this, ()| {
+        mare_shared::lua::reg::sync_method_mut(methods, "mare.ApprovalSnapshotLease", "release", |_, this, ()| {
             this.release();
             Ok(())
         });
-        methods.add_meta_method_mut(mlua::MetaMethod::Close, |_, this, _err: Option<mlua::Value>| {
-            this.release();
-            Ok(())
-        });
+        mare_shared::lua::reg::meta_method_mut(
+            methods,
+            mlua::MetaMethod::Close,
+            |_, this, _err: Option<mlua::Value>| {
+                this.release();
+                Ok(())
+            },
+        );
     }
 }
 
@@ -202,7 +206,7 @@ impl Snapshot {
 }
 
 /// Join a structured direct `argv` array into a display string without losing argument boundaries,
-/// matching Codex `codex-rs/tui/src/chatwidget/tool_requests.rs:48-56` (`shlex::try_join` first).
+/// Formats a shell/exec command for display (`shlex::try_join` first).
 pub fn format_argv(argv: &[String]) -> Option<String> {
     if argv.is_empty() {
         return None;
@@ -297,7 +301,7 @@ pub fn issue(lua: &Lua, binding: Binding, arguments: J, decision: &str) -> Strin
     }
     let mut bytes = [0u8; 32];
     rand::fill(&mut bytes[..]);
-    let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let token = hex::encode(bytes);
     let responses = lua.app_data_ref::<Responses>().expect("installed above");
     responses.0.lock().unwrap_or_else(|e| e.into_inner()).insert(
         token.clone(),
@@ -376,69 +380,71 @@ pub fn public_result(value: &J) -> J {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let approvals = lua.create_table()?;
-    approvals.set(
-        "public_result",
-        lua.create_function(|lua, full: Table| {
-            let call = full.get::<Option<Table>>("call")?;
-            let call_id = call.as_ref().and_then(|call| call.get::<Option<String>>("tool_call_id").ok().flatten());
-            let mut data = serde_json::json!({"call":{"tool_call_id":call_id,
-            "name":call.as_ref().and_then(|call|call.get::<Option<String>>("name").ok().flatten())}});
-            for field in ["decision", "source", "outcome", "scope"] {
-                if let Some(value) = full.get::<Option<String>>(field)? {
-                    data[field] = value.into();
-                }
+    mare_shared::lua::reg::set_sync_fn(lua, &approvals, "mare.approvals", "public_result", |lua, full: Table| {
+        let call = full.get::<Option<Table>>("call")?;
+        let call_id = call.as_ref().and_then(|call| call.get::<Option<String>>("tool_call_id").ok().flatten());
+        let mut data = serde_json::json!({"call":{"tool_call_id":call_id,
+        "name":call.as_ref().and_then(|call|call.get::<Option<String>>("name").ok().flatten())}});
+        for field in ["decision", "source", "outcome", "scope"] {
+            if let Some(value) = full.get::<Option<String>>(field)? {
+                data[field] = value.into();
             }
-            if let Some(id) = full.get::<Option<u64>>("child_approval_id")? {
-                data["child_approval_id"] = id.into();
-            }
-            mare_shared::lua::json_to_lua(lua, &public_result(&data))
-        })?,
-    )?;
+        }
+        if let Some(id) = full.get::<Option<u64>>("child_approval_id")? {
+            data["child_approval_id"] = id.into();
+        }
+        mare_shared::lua::json_to_lua(lua, &public_result(&data))
+    })?;
 
-    approvals.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &approvals,
+        "mare.approvals",
         "check_human",
-        lua.create_function(
-            |lua, (token, binding, arguments, decision): (Option<String>, Table, mlua::Value, String)| {
-                let arguments =
-                    if arguments.is_nil() { J::Null } else { mare_shared::lua::strict_lua_to_json(lua, arguments)? };
-                Ok(check(lua, token, &Binding::from_lua(lua, binding)?, Some(&arguments), Some(&decision)))
-            },
-        )?,
+        |lua, (token, binding, arguments, decision): (Option<String>, Table, mlua::Value, String)| {
+            let arguments =
+                if arguments.is_nil() { J::Null } else { mare_shared::lua::strict_lua_to_json(lua, arguments)? };
+            Ok(check(lua, token, &Binding::from_lua(lua, binding)?, Some(&arguments), Some(&decision)))
+        },
     )?;
-    approvals.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &approvals,
+        "mare.approvals",
         "consume_human",
-        lua.create_function(
-            |lua,
-             (token, binding, arguments, revision, decision): (
-                Option<String>,
-                Table,
-                mlua::Value,
-                Option<u64>,
-                String,
-            )| {
-                let arguments =
-                    if arguments.is_nil() { J::Null } else { mare_shared::lua::strict_lua_to_json(lua, arguments)? };
-                let binding = Binding::from_lua(lua, binding)?;
-                let Some(approved) = consume(lua, token, &binding, Some(&arguments)) else {
-                    return Ok((false, None));
-                };
-                if !approved.allows() || approved.decision != decision {
-                    return Ok((false, None));
-                }
-                let authorization = revision
-                    .map(|revision| crate::projection::authorize(lua, approved.arguments, revision, &binding.snapshot))
-                    .transpose()?;
-                Ok((true, authorization))
-            },
-        )?,
+        |lua,
+         (token, binding, arguments, revision, decision): (
+            Option<String>,
+            Table,
+            mlua::Value,
+            Option<u64>,
+            String,
+        )| {
+            let arguments =
+                if arguments.is_nil() { J::Null } else { mare_shared::lua::strict_lua_to_json(lua, arguments)? };
+            let binding = Binding::from_lua(lua, binding)?;
+            let Some(approved) = consume(lua, token, &binding, Some(&arguments)) else {
+                return Ok((false, None));
+            };
+            if !approved.allows() || approved.decision != decision {
+                return Ok((false, None));
+            }
+            let authorization = revision
+                .map(|revision| crate::projection::authorize(lua, approved.arguments, revision, &binding.snapshot))
+                .transpose()?;
+            Ok((true, authorization))
+        },
     )?;
-    approvals.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &approvals,
+        "mare.approvals",
         "register_snapshot",
-        lua.create_function(|lua, (binding, action): (Table, Table)| {
+        |lua, (binding, action): (Table, Table)| {
             let binding = Binding::from_lua(lua, binding)?;
             let snapshot = Snapshot::from_action_lua(lua, action)?;
             register_snapshot(lua, binding, snapshot)
-        })?,
+        },
     )?;
     mare.set("approvals", approvals)
 }

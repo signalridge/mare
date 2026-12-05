@@ -155,7 +155,7 @@ impl Drop for RegistryLock {
 
 fn entry(path: &Path) -> Result<PathBuf, String> {
     let digest = Sha256::digest(path.as_os_str().as_bytes());
-    Ok(registry()?.join(digest.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    Ok(registry()?.join(hex::encode(digest)))
 }
 
 type TargetId = (u64, u64, String);

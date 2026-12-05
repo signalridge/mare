@@ -59,63 +59,66 @@ impl Host {
         let lua = self.lua();
         let k = self.kernel.clone();
         let hook_waits = self.waits.clone();
-        let hook = lua.create_async_function(move |_, (phase, info, interaction): (String, Value, Value)| {
-            let k = k.clone();
-            let is_print = phase == "print";
-            let print_payload = if is_print {
-                info.as_string().and_then(|s| s.to_str().ok().map(|v| ui_print_payload(&v)))
-            } else {
-                None
-            };
-            let emit_phase = if phase == "end_emit" { "end" } else { phase.as_str() };
-            if !is_print {
-                if phase == "start" {
-                    hook_waits.open.set(hook_waits.open.get() + 1);
-                    hook_waits.started.set(hook_waits.started.get() + 1);
-                } else if phase == "end" {
-                    hook_waits.open.set(hook_waits.open.get().saturating_sub(1));
-                    if hook_waits.open.get() == 0 {
-                        hook_waits.idle.notify_waiters();
-                    }
-                }
-                if let Value::Table(ref it) = interaction
-                    && it.get::<Option<String>>("session_id").ok().flatten().is_none()
-                    && let Some(sid) = active_session_id(&k)
-                {
-                    let _ = it.set("session_id", sid);
-                }
-            }
-            let is_start = emit_phase == "start";
-            async move {
-                if is_print {
-                    if let Some(payload) = print_payload {
-                        k.emit_json("ui/print", payload).await;
-                    }
-                    return Ok(());
-                }
-                let wait_args = MultiValue::from_vec(vec![info]);
-                if is_start {
-                    k.emit("ui/wait-started", wait_args).await;
+        let hook = mare_shared::lua::reg::internal_async_fn(
+            lua,
+            move |_, (phase, info, interaction): (String, Value, Value)| {
+                let k = k.clone();
+                let is_print = phase == "print";
+                let print_payload = if is_print {
+                    info.as_string().and_then(|s| s.to_str().ok().map(|v| ui_print_payload(&v)))
                 } else {
-                    k.emit("ui/wait-completed", wait_args).await;
-                }
-                if matches!(interaction, Value::Table(_)) {
-                    let args = MultiValue::from_vec(vec![interaction]);
-                    if is_start {
-                        k.emit("interaction/requested", args).await;
-                    } else {
-                        k.emit("interaction/resolved", args).await;
+                    None
+                };
+                let emit_phase = if phase == "end_emit" { "end" } else { phase.as_str() };
+                if !is_print {
+                    if phase == "start" {
+                        hook_waits.open.set(hook_waits.open.get() + 1);
+                        hook_waits.started.set(hook_waits.started.get() + 1);
+                    } else if phase == "end" {
+                        hook_waits.open.set(hook_waits.open.get().saturating_sub(1));
+                        if hook_waits.open.get() == 0 {
+                            hook_waits.idle.notify_waiters();
+                        }
+                    }
+                    if let Value::Table(ref it) = interaction
+                        && it.get::<Option<String>>("session_id").ok().flatten().is_none()
+                        && let Some(sid) = active_session_id(&k)
+                    {
+                        let _ = it.set("session_id", sid);
                     }
                 }
-                Ok(())
-            }
-        })?;
+                let is_start = emit_phase == "start";
+                async move {
+                    if is_print {
+                        if let Some(payload) = print_payload {
+                            k.emit_json("ui/print", payload).await;
+                        }
+                        return Ok(());
+                    }
+                    let wait_args = MultiValue::from_vec(vec![info]);
+                    if is_start {
+                        k.emit("ui/wait-started", wait_args).await;
+                    } else {
+                        k.emit("ui/wait-completed", wait_args).await;
+                    }
+                    if matches!(interaction, Value::Table(_)) {
+                        let args = MultiValue::from_vec(vec![interaction]);
+                        if is_start {
+                            k.emit("interaction/requested", args).await;
+                        } else {
+                            k.emit("interaction/resolved", args).await;
+                        }
+                    }
+                    Ok(())
+                }
+            },
+        )?;
         mare_shared::lua::core::ui::set_wait_hook(lua, hook)?;
         // Synchronous counter release for Lua `__close` (which cannot yield when a coroutine is
         // dropped): `UiWaits::until_idle()` sees `open == 0` immediately even if `ui/wait-end`
         // event dispatch is spawned separately.
         let close_waits = self.waits.clone();
-        let close = lua.create_function(move |_, ()| {
+        let close = mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
             close_waits.open.set(close_waits.open.get().saturating_sub(1));
             if close_waits.open.get() == 0 {
                 close_waits.idle.notify_waiters();

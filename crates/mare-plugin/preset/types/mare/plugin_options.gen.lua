@@ -3,7 +3,7 @@
 -- Do not edit by hand.
 
 --- Options for built-in plugin `agent` (`mare.plugin("agent", { ... })`).
----@class mare.PluginOpts.Agent
+---@class (exact) mare.PluginOpts.Agent
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field max_image_wire_bytes? integer Maximum estimated inline image bytes before offloading older images.
 ---@field max_overflow_compactions? integer Consecutive context overflow, compact, retry rounds.
@@ -14,20 +14,20 @@
 ---@field request_retry_max_ms? integer Largest backoff of a request retry.
 
 --- Options for built-in plugin `agents` (`mare.plugin("agents", { ... })`).
----@class mare.PluginOpts.Agents
+---@class (exact) mare.PluginOpts.Agents
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field preview_min_width? integer The preview pane shows from this terminal width (side by side).
 ---@field refresh_ms? integer The open list refreshes in place this often (only when it changed).
 ---@field split? { min?: integer, ratio?: number } The list's share of the wide screen (mare.ui.select).
 
 --- Options for built-in plugin `approval-review-model` (`mare.plugin("approval-review-model", { ... })`).
----@class mare.PluginOpts.ApprovalReviewModel
+---@class (exact) mare.PluginOpts.ApprovalReviewModel
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field model? string Model ref used to review approvals.
 ---@field name? string Name the reviewer registers under.
 
 --- Options for built-in plugin `approvals` (`mare.plugin("approvals", { ... })`).
----@class mare.PluginOpts.Approvals
+---@class (exact) mare.PluginOpts.Approvals
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field fallback? boolean Fall back to asking the user when the automatic reviewer fails.
 ---@field policy? "ask"|"never"|"untrusted"|{ categories?: table<string, boolean>, mode?: "granular" } Approval policy: ask, never, untrusted, or a granular table. (env: MARE_APPROVAL_POLICY)
@@ -36,7 +36,7 @@
 ---@field reviewer? string Name of the approval reviewer; "user" asks the user.
 
 --- Options for built-in plugin `cells` (`mare.plugin("cells", { ... })`).
----@class mare.PluginOpts.Cells
+---@class (exact) mare.PluginOpts.Cells
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field execution_mode? "per-call"|"persistent-in-memory"|"vm-script" How script VMs are reused between calls.
 ---@field grace_ms? integer Grace period of a script run in milliseconds.
@@ -53,12 +53,12 @@
 ---@field timeout_ms? integer Script timeout in milliseconds.
 
 --- Options for built-in plugin `changes` (`mare.plugin("changes", { ... })`).
----@class mare.PluginOpts.Changes
+---@class (exact) mare.PluginOpts.Changes
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field cap_bytes? integer Cap for stored backups; the oldest turns' backups are trimmed first.
 
 --- Options for built-in plugin `compact` (`mare.plugin("compact", { ... })`).
----@class mare.PluginOpts.Compact
+---@class (exact) mare.PluginOpts.Compact
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field auto? boolean Compact automatically when the threshold is reached.
 ---@field failure_backoff_max_ms? integer Largest backoff after repeated failures.
@@ -83,7 +83,7 @@
 ---@field threshold_tokens? number Explicit trigger as a token count.
 
 --- Options for built-in plugin `context` (`mare.plugin("context", { ... })`).
----@class mare.PluginOpts.Context
+---@class (exact) mare.PluginOpts.Context
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field append? string Extra text appended to the system prompt (with APPEND_SYSTEM.md).
 ---@field files? string[] Project instruction file names; per directory the first existing one wins.
@@ -96,12 +96,12 @@
 ---@field system? string The whole system prompt, verbatim, like SYSTEM.md; no default section is sent.
 
 --- Options for built-in plugin `copy` (`mare.plugin("copy", { ... })`).
----@class mare.PluginOpts.Copy
+---@class (exact) mare.PluginOpts.Copy
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field always_full? boolean Always copy the full text.
 
 --- Options for built-in plugin `file-ref` (`mare.plugin("file-ref", { ... })`).
----@class mare.PluginOpts.FileRef
+---@class (exact) mare.PluginOpts.FileRef
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field limit? integer Completion items.
 ---@field max_bytes? integer Byte cap per referenced file.
@@ -109,7 +109,7 @@
 ---@field refresh_ms? integer The file index checks for changes at most this often.
 
 --- Options for built-in plugin `images` (`mare.plugin("images", { ... })`).
----@class mare.PluginOpts.Images
+---@class (exact) mare.PluginOpts.Images
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field max_cols? integer Widest an image may be drawn, in cells.
 ---@field max_rows? integer Tallest an image may be drawn, in cells.
@@ -118,7 +118,7 @@
 ---@field user? boolean Show images pasted / attached to a prompt.
 
 --- Options for built-in plugin `jobs` (`mare.plugin("jobs", { ... })`).
----@class mare.PluginOpts.Jobs
+---@class (exact) mare.PluginOpts.Jobs
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field batch_ms? integer Jobs finishing within this window share one notification.
 ---@field buffer_bytes? integer Ring buffer per job.
@@ -135,7 +135,7 @@
 ---@field widget? boolean Running-jobs line above the input box.
 
 --- Options for built-in plugin `llm` (`mare.plugin("llm", { ... })`).
----@class mare.PluginOpts.Llm
+---@class (exact) mare.PluginOpts.Llm
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field catalog_open_refresh_ms? integer Opening /model refreshes the configured providers' lists older than this.
 ---@field catalog_refresh_ms? integer Age after which a provider's cached model list is refreshed in the background.
@@ -152,12 +152,12 @@
 ---@field stream_idle_timeout_ms? integer No bytes at all for this long (heartbeats count) is a transport error.
 
 --- Options for built-in plugin `lua-console` (`mare.plugin("lua-console", { ... })`).
----@class mare.PluginOpts.LuaConsole
+---@class (exact) mare.PluginOpts.LuaConsole
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field history_max? integer Most history entries kept.
 
 --- Options for built-in plugin `mcp` (`mare.plugin("mcp", { ... })`).
----@class mare.PluginOpts.Mcp
+---@class (exact) mare.PluginOpts.Mcp
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field call_timeout_ms? integer One tools/call (progress notifications reset it).
 ---@field files? boolean Read mcp.json / .mcp.json / .mare/mcp.json / $MARE_MCP_CONFIG.
@@ -167,7 +167,7 @@
 ---@field tier? string Default exposure tier for servers without their own.
 
 --- Options for built-in plugin `notify` (`mare.plugin("notify", { ... })`).
----@class mare.PluginOpts.Notify
+---@class (exact) mare.PluginOpts.Notify
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field bell? boolean Also ring the bell after the OSC notification.
 ---@field cmd? string|table Program (string) or argv list run with the event as JSON on stdin.
@@ -180,13 +180,12 @@
 ---@field protocol? string Notification protocol; "bel" is just the bell, "native" a desktop notification.
 
 --- Options for built-in plugin `onboarding` (`mare.plugin("onboarding", { ... })`).
----@class mare.PluginOpts.Onboarding
----@field enabled? boolean Enable or disable this plugin.
+---@class (exact) mare.PluginOpts.Onboarding
 ---@field enabled? boolean Offer the guided first-run login when no credentials exist.
 ---@field plugins? boolean Offer optional plugins on first open.
 
 --- Options for built-in plugin `permissions` (`mare.plugin("permissions", { ... })`).
----@class mare.PluginOpts.Permissions
+---@class (exact) mare.PluginOpts.Permissions
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field accept_partial? string[] Sandbox dimensions accepted as unenforced when the platform backend cannot provide them.
 ---@field dangerous? { disable?: string[], enabled?: boolean, rules?: any[] } Dangerous-command detection: a hit asks even in full-access and is denied headless.
@@ -205,12 +204,12 @@
 ---@field writable? string[] Extra writable roots for the `auto` preset.
 
 --- Options for built-in plugin `plugins` (`mare.plugin("plugins", { ... })`).
----@class mare.PluginOpts.Plugins
+---@class (exact) mare.PluginOpts.Plugins
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field watch_ms? integer Poll interval of the package watcher.
 
 --- Options for built-in plugin `provider-anthropic` (`mare.plugin("provider-anthropic", { ... })`).
----@class mare.PluginOpts.ProviderAnthropic
+---@class (exact) mare.PluginOpts.ProviderAnthropic
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field answer_headroom? integer Room kept for the answer next to the reasoning budget.
 ---@field base_url? string API endpoint root.
@@ -222,27 +221,27 @@
 ---@field transport? string "auto", "http" or a transport plugin's name (`provider/transport`).
 
 --- Options for built-in plugin `provider-faux` (`mare.plugin("provider-faux", { ... })`).
----@class mare.PluginOpts.ProviderFaux
+---@class (exact) mare.PluginOpts.ProviderFaux
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field script? string Scripted replies.
 ---@field script_json? string Scripted replies as JSON.
 
 --- Options for built-in plugin `provider-google` (`mare.plugin("provider-google", { ... })`).
----@class mare.PluginOpts.ProviderGoogle
+---@class (exact) mare.PluginOpts.ProviderGoogle
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field base_url? string API endpoint root.
 ---@field headers? table<string, any> Extra request headers.
 ---@field transport? string "auto", "http" or a transport plugin's name (`provider/transport`).
 
 --- Options for built-in plugin `provider-openai` (`mare.plugin("provider-openai", { ... })`).
----@class mare.PluginOpts.ProviderOpenai
+---@class (exact) mare.PluginOpts.ProviderOpenai
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field auth_base_url? string Auth endpoint root.
 ---@field base_url? string API-key endpoint override (default https://api.openai.com/v1).
 ---@field cache_retention? "none"|"short"|"long" Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).
 ---@field callback_ports? integer[] Local ports tried for the browser login callback (default 1455, 1457).
 ---@field codex_base_url? string ChatGPT (Codex) endpoint root.
----@field compact_timeout_ms? integer Timeout for /responses/compact requests (ms).
+---@field compact_timeout_ms? integer Timeout for /responses/compact requests in ms (default 300000).
 ---@field device_code_timeout_ms? integer How long the device-code login waits (default 15 minutes).
 ---@field headers? table<string, any> Extra request headers, merged over the computed ones (e.g. a proxy's auth header).
 ---@field originator? string Originator reported to the API.
@@ -256,14 +255,14 @@
 ---@field websocket_connect_timeout_ms? integer WebSocket connect timeout.
 
 --- Options for built-in plugin `provider-openai-compat` (`mare.plugin("provider-openai-compat", { ... })`).
----@class mare.PluginOpts.ProviderOpenaiCompat
+---@class (exact) mare.PluginOpts.ProviderOpenaiCompat
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field cache_retention? "none"|"short"|"long" Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).
 ---@field headers? table<string, any> Extra request headers for every endpoint; per-endpoint `headers` win.
 ---@field transport? string "auto", "http" or a transport plugin's name (`provider/transport`).
 
 --- Options for built-in plugin `provider-opencode-go` (`mare.plugin("provider-opencode-go", { ... })`).
----@class mare.PluginOpts.ProviderOpencodeGo
+---@class (exact) mare.PluginOpts.ProviderOpencodeGo
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field base_url? string The gateway root; each route's address is base_url .. path.
 ---@field cache_retention? "none"|"short"|"long" Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).
@@ -276,7 +275,7 @@
 ---@field supports_long_cache_retention? boolean Whether the provider supports long (1h / 24h / 12h) prompt cache retention.
 
 --- Options for built-in plugin `repeat-guard` (`mare.plugin("repeat-guard", { ... })`).
----@class mare.PluginOpts.RepeatGuard
+---@class (exact) mare.PluginOpts.RepeatGuard
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field arguments_preview_chars? integer Bounds the quoted arguments, never the detection.
 ---@field exclude? string[] Tool-name patterns (`*` wildcard) never guarded.
@@ -284,7 +283,7 @@
 ---@field thresholds? integer[] Repeat counts at which the guard steps in.
 
 --- Options for built-in plugin `review` (`mare.plugin("review", { ... })`).
----@class mare.PluginOpts.Review
+---@class (exact) mare.PluginOpts.Review
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field collapse_lines? integer Diffs longer than this many lines start collapsed.
 ---@field prompt_diff_bytes? integer /review: the diff in the reviewer's prompt is cut at this many bytes.
@@ -294,9 +293,11 @@
 ---@field untracked_files? integer Most untracked files included.
 
 --- Options for built-in plugin `session` (`mare.plugin("session", { ... })`).
----@class mare.PluginOpts.Session
+---@class (exact) mare.PluginOpts.Session
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field branch_summary? boolean Summarize the branch left behind when switching branches.
+---@field compress_after_days? integer Compress inactive session logs untouched for at least this many days.
+---@field compress_cold_logs? boolean Compress inactive session logs to .jsonl.gz in the background without deleting data.
 ---@field picker_looks? table<string, any> Looks to add or replace, by name.
 ---@field picker_segments? table<string, any> Custom picker segments by name.
 ---@field picker_split? table<string, any> The list's share of a wide picker next to its preview.
@@ -305,7 +306,7 @@
 ---@field transcript_poll_ms? integer Live refresh of an open sub-session transcript.
 
 --- Options for built-in plugin `shell-mode` (`mare.plugin("shell-mode", { ... })`).
----@class mare.PluginOpts.ShellMode
+---@class (exact) mare.PluginOpts.ShellMode
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field context_max_bytes? integer Bytes of output the model sees (middle-truncated beyond this).
 ---@field context_max_lines? integer Lines of output the model sees (middle-truncated beyond this).
@@ -315,14 +316,14 @@
 ---@field timeout_ms? integer Timeout of a `!cmd` command.
 
 --- Options for built-in plugin `spill` (`mare.plugin("spill", { ... })`).
----@class mare.PluginOpts.Spill
+---@class (exact) mare.PluginOpts.Spill
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field backend? string Name of the spill store backend.
 ---@field cleanup_period_days? integer Days stored spills are kept.
 ---@field root? string Directory of the local spill store.
 
 --- Options for built-in plugin `status` (`mare.plugin("status", { ... })`).
----@class mare.PluginOpts.Status
+---@class (exact) mare.PluginOpts.Status
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field exit_timeout_ms? integer How long shutdown waits for `exit` hooks in total.
 ---@field message_max? integer Message length cap.
@@ -332,7 +333,7 @@
 ---@field title_format? string Terminal title; %s = "working: …" / "waiting: …" / project name.
 
 --- Options for built-in plugin `statusline` (`mare.plugin("statusline", { ... })`).
----@class mare.PluginOpts.Statusline
+---@class (exact) mare.PluginOpts.Statusline
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field changed_files? boolean Show `± N`: files `git status` reports changed (refreshed once per turn).
 ---@field command? string|table Command (string, run via the shell, or argv table) whose output joins the bar.
@@ -351,13 +352,20 @@
 ---@field pr_timeout_ms? integer Timeout of the pull request query.
 
 --- Options for built-in plugin `subagent` (`mare.plugin("subagent", { ... })`).
----@class mare.PluginOpts.Subagent
+---@class (exact) mare.PluginOpts.Subagent
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field extra_agent_dirs? string[] Additional agent definition directories; project-relative paths require trust.
 ---@field notify_inline_bytes? integer Completion notices include a sub-agent's output up to this size.
 
+--- Options for built-in plugin `tasks` (`mare.plugin("tasks", { ... })`).
+---@class (exact) mare.PluginOpts.Tasks
+---@field enabled? boolean Enable or disable this plugin.
+---@field dock_max_items? integer Maximum visible task rows in the below-editor dock before scrolling.
+---@field dock_max_ratio? number Maximum share of screen height the task dock may occupy before scrolling.
+---@field dock_redraw_ms? integer Leading/trailing redraw coalescing interval in ms for task progress updates.
+
 --- Options for built-in plugin `theme-default` (`mare.plugin("theme-default", { ... })`).
----@class mare.PluginOpts.ThemeDefault
+---@class (exact) mare.PluginOpts.ThemeDefault
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field blend_background? boolean Blend the palette with the terminal background.
 ---@field colors? table<string, any> Palette overrides by base (dark / light).
@@ -366,7 +374,7 @@
 ---@field ratios? table<string, any> Background blend ratios.
 
 --- Options for built-in plugin `tools` (`mare.plugin("tools", { ... })`).
----@class mare.PluginOpts.Tools
+---@class (exact) mare.PluginOpts.Tools
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field bash_max_timeout_ms? integer Largest bash timeout a call may ask for.
 ---@field bash_read_bytes? integer Most output a finished command returns from its job buffer.
@@ -389,13 +397,14 @@
 ---@field search_results? integer Default result count of tool_search.
 ---@field shell? string Path of the shell; default $SHELL (bash/zsh) or bash; Windows: Git Bash.
 ---@field shell_buffer_bytes? integer Output of one command the persistent shell keeps in memory.
+---@field shell_login? boolean Start Unix bash/zsh shells as login shells (`-lc`/`-l`); set false for non-login shells (`-c`).
 ---@field shell_session? string "persistent" (one shell per agent) or "fresh" (a new shell per call).
 ---@field stall_ms? integer A command silent this long is returned as "still running"; 0 = only the timeout.
 ---@field timeout_ms? integer Generic per-tool timeout.
 ---@field update_interval_ms? integer UI update throttle for running commands.
 
 --- Options for built-in plugin `ui` (`mare.plugin("ui", { ... })`).
----@class mare.PluginOpts.Ui
+---@class (exact) mare.PluginOpts.Ui
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field diff_fold_lines? integer|boolean Rows a compact diff keeps before folding the rest (false = show full diff).
 ---@field double_esc_ms? integer Esc Esc window (the /undo picker when idle).
@@ -406,8 +415,7 @@
 ---@field widget_reserved_rows? integer Rows kept free of widgets.
 
 --- Options for built-in plugin `update-check` (`mare.plugin("update-check", { ... })`).
----@class mare.PluginOpts.UpdateCheck
----@field enabled? boolean Enable or disable this plugin.
+---@class (exact) mare.PluginOpts.UpdateCheck
 ---@field enabled? boolean Check for a newer release.
 ---@field interval_hours? number Hours between checks.
 ---@field plugins? boolean Also check declared git plugins for updates.
@@ -415,7 +423,7 @@
 ---@field url? string Release API endpoint to query.
 
 --- Options for built-in plugin `web` (`mare.plugin("web", { ... })`).
----@class mare.PluginOpts.Web
+---@class (exact) mare.PluginOpts.Web
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field allowed_domains? string[] Native search: only these domains (exclusive with blocked_domains).
 ---@field blocked_domains? string[] Native search: never these domains (exclusive with allowed_domains).
@@ -436,7 +444,7 @@
 ---@field web_search? "disabled"|"cached"|"indexed"|"live" Web search mode.
 
 --- Options for built-in plugin `web-fetch-http` (`mare.plugin("web-fetch-http", { ... })`).
----@class mare.PluginOpts.WebFetchHttp
+---@class (exact) mare.PluginOpts.WebFetchHttp
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field max_html_depth? integer Maximum DOM nesting depth during conversion.
 ---@field max_html_nodes? integer Maximum DOM node count traversed during conversion.
@@ -450,7 +458,7 @@
 ---@field user_agent? string User-Agent header sent on fetch requests.
 
 --- Map of built-in plugin names to their typed option tables.
----@class mare.PluginConfigMap
+---@class (exact) mare.PluginConfigMap
 ---@field preset? "minimal" Built-in plugin preset.
 ---@field agent? mare.PluginOpts.Agent
 ---@field agents? mare.PluginOpts.Agents
@@ -485,6 +493,7 @@
 ---@field status? mare.PluginOpts.Status
 ---@field statusline? mare.PluginOpts.Statusline
 ---@field subagent? mare.PluginOpts.Subagent
+---@field tasks? mare.PluginOpts.Tasks
 ---@field ["theme-default"]? mare.PluginOpts.ThemeDefault
 ---@field tools? mare.PluginOpts.Tools
 ---@field ui? mare.PluginOpts.Ui

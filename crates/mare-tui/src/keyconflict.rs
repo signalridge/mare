@@ -87,24 +87,25 @@ pub fn append_config_entries(table: &mut Vec<Entry>, config: &serde_json::Value)
 
 /// The terminals (and multiplexers) mare is running inside, from the environment.
 pub fn terminal_id(var: &dyn Fn(&str) -> Option<String>) -> Vec<&'static str> {
-    let prog = var("TERM_PROGRAM").unwrap_or_default().to_ascii_lowercase();
+    let non_empty = |k: &str| var(k).is_some_and(|v| !v.is_empty());
+    let prog = var("TERM_PROGRAM").filter(|v| !v.is_empty()).unwrap_or_default().to_ascii_lowercase();
     let mut out = vec![];
-    if prog == "ghostty" || var("GHOSTTY_RESOURCES_DIR").is_some() {
+    if prog == "ghostty" || non_empty("GHOSTTY_RESOURCES_DIR") {
         out.push("ghostty");
     }
-    if var("WT_SESSION").is_some() {
+    if non_empty("WT_SESSION") {
         out.push("windows-terminal");
     }
     if prog == "vscode" {
         out.push("vscode");
     }
-    if var("KITTY_WINDOW_ID").is_some() {
+    if non_empty("KITTY_WINDOW_ID") {
         out.push("kitty");
     }
-    if var("TMUX").is_some() {
+    if mare_shared::ansi::is_tmux_env(var) {
         out.push("tmux");
     }
-    if var("STY").is_some() {
+    if mare_shared::ansi::is_screen_env(var) {
         out.push("screen");
     }
     out
@@ -203,5 +204,16 @@ mod tests {
             _ => None,
         };
         assert_eq!(terminal_id(&env), ["ghostty", "tmux"]);
+        let empty_tmux = |k: &str| match k {
+            "TERM_PROGRAM" => Some("ghostty".to_string()),
+            "TMUX" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(terminal_id(&empty_tmux), ["ghostty"]);
+        let pane_only = |k: &str| match k {
+            "TMUX_PANE" => Some("%0".to_string()),
+            _ => None,
+        };
+        assert_eq!(terminal_id(&pane_only), ["tmux"]);
     }
 }

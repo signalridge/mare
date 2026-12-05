@@ -402,8 +402,7 @@ async fn a_reconnecting_client_rebuilds_mid_stream_and_concurrent_writes() {
                 let lua = host.kernel.lua();
                 let sent = Arc::clone(&half_stream_sent);
                 let rel = Arc::clone(&release_stream);
-                let gate = lua
-                    .create_async_function(move |_, ()| {
+                let gate = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
                         let sent = Arc::clone(&sent);
                         let rel = Arc::clone(&rel);
                         async move {
@@ -1250,8 +1249,7 @@ async fn baseline_reconstructs_tool_call_delta_tool_execution_and_primary_approv
                 let lua = host.kernel.lua();
                 let tm = Arc::clone(&tool_mid);
                 let rt = Arc::clone(&release_tool);
-                let gate = lua
-                    .create_async_function(move |_, ()| {
+                let gate = mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
                         let tm = Arc::clone(&tm);
                         let rt = Arc::clone(&rt);
                         async move {
@@ -1561,6 +1559,104 @@ async fn baseline_read_protocol_method_limit_and_stale_error() {
             let (stale, _) = read_reply_and_pre(&mut cr, 99).await;
             assert_eq!(stale["error"]["data"]["code"], "baseline.stale", "{stale}");
             assert!(stale.get("result").is_none(), "{stale}");
+
+            drop((cw, cr));
+            st.await.unwrap();
+        })
+        .await;
+}
+
+/// `C-08`: `baseline_cut().retained` exports `leaf_entry_id` as `null` before the first message and
+/// as the live leaf string once entries exist (including across branch rewinds).
+#[tokio::test]
+async fn baseline_retained_exports_leaf_entry_id_across_empty_and_branched_sessions() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = test_host(dir.path()).await;
+            set_peer_allow(&host, &["events.subscribe", "baseline.read", "session.rewind"]);
+
+            let (mut cr, mut cw, st, sid) = open_test_conn(&host, true, 1 << 20).await;
+
+            // 1. Fresh session (`S.leaf == nil`): retained["leaf_entry_id"] is present and explicitly null.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"session_id":sid}}))
+                .await;
+            let _ = read_reply_and_pre(&mut cr, 2).await;
+            let snap_empty = rpc_read(&mut cr).await;
+            let ret_empty = snap_empty["params"]["retained"].as_object().expect("retained object");
+            assert!(
+                ret_empty.get("leaf_entry_id").is_some_and(J::is_null),
+                "empty session baseline must expose explicit leaf_entry_id = null: {snap_empty}"
+            );
+
+            // 2. Persist two messages -> leaf points to second message; rewind to first and add alternate child.
+            let seed: mlua::Function = host
+                .kernel
+                .lua()
+                .load(
+                    r#"
+                    local session = ...
+                    session:persist_message({ message = { role = "user", content = { { type = "text", text = "root-msg" } } } })
+                    local e1 = session:info().leaf_entry_id
+                    session:persist_message({ message = { role = "assistant", content = { { type = "text", text = "old-branch" } } } })
+                    local e2 = session:info().leaf_entry_id
+                    return e1, e2
+                    "#,
+                )
+                .into_function()
+                .unwrap();
+            let (e1, e2): (String, String) = seed.call(host.kernel.service("session").unwrap()).unwrap();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.rewind","params":{"session_id":sid,"before_item_id":e2}}),
+            )
+            .await;
+            let (rw, _) = read_reply_and_pre(&mut cr, 3).await;
+            assert!(rw.get("error").is_none(), "{rw}");
+
+            let branch: mlua::Function = host
+                .kernel
+                .lua()
+                .load(
+                    r#"
+                    local session = ...
+                    session:persist_message({ message = { role = "assistant", content = { { type = "text", text = "new-branch" } } } })
+                    return session:info().leaf_entry_id
+                    "#,
+                )
+                .into_function()
+                .unwrap();
+            let e3: String = branch.call(host.kernel.service("session").unwrap()).unwrap();
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"events.subscribe","params":{"session_id":sid}}))
+                .await;
+            let _ = read_reply_and_pre(&mut cr, 4).await;
+            let snap_branch = rpc_read(&mut cr).await;
+            assert_eq!(
+                snap_branch["params"]["retained"]["leaf_entry_id"].as_str(),
+                Some(e3.as_str()),
+                "baseline retained must export active leaf_entry_id {e3}: {snap_branch}"
+            );
+
+            // 3. Rewinding back before the first user message resets S.leaf to nil -> explicit null again.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"session.rewind","params":{"session_id":sid,"before_item_id":e1}}),
+            )
+            .await;
+            let (rw_root, _) = read_reply_and_pre(&mut cr, 5).await;
+            assert!(rw_root.get("error").is_none(), "{rw_root}");
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"events.subscribe","params":{"session_id":sid}}))
+                .await;
+            let _ = read_reply_and_pre(&mut cr, 6).await;
+            let snap_root = rpc_read(&mut cr).await;
+            let ret_root = snap_root["params"]["retained"].as_object().expect("retained object");
+            assert!(
+                ret_root.get("leaf_entry_id").is_some_and(J::is_null),
+                "rewound-to-root baseline must expose explicit leaf_entry_id = null: {snap_root}"
+            );
 
             drop((cw, cr));
             st.await.unwrap();

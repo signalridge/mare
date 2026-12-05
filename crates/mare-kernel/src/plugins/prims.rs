@@ -82,7 +82,7 @@ pub fn attach_owner_disposer(lua: &Lua, dispose: Function) -> mlua::Result<Optio
         ctx.owner_disposers.insert(id, dispose);
         id
     };
-    let detach = lua.create_function(move |_, ()| {
+    let detach = mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
         if let Some(k) = Kernel::from_weak(&weak)
             && let Some(ctx) = k.st().ctxs.get_mut(&owner_id)
         {
@@ -160,7 +160,7 @@ impl Kernel {
     /// `<service>.<method>`. Preserves the caller's active `exec_ctx` across awaits.
     pub fn register_host_method_async(&self, service: &str, method: &str, func: Function) -> mlua::Result<()> {
         let lua = self.lua();
-        let wrapped = lua.create_async_function(move |lua, args: MultiValue| {
+        let wrapped = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: MultiValue| {
             let ctx = mare_shared::exec_ctx::current(&lua);
             let func = func.clone();
             async move { mare_shared::exec_ctx::call_in::<MultiValue>(&lua, ctx, func, args).await }
@@ -220,6 +220,7 @@ impl Kernel {
 
     /// `prims.owner.close(id)`: drop the record, cancel what it still runs, and invoke owner disposers. Idempotent.
     pub(crate) fn owner_close(&self, id: u64) {
+        let mut removed_service = false;
         let disposers = {
             let mut st = self.st();
             let Some(mut c) = st.ctxs.remove(&id) else { return };
@@ -230,11 +231,15 @@ impl Kernel {
                 let mine = entry.ctx == id;
                 if mine {
                     entry.lifetime.cancel();
+                    removed_service = true;
                 }
                 !mine
             });
             std::mem::take(&mut c.owner_disposers)
         };
+        if removed_service {
+            self.notify_services_changed();
+        }
         for (_, dispose) in disposers {
             if let Err(error) = dispose.call::<()>(()) {
                 tracing::warn!("owner disposer error: {error}");
@@ -268,7 +273,7 @@ struct OwnerEnterGuard {
 
 impl mlua::UserData for OwnerEnterGuard {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_meta_method(mlua::MetaMethod::Close, |_, this, _: Value| {
+        mare_shared::lua::reg::meta_method(methods, mlua::MetaMethod::Close, |_, this, _: Value| {
             if let Ok(mut guard) = this.slot.try_borrow_mut() {
                 drop(guard.take());
             }
@@ -320,24 +325,28 @@ impl Drop for OwnerEnterFuture {
     }
 }
 
-fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
+pub(crate) fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
     let w = weak.clone();
     t.set(
         "open",
-        lua.create_function(move |_, (name, origin): (String, String)| kernel(&w)?.open_owner(&name, &origin))?,
+        reg::sync_fn(lua, "mare.host.Owners.open", move |_, (name, origin): (String, String)| {
+            kernel(&w)?.open_owner(&name, &origin)
+        })?,
     )?;
     let w = weak.clone();
     t.set(
         "close",
-        lua.create_function(move |_, id: u64| {
+        reg::sync_fn(lua, "mare.host.Owners.close", move |_, id: u64| {
             kernel(&w)?.owner_close(id);
             Ok(())
         })?,
     )?;
-    t.set("current", lua.create_function(|_, ()| Ok(current_owner()))?)?;
+    t.set("current", reg::sync_fn(lua, "mare.host.Owners.current", |_, ()| Ok(current_owner()))?)?;
     let w_enter = weak.clone();
-    let start = lua.create_function(
+    let start = reg::internal_sync_fn(
+        lua,
         move |lua, (id, caller_thread, f, args): (Option<u64>, Option<mlua::Thread>, Function, MultiValue)| {
             let scope_id = Kernel::from_weak(&w_enter).map_or(0, |k| k.resource_scope());
             let context = mare_shared::exec_ctx::current(lua);
@@ -350,12 +359,8 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
             Ok((OwnerEnterGuard { slot: slot.clone() }, OwnerEnterPending { slot }))
         },
     )?;
-    let poll = lua.create_async_function(|_, pending: mlua::AnyUserData| {
-        let slot = pending.borrow::<OwnerEnterPending>().map(|p| p.slot.clone());
-        async move { OwnerEnterFuture { slot: slot? }.await }
-    })?;
     let w_sync = weak.clone();
-    let enter_sync = lua.create_function(move |_, (id, f, args): (Option<u64>, Function, MultiValue)| {
+    let enter_sync = reg::internal_sync_fn(lua, move |_, (id, f, args): (Option<u64>, Function, MultiValue)| {
         let scope_id = Kernel::from_weak(&w_sync).map_or(0, |k| k.resource_scope());
         struct SyncOwnerGuard(Option<Option<u64>>);
         impl Drop for SyncOwnerGuard {
@@ -373,9 +378,18 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
     // synchronous path so `coroutine.isyieldable()` inside `f` stays accurate instead of seeing
     // an ephemeral inner `scoped_call` coroutine and failing when attempting to yield.
     let coroutine: Table = lua.globals().get("coroutine")?;
-    let enter: Function = lua
-        .load(
-            r#"local start, poll, running, isyieldable, enter_sync = ...
+    let running_fn = coroutine.get::<Function>("running")?;
+    let isyieldable_fn = coroutine.get::<Function>("isyieldable")?;
+    let enter = reg::wrapped_async_fn(
+        lua,
+        "mare.host.Owners.enter",
+        |_, pending: mlua::AnyUserData| {
+            let slot = pending.borrow::<OwnerEnterPending>().map(|p| p.slot.clone());
+            async move { OwnerEnterFuture { slot: slot? }.await }
+        },
+        |lua, poll| {
+            lua.load(
+                r#"local start, poll, running, isyieldable, enter_sync = ...
             return function(id, f, ...)
                 if not isyieldable() then
                     return enter_sync(id, f, ...)
@@ -384,39 +398,39 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
                 local guard <close>, pending = start(id, (not is_main) and th or nil, f, ...)
                 return poll(pending)
             end"#,
-        )
-        .set_name("=prims.owner.enter")
-        .call((
-            start,
-            poll,
-            coroutine.get::<Function>("running")?,
-            coroutine.get::<Function>("isyieldable")?,
-            enter_sync.clone(),
-        ))?;
+            )
+            .set_name("=prims.owner.enter")
+            .call((start, poll, running_fn, isyieldable_fn, enter_sync.clone()))
+        },
+    )?;
     t.set("enter", enter)?;
     t.set("enter_sync", enter_sync)?;
     Ok(t)
 }
 
 fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::Result<Table> {
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
     let w = weak.clone();
-    t.set("policy_epoch", lua.create_function(move |_, ()| Ok(kernel(&w)?.policy_epoch()))?)?;
+    t.set(
+        "policy_epoch",
+        reg::sync_fn(lua, "mare.host.Events.policy_epoch", move |_, ()| Ok(kernel(&w)?.policy_epoch()))?,
+    )?;
     // the bus's quiet check (bus.lua `bus.quiet`): whether a tap would take an event now, and
     // whether a tap's answer may change over time (then it is asked every time, never cached)
     let w = weak.clone();
-    t.set("tapped", lua.create_function(move |_, event: String| Ok(kernel(&w)?.tapped(&event)))?)?;
+    t.set("tapped", reg::internal_sync_fn(lua, move |_, event: String| Ok(kernel(&w)?.tapped(&event)))?)?;
     // the bus's quiet return keeps the Rust entry's emitter check: a closed owner cannot emit
     let w = weak.clone();
-    t.set("emitter_live", lua.create_function(move |_, ()| kernel(&w)?.emitter_live())?)?;
+    t.set("emitter_live", reg::internal_sync_fn(lua, move |_, ()| kernel(&w)?.emitter_live())?)?;
     let w = weak.clone();
-    t.set("taps_dynamic", lua.create_function(move |_, ()| Ok(kernel(&w)?.taps_dynamic()))?)?;
+    t.set("taps_dynamic", reg::internal_sync_fn(lua, move |_, ()| Ok(kernel(&w)?.taps_dynamic()))?)?;
     // the bus (one bus): one listener call, its busy time recorded as the engine did for its own
     // (mare.profile callback timings, slow-callback reports)
     let w = weak.clone();
     t.set(
         "timed",
-        lua.create_async_function(move |lua, (event, plugin, f): (String, String, Function)| {
+        reg::internal_async_fn(lua, move |lua, (event, plugin, f): (String, String, Function)| {
             let w = w.clone();
             async move {
                 let call = mare_shared::lua::call_async::<MultiValue>(&lua, &f, ());
@@ -429,10 +443,13 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     let w = weak.clone();
     t.set(
         "check_dispatch",
-        lua.create_function(move |_, (mode, event, bus_owner, known): (String, String, Option<u64>, Option<bool>)| {
-            let caller = (known == Some(true)).then_some(bus_owner);
-            kernel(&w)?.validate_event_dispatch_caller(&mode, &event, caller)
-        })?,
+        reg::internal_sync_fn(
+            lua,
+            move |_, (mode, event, bus_owner, known): (String, String, Option<u64>, Option<bool>)| {
+                let caller = (known == Some(true)).then_some(bus_owner);
+                kernel(&w)?.validate_event_dispatch_caller(&mode, &event, caller)
+            },
+        )?,
     )?;
     let w = weak.clone();
     // dispatch(mode, event, ...): the bus host plugin's modes (emit, emit_checked, bail, waterfall,
@@ -441,19 +458,23 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     // scope's owner (`emitter()`), never an argument; a closed owner cannot emit.
     t.set(
         "dispatch",
-        lua.create_async_function(move |_, (mode, event, rest): (String, String, MultiValue)| {
-            let w = w.clone();
-            async move {
-                let k = kernel(&w)?;
-                k.emitter_live()?;
-                dispatch(&k, &mode, &event, rest).await
-            }
-        })?,
+        reg::async_fn(
+            lua,
+            "mare.host.Events.dispatch",
+            move |_, (mode, event, rest): (String, String, MultiValue)| {
+                let w = w.clone();
+                async move {
+                    let k = kernel(&w)?;
+                    k.emitter_live()?;
+                    dispatch(&k, &mode, &event, rest).await
+                }
+            },
+        )?,
     )?;
     let w = weak.clone();
     t.set(
         "envelope",
-        lua.create_function(move |lua, (event, arg): (String, Value)| {
+        reg::internal_sync_fn(lua, move |lua, (event, arg): (String, Value)| {
             let mv = MultiValue::from_vec(vec![arg]);
             kernel(&w)?.current_envelope(&event, &mv, None).to_lua(lua)
         })?,
@@ -461,7 +482,7 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     // emitter() -> the owner id the running work acts for, or "host" (Rust and the root)
     t.set(
         "emitter",
-        lua.create_function(|lua, ()| match current_owner() {
+        reg::sync_fn(lua, "mare.host.Events.emitter", |lua, ()| match current_owner() {
             Some(id) => Ok(Value::Integer(id as i64)),
             None => Ok(Value::String(lua.create_string("host")?)),
         })?,
@@ -506,9 +527,12 @@ pub(crate) fn add_prims(lua: &Lua, t: &Table, weak: std::sync::Weak<crate::Kerne
     // driven by the service contracts' `poisoned` allowlists
     // (the kernel is resolved per call, like the other prims: building prims needs no kernel)
     let w = weak.clone();
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.host.Prims",
         "barrier",
-        lua.create_function(move |lua, (service, method): (String, String)| {
+        move |lua, (service, method): (String, String)| {
             let k = kernel(&w)?;
             if let Err(err) = mare_shared::session_barrier::barrier(lua).check()
                 && !k.allows_when_poisoned(&service, &method)
@@ -516,27 +540,26 @@ pub(crate) fn add_prims(lua: &Lua, t: &Table, weak: std::sync::Weak<crate::Kerne
                 return Err(err);
             }
             Ok(())
-        })?,
+        },
     )?;
     let w = weak.clone();
     // definition(name) -> the evaluated definition table | nil
-    t.set("definition", lua.create_function(move |_, name: String| Ok(kernel(&w)?.def(&name).map(|d| d.table)))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, t, "mare.host.Prims", "definition", move |_, name: String| {
+        Ok(kernel(&w)?.def(&name).map(|d| d.table))
+    })?;
     let w = weak.clone();
     // module_dir(name): register the plugin's `lua/` modules for require (idempotent)
-    t.set(
-        "module_dir",
-        lua.create_function(move |_, name: String| {
-            let k = kernel(&w)?;
-            let d = k.def(&name).ok_or_else(|| mlua::Error::runtime(format!("module '{name}' not found:")))?;
-            k.add_module_dir(&d);
-            Ok(())
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, t, "mare.host.Prims", "module_dir", move |_, name: String| {
+        let k = kernel(&w)?;
+        let d = k.def(&name).ok_or_else(|| mlua::Error::runtime(format!("module '{name}' not found:")))?;
+        k.add_module_dir(&d);
+        Ok(())
+    })?;
     let reload = lua.create_table()?;
     let w = weak.clone();
     reload.set(
         "barrier",
-        lua.create_async_function(move |_, ()| {
+        mare_shared::lua::reg::async_fn(lua, "mare.host.Reload.barrier", move |_, ()| {
             let w = w.clone();
             async move {
                 kernel(&w)?.reload_barrier().await;
@@ -545,9 +568,17 @@ pub(crate) fn add_prims(lua: &Lua, t: &Table, weak: std::sync::Weak<crate::Kerne
         })?,
     )?;
     let w = weak.clone();
-    reload.set("generation", lua.create_function(move |_, ()| Ok(kernel(&w)?.reload_generation()))?)?;
+    reload.set(
+        "generation",
+        mare_shared::lua::reg::sync_fn(lua, "mare.host.Reload.generation", move |_, ()| {
+            Ok(kernel(&w)?.reload_generation())
+        })?,
+    )?;
     t.set("reload", reload)?;
-    t.set("poll_count", lua.create_function(|_, ()| Ok(PENDING_POLLS.with(std::cell::Cell::get)))?)?;
+    t.set(
+        "poll_count",
+        mare_shared::lua::reg::internal_sync_fn(lua, |_, ()| Ok(PENDING_POLLS.with(std::cell::Cell::get)))?,
+    )?;
     Ok(())
 }
 
@@ -724,16 +755,14 @@ mod tests {
     #[tokio::test]
     async fn a_host_callback_inside_a_plugins_work_emits_as_the_host() {
         let k = kernel_with_prims();
-        let host_fn: Function = k
-            .lua()
-            .create_async_function(|lua, ()| async move {
-                in_owner(None, async move {
-                    let emitter: Function = lua.load("return prims.events.emitter").eval()?;
-                    emitter.call_async::<Value>(()).await
-                })
-                .await
+        let host_fn: Function = mare_shared::lua::reg::test_async_fn(k.lua(), |lua, ()| async move {
+            in_owner(None, async move {
+                let emitter: Function = lua.load("return prims.events.emitter").eval()?;
+                emitter.call_async::<Value>(()).await
             })
-            .unwrap();
+            .await
+        })
+        .unwrap();
         k.lua().globals().set("host_fn", host_fn).unwrap();
         let (inside, host): (bool, String) = k
             .lua()
@@ -777,16 +806,14 @@ mod tests {
         let k = kernel_with_prims();
         let notify = std::sync::Arc::new(tokio::sync::Notify::new());
         let n_wait = notify.clone();
-        let wait_forever = k
-            .lua()
-            .create_async_function(move |_, ()| {
-                let n = n_wait.clone();
-                async move {
-                    n.notified().await;
-                    Ok(())
-                }
-            })
-            .unwrap();
+        let wait_forever = mare_shared::lua::reg::test_async_fn(k.lua(), move |_, ()| {
+            let n = n_wait.clone();
+            async move {
+                n.notified().await;
+                Ok(())
+            }
+        })
+        .unwrap();
         k.lua().globals().set("wait_forever", wait_forever).unwrap();
 
         let closed_before_gc: bool = k
@@ -822,5 +849,47 @@ mod tests {
         let _ = slot.borrow_mut().take();
         let err = OwnerEnterFuture { slot }.await.unwrap_err().to_string();
         assert!(err.contains("owner enter cancelled"), "{err}");
+    }
+
+    #[test]
+    fn owner_close_notifies_services_changed() {
+        let k = kernel_with_prims();
+        let lua = k.lua();
+        let owner = k.open_owner("ephemeral-prov", "user").unwrap();
+        let mut rev_rx = k.subscribe_services_changed();
+        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        k.add_service_wake(std::sync::Arc::downgrade(&wake));
+
+        let opts: Table = lua
+            .load(
+                r#"return {
+                    contract = {
+                        methods = {
+                            ping = {
+                                doc = "ping",
+                                expose = "both",
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let impl_tbl = lua.create_table().unwrap();
+        impl_tbl.set("ping", mare_shared::lua::reg::test_sync_fn(lua, |_, _: MultiValue| Ok(true)).unwrap()).unwrap();
+        let val = Value::Table(impl_tbl);
+        let admitted = k.admit_service(owner, "ephemeral_svc", &val, Some(opts), false).unwrap();
+        k.register_admitted(owner, "ephemeral_svc", val, admitted).unwrap();
+        assert!(rev_rx.has_changed().unwrap());
+        let rev_before_close = *rev_rx.borrow_and_update();
+
+        k.owner_close(owner);
+        assert!(rev_rx.has_changed().unwrap());
+        let rev_after_close = *rev_rx.borrow_and_update();
+        assert!(rev_after_close > rev_before_close);
+        assert!(k.check_service_requirement("ephemeral_svc", &[], &[]).is_err());
     }
 }

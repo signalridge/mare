@@ -82,10 +82,6 @@ function mare.crypto.base64_decode(s) end
 function mare.crypto.base64url_encode(s) end
 function mare.crypto.base64url_decode(s) end
 
----@async
----@async
----@async
----@async
 ---@class mare.text
 mare.text = {}
 --- Redact credential-looking strings and sensitive keys in tables recursively.
@@ -126,7 +122,7 @@ function mare.text.utf8_align_end(s, stop) end
 ---@param s string
 ---@return string
 function mare.text.utf8_trim_tail(s) end
----@class mare.TokenEstimateHint
+---@class (exact) mare.TokenEstimateHint
 ---@field image_types? string[] Additional object `type` values whose `data` string holds an inline image payload.
 ---@field image_mime_keys? string[] Additional MIME key names (with `"image/..."` values) whose sibling `data` holds an inline image payload.
 ---@field capped_fields? table<string, integer> Field names whose string byte lengths are capped at a flat budget.
@@ -142,7 +138,7 @@ function mare.text.tokens(s) end
 ---@param hint mare.TokenEstimateHint
 ---@return fun()
 function mare.text.register_estimate_hint(name, hint) end
---- Estimated tokens of one inline image (pi ESTIMATED_IMAGE_CHARS / 4).
+--- Estimated tokens of one inline image.
 ---@type integer
 mare.text.image_tokens = 1200
 --- Parse the first document of a YAML 1.2 stream (yaml-rust2) into Lua values.
@@ -164,6 +160,10 @@ function mare.text.trunc_width(s, w) end
 ---@param s string
 ---@return string
 function mare.text.sanitize(s) end
+--- Strip invisible Unicode format characters (bidi controls, zero-width characters, soft hyphens, and Unicode tags) while preserving valid text and whitespace.
+---@param s string
+---@return string
+function mare.text.strip_invisible(s) end
 ---@param query string
 ---@param items string[]
 ---@param limit? integer
@@ -175,6 +175,7 @@ function mare.text.fuzzy(query, items, limit) end
 ---@param candidates string[]|table<string, any>
 ---@return string|nil
 function mare.text.closest(word, candidates) end
+---@async
 ---@param content string
 ---@param old string
 ---@param new string
@@ -187,10 +188,15 @@ function mare.text.replace(content, old, new, all) end
 ---@param opts? {resolve?: boolean}
 ---@return {kind: 'add'|'delete'|'update', path: string, move_to?: string}[]|nil, string|nil
 function mare.text.patch_paths(patch, opts) end
+--- Parse and apply a patch (or compute changes in memory with `dry_run = true`).
+--- `max_bytes` bounds each file read; `preview_policies` enforces read policies during preview and
+--- is only valid when `dry_run = true`.
+---@async
 ---@param patch string
----@param opts? {dry_run?: boolean}
+---@param opts? {dry_run?: boolean, max_bytes?: integer, preview_policies?: table[]}
 ---@return {changes: {path: string, kind: string, move_to?: string, old?: string, new?: string}[], summary: string}|nil, string|nil
 function mare.text.apply_patch(patch, opts) end
+---@async
 ---@param old string
 ---@param new string
 --- Unified diff of two texts (`context` lines around each hunk, default 3; `a/<path>` and
@@ -199,6 +205,7 @@ function mare.text.apply_patch(patch, opts) end
 ---@param opts? {context?: integer, path?: string}
 ---@return string unified, integer added, integer removed, integer lines
 function mare.text.diff(old, new, opts) end
+---@async
 ---@return integer added, integer removed
 function mare.text.diff_stats(old, new) end
 --- Lines of `s` (`\n` or `\r\n` ends one; a final line break adds no empty line) and their
@@ -241,7 +248,7 @@ function mare.text.shell_parse(cmd, opts) end
 --- "windows_force_delete": Remove-Item -Force, del /f, rd /s /q — on Windows or for PowerShell),
 --- or nil; plus every literal command in the script (argv lists) so plugins can add their own.
 ---@param cmd string|string[]
----@param opts? {shell?: "bash"|"powershell"}
+---@param opts? {shell?: "bash"|"powershell", cwd?: string, disable?: string[]}
 ---@return string|nil rule, string[][] commands
 function mare.text.dangerous(cmd, opts) end
 
@@ -295,8 +302,10 @@ function mare.projection.register(value) end
 --- Always returns a fresh copy. Non-UTF-8 string values fail unless opts.lossy (replace with
 --- U+FFFD, second result true when replaced) or opts.preserve_invalid (keep the bytes, projecting
 --- registered values inside their valid UTF-8 runs); the two are exclusive. Keys must be UTF-8.
+--- opts.schema ("message" | "journal_entry") preserves protocol schema keys/enums while still
+--- projecting payload strings and validating freeform keys (including registered projected keys).
 ---@param value any
----@param opts? {lossy?: boolean, preserve_invalid?: boolean}
+---@param opts? {lossy?: boolean, preserve_invalid?: boolean, schema?: "message"|"journal_entry"}
 ---@return any projected
 ---@return boolean? lossy
 function mare.projection.project(value, opts) end
@@ -350,18 +359,3 @@ function ProjectionStream:finish() end
 function ProjectionStream:close() end
 ---@return mare.ProjectionStream
 function mare.projection.stream() end
-
----@class mare.json
-local JsonInternal = {}
---- Deep-clone a Lua value through strict JSON value representation without JSON text encode/decode.
----@generic T
----@param v T
----@return T
-function JsonInternal._clone_lossless(v) end
-
----@class mare.text
-local TextInternal = {}
---- Parse patch paths and resolve relative targets literally against cwd (matching `apply_patch`).
----@param patch string
----@return {kind: 'add'|'delete'|'update', path: string, move_to?: string}[]|nil, string|nil
-function TextInternal._patch_paths_resolved(patch) end

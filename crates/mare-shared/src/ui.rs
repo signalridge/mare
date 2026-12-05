@@ -36,7 +36,7 @@ impl Mode {
 }
 
 /// Renderable node, already converted from Lua.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     Empty,
     /// A node shared by multiple transcript views, so cloning a block view does not clone its
@@ -51,12 +51,16 @@ pub enum Node {
         hard_wrap: bool,
     },
     Lines(Vec<Self>),
-    Markdown(String),
+    Markdown {
+        text: String,
+        doc_id: u32,
+    },
     /// Cached presentations keyed by the parser's fenced-block start byte. Source remains the
     /// truth; absent entries render ordinary code. No callbacks or IO on the draw path.
     PresentedMarkdown {
         text: String,
         blocks: std::collections::BTreeMap<usize, Self>,
+        doc_id: u32,
     },
     Code {
         code: String,
@@ -96,6 +100,19 @@ pub enum Node {
     },
     /// Animated spinner glyph followed by a label (animated by the core).
     Spinner(Line),
+    /// Elapsed duration counter sampled at `sampled_anim_ms` with initial `base_ms` and rendered
+    /// dynamically by the core render clock when `running` is true (frozen when false or static).
+    Elapsed {
+        base_ms: u64,
+        sampled_anim_ms: u64,
+        running: bool,
+        style: crate::style::Style,
+    },
+    /// Protect rendered child lines with `priority` (> 0) when widget slots truncate or clip.
+    Protect {
+        priority: u8,
+        child: Box<Self>,
+    },
     /// A frame animation drawn by the core: `frames` shown `ms` apart by wall-clock time (a
     /// slower redraw skips frames, it never slows the motion); `still` under reduce_motion.
     /// What the frames contain is the plugin's: glyphs, colour sweeps, anything.
@@ -113,6 +130,11 @@ pub enum Node {
         tail: bool,
         /// Logical lines omitted before this bounded node was built, reported separately from clipped screen rows.
         omitted: usize,
+        child: Box<Self>,
+    },
+    /// Fold multi-file diffs across a shared total diff-line budget while keeping headers/status lines visible.
+    DiffFold {
+        max: usize,
         child: Box<Self>,
     },
     /// A bordered panel: title embedded in the top border, footer (`3 of 42`) at
@@ -161,19 +183,31 @@ pub fn next_image_id() -> Option<u32> {
 }
 
 impl Node {
+    /// Construct a `Node::Markdown` with a fresh document ID for OSC 8 hyperlink isolation.
+    pub fn markdown(text: impl Into<String>) -> Self {
+        Self::Markdown { text: text.into(), doc_id: crate::style::next_md_doc_id() }
+    }
+
+    /// Construct a `Node::PresentedMarkdown` with a fresh document ID for OSC 8 hyperlink isolation.
+    pub fn presented_markdown(text: impl Into<String>, blocks: std::collections::BTreeMap<usize, Self>) -> Self {
+        Self::PresentedMarkdown { text: text.into(), blocks, doc_id: crate::style::next_md_doc_id() }
+    }
+
     /// Whether any presentation branch depends on an image artifact/capability.
     pub fn contains_images(&self) -> bool {
         match self {
             Self::Image { .. } => true,
             Self::Shared(node) => node.contains_images(),
             Self::Lines(items) | Self::Row(items) => items.iter().any(Self::contains_images),
-            Self::Markdown(text) => crate::markdown::has_images(text),
-            Self::PresentedMarkdown { text, blocks } => {
+            Self::Markdown { text, .. } => crate::markdown::has_images(text),
+            Self::PresentedMarkdown { text, blocks, .. } => {
                 crate::markdown::has_images(text) || blocks.values().any(Self::contains_images)
             }
-            Self::Indent { child, .. } | Self::Clip { child, .. } | Self::Block { child, .. } => {
-                child.contains_images()
-            }
+            Self::Indent { child, .. }
+            | Self::Clip { child, .. }
+            | Self::DiffFold { child, .. }
+            | Self::Block { child, .. }
+            | Self::Protect { child, .. } => child.contains_images(),
             Self::Frames { frames, still, .. } => frames.iter().any(Self::contains_images) || still.contains_images(),
             Self::Split { left, right, .. } => left.contains_images() || right.contains_images(),
             _ => false,
@@ -185,6 +219,7 @@ impl Node {
         match self {
             Self::Shared(node) => node.has_animation(),
             Self::Spinner(_) => true,
+            Self::Elapsed { running, .. } => *running,
             Self::Frames { frames, still, .. } => {
                 if frames.is_empty() {
                     still.has_animation()
@@ -196,7 +231,11 @@ impl Node {
             }
             Self::Lines(items) | Self::Row(items) => items.iter().any(Self::has_animation),
             Self::PresentedMarkdown { blocks, .. } => blocks.values().any(Self::has_animation),
-            Self::Indent { child, .. } | Self::Clip { child, .. } | Self::Block { child, .. } => child.has_animation(),
+            Self::Indent { child, .. }
+            | Self::Clip { child, .. }
+            | Self::DiffFold { child, .. }
+            | Self::Block { child, .. }
+            | Self::Protect { child, .. } => child.has_animation(),
             Self::Split { left, right, .. } => left.has_animation() || right.has_animation(),
             Self::Image { fallback, .. } => fallback.as_deref().is_some_and(Self::has_animation),
             _ => false,
@@ -311,6 +350,14 @@ pub struct ShellStyle {
     pub border: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptComposerSpec {
+    pub prompt: Option<String>,
+    pub placeholder: String,
+    pub submit_action: Option<String>,
+    pub readonly_reason: Option<String>,
+}
+
 pub enum UiCmd {
     BlockPush {
         id: u64,
@@ -394,6 +441,13 @@ pub enum UiCmd {
         /// Tool-approval modal (`mare.ui.approve`): waits for typing idle, ignores decision keys
         /// until drawn at least once, and disables digit shortcuts.
         approval: bool,
+        /// Subagent ID from immutable approval origin when this modal is a child tool approval.
+        approval_subagent_id: Option<String>,
+        /// Background prompt (e.g. MCP elicitation): queues behind any active modal instead of
+        /// stealing focus.
+        background: bool,
+        /// Opt-in selection retention across a key-triggered reopen (e.g. delete/archive in `/resume`).
+        preserve_selection: bool,
     },
     /// replace the items of the open select `token` in place, keeping its search text, searching
     /// state and highlighted item (by id, else label); `tabs` non-empty: every tab's items
@@ -417,6 +471,11 @@ pub enum UiCmd {
         secret: bool,
         reply: oneshot::Sender<Result<String, Dismissed>>,
         modal_id: u64,
+        /// Optional subagent ID scoping a child approval deny-reason input prompt to its view.
+        approval_subagent_id: Option<String>,
+        /// Background prompt (e.g. MCP elicitation): queues behind any active modal instead of
+        /// stealing focus.
+        background: bool,
     },
     /// Close an open modal if its `modal_id` matches (e.g. `cancel` token fired or caller dropped).
     CancelModal {
@@ -429,19 +488,30 @@ pub enum UiCmd {
         cursor: Option<(usize, usize)>,
     },
     /// full-screen transcript viewer with plugin-supplied content (e.g. a sub-session file);
-    /// sending the same title again refreshes it in place, keeping the scroll position
+    /// sending the same id (or title when id is omitted) refreshes it in place, keeping scroll position
     TranscriptView {
+        id: Option<String>,
+        subagent_id: Option<String>,
         title: String,
         node: Node,
         /// the view's own keys for its header (`ui.transcript(t, node, { keys = … })`): each names
         /// one or more actions of the transcript layer and what they do; the header shows the keys
         /// bound to them now (the keymap's reverse lookup), so a rebind changes the text
         keys: Vec<ViewKey>,
+        header: Option<Node>,
+        footer: Option<Node>,
+        composer: Option<TranscriptComposerSpec>,
     },
-    /// close the plugin transcript view — only while it shows `title`, when given (a stale task
+    /// close the plugin transcript view — matching `id` or `title` when given (a stale task
     /// never closes a view the user opened since); the Ctrl+T transcript isn't a plugin view
     TranscriptClose {
+        id: Option<String>,
         title: Option<String>,
+    },
+    /// Clear the draft of an open plugin transcript view's composer when its revision matches.
+    TranscriptClearDraft {
+        view_id: String,
+        revision: Option<u64>,
     },
     SetEditor {
         text: String,
@@ -550,6 +620,8 @@ pub struct EditorStateSnapshot {
     pub selected_text: Option<String>,
     pub empty: bool,
     pub revision: u64,
+    pub images: Vec<serde_json::Value>,
+    pub image_markers: Vec<serde_json::Value>,
 }
 
 /// Synchronous mutation requested by `mare.ui` editor manipulation APIs.
@@ -609,10 +681,50 @@ pub struct UiShared {
     pub queue_mode: std::sync::atomic::AtomicU8,
     /// title of the plugin-supplied transcript view while it is open (`mare.ui.transcript_title`)
     pub transcript_title: RwLock<Option<String>>,
+    /// stable view id of the plugin-supplied transcript view while open (`mare.ui.transcript_id`)
+    pub transcript_view_id: RwLock<Option<String>>,
     /// terminal capabilities (static table + startup probe + `ui/caps` listeners): `mare.ui.caps()`
     pub caps: RwLock<serde_json::Value>,
     /// validated stacked region layout (`ui.layout`)
     pub layout: RwLock<crate::layout::LayoutConfig>,
+    /// clipboard backend preference (`terminal.clipboard`): 0 = auto, 1 = terminal
+    clipboard_backend: std::sync::atomic::AtomicU8,
+}
+
+/// Clipboard backend selection (`terminal.clipboard` / `mare.clipboard.copy(..., { backend = ... })`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipboardBackend {
+    /// Automatic selection (SSH -> terminal; local -> native/WSL, then terminal fallback).
+    #[default]
+    Auto = 0,
+    /// Always copy through the terminal (tmux clipboard or OSC 52), skipping native/WSL tools.
+    Terminal = 1,
+}
+
+impl ClipboardBackend {
+    /// Parse a config/Lua string value (`"auto"` or `"terminal"`).
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "terminal" => Ok(Self::Terminal),
+            other => Err(format!("invalid clipboard backend {other:?}: expected \"auto\" or \"terminal\"")),
+        }
+    }
+
+    /// Parse an optional config string value, falling back to [`Self::Auto`] when unset/invalid.
+    pub fn from_config_str(s: Option<&str>) -> Self {
+        match s {
+            Some("terminal") => Self::Terminal,
+            _ => Self::Auto,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Terminal,
+            _ => Self::Auto,
+        }
+    }
 }
 
 /// The TUI layer's functions, installed once by the binary (or a test harness) that links the
@@ -640,6 +752,7 @@ pub enum Osc52Status {
 #[derive(Clone, Copy)]
 pub struct UiHooks {
     pub render: fn(&Node, usize, &Theme) -> Vec<Line>,
+    pub render_with_expand_key: fn(&Node, usize, &Theme, Option<&str>) -> Vec<Line>,
     pub normalize_key: fn(&str) -> String,
     /// OSC 52 through the TUI's single write exit; only writes while the TUI owns the terminal.
     pub osc52: fn(&str) -> Osc52Status,
@@ -664,8 +777,10 @@ impl UiShared {
             queued: std::sync::atomic::AtomicUsize::new(0),
             queue_mode: std::sync::atomic::AtomicU8::new(0),
             transcript_title: RwLock::new(None),
+            transcript_view_id: RwLock::new(None),
             caps: RwLock::new(serde_json::Value::Object(Default::default())),
             layout: RwLock::new(crate::layout::LayoutConfig::default()),
+            clipboard_backend: std::sync::atomic::AtomicU8::new(ClipboardBackend::Auto as u8),
         })
     }
     pub fn send(&self, cmd: UiCmd) -> bool {
@@ -698,14 +813,30 @@ impl UiShared {
     /// Render a node with the injected renderer (plain fallback without a TUI layer).
     pub fn render(&self, node: &Node, width: usize) -> Vec<Line> {
         let theme = self.theme.read().unwrap().clone();
+        let expand_key = {
+            let km = self.keymap.read().unwrap();
+            if km.is_unconfigured() {
+                Some("ctrl+o".to_string())
+            } else {
+                km.action_key_label("toggle-expand", "editor")
+            }
+        };
         match HOOKS.get() {
-            Some(h) => (h.render)(node, width, &theme),
+            Some(h) => (h.render_with_expand_key)(node, width, &theme, expand_key.as_deref()),
             None => vec![],
         }
     }
     /// OSC 52 through the write exit; `None` when no TUI layer is attached.
     pub fn osc52(&self, text: &str) -> Option<Osc52Status> {
         HOOKS.get().map(|h| (h.osc52)(text))
+    }
+    /// Active clipboard backend preference (`terminal.clipboard`).
+    pub fn clipboard_backend(&self) -> ClipboardBackend {
+        ClipboardBackend::from_u8(self.clipboard_backend.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    /// Update the active clipboard backend preference (`terminal.clipboard`).
+    pub fn set_clipboard_backend(&self, backend: ClipboardBackend) {
+        self.clipboard_backend.store(backend as u8, std::sync::atomic::Ordering::Relaxed);
     }
     /// Canonical key name ("<C-t>" → "ctrl+t") via the injected normalizer.
     pub fn normalize_key(&self, k: &str) -> String {
@@ -784,6 +915,8 @@ impl UiShared {
             EditorSyncOp::SetText(t) => {
                 snap.text = t.clone();
                 snap.cursor = headless_byte_to_pos(&snap.text, snap.text.len());
+                snap.images.clear();
+                snap.image_markers.clear();
                 headless_clear_selection(&mut snap);
             }
             EditorSyncOp::SetCursor { row, col } => {
@@ -828,7 +961,7 @@ impl UiShared {
                 headless_splice(&mut snap, b_start, b_end, text);
             }
         }
-        snap.empty = snap.text.is_empty();
+        snap.empty = snap.text.is_empty() && snap.images.is_empty();
         snap.revision += 1;
         let out = snap.clone();
         drop(snap);

@@ -27,15 +27,16 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 return orig_record(self, a, b, c, d)
             end
 
-            local info = C.cordis:get("session"):info()
-            local res = C.cordis:get("session"):transition({
+            local sess = C.cordis:get("session")
+            local ok, err = pcall(sess.transition, sess, {
                 mode = 'new',
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = sess:identity() })
             S.add_record = orig_record
 
-            assert(res.status == 'rejected', tostring(res.status))
-            assert(tostring(res.error):find('injected settled sync failure', 1, true), tostring(res.error))
+            assert(not ok and type(err) == 'table' and err.code == 'session.rejected', tostring(err))
+            assert(type(err.data) == 'table' and err.data.indeterminate == true and err.data.phase == 'initial_handoff', mare.json.encode(err))
+            assert(tostring(err.message):find('injected settled sync failure', 1, true), tostring(err))
             local recs = C.cordis:get("session"):list_records('session/transition-initial').data
             assert(#recs == 1 and recs[1].status == 'pending', 'settled failure must leave only pending')
             return C.cordis:get("session"):info().path
@@ -54,12 +55,11 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
         global(
             &h2,
             "SIGNAL_RECOVERED",
-            h2.lua()
-                .create_function(move |_, ()| {
-                    recovered_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h2.lua(), move |_, ()| {
+                recovered_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         global(&h2, "TARGET_PATH", target_path_settled.clone());
         exec(
@@ -123,14 +123,15 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
                 return orig_record(self, a, b, c, d)
             end
 
-            local info = C.cordis:get("session"):info()
-            local res = C.cordis:get("session"):transition({
+            local sess = C.cordis:get("session")
+            local ok, err = pcall(sess.transition, sess, {
                 mode = 'new',
                 initial = { kind = 'input', content = 'retryable plan', source = 'handoff' },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = sess:identity() })
             S.add_record = orig_record
 
-            assert(res.status == 'rejected', tostring(res.status))
+            assert(not ok and type(err) == 'table' and err.code == 'session.rejected', tostring(err))
+            assert(type(err.data) == 'table' and err.data.indeterminate == true and err.data.phase == 'initial_handoff', mare.json.encode(err))
             local recs = C.cordis:get("session"):list_records('session/transition-initial').data
             assert(#recs == 1 and recs[1].status == 'pending', 'failed sync failure must leave only pending')
             return C.cordis:get("session"):info().path
@@ -149,12 +150,11 @@ async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_resta
         global(
             &h4,
             "SIGNAL_RECOVERED_B",
-            h4.lua()
-                .create_function(move |_, ()| {
-                    recovered_b_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h4.lua(), move |_, ()| {
+                recovered_b_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         global(&h4, "TARGET_PATH_B", target_path_failed.clone());
         exec(
@@ -219,11 +219,11 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
                     assert(not r.error, tostring(r.error))
                 end
             end)
-            local info = C.cordis:get("session"):info()
-            local res = C.cordis:get("session"):transition({
+            local sess = C.cordis:get("session")
+            local res = sess:transition({
                 mode = 'new',
                 initial = { kind = 'input', content = 'run handoff', source = 'handoff' },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = sess:identity() })
             assert(res.status == 'applied' and res.initial_status == 'settled', mare.json.encode(res))
             local msgs = C.cordis:get("agent"):list_messages().data
             return #msgs == 4
@@ -281,12 +281,11 @@ async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_presen
         global(
             &h3,
             "SIGNAL_RECOVERY",
-            h3.lua()
-                .create_function(move |_, ()| {
-                    recovered_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h3.lua(), move |_, ()| {
+                recovered_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         global(&h3, "RECOVERY_PATH", saved_path);
         exec(

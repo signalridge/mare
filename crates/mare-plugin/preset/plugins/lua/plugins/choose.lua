@@ -2,7 +2,8 @@
 local M = {}
 local extras_list = require("plugins.extras_list")
 local function record(result, tries)
-	mare.state.update(function(state)
+	local update_fn = (coroutine.isyieldable() and mare.state.update_async) or mare.state.update
+	update_fn(function(state)
 		state.onboarding = state.onboarding or {}
 		state.onboarding.plugins = { v = 1, result = result, tries = tries, at = os.time() }
 	end)
@@ -13,7 +14,8 @@ end
 --- plugins.json exists: plugins were chosen some other way), "answered", or nil when the state
 --- cannot be read. The second result is the recorded step.
 local function offer_status()
-	local state = mare.state.read()
+	local read_fn = (coroutine.isyieldable() and mare.state.read_async) or mare.state.read
+	local state = read_fn()
 	if not state then
 		return nil
 	end
@@ -187,15 +189,28 @@ function M.create(ctx, run)
 
 		local list = mare.plugins.catalog()
 		local items = extras_list.discover_items(list)
+		---@type mare.SelectItem[]
+		local ui_items = {}
 		for _, item in ipairs(items) do
+			local disabled = item.disabled
 			if item.plugin and item.plugin.managed == false then
-				item.disabled = true
+				disabled = true
 			end
+			ui_items[#ui_items + 1] = {
+				item_id = item.item_id,
+				label = item.label,
+				detail = item.detail,
+				preview = item.preview,
+				checked = item.checked,
+				disabled = disabled,
+				header = item.header,
+				lines = item.lines,
+			}
 		end
 		local chosen = mare.ui.select({
 			title = "Discover · Choose optional plugins",
 			body = "Plugins run with your permissions and can read your files and run commands.",
-			items = items,
+			items = ui_items,
 			multi = true,
 			accept_label = "Install selected",
 		})

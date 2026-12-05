@@ -35,3 +35,12 @@ pub fn end_status_batch(lua: &Lua) {
         let _ = f.call::<()>(());
     }
 }
+
+/// Async variant of [`end_status_batch`] for async startup paths whose status segments may await.
+pub async fn end_status_batch_async(lua: &Lua) {
+    if let Ok(t) = handle(lua)
+        && let Ok(f) = t.get::<Function>("status_batch_end")
+    {
+        let _ = crate::lua::call_async::<()>(lua, &f, ()).await;
+    }
+}

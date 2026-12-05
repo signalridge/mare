@@ -1,10 +1,7 @@
 //! Global screen invariants checked automatically at the end of every TUI `Term` test
 //! (and explicitly inside the command × session-state matrix).
 //!
-//! Reference patterns:
-//! - Codex `codex-rs/tui/src/test_backend.rs` (`VT100Backend`) and
-//!   `codex-rs/tui/tests/suite/vt100_history.rs` (virtual-terminal cell/wrap assertions)
-//! - pi `packages/tui/test/virtual-terminal.ts` (headless terminal screen capture)
+//! Virtual-terminal cell/wrap assertions and headless terminal screen capture.
 
 use super::*;
 
@@ -144,7 +141,7 @@ pub(super) fn check_no_duplicate_answer_blocks(text: &str) -> Result<(), String>
         }
         let norm = current.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
         current.clear();
-        if norm.chars().count() < 8 {
+        if !norm.chars().any(char::is_alphanumeric) {
             *prev = None;
             return Ok(());
         }
@@ -478,9 +475,6 @@ fn is_occluded_outer_border(grid: &[Vec<CellInfo>], boxes: &[ScreenBox], r: usiz
 
 /// Invariant 4: no line is truncated or wrapped past the terminal/box border.
 pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), String> {
-    if obs.cols < 24 {
-        return Ok(());
-    }
     if !obs.wrapped_rows.is_empty() {
         return Err(format!("line wrapped past terminal width ({} cols) at row(s) {:?}", obs.cols, obs.wrapped_rows));
     }
@@ -488,6 +482,24 @@ pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), 
     let boxes = detect_boxes(&obs.grid);
     let cols = obs.cols as usize;
     let status_row = obs.grid.iter().rposition(|row| row.iter().any(|cell| !is_blank_cell(cell)));
+    // With `#799` (`editor -> status -> below-editor`), when the below-editor tasks dock is shown,
+    // the status / modal-hints line sits immediately below the prompt box (`ed_bottom + 1`) rather
+    // than on the final non-empty row.
+    let ed_bottom = boxes
+        .iter()
+        .filter(|b| ((b.top + 1)..b.bottom).any(|r| obs.grid[r].iter().any(|c| c.text == "❯")))
+        .map(|b| b.bottom)
+        .max()
+        .or_else(|| {
+            obs.grid.iter().rposition(|row| is_vertical_border(cell_str(row, 0)) && row.iter().any(|c| c.text == "❯"))
+        });
+    let below_editor_status_row = ed_bottom.and_then(|eb| {
+        let candidate = eb + 1;
+        (status_row.is_some_and(|last| candidate < last)
+            && !boxes.iter().any(|b| b.top > eb)
+            && cell_str(&obs.grid[candidate], 0) == " ")
+            .then_some(candidate)
+    });
 
     // 1. Every box's interior rows must have intact left/right borders and nothing overflowing right.
     for (idx, b) in boxes.iter().enumerate() {
@@ -526,8 +538,9 @@ pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), 
 
     // 2. Check for orphan/broken box rows (e.g. unclosed `│` from a wrapped toast).
     for (r, row) in obs.grid.iter().enumerate() {
-        // Status bar (the last non-empty row) uses `│` as a key-hint separator.
-        if status_row == Some(r) {
+        // Status bar (the last non-empty row, or `ed_bottom + 1` above the below-editor dock)
+        // uses `│` as a key-hint separator.
+        if status_row == Some(r) || below_editor_status_row == Some(r) {
             continue;
         }
         // A 1-row degraded borderless-top/bottom editor (`editor.max_height < 3`) or a vertically
@@ -538,6 +551,11 @@ pub(super) fn check_boxes_and_truncation(obs: &ScreenObservation) -> Result<(), 
             && lv < rv
             && row[(rv + 1)..].iter().all(is_blank_cell)
         {
+            continue;
+        }
+        // Terminals narrower than 3 columns cannot fit both left and right box borders, so boxed
+        // notices/transcripts intentionally truncate the right border to `…` in the final column.
+        if cols < 3 && first_v == Some(0) && row.last().is_some_and(|cell| cell.text == "…") {
             continue;
         }
         for (c, cell) in row.iter().enumerate() {
@@ -605,6 +623,8 @@ mod tests {
     fn catches_duplicate_consecutive_answer_block() {
         let dup = "❯ who are you\n\nI am an assistant running in mare.\n\nI am an assistant running in mare.\n";
         assert!(check_no_duplicate_answer_blocks(dup).is_err());
+        let short_dup = "❯ ping\n\nok\n\nok\n";
+        assert!(check_no_duplicate_answer_blocks(short_dup).is_err());
         let distinct_turns = "❯ first\n\nSame reply text.\n\n❯ second\n\nSame reply text.\n";
         assert!(check_no_duplicate_answer_blocks(distinct_turns).is_ok());
     }
@@ -647,5 +667,13 @@ Retrying (1) in 0s: stream ended    │
 ";
         let obs = obs_from_text(dup_prompt, 60, 10);
         assert!(check_no_duplicated_prompt_box(&obs).is_err());
+
+        let narrow_overflow = "\
+╭─────────╮
+│ narrow  │ overflow
+╰─────────╯
+";
+        let obs = obs_from_text(narrow_overflow, 20, 6);
+        assert!(check_boxes_and_truncation(&obs).is_err());
     }
 }

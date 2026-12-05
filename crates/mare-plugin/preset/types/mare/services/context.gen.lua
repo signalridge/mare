@@ -57,11 +57,12 @@ function M:suppress(name) end
 ---@return fun() dispose releases this registration
 function M:suppress_runtime(opts) end
 
---- The assembled prompt (cached per model and agent); raises when it can't be built.
+--- The assembled prompt (cached per model, agent, and active skill reader); pass `{ tools }` to derive skills guidance from resolved request declarations.
 ---@param model? mare.Model
 ---@param agent? string
+---@param opts? {tools?: table<string, any>[]}
 ---@return string
-function M:system_prompt(model, agent) end
+function M:system_prompt(model, agent, opts) end
 
 --- Prompt templates, each registered as /name unless a command with that name exists.
 ---@return {name: string, path: string, [string]: any}[]

@@ -23,6 +23,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateOgImages } from './gen-og.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = path.resolve(SCRIPT_DIR, '../..');
@@ -35,8 +36,10 @@ const PUBLIC_LLMS = path.resolve(SCRIPT_DIR, '../public/llms.txt');
 const PUBLIC_LLMS_FULL = path.resolve(SCRIPT_DIR, '../public/llms-full.txt');
 
 // Must match `base` and `site` in astro.config.mjs (project Pages path).
-const BASE = '/mare';
-const SITE = 'https://signalridge.github.io';
+const rawBase = (process.env.MARE_DOCS_BASE ?? '/mare').trim();
+const normalizedBase = rawBase.replace(/^\/+|\/+$/g, '');
+const BASE = normalizedBase ? `/${normalizedBase}` : '';
+const SITE = (process.env.MARE_DOCS_SITE ?? 'https://signalridge.github.io').trim().replace(/\/+$/, '');
 const SITE_ROOT = `${SITE}${BASE}`;
 const REPOSITORY_BLOB = 'https://github.com/signalridge/mare/blob/main';
 const REPOSITORY_EDIT = 'https://github.com/signalridge/mare/edit/main/docs';
@@ -374,8 +377,10 @@ async function main() {
     await fs.cp(assetsSrc, PUBLIC_ASSETS, { recursive: true });
   }
 
+  const ogFiles = await generateOgImages();
+
   console.log(
-    `sync-docs: ${files.length} pages -> ${path.relative(process.cwd(), OUT_DIR)} (+ raw/, llms.txt, llms-full.txt)`,
+    `sync-docs: ${files.length} pages -> ${path.relative(process.cwd(), OUT_DIR)} (+ raw/, llms.txt, llms-full.txt, ${ogFiles.length} og/*.png)`,
   );
 }
 

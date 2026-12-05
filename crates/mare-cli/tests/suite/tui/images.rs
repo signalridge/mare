@@ -70,11 +70,14 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
         // backslashes (Windows accepts `/` in paths)
         let md = format!("before\n\n![pic]({})\n\nafter", pic.display().to_string().replace('\\', "/"));
 
-        // no protocol: a one-line placeholder in its place
+        // no protocol: a one-line placeholder in its place (wait until async header probe settles & commits)
         let mut t = Term::new(json!([{ "text": md.clone() }]), 60, 20).await;
         mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
         t.submit("img").await;
-        t.idle().await;
+        t.until_vt("placeholder committed with dimensions", |t| {
+            t.vt.turns_ended() > t.ended && !t.vt.busy() && t.vt.live_blocks() == 0
+        })
+        .await;
         assert_eq!(rows_between(&t.screen(), "before", "after"), ["", "[image: pic.png 4×4]", ""]);
         drop(t);
 
@@ -100,7 +103,11 @@ async fn an_answer_image_takes_its_rows_or_shows_a_placeholder() {
             if screen.lines().any(|l| l.trim_end().ends_with("before"))
                 && screen.lines().any(|l| l.trim_end().ends_with("after"))
             {
-                assert_eq!(rows_between(&screen, "before", "after"), ["", "", "", ""], "the same rows in every frame");
+                let now = rows_between(&screen, "before", "after");
+                assert!(
+                    now == ["", "", ""] || now == ["", "", "", ""],
+                    "only 1 pending-header row or final 2 reserved rows: {now:?}"
+                );
             }
             let ended = t.vt.turns_ended() > t.ended && !t.vt.busy();
             if ended && screen.contains("after") && String::from_utf8_lossy(&bytes).contains(placed) {
@@ -163,11 +170,15 @@ async fn a_slow_picture_keeps_its_rows_while_it_is_prepared() {
             if has("before") && has("after") {
                 let now = rows_between(&screen, "before", "after");
                 assert!(now.iter().all(String::is_empty), "{screen}");
-                match &rows {
-                    Some(r) => assert_eq!(r, &now, "the rows never change:\n{screen}"),
-                    None => rows = Some(now),
+                // Ignore the initial single-row frame while async header probing is still running;
+                // once dimensions resolve, the 16 reserved rows never change until placement.
+                if now.len() > 3 {
+                    match &rows {
+                        Some(r) => assert_eq!(r, &now, "the rows never change:\n{screen}"),
+                        None => rows = Some(now),
+                    }
+                    reserved_seen |= !placed;
                 }
-                reserved_seen |= !placed;
             }
             if placed && t.vt.turns_ended() > t.ended && !t.vt.busy() && rows.is_some() {
                 break;
@@ -360,12 +371,20 @@ async fn refused_image_submission_restores_text_and_attachment_for_retry() {
 #[tokio::test]
 async fn failed_queued_image_submission_restores_old_and_new_drafts_for_every_send_key() {
     local(async {
-        for (code,modifiers) in [
-            (KeyCode::Enter,Modifiers::NONE),
-            (KeyCode::Char('s'),Modifiers::CONTROL),
-            (KeyCode::Enter,Modifiers::ALT),
+        // Every send key: submit, steer, legacy follow-up (Ctrl+Q), and Kitty follow-up
+        // (Alt+Enter only sends a follow-up when the terminal reports Kitty keyboard support).
+        for (code,modifiers,kitty) in [
+            (KeyCode::Enter,Modifiers::NONE,false),
+            (KeyCode::Char('s'),Modifiers::CONTROL,false),
+            (KeyCode::Char('q'),Modifiers::CONTROL,false),
+            (KeyCode::Enter,Modifiers::ALT,true),
         ] {
             let mut t=Term::new(json!([{"text":"accepted retry"}]),100,32).await;
+            if kitty
+                && let Some(obj) = t.vt.ui().caps.write().unwrap().as_object_mut()
+            {
+                obj.insert("kitty_keyboard".into(), json!(true));
+            }
             expose(&t.vt.host);
             exec(&t.vt.host,r#"
                 A:append({role='user',content={{type='text',text='session seed'}}})
@@ -777,6 +796,68 @@ async fn window_resize_with_pixel_size_updates_cell_px_and_recomputes_image_rows
     .await
 }
 
+/// If a committed history image hits a transient OS read failure (e.g. temporary EACCES) during a
+/// `blocking()` resize scrollback replay, it must stay unsettled (`REPLAY_PENDING`) and rebuild the
+/// scrollback cleanly via `event_loop::step_loop` once file access recovers.
+#[cfg(unix)]
+#[tokio::test]
+async fn scrollback_reflow_recovers_after_transient_permission_failure() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pic = dir.path().join("replay-transient.png");
+        let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([40, 120, 220, 255]));
+        img.save(&pic).unwrap();
+        let md = format!("before\n\n![dpi]({})\n\nafter", pic.display().to_string().replace('\\', "/"));
+
+        let mut t = Term::new(json!([{ "text": md }]), 80, 24).await;
+        t.vt.wait_startup_settled().await;
+        t.vt.dismiss_notices();
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::Kitty);
+        mare_tui::image::set_cell_px(8, 16);
+        t.submit("pic").await;
+        t.until_vt("initial image committed", |t| {
+            t.vt.turns_ended() > t.ended && !t.vt.busy() && t.vt.live_blocks() == 0
+        })
+        .await;
+        let _ = t.vt.output();
+
+        // Trigger a pixel-dimension resize (changes cell_px to 16x32 so encode misses CACHE) while
+        // the file temporarily denies opens (`PermissionDenied`).
+        std::fs::set_permissions(&pic, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(
+            std::fs::File::open(&pic).is_err(),
+            "0o000 permissions must trigger real EACCES open error in this test environment"
+        );
+        t.vt.resize_with_pixels(80, 24, Some(1280), Some(768));
+        t.vt.frame().await;
+        let initial_out = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        assert!(!initial_out.contains("c=4,r=2,"), "unreadable image must not emit graphic yet: {initial_out:?}");
+
+        // Restore read permissions, then let production `step_loop` consume `image::ready()` and
+        // rebuild scrollback via `take_replay_pending()` -> `app.reflow.invalidated()`.
+        std::fs::set_permissions(&pic, std::fs::Permissions::from_mode(0o600)).unwrap();
+        t.vt.reset_loop_state();
+        let mut recovered_out = String::new();
+        let recovered =
+            t.vt.run_production_loop_until(Duration::from_secs(5), |vt| {
+                let chunk = String::from_utf8_lossy(&vt.output()).into_owned();
+                recovered_out.push_str(&chunk);
+                recovered_out.contains("c=4,r=2,")
+            })
+            .await;
+
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        mare_tui::image::set_cell_px(9, 18);
+        assert!(
+            recovered,
+            "production step_loop must replay scrollback once transient failure recovers; out={recovered_out:?}"
+        );
+    })
+    .await
+}
+
 /// When a finished block waits on an unready image after the turn is idle (no working indicator,
 /// no notices, no further key/UI events), `event_loop::step_loop` must wake up on
 /// `image_hold.deadline()` after `wait_limit()` and commit the block with a text placeholder.
@@ -829,6 +910,480 @@ async fn image_hold_deadline_wakes_production_loop_and_commits_after_wait_limit(
 
         assert!(committed, "step_loop must wake at image_hold deadline and commit degraded block; out={out:?}");
         assert!(out.contains("[image:"), "degraded commit must render text placeholder; out={out:?}");
+    })
+    .await
+}
+
+/// Issue #290: `/undo` and `/fork` must restore original image attachments into the editor
+/// while preserving any existing non-empty draft (`keep_draft = true`).
+#[tokio::test]
+async fn undo_and_fork_restore_image_attachments_repro_290() {
+    local(async {
+        let mut t = Term::new(
+            json!([
+                { "text": "setup answer" },
+                { "text": "first answer" },
+                { "text": "second answer after undo" },
+                { "text": "third answer after fork" },
+                { "text": "draft only answer" }
+            ]),
+            100,
+            30,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+
+        // Seed an initial completed turn so `/fork` (which forks before the latest prompt) has a
+        // prior completed turn boundary to fork from.
+        t.submit("initial turn").await;
+        t.idle().await;
+
+        let img = t._env.cwd.join("repro-290.png");
+        std::fs::write(&img, TINY_PNG).unwrap();
+        t.vt.paste(&img.display().to_string());
+        t.vt.type_str(" describe this");
+        assert_eq!(t.vt.editor_text(), "[Image #1] describe this");
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+
+        let host = t.vt.host.clone();
+        let count_images = || {
+            let host = host.clone();
+            async move {
+                eval::<i64>(
+                    &host,
+                    "local n = 0; for _, m in ipairs(AG:list_messages().data) do for _, b in ipairs(type(m.content) == 'table' and m.content or {}) do if b.type == 'image' then n = n + 1 end end end; return n",
+                )
+                .await
+            }
+        };
+        assert_eq!(count_images().await, 1, "initial submission must carry 1 image");
+
+        // 1. /undo with an empty editor restores the prompt text AND its atomic image attachment.
+        t.submit("/undo").await;
+        t.until("rewind picker", |s| s.contains("Rewind the conversation") && s.contains("describe this")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("restored editor text after /undo", |t| t.vt.editor_text() == "[Image #1] describe this").await;
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            1,
+            "re-submitting a prompt restored via /undo must retain its original image attachment"
+        );
+
+        // 2. /fork with an empty editor restores the prompt text AND its atomic image attachment.
+        t.submit("/fork").await;
+        t.until("fork notice", |s| s.contains("Forked to new session")).await;
+        t.until_vt("restored editor text after /fork", |t| t.vt.editor_text() == "[Image #1] describe this").await;
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            1,
+            "re-submitting a prompt restored via /fork must retain its original image attachment"
+        );
+
+        // 3. /undo with a non-empty draft keeps the draft without attaching the undone image.
+        t.vt.type_str("keep my draft");
+        exec(&t.vt.host, r#"C.cordis:get("commands"):run("/undo 1")"#).await;
+        t.until("draft kept notice", |s| s.contains("Kept your draft")).await;
+        assert_eq!(t.vt.editor_text(), "keep my draft");
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(count_images().await, 0, "kept draft must not inherit undone image attachment");
+    })
+    .await
+}
+
+/// Issue #290: `/undo` and `/fork` must restore the original atomic marker identity (and byte
+/// offset) rather than matching lookalike `[Image #1]` prose, and historical entries lacking
+/// `image_markers` must fall back to `restore_images`'s fresh marker without binding lookalikes.
+#[tokio::test]
+async fn undo_and_fork_preserve_atomic_image_marker_identity_over_lookalike_prose_repro_290() {
+    local(async {
+        let mut t = Term::new(
+            json!([
+                { "text": "seed answer" },
+                { "text": "lookalike undo answer" },
+                { "text": "after deleting undo marker" },
+                { "text": "lookalike fork answer" },
+                { "text": "after deleting fork marker" },
+                { "text": "legacy historical answer" },
+                { "text": "after deleting legacy fallback marker" }
+            ]),
+            100,
+            30,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+
+        let host = t.vt.host.clone();
+        let count_images = || {
+            let host = host.clone();
+            async move {
+                eval::<i64>(
+                    &host,
+                    "local n = 0; for _, m in ipairs(AG:list_messages().data) do for _, b in ipairs(type(m.content) == 'table' and m.content or {}) do if b.type == 'image' then n = n + 1 end end end; return n",
+                )
+                .await
+            }
+        };
+
+        // Seed a completed turn so `/fork` always has a prior turn boundary.
+        t.submit("seed turn").await;
+        t.idle().await;
+
+        let img = t._env.cwd.join("identity-290.png");
+        std::fs::write(&img, TINY_PNG).unwrap();
+
+        // 1. Type lookalike `[Image #1]` prose BEFORE pasting a real image (`[Image #2]`), submit,
+        // then `/undo` and verify deleting the trailing atomic `[Image #2]` removes the only image
+        // while keeping `[Image #1]` prose intact.
+        t.vt.type_str("ordinary [Image #1] inspect ");
+        t.vt.paste(&img.display().to_string());
+        assert_eq!(t.vt.editor_text(), "ordinary [Image #1] inspect [Image #2]");
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(count_images().await, 1);
+
+        t.submit("/undo").await;
+        t.until("undo picker shows lookalike prompt", |s| s.contains("Rewind the conversation") && s.contains("inspect"))
+            .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("restored editor after /undo", |t| {
+            t.vt.editor_text() == "ordinary [Image #1] inspect [Image #2]"
+        })
+        .await;
+        // Edit the prose `[Image #1]` first (delete its `]` at index 18) and confirm `[Image #2]`
+        // remains intact as the atomic image attachment, OR delete the atomic `[Image #2]`.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        assert_eq!(
+            t.vt.editor_text(),
+            "ordinary [Image #1] inspect ",
+            "/undo must restore [Image #2] as the one atomic element, not lookalike [Image #1]"
+        );
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            0,
+            "deleting the restored atomic marker after /undo must drop the attachment without binding lookalike prose"
+        );
+
+        // 2. Repeat with `/fork`, plus edit inside the literal `[Image #1]` prose without corrupting
+        // the real atomic `[Image #3]` marker, then delete `[Image #3]`.
+        t.vt.type_str("ordinary [Image #1] forkcheck ");
+        t.vt.paste(&img.display().to_string());
+        assert_eq!(t.vt.editor_text(), "ordinary [Image #1] forkcheck [Image #3]");
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(count_images().await, 1);
+
+        t.submit("/fork").await;
+        t.until("fork notice", |s| s.contains("Forked to new session")).await;
+        t.until_vt("restored editor after /fork", |t| {
+            t.vt.editor_text() == "ordinary [Image #1] forkcheck [Image #3]"
+        })
+        .await;
+        // Editing the literal prose `[Image #1]` (changing it to `[Image #9]`) is ordinary text
+        // editing and must leave the atomic `[Image #3]` element untouched.
+        t.key(KeyCode::Home, Modifiers::NONE);
+        for _ in 0.."ordinary [Image #1]".len() {
+            t.key(KeyCode::Right, Modifiers::NONE);
+        }
+        t.key(KeyCode::Backspace, Modifiers::NONE); // delete ']'
+        t.key(KeyCode::Backspace, Modifiers::NONE); // delete '1'
+        t.vt.type_str("9]");
+        assert_eq!(t.vt.editor_text(), "ordinary [Image #9] forkcheck [Image #3]");
+        // Now delete the actual atomic `[Image #3]` marker at the end.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        assert_eq!(
+            t.vt.editor_text(),
+            "ordinary [Image #9] forkcheck ",
+            "/fork must keep [Image #3] atomic while ordinary [Image #1] prose edits cleanly"
+        );
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            0,
+            "deleting the restored atomic marker after /fork must drop the attachment"
+        );
+
+        // 3. Historical prompt lacking stored `image_markers`: send a prompt directly via agent
+        // without `image_markers` (mimicking legacy entries written before marker identity existed),
+        // then `/undo 1` and verify `restore_images` uses its fresh-marker fallback (`[Image #4]`)
+        // instead of binding to the prose `[Image #1]`.
+        exec(
+            &t.vt.host,
+            r#"
+            AG:prompt({
+                { type = "text", text = "ordinary [Image #1] legacy" },
+                { type = "image", mime = "image/png", data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" },
+            })
+            "#,
+        )
+        .await;
+        t.idle().await;
+        assert_eq!(count_images().await, 1);
+
+        exec(&t.vt.host, r#"C.cordis:get("commands"):run("/undo 1")"#).await;
+        t.until_vt("historical entry falls back to fresh marker", |t| {
+            t.vt.editor_text() == "ordinary [Image #1] legacy [Image #4]"
+        })
+        .await;
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "ordinary [Image #1] legacy ");
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(
+            count_images().await,
+            0,
+            "legacy prompt fallback must bind only to its fresh marker, not lookalike prose"
+        );
+    })
+    .await
+}
+
+#[cfg(unix)]
+fn run_iterm2_pty_render_case(
+    pixel_width: u16,
+    pixel_height: u16,
+    probe_reply: &[u8],
+    expect_cell_placement: &str,
+    expect_png_dims: (u32, u32),
+    expect_cell_px: [u64; 2],
+) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use base64::Engine as _;
+
+    let cmd = MareCmd::new();
+    let pic = cmd.work_path().join("retina.png");
+    let img = image::RgbaImage::from_pixel(2000, 1000, image::Rgba([40, 120, 220, 255]));
+    img.save(&pic).unwrap();
+    let md = format!("before\n\n![retina]({})\n\nafter", pic.display().to_string().replace('\\', "/"));
+    let caps_path = cmd.home_path().join("caps.json");
+
+    let answered = Arc::new(AtomicBool::new(false));
+    let reply = probe_reply.to_vec();
+    let mut p = cmd
+        .arg("--no-session")
+        .faux(json!([{ "text": md }]))
+        .env("TERM_PROGRAM", "iTerm.app")
+        .env("CAPS_RESULT", &caps_path)
+        .env_remove("TMUX")
+        .init_tail(
+            "mare.on(\"ui/caps-changed\", function(c)\n\
+               mare.fs.write(mare.env(\"CAPS_RESULT\"), mare.json.encode(c))\n\
+             end)\n",
+        )
+        .respond(move |buf| {
+            if !answered.load(Ordering::Relaxed) && buf.windows(4).any(|w| w == b"\x1b[6n") {
+                answered.store(true, Ordering::Relaxed);
+                Some(reply.clone())
+            } else {
+                None
+            }
+        })
+        .pty_pixels(pixel_width, pixel_height)
+        .pty(100, 30);
+
+    let captured_caps = std::cell::RefCell::new(None);
+    p.wait_raw("probed caps and input box", |bytes| {
+        if !String::from_utf8_lossy(bytes).contains("╰") {
+            return false;
+        }
+        if let Some(v) = std::fs::read_to_string(&caps_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| v["probed"] == true)
+        {
+            *captured_caps.borrow_mut() = Some(v);
+            true
+        } else {
+            false
+        }
+    });
+    let last_caps: Value = captured_caps.into_inner().expect("probed caps captured by wait_raw");
+
+    p.prompt("go", "OSC 1337 sequence", |text| {
+        text.find("\x1b]1337;File=").is_some_and(|start| text[start..].contains('\x07'))
+    });
+    let raw = String::from_utf8_lossy(&p.bytes()).into_owned();
+    let start = raw.find("\x1b]1337;File=").unwrap();
+    let end = raw[start..].find('\x07').unwrap();
+    let osc_seq = &raw[start..start + end + 1];
+
+    p.send(b"\x03\x03");
+    assert!(p.wait_exit(10), "timed out waiting for PTY child to exit");
+
+    let (_, payload_with_bel) = osc_seq.split_once(':').expect("OSC 1337 must carry base64 payload");
+    let b64 = payload_with_bel.trim_end_matches('\x07');
+    let png = base64::engine::general_purpose::STANDARD.decode(b64).expect("valid base64 PNG in OSC 1337");
+    assert!(png.len() >= 24 && &png[0..8] == b"\x89PNG\r\n\x1a\n", "expected PNG header in OSC 1337 payload");
+    let png_w = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let png_h = u32::from_be_bytes(png[20..24].try_into().unwrap());
+
+    assert_eq!(last_caps["images"], "iterm2", "expected iterm2 protocol: {last_caps}");
+    assert_eq!(last_caps["xtversion"], "iTerm2 3.5.0", "expected xtversion: {last_caps}");
+    assert_eq!(
+        last_caps["cell_px"],
+        json!(expect_cell_px),
+        "expected cell_px={expect_cell_px:?}: last_caps={last_caps}, encoded_png={png_w}x{png_h}"
+    );
+    assert!(
+        osc_seq.contains(expect_cell_placement),
+        "OSC 1337 placement must stay in character cells ({expect_cell_placement}): {osc_seq}"
+    );
+    assert_eq!((png_w, png_h), expect_png_dims, "unexpected OSC 1337 PNG raster dimensions: last_caps={last_caps}");
+}
+
+#[cfg(unix)]
+#[test]
+fn iterm2_retina_preserves_tty_device_pixel_cell_size() {
+    // 100x30 cells, 2000x1500 device pixels (20x50 px/cell), CSI 16t reports 10x25 points.
+    run_iterm2_pty_render_case(
+        2000,
+        1500,
+        b"\x1bP>|iTerm2 3.5.0\x1b\\\x1b[6;25;10t\x1b[3;1R\x1b[?62;22c",
+        "width=80;height=16;",
+        (1600, 800),
+        [20, 50],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn iterm2_hidpi_3x_preserves_tty_device_pixel_cell_size() {
+    // 100x30 cells, 3000x2250 device pixels (30x75 px/cell), CSI 16t reports 10x25 points.
+    // Natural footprint of 2000x1000 at 30x75 px/cell is 67x14 cells at full 2000x1000 raster.
+    run_iterm2_pty_render_case(
+        3000,
+        2250,
+        b"\x1bP>|iTerm2 3.5.0\x1b\\\x1b[6;25;10t\x1b[3;1R\x1b[?62;22c",
+        "width=67;height=14;",
+        (2000, 1000),
+        [30, 75],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn iterm2_missing_tty_pixels_falls_back_to_csi_16t() {
+    // 100x30 cells, 0x0 TTY pixels (missing), CSI 16t reports 10x25 -> falls back to 10x25.
+    run_iterm2_pty_render_case(
+        0,
+        0,
+        b"\x1bP>|iTerm2 3.5.0\x1b\\\x1b[6;25;10t\x1b[3;1R\x1b[?62;22c",
+        "width=80;height=16;",
+        (800, 400),
+        [10, 25],
+    );
+}
+
+/// Issue #788 + #784 cue: a tall image (max_rows = 200) in a 24-row Kitty terminal clamps its height
+/// and cursor-up count to the visible live viewport above the editor and status line, and draws
+/// a one-line text caption alongside the reserved graphic area.
+#[tokio::test]
+async fn tall_inline_image_clamps_to_viewport_height_preserving_editor_and_status() {
+    local(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pic = dir.path().join("tall-diagram.png");
+        let img = image::RgbaImage::from_pixel(400, 1600, image::Rgba([60, 140, 200, 255]));
+        img.save(&pic).unwrap();
+
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.wait_startup_settled().await;
+        t.vt.dismiss_notices();
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::Kitty);
+        mare_tui::image::set_cell_px(8, 16);
+        let _ = t.vt.output();
+
+        let pic_json = serde_json::to_string(&pic.display().to_string()).unwrap();
+        exec(
+            &t.vt.host,
+            &format!(
+                r#"
+                local id = mare.ui.push("image", {{
+                    node = mare.ui.Lines({{
+                        mare.ui.Line("HEADER_BEFORE_IMAGE"),
+                        mare.ui.image({{ path = {pic_json}, max_cols = 60, max_rows = 200 }}),
+                        mare.ui.Line("FOOTER_AFTER_IMAGE"),
+                    }})
+                }})
+                mare.ui.finish(id)
+                "#
+            ),
+        )
+        .await;
+
+        let mut bytes = Vec::new();
+        let end = Instant::now() + WAIT;
+        loop {
+            t.vt.frame().await;
+            let out = t.vt.output();
+            bytes.extend_from_slice(&out);
+            t.parser.process(&out);
+            let s = String::from_utf8_lossy(&bytes);
+            if s.contains("\x1b_Ga=T,") && t.screen().contains("FOOTER_AFTER_IMAGE") {
+                break;
+            }
+            assert!(Instant::now() < end, "tall image never emitted placement; screen:\n{}", t.screen());
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let raw = String::from_utf8_lossy(&bytes);
+        let screen = t.screen();
+        assert!(screen.contains("Ask mare"), "editor box must stay intact:\n{screen}");
+        assert!(screen.contains("Faux Echo"), "status row must stay intact:\n{screen}");
+        assert!(screen.contains("[image: tall-diagram.png 400×1600]"), "caption cue missing:\n{screen}");
+
+        // Extract every Kitty placement `r=<rows>` and preceding `\x1b[<up>A` move; both must fit inside
+        // the <= 20 rows available above the 4-row editor/status chrome.
+        let mut rest: &str = &raw;
+        while let Some(pos) = rest.find("\x1b_Ga=T,") {
+            let hdr_end = rest[pos..].find(';').map(|i| pos + i).unwrap_or(rest.len());
+            let hdr = &rest[pos..hdr_end];
+            if let Some(r_str) = hdr.split(',').find_map(|f| f.strip_prefix("r=")) {
+                let r_val: usize = r_str.parse().unwrap();
+                assert!(r_val <= 20, "image rows {r_val} exceeded 24-row viewport above chrome: {hdr}");
+            }
+            if let Some(before) = rest[..pos].rsplit("\r\x1b[").next()
+                && let Some((up_s, _)) = before.split_once('A')
+                && let Ok(up) = up_s.parse::<usize>()
+            {
+                assert!(up < 20, "cursor-up {up} exceeded reserved viewport rows: {hdr}");
+            }
+            rest = &rest[hdr_end..];
+        }
+
+        mare_tui::image::set_protocol(mare_tui::image::Protocol::None);
+        mare_tui::image::set_cell_px(9, 18);
     })
     .await
 }

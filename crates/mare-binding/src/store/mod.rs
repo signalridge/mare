@@ -18,7 +18,7 @@ use mare_shared::lua::rt_err;
 pub use attachments::before_attachment_directory_sync;
 pub use session::LuaSessionFile;
 #[cfg(debug_assertions)]
-pub use session::before_close_marker;
+pub use session::{before_await_pending_closes, before_close_marker, before_discard_close, before_open_async};
 
 fn closed() -> mlua::Error {
     mlua::Error::runtime("session file is closed")
@@ -72,4 +72,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     crate::session_query::install(lua, &t)?;
     mare.set("store", t)?;
     Ok(())
+}
+
+pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    mare_shared::lua::reg::register_userdata::<LuaSessionFile>(lua)?;
+    mare_shared::lua::reg::register_userdata::<attachments::AttachmentStage>(lua)
 }

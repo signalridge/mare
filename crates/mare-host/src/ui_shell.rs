@@ -11,6 +11,61 @@ use mare_protocol::{
 
 use crate::ConnId;
 
+/// Opaque identifier for a cleared editor draft offered during `input/submit`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DraftId(pub String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftState {
+    Offered,
+    Claimed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftAction {
+    Restore,
+    Discard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorError {
+    Busy(String),
+}
+
+impl std::fmt::Display for EditorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for EditorError {}
+
+#[derive(Clone, Debug)]
+pub struct PendingDraft {
+    pub session_id: String,
+    pub session_epoch: String,
+    pub cleared_revision: u64,
+    pub text: String,
+    pub markers: Vec<String>,
+    pub attachments: Vec<UiEditorAttachment>,
+    pub state: DraftState,
+}
+
+#[derive(Clone, Debug)]
+pub struct RestoredDraft {
+    pub session_id: String,
+    pub text: String,
+    pub state: UiEditorStateParams,
+}
+
+#[derive(Clone, Debug)]
+pub enum DraftSettlement {
+    Discarded,
+    Restored(RestoredDraft),
+}
+
 /// One UI frontend attachment attached to this session's `Host`.
 #[derive(Clone, Debug)]
 pub struct UiAttachment {
@@ -20,7 +75,6 @@ pub struct UiAttachment {
     pub viewport: Option<UiViewport>,
 }
 
-#[derive(Default)]
 struct Inner {
     attachments: HashMap<ConnId, UiAttachment>,
     viewport_seq: u64,
@@ -30,21 +84,55 @@ struct Inner {
     working: Option<UiWorkingSnapshot>,
     editor_config: Option<UiEditorConfigParams>,
     editor_hint: Option<String>,
-    overlays: BTreeMap<String, UiOverlayParams>,
+    overlay: Option<UiOverlayParams>,
+    overlay_incarnation: String,
+    overlay_seq: u64,
     flags: BTreeMap<String, bool>,
     editor_text: String,
     editor_cursor: usize,
     editor_shell_mode: bool,
     editor_image_markers: Vec<String>,
     editor_attachments: Vec<UiEditorAttachment>,
-    /// Per-submission snapshots `(text, image_markers, attachments)` keyed by unique submission id,
-    /// released immediately on admission/settlement or consumed when that exact submission restores.
-    pending_submitted_drafts: HashMap<String, (String, Vec<String>, Vec<UiEditorAttachment>)>,
+    /// Per-submission draft snapshots keyed by [`DraftId`], scoped to the originating session
+    /// identity (`session_id`, `session_epoch`) and transitioned atomically `offered -> claimed -> settled`.
+    pending_submitted_drafts: HashMap<String, PendingDraft>,
     next_submit_seq: u64,
     editor_revision: u64,
     external_editor_owner: Option<ConnId>,
     callback_editor_active: bool,
     mirror_installed: bool,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        let mut inc = uuid::Uuid::new_v4().simple().to_string();
+        inc.truncate(12);
+        Self {
+            attachments: HashMap::new(),
+            viewport_seq: 0,
+            viewport_order: HashMap::new(),
+            widgets: BTreeMap::new(),
+            statuses: BTreeMap::new(),
+            working: None,
+            editor_config: None,
+            editor_hint: None,
+            overlay: None,
+            overlay_incarnation: inc,
+            overlay_seq: 0,
+            flags: BTreeMap::new(),
+            editor_text: String::new(),
+            editor_cursor: 0,
+            editor_shell_mode: false,
+            editor_image_markers: Vec::new(),
+            editor_attachments: Vec::new(),
+            pending_submitted_drafts: HashMap::new(),
+            next_submit_seq: 0,
+            editor_revision: 0,
+            external_editor_owner: None,
+            callback_editor_active: false,
+            mirror_installed: false,
+        }
+    }
 }
 
 impl Inner {
@@ -69,7 +157,7 @@ impl Inner {
             editor_config: self.editor_config.clone(),
             editor_hint: self.editor_hint.clone(),
             editor_state: self.editor_state(session_id),
-            overlays: self.overlays.values().cloned().collect(),
+            overlays: self.overlay.iter().cloned().collect(),
             flags: self.flags.clone(),
         }
     }
@@ -123,6 +211,13 @@ impl UiShellState {
 
     pub fn is_attached(&self, conn_id: ConnId) -> bool {
         self.inner.borrow().attachments.contains_key(&conn_id)
+    }
+
+    /// Return a UI snapshot only if `conn_id` is currently attached, without mutating attachments
+    /// or advancing shared viewport ordering.
+    pub fn snapshot_if_attached(&self, conn_id: ConnId, session_id: Option<&str>) -> Option<UiShellSnapshot> {
+        let guard = self.inner.borrow();
+        guard.attachments.contains_key(&conn_id).then(|| guard.snapshot(session_id))
     }
 
     pub fn is_responder(&self, conn_id: ConnId) -> bool {
@@ -193,7 +288,7 @@ impl UiShellState {
         guard.widgets.clear();
         guard.statuses.clear();
         guard.working = None;
-        guard.overlays.clear();
+        guard.overlay = None;
         guard.flags.clear();
         guard.editor_hint = None;
         guard.pending_submitted_drafts.clear();
@@ -274,13 +369,60 @@ impl UiShellState {
         }
     }
 
-    pub fn set_overlay(&self, params: &UiOverlayParams) {
+    /// Update the single retained overlay slot and assign a monotonic `opening_id` on open.
+    pub fn set_overlay(&self, params: &UiOverlayParams) -> UiOverlayParams {
         let mut guard = self.inner.borrow_mut();
         if !params.open {
-            guard.overlays.remove(&params.title);
-        } else {
-            guard.overlays.insert(params.title.clone(), params.clone());
+            let mut closed = params.clone();
+            if let Some(cur) = guard.overlay.as_ref()
+                && cur.title == params.title
+                && params.opening_id.as_ref().is_none_or(|id| cur.opening_id.as_deref() == Some(id.as_str()))
+            {
+                if closed.opening_id.is_none() {
+                    closed.opening_id = cur.opening_id.clone();
+                }
+                guard.overlay = None;
+            }
+            return closed;
         }
+        guard.overlay_seq = guard.overlay_seq.wrapping_add(1);
+        let mut stored = params.clone();
+        if stored.opening_id.is_none() {
+            stored.opening_id = Some(format!("ov-{}-{}", guard.overlay_incarnation, guard.overlay_seq));
+        }
+        guard.overlay = Some(stored.clone());
+        stored
+    }
+
+    /// Close the retained overlay if present and all provided `title` / `opening_id`
+    /// constraints match. Returns the close notification payload on match.
+    pub fn close_overlay(
+        &self,
+        session_id: Option<&str>,
+        title: Option<&str>,
+        opening_id: Option<&str>,
+    ) -> Option<UiOverlayParams> {
+        let mut guard = self.inner.borrow_mut();
+        let cur = guard.overlay.as_ref()?;
+        if let Some(t) = title
+            && cur.title != t
+        {
+            return None;
+        }
+        if let Some(id) = opening_id
+            && cur.opening_id.as_deref() != Some(id)
+        {
+            return None;
+        }
+        let closed = guard.overlay.take()?;
+        Some(UiOverlayParams {
+            session_id: session_id.map(str::to_owned).or(closed.session_id),
+            title: closed.title,
+            node: None,
+            open: false,
+            context: None,
+            opening_id: closed.opening_id,
+        })
     }
 
     pub fn set_flag(&self, name: &str, value: bool) {
@@ -389,29 +531,103 @@ impl UiShellState {
         Some((text, markers, attachments, state))
     }
 
-    /// Record a submitted shared draft under a unique submission id so restoration is strictly
-    /// scoped to that exact submission attempt and never leaks across later submissions.
+    /// Record a cleared shared draft under a unique [`DraftId`] scoped to `(session_id, session_epoch)`.
     pub fn record_pending_draft(
         &self,
+        session_id: String,
+        session_epoch: String,
+        cleared_revision: u64,
         text: String,
         markers: Vec<String>,
         attachments: Vec<UiEditorAttachment>,
-    ) -> String {
+    ) -> DraftId {
         let mut guard = self.inner.borrow_mut();
         guard.next_submit_seq = guard.next_submit_seq.wrapping_add(1);
-        let id = format!("rpc-submit-{}", guard.next_submit_seq);
-        guard.pending_submitted_drafts.insert(id.clone(), (text, markers, attachments));
-        id
+        let id = format!("draft-{}", guard.next_submit_seq);
+        guard.pending_submitted_drafts.insert(
+            id.clone(),
+            PendingDraft {
+                session_id,
+                session_epoch,
+                cleared_revision,
+                text,
+                markers,
+                attachments,
+                state: DraftState::Offered,
+            },
+        );
+        DraftId(id)
     }
 
-    /// Consume and return the exact `(text, image_markers, attachments)` recorded for `submit_id`.
-    pub fn take_pending_draft(&self, submit_id: &str) -> Option<(String, Vec<String>, Vec<UiEditorAttachment>)> {
-        self.inner.borrow_mut().pending_submitted_drafts.remove(submit_id)
+    /// Atomically transition an offered draft in `(session_id, session_epoch)` to `Claimed`.
+    pub fn claim_draft(&self, session_id: &str, session_epoch: &str, id: &DraftId) -> bool {
+        let mut guard = self.inner.borrow_mut();
+        let Some(draft) = guard.pending_submitted_drafts.get_mut(&id.0) else {
+            return false;
+        };
+        if draft.session_id != session_id || draft.session_epoch != session_epoch || draft.state != DraftState::Offered
+        {
+            return false;
+        }
+        draft.state = DraftState::Claimed;
+        true
     }
 
-    /// Discard any pending draft snapshot for `submit_id` once the submission has settled.
-    pub fn discard_pending_draft(&self, submit_id: &str) {
-        self.inner.borrow_mut().pending_submitted_drafts.remove(submit_id);
+    /// Expire an unclaimed offer when `input/submit` dispatch ends. Claimed drafts stay owned by
+    /// their claiming handler until settled or invalidated by session switch.
+    pub fn expire_unclaimed_draft(&self, id: &DraftId) -> bool {
+        let mut guard = self.inner.borrow_mut();
+        if guard.pending_submitted_drafts.get(&id.0).is_some_and(|draft| draft.state == DraftState::Offered) {
+            guard.pending_submitted_drafts.remove(&id.0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Atomically settle a claimed draft in `(session_id, session_epoch)` by restoring (prepended)
+    /// or discarding it. Repeated settlement or mismatched session identity returns `Ok(None)`.
+    pub fn settle_draft(
+        &self,
+        session_id: &str,
+        session_epoch: &str,
+        id: &DraftId,
+        action: DraftAction,
+    ) -> Result<Option<DraftSettlement>, EditorError> {
+        let draft = {
+            let mut guard = self.inner.borrow_mut();
+            let Some(existing) = guard.pending_submitted_drafts.get(&id.0) else {
+                return Ok(None);
+            };
+            if existing.session_id != session_id
+                || existing.session_epoch != session_epoch
+                || existing.state != DraftState::Claimed
+            {
+                return Ok(None);
+            }
+            if action == DraftAction::Restore && guard.external_editor_owner.is_some() {
+                return Err(EditorError::Busy("editor buffer is locked while external editor is active".into()));
+            }
+            guard.pending_submitted_drafts.remove(&id.0).expect("checked present")
+        };
+        match action {
+            DraftAction::Discard => Ok(Some(DraftSettlement::Discarded)),
+            DraftAction::Restore => {
+                let (_changed, state) = self.apply_set_editor(
+                    Some(&draft.session_id),
+                    &draft.text,
+                    false,
+                    true,
+                    draft.markers,
+                    draft.attachments,
+                );
+                Ok(Some(DraftSettlement::Restored(RestoredDraft {
+                    session_id: draft.session_id,
+                    text: draft.text,
+                    state,
+                })))
+            }
+        }
     }
 
     /// Restore a previously taken draft only if `editor_revision` has not changed since clearing,
@@ -586,6 +802,7 @@ mod tests {
             node: Some(serde_json::json!({"type":"text","text":"o"})),
             open: true,
             context: None,
+            opening_id: None,
         });
         shell.set_flag("f1", true);
         shell.set_editor_hint("hint");
@@ -604,5 +821,118 @@ mod tests {
         assert!(snap.overlays.is_empty());
         assert!(snap.flags.is_empty());
         assert!(snap.editor_hint.is_none());
+    }
+
+    #[test]
+    fn pending_draft_lifecycle_enforces_ownership_epoch_and_idempotent_settlement() {
+        let shell = UiShellState::new();
+        let id = shell.record_pending_draft(
+            "s1".into(),
+            "epoch-1".into(),
+            4,
+            "draft body".into(),
+            vec!["[Image #1]".into()],
+            vec![UiEditorAttachment {
+                attachment_id: "att-1".into(),
+                label: Some("[Image #1]".into()),
+                mime_type: Some("image/png".into()),
+                width: Some(1),
+                height: Some(1),
+            }],
+        );
+
+        // Wrong session/epoch cannot claim or settle, and settling before claiming is rejected.
+        assert!(!shell.claim_draft("s2", "epoch-1", &id));
+        assert!(!shell.claim_draft("s1", "epoch-2", &id));
+        assert!(matches!(shell.settle_draft("s1", "epoch-1", &id, DraftAction::Discard), Ok(None)));
+
+        // Offered -> Claimed succeeds once; second claim fails; expire_unclaimed_draft keeps claimed drafts.
+        assert!(shell.claim_draft("s1", "epoch-1", &id));
+        assert!(!shell.claim_draft("s1", "epoch-1", &id));
+        assert!(!shell.expire_unclaimed_draft(&id));
+
+        // Wrong session/epoch cannot settle a claimed draft.
+        assert!(matches!(shell.settle_draft("s2", "epoch-1", &id, DraftAction::Restore), Ok(None)));
+        assert!(matches!(shell.settle_draft("s1", "epoch-2", &id, DraftAction::Restore), Ok(None)));
+
+        // Claimed -> Settled (Restore) restores editor text, markers, and attachments; repeat is a no-op.
+        let settled = shell.settle_draft("s1", "epoch-1", &id, DraftAction::Restore).expect("restore succeeds");
+        match settled {
+            Some(DraftSettlement::Restored(restored)) => {
+                assert_eq!(restored.session_id, "s1");
+                assert_eq!(restored.text, "draft body");
+                assert_eq!(restored.state.text, "draft body");
+                assert_eq!(restored.state.image_markers, vec!["[Image #1]"]);
+                assert_eq!(restored.state.attachments.len(), 1);
+            }
+            other => panic!("expected Restored settlement, got {other:?}"),
+        }
+        assert!(matches!(shell.settle_draft("s1", "epoch-1", &id, DraftAction::Discard), Ok(None)));
+
+        // Unclaimed offered drafts expire immediately when dispatch finishes.
+        let unclaimed = shell.record_pending_draft("s1".into(), "epoch-1".into(), 5, "stale".into(), vec![], vec![]);
+        assert!(shell.expire_unclaimed_draft(&unclaimed));
+        assert!(!shell.claim_draft("s1", "epoch-1", &unclaimed));
+    }
+
+    #[test]
+    fn single_overlay_slot_replaces_prior_and_closes_only_when_opening_id_matches() {
+        let shell = UiShellState::new();
+        let help = shell.set_overlay(&UiOverlayParams {
+            session_id: Some("s1".into()),
+            title: "Help".into(),
+            node: Some(serde_json::json!({"type":"text","text":"help"})),
+            open: true,
+            context: None,
+            opening_id: None,
+        });
+        let help_id = help.opening_id.clone().expect("first overlay must assign opening_id");
+
+        // Opening a second overlay replaces the first (single modal slot).
+        let status = shell.set_overlay(&UiOverlayParams {
+            session_id: Some("s1".into()),
+            title: "Status".into(),
+            node: Some(serde_json::json!({"type":"text","text":"status"})),
+            open: true,
+            context: None,
+            opening_id: None,
+        });
+        let status_id = status.opening_id.clone().expect("second overlay must assign opening_id");
+        assert_ne!(help_id, status_id);
+
+        let (_, snap) = shell.attach(
+            UiAttachment { conn_id: ConnId(1), responder: false, takeover: BTreeSet::new(), viewport: None },
+            Some("s1"),
+        );
+        assert_eq!(snap.overlays.len(), 1);
+        assert_eq!(snap.overlays[0].title, "Status");
+        assert_eq!(snap.overlays[0].opening_id.as_deref(), Some(status_id.as_str()));
+
+        // Delayed close for prior Help opening_id or wrong title must not close Status.
+        assert!(shell.close_overlay(Some("s1"), Some("Help"), None).is_none());
+        assert!(shell.close_overlay(Some("s1"), Some("Status"), Some(&help_id)).is_none());
+        assert_eq!(shell.snapshot_if_attached(ConnId(1), Some("s1")).unwrap().overlays.len(), 1);
+
+        // Matching opening_id closes the active slot and returns open=false broadcast params.
+        let closed = shell.close_overlay(Some("s1"), Some("Status"), Some(&status_id)).expect("matching close");
+        assert!(!closed.open);
+        assert_eq!(closed.title, "Status");
+        assert_eq!(closed.opening_id.as_deref(), Some(status_id.as_str()));
+        assert!(shell.snapshot_if_attached(ConnId(1), Some("s1")).unwrap().overlays.is_empty());
+
+        // Separate UiShellState incarnations (e.g. closing and reopening a saved session)
+        // must not collide on initial overlay opening_id values.
+        let reopened_shell = UiShellState::new();
+        let reopened_help = reopened_shell.set_overlay(&UiOverlayParams {
+            session_id: Some("s1".into()),
+            title: "Help".into(),
+            node: Some(serde_json::json!({"type":"text","text":"help"})),
+            open: true,
+            context: None,
+            opening_id: None,
+        });
+        let reopened_help_id = reopened_help.opening_id.expect("reopened overlay must assign opening_id");
+        assert!(reopened_help_id.starts_with("ov-") && reopened_help_id.ends_with("-1"), "{reopened_help_id}");
+        assert_ne!(help_id, reopened_help_id);
     }
 }

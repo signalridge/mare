@@ -575,3 +575,58 @@ async fn state_json_merges_by_leaf_and_runs_config_validation() {
     })
     .await
 }
+
+/// #690: `plugins.lua-console.history_max` must reject negative values during config validation
+/// while accepting `0` as a valid nonnegative bound.
+#[tokio::test]
+async fn lua_console_history_max_rejects_negative_and_accepts_zero() {
+    local(async {
+        let env_neg = TestEnv::new().await;
+        std::fs::create_dir_all(env_neg.config_dir()).unwrap();
+        std::fs::write(
+            env_neg.config_dir().join("init.lua"),
+            "mare.setup({ model = 'faux/echo' })\nmare.plugin('lua-console', { history_max = -5 })",
+        )
+        .unwrap();
+        let h_neg = env_neg.host().builtins(&["lua-console"]).user_config(true).no_session().build().await;
+        expose(&h_neg);
+        let (warnings, effective): (Vec<String>, i64) = eval(
+            &h_neg,
+            r#"
+            local d = mare.config_describe({ "plugins.lua-console.history_max" })["plugins.lua-console.history_max"]
+            return mare.config_warnings(), d and d.effective
+            "#,
+        )
+        .await;
+        h_neg.shutdown().await;
+        drop(env_neg);
+        let joined = warnings.join("\n");
+        assert!(
+            joined.contains("history_max") && joined.contains("below the minimum"),
+            "negative history_max must emit validation warning: {joined}"
+        );
+        assert_eq!(effective, 500, "invalid negative history_max must fall back to default 500");
+
+        let env_zero = TestEnv::new().await;
+        std::fs::create_dir_all(env_zero.config_dir()).unwrap();
+        std::fs::write(
+            env_zero.config_dir().join("init.lua"),
+            "mare.setup({ model = 'faux/echo' })\nmare.plugin('lua-console', { history_max = 0 })",
+        )
+        .unwrap();
+        let h_zero = env_zero.host().builtins(&["lua-console"]).user_config(true).no_session().build().await;
+        expose(&h_zero);
+        let (warnings_z, effective_z): (Vec<String>, i64) = eval(
+            &h_zero,
+            r#"
+            local d = mare.config_describe({ "plugins.lua-console.history_max" })["plugins.lua-console.history_max"]
+            return mare.config_warnings(), d and d.effective
+            "#,
+        )
+        .await;
+        h_zero.shutdown().await;
+        assert!(warnings_z.is_empty(), "history_max=0 must be accepted without warnings: {warnings_z:?}");
+        assert_eq!(effective_z, 0);
+    })
+    .await;
+}

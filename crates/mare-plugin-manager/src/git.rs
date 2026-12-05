@@ -11,6 +11,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use process_wrap::std::ProcessGroup;
+use process_wrap::std::{ChildWrapper, CommandWrap};
+#[cfg(windows)]
+use process_wrap::std::{CreationFlags, JobObject};
 use tokio_util::sync::CancellationToken;
 
 /// Typed cancellation/timeout error for git and package lock operations.
@@ -251,167 +256,21 @@ pub fn is_auth_failure(msg: &str) -> bool {
     .any(|k| m.contains(k))
 }
 
-/// Windows: git and the processes it starts (ssh, git-remote-https) share a Job Object, so a
-/// timeout or cancellation ends the whole tree, like the process group on Unix.
-/// git starts suspended and runs only once it is inside the job, so nothing
-/// it starts can escape (same scheme as mare-binding
-/// `platform/`, whose job support is tied to its tokio spawn path in a crate above this one).
-/// A job that can't be set up fails the command — git never runs uncontained. No
-/// KILL_ON_JOB_CLOSE: a normal exit leaves e.g. a detached `git gc --auto` alone, as on Unix.
-#[cfg(windows)]
-mod job {
-    use std::io;
-
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-    };
-    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
-    use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
-    };
-
-    pub struct Job(HANDLE);
-
-    /// Creation flags for git: suspended until adopted, and no console window of its own.
-    pub fn prepare(c: &mut std::process::Command) {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-    }
-
-    /// Resume the threads of a process started with CREATE_SUSPENDED (std doesn't expose the
-    /// main thread handle CreateProcess returned: a thread snapshot finds it).
-    fn resume(pid: u32) -> io::Result<()> {
-        // SAFETY: snapshot / thread handles are opened and closed here; the entry is sized
-        unsafe {
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            if snap as isize == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            let mut e: THREADENTRY32 = std::mem::zeroed();
-            e.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
-            let mut ok = Thread32First(snap, &mut e) != 0;
-            let mut resumed = 0;
-            while ok {
-                if e.th32OwnerProcessID == pid {
-                    let t = OpenThread(THREAD_SUSPEND_RESUME, 0, e.th32ThreadID);
-                    if !t.is_null() {
-                        if ResumeThread(t) != u32::MAX {
-                            resumed += 1;
-                        }
-                        CloseHandle(t);
-                    }
-                }
-                ok = Thread32Next(snap, &mut e) != 0;
-            }
-            CloseHandle(snap);
-            if resumed == 0 { Err(io::Error::other("could not resume git")) } else { Ok(()) }
-        }
-    }
-
-    impl Job {
-        /// Put a git spawned with [`prepare`] (still suspended) into a new job, then let it run.
-        /// On an error the caller must end the child: it is still suspended, outside any job.
-        pub fn adopt(child: &std::process::Child) -> io::Result<Self> {
-            use std::os::windows::io::AsRawHandle;
-            // SAFETY: plain Win32 calls on a handle we own and the child's live process handle
-            let job = unsafe {
-                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if job.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                let job = Self(job);
-                if AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                job
-            };
-            resume(child.id())?;
-            Ok(job)
-        }
-
-        pub fn terminate(&self) {
-            // SAFETY: self.0 is a job handle we own
-            unsafe {
-                TerminateJobObject(self.0, 1);
-            }
-        }
-
-        /// Processes still running in the job.
-        #[cfg(test)]
-        pub fn active(&self) -> u32 {
-            use windows_sys::Win32::System::JobObjects::{
-                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
-            };
-            // SAFETY: the out buffer is sized for the requested information class
-            unsafe {
-                let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
-                QueryInformationJobObject(
-                    self.0,
-                    JobObjectBasicAccountingInformation,
-                    &mut info as *mut _ as *mut core::ffi::c_void,
-                    std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                    std::ptr::null_mut(),
-                );
-                info.ActiveProcesses
-            }
-        }
-    }
-
-    impl Drop for Job {
-        fn drop(&mut self) {
-            // SAFETY: closed once, here
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-/// Spawn a prepared git command contained as a tree: its own process group on Unix, a Job
-/// Object it is inside from its first instruction on Windows.
-fn spawn_contained(c: &mut Command) -> Result<(std::process::Child, Contained)> {
+/// Spawn a prepared command contained as a tree via `process-wrap`: its own process group on
+/// Unix (`ProcessGroup::leader`), a suspended-until-adopted Job Object (`CreationFlags` +
+/// `JobObject`, without `KILL_ON_JOB_CLOSE`) on Windows. On normal exit background descendants
+/// (e.g. `git gc --auto`) may continue; on timeout or cancellation `start_kill` ends the tree.
+fn spawn_contained(c: Command) -> Result<Box<dyn ChildWrapper>> {
+    let mut wrap = CommandWrap::from(c);
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // its own group: killable as a tree, and never the terminal's foreground group
-        c.process_group(0);
-    }
+    wrap.wrap(ProcessGroup::leader());
     #[cfg(windows)]
-    job::prepare(c);
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut child = c.spawn().context("running git")?;
-    #[cfg(windows)]
-    let contained = match job::Job::adopt(&child) {
-        Ok(j) => j,
-        Err(e) => {
-            // still suspended: end it before it runs a single instruction
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("running git: could not put it in a Job Object: {e}");
-        }
-    };
-    #[cfg(not(windows))]
-    let contained = ();
-    Ok((child, contained))
-}
-
-#[cfg(windows)]
-type Contained = job::Job;
-#[cfg(not(windows))]
-type Contained = ();
-
-fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
     {
-        // the child leads its own process group (process_group(0)): ssh / remote helpers die too
-        if let Ok(pid) = i32::try_from(child.id()) {
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
-        }
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        wrap.wrap(CreationFlags(CREATE_NO_WINDOW));
+        wrap.wrap(JobObject);
     }
-    let _ = child.kill();
+    wrap.spawn().context("running git")
 }
 
 /// Bounded wait for git process-group grandchildren to exit after SIGKILL.
@@ -431,23 +290,19 @@ fn poll_pause(interval: Duration) {
 
 /// Wait briefly for any grandchildren in `git`'s process group (e.g. `git-remote-https`,
 /// `git-fetch-pack`) to finish exiting after SIGKILL so nothing still touches the checkout dir.
+#[cfg(unix)]
 fn wait_group_gone(pid: u32) {
-    #[cfg(unix)]
-    {
-        if let Ok(pgid) = i32::try_from(pid) {
-            let deadline = Instant::now() + GROUP_REAP_TIMEOUT;
-            while Instant::now() < deadline {
-                // SAFETY: signal 0 only checks whether any process remains in the process group.
-                let rc = unsafe { libc::kill(-pgid, 0) };
-                if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                    break;
-                }
-                poll_pause(GROUP_REAP_POLL);
+    if let Ok(pgid) = i32::try_from(pid) {
+        let deadline = Instant::now() + GROUP_REAP_TIMEOUT;
+        while Instant::now() < deadline {
+            // SAFETY: signal 0 only checks whether any process remains in the process group.
+            let rc = unsafe { libc::kill(-pgid, 0) };
+            if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                break;
             }
+            poll_pause(GROUP_REAP_POLL);
         }
     }
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 fn reader(mut r: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
@@ -463,6 +318,50 @@ fn reader(mut r: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
 /// Run git with the allowlist and the non-interactive environment; stdout (trimmed) on success.
 pub fn run(dir: Option<&Path>, args: &[&str], timeout: Duration, allow_insecure: bool) -> Result<String> {
     run_with(dir, args, timeout, allow_insecure, &[])
+}
+
+fn run_contained(c: Command, what: &str, timeout: Duration) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    let mut child = spawn_contained(c)?;
+    let pid = child.id();
+    let out = reader(child.stdout().take().expect("piped"));
+    let err = reader(child.stderr().take().expect("piped"));
+    let start = Instant::now();
+    let stopped = loop {
+        // Poll only the direct child so a normal exit never waits for or fails on lingering
+        // background descendants (e.g. `git gc --auto`).
+        if let Some(st) = child.inner_mut().try_wait().context("waiting for git")? {
+            break Ok(st);
+        }
+        if cancelled() {
+            break Err(AbortError::Cancelled { what: Some(what.to_string()) });
+        }
+        if start.elapsed() >= timeout {
+            break Err(AbortError::TimedOut { what: what.to_string(), secs: timeout.as_secs_f64().round().max(1.0) });
+        }
+        poll_pause(CHILD_WAIT_POLL);
+    };
+    let status = match stopped {
+        Ok(st) => st,
+        Err(why) => {
+            let _ = child.start_kill();
+            #[cfg(unix)]
+            {
+                let _ = child.inner_mut().wait();
+                wait_group_gone(pid);
+            }
+            #[cfg(windows)]
+            if child.wait().is_err() {
+                let _ = child.inner_mut().wait();
+            }
+            #[cfg(not(unix))]
+            let _ = pid;
+            return Err(why.into());
+        }
+    };
+    // a grandchild that outlived git may still hold the pipes: don't wait on it forever
+    let stdout = out.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default();
+    let stderr = err.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default();
+    Ok((status, stdout, stderr))
 }
 
 /// [`run`] with extra environment variables for git (tests: a private git config).
@@ -500,38 +399,8 @@ fn run_with(
     for v in REPO_ENV {
         c.env_remove(v);
     }
-    let (mut child, _job) = spawn_contained(&mut c)?;
-    let out = reader(child.stdout.take().expect("piped"));
-    let err = reader(child.stderr.take().expect("piped"));
-    let start = Instant::now();
     let what = args.iter().find(|a| !a.starts_with('-')).copied().unwrap_or("git");
-    let stopped = loop {
-        if let Some(st) = child.try_wait().context("waiting for git")? {
-            break Ok(st);
-        }
-        if cancelled() {
-            break Err(AbortError::Cancelled { what: Some(what.to_string()) });
-        }
-        if start.elapsed() >= timeout {
-            break Err(AbortError::TimedOut { what: what.to_string(), secs: timeout.as_secs_f64().round().max(1.0) });
-        }
-        poll_pause(CHILD_WAIT_POLL);
-    };
-    let status = match stopped {
-        Ok(st) => st,
-        Err(why) => {
-            let pid = child.id();
-            #[cfg(windows)]
-            _job.terminate();
-            kill_tree(&mut child);
-            let _ = child.wait();
-            wait_group_gone(pid);
-            return Err(why.into());
-        }
-    };
-    // a grandchild that outlived git may still hold the pipes: don't wait on it forever
-    let stdout = out.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default();
-    let stderr = err.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default();
+    let (status, stdout, stderr) = run_contained(c, what, timeout)?;
     if !status.success() {
         let cmd = mare_shared::redact::redact_str(&args.join(" "));
         let err = mare_shared::redact::redact_str(String::from_utf8_lossy(&stderr).trim());
@@ -671,26 +540,145 @@ mod tests {
         assert!(!marker.exists());
     }
 
-    /// The tree is in the job from its first instruction: a grandchild (`ping` under `cmd`) is
-    /// a member, and terminating the job (what a timeout / cancellation does) ends it too.
+    /// The tree is in the job from its first instruction: a grandchild (`powershell` under `cmd`)
+    /// exclusively locks a file, signals readiness on stdout, and sleeps 30s. Killing the
+    /// `JobObject`-wrapped child must terminate the grandchild too (closing the pipe and releasing
+    /// the exclusive file lock promptly; killing only the direct `cmd` child would leave it held).
     #[cfg(windows)]
     #[test]
     fn a_job_holds_the_whole_tree_and_ends_it() {
+        use std::io::{BufRead, BufReader};
+
+        let d = tempfile::tempdir().unwrap();
+        let script = d.path().join("hold_lock.ps1");
+        let lock_file = d.path().join("gc.lock");
+        std::fs::write(
+            &script,
+            "$f = [System.IO.File]::Open($args[0], [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)\n\
+             [Console]::Out.WriteLine('READY')\n\
+             [Console]::Out.Flush()\n\
+             Start-Sleep -Seconds 30\n\
+             $f.Close()\n",
+        )
+        .unwrap();
         let mut c = Command::new("cmd");
-        c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]).stdin(Stdio::null()).stdout(Stdio::null());
-        let (mut child, job) = spawn_contained(&mut c).expect("spawn");
-        let end = Instant::now() + Duration::from_secs(5);
-        while job.active() < 2 && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(20));
+        c.args(["/c", "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .arg(&lock_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = spawn_contained(c).expect("spawn");
+        let stdout = child.stdout().take().expect("piped");
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (eof_tx, eof_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line.trim() == "READY" {
+                    let _ = ready_tx.send(());
+                    break;
+                }
+                line.clear();
+            }
+            let mut sink = Vec::new();
+            let _ = reader.read_to_end(&mut sink);
+            let _ = eof_tx.send(());
+        });
+
+        ready_rx.recv_timeout(Duration::from_secs(10)).expect("grandchild did not become ready");
+        let pre_err = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock_file)
+            .expect_err("grandchild should hold exclusive lock while alive");
+        assert_eq!(pre_err.raw_os_error(), Some(32), "expected ERROR_SHARING_VIOLATION, got {pre_err}");
+        child.kill().expect("kill job");
+        assert!(child.try_wait().expect("try_wait").is_some());
+        eof_rx.recv_timeout(Duration::from_secs(5)).expect("grandchild kept pipe open after job kill");
+        // TerminateJobObject initiates process teardown asynchronously; wait up to 5s (vs 30s
+        // sleep if the grandchild survived) for the kernel to close its exclusive file handle.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match std::fs::OpenOptions::new().read(true).write(true).open(&lock_file) {
+                Ok(_) => break,
+                Err(err) if Instant::now() < deadline => {
+                    let _ = err;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => panic!("grandchild survived job termination and kept lock held: {err}"),
+            }
         }
-        assert!(job.active() >= 2, "cmd and its ping should both be in the job");
-        job.terminate();
-        let end = Instant::now() + Duration::from_secs(5);
-        while job.active() > 0 && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(20));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normal_exit_does_not_wait_for_background_descendant() {
+        let d = tempfile::tempdir().unwrap();
+        let tmp_pid = d.path().join("bg.pid.tmp");
+        let pid_file = d.path().join("bg.pid");
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            &format!(
+                "sleep 2 </dev/null >/dev/null 2>&1 & echo $! > '{}' && mv '{}' '{}' && exit 0",
+                tmp_pid.display(),
+                tmp_pid.display(),
+                pid_file.display()
+            ),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let start = Instant::now();
+        let (status, _, _) = run_contained(c, "sh", Duration::from_secs(5)).expect("normal exit");
+        assert!(status.success());
+        assert!(start.elapsed() < Duration::from_millis(1500), "waited on detached descendant");
+        let bg_pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let alive = unsafe { libc::kill(bg_pid, 0) };
+        assert_eq!(alive, 0, "detached descendant {bg_pid} should still be running on normal exit");
+        unsafe {
+            libc::kill(bg_pid, libc::SIGKILL);
         }
-        assert_eq!(job.active(), 0, "the grandchild outlived the job");
-        child.wait().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_kills_process_group_descendants() {
+        let d = tempfile::tempdir().unwrap();
+        let tmp_pid = d.path().join("bg.pid.tmp");
+        let pid_file = d.path().join("bg.pid");
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            &format!(
+                "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '{}' && mv '{}' '{}' && wait",
+                tmp_pid.display(),
+                tmp_pid.display(),
+                pid_file.display()
+            ),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let t = CancellationToken::new();
+        let tc = t.clone();
+        let pf = pid_file.clone();
+        let killer = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !pf.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(pf.exists(), "background descendant never wrote ready pidfile");
+            tc.cancel();
+        });
+        let err = with_cancel(&t, || run_contained(c, "sh", Duration::from_secs(10))).unwrap_err();
+        killer.join().unwrap();
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        let bg_pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let rc = unsafe { libc::kill(bg_pid, 0) };
+        assert_eq!(rc, -1, "descendant process {bg_pid} survived cancellation");
     }
 
     #[test]

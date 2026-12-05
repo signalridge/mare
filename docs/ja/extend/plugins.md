@@ -69,6 +69,7 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
 | `tags` | 文字列のリスト | プラグインの種類。実行せずに読み取られます。`"provider"` はモデルプロバイダーを示します。 |
 | `wires` | 文字列のリスト | `llm` サービスに登録するワイヤーフォーマット。 |
 | `providers` | 文字列のリスト | `llm` サービスに登録する LLM プロバイダー名 (無効時でも状態表示と帰属判定のために読み取られます)。 |
+| `web` | テーブル | 静的 Web アセットのマウントと宣言的パネル: `{ dir, prefix?, index?, fallback?, build_manifest?, panels? }`。各 `panels` エントリは `panel_id`、`title`、`slot`、`entry`、`icon?`、`scope?` (`"session"` \| `"host"`)、`requires_services?`、`requires_remote_admin?`、`order?` を持ちます ([ローカル Web サーバー](../use/web.md) を参照)。 |
 
 `cfg` は、`config_schema` の既定値と、ユーザーが `plugins.<name>` に設定した内容をマージしたコピーで、テーブルは再帰的にマージされます。`mare.plugin("hello", { greeting = "hi" })` は `cfg.greeting` を変更します。未知のキーや誤った型には「もしかして」のヒント付きの警告が出るため、すべてのオプションを `config_schema` で宣言してください。
 

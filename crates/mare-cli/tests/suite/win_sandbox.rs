@@ -400,7 +400,7 @@ async fn an_approved_write_lands_in_a_workspace_containing_temp() {
         std::fs::create_dir_all(&temp).unwrap();
         env.set_var("TMP", &temp);
         env.set_var("TEMP", &temp);
-        // the private temp directory is chosen once per process (nextest: one process per test)
+        // the private temp directory follows the active %TEMP%
         let private = mare_binding::winsandbox::session_temp_dir().unwrap();
         assert!(private.starts_with(&temp), "{} is not under TEMP={}", private.display(), temp.display());
         assert!(matches!(
@@ -522,6 +522,7 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
 fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     use mare_binding::{winsandbox, winsandbox_user as wsu};
     use std::process::Stdio;
+    let _env_guard = lock_env_blocking();
     let required = std::env::var_os("MARE_REQUIRE_ENHANCED_SANDBOX").is_some();
     let unavailable_station = std::env::var("MARE_EXPECT_ENHANCED_UNAVAILABLE").ok();
     let dir = wsu::sandbox_dir();
@@ -720,4 +721,220 @@ Write-Output ('MARE-DESKTOP=' + [MareDesktop]::Name([MareDesktop]::GetProcessWin
     }
     assert_eq!(wsu::sha256_file(&state.helper).unwrap(), before, "the helper changed");
     wsu::win::check_lock(&state).expect("still locked after the probes");
+}
+
+/// #259: a long one-shot script reaches PowerShell through the environment under the default
+/// tier too — the sandbox's restricted-token launch carries the runner in argv and the script in
+/// the environment, and the script runs whole.
+#[tokio::test]
+async fn a_long_powershell_script_runs_through_the_default_tier() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let h = env
+            .host()
+            .builtins(&["jobs"])
+            .config(serde_json::json!({ "plugins": { "tools": { "powershell": true } } }))
+            .no_session()
+            .build_exposed()
+            .await;
+        let script = format!("$p = '{}'; Write-Output $p.Length", "z".repeat(40_000));
+        let (ok, content): (bool, String) = eval(
+            &h,
+            &format!(
+                r#"
+                local r = T:execute({{ id = "long-sbx", name = "powershell", arguments = {{ command = {script:?} }} }},
+                    {{ sandbox = {{ level = "workspace-write", network = true, accept_partial = {{ "fs_protect" }} }} }})
+                return r.is_error ~= true, tostring(r.content)
+                "#,
+                script = script
+            ),
+        )
+        .await;
+        assert!(ok, "the sandboxed long script must run: {content}");
+        assert!(content.contains("40000"), "the whole script must run under the sandbox: {content}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression test for #553: running multiple sandboxed tests in the same process (`cargo test`)
+/// where an earlier test points `TEMP`/`TMP` at a temporary directory and deletes it on drop
+/// must not leave `session_temp_dir()` pointing at the deleted directory.
+#[tokio::test]
+async fn sequential_sandbox_runs_with_changing_and_deleted_temp_succeed_in_one_process() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    local(async {
+        let (deleted_temp, deleted_private) = {
+            let mut env1 = TestEnv::new().await;
+            env1.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+            let temp1 = env1.cwd.join("tmp");
+            std::fs::create_dir_all(&temp1).unwrap();
+            env1.set_var("TMP", &temp1);
+            env1.set_var("TEMP", &temp1);
+            let private1 = mare_binding::winsandbox::session_temp_dir().unwrap();
+            assert!(private1.starts_with(&temp1), "{} is not under TEMP={}", private1.display(), temp1.display());
+            let h1 = env1.host().no_session().build().await;
+            let (code, failed): (i64, Option<String>) = eval(
+                &h1,
+                r#"
+                local r = mare.proc.run({ cmd = "cmd.exe", args = { "/c", "echo first> %TEMP%\\first.txt && type %TEMP%\\first.txt" },
+                    cwd = mare.cwd, sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } }, timeout_ms = 60000 })
+                return r.code, r.sandbox_failed
+                "#,
+            )
+            .await;
+            assert_eq!(failed, None, "first sandboxed run failed to start");
+            assert_eq!(code, 0, "first sandboxed run failed");
+            assert!(private1.join("first.txt").exists());
+            h1.shutdown().await;
+            (temp1, private1)
+        };
+        assert!(!deleted_temp.exists(), "TestEnv drop must delete phase-1 TEMP");
+        assert!(!deleted_private.exists(), "TestEnv drop must delete phase-1 private temp");
+
+        let mut env2 = TestEnv::new().await;
+        env2.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let private2 = mare_binding::winsandbox::session_temp_dir().unwrap();
+        assert_ne!(private2, deleted_private);
+        assert!(private2.is_dir(), "phase-2 session temp dir must exist: {}", private2.display());
+        let h2 = env2.host().no_session().build().await;
+        let (code, out, failed): (i64, String, Option<String>) = eval(
+            &h2,
+            r#"
+            local r = mare.proc.run({ cmd = "cmd.exe", args = { "/c", "echo second> %TEMP%\\second.txt && type %TEMP%\\second.txt" },
+                cwd = mare.cwd, sandbox = { level = "workspace-write", network = true, accept_partial = { "fs_protect" } }, timeout_ms = 60000 })
+            return r.code, r.stdout or "", r.sandbox_failed
+            "#,
+        )
+        .await;
+        assert_eq!(failed, None, "second sandboxed run failed to start: {out}");
+        assert_eq!(code, 0, "second sandboxed run failed: {out}");
+        assert!(out.contains("second"), "unexpected output: {out:?}");
+        assert!(private2.join("second.txt").exists());
+        h2.shutdown().await;
+    })
+    .await;
+}
+
+/// Acceptance probe for #760 (`A-P1-28`): empty `write = {}` workspace-write sandboxes produce only
+/// the shared session temp capability SID, so concurrent runs must keep `\\.\NUL` accessible after
+/// an earlier sandbox exits (both `write = {}` vs `write = {}` and `write = {}` vs `{CWD}`).
+#[tokio::test]
+async fn concurrent_empty_write_sandboxes_keep_nul_device_accessible_after_first_exits() {
+    if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+        eprintln!("skipped: set MARE_WIN_SANDBOX_TEST=1 to run on a local Windows machine");
+        return;
+    }
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let h = env.host().no_session().build().await;
+        let cwd = env.cwd.clone();
+        let temp_dir = mare_binding::winsandbox::session_temp_dir().unwrap();
+        h.lua().globals().set("CWD", cwd.to_string_lossy().to_string()).unwrap();
+        h.lua().globals().set("SESSION_TEMP", temp_dir.to_string_lossy().to_string()).unwrap();
+
+        let (ok, detail): (bool, String) = eval(
+            &h,
+            r#"
+            local function file_exists(path)
+                local f = io.open(path, "r")
+                if f then
+                    f:close()
+                    return true
+                end
+                return false
+            end
+
+            local function probe_pair(name, a_write, b_write)
+                local ready_path = SESSION_TEMP .. "\\mare-nul-ready-" .. name
+                local go_path = SESSION_TEMP .. "\\mare-nul-go-" .. name
+                os.remove(ready_path)
+                os.remove(go_path)
+                local script_b = [[
+$ErrorActionPreference = 'Stop'
+$ready = $env:MARE_NUL_READY
+$go = $env:MARE_NUL_GO
+Set-Content -Path $ready -Value 'ready'
+for ($i = 0; $i -lt 400; $i++) {
+    if (Test-Path $go) { break }
+    Start-Sleep -Milliseconds 50
+}
+if (-not (Test-Path $go)) {
+    Write-Output 'TIMEOUT_WAIT_GO'
+    exit 99
+}
+cmd.exe /d /c 'ver >nul'
+$rc = $LASTEXITCODE
+Write-Output ("B_NUL_RC=" + $rc)
+exit $rc
+]]
+                local job_b = mare.proc.start({
+                    cmd = "powershell.exe",
+                    args = { "-NoProfile", "-NonInteractive", "-Command", script_b },
+                    cwd = CWD,
+                    env = { MARE_NUL_READY = ready_path, MARE_NUL_GO = go_path },
+                    sandbox = { level = "workspace-write", write = b_write, network = true, accept_partial = { "fs_protect" } },
+                })
+                local deadline = mare.task.clock() + 30000
+                while not file_exists(ready_path) do
+                    if mare.task.clock() >= deadline then
+                        pcall(job_b.stop, job_b, { grace_ms = 0 })
+                        os.remove(ready_path)
+                        os.remove(go_path)
+                        return false, name .. " b never became ready"
+                    end
+                    mare.task.sleep(30)
+                end
+
+                -- Process A runs `cmd.exe /d /c 'ver >nul'` and exits while B stays alive.
+                local res_a = mare.proc.run({
+                    cmd = "powershell.exe",
+                    args = { "-NoProfile", "-NonInteractive", "-Command", "cmd.exe /d /c 'ver >nul'; exit $LASTEXITCODE" },
+                    cwd = CWD,
+                    sandbox = { level = "workspace-write", write = a_write, network = true, accept_partial = { "fs_protect" } },
+                    timeout_ms = 60000,
+                })
+                if res_a.sandbox_failed or res_a.code ~= 0 then
+                    pcall(job_b.stop, job_b, { grace_ms = 0 })
+                    os.remove(ready_path)
+                    os.remove(go_path)
+                    return false, name .. " process A failed: code=" .. tostring(res_a.code) .. " sbx=" .. tostring(res_a.sandbox_failed) .. " err=" .. tostring(res_a.stderr)
+                end
+
+                -- Trigger B after A has fully exited and dropped its NullDeviceGuard.
+                local gf = assert(io.open(go_path, "w"))
+                gf:write("go")
+                gf:close()
+
+                local st_b = job_b:wait({ timeout_ms = 60000 })
+                local out_b = job_b:read({ max_bytes = 4096 })
+                os.remove(ready_path)
+                os.remove(go_path)
+                if st_b.code ~= 0 or not (out_b.text or ""):find("B_NUL_RC=0", 1, true) then
+                    return false, name .. " process B NUL open failed after A exited: code=" .. tostring(st_b.code) .. " out=" .. tostring(out_b.text)
+                end
+                return true, "ok"
+            end
+
+            local ok1, err1 = probe_pair("empty_vs_empty", {}, {})
+            if not ok1 then return false, err1 end
+            local ok2, err2 = probe_pair("empty_vs_cwd", {}, { CWD })
+            if not ok2 then return false, err2 end
+            return true, "ok"
+            "#,
+        )
+        .await;
+        assert!(ok, "{detail}");
+        h.shutdown().await;
+    })
+    .await;
 }

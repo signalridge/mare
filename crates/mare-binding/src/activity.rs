@@ -30,23 +30,20 @@ pub(crate) fn in_sync_capture() -> bool {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let activity = lua.create_table()?;
-    activity.set(
-        "capture",
-        lua.create_function(|lua, provider: Function| {
-            // call, not call_async: yielding providers fail closed rather than mixing generations.
-            let value: Value = {
-                let _guard = SyncCaptureGuard::enter();
-                provider.call(())?
-            };
-            if value.is_nil() {
-                return Ok(Value::Nil);
-            }
-            let json = strict_lua_to_json(lua, value.clone())?;
-            let cloned = json_to_lua_lossless(lua, &json)?;
-            copy_json_metadata(lua, &value, &cloned)?;
-            Ok(cloned)
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, &activity, "mare.activity", "capture", |lua, provider: Function| {
+        // call, not call_async: yielding providers fail closed rather than mixing generations.
+        let value: Value = {
+            let _guard = SyncCaptureGuard::enter();
+            provider.call(())?
+        };
+        if value.is_nil() {
+            return Ok(Value::Nil);
+        }
+        let json = strict_lua_to_json(lua, value.clone())?;
+        let cloned = json_to_lua_lossless(lua, &json)?;
+        copy_json_metadata(lua, &value, &cloned)?;
+        Ok(cloned)
+    })?;
     mare.set("activity", activity)
 }
 
@@ -116,7 +113,8 @@ mod tests {
         let lua = Lua::new();
         let mare = lua.create_table().unwrap();
         install(&lua, &mare).unwrap();
-        mare.set("check_capture", lua.create_function(|_, ()| Ok(in_sync_capture())).unwrap()).unwrap();
+        mare.set("check_capture", mare_shared::lua::reg::test_sync_fn(&lua, |_, ()| Ok(in_sync_capture())).unwrap())
+            .unwrap();
         lua.globals().set("mare", mare).unwrap();
         assert!(!in_sync_capture());
         lua.load(

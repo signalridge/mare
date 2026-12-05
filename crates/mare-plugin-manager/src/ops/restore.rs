@@ -17,6 +17,15 @@ pub fn restore(cfg: &serde_json::Value, log: Log) -> Result<()> {
 }
 
 /// Rebuild a missing or corrupt lock from clean, already installed checkouts.
+pub(crate) fn sorted_repair_checkout_dirs(specs: &[PackageSpec]) -> Vec<PathBuf> {
+    let mut by_key: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    for spec in specs.iter().filter(|spec| spec.dir.is_none()) {
+        let dir = checkout_dir(&spec.url);
+        by_key.entry(crate::lock::checkout_identity_key(&dir)).or_insert(dir);
+    }
+    by_key.into_values().collect()
+}
+
 pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
     let mut specs = specs(cfg);
     specs.extend(disabled_specs(cfg));
@@ -29,10 +38,7 @@ pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
     if user_path.exists() {
         paths.insert(user_path);
     }
-    let mut dirs: Vec<PathBuf> =
-        specs.iter().filter(|spec| spec.dir.is_none()).map(|spec| checkout_dir(&spec.url)).collect();
-    dirs.sort();
-    dirs.dedup();
+    let dirs = sorted_repair_checkout_dirs(&specs);
     let mut guards = Vec::new();
     for dir in &dirs {
         guards.push(checkout_lock(dir)?);
@@ -59,7 +65,11 @@ pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
             Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
         }
         let mut rebuilt = LockFile::default();
-        for spec in specs.iter().filter(|spec| spec.dir.is_none() && crate::lock::spec_lock_path(cfg, spec) == path) {
+        for spec in specs.iter().filter(|spec| {
+            spec.dir.is_none()
+                && crate::lock::lockfile_identity_key(&crate::lock::spec_lock_path(cfg, spec))
+                    == crate::lock::lockfile_identity_key(&path)
+        }) {
             let dir = checkout_dir(&spec.url);
             if mare_shared::git::git_dir(&dir).is_none() {
                 bail!("cannot repair {}: checkout {} is missing", spec.name, dir.display());
@@ -82,7 +92,11 @@ pub fn repair_lock(cfg: &serde_json::Value) -> Result<()> {
         rebuilt_locks.insert(path, rebuilt);
     }
     for (path, rebuilt) in rebuilt_locks {
-        for spec in specs.iter().filter(|spec| spec.dir.is_none() && crate::lock::spec_lock_path(cfg, spec) == path) {
+        for spec in specs.iter().filter(|spec| {
+            spec.dir.is_none()
+                && crate::lock::lockfile_identity_key(&crate::lock::spec_lock_path(cfg, spec))
+                    == crate::lock::lockfile_identity_key(&path)
+        }) {
             register_checkout_reference(&checkout_dir(&spec.url), &path)?;
         }
         write_lock(&path, &rebuilt)?;

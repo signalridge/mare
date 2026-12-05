@@ -23,15 +23,17 @@ function BusService:emit_checked(event, ...) end
 function BusService:bail(event, ...) end
 
 --- `value` through the listeners in order (each may pass on a replacement); a failure keeps `value`.
+---@generic T
 ---@param event string
----@param value any
+---@param value T
 ---@param ... any extra arguments every listener gets
----@return any
+---@return T
 function BusService:waterfall(event, value, ...) end
 
 --- Like `waterfall`, but a failing listener raises instead of keeping `value`.
+---@generic T
 ---@param event string
----@param value any
+---@param value T
 ---@param ... any
----@return any
+---@return T
 function BusService:waterfall_checked(event, value, ...) end

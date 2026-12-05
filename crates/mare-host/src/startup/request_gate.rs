@@ -120,11 +120,11 @@ impl Drop for RequestLease {
 
 impl UserData for RequestLease {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method_mut("release", |_, this, ()| {
+        mare_shared::lua::reg::sync_method_mut(methods, "mare.host.RequestLease", "release", |_, this, ()| {
             this.clear();
             Ok(())
         });
-        methods.add_meta_method_mut(MetaMethod::Close, |_, this, _: Value| {
+        mare_shared::lua::reg::meta_method_mut(methods, MetaMethod::Close, |_, this, _: Value| {
             this.clear();
             Ok(())
         });
@@ -142,7 +142,7 @@ pub(crate) fn register_lease_methods(
     let lua = kernel.lua().clone();
     lua.set_named_registry_value(
         "mare.purge_cancelled_leases",
-        lua.create_function(move |lua, ()| {
+        mare_shared::lua::reg::internal_sync_fn(&lua, move |lua, ()| {
             purge_cancelled_leases(lua);
             Ok(())
         })?,
@@ -152,90 +152,101 @@ pub(crate) fn register_lease_methods(
         .set_name("=request_lease.running_coro")
         .into_function()?;
     let k_weak = kernel.weak();
+    mare_shared::lua::reg::register_userdata::<RequestLease>(&lua)?;
     kernel.register_host_method(
         mare_shared::KERNEL_SERVICE_NAME,
         "request_lease",
-        lua.create_function(move |lua, cancel_arg: Option<Value>| {
-            let Some(kernel) = mare_kernel::Kernel::from_weak(&k_weak) else {
-                return Ok((None, Some("host is shutting down".to_string())));
-            };
-            let host = host_slot.get().and_then(Weak::upgrade);
-            if host_slot.get().is_some() && host.is_none() {
-                return Ok((None, Some("host is shutting down".to_string())));
-            }
-            let owner_token = match mare_kernel::active_owner_id() {
-                Some(id) => match kernel.owner_cancel(id) {
-                    Some(tok) if !tok.is_cancelled() => Some(tok),
-                    _ => return Ok((None, Some("caller context was disposed".to_string()))),
-                },
-                None => None,
-            };
-            let req_token = extract_cancel_token(cancel_arg)?;
-            purge_cancelled_leases(lua);
-            if req_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
-                return Ok((None, Some("request was cancelled".to_string())));
-            }
-            let reload_reason = host.as_ref().and_then(|h| h.reload_reason());
-            if let Some(reason) = mare_binding::exec_gate::poison_reason(lua).or(reload_reason) {
-                return Ok((None, Some(reason)));
-            }
-            match reload_gate.clone().try_lock_owned() {
-                Ok(guard) => {
-                    let slot = Arc::new(Mutex::new(Some(guard)));
-                    let released = Rc::new(Cell::new(false));
-                    let origin_thread: Option<mlua::Thread> =
-                        if req_token.is_none() { running_coro.call(())? } else { None };
-                    let mut tokens = Vec::with_capacity(3);
-                    if let Some(t) = owner_token {
-                        tokens.push(t);
-                    }
-                    if let Some(t) = req_token {
-                        tokens.push(t);
-                    }
-                    tokens.push(session_cancel.borrow().clone());
-                    track_lease(lua, &slot, tokens.clone(), origin_thread, Rc::clone(&released));
-                    let slot_watch = Arc::clone(&slot);
-                    let released_watch = Rc::clone(&released);
-                    let watcher = Some(
-                        mare_shared::txn_scope::spawn_local(async move {
-                            match tokens.as_slice() {
-                                [a] => a.cancelled().await,
-                                [a, b] => {
-                                    tokio::select! {
-                                        _ = a.cancelled() => {},
-                                        _ = b.cancelled() => {},
-                                    }
-                                }
-                                [a, b, c] => {
-                                    tokio::select! {
-                                        _ = a.cancelled() => {},
-                                        _ = b.cancelled() => {},
-                                        _ = c.cancelled() => {},
-                                    }
-                                }
-                                _ => {}
-                            }
-                            released_watch.set(true);
-                            if let Ok(mut held) = slot_watch.lock() {
-                                held.take();
-                            }
-                        })
-                        .abort_handle(),
-                    );
-                    Ok((Some(lua.create_userdata(RequestLease { slot, watcher, released })?), None))
+        mare_shared::lua::reg::service_sync_fn(
+            &lua,
+            mare_shared::KERNEL_SERVICE_NAME,
+            "request_lease",
+            move |lua, cancel_arg: Option<Value>| {
+                let Some(kernel) = mare_kernel::Kernel::from_weak(&k_weak) else {
+                    return Ok((None, Some("host is shutting down".to_string())));
+                };
+                let host = host_slot.get().and_then(Weak::upgrade);
+                if host_slot.get().is_some() && host.is_none() {
+                    return Ok((None, Some("host is shutting down".to_string())));
                 }
-                Err(_) => Ok((None, Some("another request is in progress; retry afterwards".to_string()))),
-            }
-        })?,
+                let owner_token = match mare_kernel::active_owner_id() {
+                    Some(id) => match kernel.owner_cancel(id) {
+                        Some(tok) if !tok.is_cancelled() => Some(tok),
+                        _ => return Ok((None, Some("caller context was disposed".to_string()))),
+                    },
+                    None => None,
+                };
+                let req_token = extract_cancel_token(cancel_arg)?;
+                purge_cancelled_leases(lua);
+                if req_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                    return Ok((None, Some("request was cancelled".to_string())));
+                }
+                let reload_reason = host.as_ref().and_then(|h| h.reload_reason());
+                if let Some(reason) = mare_binding::exec_gate::poison_reason(lua).or(reload_reason) {
+                    return Ok((None, Some(reason)));
+                }
+                match reload_gate.clone().try_lock_owned() {
+                    Ok(guard) => {
+                        let slot = Arc::new(Mutex::new(Some(guard)));
+                        let released = Rc::new(Cell::new(false));
+                        let origin_thread: Option<mlua::Thread> =
+                            if req_token.is_none() { running_coro.call(())? } else { None };
+                        let mut tokens = Vec::with_capacity(3);
+                        if let Some(t) = owner_token {
+                            tokens.push(t);
+                        }
+                        if let Some(t) = req_token {
+                            tokens.push(t);
+                        }
+                        tokens.push(session_cancel.borrow().clone());
+                        track_lease(lua, &slot, tokens.clone(), origin_thread, Rc::clone(&released));
+                        let slot_watch = Arc::clone(&slot);
+                        let released_watch = Rc::clone(&released);
+                        let watcher = Some(
+                            mare_shared::txn_scope::spawn_local(async move {
+                                match tokens.as_slice() {
+                                    [a] => a.cancelled().await,
+                                    [a, b] => {
+                                        tokio::select! {
+                                            _ = a.cancelled() => {},
+                                            _ = b.cancelled() => {},
+                                        }
+                                    }
+                                    [a, b, c] => {
+                                        tokio::select! {
+                                            _ = a.cancelled() => {},
+                                            _ = b.cancelled() => {},
+                                            _ = c.cancelled() => {},
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                released_watch.set(true);
+                                if let Ok(mut held) = slot_watch.lock() {
+                                    held.take();
+                                }
+                            })
+                            .abort_handle(),
+                        );
+                        Ok((Some(lua.create_userdata(RequestLease { slot, watcher, released })?), None))
+                    }
+                    Err(_) => Ok((None, Some("another request is in progress; retry afterwards".to_string()))),
+                }
+            },
+        )?,
     )?;
     let commit_kernel_id = kernel.id();
     kernel.register_host_method(
         mare_shared::KERNEL_SERVICE_NAME,
         "mark_call_committed",
-        lua.create_function(move |_, ()| {
-            mare_kernel::mark_service_call_committed(commit_kernel_id);
-            Ok(())
-        })?,
+        mare_shared::lua::reg::service_sync_fn(
+            &lua,
+            mare_shared::KERNEL_SERVICE_NAME,
+            "mark_call_committed",
+            move |_, ()| {
+                mare_kernel::mark_service_call_committed(commit_kernel_id);
+                Ok(())
+            },
+        )?,
     )?;
     Ok(())
 }
@@ -248,7 +259,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
     let required_services =
         mare.get::<Table>("args")?.get::<Option<Vec<String>>>("required_services")?.unwrap_or_default();
     let weak: Weak<Host> = Arc::downgrade(host);
-    let vote = lua.create_function(move |lua, _: MultiValue| {
+    let vote = mare_shared::lua::reg::internal_sync_fn(&lua, move |lua, _: MultiValue| {
         let Some(host) = weak.upgrade() else {
             return Err(mlua::Error::runtime("host is shutting down"));
         };
@@ -275,20 +286,17 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
         host.kernel.host_voter(&ctx, owner, point, vote.clone(), mare_kernel::HostVoter::default())?;
     }
     let weak: Weak<Host> = Arc::downgrade(host);
-    mare.set(
-        "reload_version",
-        lua.create_function(move |_, ()| {
-            let Some(host) = weak.upgrade() else { return Ok("closed".to_string()) };
-            Ok(format!(
-                "{}:{}:{}:{}:{:?}:{:?}",
-                host.reload_epoch.get(),
-                host.kernel.reload_generation(),
-                host.reload_active.get(),
-                host.reload_full_incomplete.get(),
-                host.reload_pending.borrow(),
-                host.kernel.reload_incomplete()
-            ))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(&lua, mare, "mare", "reload_version", move |_, ()| {
+        let Some(host) = weak.upgrade() else { return Ok("closed".to_string()) };
+        Ok(format!(
+            "{}:{}:{}:{}:{:?}:{:?}",
+            host.reload_epoch.get(),
+            host.kernel.reload_generation(),
+            host.reload_active.get(),
+            host.reload_full_incomplete.get(),
+            host.reload_pending.borrow(),
+            host.kernel.reload_incomplete()
+        ))
+    })?;
     Ok(())
 }

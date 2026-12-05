@@ -24,6 +24,7 @@ end
 
 function M.open_picker(ctx, hidden, shown)
 	ctx:spawn(function()
+		---@type mare.SelectItem[]
 		local items = {}
 		for i, sg in ipairs(SEGMENTS) do
 			items[i] = { label = sg[1], detail = sg[2], checked = shown(sg[1]) }

@@ -12,7 +12,9 @@
 //!   certificates, so identical certificates are kept once, `lib.rs:274-275`).
 //! - The certificates are added to the system roots; there are no bundled roots.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
@@ -32,7 +34,7 @@ pub struct Loaded {
     pub warnings: Vec<String>,
 }
 
-fn process_env(k: &str) -> Option<String> {
+pub(crate) fn process_env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.trim().is_empty())
 }
 
@@ -56,6 +58,174 @@ pub fn no_roots_hint() -> &'static str {
      MARE_CA_CERTIFICATE / SSL_CERT_FILE to a PEM bundle, or SSL_CERT_DIR to a directory of PEM / .crt files)"
 }
 
+/// On Linux and BSD, `rustls-platform-verifier` delegates to `rustls-webpki`, which rejects
+/// explicitly trusted self-signed certificates marked `BasicConstraints: CA:TRUE` when presented
+/// directly as the server leaf certificate (`CaUsedAsEndEntity`). Fall back only when:
+/// 1) the inner verifier specifically failed with `CaUsedAsEndEntity` (validity checks have
+///    already passed),
+/// 2) the presented leaf DER matches an explicitly trusted root from the same system + custom CA
+///    snapshot used by the inner verifier,
+/// 3) the leaf satisfies server-authentication EKU semantics (absent EKU allowed; if present,
+///    `id-kp-serverAuth` must be included), and
+/// 4) the leaf satisfies `rustls::client::verify_server_name` for the requested `ServerName`.
+///
+/// Handshake signature verification continues to delegate to the inner verifier.
+#[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32")))]
+#[derive(Debug)]
+struct TrustedCaLeafVerifier {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+    trusted_leaves: HashSet<Vec<u8>>,
+}
+
+#[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32")))]
+impl TrustedCaLeafVerifier {
+    fn from_roots(
+        extra_roots: Vec<CertificateDer<'static>>,
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    ) -> Result<Self, String> {
+        let mut root_store = rustls::RootCertStore::empty();
+        let mut trusted_leaves = HashSet::new();
+        for cert in extra_roots {
+            trusted_leaves.insert(cert.as_ref().to_vec());
+            root_store.add(cert).map_err(|e| e.to_string())?;
+        }
+        let native = rustls_native_certs::load_native_certs();
+        for err in native.errors {
+            tracing::warn!("error loading CA root certificate: {err}");
+        }
+        for cert in native.certs {
+            let der = cert.as_ref().to_vec();
+            if root_store.add(cert).is_ok() {
+                trusted_leaves.insert(der);
+            }
+        }
+        if root_store.is_empty() {
+            return Err("No CA certificates were loaded from the system".to_owned());
+        }
+        let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), provider)
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self { inner, trusted_leaves })
+    }
+}
+
+#[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32")))]
+fn is_ca_used_as_end_entity(err: &rustls::Error) -> bool {
+    matches!(
+        err,
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other))
+            if other.to_string() == "CaUsedAsEndEntity"
+    )
+}
+
+#[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32")))]
+fn verify_server_auth_eku(end_entity: &CertificateDer<'_>) -> Result<(), rustls::Error> {
+    let (_, cert) = x509_parser::parse_x509_certificate(end_entity.as_ref())
+        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+    let eku = cert
+        .extended_key_usage()
+        .map_err(|_| rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+    match eku {
+        None => Ok(()),
+        Some(ext) if ext.value.server_auth => Ok(()),
+        Some(_) => Err(rustls::Error::InvalidCertificate(rustls::CertificateError::InvalidPurpose)),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32")))]
+impl rustls::client::danger::ServerCertVerifier for TrustedCaLeafVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        match self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now) {
+            Ok(verified) => Ok(verified),
+            Err(err) if is_ca_used_as_end_entity(&err) && self.trusted_leaves.contains(end_entity.as_ref()) => {
+                verify_server_auth_eku(end_entity)?;
+                let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
+                rustls::client::verify_server_name(&parsed, server_name)?;
+                Ok(rustls::client::danger::ServerCertVerified::assertion())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        self.inner.requires_raw_public_keys()
+    }
+
+    fn root_hint_subjects(&self) -> Option<&[rustls::DistinguishedName]> {
+        self.inner.root_hint_subjects()
+    }
+}
+
+/// Build a rustls `ClientConfig` using `aws-lc-rs`, platform root verification, `extra_roots`,
+/// and Linux/BSD compatibility for explicitly trusted self-signed `CA:TRUE` leaf certificates.
+pub(crate) fn rustls_client_config(extra_roots: Vec<CertificateDer<'static>>) -> Result<rustls::ClientConfig, String> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    #[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32")))]
+    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
+        Arc::new(TrustedCaLeafVerifier::from_roots(extra_roots, provider.clone())?);
+    #[cfg(all(
+        not(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32"))),
+        not(target_os = "android")
+    ))]
+    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = {
+        let inner = if extra_roots.is_empty() {
+            rustls_platform_verifier::Verifier::new(provider.clone())
+        } else {
+            rustls_platform_verifier::Verifier::new_with_extra_roots(extra_roots, provider.clone())
+        }
+        .map_err(|e| e.to_string())?;
+        Arc::new(inner)
+    };
+    #[cfg(target_os = "android")]
+    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = {
+        let _ = extra_roots;
+        Arc::new(rustls_platform_verifier::Verifier::new(provider.clone()).map_err(|e| e.to_string())?)
+    };
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth()
+        .pipe(Ok)
+}
+
+trait Pipe: Sized {
+    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
+        f(self)
+    }
+}
+impl<T> Pipe for T {}
+
 pub fn load(env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, String> {
     let mut out = Loaded::default();
     if let Some(path) = env(MARE_CA_VAR) {
@@ -74,7 +244,7 @@ pub fn load(env: &dyn Fn(&str) -> Option<String>) -> Result<Loaded, String> {
             return Err(format!("{SSL_CERT_DIR_VAR}={dirs}: no certificates found ({DIR_HINT})"));
         }
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     out.certs.retain(|c| seen.insert(c.as_ref().to_vec()));
     Ok(out)
 }

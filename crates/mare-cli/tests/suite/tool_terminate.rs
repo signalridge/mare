@@ -1,7 +1,6 @@
 //! A tool result's `terminate`: when every result of a tool batch carries it, the run takes the
-//! stopping path instead of another model request (pi agent-loop.ts:281); `agent/turn-stopping`
-//! still decides. Reference: pi packages/agent/test/agent-loop.test.ts:1855 (all terminate:
-//! stops) and :2022 (only some terminate: continues).
+//! stopping path instead of another model request; `agent/turn-stopping` still decides (if only
+//! some results set `terminate`, the loop continues).
 
 use crate::common::*;
 use serde_json::json;

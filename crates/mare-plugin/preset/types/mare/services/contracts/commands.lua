@@ -40,6 +40,17 @@ local resolved_command_or_nil = {
 	additionalProperties = false,
 }
 
+local command_delivery = { type = "string", enum = { "auto", "prompt", "steer", "follow_up" } }
+local editor_image = object({
+	type = { type = "string", enum = { "image" } },
+	mime = string,
+	data = string,
+	path = string,
+}, { "type", "mime", "data" })
+local editor_image_marker = object({
+	text = string,
+	offset = { type = "integer", minimum = 0 },
+}, { "text", "offset" })
 local command_input = object({
 	content = {
 		type = "array",
@@ -53,7 +64,14 @@ local command_input = object({
 			name = string,
 		}, { "type" }, true),
 	},
-}, nil, true)
+	delivery = command_delivery,
+	draft_text = string,
+	images = { type = "array", items = editor_image },
+	image_markers = { type = "array", items = editor_image_marker },
+	draft_id = string,
+	input_context = { description = "Opaque caller-supplied JSON metadata preserved for the command." },
+})
+command_input.title = "mare.CommandInput"
 
 local completion_item = object({
 	label = string,
@@ -104,6 +122,14 @@ return {
 				params = object({ line = string }, { "line" }),
 				order = { "line" },
 				result = resolved_command_or_nil,
+			},
+			awaiting_async = {
+				doc = "Whether the active command handler was invoked by a yieldable caller expecting async completion.",
+				expose = "lua",
+				lua_sync = true,
+				params = object({}),
+				order = {},
+				result = boolean,
 			},
 			run = {
 				doc = "Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure.",

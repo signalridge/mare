@@ -671,3 +671,81 @@ pub fn deepcopy_fn(lua: &Lua) -> mlua::Result<Function> {
 pub fn opt_config_write_fn(lua: &Lua) -> mlua::Result<Option<Function>> {
     state(lua)?.raw_get::<Option<Function>>("config_write")
 }
+
+/// Enable deferred `option/changed` announcements for an in-flight `options.set` batch.
+pub fn begin_deferred_announcements(lua: &Lua) -> mlua::Result<()> {
+    state(lua)?.raw_set("deferred_announcements", lua.create_table()?)
+}
+
+/// Clear any buffered `option/changed` announcements without emitting them.
+pub fn clear_deferred_announcements(lua: &Lua) {
+    if let Ok(st) = state(lua) {
+        let _ = st.raw_set("deferred_announcements", Value::Nil);
+    }
+}
+
+/// Queue an `option/changed` payload when batch deferral is active; returns `true` if queued.
+pub fn defer_option_announcement(lua: &Lua, key: &str, payload: Table) -> mlua::Result<bool> {
+    let st = state(lua)?;
+    let Value::Table(list) = st.raw_get::<Value>("deferred_announcements")? else {
+        return Ok(false);
+    };
+    let len = list.raw_len();
+    for i in 1..=len {
+        if let Value::Table(entry) = list.raw_get::<Value>(i)?
+            && entry.raw_get::<Option<String>>("key")?.as_deref() == Some(key)
+        {
+            entry.raw_set("payload", payload)?;
+            return Ok(true);
+        }
+    }
+    let entry = lua.create_table()?;
+    entry.raw_set("key", key)?;
+    entry.raw_set("payload", payload)?;
+    list.raw_set(len + 1, entry)?;
+    Ok(true)
+}
+
+/// Take and clear all buffered `(option_key, payload)` entries in insertion order.
+pub fn take_deferred_announcements(lua: &Lua) -> mlua::Result<Vec<(String, Table)>> {
+    let st = state(lua)?;
+    let val = st.raw_get::<Value>("deferred_announcements")?;
+    st.raw_set("deferred_announcements", Value::Nil)?;
+    let Value::Table(list) = val else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(list.raw_len());
+    for i in 1..=list.raw_len() {
+        if let Value::Table(entry) = list.raw_get::<Value>(i)?
+            && let (Some(key), Value::Table(payload)) =
+                (entry.raw_get::<Option<String>>("key")?, entry.raw_get::<Value>("payload")?)
+        {
+            out.push((key, payload));
+        }
+    }
+    Ok(out)
+}
+
+pub fn set_announce_option_changed(lua: &Lua, f: Function) -> mlua::Result<()> {
+    state(lua)?.raw_set("announce_option_changed", f)
+}
+
+pub fn opt_announce_option_changed(lua: &Lua) -> mlua::Result<Option<Function>> {
+    state(lua)?.raw_get::<Option<Function>>("announce_option_changed")
+}
+
+pub fn set_sync_kernel_option(lua: &Lua, f: Function) -> mlua::Result<()> {
+    state(lua)?.raw_set("sync_kernel_option", f)
+}
+
+pub fn opt_sync_kernel_option(lua: &Lua) -> mlua::Result<Option<Function>> {
+    state(lua)?.raw_get::<Option<Function>>("sync_kernel_option")
+}
+
+pub fn set_build_option_changed_payload(lua: &Lua, f: Function) -> mlua::Result<()> {
+    state(lua)?.raw_set("build_option_changed_payload", f)
+}
+
+pub fn opt_build_option_changed_payload(lua: &Lua) -> mlua::Result<Option<Function>> {
+    state(lua)?.raw_get::<Option<Function>>("build_option_changed_payload")
+}

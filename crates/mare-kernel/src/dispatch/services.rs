@@ -147,6 +147,31 @@ impl Kernel {
         contract_events(&st.contracts, &st.defs).find(|spec| spec.name == event).cloned()
     }
 
+    /// Register a named domain [`crate::EventCodec`] invoked by event contracts that declare
+    /// `projection = { codec = "<name>" }`.
+    pub fn register_event_codec(&self, name: impl Into<String>, codec: Arc<dyn crate::EventCodec>) {
+        self.st().event_codecs.insert(name.into(), codec);
+    }
+
+    /// Look up a previously registered [`crate::EventCodec`] by contract name.
+    pub fn event_codec(&self, name: &str) -> Option<Arc<dyn crate::EventCodec>> {
+        self.st().event_codecs.get(name).cloned()
+    }
+
+    /// Resolve the active projection codec for `event` from loaded contract and protocol
+    /// declarations (empty/strict when the event declares no runtime projection fields).
+    pub fn event_projection(&self, event: &str) -> super::contracts::EventProjection {
+        if let Some(spec) = self.event_spec(event) {
+            return spec.projection;
+        }
+        if let Some(def) = mare_protocol::event_registry::find(event)
+            && let Some(codec) = def.projection_codec
+        {
+            return super::contracts::EventProjection { codec: Some(codec.to_owned()), ..Default::default() };
+        }
+        super::contracts::EventProjection::default()
+    }
+
     /// Whether `event` is declared `expose = "process"` in any active contract.
     pub fn is_process_event(&self, event: &str) -> bool {
         self.event_spec(event).is_some_and(|spec| spec.expose == super::contracts::EventReach::Process)
@@ -380,18 +405,18 @@ impl Kernel {
         let options = super::service_rpc::parse_options(self.lua(), name, options)?;
         let (plugin, contract) = {
             let mut st = self.st();
-            let plugin = match st.ctxs.get(&ctx) {
-                Some(c) if !c.disposed => c.plugin.clone(),
+            let (plugin, is_root) = match st.ctxs.get(&ctx) {
+                Some(c) if !c.disposed => (c.plugin.clone(), c.origin == "root"),
                 _ => return Err(mlua::Error::runtime("ctx is disposed")),
             };
-            if plugin != "<root>" {
+            if !is_root {
                 let names = st.provided.entry(plugin.clone()).or_default();
                 if !names.iter().any(|n| n == name) {
                     names.push(name.to_string());
                 }
             }
             if options.contract.is_none()
-                && plugin != "<root>"
+                && !is_root
                 && let Some(d) = st.defs.iter().find(|d| d.name == plugin)
                 && !d.provide.iter().any(|p| p == name)
             {
@@ -646,6 +671,7 @@ impl Kernel {
             },
         );
         drop(st);
+        self.notify_services_changed();
         Ok(seq)
     }
 
@@ -676,7 +702,7 @@ impl Kernel {
     }
 
     /// A service the cordis tree provides, once boot.lua ran.
-    fn cordis_service(&self, name: &str) -> Option<Value> {
+    pub(super) fn cordis_service(&self, name: &str) -> Option<Value> {
         let booted = self.lua().named_registry_value::<mlua::Table>("mare.cordis_boot").ok()?;
         let lookup: mlua::Function = booted.get("service").ok()?;
         match lookup.call::<Value>(name).ok()? {
@@ -691,6 +717,9 @@ impl Kernel {
         let st = self.st();
         let service = st.live_service(name)?;
         let ctx = st.ctxs.get(&service.ctx)?;
+        if ctx.origin == "root" {
+            return None;
+        }
         let def = st.defs.iter().find(|def| def.name == ctx.plugin)?;
         Some((ctx.plugin.clone(), def.source.origin))
     }
@@ -785,25 +814,20 @@ mod tests {
         let (release_tx, release_rx) = oneshot::channel();
         let entered = Rc::new(RefCell::new(Some(entered_tx)));
         let release = Rc::new(RefCell::new(Some(release_rx)));
-        let disposer = kernel
-            .lua()
-            .create_async_function(move |_, ()| {
-                let entered = entered.borrow_mut().take().unwrap();
-                let release = release.borrow_mut().take().unwrap();
-                async move {
-                    entered.send(()).unwrap();
-                    release.await.unwrap();
-                    Ok(())
-                }
-            })
-            .unwrap();
-        kernel
-            .st()
-            .ctxs
-            .get_mut(&owner)
-            .unwrap()
-            .registrations
-            .insert("held".into(), Rc::new(tokio::sync::Mutex::new(Some(disposer))));
+        let disposer = mare_shared::lua::reg::test_async_fn(kernel.lua(), move |_, ()| {
+            let entered = entered.borrow_mut().take().unwrap();
+            let release = release.borrow_mut().take().unwrap();
+            async move {
+                entered.send(()).unwrap();
+                release.await.unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
+        kernel.st().ctxs.get_mut(&owner).unwrap().registrations.insert(
+            "held".into(),
+            Rc::new(RefCell::new(crate::dispatch::service_rpc::RegistrationSlot::new(Some(disposer)))),
+        );
         (entered_rx, release_tx)
     }
 
@@ -994,5 +1018,172 @@ mod tests {
             _ => None,
         };
         assert_eq!(coded.map(|c| c.code), Some("invalid_arguments"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn root_origin_host_services_do_not_collide_with_same_name_plugins() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = kernel();
+                let lua = kernel.lua();
+                let mare = lua.create_table().unwrap();
+                let task = lua.create_table().unwrap();
+                task.set(
+                    "token",
+                    mare_shared::lua::reg::test_sync_fn(lua, |_, ()| {
+                        Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+                task.set("clock", mare_shared::lua::reg::test_sync_fn(lua, |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                mare.set("task", task).unwrap();
+                let logged_errors = Rc::new(RefCell::new(Vec::<String>::new()));
+                let logged_errors_cb = Rc::clone(&logged_errors);
+                mare.set(
+                    "log",
+                    mare_shared::lua::reg::test_sync_fn(lua, move |_, args: mlua::MultiValue| {
+                        let line = args
+                            .into_iter()
+                            .map(|v| format!("{v:?}"))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if line.contains("ERROR") || line.contains("runtime error") {
+                            logged_errors_cb.borrow_mut().push(line);
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let builtin_contracts: Table = lua
+                    .load(
+                        r#"return {
+                            hooks = {
+                                methods = {
+                                    subscribe = {
+                                        doc = "subscribe",
+                                        expose = "lua",
+                                        params = {
+                                            type = "object",
+                                            properties = { event = { type = "string" } },
+                                            required = { "event" },
+                                            additionalProperties = false,
+                                        },
+                                        order = { "event" },
+                                        result = { type = "boolean" },
+                                    },
+                                },
+                            },
+                            ["host-probe"] = {
+                                methods = {
+                                    ping = {
+                                        doc = "host ping",
+                                        expose = "lua",
+                                        provider = "host",
+                                        result = { type = "boolean" },
+                                    },
+                                },
+                            },
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                kernel.install_service_contracts(builtin_contracts).unwrap();
+
+                let hooks_plugin = crate::PluginSource {
+                    name_hint: "hooks".into(),
+                    origin: crate::Origin::User,
+                    path: None,
+                    code: Some(br#"return { name = "hooks", apply = function() end }"#),
+                };
+                let policy_plugin = crate::PluginSource {
+                    name_hint: "policy".into(),
+                    origin: crate::Origin::User,
+                    path: None,
+                    code: Some(br#"return { name = "policy", apply = function() end }"#),
+                };
+                let host_probe_plugin = crate::PluginSource {
+                    name_hint: "host-probe".into(),
+                    origin: crate::Origin::User,
+                    path: None,
+                    code: Some(br#"return { name = "host-probe", apply = function() end }"#),
+                };
+                let defs = vec![
+                    kernel.load_def(&hooks_plugin).unwrap(),
+                    kernel.load_def(&policy_plugin).unwrap(),
+                    kernel.load_def(&host_probe_plugin).unwrap(),
+                ];
+                assert!(kernel.merge_defs(defs).1.is_empty());
+
+                let booted = kernel.cordis_boot().unwrap();
+                let await_fiber: mlua::Function = lua
+                    .load("local cordis = require('cordis'); return function(f) cordis.await(f); return f.state, f.error end")
+                    .eval()
+                    .unwrap();
+                let (hooks_state, hooks_err): (u8, Option<String>) =
+                    mare_shared::lua::call_async(lua, &await_fiber, booted.get::<Table>("hooksFiber").unwrap())
+                        .await
+                        .unwrap();
+                let (policy_state, policy_err): (u8, Option<String>) =
+                    mare_shared::lua::call_async(lua, &await_fiber, booted.get::<Table>("policyFiber").unwrap())
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    (hooks_state, hooks_err.as_deref()),
+                    (2, None),
+                    "HooksService must admit cleanly despite same-name user plugin"
+                );
+                assert_eq!(
+                    (policy_state, policy_err.as_deref()),
+                    (2, None),
+                    "PolicyService must admit cleanly despite same-name user plugin"
+                );
+
+                let rows = kernel.start_with_tree().await.unwrap();
+                assert!(kernel.service("hooks").is_some(), "built-in hooks service must be live");
+                assert!(kernel.service("policy").is_some(), "built-in policy service must be live");
+                assert!(kernel.service("host-probe").is_some(), "built-in host-only service must be live");
+                assert!(
+                    kernel.provided("hooks").is_empty(),
+                    "root-origin HooksService must not populate external st.provided: {:?}",
+                    kernel.provided("hooks")
+                );
+                assert!(
+                    kernel.provided("policy").is_empty(),
+                    "root-origin PolicyService must not populate external st.provided: {:?}",
+                    kernel.provided("policy")
+                );
+                assert!(
+                    kernel.provided("host-probe").is_empty(),
+                    "root-origin host-only service must not populate external st.provided: {:?}",
+                    kernel.provided("host-probe")
+                );
+                assert!(
+                    kernel.problems().is_empty(),
+                    "unexpected kernel problems: {:?}",
+                    kernel.problems()
+                );
+                assert!(
+                    logged_errors.borrow().is_empty(),
+                    "unexpected runtime errors logged: {:?}",
+                    logged_errors.borrow()
+                );
+                assert!(
+                    rows.iter().all(|r| r.state.as_deref() != Some("FAILED")),
+                    "no plugin rows should fail: {rows:?}"
+                );
+                assert!(
+                    kernel.service_provider("hooks").is_none(),
+                    "root-origin hooks service must not be misattributed to user plugin"
+                );
+                assert!(
+                    kernel.service_provider("policy").is_none(),
+                    "root-origin policy service must not be misattributed to user plugin"
+                );
+            })
+            .await;
     }
 }

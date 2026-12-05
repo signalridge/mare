@@ -337,8 +337,7 @@ return ok == true, (m ~= nil and m.listed == true)
     })
     .await
 }
-/// Ref: reference implementation (rescopes on another
-/// credential and discards the previous credential's result).
+/// Rescopes on another credential and discards the previous credential's result.
 /// Self-authored: if `catalog_scope` yields during the final generation check
 /// (in both `refresh_models` and `invalidate`) after reading the old credential, a concurrent
 /// login/refresh must not allow the stale coroutine to re-publish old models.
@@ -454,8 +453,7 @@ return (a_after_refresh == nil or a_after_refresh.listed ~= true),
     })
     .await
 }
-/// Ref: reference implementation/Codex/Kimi Code 三家均无同类测试.
-/// Self-authored: aborting a refresh coroutine while a background disk write is
+/// Aborting a refresh coroutine while a background disk write is
 /// already in flight must not release the catalog lock before the in-flight write finishes, so a
 /// subsequent refresh cannot be overwritten on disk by the late write.
 #[tokio::test]

@@ -65,12 +65,37 @@ return {
 		local ensure_spec = lib.lazy(function()
 			return require("provider-anthropic.stream")({ cfg = cfg, M = ensure_wire() })
 		end)
-		local wire_errors = setmetatable({}, {
-			__index = function(_, k)
+		---@type table<string, string|{kind?: string, retryable?: boolean, hint?: string, generic?: boolean}>
+		local wire_error_codes = {}
+		---@type mare.WireErrors
+		local wire_errors = {
+			codes = setmetatable(wire_error_codes, {
+				__index = function(_, k)
+					local errs = ensure_spec().errors
+					return errs and errs.codes and errs.codes[k] or nil
+				end,
+				__pairs = function(_)
+					local errs = ensure_spec().errors
+					return pairs(errs and errs.codes or {})
+				end,
+			}),
+			overflow = function(msg, code)
 				local errs = ensure_spec().errors
-				return errs and errs[k] or nil
+				return errs and errs.overflow and errs.overflow(msg, code) or false
 			end,
-		})
+			image_limit = function(msg, code)
+				local errs = ensure_spec().errors
+				return errs and errs.image_limit and errs.image_limit(msg, code) or false
+			end,
+			image_unsupported = function(msg, code)
+				local errs = ensure_spec().errors
+				return errs and errs.image_unsupported and errs.image_unsupported(msg, code) or nil
+			end,
+			map = function(raw, api_err, body)
+				local errs = ensure_spec().errors
+				return errs and errs.map and errs.map(raw, api_err, body) or nil
+			end,
+		}
 		local function anthropic_v1_url(base, leaf)
 			local trimmed = tostring(base or ""):gsub("/+$", "")
 			if trimmed:sub(-3) == "/v1" then
@@ -102,8 +127,10 @@ return {
 			end
 		end
 
+		---@return mare.LlmParamRule[]
 		local function build_anthropic_param_rules(provider_scope, budgets_cfg, display_cfg, headroom)
 			local display = (display_cfg == "summarized" or display_cfg == "omitted") and display_cfg or nil
+			---@type (string|mare.ParamOption)[]
 			local adaptive = { { value = "off", wire = { anthropic = {} } } }
 			for _, e in ipairs({ "minimal", "low", "medium", "high", "xhigh", "max" }) do
 				local wire = { ["thinking.type"] = "adaptive", ["output_config.effort"] = ADAPTIVE[e] }
@@ -219,6 +246,7 @@ return {
 					key = key,
 					headers = merged_headers,
 					drop_fields = eff.drop_fields,
+					max_request_body_bytes = eff.max_request_body_bytes,
 					transport = eff.transport,
 					replay_unsigned_reasoning = replay_unsigned,
 					fine_grained_tool_streaming = eff.fine_grained_tool_streaming,
@@ -327,7 +355,7 @@ return {
 			errors = wire_errors,
 			provider = anthropic_provider_factory,
 			provider_fields = {
-				auth = "string",
+				auth = "enum:x-api-key|bearer",
 				replay_unsigned_reasoning = "boolean",
 				fine_grained_tool_streaming = "boolean",
 				supports_long_cache_retention = "boolean",
@@ -366,6 +394,7 @@ return {
 			}
 		end
 
+		---@param req mare.LlmRequest
 		local function stream(req, sink)
 			return wire_stream(endpoint, req, sink)
 		end

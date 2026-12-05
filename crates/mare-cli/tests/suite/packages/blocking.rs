@@ -148,9 +148,9 @@ async fn mare_plugins_reports_failed_disabled_running_and_unknown_plugins() {
     .await
 }
 
-/// an init.lua that fails doesn't stop the interactive startup (WezTerm, Neovim, pi),
+/// an init.lua that fails doesn't stop the interactive startup (WezTerm, Neovim),
 /// so slash commands and /reload work — but every model request is refused until it is fixed and
-/// a reload succeeds (Codex's caution: the half-read config may lack the user's limits).
+/// a reload succeeds (a half-read config may lack the user's limits).
 #[tokio::test]
 async fn a_failing_init_lua_starts_but_blocks_requests_until_reload() {
     local(async {

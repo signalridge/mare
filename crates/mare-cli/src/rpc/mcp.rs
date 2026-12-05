@@ -27,7 +27,7 @@ pub(super) fn set_elicitation_on(
     let weak = Rc::downgrade(conn);
     let wh = Arc::downgrade(host);
     let sid = session_id.to_owned();
-    let f = lua.create_async_function(move |lua, args: MultiValue| {
+    let f = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: MultiValue| {
         let weak = weak.clone();
         let wh = wh.clone();
         let sid = sid.clone();

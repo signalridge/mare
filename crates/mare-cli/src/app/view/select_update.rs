@@ -48,6 +48,29 @@ fn same_item(old: &[SelectItem], at: Option<usize>, new: &[SelectItem]) -> Optio
     new.iter().position(|n| n.is_selectable() && key(n) == k)
 }
 
+fn finish_selection(items: &[SelectItem], filter: &str, at: Option<usize>, fallback_selected: usize) -> usize {
+    use crate::app::{filter_items as visible, skip_unselectable as first_item};
+    let shown = visible(items, filter);
+    let pos = at
+        .and_then(|i| shown.iter().position(|&v| v == i))
+        .unwrap_or_else(|| fallback_selected.min(shown.len().saturating_sub(1)));
+    first_item(items, &shown, pos, true)
+}
+
+/// Retain user choice or clamp visible index into `new_items` under `new_filter`.
+pub(crate) fn resolve_selection(
+    prev_items: &[SelectItem],
+    prev_selected: usize,
+    prev_filter: &str,
+    new_items: &[SelectItem],
+    new_filter: &str,
+) -> usize {
+    let prev_shown = crate::app::filter_items(prev_items, prev_filter);
+    let current = prev_shown.get(prev_selected).copied();
+    let at = same_item(prev_items, current, new_items);
+    finish_selection(new_items, new_filter, at, prev_selected)
+}
+
 /// Replace the active list (and, when `new_tabs` is given, every tab) of an open select.
 /// `selected` is a position in what the filter shows, and stays on the same item when the item
 /// is still shown, else on the nearest selectable item. When `new_tabs` shrinks below `*tab`,
@@ -62,7 +85,7 @@ pub(crate) fn apply(
     mut new_items: Vec<SelectItem>,
     new_tabs: Vec<SelectTab>,
 ) {
-    use crate::app::{filter_items as visible, skip_unselectable as first_item};
+    use crate::app::filter_items as visible;
     let prev_tab = *tab;
     let shown = visible(items, filter);
     let current = shown.get(*selected).copied();
@@ -120,11 +143,7 @@ pub(crate) fn apply(
         None
     };
     *items = new_items;
-    let shown = visible(items, filter);
-    let pos = at
-        .and_then(|i| shown.iter().position(|&v| v == i))
-        .unwrap_or_else(|| (*selected).min(shown.len().saturating_sub(1)));
-    *selected = first_item(items, &shown, pos, true);
+    *selected = finish_selection(items, filter, at, *selected);
 }
 
 #[cfg(test)]

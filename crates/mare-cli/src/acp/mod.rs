@@ -22,9 +22,9 @@ use agent_client_protocol::v1::schema::{
     CloseSessionResponse, Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
     ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpCapabilities, McpServer, NewSessionRequest,
     NewSessionResponse, PromptCapabilities, PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
-    SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue,
-    SessionListCapabilities, SessionResumeCapabilities, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    StopReason,
+    SessionAdditionalDirectoriesCapabilities, SessionCapabilities, SessionCloseCapabilities, SessionConfigOption,
+    SessionConfigOptionValue, SessionListCapabilities, SessionResumeCapabilities, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, ByteStreams, Client, JsonRpcResponse};
@@ -56,6 +56,7 @@ use wire::{send_reply, send_update};
 
 fn slash_command_input(content: &[J], images: &[J]) -> J {
     let mut input = Map::new();
+    input.insert("delivery".into(), J::String("auto".into()));
     if !content.is_empty() {
         input.insert("content".into(), J::Array(content.to_vec()));
     }
@@ -419,7 +420,8 @@ async fn serve(
                         SessionCapabilities::new()
                             .list(SessionListCapabilities::new())
                             .resume(SessionResumeCapabilities::new())
-                            .close(SessionCloseCapabilities::new()),
+                            .close(SessionCloseCapabilities::new())
+                            .additional_directories(SessionAdditionalDirectoriesCapabilities::new()),
                     );
                 responder.respond(
                     InitializeResponse::new(init.protocol_version.min(ProtocolVersion::LATEST))
@@ -785,6 +787,19 @@ fn map_command_run_error(err: anyhow::Error) -> AcpErr {
     AcpErr::Internal(err.to_string())
 }
 
+async fn prepare_session_sync(host: &Arc<Host>, compaction_updates: bool) -> (Vec<SessionConfigOption>, J, ConfigSync) {
+    // Subscribe before reading the initial config/command snapshots so background catalog
+    // refreshes finishing mid-open cannot slip between the snapshot and the watch subscription.
+    let mut config_sync = ConfigSync::install(host, compaction_updates);
+    let cfg_opts = config_options(host).await;
+    let cfg_json = serde_json::to_value(&cfg_opts).unwrap_or(J::Null);
+    let cmds = available_commands(host).await;
+    let cmds_json = serde_json::to_value(&cmds).unwrap_or(J::Null);
+    let cmds_update = available_commands_update(&cmds);
+    config_sync.set_baseline(cfg_json, cmds_json);
+    (cfg_opts, cmds_update, config_sync)
+}
+
 async fn open_session_forwarder(
     host: &Arc<Host>,
     session_id: &str,
@@ -794,14 +809,9 @@ async fn open_session_forwarder(
     start_after: Option<oneshot::Receiver<()>>,
     compaction_updates: bool,
 ) -> (Vec<SessionConfigOption>, J) {
-    let cfg_opts = config_options(host).await;
-    let cfg_json = serde_json::to_value(&cfg_opts).unwrap_or(J::Null);
-    let cmds = available_commands(host).await;
-    let cmds_json = serde_json::to_value(&cmds).unwrap_or(J::Null);
-    let cmds_update = available_commands_update(&cmds);
+    let (cfg_opts, cmds_update, config_sync) = prepare_session_sync(host, compaction_updates).await;
     let cursor = host.kernel.open_cursor(std::sync::Arc::new(|name| helpers::handles_event(name).then_some(true)));
     let projector = mare_shared::wire_projection::hook(host.lua());
-    let config_sync = ConfigSync::install(host, cfg_json, cmds_json, compaction_updates);
     forwarders.open(
         session_id,
         ForwarderTarget {
@@ -955,7 +965,7 @@ impl OrchestratorExt for AcpSessionExt {
     }
 }
 
-pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
+pub async fn run(opts: HostOptions, strict_config: bool, startuptime: Option<std::path::PathBuf>) -> Result<i32> {
     if strict_config {
         let warnings = mare_config::env_warnings();
         if !warnings.is_empty() {
@@ -995,7 +1005,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     let in_flight_prompts: Rc<RefCell<HashMap<String, u64>>> = Rc::new(RefCell::new(HashMap::new()));
     let rekey_aliases = Rc::clone(&aliases);
     let _rekey_hook = manager.on_session_rekey(move |old_sid, new_sid, _rt| {
-        // Keep the client-visible ACP sessionId fixed (kimi-code `AcpSession.sessionId`):
+        // Keep the client-visible ACP sessionId fixed:
         // update only the internal lookup alias so forwarders, approvals, cancels, and
         // in-flight prompt guards stay bound to the stable external ACP session ID.
         rekey_aliases.borrow_mut().rekey(old_sid, new_sid);
@@ -1022,6 +1032,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
         Cancel(String, u64),
         Req(Req),
     }
+    crate::write_startuptime(startuptime.as_deref());
     loop {
         let ev = tokio::select! {
             biased;
@@ -1252,7 +1263,11 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                                 Ok(msgs) => helpers::messages_to_updates_with_context(
                                     &msgs,
                                     &tool_info,
-                                    helpers::TranslateOpts { cwd: Some(rt.host.cwd()), compaction_updates },
+                                    helpers::TranslateOpts {
+                                        cwd: Some(rt.host.cwd()),
+                                        compaction_updates,
+                                        context_window: None,
+                                    },
                                 ),
                                 Err(e) => {
                                     let err = AcpErr::Internal(e.to_string()).with_projector(&rt.host);
@@ -1675,5 +1690,76 @@ mod tests {
             assert_eq!(data["sessionId"], "s-1");
             assert_eq!(data["message"], msg);
         }
+    }
+
+    #[tokio::test]
+    async fn repro_613_config_sync_captures_provider_change_during_snapshot_open() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let ws = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: ws.path().to_path_buf(),
+                    mode: Mode::Acp,
+                    config: json!({
+                        "plugins": {
+                            "permissions": { "enabled": false }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let cmds = host.service_table("commands").expect("commands service");
+                let llm = host.service_table("llm").expect("llm service");
+                host.lua().globals().set("TEST_CMDS", cmds).unwrap();
+                host.lua().globals().set("TEST_LLM", llm).unwrap();
+                host.lua()
+                    .load(
+                        r#"
+                        local orig_list = TEST_CMDS.list
+                        local registered = false
+                        TEST_CMDS.list = function(self, opts)
+                            if not registered then
+                                registered = true
+                                TEST_LLM:register_provider({
+                                    provider = "mid-open",
+                                    no_key = true,
+                                    models = { { model_id = "fresh", name = "Mid-Open Fresh" } },
+                                    stream = function()
+                                        return { role = "assistant", content = { { type = "text", text = "ok" } }, stop_reason = "stop" }
+                                    end,
+                                })
+                            end
+                            return orig_list(self, opts)
+                        end
+                        "#,
+                    )
+                    .exec()
+                    .unwrap();
+
+                let (cfg_opts, _cmds_update, mut config_sync) = prepare_session_sync(&host, false).await;
+                let initial_json = serde_json::to_string(&cfg_opts).unwrap();
+                assert!(
+                    !initial_json.contains("mid-open/fresh"),
+                    "initial configOptions snapshot must predate the mid-open provider registration: {initial_json}"
+                );
+
+                // `force = false`: emits an update only if ConfigSync's watch channel actually
+                // observed `llm/providers-changed` during the snapshot acquisition interval.
+                let updates = crate::acp::turns::ConfigWatcher::flush(&mut config_sync, false).await;
+                let updates_json = serde_json::to_string(&updates).unwrap();
+                assert!(
+                    updates_json.contains("config_option_update") && updates_json.contains("mid-open/fresh"),
+                    "ConfigSync must capture llm/providers-changed fired during snapshot acquisition: {updates_json}"
+                );
+
+                host.shutdown().await;
+            })
+            .await;
     }
 }

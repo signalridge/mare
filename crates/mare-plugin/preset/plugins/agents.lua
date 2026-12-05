@@ -34,7 +34,7 @@ return {
 	},
 	apply = function(ctx, cfg)
 		-- the optional services, read on each call
-		local svc = require("mare_lib").followers(ctx, { "session", "jobs", "commands" })
+		local svc = require("mare_lib").followers(ctx, { "session", "jobs", "commands", "tasks" })
 		local store = require("agents.store")(ctx, svc)
 		local peers = require("agents.peers")(svc)
 		local list = require("agents.list")(ctx, cfg, store, peers, svc)
@@ -52,18 +52,18 @@ return {
 			return list.back()
 		end, {
 			desc = "back to the agents list",
-			keys = { transcript = { key = "<Esc>", priority = 10 } },
+			keys = { transcript = { { key = "<Esc>", priority = 10 }, { key = "<C-[>", priority = 10 } } },
 		})
 		ctx.ui:action("agents.prev", function()
 			return list.step(-1)
 		end, {
-			desc = "the previous sub-agent",
+			desc = "the previous sub-agent or sibling task",
 			keys = { transcript = "<M-Left>" },
 		})
 		ctx.ui:action("agents.next", function()
 			return list.step(1)
 		end, {
-			desc = "the next sub-agent",
+			desc = "the next sub-agent or sibling task",
 			keys = { transcript = "<M-Right>" },
 		})
 

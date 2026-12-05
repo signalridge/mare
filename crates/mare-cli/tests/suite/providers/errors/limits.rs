@@ -1,8 +1,6 @@
 use super::*;
 
-/// PROV-E1 / others #2: Context overflow patterns across ~15+ providers and non-overflow
-/// exclusions (pi `overflow.test.ts:35-161`, opencode `provider-error.test.ts:7-60`,
-/// reference implementation).
+/// Context overflow patterns across ~15+ providers and non-overflow exclusions.
 #[tokio::test]
 async fn context_overflow_patterns_cover_providers_and_exclude_rate_limits() {
     local(async {
@@ -94,7 +92,7 @@ async fn context_overflow_patterns_cover_providers_and_exclude_rate_limits() {
         let m5 = stream(&h, "anthropic/claude-sonnet-5-5").await;
         assert_ne!(m5["stop_reason"], "error", "rate-limit exclusion must override provider overflow: {m5}");
 
-        // Cerebras bodyless 400 through the real compat provider route -> context_overflow (pi overflow.test.ts:133-139)
+        // Cerebras bodyless 400 through the real compat provider route -> context_overflow
         let cerebras_msg = stream(&h, "cerebras/llama-3.3-70b").await;
         assert_eq!(
             cerebras_msg["error_kind"], "context_overflow",
@@ -239,9 +237,138 @@ async fn input_too_long_model_limit_classifies_as_context_overflow() {
     .await
 }
 
+/// #557: llama.cpp / local OpenAI-compatible servers return HTTP 400
+/// `{"error":{"message":"Context size has been exceeded.","type":"invalid_request_error"}}`.
+/// Generic local-server pattern classifies as `context_overflow`,
+/// triggers auto-compaction, and does not misclassify non-overflow context-size parameter errors.
+#[tokio::test]
+async fn repro_557_llamacpp_context_size_exceeded_classifies_and_compacts() {
+    local(async {
+        // Part A: LLM:stream classifies llama.cpp and generic local-server overflow variants
+        // without retrying, while excluding rate limits and non-overflow parameter errors.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let exact_llamacpp = json!({
+                "error": {
+                    "message": "Context size has been exceeded.",
+                    "type": "invalid_request_error"
+                }
+            })
+            .to_string();
+            server.route(
+                "/compat",
+                vec![
+                    Resp::status(400, exact_llamacpp),
+                    Resp::status(400, json!({"error":{"message":"context length overflow"}}).to_string()),
+                    Resp::status(400, json!({"error":{"message":"context size is too small"}}).to_string()),
+                    Resp::status(
+                        400,
+                        json!({"error":{"message":"Invalid context size parameter: must be positive"}}).to_string(),
+                    ),
+                    Resp::status(
+                        429,
+                        json!({"error":{"message":"Rate limit exceeded: Context size has been exceeded."}}).to_string(),
+                    )
+                    .header("retry-after", "0"),
+                    Resp::sse(fixture("openai-compat.sse")),
+                ],
+            );
+
+            let h = provider_host(
+                &mut env,
+                &server,
+                json!({
+                    "fallback_models": [],
+                    "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+                }),
+            )
+            .await;
+
+            let m_exact = stream(&h, "compat/chat-model").await;
+            assert_eq!(
+                m_exact["error_kind"], "context_overflow",
+                "#557 exact llama.cpp body must classify as context_overflow: {m_exact}"
+            );
+
+            let m_len_ov = stream(&h, "compat/chat-model").await;
+            assert_eq!(
+                m_len_ov["error_kind"], "context_overflow",
+                "#557 'context length overflow' must classify as context_overflow: {m_len_ov}"
+            );
+
+            let m_too_small = stream(&h, "compat/chat-model").await;
+            assert_eq!(
+                m_too_small["error_kind"], "context_overflow",
+                "#557 'context size is too small' must classify as context_overflow: {m_too_small}"
+            );
+
+            let m_param = stream(&h, "compat/chat-model").await;
+            assert_eq!(
+                m_param["error_kind"], "invalid",
+                "#557 non-overflow context size parameter error must remain invalid: {m_param}"
+            );
+
+            let m_rate = stream(&h, "compat/chat-model").await;
+            assert_ne!(
+                m_rate["stop_reason"], "error",
+                "#557 429 rate-limit exclusion must retry and succeed: {m_rate}"
+            );
+
+            assert_eq!(server.count("/compat"), 6, "only the 429 rate-limit case should be retried");
+            h.shutdown().await;
+        }
+
+        // Part B: Agent loop compacts and retries once on the exact llama.cpp 400 error.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let exact_llamacpp = json!({
+                "error": {
+                    "message": "Context size has been exceeded.",
+                    "type": "invalid_request_error"
+                }
+            })
+            .to_string();
+            let recovered = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "recovered after compaction" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105 }
+            })]);
+            server.route("/compat", vec![Resp::status(400, exact_llamacpp), Resp::sse(recovered)]);
+
+            let h = provider_host(
+                &mut env,
+                &server,
+                json!({ "model": "compat/chat-model" }),
+            )
+            .await;
+            expose(&h);
+            exec(
+                &h,
+                r#"COMPACTED = 0
+                   C.cordis:on("compact/overflow", function()
+                     COMPACTED = COMPACTED + 1
+                     return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } }
+                   end, { prepend = true })"#,
+            )
+            .await;
+
+            let result = h.prompt("go", json!({})).await.unwrap();
+            let compacted: i64 = eval(&h, "return COMPACTED").await;
+            assert_eq!(compacted, 1, "#557 exact llama.cpp 400 must trigger compact/overflow: {result}");
+            assert_eq!(server.count("/compat"), 2, "#557 must retry once after compaction");
+            assert!(
+                result.to_string().contains("recovered after compaction"),
+                "#557 prompt must recover after compaction: {result}"
+            );
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// PROV-E1 / others #2: Silent overflow (z.ai stop with input+cache_read > context_window;
-/// Xiaomi MiMo length stop with output==0 and input >= 99% context_window) triggers compaction
-/// (pi `overflow.ts:159-175`, `overflow.test.ts:192-234`).
+/// Xiaomi MiMo length stop with output==0 and input >= 99% context_window triggers compaction.
 #[tokio::test]
 async fn silent_overflow_is_detected_by_agent_loop_and_triggers_compaction() {
     local(async {
@@ -269,6 +396,94 @@ async fn silent_overflow_is_detected_by_agent_loop_and_triggers_compaction() {
             let compacted: i64 = eval(&h, "return COMPACTED").await;
             assert_eq!(compacted, 1, "{case_name}: silent overflow must trigger compaction: {result}");
             assert_eq!(server.count("/compat"), 2, "{case_name}: should retry after compaction");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// #417: Silent `stop` overflow with empty visible content must classify as `context_overflow`
+/// before empty-reply rejection turns it into a retried `server` error, and trigger compaction.
+#[tokio::test]
+async fn repro_417_silent_stop_empty_reply_triggers_context_overflow() {
+    local(async {
+        // Part A: LLM:stream directly must classify as non-retryable `context_overflow` without retry.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let silent_empty_stop = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 130_000, "completion_tokens": 0, "total_tokens": 130_000 }
+            })]);
+            server.route("/compat", vec![Resp::sse(silent_empty_stop)]);
+            let h = provider_host(&mut env, &server, json!({
+                "models": { "compat/chat-model": { "context_window": 128000 } },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            })).await;
+
+            let m = stream(&h, "compat/chat-model").await;
+            assert_eq!(m["stop_reason"], "error", "#417 silent stop empty reply must error as overflow: {m}");
+            assert_eq!(m["error_kind"], "context_overflow", "#417 must classify as context_overflow, not server: {m}");
+            assert_eq!(server.count("/compat"), 1, "#417 silent stop overflow must not retry as server error: {m}");
+            assert_eq!(m["usage"]["input"], 130_000, "#417 must preserve usage on overflow: {m}");
+            h.shutdown().await;
+        }
+
+        // Part B: agent prompt flow must trigger compaction and recover cleanly.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let first = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 130_000, "completion_tokens": 0, "total_tokens": 130_000 }
+            })]);
+            let second = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "recovered" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105 }
+            })]);
+            server.route("/compat", vec![Resp::sse(first), Resp::sse(second)]);
+            let h = provider_host(&mut env, &server, json!({
+                "model": "compat/chat-model",
+                "models": { "compat/chat-model": { "context_window": 128000 } }
+            })).await;
+            expose(&h);
+            exec(&h, r#"COMPACTED = 0
+                C.cordis:on("compact/overflow", function() COMPACTED = COMPACTED + 1 return { handled = true, succeeded = true, res = { status = "compacted", tokens_before = 0, tokens_after = 0 } } end, { prepend = true })"#).await;
+            let result = h.prompt("go", json!({})).await.unwrap();
+            let compacted: i64 = eval(&h, "return COMPACTED").await;
+            assert_eq!(compacted, 1, "#417 silent stop empty reply must trigger compaction: {result}");
+            assert_eq!(server.count("/compat"), 2, "#417 should retry after compaction");
+            assert!(
+                result.to_string().contains("recovered"),
+                "#417 agent prompt must return the recovered reply after compaction: {result}"
+            );
+            h.shutdown().await;
+        }
+
+        // Part C (negative): empty `stop` within `context_window` must still retry as transient server error.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            let empty_in_window = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 128_000, "completion_tokens": 0, "total_tokens": 128_000 }
+            })]);
+            let ok = compat_events(&[json!({
+                "choices": [{ "index": 0, "delta": { "content": "ok" }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105 }
+            })]);
+            server.route("/compat", vec![Resp::sse(empty_in_window), Resp::sse(ok)]);
+            let h = provider_host(&mut env, &server, json!({
+                "models": { "compat/chat-model": { "context_window": 128000 } },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            })).await;
+
+            let m = stream(&h, "compat/chat-model").await;
+            assert_ne!(
+                m["stop_reason"], "error",
+                "#417 empty stop at/below context_window must still retry as transient empty reply: {m}"
+            );
+            assert_eq!(server.count("/compat"), 2, "#417 in-window empty reply must retry: {m}");
             h.shutdown().await;
         }
     })
@@ -408,8 +623,7 @@ async fn chinese_error_wording_and_per_minute_429_classification() {
 }
 
 /// PROV-E1 / others #11: HTTP 413 payload_too_large triggers offload_images downgrade in agent loop
-/// and retries when images are present; fails immediately when no images exist
-/// (Kimi `media-degrade.ts:1-80`).
+/// and retries when images are present; fails immediately when no images exist.
 #[tokio::test]
 async fn payload_too_large_413_offloads_images_and_retries() {
     local(async {
@@ -419,13 +633,13 @@ async fn payload_too_large_413_offloads_images_and_retries() {
         server.route(
             "/compat",
             vec![
-                // 1) request_too_large byte limit 413 -> payload_too_large -> offload_images (Kimi errors.test.ts:433)
+                // 1) request_too_large byte limit 413 -> payload_too_large -> offload_images
                 Resp::status(
                     413,
                     r#"{"error":{"message":"request_too_large: Request exceeds the maximum allowed number of bytes"}}"#,
                 ),
                 Resp::sse(ok_sse.clone()),
-                // 2) 413 with explicit token-overflow wording -> context_overflow -> compact (Kimi errors.test.ts:447)
+                // 2) 413 with explicit token-overflow wording -> context_overflow -> compact
                 Resp::status(413, r#"{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#),
                 Resp::sse(ok_sse),
                 // 3) 413 with 0 images to offload -> error stands
@@ -755,6 +969,728 @@ async fn effort_400_refusal_surfaces_supported_values_without_mutating_model() {
         assert!(e7.contains("/effort"), "missing-param error naming reasoning_effort must get /effort hint: {e7}");
 
         assert_eq!(server.count("/compat"), 7, "400 effort refusals must not retry");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #271 (DashScope): DashScope short-window 429 throttle carrying `code/type = "insufficient_quota"`
+/// with "Allocated quota exceeded, please increase your quota limit." must retry and recover.
+#[tokio::test]
+async fn repro_271_dashscope_short_window_insufficient_quota_retries() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route(
+            "/dashscope",
+            vec![
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"Allocated quota exceeded, please increase your quota limit."}}"#,
+                )
+                .header("retry-after", "0"),
+                Resp::sse(ok_sse),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "dashscope": {
+                        "base_url": format!("{}/dashscope", server.base),
+                        "dialect": "qwen",
+                        "no_key": true,
+                        "models": [{ "model_id": "qwen3-coder-plus" }]
+                    }
+                },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            }),
+        )
+        .await;
+
+        let msg = stream(&h, "dashscope/qwen3-coder-plus").await;
+        assert_ne!(
+            msg["stop_reason"], "error",
+            "DashScope short-window 429 throttle with code=insufficient_quota should retry: {msg}"
+        );
+        assert_eq!(server.count("/dashscope"), 2, "DashScope throttle must retry once: {msg}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #271 (Zhipu): Zhipu 5-hour quota code `1308` ("已达到 5 小时使用上限...") must not retry as rate_limit.
+#[tokio::test]
+async fn repro_271_zhipu_five_hour_1308_quota_does_not_retry() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route(
+            "/zhipu",
+            vec![
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"1308","message":"已达到 5 小时使用上限，请于 2026-01-01 12:00:00 后重试"}}"#,
+                )
+                .header("retry-after", "0"),
+                Resp::sse(ok_sse),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "zhipu-cn": {
+                        "base_url": format!("{}/zhipu", server.base),
+                        "no_key": true
+                    }
+                },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            }),
+        )
+        .await;
+
+        let msg = stream(&h, "zhipu-cn/glm-5.3").await;
+        assert_eq!(msg["stop_reason"], "error", "{msg}");
+        assert_eq!(msg["error_kind"], "quota", "{msg}");
+        assert_eq!(
+            server.count("/zhipu"),
+            1,
+            "Zhipu 5-hour 1308 quota must not be retried as a transient rate limit: {msg}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #312: Gemini 429 `RESOURCE_EXHAUSTED` with generic quota/billing prose,
+/// per-minute `QuotaFailure`, and `RetryInfo.retryDelay = "0.05s"` must classify as `rate_limit`
+/// and honor the server delay.
+#[tokio::test]
+async fn repro_312_gemini_retry_info_short_window_quota_honors_delay() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let body = json!({
+            "error": {
+                "code": 429,
+                "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://ai.google.dev/gemini-api/docs/rate-limits.",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaMetric": "generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count",
+                            "quotaId": "GenerateContentInputTokensPerModelPerMinute-PaidTier"
+                        }]
+                    },
+                    {
+                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                        "retryDelay": "0.05s"
+                    }
+                ]
+            }
+        })
+        .to_string();
+        server.route(
+            "/google",
+            vec![Resp::status(429, body), Resp::sse(fixture("google.sse"))],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RETRY_DELAYS = {}
+            C.cordis:on("llm/retry", function(ev) RETRY_DELAYS[#RETRY_DELAYS + 1] = ev.delay_ms end)"#,
+        )
+        .await;
+
+        let started = std::time::Instant::now();
+        let msg = stream(&h, "google/gemini-2.5-pro").await;
+        let elapsed = started.elapsed();
+        let (retry_count, first_delay_ms): (i64, i64) =
+            eval(&h, "return #RETRY_DELAYS, RETRY_DELAYS[1] or -1").await;
+        assert_ne!(
+            msg["stop_reason"], "error",
+            "short-window Gemini per-minute QuotaFailure + RetryInfo should retry and succeed even with generic billing prose, got: {msg}"
+        );
+        assert_eq!(server.count("/google"), 2, "Gemini short-window 429 must retry: {msg}");
+        assert_eq!(
+            (retry_count, first_delay_ms),
+            (1, 50),
+            "llm/retry event must report exact RetryInfo delay (50ms)"
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_millis(40),
+            "retry must honor RetryInfo.retryDelay (0.05s = 50ms), elapsed: {elapsed:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #271 (preservations): DashScope billing/free-tier `insufficient_quota` and non-DashScope
+/// `insufficient_quota` remain terminal `quota`, while generic Zhipu 429 throttles still retry.
+#[tokio::test]
+async fn repro_271_preserves_billing_quota_and_generic_429() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route(
+            "/dashscope",
+            vec![
+                // 1) DashScope billing quota without token-limit doc anchor -> terminal quota
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"You exceeded your current quota, please check your plan and billing details."}}"#,
+                )
+                .header("retry-after", "0"),
+                // 2) DashScope permanent free-tier exhaustion -> terminal quota
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"Free allocated quota exceeded."}}"#,
+                )
+                .header("retry-after", "0"),
+            ],
+        );
+        server.route(
+            "/compat",
+            vec![
+                // 3) Non-DashScope provider carrying the same wording + insufficient_quota -> terminal quota
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"insufficient_quota","type":"insufficient_quota","message":"Allocated quota exceeded, please increase your quota limit."}}"#,
+                )
+                .header("retry-after", "0"),
+            ],
+        );
+        server.route(
+            "/zhipu",
+            vec![
+                // 4) Generic Zhipu 429 throttle (code 1302) -> still retries and succeeds
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"1302","message":"Too many requests, please retry later."}}"#,
+                )
+                .header("retry-after", "0"),
+                Resp::sse(ok_sse),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "dashscope": {
+                        "base_url": format!("{}/dashscope", server.base),
+                        "dialect": "qwen",
+                        "no_key": true,
+                        "models": [{ "model_id": "qwen3-coder-plus" }]
+                    },
+                    "zhipu-cn": {
+                        "base_url": format!("{}/zhipu", server.base),
+                        "no_key": true
+                    }
+                },
+                "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            }),
+        )
+        .await;
+
+        let ds_account_quota = stream(&h, "dashscope/qwen3-coder-plus").await;
+        assert_eq!(ds_account_quota["stop_reason"], "error", "{ds_account_quota}");
+        assert_eq!(ds_account_quota["error_kind"], "quota", "{ds_account_quota}");
+
+        let ds_free = stream(&h, "dashscope/qwen3-coder-plus").await;
+        assert_eq!(ds_free["stop_reason"], "error", "{ds_free}");
+        assert_eq!(ds_free["error_kind"], "quota", "{ds_free}");
+        assert_eq!(server.count("/dashscope"), 2, "DashScope billing/free-tier cases must not retry");
+
+        let non_ds = stream(&h, "compat/chat-model").await;
+        assert_eq!(non_ds["stop_reason"], "error", "{non_ds}");
+        assert_eq!(non_ds["error_kind"], "quota", "{non_ds}");
+        assert_eq!(server.count("/compat"), 1, "non-DashScope insufficient_quota must remain terminal");
+
+        let zhipu_429 = stream(&h, "zhipu-cn/glm-5.3").await;
+        assert_ne!(zhipu_429["stop_reason"], "error", "generic Zhipu 429 must still retry: {zhipu_429}");
+        assert_eq!(server.count("/zhipu"), 2, "generic Zhipu 429 must retry once");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #312 (terminal & budget cases): Gemini daily/zero-allowance `QuotaFailure` remains terminal
+/// even with a short `RetryInfo`, over-budget `RetryInfo` surfaces `retry_delay_too_long` without
+/// sleeping, and mid-stream SSE `QuotaFailure` + `RetryInfo` honors the delay and retries.
+#[tokio::test]
+async fn repro_312_gemini_long_window_zero_quota_over_budget_and_sse() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        let daily_body = json!({
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaMetric": "generativelanguage.googleapis.com/generate_requests_per_model_per_day",
+                            "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+                        }]
+                    },
+                    { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "0.05s" }
+                ]
+            }
+        })
+        .to_string();
+
+        let zero_quota_body = json!({
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaId": "GenerateContentInputTokensPerModelPerMinute-FreeTier",
+                            "quotaValue": "0"
+                        }]
+                    },
+                    { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "0.05s" }
+                ]
+            }
+        })
+        .to_string();
+
+        let spending_cap_body = json!({
+            "error": {
+                "code": 429,
+                "message": "Your project has exceeded its monthly spending cap.",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                        "reason": "QUOTA_EXHAUSTED"
+                    }
+                ]
+            }
+        })
+        .to_string();
+
+        let over_budget_body = json!({
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaId": "GenerateContentInputTokensPerModelPerMinute-PaidTier"
+                        }]
+                    },
+                    { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "120s" }
+                ]
+            }
+        })
+        .to_string();
+
+        let sse_short_window = format!(
+            "data: {}\n\n",
+            json!({
+                "error": {
+                    "code": 429,
+                    "message": "Quota exceeded",
+                    "status": "RESOURCE_EXHAUSTED",
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                            "violations": [{
+                                "quotaId": "GenerateContentInputTokensPerModelPerMinute-PaidTier"
+                            }]
+                        },
+                        { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "0.05s" }
+                    ]
+                }
+            })
+        );
+
+        server.route(
+            "/google",
+            vec![
+                Resp::status(429, daily_body),
+                Resp::status(429, zero_quota_body),
+                Resp::status(429, spending_cap_body),
+                Resp::status(429, over_budget_body),
+                Resp::sse(sse_short_window),
+                Resp::sse(fixture("google.sse")),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let daily = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(daily["stop_reason"], "error", "{daily}");
+        assert_eq!(daily["error_kind"], "quota", "daily QuotaFailure must remain terminal: {daily}");
+
+        let zero = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(zero["stop_reason"], "error", "{zero}");
+        assert_eq!(zero["error_kind"], "quota", "zero-entitlement QuotaFailure must remain terminal: {zero}");
+
+        let spending_cap = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(spending_cap["stop_reason"], "error", "{spending_cap}");
+        assert_eq!(
+            spending_cap["error_kind"], "quota",
+            "ErrorInfo QUOTA_EXHAUSTED spending cap must remain terminal: {spending_cap}"
+        );
+
+        let started_cap = std::time::Instant::now();
+        let over_budget = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(over_budget["stop_reason"], "error", "{over_budget}");
+        assert_eq!(
+            over_budget["error_kind"], "retry_delay_too_long",
+            "RetryInfo exceeding retry_after_max_ms must respect retry budget: {over_budget}"
+        );
+        assert!(
+            started_cap.elapsed() < std::time::Duration::from_secs(2),
+            "over-budget RetryInfo must fail fast without sleeping"
+        );
+
+        let started_sse = std::time::Instant::now();
+        let sse_ok = stream(&h, "google/gemini-2.5-pro").await;
+        assert_ne!(
+            sse_ok["stop_reason"], "error",
+            "mid-stream SSE per-minute QuotaFailure + RetryInfo should retry and succeed: {sse_ok}"
+        );
+        assert!(
+            started_sse.elapsed() >= std::time::Duration::from_millis(40),
+            "mid-stream SSE retry must honor RetryInfo.retryDelay"
+        );
+        // 4 non-retried errors + 2 attempts for the retried SSE = 6 total requests.
+        assert_eq!(server.count("/google"), 6);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_612_http_403_subscription_usage_limits_classify_as_quota() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let cmd_flag = env.cwd.join("cmd_auth_rerun.txt");
+        let cmd_script = format!("printf x >> '{}' && echo test-cmd-key", cmd_flag.display());
+
+        server.route(
+            "/compat",
+            vec![
+                Resp::status(403, r#"{"error":{"message":"You've reached your 5-hour usage limit"}}"#),
+                Resp::status(403, r#"{"error":{"message":"You've reached your usage limit for this billing cycle"}}"#),
+                Resp::status(403, r#"{"error":{"message":"Invalid API key"}}"#),
+            ],
+        );
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "compat": {
+                        "api_key": { "cmd": ["sh", "-c", cmd_script], "refresh_interval_ms": 600000 }
+                    }
+                },
+                "plugins": {
+                    "llm": { "retries": 2, "retry_base_ms": 1, "retry_max_ms": 2 }
+                }
+            }),
+        )
+        .await;
+
+        let five_hour = stream(&h, "compat/chat-model").await;
+        assert_eq!(five_hour["stop_reason"], "error", "{five_hour}");
+        assert_eq!(five_hour["error_kind"], "quota", "5-hour usage limit 403 must be quota: {five_hour}");
+
+        let cycle_reply = stream(&h, "compat/chat-model").await;
+        assert_eq!(cycle_reply["stop_reason"], "error", "{cycle_reply}");
+        assert_eq!(cycle_reply["error_kind"], "quota", "billing cycle usage limit 403 must be quota: {cycle_reply}");
+
+        // Neither quota 403 should trigger command-credential re-acquisition (1 initial run only).
+        assert_eq!(
+            std::fs::read_to_string(&cmd_flag).unwrap_or_default().len(),
+            1,
+            "403 quota errors must not re-run credential command"
+        );
+
+        // Real 403 auth failure still classifies as auth.
+        let real_auth = stream(&h, "compat/chat-model").await;
+        assert_eq!(real_auth["stop_reason"], "error", "{real_auth}");
+        assert_eq!(real_auth["error_kind"], "auth", "real 403 auth error must remain auth: {real_auth}");
+
+        assert_eq!(server.count("/compat"), 4, "quota 403s must not retry, real 403 retries once on cmd refresh");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_612_ambiguous_auth_and_short_window_usage_limit_not_misclassified_as_quota() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/compat",
+            vec![
+                Resp::status(403, r#"{"error":{"message":"You do not have permission to view usage limits"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"API key expired; rotate the key every 24 hours to avoid access limitations"}}"#,
+                ),
+                Resp::status(403, r#"{"error":{"message":"Permission denied: insufficient billing cycle permissions"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Usage limit resets in 5 hours; this endpoint is not available for your plan"}}"#,
+                ),
+                Resp::status(403, r#"{"error":{"message":"Your usage limit has not been reached; it resets in 5 hours"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Daily report generation failed because the deadline was exceeded. Check your usage limits."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: your daily usage limit will be reached tomorrow"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: unless your daily usage limit is exhausted"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: if your daily usage limit is exhausted, and your monthly quota is depleted"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: your per-minute quota (not your daily quota) is exhausted"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Rate limit exceeded: per-minute limit"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your usage limit has not been reached."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Not sure whether your daily usage limit is reached."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"If your daily usage limit is exhausted: please wait."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"You've reached your daily usage limitation settings"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit is exhausted? Contact support."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit is exhausted only if your plan is active"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"If the following is true: your daily usage limit is exhausted, access may be denied."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your usage limit (per-second) has been reached"}}"#,
+                ),
+                Resp::status(403, r#"{"error":{"message":"Your daily usage limit (not) reached"}}"#),
+                Resp::status(403, r#"{"error":{"message":"Subscription allowance unavailable"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your usage limit has not been reached because your plan was renewed."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"type":"usage_limit_reached","message":"Your usage limit has not been reached because your plan was renewed."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"If access is denied because your daily usage limit is exhausted, contact support."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit (if the report is accurate) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your daily usage limit (if the report is accurate) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit (possibly) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"type":"usage_limit_reached","message":"Your daily usage limit (possibly) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Your 5-minute usage limit has been reached"}}"#,
+                ),
+                Resp::status(403, r#"{"error":{"message":"You've reached your 5-minute usage limit"}}"#),
+                Resp::status(403, r#"{"error":{"message":"You've reached your 5-second usage limit"}}"#),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Subscription allowance unavailable"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"type":"usage_limit_reached","message":"Subscription allowance unavailable"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Subscription allowance unavailable. Do not retry."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"type":"usage_limit_reached","message":"Subscription allowance unavailable. Do not retry."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your daily usage limit is exhausted, please check if your plan can be upgraded."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Request not permitted because your daily usage limit is exhausted."}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Access denied: your daily usage limit (may include burst requests) has been reached"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"You have reached your 5-hour usage limit; resets in 5 minutes"}}"#,
+                ),
+                Resp::status(
+                    403,
+                    r#"{"error":{"message":"Your 5-hour usage limit has been reached, reset in 10 seconds"}}"#,
+                ),
+                Resp::status(
+                    429,
+                    r#"{"error":{"code":"usage_limit_reached","message":"Rate limit exceeded: 60 requests per minute"}}"#,
+                )
+                .header("retry-after", "0"),
+                Resp::sse(fixture("openai-compat.sse")),
+            ],
+        );
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 }
+                }
+            }),
+        )
+        .await;
+
+        for (idx, msg) in [
+            "You do not have permission to view usage limits",
+            "API key expired; rotate the key every 24 hours to avoid access limitations",
+            "Permission denied: insufficient billing cycle permissions",
+            "Usage limit resets in 5 hours; this endpoint is not available for your plan",
+            "Your usage limit has not been reached; it resets in 5 hours",
+            "Daily report generation failed because the deadline was exceeded. Check your usage limits.",
+            "Access denied: your daily usage limit will be reached tomorrow",
+            "Access denied: unless your daily usage limit is exhausted",
+            "Access denied: if your daily usage limit is exhausted, and your monthly quota is depleted",
+            "Access denied: your per-minute quota (not your daily quota) is exhausted",
+            "Rate limit exceeded: per-minute limit (usage_limit_reached)",
+            "Your usage limit has not been reached. (usage_limit_reached)",
+            "Not sure whether your daily usage limit is reached. (usage_limit_reached)",
+            "If your daily usage limit is exhausted: please wait. (usage_limit_reached)",
+            "You've reached your daily usage limitation settings",
+            "Your daily usage limit is exhausted? Contact support.",
+            "Your daily usage limit is exhausted only if your plan is active",
+            "If the following is true: your daily usage limit is exhausted, access may be denied.",
+            "Your usage limit (per-second) has been reached (usage_limit_reached)",
+            "Your daily usage limit (not) reached",
+            "Subscription allowance unavailable (no code/type)",
+            "Your usage limit has not been reached because your plan was renewed. (code)",
+            "Your usage limit has not been reached because your plan was renewed. (type)",
+            "If access is denied because your daily usage limit is exhausted, contact support.",
+            "Your daily usage limit (if the report is accurate) has been reached (plain)",
+            "Your daily usage limit (if the report is accurate) has been reached (code)",
+            "Your daily usage limit (possibly) has been reached (plain)",
+            "Your daily usage limit (possibly) has been reached (type)",
+            "Your 5-minute usage limit has been reached (code)",
+            "You've reached your 5-minute usage limit",
+            "You've reached your 5-second usage limit",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let res = stream(&h, "compat/chat-model").await;
+            assert_eq!(res["stop_reason"], "error", "case {idx} ({msg}): {res}");
+            assert_eq!(
+                res["error_kind"], "auth",
+                "case {idx} ({msg}) must stay auth rather than quota: {res}"
+            );
+        }
+
+        for (idx, msg) in [
+            "code=usage_limit_reached with neutral Subscription allowance unavailable",
+            "type=usage_limit_reached with neutral Subscription allowance unavailable",
+            "code=usage_limit_reached with Subscription allowance unavailable. Do not retry.",
+            "type=usage_limit_reached with Subscription allowance unavailable. Do not retry.",
+            "exhausted with comma-separated advisory please check if upgrade",
+            "causal because: Request not permitted because your daily usage limit is exhausted.",
+            "403 daily usage limit with parenthetical modal (may include burst requests)",
+            "5-hour usage limit with resets in 5 minutes countdown",
+            "5-hour usage limit with reset in 10 seconds countdown",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let res = stream(&h, "compat/chat-model").await;
+            assert_eq!(res["stop_reason"], "error", "quota case {idx} ({msg}): {res}");
+            assert_eq!(
+                res["error_kind"], "quota",
+                "quota case {idx} ({msg}) must classify as quota: {res}"
+            );
+        }
+
+        let retried = stream(&h, "compat/chat-model").await;
+        assert_ne!(
+            retried["stop_reason"], "error",
+            "429 per-minute throttle with usage_limit_reached must retry as rate_limit: {retried}"
+        );
+
+        assert_eq!(server.count("/compat"), 42);
         h.shutdown().await;
     })
     .await

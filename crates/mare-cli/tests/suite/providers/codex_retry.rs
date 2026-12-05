@@ -1,13 +1,10 @@
-//! ScriptedModel port (Codex): error classification and retry on the Responses wire, ported from
-//! openai/codex@5cb38e7 `codex-rs/core/tests/suite/retry_after.rs` onto `ScriptedModel`. Each test
-//! names its Codex case; what Codex tests about its own transport, tiers, hooks or WebSocket is
-//! left out. Delays are read from `llm/retry` (`delay_ms`), so the
-//! assertions are about the decision, not the wall clock.
+//! ScriptedModel error classification and retry tests on the Responses wire. Delays are read
+//! from `llm/retry` (`delay_ms`), so the assertions are about the decision, not the wall clock.
 
 use super::*;
 use crate::common::scripted::{Part, ScriptedModel, Step, Wire};
 
-/// A `response.failed` stream with `error` (Codex `responses::sse_failed`).
+/// A `response.failed` stream with `error`.
 fn failed(error: Value) -> Step {
     Step::Raw(Resp::sse(sse_events(&[
         json!({ "type": "response.created", "response": { "id": "resp_f", "status": "in_progress" } }),
@@ -62,7 +59,7 @@ async fn run(steps: Vec<Step>, llm_cfg: Value) -> Outcome {
     Outcome { res, retries, requests }
 }
 
-/// Codex retry_after.rs:280 `responses_http_uses_retry_after`: a 503 `server_is_overloaded` with
+/// `responses_http_uses_retry_after`: a 503 `server_is_overloaded` with
 /// `Retry-After: 1` waits the server's second, then the next attempt answers.
 #[tokio::test]
 async fn an_overloaded_503_waits_for_its_retry_after_and_recovers() {
@@ -76,7 +73,7 @@ async fn an_overloaded_503_waits_for_its_retry_after_and_recovers() {
     .await
 }
 
-/// Codex retry_after.rs:507 `responses_http_overload_respects_retry_limits` (with and without
+/// `responses_http_overload_respects_retry_limits` (with and without
 /// advice): retry advice changes the delay, never the budget. `retries = 2`: three requests, then
 /// one overloaded error.
 async fn overload_advice_never_extends_the_budget(advice: Option<&str>) {
@@ -99,7 +96,7 @@ async fn overload_retry_advice_never_extends_the_budget() {
     .await
 }
 
-/// Codex retry_after.rs:590 `responses_http_504_preserves_status_after_stream_retry`: after its
+/// `responses_http_504_preserves_status_after_stream_retry`: after its
 /// retries a gateway timeout is reported with its status.
 #[tokio::test]
 async fn a_504_keeps_its_status_after_the_retries() {
@@ -116,7 +113,7 @@ async fn a_504_keeps_its_status_after_the_retries() {
     .await
 }
 
-/// Codex retry_after.rs:1213 `sse_failure_uses_server_advice` (azure_style_plaintext): a streamed
+/// `sse_failure_uses_server_advice` (azure_style_plaintext): a streamed
 /// `rate_limit_exceeded` whose message says "Try again in 1 second." waits that second.
 #[tokio::test]
 async fn a_streamed_rate_limit_waits_for_the_advice_in_its_message() {
@@ -129,7 +126,7 @@ async fn a_streamed_rate_limit_waits_for_the_advice_in_its_message() {
     .await
 }
 
-/// Codex retry_after.rs:1213 (slow_down_fractional_plaintext): `slow_down` is a rate limit too,
+/// `sse_failure_uses_server_advice` (slow_down_fractional_plaintext): `slow_down` is a rate limit too,
 /// and "Please try again in 1.000s." is one second.
 #[tokio::test]
 async fn a_streamed_slow_down_is_a_rate_limit_with_fractional_advice() {
@@ -142,7 +139,7 @@ async fn a_streamed_slow_down_is_a_rate_limit_with_fractional_advice() {
     .await
 }
 
-/// Codex retry_after.rs:1213 (azure_style_header): an error event's own `headers.Retry-After`
+/// `sse_failure_uses_server_advice` (azure_style_header): an error event's own `headers.Retry-After`
 /// beats the advice in its message.
 #[tokio::test]
 async fn a_streamed_errors_retry_after_header_beats_its_message() {
@@ -156,7 +153,7 @@ async fn a_streamed_errors_retry_after_header_beats_its_message() {
     .await
 }
 
-/// Codex retry_after.rs:1213 (malformed_header): a header that does not parse falls back to the
+/// `sse_failure_uses_server_advice` (malformed_header): a header that does not parse falls back to the
 /// message's advice.
 #[tokio::test]
 async fn a_malformed_nested_retry_after_falls_back_to_the_message() {
@@ -170,7 +167,7 @@ async fn a_malformed_nested_retry_after_falls_back_to_the_message() {
     .await
 }
 
-/// Codex retry_after.rs:1124 `sse_failure_without_retry_after_exhausts_stream_retries`: a streamed
+/// `sse_failure_without_retry_after_exhausts_stream_retries`: a streamed
 /// rate limit without advice uses the local backoff, exhausts the retries and ends in one
 /// rate-limit error.
 #[tokio::test]
@@ -187,7 +184,7 @@ async fn a_streamed_rate_limit_without_advice_exhausts_the_retries() {
     .await
 }
 
-/// Codex retry_after.rs:1451 `http_and_sse_provider_errors_are_terminal` (model): a model that is
+/// `http_and_sse_provider_errors_are_terminal` (model): a model that is
 /// gone is final however it arrives — not retried even with `Retry-After: 300` — and its message
 /// reaches the user.
 async fn model_not_found_is_terminal(step: Step) {

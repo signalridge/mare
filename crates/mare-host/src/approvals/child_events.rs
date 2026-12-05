@@ -11,6 +11,7 @@ pub enum ChildEvent {
     Start {
         subagent_id: String,
         agent_id: String,
+        agent_type: Option<String>,
         name: Option<String>,
         label: Option<String>,
         run_id: Option<String>,
@@ -36,6 +37,7 @@ pub enum ChildEvent {
 pub struct ChildEnd {
     pub subagent_id: String,
     pub agent_id: String,
+    pub agent_type: Option<String>,
     pub name: Option<String>,
     pub label: Option<String>,
     pub ok: bool,
@@ -49,6 +51,7 @@ pub struct ChildEnd {
     pub usage: Option<serde_json::Value>,
     pub truncated: bool,
     pub stop_reason: Option<String>,
+    pub final_status: Option<serde_json::Value>,
 }
 
 /// A child's `tool/approval` request, forwarded to the parent host. A child has no UI of its own;

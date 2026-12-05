@@ -196,8 +196,16 @@ async fn markdown_answers_render_with_the_styled_elements() {
 #[tokio::test]
 async fn user_messages_are_a_full_width_bar() {
     local(async {
-        // This test checks the colored presentation even when the invoking shell uses NO_COLOR.
-        // Nextest runs each test in its own process, as required by this suite's environment setup.
+        // This test checks the colored presentation even when the invoking shell uses NO_COLOR,
+        // and verifies BCE/ECH bar rendering against the vt100 parser (which supports both).
+        struct BceGuard(bool);
+        impl Drop for BceGuard {
+            fn drop(&mut self) {
+                mare_shared::style::set_bce(self.0);
+            }
+        }
+        let _bce = BceGuard(mare_shared::style::bce());
+        mare_shared::style::set_bce(true);
         let no_color = std::env::var_os("NO_COLOR");
         unsafe { std::env::remove_var("NO_COLOR") };
         let mut t = Term::new(json!([{ "text": "ok" }]), 60, 16).await;
@@ -214,6 +222,7 @@ async fn user_messages_are_a_full_width_bar() {
         assert_ne!(bg(0), vt100::Color::Default, "the bar starts at the left edge");
         assert_eq!(bg(0), bg(4), "under the text too");
         assert_eq!(bg(0), bg(59), "and reaches the right edge");
+        assert!(!screen.cell(row, 59).unwrap().has_contents(), "right fill uses BCE erase rather than space chars");
     })
     .await
 }
@@ -413,7 +422,7 @@ async fn repro_218_width_resize_wipes_scrollback_beyond_replay_cap() {
 async fn resize_reflow_config_controls_mode_and_max_rows() {
     local(async {
         // 1) Explicit `mode = "full"` with `max_rows = 200` caps replay to the configured tail.
-        {
+        Box::pin(async {
             let mut t =
                 Term::with(json!([]), json!({ "terminal": { "reflow": { "mode": "full", "max_rows": 200 } } }), 80, 20)
                     .await;
@@ -424,10 +433,11 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
             let after = t.history();
             assert!(after.contains("CAP_ROW_0250"), "recent tail must remain in full mode");
             assert!(!after.contains("CAP_ROW_0001"), "explicit mode=full + max_rows=200 must cap replay");
-        }
+        })
+        .await;
 
         // 2) Explicit `mode = "auto"` with `max_rows = 0` (unlimited) reflows all 600 blocks cleanly.
-        {
+        Box::pin(async {
             let mut t =
                 Term::with(json!([]), json!({ "terminal": { "reflow": { "mode": "auto", "max_rows": 0 } } }), 80, 20)
                     .await;
@@ -440,10 +450,11 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
                 after.contains("UNLIM_ROW_0001") && after.contains("UNLIM_ROW_0600"),
                 "max_rows=0 must replay the entire transcript without truncation"
             );
-        }
+        })
+        .await;
 
         // 3) Explicit `mode = "preserve"` never clears scrollback on width resize even for short history.
-        {
+        Box::pin(async {
             let mut t =
                 Term::with(json!([]), json!({ "terminal": { "reflow": { "mode": "preserve" } } }), 80, 20).await;
             t.until_vt("startup", |t| !t.vt.starting()).await;
@@ -452,12 +463,13 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
             t.resize(70, 20).await;
             let after = t.history();
             assert!(after.contains("PRESERVE_ONLY_LINE"), "mode=preserve must retain existing scrollback");
-        }
+        })
+        .await;
 
         // 4) `mode = "auto"` with `max_rows = 2` (smaller than visible viewport height) must still
         //    collect the full visible tail before falling back to preserve-mode replay so zero
         //    visible rows are wiped above the 2-row cap.
-        {
+        Box::pin(async {
             let mut t =
                 Term::with(json!([]), json!({ "terminal": { "reflow": { "mode": "auto", "max_rows": 2 } } }), 80, 24)
                     .await;
@@ -484,11 +496,12 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
                 missing.is_empty() && dups.is_empty(),
                 "auto mode with max_rows=2 (< visible viewport) must preserve contiguous 1..=40: missing={missing:?}, dups={dups:?}\n{after}"
             );
-        }
+        })
+        .await;
 
         // 5) Updating `expanded` on a committed reasoning block when `show_reasoning` is enabled
         //    (even while `expand_all` is false) must trigger a visible redraw.
-        {
+        Box::pin(async {
             let mut t = Term::new(json!([]), 80, 20).await;
             t.until_vt("startup", |t| !t.vt.starting()).await;
             t.vt.dismiss_notices();
@@ -525,12 +538,13 @@ async fn resize_reflow_config_controls_mode_and_max_rows() {
                 t.vt.run_production_loop_for(Duration::from_millis(50)).await;
                 t.step().await;
             }
-        }
+        })
+        .await;
     })
     .await
 }
 
-/// "窗口缩放" (Codex): every resize clears the scrollback (CSI 3J) and replays the
+/// Terminal resize: every resize clears the scrollback (CSI 3J) and replays the
 /// whole conversation at the new width — one copy of it in the terminal, however often the
 /// window changes (the old "visible" replay left a screenful behind per resize).
 #[tokio::test]
@@ -1191,6 +1205,126 @@ async fn diff_fold_covers_edit_write_and_multifile_apply_patch() {
 }
 
 #[tokio::test]
+async fn repro_434_multifile_diff_fold_budget_is_total_and_uses_configured_expand_key() {
+    local(async {
+        use std::fmt::Write;
+        let mut patch = String::from("*** Begin Patch\n");
+        for idx in 1..=10 {
+            let _ = write!(
+                patch,
+                "*** Add File: m{idx:02}.txt\n+a_{idx:02}\n+b_{idx:02}\n+c_{idx:02}\n+d_{idx:02}\n+e_{idx:02}\n"
+            );
+        }
+        patch.push_str("*** End Patch\n");
+
+        let script = json!([
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": patch } }] },
+            { "text": "ten patch done" }
+        ]);
+        let mut t = Term::build(
+            script,
+            json!({ "plugins": {
+                "permissions": { "enabled": false },
+                "tools": { "edit_mode": "apply_patch" }
+            } }),
+            json!({}),
+            90,
+            40,
+            |_| {},
+        )
+        .await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            "mare.keymap.set('editor', '<C-o>', false); mare.keymap.set('editor', '<C-x>', 'toggle-expand')",
+        )
+        .await;
+
+        t.submit("patch ten").await;
+        t.idle().await;
+        t.until("ten patch done", |s| s.contains("ten patch done")).await;
+        let h = t.history();
+        let lines: Vec<&str> = h.lines().collect();
+        let head_idx = lines.iter().position(|l| l.contains("Patched m01.txt")).unwrap();
+        let end_idx = lines[head_idx + 1..].iter().position(|l| l.contains("ten patch done")).unwrap() + head_idx + 1;
+        let body: Vec<&str> = lines[head_idx + 1..end_idx].iter().copied().filter(|l| !l.trim().is_empty()).collect();
+        let diff_rows = body
+            .iter()
+            .filter(|l| {
+                let trimmed = l.trim().trim_start_matches('⎿').trim();
+                !trimmed.starts_with("m") && !trimmed.contains("more line")
+            })
+            .count();
+        assert!(
+            diff_rows <= 8,
+            "10-file diff fold with default budget 8 must cap total rendered diff rows ({diff_rows} > 8):\n{h}"
+        );
+        assert!(
+            h.contains("Ctrl+X to expand") && !h.contains("ctrl+o to expand"),
+            "folded diff Clip hint must use rebound toggle-expand key Ctrl+X:\n{h}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn apply_patch_diff_fold_keeps_deleted_status_visible_and_expands_in_transcript() {
+    local(async {
+        use std::fmt::Write;
+        let mut patch = String::from("*** Begin Patch\n*** Update File: big.txt\n@@\n-old_01\n");
+        for i in 1..=20 {
+            let _ = writeln!(patch, "+new_{i:02}");
+        }
+        patch.push_str("*** Delete File: gone.txt\n*** End Patch\n");
+
+        let script = json!([
+            { "tool_calls": [
+                { "name": "read", "arguments": { "path": "big.txt" } },
+                { "name": "read", "arguments": { "path": "gone.txt" } }
+            ] },
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": patch } }] },
+            { "text": "mixed patch done" }
+        ]);
+        let mut t = Term::build(
+            script,
+            json!({ "plugins": {
+                "permissions": { "enabled": false },
+                "tools": { "edit_mode": "apply_patch" }
+            } }),
+            json!({}),
+            90,
+            30,
+            |env| {
+                std::fs::write(env.cwd.join("big.txt"), "old_01\n").unwrap();
+                std::fs::write(env.cwd.join("gone.txt"), "bye\n").unwrap();
+            },
+        )
+        .await;
+        t.vt.dismiss_notices();
+
+        t.submit("mixed patch").await;
+        t.idle().await;
+        t.until("mixed patch done", |s| s.contains("mixed patch done")).await;
+        let compact = t.history();
+        assert!(compact.contains("big.txt"), "modified file header must stay visible:\n{compact}");
+        assert!(compact.contains("more line"), "20-line diff must fold in compact view:\n{compact}");
+        assert!(!compact.contains("new_20"), "20-line diff tail must fold in compact view:\n{compact}");
+        assert!(
+            compact.contains("Deleted gone.txt"),
+            "Deleted <path> status line must remain visible when prior diff exhausts budget:\n{compact}"
+        );
+
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("expanded transcript shows full diff and deleted file", |s| {
+            s.contains("new_20") && s.contains("Deleted gone.txt")
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn ui_working_presets_glyphs_tail_leaves_and_spinners() {
     local(async {
         let env = TestEnv::new().await;
@@ -1298,7 +1432,6 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
                         label = "foam",
                         text_throttle_ms = 17,
                     },
-                    working_interval_ms = 55,
                     tool_call = { spinner = "moon" },
                 },
                 plugins = {
@@ -1321,13 +1454,19 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
             json!({ "ui": { "working": { "frames": 1 } } }),
             json!({ "ui": { "working": { "glyphs": { "bada": { "frames": ["X"], "ascii": true } } } } }),
             json!({ "ui": { "working": { "verbs": { "reasoning": 123 } } } }),
-            json!({ "ui": { "working_interval_ms": 80 } }),
         ] {
             let _: mlua::Value =
                 check.call((mare_shared::lua::json_to_lua(h.lua(), &case).unwrap(), "user")).unwrap();
         }
-        exec(&h, "pcall(function() mare.o.ui.working_interval_ms = 55 end)").await;
-        let (perm_nil, custom_g, throttle, tool_node_tag, unset_still, clip_ok, ro_pairs_nil, working_pairs_keys, ro_fn_ok, icons_after_caps, dotted_err, retired_warns): (
+        let ui_unknown_err: String = check
+            .call::<mlua::Value>((
+                mare_shared::lua::json_to_lua(h.lua(), &json!({ "ui": { "working_interval_ms": 80 } })).unwrap(),
+                "user",
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(ui_unknown_err.contains("unknown key `working_interval_ms` in `ui`"), "{ui_unknown_err}");
+        let (perm_warn_present, custom_g, throttle, tool_node_tag, unset_still, clip_ok, ro_pairs_nil, working_pairs_keys, ro_fn_ok, icons_after_caps, dotted_err, config_warns): (
             bool,
             String,
             i64,
@@ -1422,7 +1561,8 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
             local custom_res = W.resolve({ ui = { working = { elapsed = "off", interrupt_hint = true, text_throttle_ms = 75 } } })
             assert(custom_res.elapsed == "off" and custom_res.interrupt_hint == true and custom_res.text_throttle_ms == 75)
 
-            return mare.o.permission == nil,
+            local warns = table.concat(mare.config_warnings(), "\n")
+            return warns:find("unknown option `permission`", 1, true) ~= nil,
                    res.glyph,
                    W.text_throttle_ms(),
                    tostring(tag),
@@ -1433,11 +1573,11 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
                    ok_render,
                    icons,
                    not ok_dot and mare.o.ui.working.tail == nil,
-                   table.concat(mare.config_warnings(), "\n")
+                   warns
             "#,
         )
         .await;
-        assert!(perm_nil, "retired permission must be dropped after warning");
+        assert!(perm_warn_present, "unknown option permission must warn: {config_warns}");
         assert_eq!(custom_g, "phase");
         assert_eq!(throttle, 17);
         assert!(unset_still, "ToolCall.still must be true when user has not overridden ui");
@@ -1449,17 +1589,17 @@ async fn ui_working_setup_presets_validation_read_only_caps_and_retired_hints() 
         assert_eq!(icons_after_caps, "ascii");
         assert!(dotted_err, "dotted write with unknown tail must fail without mutating mare.o.ui.working");
         assert!(
-            retired_warns.contains("mare.keymap.set")
-                && retired_warns.contains("agents.next")
-                && retired_warns.contains("<M-Right>")
-                && retired_warns.contains("ui.working.text_throttle_ms")
-                && retired_warns.contains("plugins.permissions.preset")
-                && retired_warns.contains("ui.working.preset")
-                && retired_warns.contains("did you mean `phase`")
-                && retired_warns.contains("ui.working.frames")
-                && retired_warns.contains("bada.ascii")
-                && retired_warns.contains("ui.working.verbs"),
-            "expected actionable warnings for retired/invalid options: {retired_warns}"
+            config_warns.contains("plugin `commands` has no option `model_picker_key`")
+                && config_warns.contains("plugin `agents` has no option `keys`")
+                && config_warns.contains("plugin `review` has no option `key`")
+                && config_warns.contains("unknown option `permission`")
+                && !config_warns.contains("has been retired")
+                && config_warns.contains("ui.working.preset")
+                && config_warns.contains("did you mean `phase`")
+                && config_warns.contains("ui.working.frames")
+                && config_warns.contains("bada.ascii")
+                && config_warns.contains("ui.working.verbs"),
+            "expected uniform unknown/invalid option warnings: {config_warns}"
         );
 
         h.shutdown().await;
@@ -1608,9 +1748,15 @@ async fn theme_and_osc8_changes_recolor_and_relink_existing_node_blocks() {
             light_title_fg, dark_title_fg,
             "Node::Block string title fg must update to light theme (was {dark_title_fg:?})"
         );
+        let has_osc8_example = replayed.split("\x1b]8;").skip(1).any(|part| {
+            let Some((params, rest)) = part.split_once(';') else { return false };
+            params.starts_with("id=")
+                && params.len() > "id=".len()
+                && (rest.starts_with("https://example.com\x1b\\") || rest.starts_with("https://example.com\x07"))
+        });
         assert!(
-            replayed.contains("\x1b]8;;https://example.com\x1b\\"),
-            "OSC 8 link must appear once theme.md.osc8 becomes true; replayed={replayed:?}"
+            has_osc8_example,
+            "OSC 8 link with id= and URL in the same opening sequence must appear once theme.md.osc8 becomes true; replayed={replayed:?}"
         );
     })
     .await
@@ -1798,4 +1944,49 @@ fn vt100_driver_keeps_prompt_and_status_after_an_insert_lines_scroll_region_comm
     let rows: Vec<&str> = contents.lines().collect();
     assert_eq!(&rows[..5], ["two", "answer", "", "", ""], "inserted commit rows:\n{contents}");
     assert_eq!(&rows[5..7], ["PROMPT", "STATUS"], "live prompt and status stay below the region:\n{contents}");
+}
+
+/// Issue #436: the retry working line must surface a short failure reason/category (e.g.
+/// `stream closed` or `rate limited`) rather than dropping it completely.
+#[tokio::test]
+async fn retry_working_line_includes_short_failure_reason_repro_436() {
+    local(async {
+        let rate_err = json!({
+            "error": "429 too many requests from upstream",
+            "retryable": true,
+            "kind": "rate_limit",
+        });
+        let stream_err = json!({
+            "error": "socket closed before response.completed",
+            "retryable": true,
+            "kind": "stream_closed",
+        });
+        let mut t = Term::with(
+            json!([rate_err, stream_err, { "text": "RECOVERED_436" }]),
+            json!({ "plugins": { "llm": { "retries": 3, "retry_base_ms": 800 } } }),
+            110,
+            24,
+        )
+        .await;
+        t.vt.dismiss_notices();
+        t.submit("go").await;
+        t.until("retry 1 status line", |s| s.contains("Retrying (1/3) in 0.")).await;
+        let retry_screen = t.screen();
+        assert!(
+            retry_screen.contains("rate limited"),
+            "retry working line must show a short failure reason instead of dropping it:\n{retry_screen}"
+        );
+        assert!(
+            !retry_screen.contains("429 too many requests from upstream"),
+            "retry working line must show short category, not raw error message:\n{retry_screen}"
+        );
+        t.until("retry 2 status line", |s| s.contains("Retrying (2/3) in ")).await;
+        let retry2_screen = t.screen();
+        assert!(
+            retry2_screen.contains("stream closed"),
+            "second retry working line must show `stream closed`:\n{retry2_screen}"
+        );
+        t.idle().await;
+    })
+    .await
 }

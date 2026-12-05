@@ -173,8 +173,12 @@ return {
 			local msgs = agent:list_messages().data
 			local seen = 0
 			for i = #msgs, 1, -1 do
-				if msgs[i].role == "assistant" then
-					local t = ctx.llm:text_of(msgs[i])
+				local msg = msgs[i]
+				if type(msg) == "table" and msg.role == "assistant" then
+					local t = ctx.llm:text_of({
+						role = "assistant",
+						content = type(msg.content) == "table" and msg.content or {},
+					})
 					if t ~= "" then
 						seen = seen + 1
 						if seen == n then
@@ -261,8 +265,8 @@ return {
 		function M.write(_, _, text, lang)
 			local ext = lang and EXT[lang:lower()] or (lang and lang:match("^%w+$") and lang:lower()) or "md"
 			local path = ("%s/mare-copy-%s.%s"):format(mare.cwd, mare.date("%Y%m%d-%H%M%S"), ext)
-			local ok, err = pcall(mare.fs.write, path, text)
-			if ok then
+			local pcall_ok, wrote, werr = pcall(mare.fs.write, path, text)
+			if pcall_ok and wrote then
 				ui.notify("Wrote " .. path, "success")
 				ctx.bus:emit(
 					"copy/completed",
@@ -270,7 +274,8 @@ return {
 				)
 				return path
 			end
-			ui.notify("Could not write " .. path .. ": " .. tostring(err), "error")
+			local reason = not pcall_ok and wrote or werr
+			ui.notify("Could not write " .. path .. ": " .. tostring(reason), "error")
 			return nil
 		end
 
@@ -293,6 +298,7 @@ return {
 			if #blocks == 0 or always_full() or not ui.connected() then
 				return M.text(M, nil, full, "the response")
 			end
+			---@type mare.SelectItem[]
 			local items = {}
 			for i, b in ipairs(blocks) do
 				local n = select(2, b.code:gsub("\n", "")) + 1
@@ -315,7 +321,8 @@ return {
 				return nil
 			end
 			if key == "ctrl+a" then
-				pcall(mare.state.set, "copy_always_full", true) -- locked, atomic; never over a corrupt file
+				local set_fn = (coroutine.isyieldable() and mare.state.set_async) or mare.state.set
+				pcall(set_fn, "copy_always_full", true) -- locked, atomic; never over a corrupt file
 				ui.notify(
 					"From now on /copy copies the full response (mare.o.copy = { always_full = false } undoes it)"
 				)
@@ -335,6 +342,7 @@ return {
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("copy", {
+				availability = "tui",
 				acp_args = false,
 				description = "Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown",
 				run = function(args)

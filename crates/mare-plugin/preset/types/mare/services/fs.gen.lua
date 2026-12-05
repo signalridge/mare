@@ -21,9 +21,10 @@ function M:read(path, opts) end
 ---@return {created_at_ms: integer, is_directory: boolean, is_file: boolean, mode?: integer, modified_at_ms: integer, nlink?: integer, size: integer}
 function M:stat(path) end
 
---- Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).
+--- Watch a workspace path for policy-filtered filesystem changes (returns `(dispose, registration_id)` in Lua or `{ registration_id }` over RPC; providers receive `mare.RegistrationContext` with `id`, `on_abort` sync/async cleanup, and `on_commit` hooks; initial events flush only after registration commit and RPC reply queuing, and release runs via `dispose()` or `registrations.release`).
 ---@param path string
 ---@return fun() dispose releases this registration
+---@return string registration_id kernel registration identifier
 function M:watch(path) end
 
 --- Write base64 bytes to a file within writable sandbox roots and protected-path exclusions.
@@ -32,3 +33,13 @@ function M:watch(path) end
 ---@param opts? {atomic?: boolean, create_new?: boolean}
 ---@return table
 function M:write(path, data_base64, opts) end
+
+--- Provider implementation interface for `fs` methods receiving a kernel `mare.RegistrationContext`.
+---@class mare.FsServiceProvider
+local P = {}
+
+--- Watch a workspace path for policy-filtered filesystem changes (returns `(dispose, registration_id)` in Lua or `{ registration_id }` over RPC; providers receive `mare.RegistrationContext` with `id`, `on_abort` sync/async cleanup, and `on_commit` hooks; initial events flush only after registration commit and RPC reply queuing, and release runs via `dispose()` or `registrations.release`).
+---@param path string
+---@param registration mare.RegistrationContext kernel registration context
+---@return fun() dispose releases this registration
+function P:watch(path, registration) end

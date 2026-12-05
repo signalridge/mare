@@ -45,22 +45,20 @@ async fn start_race_rig(script: J, nth_gate: usize) -> (RaceRig, Arc<tokio::sync
         let seen = Arc::new(AtomicUsize::new(0));
         let entered_c = entered.clone();
         let release_c = release.clone();
-        let wrapped = host
-            .lua()
-            .create_async_function(move |_, args: mlua::MultiValue| {
-                let orig = orig.clone();
-                let seen = seen.clone();
-                let entered = entered_c.clone();
-                let release = release_c.clone();
-                async move {
-                    if seen.fetch_add(1, Ordering::SeqCst) + 1 == nth_gate {
-                        entered.notify_one();
-                        release.notified().await;
-                    }
-                    orig.call_async::<mlua::MultiValue>(args).await
+        let wrapped = mare_shared::lua::reg::test_async_fn(host.lua(), move |_, args: mlua::MultiValue| {
+            let orig = orig.clone();
+            let seen = seen.clone();
+            let entered = entered_c.clone();
+            let release = release_c.clone();
+            async move {
+                if seen.fetch_add(1, Ordering::SeqCst) + 1 == nth_gate {
+                    entered.notify_one();
+                    release.notified().await;
                 }
-            })
-            .unwrap();
+                orig.call_async::<mlua::MultiValue>(args).await
+            }
+        })
+        .unwrap();
         agent_tbl.set("prompt", wrapped).unwrap();
     }
 

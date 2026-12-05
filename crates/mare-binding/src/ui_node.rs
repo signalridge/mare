@@ -206,7 +206,7 @@ pub(crate) fn node_from_shared(
             }
             Node::Lines(out)
         }
-        "markdown" => Node::Markdown(t.get::<Option<String>>("text")?.unwrap_or_default()),
+        "markdown" => Node::markdown(t.get::<Option<String>>("text")?.unwrap_or_default()),
         "presented_markdown" => {
             let text: String = t.get("text")?;
             let valid = mare_shared::markdown::fences(&text);
@@ -222,7 +222,7 @@ pub(crate) fn node_from_shared(
                 }
                 blocks.insert(start, node_from_shared(theme, entry.get("node")?, shared)?);
             }
-            Node::PresentedMarkdown { text, blocks }
+            Node::presented_markdown(text, blocks)
         }
         "code" => Node::Code {
             code: t.get::<Option<String>>("code")?.unwrap_or_default(),
@@ -287,6 +287,20 @@ pub(crate) fn node_from_shared(
             }
         }
         "spinner" => Node::Spinner(Line::new(spans_from(theme, t.get("label")?)?)),
+        "elapsed" => {
+            let raw_ms = t.get::<Option<f64>>("ms")?.unwrap_or(0.0);
+            let base_ms = if raw_ms.is_finite() && raw_ms > 0.0 { raw_ms as u64 } else { 0 };
+            let running = t.get::<Option<bool>>("running")?.unwrap_or(true);
+            let style = match t.get::<Value>("style")? {
+                Value::Nil => Style::named("MareDim"),
+                v => style_from(theme, &v),
+            };
+            Node::Elapsed { base_ms, sampled_anim_ms: mare_shared::time::anim_millis(), running, style }
+        }
+        "protect" => Node::Protect {
+            priority: t.get::<Option<u8>>("priority")?.unwrap_or(1).max(1),
+            child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
+        },
         "frames" => {
             let mut frames = vec![];
             if let Some(items) = t.get::<Option<Table>>("frames")? {
@@ -346,6 +360,10 @@ pub(crate) fn node_from_shared(
             tail: t.get::<Option<bool>>("tail")?.unwrap_or(false),
             child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
         },
+        "diff_fold" => Node::DiffFold {
+            max: t.get::<Option<usize>>("max")?.unwrap_or(8),
+            child: Box::new(node_from_shared(theme, t.get("child")?, shared)?),
+        },
         _ => Node::Empty,
     })
 }
@@ -402,7 +420,7 @@ mod presentation_tests {
         t.set("blocks", entries.clone()).unwrap();
         let theme = Theme::default();
         let node = node_from(&theme, Value::Table(t.clone())).unwrap();
-        let Node::PresentedMarkdown { text, blocks } = node else { panic!("wrong node") };
+        let Node::PresentedMarkdown { text, blocks, .. } = node else { panic!("wrong node") };
         assert_eq!(text, source);
         assert!(
             matches!(blocks.get(&0), Some(Node::Image { bytes: Some(bytes), .. }) if bytes.as_ref() == [0, 255, 137, 80, 78, 71])

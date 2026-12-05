@@ -68,40 +68,60 @@ impl PathGlob {
 
 impl UserData for PathGlob {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("matches", |_, this, (path, conservative): (String, Option<bool>)| {
-            let matcher = if conservative == Some(true) { &this.conservative } else { &this.matcher };
-            Ok(matcher.is_match(normalized_string(Path::new(&path))))
-        });
-        methods.add_method("overlaps", |_, this, path: String| {
+        mare_shared::lua::reg::sync_method(
+            methods,
+            "mare.PathGlob",
+            "matches",
+            |_, this, (path, conservative): (String, Option<bool>)| {
+                let matcher = if conservative == Some(true) { &this.conservative } else { &this.matcher };
+                Ok(matcher.is_match(normalized_string(Path::new(&path))))
+            },
+        );
+        mare_shared::lua::reg::sync_method(methods, "mare.PathGlob", "overlaps", |_, this, path: String| {
             let path = Path::new(&path);
             Ok(crate::realpath::path_within_with(path, &this.prefix, true)
                 || crate::realpath::path_within_with(&this.prefix, path, true))
         });
-        methods.add_method("covers_recursive", |_, this, (path, conservative): (String, Option<bool>)| {
-            Ok(this.recursive_root.as_ref().is_some_and(|root| {
-                crate::realpath::path_within_with(Path::new(&path), root, conservative == Some(true))
-            }))
-        });
-        methods.add_method("literal", |_, this, ()| Ok(this.literal.clone()));
+        mare_shared::lua::reg::sync_method(
+            methods,
+            "mare.PathGlob",
+            "covers_recursive",
+            |_, this, (path, conservative): (String, Option<bool>)| {
+                Ok(this.recursive_root.as_ref().is_some_and(|root| {
+                    crate::realpath::path_within_with(Path::new(&path), root, conservative == Some(true))
+                }))
+            },
+        );
+        mare_shared::lua::reg::sync_method(methods, "mare.PathGlob", "literal", |_, this, ()| Ok(this.literal.clone()));
     }
+}
+
+pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    mare_shared::lua::reg::register_userdata::<PathGlob>(lua)
 }
 
 pub(super) fn install(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let cwd = cwd.to_path_buf();
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.fs",
         "path_within",
-        lua.create_function(|_, (path, root, conservative): (String, String, Option<bool>)| {
+        |_, (path, root, conservative): (String, String, Option<bool>)| {
             Ok(crate::realpath::path_within_with(Path::new(&path), Path::new(&root), conservative == Some(true)))
-        })?,
+        },
     )?;
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.fs",
         "compile_path_glob",
-        lua.create_function(move |lua, (pattern, base): (String, Option<String>)| {
+        move |lua, (pattern, base): (String, Option<String>)| {
             let base = base.as_deref().map(Path::new).unwrap_or(&cwd);
             match PathGlob::compile(&pattern, base) {
                 Ok(glob) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(glob)?)])),
                 Err(err) => mare_shared::lua::nil_err(lua, err),
             }
-        })?,
+        },
     )
 }

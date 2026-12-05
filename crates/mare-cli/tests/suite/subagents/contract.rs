@@ -336,6 +336,269 @@ async fn repro_236_explicitly_allowed_deferred_tool_runs_eager_without_tool_sear
 }
 
 #[tokio::test]
+async fn nonnative_subagent_executes_explicit_registered_deferred_tool_without_proxy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let req_capture = env.home.path().join("nonnative-child-deferred-req.json");
+        std::fs::write(
+            plugins_dir.join("nonnative-child-deferred-provider.lua"),
+            format!(
+                r#"return {{
+  name = "nonnative-child-deferred-provider",
+  inject = {{ "llm", "tools" }},
+  apply = function(ctx)
+    ctx.llm:register_provider({{
+      provider = "nat",
+      no_key = true,
+      models = {{
+        {{ model_id = "tu", name = "TU", reasoning = false, tool_update = "addition_only", context_window = 128000, max_output = 4096 }},
+        {{ model_id = "plain", name = "Plain", reasoning = false, context_window = 128000, max_output = 4096 }},
+      }},
+      stream = function(req)
+        local converted = require("provider-anthropic.wire").convert_tools(req.tools or {{}})
+        local ping
+        for _, tool in ipairs(converted) do
+          if tool.name == "mcp__srv__ping" then ping = tool end
+        end
+        local has_result = false
+        for _, message in ipairs(req.messages or {{}}) do
+          if message.role == "tool_result" then has_result = true end
+        end
+        if not has_result then
+          mare.fs.write({:?}, mare.json.encode({{ raw = req.tools or {{}}, converted = converted }}))
+        end
+        if not has_result and ping and ping.defer_loading ~= true then
+          return {{
+            role = "assistant",
+            stop_reason = "tool_use",
+            content = {{{{ type = "tool_call", id = "ping-1", name = "mcp__srv__ping", arguments = {{}} }}}},
+          }}
+        end
+        return {{ role = "assistant", stop_reason = "stop", content = {{{{ type = "text", text = "done" }}}} }}
+      end,
+    }})
+    ctx.tools:register("mcp__srv__ping", {{
+      description = "deferred MCP ping tool",
+      exposure = "deferred",
+      side_effect = "read",
+      parameters = {{ type = "object", properties = {{}}, additionalProperties = false }},
+      execute = function() return {{ content = "mcp__srv__ping executed" }} end,
+    }})
+  end,
+}}"#,
+                req_capture.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env.host().builtins(&["subagent", "provider-anthropic"]).no_session();
+        b.opts.config = json!({ "model": "nat/tu" });
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        for (case_name, tools_lua, expect_search) in [
+            ("explicit_only", r#"{ "mcp__srv__ping" }"#, false),
+            ("explicit_with_search_no_proxy", r#"{ "tool_search", "mcp__srv__ping" }"#, true),
+        ] {
+            let _ = std::fs::remove_file(&req_capture);
+            let child_json: String = eval(
+                &h,
+                &format!(
+                    r#"
+                    assert(C.cordis:get("llm"):set_model("nat/tu"))
+                    local subagent = C.cordis:get("subagent")
+                    local run = subagent:start({{
+                      prompt = "call the explicitly allowed ping tool",
+                      model = "nat/plain",
+                      tools = {tools_lua},
+                    }})
+                    local done = subagent:wait(run.subagent_id, {{ timeout_ms = 15000 }})
+                    assert(done and done.status == "completed", mare.json.encode(done))
+                    return mare.json.encode(done)
+                    "#
+                ),
+            )
+            .await;
+
+            let captured: Value = serde_json::from_str(&std::fs::read_to_string(&req_capture).unwrap()).unwrap();
+            let tools = captured["converted"].as_array().unwrap_or_else(|| panic!("{case_name}: {captured}"));
+            assert_eq!(
+                tools.iter().any(|tool| tool["name"] == "tool_search"),
+                expect_search,
+                "{case_name}: unexpected tool_search presence: {captured}"
+            );
+            assert!(
+                !tools.iter().any(|tool| tool["name"] == "call_tool"),
+                "{case_name}: call_tool proxy must be absent: {captured}"
+            );
+            let ping = tools
+                .iter()
+                .find(|tool| tool["name"] == "mcp__srv__ping")
+                .unwrap_or_else(|| panic!("{case_name}: expected eager mcp__srv__ping in first child request: {captured}"));
+            assert_ne!(
+                ping.get("defer_loading").and_then(Value::as_bool),
+                Some(true),
+                "{case_name}: explicitly granted registered deferred tool must be eager on non-native child: {captured}"
+            );
+
+            let child: Value = serde_json::from_str(&child_json).unwrap();
+            let ping_results: Vec<_> = child["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|message| {
+                    message["role"] == "tool_result" && message["content"].to_string().contains("mcp__srv__ping executed")
+                })
+                .collect();
+            assert_eq!(
+                ping_results.len(),
+                1,
+                "{case_name}: expected exactly one successful mcp__srv__ping tool_result: {child}"
+            );
+        }
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn nonnative_agent_with_call_tool_and_explicit_deferred_tool_without_search_runs_eager() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let req_capture = env.home.path().join("nonnative-call-only-explicit-req.json");
+        std::fs::write(
+            plugins_dir.join("nonnative-call-only-explicit-provider.lua"),
+            format!(
+                r#"return {{
+  name = "nonnative-call-only-explicit-provider",
+  inject = {{ "llm", "tools" }},
+  apply = function(ctx)
+    ctx.llm:register_provider({{
+      provider = "nat",
+      no_key = true,
+      models = {{
+        {{ model_id = "plain", name = "Plain", reasoning = false, context_window = 128000, max_output = 4096 }},
+      }},
+      stream = function(req)
+        local converted = require("provider-anthropic.wire").convert_tools(req.tools or {{}})
+        local ping
+        for _, tool in ipairs(converted) do
+          if tool.name == "mcp__srv__ping" then ping = tool end
+        end
+        local has_result = false
+        for _, message in ipairs(req.messages or {{}}) do
+          if message.role == "tool_result" then has_result = true end
+        end
+        if not has_result then
+          mare.fs.write({:?}, mare.json.encode({{ raw = req.tools or {{}}, converted = converted }}))
+        end
+        if not has_result and ping and ping.defer_loading ~= true then
+          return {{
+            role = "assistant",
+            stop_reason = "tool_use",
+            content = {{{{ type = "tool_call", id = "ping-1", name = "mcp__srv__ping", arguments = {{}} }}}},
+          }}
+        end
+        return {{ role = "assistant", stop_reason = "stop", content = {{{{ type = "text", text = "done" }}}} }}
+      end,
+    }})
+    ctx.tools:register("mcp__srv__ping", {{
+      description = "deferred MCP ping tool",
+      exposure = "deferred",
+      side_effect = "read",
+      parameters = {{ type = "object", properties = {{}}, additionalProperties = false }},
+      execute = function() return {{ content = "mcp__srv__ping executed" }} end,
+    }})
+  end,
+}}"#,
+                req_capture.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env.host().builtins(&["subagent", "provider-anthropic"]).no_session();
+        b.opts.config = json!({
+            "model": "nat/plain",
+            "tools_enabled": ["call_tool", "mcp__srv__ping"]
+        });
+        b.opts.project_trusted = true;
+        b.opts.load_init = true;
+        b.opts.no_user_plugins = false;
+        let h = b.build().await;
+        expose(&h);
+
+        // 1. Non-native main agent with `--tools call_tool,mcp__srv__ping` (no `tool_search`):
+        let main_res = h.prompt("call ping directly on main agent", json!({})).await.unwrap();
+        assert!(main_res["error"].is_null(), "main prompt failed: {main_res}");
+        assert_eq!(main_res["text"], "done", "{main_res}");
+        let main_captured: Value = serde_json::from_str(&std::fs::read_to_string(&req_capture).unwrap()).unwrap();
+        let main_tools = main_captured["converted"].as_array().unwrap_or_else(|| panic!("{main_captured}"));
+        assert!(!main_tools.iter().any(|t| t["name"] == "tool_search"), "main must omit tool_search: {main_captured}");
+        assert!(main_tools.iter().any(|t| t["name"] == "call_tool"), "main keeps call_tool: {main_captured}");
+        let main_ping = main_tools
+            .iter()
+            .find(|t| t["name"] == "mcp__srv__ping")
+            .unwrap_or_else(|| panic!("main must declare mcp__srv__ping eagerly without tool_search: {main_captured}"));
+        assert_ne!(main_ping.get("defer_loading").and_then(Value::as_bool), Some(true), "{main_captured}");
+        let main_ping_results: Vec<_> = main_res["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "tool_result" && m["content"].to_string().contains("mcp__srv__ping executed"))
+            .collect();
+        assert_eq!(main_ping_results.len(), 1, "main must execute mcp__srv__ping directly once: {main_res}");
+
+        // 2. Non-native child started with `tools = { "call_tool", "mcp__srv__ping" }` (no `tool_search`):
+        let _ = std::fs::remove_file(&req_capture);
+        let child_json: String = eval(
+            &h,
+            r#"
+            local subagent = C.cordis:get("subagent")
+            local run = subagent:start({
+              prompt = "call ping directly on child agent",
+              model = "nat/plain",
+              tools = { "call_tool", "mcp__srv__ping" },
+            })
+            local done = subagent:wait(run.subagent_id, { timeout_ms = 15000 })
+            assert(done and done.status == "completed", mare.json.encode(done))
+            return mare.json.encode(done)
+            "#,
+        )
+        .await;
+        let child_captured: Value = serde_json::from_str(&std::fs::read_to_string(&req_capture).unwrap()).unwrap();
+        let child_tools = child_captured["converted"].as_array().unwrap_or_else(|| panic!("{child_captured}"));
+        assert!(
+            !child_tools.iter().any(|t| t["name"] == "tool_search"),
+            "child must omit tool_search: {child_captured}"
+        );
+        assert!(child_tools.iter().any(|t| t["name"] == "call_tool"), "child keeps call_tool: {child_captured}");
+        let child_ping = child_tools.iter().find(|t| t["name"] == "mcp__srv__ping").unwrap_or_else(|| {
+            panic!("child must declare mcp__srv__ping eagerly without tool_search: {child_captured}")
+        });
+        assert_ne!(child_ping.get("defer_loading").and_then(Value::as_bool), Some(true), "{child_captured}");
+        let child: Value = serde_json::from_str(&child_json).unwrap();
+        let child_ping_results: Vec<_> = child["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "tool_result" && m["content"].to_string().contains("mcp__srv__ping executed"))
+            .collect();
+        assert_eq!(child_ping_results.len(), 1, "child must execute mcp__srv__ping directly once: {child}");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn type_registrations_do_not_cross_same_host_session_replacement() {
     local(async {
         let env = TestEnv::new().await;
@@ -530,9 +793,7 @@ async fn discovered_types_follow_trust_and_preserve_owned_overrides() {
         let h = env.host().builtins(SUBAGENT_BUILTINS).project_trusted(true).faux(json!([])).build().await;
         expose(&h);
         let k_emit = h.kernel.clone();
-        let emit_trust = h
-            .lua()
-            .create_async_function(move |_, trusted: bool| {
+        let emit_trust = mare_shared::lua::reg::test_async_fn(h.lua(), move |_, trusted: bool| {
                 let k = k_emit.clone();
                 async move {
                     k.emit_json("trust/changed", json!({ "trusted": trusted })).await;
@@ -675,7 +936,7 @@ async fn subagent_model_catalog_discloses_on_real_session_path_with_auth_file() 
             &h,
             r#"
             local llm = C.cordis:get("llm")
-            llm:auth_set("opencode-go", { api_key = "test-opencode-key" })
+            llm:auth_set("opencode-go", { type = "api_key", key = "test-opencode-key" })
             local seen_in_request = mare.json.array()
             C.cordis:on("request/build", function(req, next)
                 for _, m in ipairs(req.messages or {}) do
@@ -894,6 +1155,42 @@ async fn main_agent_uses_the_same_discovered_type_as_subagents() {
         "#).await;
         assert!(refused, "the selected main-agent type must also constrain direct tool execution");
         assert!(!env.cwd.join("cli-ceiling-escape").exists());
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repro_240_symlinked_user_level_subagent_definition_loads() {
+    local(async {
+        let env = TestEnv::new().await;
+        let user = env.config_dir().join("agents");
+        let project = env.cwd.join(".mare/agents");
+        let dotfiles = env.home.path().join("dotfiles-agents");
+        let dir_target = env.home.path().join("dir-target");
+        for dir in [&user, &project, &dotfiles, &dir_target] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let target = dotfiles.join("linked.md");
+        std::fs::write(&target, "---\nname: linked\ndescription: User symlinked agent\n---\nlinked body").unwrap();
+        std::os::unix::fs::symlink(&target, user.join("linked.md")).unwrap();
+        std::os::unix::fs::symlink(dotfiles.join("missing.md"), user.join("broken.md")).unwrap();
+        std::os::unix::fs::symlink(&dir_target, user.join("dirlink.md")).unwrap();
+
+        let outside = dotfiles.join("outside.md");
+        std::fs::write(&outside, "---\nname: escape\ndescription: Project escape\n---\nsecret").unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("escape.md")).unwrap();
+
+        let h = env.host().builtins(SUBAGENT_BUILTINS).project_trusted(true).faux(json!([])).no_session().build().await;
+        expose(&h);
+        let encoded: String = eval(&h, "return mare.json.encode(C.cordis:get('subagent'):list_types().data)").await;
+        let types: Value = serde_json::from_str(&encoded).unwrap();
+        let names: Vec<_> = types.as_array().unwrap().iter().filter_map(|v| v["name"].as_str()).collect();
+        assert!(names.contains(&"linked"), "user-level symlinked subagent should load; got {names:?}");
+        assert!(!names.contains(&"broken"), "broken symlink must not load; got {names:?}");
+        assert!(!names.contains(&"dirlink"), "directory symlink must not load; got {names:?}");
+        assert!(!names.contains(&"escape"), "project-level escape symlink must stay blocked; got {names:?}");
         h.shutdown().await;
     })
     .await;
@@ -1425,7 +1722,7 @@ async fn nested_fork_from_a_recorded_child_uses_its_own_completed_history() {
         std::fs::write(
             plugins.join("nested-fork-probe.lua"),
             r#"
-          return { name="nested-fork-probe", inject={"bus", "subagent"},
+          return { name="nested-fork-probe", inject={"bus", "subagent", "llm"},
             contracts={probe={owner="nested-fork-probe", events={
               ["nested-grandchild"]={doc="probe", mode="emit", expose="both", delivery="required", ignorable=false, data={type="object", additionalProperties=true}, example={}},
               ["nested-result"]={doc="probe", mode="emit", expose="both", delivery="required", ignorable=false, data={type="object", additionalProperties=true}, example={}},
@@ -1434,26 +1731,42 @@ async fn nested_fork_from_a_recorded_child_uses_its_own_completed_history() {
             local depth = mare.config.nested_probe_depth or 1
             ctx:on("request/build", function(req, next)
               if depth == 2 then
-                ctx.bus:emit("probe/nested-grandchild", {messages=req.messages})
+                local llm = ctx:get("llm")
+                local cur = llm and llm:current() or nil
+                ctx.bus:emit("probe/nested-grandchild", {
+                  messages=req.messages,
+                  model=cur and cur.ref or nil,
+                  effort=llm and llm:effort() or nil,
+                })
               elseif depth == 1 then
                 local ok, result, grandchild_id, history_model, history_effort = pcall(function()
                   local spawn, handle = mare.subagent.start
-                  local model, effort
+                  local leaked_private = false
                   mare.subagent.start = function(opts)
-                    model, effort = opts._history_model, opts._history_effort
+                    if opts._history_model ~= nil or opts._history_effort ~= nil
+                      or opts._history_turn_ends ~= nil or opts._fork_origin ~= nil
+                    then
+                      leaked_private = true
+                    end
                     handle = spawn(opts); return handle
                   end
                   local child = ctx.subagent:start({prompt="NESTED-GRANDCHILD", fork=1, config={nested_probe_depth=2}})
                   mare.subagent.start = spawn
-                  local messages
+                  assert(not leaked_private, "private fork fields leaked to mare.subagent.start")
+                  local messages, g_model, g_effort
                   while true do
                     local event = handle:next_event()
                     if not event then break end
-                    if event.name == "probe/nested-grandchild" then messages = event.payload.messages; break end
+                    if event.name == "probe/nested-grandchild" then
+                      messages = event.payload.messages
+                      g_model = event.payload.model
+                      g_effort = event.payload.effort
+                      break
+                    end
                   end
                   local done = ctx.subagent:wait(child.subagent_id, {timeout_ms=10000})
                   assert(done.status == "completed" and messages, mare.json.encode(done))
-                  return mare.json.encode(messages), child.subagent_id, model, effort
+                  return mare.json.encode(messages), child.subagent_id, g_model, g_effort
                 end)
                 ctx.bus:emit("probe/nested-result", {ok=ok, result=tostring(result), grandchild_id=grandchild_id,
                   history_model=history_model, history_effort=history_effort})
@@ -1620,8 +1933,7 @@ async fn fork_uses_snapshot_model_and_effort_when_parent_changes_after_snapshot(
         exec(&h, "C.cordis:get('llm'):set_effort('high', {target='session', save=false})").await;
         let result = h.prompt("source history", json!({})).await.unwrap();
         assert!(result["error"].is_null(), "{result}");
-        let (snapshot_model, snapshot_effort, current_model, passed_model, passed_effort, events): (
-            String,
+        let (snapshot_model, snapshot_effort, current_model, child_id, events): (
             String,
             String,
             String,
@@ -1632,7 +1944,7 @@ async fn fork_uses_snapshot_model_and_effort_when_parent_changes_after_snapshot(
             r#"
           local llm, svc = C.cordis:get("llm"), C.cordis:get("subagent")
           local old_context, old_spawn = S.snapshot_context, mare.subagent.start
-          local snapshot_model, snapshot_effort, passed_model, passed_effort, handle
+          local snapshot_model, snapshot_effort, leaked_private, handle
           S.snapshot_context = function(self, opts)
             local result = old_context(self, opts)
             snapshot_model, snapshot_effort = result.model, result.effort
@@ -1640,12 +1952,14 @@ async fn fork_uses_snapshot_model_and_effort_when_parent_changes_after_snapshot(
             return result
           end
           mare.subagent.start = function(opts)
-            passed_model, passed_effort = opts._history_model, opts._history_effort
+            leaked_private = opts._history_model ~= nil or opts._history_effort ~= nil
+              or opts._history_turn_ends ~= nil or opts._fork_origin ~= nil
             handle = old_spawn(opts)
             return handle
           end
           local child = svc:start({prompt="child", fork="all", model="faux/echo2"})
           S.snapshot_context, mare.subagent.start = old_context, old_spawn
+          assert(not leaked_private, "private history fields leaked to mare.subagent.start")
           local seen = mare.json.array()
           while true do
             local event = handle:next_event()
@@ -1655,13 +1969,13 @@ async fn fork_uses_snapshot_model_and_effort_when_parent_changes_after_snapshot(
           local done = svc:wait(child.subagent_id, {timeout_ms=10000})
           assert(done.status == "completed", mare.json.encode(done))
           return snapshot_model or "", snapshot_effort or "", llm:current().ref,
-            passed_model or "", passed_effort or "", mare.json.encode(seen)
+            child.subagent_id, mare.json.encode(seen)
         "#,
         )
         .await;
         assert_eq!((snapshot_model.as_str(), snapshot_effort.as_str()), ("faux/echo", "high"));
         assert_eq!(current_model, "faux/echo2");
-        assert_eq!((passed_model.as_str(), passed_effort.as_str()), ("faux/echo", "high"));
+        assert!(!child_id.is_empty(), "expected child subagent_id: {child_id}");
         let events: Value = serde_json::from_str(&events).unwrap();
         assert!(
             events.as_array().unwrap().iter().any(|e| e["model"] == "faux/echo" && e["effort"] == "high"),
@@ -2198,7 +2512,8 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
     let contract = contracts.get("subagent").expect("subagent contract exists");
     assert!(contract.owner.is_none(), "subagent contract must be a service contract");
 
-    let expected = ["start", "register_type", "list_types", "drain", "list", "get", "wait", "steer", "cancel"];
+    let expected =
+        ["start", "register_type", "list_types", "drain", "list", "get", "get_transcript", "wait", "steer", "cancel"];
     assert_eq!(contract.methods.len(), expected.len(), "unexpected method count: {:?}", contract.methods.keys());
     for name in expected {
         let method = contract.methods.get(name).unwrap_or_else(|| panic!("missing method `{name}`"));
@@ -2211,6 +2526,7 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
         assert_eq!(method.scope_name(), "session", "subagent.{name} must be session-scoped");
     }
 
+    lua.globals().set("PLUGIN_SRC", include_str!("../../../../mare-plugin/preset/plugins/subagent.lua")).unwrap();
     let provider: mlua::Table = lua
         .load(
             r#"
@@ -2237,12 +2553,11 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
                 inject = function() end,
                 on = function() end,
             }
-            local plugin = assert(load([[PLUGIN_SRC]], '=subagent'))()
+            local plugin = assert(load(PLUGIN_SRC, '=subagent'))()
             plugin.apply(ctx, { notify_inline_bytes = 4096 })
             assert(captured, 'subagent provider was not published')
             return captured
-            "#
-            .replace("PLUGIN_SRC", include_str!("../../../../mare-plugin/preset/plugins/subagent.lua")),
+            "#,
         )
         .eval()
         .unwrap();
@@ -2752,6 +3067,861 @@ async fn subagent_wait_true_interrupted_persists_start_and_delivers_completion_n
         assert!(saw_start_rec, "interrupted wait=true subagent must persist 'start' record");
         assert!(saw_end_rec, "interrupted wait=true subagent must persist 'end' record upon completion");
         assert!(saw_notice, "interrupted wait=true subagent must deliver completion notification");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_start_rejects_fork_plus_messages_and_private_fork_keys() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        h.prompt("parent turn", json!({})).await.unwrap();
+        let (code, msg): (String, String) = eval(
+            &h,
+            r#"
+            local ok, res = pcall(mare.subagent.start, {
+                prompt = "x",
+                fork = 1,
+                messages = {},
+            })
+            if ok then
+                return "unexpected_ok", ""
+            end
+            return type(res) == "table" and tostring(res.code or "") or "", tostring(res)
+            "#,
+        )
+        .await;
+        assert_eq!(code, "invalid_arguments", "{msg}");
+
+        for key in ["_fork_origin", "_history_turn_ends", "_history_model", "_history_effort"] {
+            let (err_code, err_msg): (String, String) = eval(
+                &h,
+                &format!(
+                    r#"
+                    local svc = C.cordis:get("subagent")
+                    local ok, res = pcall(svc.start, svc, {{
+                        prompt = "x",
+                        {key} = "unexpected",
+                    }})
+                    if ok then return "unexpected_ok", "" end
+                    return type(res) == "table" and tostring(res.code or "") or "", tostring(res)
+                    "#
+                ),
+            )
+            .await;
+            assert_eq!(err_code, "invalid_arguments", "{key}: {err_msg}");
+        }
+
+        // Even if passed directly to the raw host binding, legacy `_fork_origin` never creates a fork transcript.
+        let child_id: String = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local h = mare.subagent.start({
+                prompt = "x",
+                _fork_origin = { source_session_id = "forged", source_leaf_entry_id = "forged" },
+            })
+            local info = h:info()
+            svc:wait(info.subagent_id, { timeout_ms = 10000 })
+            return info.subagent_id
+            "#,
+        )
+        .await;
+        let files = mare_store::index::session_files(&env.home.path().join("state/sessions"));
+        let child_path = files.iter().find(|p| p.to_string_lossy().contains(&child_id)).expect("child transcript");
+        let entries = mare_store::read_fork_snapshot(child_path, Some(&child_id)).unwrap();
+        assert!(
+            entries.iter().all(|e| e["kind"] != "session/fork-origin"),
+            "raw mare.subagent.start must ignore legacy _fork_origin: {entries:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_fork_cancellation_during_prepare_cleans_snapshot_without_spawning() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .faux(json!([
+                { "text": "done" },
+                {
+                    "tool_calls": [{
+                        "name": "subagent",
+                        "arguments": { "prompt": "should-cancel", "type": "explore", "fork": 1, "wait": true }
+                    }]
+                },
+                { "text": "after-cancel" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("parent turn", json!({})).await.unwrap();
+        exec(
+            &h,
+            r#"
+            _G.PROBE_ENTERED = false
+            _G.PROBE_CREATED_ID = nil
+            _G.PROBE_DELETED_ID = nil
+            local orig_start = mare.subagent.start
+            local old_snap, old_ctx, old_del = S.snapshot, S.snapshot_context, S.delete
+            _G.RESTORE_S_HOOKS = function()
+                mare.subagent.start = orig_start
+                S.snapshot, S.snapshot_context, S.delete = old_snap, old_ctx, old_del
+            end
+            mare.subagent.start = function(opts)
+                _G.PROBE_ENTERED = true
+                local ok, res = pcall(orig_start, opts)
+                _G.PROBE_OK = ok
+                _G.PROBE_ERR = not ok
+                    and ((type(res) == "table" and mare.json.encode(res)) or (type(res) .. ":" .. tostring(res)))
+                    or ""
+                _G.PROBE_CODE = (not ok and type(res) == "table") and tostring(res.code or "") or ""
+                if not ok then error(res) end
+                return res
+            end
+            S.snapshot = function(self, opts)
+                local res = old_snap(self, opts)
+                _G.PROBE_CREATED_ID = res.session_id
+                return res
+            end
+            S.snapshot_context = function(self, opts)
+                A:cancel()
+                mare.task.sleep(50)
+                return old_ctx(self, opts)
+            end
+            S.delete = function(self, id)
+                if id == _G.PROBE_CREATED_ID then _G.PROBE_DELETED_ID = id end
+                return old_del(self, id)
+            end
+            "#,
+        )
+        .await;
+        let _ = h.prompt("trigger cancel fork probe", json!({})).await;
+        let (probe_entered, probe_ok, code, err_str, snap_deleted, child_count): (
+            bool,
+            bool,
+            String,
+            String,
+            bool,
+            usize,
+        ) = eval(
+            &h,
+            r#"
+            _G.RESTORE_S_HOOKS()
+            local svc = C.cordis:get("subagent")
+            return _G.PROBE_ENTERED == true,
+                _G.PROBE_OK == true,
+                tostring(_G.PROBE_CODE or ""),
+                tostring(_G.PROBE_ERR or ""),
+                _G.PROBE_CREATED_ID ~= nil and _G.PROBE_DELETED_ID == _G.PROBE_CREATED_ID,
+                #svc:list().data
+            "#,
+        )
+        .await;
+        assert!(probe_entered, "subagent.start should have entered");
+        assert!(!probe_ok, "fork cancelled during snapshot_context must fail");
+        assert_eq!(code, "cancelled", "unexpected error: {err_str}");
+        assert!(snap_deleted, "temporary fork snapshot must be deleted when preparation is cancelled");
+        assert_eq!(child_count, 0, "cancelled fork must not spawn a child VM/thread");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_fork_cancellation_during_index_append_cleans_snapshot_file_and_index() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .faux(json!([
+                { "text": "done" },
+                {
+                    "tool_calls": [{
+                        "name": "subagent",
+                        "arguments": { "prompt": "should-cancel-index", "type": "explore", "fork": 1, "wait": true }
+                    }]
+                },
+                { "text": "after-cancel" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("parent turn", json!({})).await.unwrap();
+        exec(
+            &h,
+            r#"
+            _G.IDX_PROBE_ENTERED = false
+            _G.IDX_PROBE_OK = nil
+            _G.IDX_PROBE_CODE = ""
+            _G.IDX_SNAP_PATH = nil
+            _G.IDX_SNAP_ID = nil
+            local orig_start = mare.subagent.start
+            local orig_idx_append = mare.store.index_append
+            _G.RESTORE_IDX_HOOKS = function()
+                mare.subagent.start = orig_start
+                mare.store.index_append = orig_idx_append
+            end
+            mare.subagent.start = function(opts)
+                _G.IDX_PROBE_ENTERED = true
+                local ok, res = pcall(orig_start, opts)
+                _G.IDX_PROBE_OK = ok
+                _G.IDX_PROBE_CODE = (not ok and type(res) == "table") and tostring(res.code or "") or ""
+                if not ok then error(res) end
+                return res
+            end
+            local parent_id = assert(S:info().session_id, "parent session_id required")
+            -- Trigger cancel right in the window after `f.close(f)` committed the snapshot file
+            -- and released `stage_guard`, while `mare.store.index_append` is executing asynchronously.
+            mare.store.index_append = function(entry)
+                if type(entry) == "table" and not entry.deleted and type(entry.session_id) == "string" and entry.session_id ~= parent_id then
+                    _G.IDX_SNAP_ID = entry.session_id
+                    _G.IDX_SNAP_PATH = entry.path
+                    A:cancel()
+                end
+                return orig_idx_append(entry)
+            end
+            "#,
+        )
+        .await;
+        let prompt2 = h.prompt("trigger cancel during index_append", json!({})).await;
+        let (entered, probe_ok, code, snap_id, snap_path_exists, index_rows, child_count): (
+            bool,
+            bool,
+            String,
+            String,
+            bool,
+            usize,
+            usize,
+        ) = eval(
+            &h,
+            r#"
+            _G.RESTORE_IDX_HOOKS()
+            local svc = C.cordis:get("subagent")
+            local snap_id = tostring(_G.IDX_SNAP_ID or "")
+            local snap_path = tostring(_G.IDX_SNAP_PATH or "")
+            local path_exists = snap_path ~= "" and mare.fs.stat(snap_path) ~= nil
+            local rows = snap_id ~= "" and mare.store.index_read({ session_id = snap_id }) or {}
+            return _G.IDX_PROBE_ENTERED == true,
+                _G.IDX_PROBE_OK == true,
+                tostring(_G.IDX_PROBE_CODE or ""),
+                snap_id,
+                path_exists,
+                #rows,
+                #svc:list().data
+            "#,
+        )
+        .await;
+        assert!(entered, "subagent.start should have entered; prompt2={prompt2:?}");
+        assert!(!probe_ok, "fork cancelled during index_append must fail");
+        assert_eq!(code, "cancelled");
+        assert!(!snap_id.is_empty(), "snapshot creation should have reached index_append");
+        assert!(
+            !snap_path_exists,
+            "committed snapshot file must be deleted when cancelled during index_append"
+        );
+        assert_eq!(
+            index_rows, 0,
+            "snapshot index row must be removed when cancelled during index_append"
+        );
+        assert_eq!(child_count, 0, "cancelled fork must not spawn a child VM/thread");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_fork_attachment_snapshot_failure_paths_clean_jsonl_attachments_and_lock() {
+    local(async {
+        let env = TestEnv::new().await;
+        let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        let r = h
+            .prompt("IMAGE-FAIL-SOURCE", json!({ "images": [{ "type": "image", "mime": "image/png", "data": image }] }))
+            .await
+            .unwrap();
+        assert!(r["error"].is_null(), "{r}");
+
+        let report: String = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            local parent_info = S:info()
+            local orig_open = mare.store.open
+            local orig_open_async = mare.store.open_async
+            local results = {}
+            for _, mode in ipairs({ "install_fail", "append_fail", "close_fail" }) do
+                local captured_path = nil
+                local saw_attachments_before_fail = false
+                local function wrap_open(open_fn)
+                    return function(path, opts)
+                        local real = open_fn(path, opts)
+                        captured_path = path
+                        return {
+                            install_staged_attachments = function(_, stage)
+                                local res = real:install_staged_attachments(stage)
+                                local att = lib.attachments_dir(path)
+                                saw_attachments_before_fail = mare.fs.stat(att) ~= nil
+                                if mode == "install_fail" then
+                                    error("injected post-install pre-append failure", 0)
+                                end
+                                return res
+                            end,
+                            append_batch = function(_, batch, aopts)
+                                return real:append_batch(batch, aopts)
+                            end,
+                            append = function(_, entry, aopts)
+                                if mode == "append_fail" then
+                                    error("injected f.append failure", 0)
+                                end
+                                return real:append(entry, aopts)
+                            end,
+                            close = function(_)
+                                if mode == "close_fail" then
+                                    error("injected f.close failure", 0)
+                                end
+                                return real:close()
+                            end,
+                            discard = function(_)
+                                return real:discard()
+                            end,
+                        }
+                    end
+                end
+                mare.store.open = wrap_open(orig_open)
+                mare.store.open_async = wrap_open(orig_open_async)
+                local ok, err = pcall(S.snapshot, S, { session_id = parent_info.session_id })
+                mare.store.open = orig_open
+                mare.store.open_async = orig_open_async
+                local att = captured_path and lib.attachments_dir(captured_path) or ""
+                results[#results + 1] = {
+                    mode = mode,
+                    ok = ok,
+                    err = tostring(err),
+                    captured = captured_path ~= nil,
+                    saw_att = saw_attachments_before_fail,
+                    jsonl_exists = captured_path ~= nil and mare.fs.stat(captured_path) ~= nil,
+                    att_exists = att ~= "" and mare.fs.stat(att) ~= nil,
+                    lock_exists = captured_path ~= nil and mare.fs.stat(captured_path .. ".lock") ~= nil,
+                }
+            end
+            return mare.json.encode(results)
+            "#,
+        )
+        .await;
+        let parsed: Value = serde_json::from_str(&report).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 3, "{parsed}");
+        for item in arr {
+            let mode = item["mode"].as_str().unwrap();
+            assert_eq!(item["ok"], false, "{mode} must fail: {item}");
+            assert_eq!(item["captured"], true, "{mode} must capture snapshot path: {item}");
+            assert_eq!(item["saw_att"], true, "{mode} must have staged attachments installed before fail: {item}");
+            assert_eq!(item["jsonl_exists"], false, "{mode} leaked .jsonl: {item}");
+            assert_eq!(item["att_exists"], false, "{mode} leaked .attachments/: {item}");
+            assert_eq!(item["lock_exists"], false, "{mode} leaked .jsonl.lock: {item}");
+        }
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_fork_attachment_snapshot_cancel_during_index_append_cleans_all_artifacts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .faux(json!([
+                { "text": "done" },
+                {
+                    "tool_calls": [{
+                        "name": "subagent",
+                        "arguments": { "prompt": "should-cancel-att-index", "type": "explore", "fork": 1, "wait": true }
+                    }]
+                },
+                { "text": "after-cancel" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let r = h
+            .prompt("IMAGE-CANCEL-SOURCE", json!({ "images": [{ "type": "image", "mime": "image/png", "data": image }] }))
+            .await
+            .unwrap();
+        assert!(r["error"].is_null(), "{r}");
+        exec(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            _G.ATT_CANCEL_ID = nil
+            _G.ATT_CANCEL_PATH = nil
+            _G.ATT_SAW_FILES_BEFORE_CANCEL = false
+            local orig_idx_append = mare.store.index_append
+            _G.RESTORE_ATT_CANCEL_HOOK = function()
+                mare.store.index_append = orig_idx_append
+            end
+            local parent_id = assert(S:info().session_id, "parent session_id required")
+            mare.store.index_append = function(entry)
+                if type(entry) == "table" and not entry.deleted and type(entry.session_id) == "string" and entry.session_id ~= parent_id then
+                    _G.ATT_CANCEL_ID = entry.session_id
+                    _G.ATT_CANCEL_PATH = entry.path
+                    local att = lib.attachments_dir(entry.path)
+                    _G.ATT_SAW_FILES_BEFORE_CANCEL = (mare.fs.stat(entry.path) ~= nil) and (mare.fs.stat(att) ~= nil)
+                    A:cancel()
+                end
+                return orig_idx_append(entry)
+            end
+            "#,
+        )
+        .await;
+        let _ = h.prompt("trigger attachment cancel during index_append", json!({})).await;
+        let (saw_before, snap_id, jsonl_exists, att_exists, lock_exists, index_rows): (
+            bool,
+            String,
+            bool,
+            bool,
+            bool,
+            usize,
+        ) = eval(
+            &h,
+            r#"
+            _G.RESTORE_ATT_CANCEL_HOOK()
+            local lib = require("mare_lib")
+            local snap_id = tostring(_G.ATT_CANCEL_ID or "")
+            local snap_path = tostring(_G.ATT_CANCEL_PATH or "")
+            local att_dir = snap_path ~= "" and lib.attachments_dir(snap_path) or ""
+            local rows = snap_id ~= "" and mare.store.index_read({ session_id = snap_id }) or {}
+            return _G.ATT_SAW_FILES_BEFORE_CANCEL == true,
+                snap_id,
+                snap_path ~= "" and mare.fs.stat(snap_path) ~= nil,
+                att_dir ~= "" and mare.fs.stat(att_dir) ~= nil,
+                snap_path ~= "" and mare.fs.stat(snap_path .. ".lock") ~= nil,
+                #rows
+            "#,
+        )
+        .await;
+        assert!(saw_before, "snapshot .jsonl and .attachments/ must exist when index_append starts");
+        assert!(!snap_id.is_empty());
+        assert!(!jsonl_exists, "cancelled attachment snapshot leaked .jsonl");
+        assert!(!att_exists, "cancelled attachment snapshot leaked .attachments/");
+        assert!(!lock_exists, "cancelled attachment snapshot leaked .jsonl.lock");
+        assert_eq!(index_rows, 0, "cancelled attachment snapshot leaked index row");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_fork_blocked_snapshot_cleanup_completes_after_coroutine_cancel() {
+    local(async {
+        let env = TestEnv::new().await;
+        let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        let r = h
+            .prompt("IMAGE-ASYNC-CANCEL", json!({ "images": [{ "type": "image", "mime": "image/png", "data": image }] }))
+            .await
+            .unwrap();
+        assert!(r["error"].is_null(), "{r}");
+
+        let report: String = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            local parent_id = assert(S:info().session_id, "parent session_id required")
+            local orig_idx_append = mare.store.index_append
+            local orig_delete = mare.store.delete
+
+            local idx_entered_tx, idx_entered_rx = mare.task.channel()
+            local idx_gate_tx, idx_gate_rx = mare.task.channel()
+            local del_entered_tx, del_entered_rx = mare.task.channel()
+            local del_gate_tx, del_gate_rx = mare.task.channel()
+            local del_done_tx, del_done_rx = mare.task.channel()
+
+            local snap_id = nil
+            local snap_path = nil
+            local saw_delete_blocked = false
+
+            mare.store.index_append = function(entry)
+                if type(entry) == "table" and not entry.deleted and type(entry.session_id) == "string" and entry.session_id ~= parent_id then
+                    snap_id = entry.session_id
+                    snap_path = entry.path
+                    idx_entered_tx:send(true)
+                    idx_gate_rx:recv()
+                end
+                return orig_idx_append(entry)
+            end
+
+            mare.store.delete = function(path)
+                if snap_path ~= nil and path == snap_path then
+                    del_entered_tx:send(true)
+                    del_gate_rx:recv()
+                    local ok, err = orig_delete(path)
+                    del_done_tx:send(ok == true)
+                    return ok, err
+                end
+                return orig_delete(path)
+            end
+
+            local snap_task = mare.task.spawn(function()
+                return S:snapshot({ session_id = parent_id })
+            end)
+
+            assert(idx_entered_rx:recv(), "snapshot did not reach index_append")
+            -- Abort the snapshot coroutine while suspended in index_append so `stage_guard.__close`
+            -- runs under coroutine close and hands off cleanup to the independent tracked task.
+            snap_task:abort()
+            pcall(snap_task.wait, snap_task)
+
+            assert(del_entered_rx:recv(), "independent cleanup task must enter mare.store.delete after coroutine abort")
+            saw_delete_blocked = mare.fs.stat(snap_path) ~= nil
+
+            del_gate_tx:send(true)
+            idx_gate_tx:send(true)
+            local deleted_ok = del_done_rx:recv()
+            -- Allow trailing index tombstone append in the tracked cleanup task to finish.
+            local deadline = mare.task.clock() + 3000
+            while mare.task.clock() < deadline do
+                local rows = mare.store.index_read({ session_id = snap_id })
+                if #rows == 0 and mare.fs.stat(snap_path) == nil then
+                    break
+                end
+                mare.task.sleep(10)
+            end
+
+            mare.store.index_append = orig_idx_append
+            mare.store.delete = orig_delete
+
+            local att_dir = lib.attachments_dir(snap_path)
+            local rows = mare.store.index_read({ session_id = snap_id })
+            return mare.json.encode({
+                saw_delete_blocked = saw_delete_blocked,
+                deleted_ok = deleted_ok == true,
+                jsonl_exists = mare.fs.stat(snap_path) ~= nil,
+                att_exists = mare.fs.stat(att_dir) ~= nil,
+                lock_exists = mare.fs.stat(snap_path .. ".lock") ~= nil,
+                index_rows = #rows,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let out: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(out["saw_delete_blocked"], true, "{out}");
+        assert_eq!(out["deleted_ok"], true, "{out}");
+        assert_eq!(out["jsonl_exists"], false, "leaked .jsonl: {out}");
+        assert_eq!(out["att_exists"], false, "leaked .attachments/: {out}");
+        assert_eq!(out["lock_exists"], false, "leaked .jsonl.lock: {out}");
+        assert_eq!(out["index_rows"], 0, "leaked index row: {out}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_fork_lock_refused_snapshot_cleanup_preserves_files_and_skips_tombstone() {
+    local(async {
+        let env = TestEnv::new().await;
+        let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([{ "text": "done" }])).build().await;
+        expose(&h);
+        let r = h
+            .prompt("IMAGE-LOCK-REFUSED", json!({ "images": [{ "type": "image", "mime": "image/png", "data": image }] }))
+            .await
+            .unwrap();
+        assert!(r["error"].is_null(), "{r}");
+
+        let report: String = eval(
+            &h,
+            r#"
+            local lib = require("mare_lib")
+            local parent_id = assert(S:info().session_id, "parent session_id required")
+            local orig_open = mare.store.open
+            local orig_open_async = mare.store.open_async
+            local orig_idx_append = mare.store.index_append
+            local orig_log = mare.log
+            local warn_logs = {}
+            mare.log = function(level, msg, ...)
+                if level == "warn" then
+                    warn_logs[#warn_logs + 1] = tostring(msg)
+                end
+                return orig_log(level, msg, ...)
+            end
+
+            -- Case A: Headered snapshot (`snapshot.file ~= nil`) fails at `f.close` while another
+            -- handle holds the session open -> `cleanup_committed_snapshot` must respect
+            -- `mare.store.delete` refusal, leave all files intact, and propagate the refusal.
+            local snap_path_a, held_a
+            local function wrap_open(open_fn)
+                return function(path, opts)
+                    local real = open_fn(path, opts)
+                    if type(opts) == "table" and opts.create_new then
+                        snap_path_a = path
+                        return {
+                            install_staged_attachments = function(_, stage)
+                                return real:install_staged_attachments(stage)
+                            end,
+                            append_batch = function(_, batch, aopts)
+                                return real:append_batch(batch, aopts)
+                            end,
+                            append = function(_, entry, aopts)
+                                return real:append(entry, aopts)
+                            end,
+                            close = function(_)
+                                real:close()
+                                held_a = orig_open(path, { existing = true, auxiliary = true })
+                                error("injected post-close failure", 0)
+                            end,
+                            discard = function(_)
+                                return real:discard()
+                            end,
+                        }
+                    end
+                    return real
+                end
+            end
+            mare.store.open = wrap_open(orig_open)
+            mare.store.open_async = wrap_open(orig_open_async)
+            local ok_a, err_a = pcall(S.snapshot, S, { session_id = parent_id })
+            mare.store.open = orig_open
+            mare.store.open_async = orig_open_async
+
+            local att_a = lib.attachments_dir(snap_path_a)
+            local a_jsonl = mare.fs.stat(snap_path_a) ~= nil
+            local a_att = mare.fs.stat(att_a) ~= nil
+            local a_lock = mare.fs.stat(snap_path_a .. ".lock") ~= nil
+            if held_a then
+                held_a:close()
+            end
+            local a_del_ok = mare.store.delete(snap_path_a)
+
+            -- Case B: Coroutine abort during `index_append` while another handle holds the
+            -- committed snapshot open -> cleanup refuses raw deletion, skips index tombstone,
+            -- and logs/propagates the refusal.
+            warn_logs = {}
+            local snap_id_b, snap_path_b, held_b
+            local orig_delete = mare.store.delete
+            local del_b_done_tx, del_b_done_rx = mare.task.channel()
+            local idx_entered_tx, idx_entered_rx = mare.task.channel()
+            local idx_gate_tx, idx_gate_rx = mare.task.channel()
+            mare.store.delete = function(path)
+                local ok, err = orig_delete(path)
+                if snap_path_b ~= nil and path == snap_path_b then
+                    del_b_done_tx:send({ ok = ok == true, err = tostring(err or "") })
+                end
+                return ok, err
+            end
+            mare.store.index_append = function(entry)
+                if type(entry) == "table" and not entry.deleted and type(entry.session_id) == "string" and entry.session_id ~= parent_id then
+                    snap_id_b = entry.session_id
+                    snap_path_b = entry.path
+                    local res = orig_idx_append(entry)
+                    held_b = orig_open(entry.path, { existing = true, auxiliary = true })
+                    idx_entered_tx:send(true)
+                    idx_gate_rx:recv()
+                    return res
+                end
+                return orig_idx_append(entry)
+            end
+            local snap_task = mare.task.spawn(function()
+                return S:snapshot({ session_id = parent_id })
+            end)
+            assert(idx_entered_rx:recv(), "snapshot did not reach index_append")
+            snap_task:abort()
+            pcall(snap_task.wait, snap_task)
+            idx_gate_tx:send(true)
+            local del_b_attempt = assert(del_b_done_rx:recv(), "Case B cleanup did not invoke mare.store.delete")
+            assert(del_b_attempt.ok == false, "Case B cleanup delete must be refused while snapshot is held open")
+            local deadline = mare.task.clock() + 3000
+            while mare.task.clock() < deadline and #warn_logs == 0 do
+                mare.task.sleep(10)
+            end
+            mare.store.delete = orig_delete
+            mare.store.index_append = orig_idx_append
+            mare.log = orig_log
+
+            local att_b = lib.attachments_dir(snap_path_b)
+            local b_jsonl = mare.fs.stat(snap_path_b) ~= nil
+            local b_att = mare.fs.stat(att_b) ~= nil
+            local b_lock = mare.fs.stat(snap_path_b .. ".lock") ~= nil
+            local rows_while_locked = mare.store.index_read({ session_id = snap_id_b })
+            if held_b then
+                held_b:close()
+            end
+            local b_del_ok = mare.store.delete(snap_path_b)
+            if b_del_ok then
+                mare.store.index_append({ session_id = snap_id_b, path = snap_path_b, deleted = true })
+            end
+
+            return mare.json.encode({
+                ok_a = ok_a,
+                err_a = tostring(type(err_a) == "table" and err_a.message or err_a),
+                a_jsonl = a_jsonl,
+                a_att = a_att,
+                a_lock = a_lock,
+                a_del_ok = a_del_ok == true,
+                b_jsonl = b_jsonl,
+                b_att = b_att,
+                b_lock = b_lock,
+                rows_while_locked = #rows_while_locked,
+                b_del_ok = b_del_ok == true,
+                warn_logs = warn_logs,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        let out: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(out["ok_a"], false, "{out}");
+        let err_a = out["err_a"].as_str().unwrap();
+        assert!(
+            err_a.contains("already open") || err_a.contains("session locked"),
+            "Case A refusal must propagate: {out}"
+        );
+        assert_eq!(out["a_jsonl"], true, "{out}");
+        assert_eq!(out["a_att"], true, "{out}");
+        assert_eq!(out["a_lock"], true, "{out}");
+        assert_eq!(out["a_del_ok"], true, "{out}");
+        assert_eq!(out["b_jsonl"], true, "Case B lock-refused .jsonl must NOT be raw-removed: {out}");
+        assert_eq!(out["b_att"], true, "Case B lock-refused .attachments/ must NOT be raw-removed: {out}");
+        assert_eq!(out["b_lock"], true, "Case B lock-refused .jsonl.lock must NOT be raw-removed: {out}");
+        assert_eq!(out["rows_while_locked"], 1, "Case B lock-refused snapshot must NOT be tombstoned: {out}");
+        assert_eq!(out["b_del_ok"], true, "{out}");
+        let warns = out["warn_logs"].as_array().unwrap();
+        assert!(
+            warns.iter().any(|w| {
+                let s = w.as_str().unwrap_or("");
+                s.contains("already open") || s.contains("session locked")
+            }),
+            "Case B async refusal must be logged cleanly: {out}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_tool_schema_and_execution_validate_effort_enum() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .all_builtins()
+            .faux(json!([
+                {
+                    "text": "",
+                    "tool_calls": [{
+                        "name": "subagent",
+                        "arguments": { "prompt": "hi", "effort": "turbo" }
+                    }]
+                },
+                { "text": "done" }
+            ]))
+            .build_exposed()
+            .await;
+
+        let schema_efforts: Vec<String> = eval(
+            &h,
+            r#"
+            local tools = C.cordis:get("tools")
+            local llm = C.cordis:get("llm")
+            local m = llm:current()
+            local defs = tools:definitions(m, { "subagent" })
+            for _, d in ipairs(defs) do
+                if d.name == "subagent" then
+                    local prop = d.parameters and d.parameters.properties and d.parameters.properties.effort
+                    return (prop and prop.enum) or {}
+                end
+            end
+            return {}
+        "#,
+        )
+        .await;
+        assert_eq!(
+            schema_efforts,
+            vec!["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+            "subagent effort schema must declare valid enum options"
+        );
+
+        let res = h.prompt("run with bad effort", json!({})).await.unwrap();
+        let tool_results: Vec<_> =
+            res["messages"].as_array().into_iter().flatten().filter(|m| m["role"] == "tool_result").collect();
+        assert_eq!(tool_results.len(), 1, "{res}");
+        assert_eq!(tool_results[0]["is_error"], true, "invalid effort must fail subagent tool call: {res}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_models_excludes_embedding_and_faux_models() {
+    local(async {
+        let server = MockServer::start().await;
+        server.route(
+            "/v1/models",
+            vec![Resp::status(
+                200,
+                json!({
+                    "data": [
+                        { "id": "qwen3-coder-chat", "object": "model", "type": "llm" },
+                        { "id": "text-embedding-nomic-embed-text-v1.5", "object": "model", "type": "embeddings" },
+                        { "id": "bge-m3-embed", "object": "model" }
+                    ]
+                })
+                .to_string(),
+            )],
+        );
+
+        let env = TestEnv::new().await;
+        let base_url = format!("{}/v1", server.base);
+        let h = env
+            .host()
+            .all_builtins()
+            .config(json!({
+                "model": "faux/echo",
+                "providers": {
+                    "lmstudio": { "base_url": base_url }
+                }
+            }))
+            .faux(json!([{ "text": "done" }]))
+            .build_exposed()
+            .await;
+
+        let disclosed: Vec<String> = eval(
+            &h,
+            r#"
+            local llm = C.cordis:get("llm")
+            llm:refresh_catalog("lmstudio", { force = true })
+            local seen = mare.json.array()
+            C.cordis:on("request/build", function(req, next)
+                for _, m in ipairs(req.messages or {}) do
+                    if m.context_disclosure and m.context_disclosure.namespace == "subagent.models" then
+                        seen[#seen + 1] = m.content[1].text
+                    end
+                end
+                return next()
+            end)
+            A:wait(A:prompt("list subagent models").turn_id)
+            return seen
+        "#,
+        )
+        .await;
+        assert_eq!(disclosed.len(), 1, "expected subagent.models disclosure: {disclosed:?}");
+        let msg = &disclosed[0];
+        assert!(msg.contains("lmstudio/qwen3-coder-chat"), "expected chat model: {msg}");
+        assert!(!msg.contains("nomic-embed"), "must exclude embedding model with type=embeddings: {msg}");
+        assert!(!msg.contains("bge-m3-embed"), "must exclude embedding model by id: {msg}");
+        assert!(!msg.contains("faux/"), "must exclude faux test provider: {msg}");
         h.shutdown().await;
     })
     .await;

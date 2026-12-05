@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::task::opt_token;
 use crate::sse::{self, Caps as SseCaps};
-use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+use mare_shared::lua::{json_to_lua, lua_to_json, reg, rt_err};
 
 #[path = "http_authorized.rs"]
 mod authorized;
@@ -271,38 +271,50 @@ impl reqwest::dns::Resolve for OfflineDnsResolver {
 }
 
 /// Every `mare.http` client starts here: user agent, connect timeout, the proxy variables
-/// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy) and a
-/// custom CA bundle.
-pub(crate) fn base_builder_with(env: &dyn Fn(&str) -> Option<String>) -> Result<reqwest::ClientBuilder, String> {
+/// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy), and a
+/// custom CA bundle / preconfigured rustls verifier.
+pub(crate) fn base_builder_with_extra_ca(
+    env: &dyn Fn(&str) -> Option<String>,
+    extra_ca: Vec<rustls::pki_types::CertificateDer<'static>>,
+) -> Result<reqwest::ClientBuilder, String> {
     crate::proxyenv::check_supported(env)?;
-    let mut b = reqwest::Client::builder()
+    let mut certs = custom_ca_ders(env)?;
+    certs.extend(extra_ca);
+    let has_custom = !certs.is_empty() || crate::cacerts::custom_ca_configured();
+    let mut tls = crate::cacerts::rustls_client_config(certs).map_err(|e| {
+        let mut msg = format!("could not set up the HTTP client: {e}");
+        if !has_custom {
+            msg.push_str(crate::cacerts::no_roots_hint());
+        }
+        msg
+    })?;
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(reqwest::Client::builder()
         .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(30))
         .dns_resolver(std::sync::Arc::new(OfflineDnsResolver))
-        .redirect(redirect_policy(Redirect::Follow, MAX_REDIRECTS));
-    for cert in custom_ca(env)? {
-        b = b.add_root_certificate(cert);
-    }
-    Ok(b)
+        .redirect(redirect_policy(Redirect::Follow, MAX_REDIRECTS))
+        .use_preconfigured_tls(tls))
+}
+
+pub(crate) fn base_builder_with(env: &dyn Fn(&str) -> Option<String>) -> Result<reqwest::ClientBuilder, String> {
+    base_builder_with_extra_ca(env, Vec::new())
 }
 
 pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    base_builder_with(&env)
+    base_builder_with(&crate::cacerts::process_env)
 }
 
 /// The custom CA certificates (`crate::cacerts`: `MARE_CA_CERTIFICATE`, else `SSL_CERT_FILE` +
-/// `SSL_CERT_DIR`) as reqwest roots, read through the same `env` as the proxy settings.
-fn custom_ca(env: &dyn Fn(&str) -> Option<String>) -> Result<Vec<reqwest::Certificate>, String> {
+/// `SSL_CERT_DIR`) as DER certificates, read through the same `env` as the proxy settings.
+fn custom_ca_ders(
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, String> {
     let loaded = crate::cacerts::load(env)?;
     for warning in &loaded.warnings {
         tracing::warn!("{warning}");
     }
-    loaded
-        .certs
-        .iter()
-        .map(|der| reqwest::Certificate::from_der(der.as_ref()).map_err(|e| format!("custom CA certificate: {e}")))
-        .collect()
+    Ok(loaded.certs)
 }
 
 /// Build a client with an error a user can act on: reqwest only says "builder error"; the cause
@@ -428,11 +440,11 @@ pub fn retry_after_ms(headers: &[(String, String)]) -> Option<u64> {
         && ms.is_finite()
         && ms >= 0.0
     {
-        return Some(ms as u64);
+        return Some(ms.ceil() as u64);
     }
     let v = get("retry-after")?;
     if let Ok(secs) = v.parse::<f64>() {
-        return (secs.is_finite() && secs >= 0.0).then_some((secs * 1000.0) as u64);
+        return (secs.is_finite() && secs >= 0.0).then_some((secs * 1000.0).ceil() as u64);
     }
     let when = jiff::fmt::rfc2822::parse(v).ok()?;
     let ms = when.timestamp().as_millisecond() - jiff::Timestamp::now().as_millisecond();
@@ -640,6 +652,28 @@ fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
     Ok(Parts { method, headers, body, timeout, header_timeout, fresh, route, redirect, max_redirects, block_private })
 }
 
+fn is_credential_header(lower_name: &str) -> bool {
+    matches!(lower_name, "authorization" | "cookie" | "proxy-authorization")
+}
+
+fn is_body_or_framing_header(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "content-encoding"
+            | "content-language"
+            | "content-length"
+            | "content-location"
+            | "content-md5"
+            | "content-range"
+            | "content-digest"
+            | "content-type"
+            | "digest"
+            | "expect"
+            | "trailer"
+            | "transfer-encoding"
+    )
+}
+
 fn builder(
     c: &reqwest::Client,
     p: &Parts,
@@ -650,9 +684,11 @@ fn builder(
 ) -> reqwest::RequestBuilder {
     let mut rb = c.request(method, url);
     for (k, v) in &p.headers {
-        if strip_credentials
-            && matches!(k.to_ascii_lowercase().as_str(), "authorization" | "cookie" | "proxy-authorization")
-        {
+        let lower = k.to_ascii_lowercase();
+        if strip_credentials && is_credential_header(&lower) {
+            continue;
+        }
+        if !body && is_body_or_framing_header(&lower) {
             continue;
         }
         rb = rb.header(k, v);
@@ -700,52 +736,39 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // inside a tool call with a restricted network, every hop is authorized and pinned by the
     // shared network layer; outside tool calls / with an open network the
     // request goes out as asked. The context is captured before the first await.
-    t.set(
-        "request",
-        lua.create_async_function(|lua, opts: Table| {
-            let barrier = crate::exec_gate::check_unpoisoned(&lua);
-            let authz = crate::exec_ctx::active(&lua);
-            async move {
-                barrier?;
-                request(lua, opts, authz?).await
-            }
-        })?,
-    )?;
-    t.set(
-        "listen_once",
-        lua.create_async_function(|lua, opts: Table| {
-            let pre = crate::exec_ctx::check(&lua, "network", "localhost");
-            async move {
-                pre?;
-                listen_once(lua, opts).await
-            }
-        })?,
-    )?;
+    reg::set_async_fn(lua, &t, "mare.http", "request", |lua, opts: Table| {
+        let barrier = crate::exec_gate::check_unpoisoned(&lua);
+        let authz = crate::exec_ctx::active(&lua);
+        async move {
+            barrier?;
+            request(lua, opts, authz?).await
+        }
+    })?;
+    reg::set_async_fn(lua, &t, "mare.http", "listen_once", |lua, opts: Table| {
+        let pre = crate::exec_ctx::check(&lua, "network", "localhost");
+        async move {
+            pre?;
+            listen_once(lua, opts).await
+        }
+    })?;
     // retry_after(headers) -> ms | nil: `retry-after-ms`, `Retry-After` seconds or HTTP date
-    t.set(
-        "retry_after",
-        lua.create_function(|_, h: Table| {
-            let pairs: Vec<(String, String)> = h.pairs::<String, String>().collect::<mlua::Result<_>>()?;
-            Ok(retry_after_ms(&pairs))
-        })?,
-    )?;
-    t.set(
-        "url_encode",
-        lua.create_function(|_, s: String| Ok(url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>()))?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.http", "retry_after", |_, h: Table| {
+        let pairs: Vec<(String, String)> = h.pairs::<String, String>().collect::<mlua::Result<_>>()?;
+        Ok(retry_after_ms(&pairs))
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.http", "url_encode", |_, s: String| {
+        Ok(url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>())
+    })?;
     // build_url(base, {k=v}) -> string
-    t.set(
-        "build_url",
-        lua.create_function(|_, (base, q): (String, Option<Table>)| {
-            let mut u = url::Url::parse(&base).map_err(rt_err)?;
-            if let Some(q) = q {
-                let mut pairs: Vec<(String, String)> = q.pairs::<String, String>().collect::<mlua::Result<_>>()?;
-                pairs.sort();
-                u.query_pairs_mut().extend_pairs(pairs);
-            }
-            Ok(u.to_string())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.http", "build_url", |_, (base, q): (String, Option<Table>)| {
+        let mut u = url::Url::parse(&base).map_err(rt_err)?;
+        if let Some(q) = q {
+            let mut pairs: Vec<(String, String)> = q.pairs::<String, String>().collect::<mlua::Result<_>>()?;
+            pairs.sort();
+            u.query_pairs_mut().extend_pairs(pairs);
+        }
+        Ok(u.to_string())
+    })?;
     crate::ws::install(lua, &t)?;
     crate::http_serve::install(lua, &t)?;
     mare.set("http", t)?;
@@ -756,4 +779,4 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 
 #[cfg(test)]
 #[path = "http_tests.rs"]
-mod tests;
+pub(crate) mod tests;

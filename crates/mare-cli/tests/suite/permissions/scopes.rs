@@ -85,9 +85,9 @@ async fn approved_scopes_are_reused_and_only_the_rest_is_asked() {
     .await
 }
 
-/// peer batch five item 3: a "this session" approval covers the exact command in the same
-/// directory with the same scope (Codex runtimes/shell.rs) — neither a wider nor a narrower one;
-/// a non-shell approval never approves other calls of that tool
+/// A "this session" approval covers the exact command in the same directory with the same scope
+/// — neither a wider nor a narrower one; a non-shell approval never approves other calls of that
+/// tool
 #[tokio::test]
 async fn session_approvals_cover_only_the_exact_command() {
     local(async {

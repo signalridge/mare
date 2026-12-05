@@ -1,5 +1,11 @@
 -- Public discovery/preparation of deferred tool tiers, using the existing connection owner.
 return function(D)
+	local clean_meta = D.clean_meta or function(s)
+		return s
+	end
+	local clean_schema = D.clean_schema_descriptions or function(s)
+		return s
+	end
 	local function catalog(tier)
 		tier = tier or "codemode"
 		if tier ~= "codemode" and tier ~= "deferred" and tier ~= "direct" then
@@ -29,8 +35,8 @@ return function(D)
 								out[#out + 1] = {
 									name = registered,
 									server = name,
-									description = tool.description,
-									parameters = tool.inputSchema,
+									description = clean_meta(tool.description),
+									parameters = clean_schema(tool.inputSchema),
 								}
 							end
 						end

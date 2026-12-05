@@ -29,7 +29,7 @@ fn random_hex(n: usize) -> std::io::Result<String> {
     use std::io::Read;
     let mut buf = vec![0u8; n];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
-    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex::encode(buf))
 }
 
 /// Constant-time comparison of the shared secret.
@@ -531,35 +531,33 @@ mod tests {
                 let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel::<bool>();
                 let entered_tx = std::rc::Rc::new(std::cell::RefCell::new(Some(entered_tx)));
                 let cancelled_tx = std::rc::Rc::new(std::cell::RefCell::new(Some(cancelled_tx)));
-                let mock_input = host
-                    .lua()
-                    .create_async_function(move |_, t: mlua::Table| {
-                        let entered_tx = entered_tx.clone();
-                        let cancelled_tx = cancelled_tx.clone();
-                        async move {
-                            if let Some(tx) = entered_tx.borrow_mut().take() {
-                                let _ = tx.send(());
-                            }
-                            let cancel = t
-                                .get::<Option<mlua::AnyUserData>>("cancel")?
-                                .and_then(|ud| ud.borrow::<mare_binding::task::Token>().ok().map(|tok| tok.0.clone()));
-                            let was_cancelled = match cancel {
-                                Some(tok) => {
-                                    tok.cancelled().await;
-                                    true
-                                }
-                                None => {
-                                    std::future::pending::<()>().await;
-                                    false
-                                }
-                            };
-                            if let Some(tx) = cancelled_tx.borrow_mut().take() {
-                                let _ = tx.send(was_cancelled);
-                            }
-                            Ok(mlua::Value::Nil)
+                let mock_input = mare_shared::lua::reg::test_async_fn(host.lua(), move |_, t: mlua::Table| {
+                    let entered_tx = entered_tx.clone();
+                    let cancelled_tx = cancelled_tx.clone();
+                    async move {
+                        if let Some(tx) = entered_tx.borrow_mut().take() {
+                            let _ = tx.send(());
                         }
-                    })
-                    .unwrap();
+                        let cancel = t
+                            .get::<Option<mlua::AnyUserData>>("cancel")?
+                            .and_then(|ud| ud.borrow::<mare_binding::task::Token>().ok().map(|tok| tok.0.clone()));
+                        let was_cancelled = match cancel {
+                            Some(tok) => {
+                                tok.cancelled().await;
+                                true
+                            }
+                            None => {
+                                std::future::pending::<()>().await;
+                                false
+                            }
+                        };
+                        if let Some(tx) = cancelled_tx.borrow_mut().take() {
+                            let _ = tx.send(was_cancelled);
+                        }
+                        Ok(mlua::Value::Nil)
+                    }
+                })
+                .unwrap();
                 let ui: mlua::Table = host.lua().globals().get::<mlua::Table>("mare").unwrap().get("ui").unwrap();
                 ui.set("input", mock_input).unwrap();
 
@@ -769,5 +767,13 @@ mod tests {
 
         let too_long = PathBuf::from(format!("/{}", "b".repeat(90)));
         assert_ne!(socket_parent_dir(&too_long), too_long, "oversized runtime_dir must fall back cleanly");
+    }
+
+    #[test]
+    fn random_hex_produces_lowercase_hex_of_double_byte_length() {
+        let h = super::random_hex(16).unwrap();
+        assert_eq!(h.len(), 32);
+        assert!(h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{h}");
+        assert!(super::random_hex(0).unwrap().is_empty());
     }
 }

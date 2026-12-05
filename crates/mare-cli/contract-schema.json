@@ -46,6 +46,10 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "client_id": {
+                "description": "Optional client-assigned correlation ID preserved from submission.",
+                "type": "string"
+              },
               "content": {
                 "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
                 "items": {
@@ -339,6 +343,10 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "client_id": {
+                "description": "Optional client-assigned correlation ID preserved from submission.",
+                "type": "string"
+              },
               "content": {
                 "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
                 "items": {
@@ -546,6 +554,9 @@
     "params": {
       "additionalProperties": false,
       "properties": {
+        "client_id": {
+          "type": "string"
+        },
         "expected_turn_id": {
           "type": "string"
         },
@@ -625,6 +636,9 @@
     "result": {
       "additionalProperties": false,
       "properties": {
+        "client_id": {
+          "type": "string"
+        },
         "duplicate": {
           "type": "boolean"
         },
@@ -723,6 +737,10 @@
     "result": {
       "additionalProperties": false,
       "properties": {
+        "client_id": {
+          "description": "Optional client-assigned correlation ID preserved from submission.",
+          "type": "string"
+        },
         "content": {
           "description": "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
           "items": {
@@ -1153,7 +1171,7 @@
     }
   },
   "cells.start": {
-    "description": "Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.",
+    "description": "Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Inside a cell, `parallel(calls, opts)` takes an array of `{ name = \"<tool name>\", arguments = { ... } }` objects (not Lua callbacks), with optional `{ settled = true }`. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -1617,7 +1635,7 @@
       "additionalProperties": false,
       "properties": {
         "input": {
-          "additionalProperties": true,
+          "additionalProperties": false,
           "properties": {
             "content": {
               "items": {
@@ -1651,8 +1669,76 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "delivery": {
+              "enum": [
+                "auto",
+                "prompt",
+                "steer",
+                "follow_up"
+              ],
+              "type": "string"
+            },
+            "draft_id": {
+              "type": "string"
+            },
+            "draft_text": {
+              "type": "string"
+            },
+            "image_markers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "offset": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text",
+                  "offset"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "images": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "data": {
+                    "type": "string"
+                  },
+                  "mime": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "image"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "mime",
+                  "data"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "input_context": {
+              "description": "Opaque caller-supplied JSON metadata preserved for the command."
             }
           },
+          "title": "mare.CommandInput",
           "type": "object"
         },
         "line": {
@@ -1872,7 +1958,7 @@
     }
   },
   "fs.watch": {
-    "description": "Watch a workspace path for policy-filtered filesystem changes (emits `fs/changed`; release via `registrations.release`).",
+    "description": "Watch a workspace path for policy-filtered filesystem changes (returns `(dispose, registration_id)` in Lua or `{ registration_id }` over RPC; providers receive `mare.RegistrationContext` with `id`, `on_abort` sync/async cleanup, and `on_commit` hooks; initial events flush only after registration commit and RPC reply queuing, and release runs via `dispose()` or `registrations.release`).",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -2841,6 +2927,10 @@
               "max_output_default": {
                 "type": "boolean"
               },
+              "max_request_body_bytes": {
+                "minimum": 1,
+                "type": "integer"
+              },
               "model_id": {
                 "minLength": 1,
                 "type": "string"
@@ -2954,6 +3044,9 @@
         "also_global": {
           "type": "boolean"
         },
+        "correlation_id": {
+          "type": "string"
+        },
         "effort": {
           "type": "string"
         },
@@ -2961,6 +3054,9 @@
           "type": "boolean"
         },
         "scope_name": {
+          "type": "string"
+        },
+        "source": {
           "type": "string"
         },
         "target": {
@@ -2994,11 +3090,17 @@
     "params": {
       "additionalProperties": false,
       "properties": {
+        "correlation_id": {
+          "type": "string"
+        },
         "ref": {
           "type": "string"
         },
         "save": {
           "type": "boolean"
+        },
+        "source": {
+          "type": "string"
         },
         "target": {
           "enum": [
@@ -4386,6 +4488,9 @@
                   "web": {
                     "additionalProperties": false,
                     "properties": {
+                      "build_manifest": {
+                        "type": "string"
+                      },
                       "dir": {
                         "type": "string"
                       },
@@ -4394,6 +4499,83 @@
                       },
                       "index": {
                         "type": "string"
+                      },
+                      "panels": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "entry": {
+                              "type": "string"
+                            },
+                            "icon": {
+                              "type": "string"
+                            },
+                            "order": {
+                              "type": "integer"
+                            },
+                            "panel_id": {
+                              "type": "string"
+                            },
+                            "requires_remote_admin": {
+                              "type": "boolean"
+                            },
+                            "requires_services": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "capabilities": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "methods": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "optional_methods": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "service": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "service"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "scope": {
+                              "enum": [
+                                "session",
+                                "host"
+                              ],
+                              "type": "string"
+                            },
+                            "slot": {
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "panel_id",
+                            "title",
+                            "slot",
+                            "entry"
+                          ],
+                          "title": "mare.PanelSpecV1",
+                          "type": "object"
+                        },
+                        "type": "array"
                       },
                       "prefix": {
                         "type": "string"
@@ -4834,6 +5016,9 @@
         "expected_epoch": {
           "type": "string"
         },
+        "if_unused": {
+          "type": "boolean"
+        },
         "session_id": {
           "type": "string"
         }
@@ -4845,7 +5030,17 @@
     },
     "result": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        },
+        "reason": {
+          "enum": [
+            "in_use"
+          ],
+          "type": "string"
+        }
+      },
       "type": "object"
     }
   },
@@ -7042,6 +7237,9 @@
         "cwd": {
           "type": "string"
         },
+        "last_action": {
+          "type": "string"
+        },
         "message": {
           "type": "string"
         },
@@ -7079,6 +7277,12 @@
             "blocked"
           ],
           "type": "string"
+        },
+        "tokens": {
+          "type": "integer"
+        },
+        "tool_count": {
+          "type": "integer"
         }
       },
       "required": [
@@ -7201,12 +7405,121 @@
         },
         "task": {
           "type": "string"
+        },
+        "type": {
+          "type": "string"
         }
       },
       "required": [
         "subagent_id",
         "status",
         "started_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "subagent.get_transcript": {
+    "description": "Read a snapshot of a live or finished subagent's transcript (including ephemeral non-persisted children).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "subagent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "subagent_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "active_items": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "active_turn": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "data": {},
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        },
+        "has_session_file": {
+          "description": "Whether this child persists a JSONL transcript file on disk.",
+          "type": "boolean"
+        },
+        "live": {
+          "description": "True while the child host is actively running and attached.",
+          "type": "boolean"
+        },
+        "messages": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "queue": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_epoch": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ],
+          "type": "string"
+        },
+        "status_info": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subagent_id",
+        "live",
+        "status",
+        "has_session_file"
       ],
       "type": "object"
     }
@@ -7298,6 +7611,9 @@
                 "type": "string"
               },
               "task": {
+                "type": "string"
+              },
+              "type": {
                 "type": "string"
               }
             },
@@ -7577,6 +7893,7 @@
         "prompt",
         "session_id"
       ],
+      "title": "mare.SubagentStartParams",
       "type": "object"
     },
     "result": {
@@ -7638,6 +7955,9 @@
           "type": "string"
         },
         "task": {
+          "type": "string"
+        },
+        "type": {
           "type": "string"
         }
       },
@@ -7727,6 +8047,10 @@
         "error_kind": {
           "type": "string"
         },
+        "final_status": {
+          "additionalProperties": true,
+          "type": "object"
+        },
         "messages": {
           "items": {
             "type": "object"
@@ -7767,6 +8091,264 @@
         "subagent_id",
         "status",
         "timed_out"
+      ],
+      "type": "object"
+    }
+  },
+  "tasks.get": {
+    "description": "Get a task by task_id in the current session.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "ended_at_ms": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "subagent",
+            "workflow"
+          ],
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "last_action": {
+          "type": "string"
+        },
+        "meta": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "metrics": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "parent_id": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "started_at_ms": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ],
+          "type": "string"
+        },
+        "subagent_id": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Unique task identifier in this session.",
+          "type": "string"
+        },
+        "tokens": {
+          "type": "integer"
+        },
+        "tool_count": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string"
+        },
+        "waiting": {
+          "type": "boolean"
+        },
+        "waiting_reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "kind",
+        "label",
+        "status",
+        "started_at_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "tasks.list": {
+    "description": "List tasks in the current session.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "include_finished": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "subagent",
+            "workflow"
+          ],
+          "type": "string"
+        },
+        "parent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "ended_at_ms": {
+                "type": "integer"
+              },
+              "error": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "subagent",
+                  "workflow"
+                ],
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "last_action": {
+                "type": "string"
+              },
+              "meta": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "metrics": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "parent_id": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "integer"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "started_at_ms": {
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              "subagent_id": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Unique task identifier in this session.",
+                "type": "string"
+              },
+              "tokens": {
+                "type": "integer"
+              },
+              "tool_count": {
+                "type": "integer"
+              },
+              "type": {
+                "type": "string"
+              },
+              "waiting": {
+                "type": "boolean"
+              },
+              "waiting_reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_id",
+              "kind",
+              "label",
+              "status",
+              "started_at_ms"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
       ],
       "type": "object"
     }
@@ -9282,6 +9864,45 @@
       "type": "object"
     }
   },
+  "ui.claim_draft": {
+    "description": "Claim ownership of a submitted editor draft before dispatching asynchronous work. Unclaimed offers expire immediately when `input/submit` dispatch returns or is cancelled; claims require matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC) and return `{ claimed = false }` if expired, already claimed, or mismatched.",
+    "params": {
+      "additionalProperties": false,
+      "description": "Transition an `Offered` draft to `Claimed` within the live `(session_id, session_epoch)`. Unclaimed offers expire as soon as `input/submit` dispatch completes or cancels; mismatched `expected_epoch` raises `stale_session`.",
+      "properties": {
+        "draft_id": {
+          "description": "Opaque draft offer identifier emitted on `input/submit` when a shared draft was consumed.",
+          "title": "mare.DraftId",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "claimed": {
+          "description": "True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "claimed"
+      ],
+      "type": "object"
+    },
+    "admin": true
+  },
   "ui.delete_keymap": {
     "description": "Delete the topmost runtime keymap binding of a key sequence in a context.",
     "params": {
@@ -10026,9 +10647,10 @@
     }
   },
   "ui.send_editor": {
-    "description": "Submit the current editor buffer (or override text) to the session's agent lane.",
+    "description": "Submit the current editor buffer (or override text) to the session's agent lane. In RPC mode, consuming a shared draft records a session-and-epoch-scoped offer (`draft_id` on `input/submit`) that expires immediately when dispatch finishes or is cancelled unless claimed; in local fallback, `restore_local_draft` prepends a consumed draft back on dispatch/submission failure.",
     "params": {
       "additionalProperties": false,
+      "description": "Submit the current editor buffer (or override text). Consuming a shared RPC draft emits `draft_id` on `input/submit`; unclaimed offers expire when `input/submit` dispatch returns or is cancelled.",
       "properties": {
         "attachments": {
           "items": {
@@ -10196,6 +10818,54 @@
         "registration_id"
       ],
       "additionalProperties": false
+    },
+    "admin": true
+  },
+  "ui.settle_draft": {
+    "description": "Restore or discard a claimed editor draft once its submission settles. Scoped to matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC); single-use settlement returns `{ settled = false }` on duplicates, unclaimed/expired offers, or session/epoch mismatches, while `action = \"restore\"` fails with `busy` (retaining the claim) when an external editor lock is held and local `restore_local_draft` handles non-RPC fallback recovery.",
+    "params": {
+      "additionalProperties": false,
+      "description": "Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicate calls or expired/unclaimed/mismatched-session drafts return `{ settled = false }`; `action = \"restore\"` fails with `busy` while an external editor lock (`ui.set_external_editor`) is held without consuming the claim, and local non-RPC `restore_local_draft` restores consumed local drafts on failure/`not_sent`.",
+      "properties": {
+        "action": {
+          "description": "`\"restore\"` prepends the saved draft back into the editor (fails with `busy` keeping the claim intact if an external editor lock is held); `\"discard\"` releases the claim.",
+          "enum": [
+            "restore",
+            "discard"
+          ],
+          "type": "string"
+        },
+        "draft_id": {
+          "description": "Claimed draft identifier returned on `input/submit` and claimed via `ui.claim_draft`.",
+          "title": "mare.DraftId",
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "action",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "settled": {
+          "description": "True when a `Claimed` draft was settled; false on duplicate settlement, unclaimed/expired offers, or session/epoch mismatch.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "settled"
+      ],
+      "type": "object"
     },
     "admin": true
   },
@@ -10850,10 +11520,38 @@
           "items": {
             "additionalProperties": false,
             "properties": {
+              "asset_epoch": {
+                "type": "string"
+              },
               "asset_id": {
                 "type": "string"
               },
+              "branch": {
+                "type": "string"
+              },
+              "commit": {
+                "type": "string"
+              },
+              "content_hash": {
+                "type": "string"
+              },
+              "content_hash_status": {
+                "enum": [
+                  "matched",
+                  "mismatch",
+                  "skipped",
+                  "absent"
+                ],
+                "type": "string"
+              },
               "dir": {
+                "description": "Safe logical/relative asset directory label (physical host path is not exposed).",
+                "type": "string"
+              },
+              "dirty": {
+                "type": "boolean"
+              },
+              "dist_digest": {
                 "type": "string"
               },
               "fallback": {
@@ -10862,18 +11560,209 @@
               "index": {
                 "type": "string"
               },
+              "local": {
+                "type": "boolean"
+              },
+              "locked_commit": {
+                "type": "string"
+              },
               "plugin": {
                 "type": "string"
               },
               "prefix": {
                 "type": "string"
+              },
+              "provenance_status": {
+                "enum": [
+                  "release_verified",
+                  "commit_pin",
+                  "local_dev",
+                  "unverified",
+                  "mismatch"
+                ],
+                "type": "string"
+              },
+              "release_tag": {
+                "type": "string"
+              },
+              "source_commit": {
+                "type": "string"
               }
             },
             "required": [
               "asset_id",
+              "asset_epoch",
               "prefix",
-              "dir"
+              "dir",
+              "content_hash_status",
+              "provenance_status"
             ],
+            "title": "mare.WebAssetInfo",
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "webserver.list_panels": {
+    "description": "Registered declarative and runtime web panels with capability gating (fails with `unknown_session` when an unknown session_id is supplied).",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "asset_epoch": {
+                "type": "string"
+              },
+              "dist_digest": {
+                "type": "string"
+              },
+              "entry": {
+                "type": "string"
+              },
+              "entry_url": {
+                "type": "string"
+              },
+              "icon": {
+                "type": "string"
+              },
+              "methods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "order": {
+                "type": "integer"
+              },
+              "panel_id": {
+                "type": "string"
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "provenance": {
+                "additionalProperties": false,
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "commit": {
+                    "type": "string"
+                  },
+                  "dirty": {
+                    "type": "boolean"
+                  },
+                  "local": {
+                    "type": "boolean"
+                  },
+                  "locked_commit": {
+                    "type": "string"
+                  },
+                  "release_tag": {
+                    "type": "string"
+                  },
+                  "source_commit": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "Verified provenance state: release_verified | commit_pin | local_dev | unverified | mismatch",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "title": "mare.WebProvenanceInfo",
+                "type": "object"
+              },
+              "ready": {
+                "type": "boolean"
+              },
+              "requires_remote_admin": {
+                "type": "boolean"
+              },
+              "requires_services": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "capabilities": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "methods": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "optional_methods": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "service"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "scope": {
+                "enum": [
+                  "session",
+                  "host"
+                ],
+                "type": "string"
+              },
+              "slot": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "unavailable_reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "panel_id",
+              "plugin",
+              "title",
+              "slot",
+              "entry",
+              "entry_url",
+              "scope",
+              "requires_services",
+              "methods",
+              "requires_remote_admin",
+              "order",
+              "ready"
+            ],
+            "title": "mare.WebPanelInfo",
             "type": "object"
           },
           "type": "array"
@@ -10951,6 +11840,96 @@
       "required": [
         "dir"
       ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    },
+    "admin": true
+  },
+  "webserver.register_panel": {
+    "description": "Register a runtime web panel on the host webserver backed by the caller's web assets.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "panel_id": {
+          "type": "string"
+        },
+        "requires_remote_admin": {
+          "type": "boolean"
+        },
+        "requires_services": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "capabilities": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "methods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "optional_methods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "service": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "service"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "enum": [
+            "session",
+            "host"
+          ],
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "panel_id",
+        "title",
+        "slot",
+        "entry"
+      ],
+      "title": "mare.PanelSpecV1",
       "type": "object"
     },
     "result": {

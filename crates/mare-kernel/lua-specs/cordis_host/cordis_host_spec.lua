@@ -179,4 +179,55 @@ describe("cordis host on mare.task", function()
 		expect.eq(finished, { 1, 3, 2 })
 		expect.eq(fiber.state, FiberState.DISPOSED)
 	end)
+
+	it("returns a callable and awaitable disposer table from ctx:effect", function()
+		local sync_cleanups = 0
+		local async_cleanups = 0
+		local setup_done = false
+		local sync_disposer, async_disposer
+
+		local fiber = cordis.await(root:use(function(ctx)
+			sync_disposer = ctx:effect(function()
+				return function()
+					sync_cleanups = sync_cleanups + 1
+				end
+			end, "sync disposer")
+
+			async_disposer = ctx:effect(cordis.asyncIter(function(yield)
+				mare.task.sleep(5)
+				setup_done = true
+				yield(function()
+					mare.task.sleep(5)
+					async_cleanups = async_cleanups + 1
+				end)
+			end), "async disposer")
+		end))
+
+		-- Runtime disposer is a callable table, not a plain function.
+		expect.eq(type(sync_disposer), "table")
+		expect.eq(type(async_disposer), "table")
+
+		-- Direct invocation runs cleanup idempotently.
+		sync_disposer()
+		sync_disposer()
+		expect.eq(sync_cleanups, 1)
+
+		-- `:await()` waits for setup to finish and resolves to a plain cleanup function.
+		local release = async_disposer:await()
+		expect.eq(setup_done, true)
+		expect.eq(type(release), "function")
+
+		local disposing = release()
+		if cordis.future.isThenable(disposing) then
+			disposing:await()
+		end
+		-- Subsequent calls to the disposer table remain idempotent no-ops.
+		local second = async_disposer()
+		if cordis.future.isThenable(second) then
+			second:await()
+		end
+		expect.eq(async_cleanups, 1)
+
+		cordis.await(fiber:dispose())
+	end)
 end)

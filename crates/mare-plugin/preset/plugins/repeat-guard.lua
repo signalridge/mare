@@ -3,6 +3,27 @@
 -- model at the configured thresholds (default 3, 5, 8). It never refuses or rewrites a call.
 -- A user message (new prompt or steer) resets the chain — repetition across it is not a loop.
 -- Calls of tools outside `include` / inside `exclude` are transparent (neither count nor reset).
+-- Successful bounded wait/poll calls (`subagent_wait`, `job_output`) reset the chain without
+-- counting so polling an active background task does not trigger false-positive warnings.
+
+local WAIT_POLL_TOOLS = {
+	subagent_wait = true,
+	job_output = true,
+}
+
+local function is_progressing_wait(call)
+	if call.result_status ~= nil and call.result_status ~= "success" then
+		return false
+	end
+	if call.status ~= nil and call.status ~= "completed" then
+		return false
+	end
+	local meta = type(call.result) == "table" and call.result or nil
+	if not meta or meta.is_error or meta.cancelled then
+		return false
+	end
+	return meta.wait_progress == true
+end
 
 -- Reminder strings
 local GENTLE = "You are repeating the exact same tool call with identical arguments. "
@@ -107,6 +128,10 @@ return {
 			local item = ev and ev.item
 			local call = item and item.type == "tool_call" and item or nil
 			if not call or type(call.name) ~= "string" or not tracked(call.name) then
+				return
+			end
+			if WAIT_POLL_TOOLS[call.name] and is_progressing_wait(call) then
+				reset()
 				return
 			end
 			-- canonical arguments: Lua→JSON sorts object keys, so key order never matters

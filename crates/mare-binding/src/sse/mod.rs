@@ -1,9 +1,6 @@
 //! Incremental `text/event-stream` decoder (WHATWG HTML, "Interpreting an event stream").
 //!
-//! The decoder core (`parser`, `parser/scan.rs`, `parser/data.rs`) and the stream adapter
-//! ([`Blocks`]) are ported from sse-stream 0.3.0 (MIT OR Apache-2.0):
-//! one linear memchr scan over each newly arrived chunk, data values appended straight into the
-//! data buffer, at most 64 KiB of scratch capacity kept after an event. mare adds:
+//! Backed by `sse-stream` 0.3 (`SseByteStream` and `Sse`). On top of the upstream decoder, mare adds:
 //! - caps on one line and on the bytes one event accumulates ([`Caps`], 16 MiB each by default):
 //!   upstream's 64 KiB only bounds retained scratch space, not an event in flight, and the idle
 //!   watchdog can't end a stream whose endless line keeps sending bytes;
@@ -15,10 +12,11 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use bytes::{Buf, Bytes};
+use futures_util::stream::FusedStream;
 use futures_util::{Stream, TryStream};
+pub use sse_stream::Sse;
 
-mod parser;
-use parser::Parser;
+const BOM_HEADER: &[u8] = b"\xEF\xBB\xBF";
 
 #[cfg(test)]
 thread_local! {
@@ -34,40 +32,6 @@ fn note_scanned(n: usize) {
     SCANNED.with(|c| c.set(c.get() + n as u64));
     #[cfg(not(test))]
     let _ = n;
-}
-
-/// A raw SSE event block as the parser returns it: fields are not inherited from earlier blocks
-/// and metadata-only blocks are returned too (sse-stream `Sse`).
-#[derive(Default, Debug, PartialEq, Eq, Hash, Clone)]
-pub struct Sse {
-    /// explicit event type
-    pub event: Option<String>,
-    /// data lines joined with LF; `None` and an empty data field are distinct
-    pub data: Option<String>,
-    /// explicit id (a value containing NUL is ignored)
-    pub id: Option<String>,
-    /// explicit reconnection delay, in milliseconds (ASCII digits only)
-    pub retry: Option<u64>,
-}
-
-#[cfg(test)]
-impl Sse {
-    fn event(mut self, event: impl Into<String>) -> Self {
-        self.event = Some(event.into());
-        self
-    }
-    fn data(mut self, data: impl Into<String>) -> Self {
-        self.data = Some(data.into());
-        self
-    }
-    fn id(mut self, id: impl Into<String>) -> Self {
-        self.id = Some(id.into());
-        self
-    }
-    fn retry(mut self, retry: u64) -> Self {
-        self.retry = Some(retry);
-        self
-    }
 }
 
 /// A terminal decoding error: after it the stream ends.
@@ -102,6 +66,22 @@ impl std::error::Error for Error {
     }
 }
 
+impl From<sse_stream::Error> for Error {
+    fn from(err: sse_stream::Error) -> Self {
+        match err {
+            sse_stream::Error::Body(e) => match e.downcast::<PreScanError>() {
+                Ok(pre) => match *pre {
+                    PreScanError::Body(inner) => Self::Body(inner),
+                    PreScanError::Cap(cap) => cap,
+                },
+                Err(other) => Self::Body(other),
+            },
+            sse_stream::Error::Utf8Parse(e) => Self::Utf8Parse(e),
+            other => Self::Body(Box::new(other)),
+        }
+    }
+}
+
 /// Size caps (mare).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
@@ -119,8 +99,8 @@ impl Default for Caps {
     }
 }
 
-/// Counts line and event sizes ahead of the parser, with the same line endings (CR, LF, CRLF,
-/// also split across chunks); linear in the input.
+/// Counts line and event sizes and notifies `on_comment` ahead of `sse_stream::SseByteStream`,
+/// with the same line endings (CR, LF, CRLF, also split across chunks); linear in the input.
 #[derive(Default)]
 struct CapCounter {
     caps: Caps,
@@ -128,18 +108,50 @@ struct CapCounter {
     event: usize,
     after_cr: bool,
     comment: bool,
+    bom_len: u8,
+    bom_done: bool,
 }
 
 impl CapCounter {
     /// `Err((offset, error))`: the bytes before `offset` are within the caps.
-    fn scan(&mut self, b: &[u8]) -> Result<(), (usize, Error)> {
+    fn scan(&mut self, b: &[u8], on_comment: &mut dyn FnMut(&[u8])) -> Result<(), (usize, Error)> {
         let mut pos = 0;
+        if !self.bom_done {
+            while pos < b.len() && (self.bom_len as usize) < BOM_HEADER.len() {
+                if b[pos] == BOM_HEADER[self.bom_len as usize] {
+                    self.bom_len += 1;
+                    pos += 1;
+                } else {
+                    let matched = self.bom_len as usize;
+                    self.bom_done = true;
+                    if matched > 0 {
+                        if self.line + matched > self.caps.line {
+                            return Err((0, Error::LineTooLong(self.caps.line)));
+                        }
+                        if self.event + matched > self.caps.event {
+                            return Err((0, Error::EventTooLarge(self.caps.event)));
+                        }
+                        self.line += matched;
+                        self.event += matched;
+                        self.comment = false;
+                    }
+                    break;
+                }
+            }
+            if (self.bom_len as usize) == BOM_HEADER.len() {
+                self.bom_done = true;
+            }
+            if !self.bom_done {
+                return Ok(());
+            }
+        }
         while pos < b.len() {
             if std::mem::take(&mut self.after_cr) && b[pos] == b'\n' {
                 pos += 1;
                 continue;
             }
-            if self.line == 0 {
+            let at_line_start = self.line == 0;
+            if at_line_start {
                 self.comment = b[pos] == b':';
             }
             note_scanned(b.len() - pos);
@@ -156,7 +168,9 @@ impl CapCounter {
             }
             self.line += n;
             let Some(i) = end else { break };
-            if self.line == 0 {
+            if self.comment {
+                on_comment(if at_line_start { &b[pos + 1..pos + i] } else { b"" });
+            } else if self.line == 0 {
                 self.event = 0; // a blank line ends the event
             }
             self.line = 0;
@@ -170,36 +184,96 @@ impl CapCounter {
 /// Called with each comment line's text (heartbeats feed the idle watchdog).
 pub type OnComment = Box<dyn FnMut(&[u8]) + Send>;
 
-/// Raw SSE blocks decoded from a stream of byte buffers (sse-stream `SseByteStream`, plus the
-/// caps and the comment callback). Input buffers may hold several events or pieces of one. A
-/// decoding error (events completed before it come first) or a body error is returned once,
-/// then the stream ends; EOF discards an unfinished final block.
-pub struct Blocks<S> {
-    stream: S,
-    pending_input: Option<Bytes>,
-    parser: Parser,
-    caps: CapCounter,
-    /// an over-cap error, returned once the input before it is parsed
-    over_cap: Option<Error>,
-    on_comment: OnComment,
-    finished: bool,
+#[derive(Debug)]
+enum PreScanError {
+    Body(Box<dyn std::error::Error + Send + Sync>),
+    Cap(Error),
 }
 
-impl<S> Blocks<S> {
-    pub fn new(stream: S, caps: Caps, on_comment: OnComment) -> Self {
-        Self {
-            stream,
-            pending_input: None,
-            parser: Parser::default(),
-            caps: CapCounter { caps, ..Default::default() },
-            over_cap: None,
-            on_comment,
-            finished: false,
+impl std::fmt::Display for PreScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Body(e) => std::fmt::Display::fmt(e, f),
+            Self::Cap(e) => std::fmt::Display::fmt(e, f),
         }
+    }
+}
+
+impl std::error::Error for PreScanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Body(e) => Some(&**e),
+            Self::Cap(e) => Some(e),
+        }
+    }
+}
+
+struct PreScanStream<S> {
+    stream: S,
+    caps: CapCounter,
+    /// An over-cap error, returned once the input prefix before it has been parsed.
+    over_cap: Option<Error>,
+    on_comment: OnComment,
+}
+
+impl<S> Stream for PreScanStream<S>
+where
+    S: TryStream + Unpin,
+    S::Ok: Buf,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    type Item = Result<Bytes, PreScanError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        if let Some(err) = this.over_cap.take() {
+            return Poll::Ready(Some(Err(PreScanError::Cap(err))));
+        }
+        match ready!(Pin::new(&mut this.stream).try_poll_next(cx)) {
+            Some(Ok(mut data)) => {
+                // One contiguous buffer (zero-copy for `Bytes`), so the caps can look ahead.
+                let mut data = data.copy_to_bytes(data.remaining());
+                if let Err((at, err)) = this.caps.scan(&data, &mut *this.on_comment) {
+                    if at == 0 {
+                        return Poll::Ready(Some(Err(PreScanError::Cap(err))));
+                    }
+                    data.truncate(at);
+                    this.over_cap = Some(err);
+                }
+                Poll::Ready(Some(Ok(data)))
+            }
+            Some(Err(err)) => Poll::Ready(Some(Err(PreScanError::Body(Box::new(err))))),
+            None => Poll::Ready(None),
+        }
+    }
+}
+
+/// Raw SSE blocks decoded from a stream of byte buffers (`sse_stream::SseByteStream` plus mare's
+/// caps and comment callback). Input buffers may hold several events or pieces of one. A decoding
+/// error (events completed before it come first) or a body error is returned once, then the stream
+/// ends; EOF discards an unfinished final block.
+pub struct Blocks<S>
+where
+    S: TryStream + Unpin,
+    S::Ok: Buf,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    inner: sse_stream::SseByteStream<PreScanStream<S>>,
+}
+
+impl<S> Blocks<S>
+where
+    S: TryStream + Unpin,
+    S::Ok: Buf,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    pub fn new(stream: S, caps: Caps, on_comment: OnComment) -> Self {
+        let pre = PreScanStream { stream, caps: CapCounter { caps, ..Default::default() }, over_cap: None, on_comment };
+        Self { inner: sse_stream::SseByteStream::new(pre) }
     }
 
     pub fn is_terminated(&self) -> bool {
-        self.finished
+        self.inner.is_terminated()
     }
 }
 
@@ -212,44 +286,11 @@ where
     type Item = Result<Sse, Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = &mut *self;
-        if this.finished {
-            return Poll::Ready(None);
+        match ready!(Pin::new(&mut self.inner).poll_next(cx)) {
+            None => Poll::Ready(None),
+            Some(Ok(event)) => Poll::Ready(Some(Ok(event))),
+            Some(Err(err)) => Poll::Ready(Some(Err(err.into()))),
         }
-        let error = loop {
-            if let Some(data) = this.pending_input.as_mut() {
-                match this.parser.parse_buf(data, &mut *this.on_comment) {
-                    Ok(Some(event)) => {
-                        if !data.has_remaining() {
-                            this.pending_input = None;
-                        }
-                        return Poll::Ready(Some(Ok(event)));
-                    }
-                    Ok(None) => this.pending_input = None,
-                    Err(error) => break Some(error),
-                }
-            }
-            if let Some(error) = this.over_cap.take() {
-                break Some(error);
-            }
-            match ready!(Pin::new(&mut this.stream).try_poll_next(cx)) {
-                Some(Ok(mut data)) => {
-                    // one contiguous buffer (zero-copy for `Bytes`), so the caps can look ahead
-                    let mut data = data.copy_to_bytes(data.remaining());
-                    if let Err((at, error)) = this.caps.scan(&data) {
-                        data.truncate(at);
-                        this.over_cap = Some(error);
-                    }
-                    this.pending_input = Some(data);
-                }
-                Some(Err(error)) => break Some(Error::Body(Box::new(error))),
-                None => break None,
-            }
-        };
-        this.finished = true;
-        this.pending_input = None;
-        this.parser = Parser::default();
-        Poll::Ready(error.map(Err))
     }
 }
 

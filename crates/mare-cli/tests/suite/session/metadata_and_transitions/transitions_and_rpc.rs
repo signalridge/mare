@@ -146,12 +146,11 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
         global(
             &h,
             "SIGNAL_SETTLED",
-            h.lua()
-                .create_function(move |_, ()| {
-                    settled_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                settled_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         exec(
             &h,
@@ -174,13 +173,13 @@ async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
                 side_effect = 'read',
                 parameters = { type = 'object' },
                 execute = function(_, tctx)
-                    local info = C.cordis:get("session"):info()
-                    SOURCE_ID = info.session_id
-                    local res = C.cordis:get("session"):transition({
+                    local sess = C.cordis:get("session")
+                    SOURCE_ID = sess:info().session_id
+                    local res = sess:transition({
                         mode = 'new',
                         records = { { kind = 'handoff/context', data = { plan = 'step 1' }, scope = 'session' } },
                         initial = { kind = 'input', content = { { type = 'text', text = 'execute clean plan' } }, source = 'handoff' }
-                    }, { session_id = info.session_id, session_epoch = info.session_epoch, cancel = tctx.run_cancel, defer = true })
+                    }, { owner = sess:identity(), cancel = tctx.run_cancel, defer = true })
                     assert(res.status == 'deferred', tostring(res.error))
                     return { content = 'handoff scheduled' }
                 end
@@ -253,12 +252,11 @@ async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit
         global(
             &h,
             "SIGNAL_FAILED",
-            h.lua()
-                .create_function(move |_, ()| {
-                    failed_signal.notify_one();
-                    Ok(())
-                })
-                .unwrap(),
+            mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                failed_signal.notify_one();
+                Ok(())
+            })
+            .unwrap(),
         );
         exec(
             &h,
@@ -275,12 +273,12 @@ async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit
                 side_effect = 'read',
                 parameters = { type = 'object' },
                 execute = function()
-                    local info = C.cordis:get("session"):info()
-                    SOURCE_ID = info.session_id
-                    local res = C.cordis:get("session"):transition({
+                    local sess = C.cordis:get("session")
+                    SOURCE_ID = sess:info().session_id
+                    local res = sess:transition({
                         mode = 'new',
                         records = { { kind = 'handoff/context', data = { plan = 'aborted' }, scope = 'session' } },
-                    }, { session_id = info.session_id, session_epoch = info.session_epoch, defer = true })
+                    }, { owner = sess:identity(), defer = true })
                     assert(res.status == 'deferred', tostring(res.error))
                     C.cordis:get("agent"):cancel()
                     return { content = 'aborted turn' }
@@ -338,15 +336,17 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
                 return { error = 'provider unavailable', not_sent = true }
             end
 
-            local info = S:info()
-            local res = S:transition({
+            local owner = S:identity()
+            local ok_tr, tr_err = pcall(S.transition, S, {
                 mode = 'new',
                 initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
+            }, { owner = owner })
 
             A.prompt = orig_prompt
-            assert(res.status == 'rejected', tostring(res.status))
-            assert(tostring(res.error):find('provider unavailable', 1, true), tostring(res.error))
+            assert(not ok_tr and type(tr_err) == 'table' and tr_err.code == 'session.rejected', tostring(tr_err))
+            assert(type(tr_err.data) == 'table' and tr_err.data.indeterminate == true and tr_err.data.phase == 'initial_handoff', mare.json.encode(tr_err))
+            assert(type(tr_err.data.transition_id) == 'string' and tr_err.data.mode == 'new' and type(tr_err.data.source) == 'table' and type(tr_err.data.target) == 'table', mare.json.encode(tr_err))
+            assert(tostring(tr_err.message):find('provider unavailable', 1, true), tostring(tr_err))
             assert(COMMITTED_EV ~= nil and COMMITTED_EV.has_initial == true)
             assert(FINISHED_EV == nil, 'transition-finished must not fire on initial failure')
             assert(FAILED_EV ~= nil and FAILED_EV.status == 'rejected')
@@ -550,7 +550,7 @@ async fn lua_session_transition_does_not_self_cancel_on_session_changed() {
                    mode = "new",
                    records = { { kind = "handoff/lua", data = { n = 7 }, scope = "session" } },
                    initial = { kind = "input", content = "follow-up", source = "handoff" },
-               }, { session_id = cur.session_id, session_epoch = cur.session_epoch })
+               }, { owner = S:identity() })
                assert(err == nil, tostring(err))
                return tr.status == "applied" and tr.target.session_id ~= cur.session_id"#,
         )
@@ -1640,6 +1640,131 @@ async fn rewind_confirm_aborts_if_additional_file_changes_while_dialog_is_open()
             "b-ext-during-confirm\n",
             "newly modified file must not be overwritten by force=true"
         );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn session_transition_raises_coded_admission_errors_and_isolates_deferred_batch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "tool_calls": [{ "name": "batch-defer-tool", "arguments": {} }] },
+                { "text": "turn-finished" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let completed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let completed_sig = completed.clone();
+        global(
+            &h,
+            "SIGNAL_BATCH_DONE",
+            mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                completed_sig.notify_one();
+                Ok(())
+            })
+            .unwrap(),
+        );
+        exec(
+            &h,
+            r#"
+            -- 1. invalid_arguments / stale_session / cancelled / policy session.rejected
+            local owner = S:identity()
+            local ok_inv, err_inv = pcall(S.transition, S, { mode = "new" }, "bad-opts")
+            assert(not ok_inv and type(err_inv) == "table" and err_inv.code == "invalid_arguments", tostring(err_inv))
+
+            local ok_stale, err_stale = pcall(S.transition, S, { mode = "new" }, { owner = "stale-owner" })
+            assert(not ok_stale and type(err_stale) == "table" and err_stale.code == "stale_session", tostring(err_stale))
+
+            local tok = mare.task.token()
+            tok:cancel()
+            local ok_can, err_can = pcall(S.transition, S, { mode = "new" }, { owner = owner, cancel = tok })
+            assert(not ok_can and type(err_can) == "table" and err_can.code == "cancelled", tostring(err_can))
+
+            local block_policy = true
+            local off_policy = C.cordis:get("policy"):voter("session/mutation-ready", function()
+                if block_policy then
+                    return { decision = "deny", reason = "blocked by policy" }
+                end
+                return { decision = "allow" }
+            end)
+            local ok_pol, err_pol = pcall(S.transition, S, { mode = "new" }, { owner = owner })
+            assert(not ok_pol and type(err_pol) == "table" and err_pol.code == "session.rejected", tostring(err_pol))
+            off_policy()
+
+            -- 2. Deferred batch isolates failing first transition and still completes second transition.
+            BATCH_FAILED = {}
+            BATCH_COMPLETED = nil
+            C.cordis:on("session/transition-failed", function(ev)
+                BATCH_FAILED[#BATCH_FAILED + 1] = ev
+            end)
+            C.cordis:on("session/transition-completed", function(ev)
+                BATCH_COMPLETED = ev
+                SIGNAL_BATCH_DONE()
+            end)
+            C.cordis:get("tools"):register("batch-defer-tool", {
+                description = "schedule two deferred transitions where the first fails before applying",
+                side_effect = "read",
+                parameters = { type = "object" },
+                execute = function()
+                    local s_owner = S:identity()
+                    local deny_once = true
+                    local off_v
+                    off_v = C.cordis:get("policy"):voter("session/mutation-ready", function()
+                        if deny_once then
+                            deny_once = false
+                            off_v()
+                            return { decision = "deny", reason = "first deferred refused" }
+                        end
+                        return { decision = "allow" }
+                    end)
+                    local d1 = S:transition({ mode = "new", records = { { kind = "handoff/a", data = { n = 1 }, scope = "session" } } }, { owner = s_owner, defer = true })
+                    local d2 = S:transition({ mode = "new", records = { { kind = "handoff/b", data = { n = 2 }, scope = "session" } } }, { owner = s_owner, defer = true })
+                    assert(d1.status == "deferred" and d2.status == "deferred")
+                    DEFER_FIRST_ID = d1.transition_id
+                    DEFER_SECOND_ID = d2.transition_id
+                    return { content = "queued both" }
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        assert_eq!(h.prompt("go", json!({})).await.unwrap()["text"], "turn-finished");
+        if eval::<bool>(&h, "return BATCH_COMPLETED == nil").await {
+            tokio::time::timeout(std::time::Duration::from_secs(5), completed.notified())
+                .await
+                .expect("timed out waiting for second deferred transition");
+        }
+        let batch_detail: String = eval(
+            &h,
+            r#"
+            if #BATCH_FAILED == 1
+                and BATCH_FAILED[1].status == "rejected"
+                and BATCH_FAILED[1].transition_id == DEFER_FIRST_ID
+                and tostring(BATCH_FAILED[1].error):find("first deferred refused", 1, true) ~= nil
+                and BATCH_COMPLETED ~= nil
+                and BATCH_COMPLETED.transition_id == DEFER_SECOND_ID
+                and BATCH_COMPLETED.status == "applied"
+                and #S:list_records("handoff/b").data == 1
+            then
+                return "ok"
+            end
+            return mare.json.encode({
+                failed = BATCH_FAILED,
+                completed = BATCH_COMPLETED,
+                first_id = DEFER_FIRST_ID,
+                second_id = DEFER_SECOND_ID,
+                recs = S:list_records("handoff/b").data,
+            })
+            "#,
+        )
+        .await;
+        assert_eq!(batch_detail, "ok", "deferred runner must isolate failure of first item and run remaining items: {batch_detail}");
         h.shutdown().await;
     })
     .await;

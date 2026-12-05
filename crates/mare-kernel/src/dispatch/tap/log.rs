@@ -1,10 +1,10 @@
 //! In-memory ring buffer storage, wire JSON encoding, epoch rotation, and eviction.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use mare_protocol::EventParams;
 use serde_json::Value;
 use tokio::sync::Notify;
 
@@ -21,6 +21,13 @@ pub(super) struct LogEntry {
     pub(super) turn_id: Option<String>,
     pub(super) ignorable: bool,
     pub(super) wire_json: Arc<str>,
+    pub(super) protocol_error: Option<Arc<str>>,
+}
+
+#[derive(serde::Deserialize)]
+struct WirePayloadOnly {
+    #[serde(default)]
+    data: Value,
 }
 
 impl LogEntry {
@@ -37,7 +44,7 @@ impl LogEntry {
         ignorable: bool,
         wire_json: Arc<str>,
     ) -> TapEvent {
-        let payload = serde_json::from_str::<EventParams>(&wire_json).map(|e| e.data).unwrap_or(Value::Null);
+        let payload = serde_json::from_str::<WirePayloadOnly>(&wire_json).map(|e| e.data).unwrap_or(Value::Null);
         TapEvent { name, payload, session_id, session_epoch, seq, turn_id, ignorable, wire_json }
     }
 
@@ -57,12 +64,11 @@ impl LogEntry {
 
 pub(super) struct PendingRetained {
     pub(super) name: String,
-    pub(super) payload: Value,
     pub(super) session_epoch: String,
     pub(super) key: Option<String>,
     pub(super) ignorable: bool,
     pub(super) encoded_bytes: usize,
-    pub(super) projected: Option<ProjectedPayload>,
+    pub(super) projected: ProjectedPayload,
     pub(super) admit_gen: u64,
 }
 
@@ -91,13 +97,60 @@ impl EventIdentity {
 }
 
 #[derive(Clone)]
+pub(super) struct PreEncodedWire {
+    pub(super) seq: u64,
+    pub(super) turn_id: Option<String>,
+    pub(super) wire_json: Arc<str>,
+    pub(super) protocol_error: Option<Arc<str>>,
+}
+
+#[derive(Clone)]
 pub(super) struct ProjectedPayload {
-    raw: Value,
-    pub(super) value: Value,
+    raw: Arc<Value>,
+    projected: Option<Value>,
     projector: Option<mare_shared::wire_projection::WireProjector>,
     revision: u64,
     active: bool,
     pub(super) bounded: bool,
+    pub(super) pre_encoded: Option<PreEncodedWire>,
+}
+
+impl ProjectedPayload {
+    pub(super) fn from_raw(raw: Arc<Value>) -> Self {
+        Self { raw, projected: None, projector: None, revision: 0, active: false, bounded: false, pre_encoded: None }
+    }
+
+    pub(super) fn value(&self) -> &Value {
+        self.projected.as_ref().unwrap_or(&self.raw)
+    }
+
+    pub(super) fn invalidate_wire_bounds(&mut self) {
+        self.bounded = false;
+        self.pre_encoded = None;
+    }
+
+    pub(super) fn encode_bounded(
+        &mut self,
+        identity: &super::EventIdentity,
+        event: &str,
+        seq: u64,
+        ignorable: bool,
+        max_bytes: usize,
+    ) -> Result<(Option<Arc<str>>, bool), String> {
+        let mut cow = match self.projected.take() {
+            Some(v) => Cow::Owned(v),
+            None => Cow::Borrowed(&*self.raw),
+        };
+        let res = super::bounds::encode_bounded_wire_event_cow(identity, event, seq, ignorable, &mut cow, max_bytes);
+        if let Cow::Owned(v) = cow {
+            self.projected = Some(v);
+        }
+        res
+    }
+}
+
+pub(super) fn validate_protocol_cached(event: &str, payload: &Value) -> Option<Arc<str>> {
+    mare_protocol::events::validate_protocol(event, payload).err().map(|e| Arc::<str>::from(e.to_string()))
 }
 
 /// Contract-declared tap delivery metadata synced from loaded service contracts.
@@ -286,17 +339,10 @@ pub(super) fn collect_retained_locked(
     let refresh_and_bound = |name: &str, cached: &mut ProjectedPayload| {
         let refreshed = refresh_projected_payload(projector.as_ref(), cached);
         if refreshed || !cached.bounded {
-            let _ = super::bounds::encode_bounded_wire_event(
-                &identity,
-                name,
-                identity.next_seq(),
-                false,
-                &mut cached.value,
-                max_event_bytes,
-            );
+            let _ = cached.encode_bounded(&identity, name, identity.next_seq(), false, max_event_bytes);
             cached.bounded = true;
         }
-        cached.value.clone()
+        cached.value().clone()
     };
     st.retained
         .iter_mut()
@@ -325,16 +371,20 @@ pub(super) fn record_retained_locked(
         return;
     }
     st.retained_order.insert(order_key, admit_gen);
+    let mut retained_payload = payload.clone();
+    // Retained snapshots only serve raw/projected values (`collect_retained_locked`) and must
+    // never keep pre-encoded wire buffers alive after ring eviction.
+    retained_payload.pre_encoded = None;
     if let Some(key) = key {
         let retained =
             st.retained.entry(event.to_string()).or_insert_with(|| RetainedPayload::Keyed(Default::default()));
         if let RetainedPayload::Keyed(values) = retained {
-            values.insert(key.clone(), payload.clone());
+            values.insert(key.clone(), retained_payload);
         } else {
-            *retained = RetainedPayload::Keyed([(key.clone(), payload.clone())].into_iter().collect());
+            *retained = RetainedPayload::Keyed([(key.clone(), retained_payload)].into_iter().collect());
         }
     } else {
-        st.retained.insert(event.to_string(), RetainedPayload::Last(Box::new(payload.clone())));
+        st.retained.insert(event.to_string(), RetainedPayload::Last(Box::new(retained_payload)));
     }
 }
 
@@ -419,15 +469,9 @@ pub(super) fn flush_retained_locked(st: &mut EventLogState, reserve_bytes: Optio
         if st.entries.len() + extra_slot < limit_cap && st.total_bytes.saturating_add(needed) <= limit_bytes {
             let mut item = st.pending_retained.remove(0);
             let identity = EventIdentity::current(st);
-            if let CommitOutcome::Full(needed) = commit_entry_locked(
-                st,
-                &identity,
-                &item.name,
-                &item.payload,
-                item.ignorable,
-                reserve_bytes,
-                &mut item.projected,
-            ) {
+            if let CommitOutcome::Full(needed) =
+                commit_entry_locked(st, &identity, &item.name, item.ignorable, reserve_bytes, &mut item.projected)
+            {
                 item.encoded_bytes = needed;
                 st.pending_retained.insert(0, item);
                 break;
@@ -444,28 +488,7 @@ pub(super) enum CommitOutcome {
     Dropped,
 }
 
-pub(super) fn project_payload(st: &EventLogState, payload: &Value, cache: &mut Option<ProjectedPayload>) {
-    let projector = st.wire_projector.get();
-    project_payload_with(projector.as_ref(), payload, cache);
-}
-
-pub(super) fn project_payload_with(
-    projector: Option<&mare_shared::wire_projection::WireProjector>,
-    payload: &Value,
-    cache: &mut Option<ProjectedPayload>,
-) {
-    let cached = cache.get_or_insert_with(|| ProjectedPayload {
-        raw: payload.clone(),
-        value: payload.clone(),
-        projector: None,
-        revision: 0,
-        active: false,
-        bounded: false,
-    });
-    refresh_projected_payload(projector, cached);
-}
-
-fn refresh_projected_payload(
+pub(super) fn refresh_projected_payload(
     projector: Option<&mare_shared::wire_projection::WireProjector>,
     cached: &mut ProjectedPayload,
 ) -> bool {
@@ -481,14 +504,18 @@ fn refresh_projected_payload(
     if !current {
         // Re-project from the untruncated raw payload so newly registered sensitive values
         // that spanned an earlier wire-truncation boundary cannot leave an unredacted prefix.
-        cached.value = cached.raw.clone();
-        if let Some(proj) = projector.filter(|_| active) {
-            proj.project_json(&mut cached.value);
-        }
+        cached.projected = if let Some(proj) = projector.filter(|_| active) {
+            let mut val = (*cached.raw).clone();
+            proj.project_json(&mut val);
+            Some(val)
+        } else {
+            None
+        };
         cached.projector = projector.cloned();
         cached.revision = revision;
         cached.active = active;
         cached.bounded = false;
+        cached.pre_encoded = None;
         return true;
     }
     false
@@ -499,33 +526,50 @@ pub(super) fn commit_entry_locked(
     st: &mut EventLogState,
     identity: &EventIdentity,
     event: &str,
-    payload: &Value,
     ignorable: bool,
     reserve_bytes: Option<usize>,
-    cache: &mut Option<ProjectedPayload>,
+    cached: &mut ProjectedPayload,
 ) -> CommitOutcome {
-    project_payload(st, payload, cache);
+    let projector = st.wire_projector.get();
+    let refreshed = refresh_projected_payload(projector.as_ref(), cached);
     let max_event_bytes = st.limits.max_event_bytes;
-    let cached = cache.as_mut().expect("projection cache initialized");
     let seq = identity.next_seq();
-    let wire_json = match super::bounds::encode_bounded_wire_event(
-        identity,
-        event,
-        seq,
-        ignorable,
-        &mut cached.value,
-        max_event_bytes,
-    ) {
-        Ok(Some(wire)) => {
-            cached.bounded = true;
-            wire
-        }
-        Ok(None) | Err(_) => {
-            record_drop_locked(st, event, identity);
-            return CommitOutcome::Dropped;
-        }
+    let (wire_json, turn_id, protocol_error) = if !refreshed
+        && cached.bounded
+        && let Some(pre) = cached.pre_encoded.as_ref()
+        && pre.seq == seq
+        && pre.wire_json.len() <= max_event_bytes
+    {
+        (Arc::clone(&pre.wire_json), pre.turn_id.clone(), pre.protocol_error.clone())
+    } else {
+        let prev_protocol_error = if !refreshed && cached.bounded {
+            cached.pre_encoded.as_ref().map(|p| p.protocol_error.clone())
+        } else {
+            None
+        };
+        let (wire_json, mutated) = match cached.encode_bounded(identity, event, seq, ignorable, max_event_bytes) {
+            Ok((Some(wire), mutated)) => {
+                cached.bounded = true;
+                (wire, mutated)
+            }
+            Ok((None, _)) | Err(_) => {
+                record_drop_locked(st, event, identity);
+                return CommitOutcome::Dropped;
+            }
+        };
+        let turn_id = payload_turn_id(cached.value());
+        let protocol_error = match prev_protocol_error {
+            Some(cached_err) if !mutated => cached_err,
+            _ => validate_protocol_cached(event, cached.value()),
+        };
+        cached.pre_encoded = Some(PreEncodedWire {
+            seq,
+            turn_id: turn_id.clone(),
+            wire_json: Arc::clone(&wire_json),
+            protocol_error: protocol_error.clone(),
+        });
+        (wire_json, turn_id, protocol_error)
     };
-    let turn_id = payload_turn_id(&cached.value);
     let needed = wire_json.len();
     if needed > st.limits.max_bytes {
         record_drop_locked(st, event, identity);
@@ -554,6 +598,7 @@ pub(super) fn commit_entry_locked(
         turn_id,
         ignorable,
         wire_json,
+        protocol_error,
     });
 
     for c in &mut st.consumers {
@@ -578,14 +623,8 @@ mod tests {
     #[test]
     fn record_retained_transitions_last_to_keyed() {
         let mut st = EventLogState::default();
-        let payload = ProjectedPayload {
-            raw: Value::String("ok".into()),
-            value: Value::String("ok".into()),
-            projector: None,
-            revision: 0,
-            active: false,
-            bounded: true,
-        };
+        let mut payload = ProjectedPayload::from_raw(Arc::new(Value::String("ok".into())));
+        payload.bounded = true;
         record_retained_locked(&mut st, "demo/ev", &None, &payload, 1);
         assert!(matches!(st.retained.get("demo/ev"), Some(RetainedPayload::Last(_))));
         record_retained_locked(&mut st, "demo/ev", &Some("k1".into()), &payload, 2);

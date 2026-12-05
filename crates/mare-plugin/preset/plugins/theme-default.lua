@@ -5,7 +5,7 @@ return {
 	tags = { "minimal" },
 	provide = { "theme" },
 	-- mare events go through ctx.bus
-	inject = { "bus" },
+	inject = { "bus", "task" },
 	config_schema = {
 		dirs = {
 			type = "list",

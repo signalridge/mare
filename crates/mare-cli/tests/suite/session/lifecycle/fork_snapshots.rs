@@ -30,22 +30,27 @@ async fn cancelled_fork_during_attachment_preparation_keeps_old_session() {
             local blocked = mare.task.token()
             local read = mare.store.read_fork_snapshot
             local reserve = mare.store.reserve_staging_attachments
+            local reserve_async = mare.store.reserve_staging_attachments_async
             -- Hold an earlier phase behind a barrier: cancellation must wait for _write.
             mare.store.read_fork_snapshot = function(...)
                 assert(read_tx:send(true))
                 assert(release_rx:recv())
                 return read(...)
             end
-            mare.store.reserve_staging_attachments = function(...)
-                local stage = reserve(...)
-                return { write = function(_, ...)
-                             WRITE_WAITING = true
-                             assert(entered_tx:send(true))
-                             blocked:wait()
-                             return stage:write(...)
-                         end,
-                         close = function() return stage:close() end }
+            local function wrap_reserve(reserve_fn)
+                return function(...)
+                    local stage = reserve_fn(...)
+                    return { write = function(_, ...)
+                                 WRITE_WAITING = true
+                                 assert(entered_tx:send(true))
+                                 blocked:wait()
+                                 return stage:write(...)
+                             end,
+                             close = function() return stage:close() end }
+                end
             end
+            mare.store.reserve_staging_attachments = wrap_reserve(reserve)
+            mare.store.reserve_staging_attachments_async = wrap_reserve(reserve_async)
             local winner = mare.task.select(
                 function() S:fork({ session_id = S:info().session_id }) end,
                 function()
@@ -61,6 +66,7 @@ async fn cancelled_fork_during_attachment_preparation_keeps_old_session() {
             local finished = winner == 1
             mare.store.read_fork_snapshot = read
             mare.store.reserve_staging_attachments = reserve
+            mare.store.reserve_staging_attachments_async = reserve_async
             return finished, WRITE_WAITING, S:switching(), S:info().session_id
         "#,
         )
@@ -405,16 +411,14 @@ async fn partial_fork_retires_source_and_contains_retirement_failures() {
             let append = mode == "append";
             let close = mode == "close" || mode == "both";
             let fail_discard = mode == "both";
-            let fail = h
-                .lua()
-                .create_function(move |lua, ()| {
-                    mare_binding::exec_gate::fail_session_journal_ops(lua, 0, append, close);
-                    if fail_discard {
-                        mare_binding::exec_gate::fail_next_discard_before_release(lua);
-                    }
-                    Ok(())
-                })
-                .unwrap();
+            let fail = mare_shared::lua::reg::test_sync_fn(h.lua(), move |lua, ()| {
+                mare_binding::exec_gate::fail_session_journal_ops(lua, 0, append, close);
+                if fail_discard {
+                    mare_binding::exec_gate::fail_next_discard_before_release(lua);
+                }
+                Ok(())
+            })
+            .unwrap();
             global(&h, "FAIL_RETIRE", fail);
             let (ok, err, switching, fork_path, barrier): (bool, String, bool, String, String) = eval(
                 &h,

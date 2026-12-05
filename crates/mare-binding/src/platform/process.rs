@@ -64,43 +64,7 @@ impl ProcessBackend for Host {
         Ok(())
     }
     fn signal_tree(pid: u32, sig: Signal) -> io::Result<()> {
-        let s = match sig {
-            Signal::Term => libc::SIGTERM,
-            Signal::Kill => libc::SIGKILL,
-            Signal::Int => libc::SIGINT,
-            Signal::Hup => libc::SIGHUP,
-            Signal::Quit => libc::SIGQUIT,
-        };
-        #[cfg(target_os = "linux")]
-        if s != libc::SIGKILL && bwrap_leads(pid) {
-            return signal_all_but_leader(pid, s);
-        }
-        // A PTY leader owns its session; commands under job control have other groups.
-        // For SIGKILL, terminate the leader's group first so a live shell cannot fork a new
-        // job-control group between session enumeration and leader death, then kill every
-        // remaining group in the session.
-        if s == libc::SIGKILL {
-            let leader_ok = unsafe { libc::kill(-(pid as i32), s) } == 0;
-            let leader_err = if leader_ok { None } else { Some(io::Error::last_os_error()) };
-            let session_result = super::session_tree::signal(pid, s);
-            if leader_ok {
-                return Ok(());
-            }
-            let error = leader_err.unwrap();
-            return if error.raw_os_error() == Some(libc::ESRCH) { session_result } else { Err(error) };
-        }
-        // Non-SIGKILL polite signals: signal every process group in the session once,
-        // never double-signalling the leader's own group `-(pid as i32)` (which under load
-        // can deliver a duplicate SIGINT/SIGTERM after the process handles the first one).
-        // Inspect other session groups first while the leader is still alive (and still
-        // find them if the root already exited), then signal the leader's own group once
-        // directly (also covering `setpgid` fallbacks and unreadable `/proc`).
-        let session_result = super::session_tree::signal_other_groups(pid, s);
-        if unsafe { libc::kill(-(pid as i32), s) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) { session_result } else { Err(error) }
+        signal_tree_verified(pid, sig, || true, |_| false)
     }
     fn tree_alive(pid: u32) -> bool {
         #[cfg(target_os = "linux")]
@@ -121,6 +85,63 @@ impl ProcessBackend for Host {
     }
 }
 
+#[cfg(unix)]
+/// Signal the tree rooted at `pid`, re-checking `verify_still_ours` immediately before every
+/// process/group/session syscall so a concurrently recycled PID cannot receive the signal.
+pub(crate) fn signal_tree_verified(
+    pid: u32,
+    sig: Signal,
+    verify_still_ours: impl Fn() -> bool,
+    signal_verified_root: impl FnOnce(libc::c_int) -> bool,
+) -> io::Result<()> {
+    let s = match sig {
+        Signal::Term => libc::SIGTERM,
+        Signal::Kill => libc::SIGKILL,
+        Signal::Int => libc::SIGINT,
+        Signal::Hup => libc::SIGHUP,
+        Signal::Quit => libc::SIGQUIT,
+    };
+    if !verify_still_ours() {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if s != libc::SIGKILL && bwrap_leads(pid) {
+        return signal_all_but_leader(pid, s, &verify_still_ours);
+    }
+    // A PTY leader owns its session; commands under job control have other groups.
+    // For SIGKILL, terminate any kernel-pinned root first, then the leader's group so a live
+    // shell cannot fork a new job-control group before session cleanup, then remaining session groups.
+    if s == libc::SIGKILL {
+        let _ = signal_verified_root(s);
+        if !verify_still_ours() {
+            return Ok(());
+        }
+        let leader_ok = unsafe { libc::kill(-(pid as i32), s) } == 0;
+        let leader_err = if leader_ok { None } else { Some(io::Error::last_os_error()) };
+        if !verify_still_ours() {
+            return Ok(());
+        }
+        let session_result = super::session_tree::signal(pid, s, &verify_still_ours);
+        if leader_ok {
+            return Ok(());
+        }
+        let error = leader_err.unwrap();
+        return if error.raw_os_error() == Some(libc::ESRCH) { session_result } else { Err(error) };
+    }
+    if !verify_still_ours() {
+        return Ok(());
+    }
+    let session_result = super::session_tree::signal_other_groups(pid, s, &verify_still_ours);
+    if !verify_still_ours() {
+        return Ok(());
+    }
+    if unsafe { libc::kill(-(pid as i32), s) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) { session_result } else { Err(error) }
+}
+
 /// Whether the group led by `pid` is a bubblewrap sandbox: its leader is bwrap's monitor
 /// process.
 #[cfg(target_os = "linux")]
@@ -135,7 +156,7 @@ fn bwrap_leads(pid: u32) -> bool {
 /// The sandbox's own pid 1 ignores signals from outside its namespace that it has no handler for.
 /// SIGKILL still goes to the whole group.
 #[cfg(target_os = "linux")]
-fn signal_all_but_leader(pid: u32, sig: libc::c_int) -> io::Result<()> {
+fn signal_all_but_leader(pid: u32, sig: libc::c_int, verify_still_ours: impl Fn() -> bool) -> io::Result<()> {
     let Ok(dir) = std::fs::read_dir("/proc") else { return Ok(()) };
     for e in dir.flatten() {
         let Some(member) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
@@ -145,7 +166,7 @@ fn signal_all_but_leader(pid: u32, sig: libc::c_int) -> io::Result<()> {
         // /proc/<pid>/stat: "pid (comm) state ppid pgrp …"; comm may contain spaces and ')'
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{member}/stat")) else { continue };
         let pgrp = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(2)?.parse::<u32>().ok());
-        if pgrp == Some(pid) {
+        if pgrp == Some(pid) && verify_still_ours() {
             unsafe { libc::kill(member as i32, sig) };
         }
     }
@@ -232,14 +253,37 @@ pub fn spawn(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Ch
     spawn_adopted(cmd)
 }
 
+/// Synchronous equivalent of [`spawn`] for `std::process::Command` callers isolated with
+/// [`isolate_std`], registering on Unix (`LIVE`) or adopting into the Windows Job Object.
+pub(crate) fn spawn_std(cmd: &mut std::process::Command) -> io::Result<std::process::Child> {
+    #[cfg(unix)]
+    {
+        crate::trees::spawn_std_registered(cmd)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut child = cmd.spawn()?;
+        if let Err(e) = adopt_std(&child) {
+            let pid = child.id();
+            let _ = <Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        Ok(child)
+    }
+}
+
 #[cfg(not(unix))]
 fn spawn_adopted(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     if let Err(e) = <Process as ProcessBackend>::adopt(&child) {
         // a child we can't contain must not keep running unattended
         if let Some(pid) = child.id() {
             let _ = <Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
         }
+        let _ = child.start_kill();
+        let _ = child.try_wait();
         return Err(e);
     }
     Ok(child)
@@ -274,5 +318,29 @@ mod exit_tests {
         run_callbacks(&registry);
         run_callbacks(&registry);
         assert_eq!(*CALLED.lock().unwrap(), [2, 1]);
+    }
+
+    #[test]
+    fn resume_failure_rolls_back_jobs_and_terminates_suspended_child() {
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/d", "/c", "exit 0"]);
+        isolate_std(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+
+        struct ResetFailResume;
+        impl Drop for ResetFailResume {
+            fn drop(&mut self) {
+                super::super::win::FAIL_RESUME.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        super::super::win::FAIL_RESUME.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _reset = ResetFailResume;
+
+        let err = adopt_std(&child).unwrap_err();
+        assert!(err.to_string().contains("resume"), "{err}");
+        assert!(super::super::win::job_handle(pid).is_none(), "JOBS entry must be rolled back on resume failure");
+        let status = child.wait().expect("terminated suspended child must be waitable");
+        assert!(!status.success(), "terminated suspended child must not exit 0");
     }
 }

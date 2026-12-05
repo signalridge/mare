@@ -25,29 +25,59 @@ return function(D)
 			end
 			return table.concat(out, " ")
 		end
-		body = body:gsub("%${@:(%d+):(%d+)}", function(n, l)
-			return slice(tonumber(n), tonumber(l))
-		end)
-		body = body:gsub("%${@:(%d+)}", function(n)
-			return slice(tonumber(n))
-		end)
-		body = body:gsub("%${@:%-(.-)}", function(d)
-			return #argv > 0 and slice(1) or d
-		end)
-		body = body:gsub("%${(%d+):%-(.-)}", function(i, d)
-			local v = argv[tonumber(i)]
-			return (v and v ~= "") and v or d
-		end)
-		body = body:gsub("%$ARGUMENTS", function()
-			return slice(1)
-		end)
-		body = body:gsub("%$@", function()
-			return slice(1)
-		end)
-		body = body:gsub("%$(%d)", function(i)
-			return argv[tonumber(i)] or ""
-		end)
-		return body
+		local out = {}
+		local pos, len = 1, #body
+		while pos <= len do
+			local dollar = body:find("$", pos, true)
+			if not dollar then
+				out[#out + 1] = body:sub(pos)
+				break
+			end
+			if dollar > pos then
+				out[#out + 1] = body:sub(pos, dollar - 1)
+			end
+			local s, e, rep
+			local c1, c2
+			s, e, c1, c2 = body:find("^%${@:(%d+):(%d+)}", dollar)
+			if s then
+				rep = slice(tonumber(c1), tonumber(c2))
+			else
+				s, e, c1 = body:find("^%${@:(%d+)}", dollar)
+				if s then
+					rep = slice(tonumber(c1))
+				else
+					s, e, c1 = body:find("^%${@:%-(.-)}", dollar)
+					if s then
+						rep = #argv > 0 and slice(1) or c1
+					else
+						s, e, c1, c2 = body:find("^%${(%d+):%-(.-)}", dollar)
+						if s then
+							local v = argv[tonumber(c1)]
+							rep = (v and v ~= "") and v or c2
+						elseif body:sub(dollar, dollar + 9) == "$ARGUMENTS" then
+							s, e = dollar, dollar + 9
+							rep = slice(1)
+						elseif body:sub(dollar, dollar + 1) == "$@" then
+							s, e = dollar, dollar + 1
+							rep = slice(1)
+						else
+							s, e, c1 = body:find("^%$(%d)", dollar)
+							if s then
+								rep = argv[tonumber(c1)] or ""
+							end
+						end
+					end
+				end
+			end
+			if s then
+				out[#out + 1] = rep
+				pos = e + 1
+			else
+				out[#out + 1] = "$"
+				pos = dollar + 1
+			end
+		end
+		return table.concat(out)
 	end
 	context.expand_template = function(_, _, body, args)
 		return expand_template(body, args)
@@ -129,6 +159,7 @@ return function(D)
 		return #imgs > 0 and imgs or nil
 	end
 
+	---@return {text: string, offset: integer}[]|nil
 	local function normalize_queue_markers(draft_text, raw_markers, draft_images)
 		if
 			type(draft_text) ~= "string"
@@ -139,6 +170,7 @@ return function(D)
 		then
 			return nil
 		end
+		---@type {text: string, offset: integer}[]
 		local out = {}
 		local cursor = 0
 		for _, m in ipairs(raw_markers) do
@@ -171,11 +203,8 @@ return function(D)
 		return out
 	end
 
-	local function restore_slash_draft(draft_text, draft_images, draft_markers, rpc_draft_restore)
-		if type(rpc_draft_restore) == "function" then
-			pcall(rpc_draft_restore)
-			return
-		end
+	---@param draft_markers? {text: string, offset: integer}[]
+	local function restore_slash_draft(draft_text, draft_images, draft_markers)
 		if not (mare.ui and mare.ui.set_editor) then
 			return
 		end
@@ -224,52 +253,168 @@ return function(D)
 		local draft_images = draft_images_from(input, blocks)
 		local draft_markers =
 			normalize_queue_markers(draft_text, type(input) == "table" and input.image_markers or nil, draft_images)
-		local rpc_draft_restore = type(input) == "table" and input.rpc_draft_restore or nil
-		local rpc_draft_discard = type(input) == "table" and input.rpc_draft_discard or nil
-		if type(input) == "table" and type(input.claim_rpc_draft) == "function" then
-			input.claim_rpc_draft()
+		local delivery = type(input) == "table" and type(input.delivery) == "string" and input.delivery or "auto"
+		local draft_id = type(input) == "table" and type(input.draft_id) == "string" and input.draft_id or nil
+		local ui_svc = draft_id and ctx:get("ui") or nil
+		local claim_res = draft_id ~= nil and ui_svc ~= nil and ui_svc.claim_draft and ui_svc:claim_draft(draft_id)
+			or nil
+		local claimed_draft = type(claim_res) == "table" and claim_res.claimed == true
+		local settled_draft = false
+		local submitted = false
+		local body_entered = false
+		local handoff_armed = false
+		local dispose_handoff
+		local function settle(action)
+			if claimed_draft and not settled_draft and ui_svc and ui_svc.settle_draft then
+				local sok, sres = pcall(ui_svc.settle_draft, ui_svc, draft_id, action)
+				if sok and type(sres) == "table" and sres.settled == true then
+					settled_draft = true
+					return true
+				end
+				if not sok then
+					local msg = type(sres) == "table" and sres.message or tostring(sres)
+					if type(sres) == "table" and sres.code == "busy" then
+						ui.notify(msg, "warning")
+					else
+						mare.log("warn", "slash draft settle failed: " .. tostring(msg))
+					end
+				end
+			end
+			return false
 		end
-		ctx:spawn(function()
-			local _release_draft <close> = lib.guard(function()
-				if type(rpc_draft_discard) == "function" then
-					pcall(rpc_draft_discard)
+		local function settle_fallback()
+			if claimed_draft and not settled_draft and ui_svc and ui_svc.settle_draft then
+				if not submitted then
+					if settle("restore") then
+						return
+					end
+				end
+				local dok, dres = pcall(ui_svc.settle_draft, ui_svc, draft_id, "discard")
+				if dok and type(dres) == "table" and dres.settled == true then
+					settled_draft = true
+				end
+			end
+		end
+		local function restore_unclaimed_draft()
+			if mare.mode ~= "rpc" and draft_text ~= nil then
+				restore_slash_draft(draft_text, draft_images, draft_markers)
+			end
+		end
+		local _handoff_guard <close> = lib.guard(function()
+			if not handoff_armed then
+				if dispose_handoff then
+					pcall(dispose_handoff)
+					dispose_handoff = nil
+				end
+				settle_fallback()
+			end
+		end)
+		local spawned, handle = pcall(ctx.spawn, ctx, function()
+			body_entered = true
+			if dispose_handoff then
+				pcall(dispose_handoff)
+				dispose_handoff = nil
+			end
+			local _release_draft <close> = lib.guard(settle_fallback)
+			local ok, res = pcall(function()
+				local use_steer = delivery == "steer" and agent.get and agent:get().busy and agent.steer
+				if draft_text ~= nil then
+					-- Pass the user's original slash command text and image metadata alongside the
+					-- expanded `content` blocks so `turn/started` carries the original draft for
+					-- `not_sent` restoration (e.g., unconfigured model or pre-admission cancel) while
+					-- `build_user` still sends the expanded `content` blocks to the model.
+					local prompt_opts = {
+						content = message_blocks_from(blocks, expanded),
+						images = draft_images,
+						image_markers = draft_markers,
+					}
+					submitted = true
+					if use_steer then
+						return agent:steer(draft_text, prompt_opts)
+					end
+					if delivery == "follow_up" then
+						prompt_opts.when_busy = "queue"
+					end
+					return agent:prompt(draft_text, prompt_opts)
+				else
+					local prompt_opts = {
+						source = (mare.mode == "rpc" and "rpc") or (mare.mode ~= "acp" and "ui") or nil,
+					}
+					submitted = true
+					if use_steer then
+						return agent:steer(payload, prompt_opts)
+					elseif delivery == "follow_up" then
+						prompt_opts.when_busy = "queue"
+						return agent:prompt(payload, prompt_opts)
+					end
+					return agent:prompt(payload, prompt_opts)
 				end
 			end)
-			local ok, res
-			if draft_text ~= nil then
-				-- Pass the user's original slash command text and image metadata alongside the
-				-- expanded `content` blocks so `turn/started` carries the original draft for
-				-- `not_sent` restoration (e.g., unconfigured model or pre-admission cancel) while
-				-- `build_user` still sends the expanded `content` blocks to the model.
-				ok, res = pcall(agent.prompt, agent, draft_text, {
-					content = message_blocks_from(blocks, expanded),
-					images = draft_images,
-					image_markers = draft_markers,
-				})
-			else
-				ok, res = pcall(agent.prompt, agent, payload)
-			end
 			if not ok then
 				ui.notify(type(res) == "table" and res.message or tostring(res), "warning")
-				restore_slash_draft(draft_text, draft_images, draft_markers, rpc_draft_restore)
+				if not settle("restore") then
+					restore_unclaimed_draft()
+				end
 			elseif type(res) == "table" and res.error then
 				ui.notify(res.error, "warning")
-				restore_slash_draft(draft_text, draft_images, draft_markers, rpc_draft_restore)
+				if not settle("restore") then
+					restore_unclaimed_draft()
+				end
 			elseif
-				draft_text ~= nil
-				and mare.mode == "rpc"
+				(claimed_draft or (draft_text ~= nil and mare.mode == "rpc"))
 				and type(res) == "table"
 				and res.status == "started"
 				and type(res.turn_id) == "string"
 			then
-				-- RPC mode does not load `ui/transcript.lua`, so wait for settlement and restore the
-				-- original slash draft + attachments into the shared RPC editor when `not_sent`.
+				-- Wait for settlement when this handler owns the cleared draft (or in RPC mode,
+				-- which does not load `ui/transcript.lua`) and restore on `not_sent`.
 				local wait_ok, settled = pcall(agent.wait, agent, res.turn_id)
 				if wait_ok and type(settled) == "table" and settled.not_sent then
-					restore_slash_draft(draft_text, draft_images, draft_markers, rpc_draft_restore)
+					if not settle("restore") then
+						restore_unclaimed_draft()
+					end
+				else
+					settle("discard")
 				end
+			else
+				settle("discard")
 			end
 		end)
+		if spawned and handle then
+			if claimed_draft and not body_entered then
+				if type(ctx.effect) == "function" then
+					local ok_eff, eff_dispose = pcall(ctx.effect, ctx, function()
+						return function()
+							if not body_entered then
+								settle_fallback()
+							end
+						end
+					end, "slash.claim_handoff")
+					if ok_eff and type(eff_dispose) == "function" then
+						dispose_handoff = eff_dispose
+					end
+				end
+				if type(handle) == "table" or type(handle) == "userdata" then
+					if type(handle.done) == "function" and handle:done() then
+						if not body_entered then
+							settle_fallback()
+						end
+					elseif type(handle.wait) == "function" then
+						mare.task.spawn(function()
+							pcall(handle.wait, handle)
+							if not body_entered then
+								if dispose_handoff then
+									pcall(dispose_handoff)
+									dispose_handoff = nil
+								end
+								settle_fallback()
+							end
+						end)
+					end
+				end
+			end
+			handoff_armed = true
+		end
 	end
 
 	-- /skill:name [args] — force-load a skill: its instructions go in as a user message
@@ -335,7 +480,9 @@ return function(D)
 						end
 						ui.notify(table.concat(lines, "\n"), "warning")
 					end
-					local list, items = {}, {}
+					local list = {}
+					---@type mare.SelectItem[]
+					local items = {}
 					for _, d in ipairs(commands:list().data) do
 						if string.sub(d.name, 1, 6) == "skill:" then
 							list[#list + 1] = d

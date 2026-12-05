@@ -3,6 +3,9 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local sanitize = D.sanitize
+	local clean_meta = D.clean_meta or function(s)
+		return s
+	end
 
 	-- client_of lives in mcp.connection, which is built after this module (it needs apply_prompts)
 	local function client_of(name)
@@ -67,11 +70,15 @@ return function(D)
 					for _, a in ipairs(type(p.arguments) == "table" and p.arguments or {}) do
 						args_doc[#args_doc + 1] = a.required and ("<%s>"):format(a.name) or ("[%s]"):format(a.name)
 					end
+					local pdesc = type(p.description) == "string" and clean_meta(p.description) or nil
+					if pdesc == "" then
+						pdesc = nil
+					end
 					e.prompt_cmds[cmd] = commands:register(cmd, {
 						acp_args = false,
 						description = ("[MCP %s prompt] %s%s"):format(
 							e.name,
-							p.description or pname,
+							pdesc or pname,
 							#args_doc > 0 and (" — " .. table.concat(args_doc, " ")) or ""
 						),
 						run = function(line)
@@ -81,11 +88,17 @@ return function(D)
 							end
 							local args = prompt_args(cur, line)
 							local client = client_of(e.name)
-							local r = client:get_prompt(
+							local ok, r = pcall(
+								client.get_prompt,
+								client,
 								pname,
 								args,
 								{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
 							)
+							if not ok then
+								D.connection.handle_request_error(e, r, true, client)
+								error(r, 0)
+							end
 							local texts, images = {}, {}
 							local msgs = type(r.messages) == "table" and r.messages or {}
 							local show_role = #msgs > 1
@@ -98,9 +111,14 @@ return function(D)
 								if type(c) == "table" and c.type == "text" then
 									texts[#texts + 1] = role_prefix .. (c.text or "")
 								elseif type(c) == "table" and c.type == "image" and c.data then
-									images[#images + 1] = { type = "image", data = c.data, mime = c.mimeType }
-									if role_prefix ~= "" then
-										texts[#texts + 1] = role_prefix .. "[image]"
+									local block, omitted = D.results.validate_image(c)
+									if block then
+										images[#images + 1] = block
+										if role_prefix ~= "" then
+											texts[#texts + 1] = role_prefix .. "[image]"
+										end
+									else
+										texts[#texts + 1] = role_prefix .. omitted
 									end
 								elseif type(c) == "table" and c.type == "resource" and type(c.resource) == "table" then
 									texts[#texts + 1] = role_prefix

@@ -86,6 +86,7 @@ mare は警告とエラーを区別します。
 
 - `/terminal-setup` を実行すると、`Shift+Enter` と `Alt+Enter` が mare に届いているかを確認でき、直し方も表示されます。`Shift+Enter` が使えない場合は、`\` を入力して Enter を押すと改行できます。
 - tmux 内では、`tmux.conf` に `set -g extended-keys on` がないと `Shift+Enter` は Enter として届き、コピーは `set -g set-clipboard on` がある場合にしかシステムのクリップボードに届きません。`mare doctor` は両方を確認します。
+- tmux 内でデスクトップ通知を受け取るには `tmux.conf` に `set -g allow-passthrough on` (または `all`) を設定するか、`notify` プラグインで `bell = true` / `protocol = "bel"` (または `cmd`) を設定してください。[tmux 内での通知設定](../configure/hooks.md#tmux-内での通知設定) を参照してください。
 - `TERM=dumb` を指定すると、カーソル移動のない、1 行ずつ出力する簡易モードになります。
 - `mare doctor` は、ターミナルや OS が横取りしやすいキーバインド (`key conflicts`) を、対処法とともに一覧表示します。`mare.keymap.set` で再割り当てしてください。[キーマップ](../configure/keymaps.md) を参照してください。
 - プログラムが直接ターミナルに書き込んだ後に画面が乱れた場合は、`Ctrl+L` で再描画します。子プロセスを含め、mare の stdout と stderr に書かれた出力は入力ボックスの上に取り込まれます。画面を乱せるのは、ターミナルデバイスを自分で開くプログラムだけです。
@@ -103,21 +104,27 @@ mare は警告とエラーを区別します。
 
 | 項目 | 場所 |
 | --- | --- |
-| ログ | `~/.local/state/mare/log/mare.log`。10 MB でローテーションし、古いファイルを 5 つ保持します。秘匿処理済みで、モードは `0600` |
+| ログ | `~/.local/state/mare/log/mare.log`。10 MiB でローテーションし、古いファイルを 5 つ保持 (`mare.log.1`–`mare.log.5`)。秘匿処理済みで、モードは `0600` (ディレクトリ `0700`) |
+| MCP ログ | `~/.local/state/mare/mcp.log`。5 MiB で `mcp.log.1` へローテーション。秘匿処理済みで、モードは `0600` |
 | クラッシュレポート | `~/.local/state/mare/crashes/<time>/report.txt`。パニックで mare が終了したときだけ書かれます |
 | セッション | `~/.local/state/mare/sessions/` |
 | 実行時の選択 (モデル、effort) | `~/.local/state/mare/state.json` |
 | 信頼の判断 | `~/.local/state/mare/trust.json` |
 | 認証情報 | `~/.config/mare/auth.json` |
 
-既定のログレベルは `info` です。1 回の実行だけ上げるには、`tracing` のフィルターを受け取る `MARE_LOG` 環境変数を使います。
+既定のログレベルは `info` で、ログファイルは最初の出力時に遅延オープンされます (警告やエラーのない既定の実行ではログ I/O を行いません)。1 回の実行だけ上げるには、`tracing` のフィルターを受け取る `MARE_LOG` 環境変数を使います。
 
 ```sh
 MARE_LOG=debug mare
+MARE_LOG=info,mare::dispatch=debug,mare::rpc=debug,mare::exec=debug,mare::plugin_lifecycle=debug mare
 MARE_LOG=info,mare_binding=trace mare
 ```
 
-セッション内では、`/debug` が最新のログ行と直近のクラッシュレポートを表示します。ディレクトリは `XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`MARE_HOME` で移動できます。
+`debug` を有効にすると、mare は生のプロンプト、応答、引数、ペイロードではなく、メタデータのみの診断情報 (イベント/メソッド/ツール/プラグイン名、`session_id`、`session_epoch`、`seq`、`turn_id`、フェーズ、結果、安定エラーコード、所要時間、件数) を記録します。
+
+セッション内では、`/debug` が `mare.log` の最新 100 行と直近のクラッシュレポートを表示します。ディレクトリは `XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`MARE_HOME` で移動できます。
+
+**秘匿処理の限界と共有前の確認:** `mare.log` と `mcp.log` は書き込み時にパターンベースの認証情報秘匿 (Bearer トークン、一般的な API キー接頭辞、URL クエリパラメーター、key/value 形式のシークレット) を通しており、クラッシュレポートも秘匿処理されます。ただし、正規表現ベースの秘匿処理では、警告文やプラグイン出力に含まれる独自のシークレット、社内ホスト名、ユーザー名、ファイルパスまで漏れなく除去できる保証はありません。GitHub Issue に添付する前に、必ず `mare.log`、`mcp.log`、または `/debug` の抜粋を手動で確認し、必要な範囲だけを切り出してください。
 
 ## サンドボックスと権限
 

@@ -534,6 +534,46 @@ async fn presentations_lua_skips_markdown_scan_without_presenters_and_caches_wit
                 md_calls = 0
                 D.native_markdown_document(ctx, "doc-after", "```diagram\nx\n```", {})
                 assert(md_calls == 0, "expected 0 markdown_blocks calls after presenter removed, got " .. md_calls)
+
+                -- #756 B-M-05: Growing plain prose deltas skip O(N^2) markdown_blocks reparsing,
+                -- while split fence boundaries (` + ``diagram) and open->closed transitions reparse cleanly.
+                local dispose2 = service.markdown_presenter(service, presenter_caller, "diagram", {
+                    preview = true,
+                    render = function(req)
+                        return U.Code("diagram:" .. req.phase .. ":" .. req.source, "text")
+                    end,
+                })
+                md_calls = 0
+                local prose = ""
+                for i = 1, 80 do
+                    prose = prose .. "prose word " .. i .. " "
+                    D.native_markdown_document(ctx, "doc-stream", prose, {})
+                end
+                assert(md_calls == 1, "80 growing prose deltas must parse markdown_blocks once, got " .. md_calls)
+
+                -- Split fence opener across deltas ("``" then "`diagram\n..."): must detect & preview!
+                md_calls = 0
+                prose = prose .. "\n``"
+                D.native_markdown_document(ctx, "doc-stream", prose, {})
+                prose = prose .. "`diagram\nX->Y\n"
+                D.native_markdown_document(ctx, "doc-stream", prose, {})
+                mare.task.sleep(10)
+                local mid_snap = service.get_markdown(service, ctx, "doc-stream")
+                assert(mid_snap.enhanced and mid_snap.node.blocks[1].node.code == "diagram:open:X->Y\n")
+
+                -- Close fence and follow with 80 more prose deltas: trailing prose must not re-parse.
+                prose = prose .. "```\n"
+                D.native_markdown_document(ctx, "doc-stream", prose, {})
+                mare.task.sleep(10)
+                md_calls = 0
+                for i = 1, 80 do
+                    prose = prose .. "after " .. i .. " "
+                    D.native_markdown_document(ctx, "doc-stream", prose, {})
+                end
+                assert(md_calls == 0, "80 prose deltas after closed fence must trigger 0 markdown_blocks calls, got " .. md_calls)
+                local done_snap = service.get_markdown(service, ctx, "doc-stream")
+                assert(done_snap.enhanced and done_snap.node.blocks[1].node.code == "diagram:closed:X->Y\n")
+                dispose2()
                 "##,
             )
             .exec_async(),
@@ -564,6 +604,10 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
     let pres_loader: mlua::Function = lua.load(pres_src).set_name("@preset/ui/presentations.lua").eval().unwrap();
     lua.globals().set("LOAD_PRESENTATIONS", pres_loader).unwrap();
 
+    let proj_src = include_str!("../../../mare-plugin/preset/plugins/lua/mare_lib/transcript_projector.lua");
+    let proj_chunk = lua.load(proj_src).set_name("@preset/mare_lib/transcript_projector.lua").into_function().unwrap();
+    lua.globals().set("LOAD_PROJECTOR", proj_chunk).unwrap();
+
     let tr_src = include_str!("../../../mare-plugin/preset/plugins/lua/ui/transcript.lua");
     let tr_loader: mlua::Function = lua.load(tr_src).set_name("@preset/ui/transcript.lua").eval().unwrap();
     lua.globals().set("LOAD_TRANSCRIPT", tr_loader).unwrap();
@@ -585,6 +629,7 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
                 loaded["ui.handler_errors"] = function()
                     return { turn_start = function() end, turn_end = function() end, on_error = function() end }
                 end
+                loaded["mare_lib.transcript_projector"] = LOAD_PROJECTOR()
 
                 local U = mare.ui
                 U.AssistantMessage = U.AssistantMessage or { marker = function() return "● " end }
@@ -654,7 +699,7 @@ async fn transcript_lua_updates_projected_view_after_last_presenter_removed() {
     while let Ok(cmd) = rx.try_recv() {
         if let UiCmd::BlockUpdate { patch, .. } = cmd
             && let Some(mare_shared::ui::Node::Indent { child, .. }) = patch.node
-            && let mare_shared::ui::Node::PresentedMarkdown { text, blocks } = *child
+            && let mare_shared::ui::Node::PresentedMarkdown { text, blocks, .. } = *child
             && text == "```diagram\nfirst\n second"
             && blocks.is_empty()
         {

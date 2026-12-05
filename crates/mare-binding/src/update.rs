@@ -79,6 +79,19 @@ pub fn staging_dir() -> PathBuf {
     mare_shared::paths::state_dir().join("update-staging")
 }
 
+/// Partitioned staging directory for `target_exe` under `base` so separate installations on one
+/// machine never overwrite each other's `staged.json` or `swap.lock`.
+pub fn staging_dir_for_base(base: &Path, target_exe: &Path) -> PathBuf {
+    let canon = dunce::canonicalize(target_exe).unwrap_or_else(|_| target_exe.to_path_buf());
+    let slot = sha256_hex(canon.to_string_lossy().as_bytes());
+    base.join(&slot[..16])
+}
+
+/// Partitioned staging directory for `target_exe` under [`staging_dir`].
+pub fn staging_dir_for(target_exe: &Path) -> PathBuf {
+    staging_dir_for_base(&staging_dir(), target_exe)
+}
+
 /// Resolve the release API URL (honoring `MARE_UPDATE_URL` env override, else caller config, else `default_api_url`).
 pub fn resolve_api_url(config_url: Option<&str>, default_api_url: &str) -> String {
     if let Ok(u) = std::env::var(UPDATE_URL_ENV)
@@ -1070,5 +1083,35 @@ mod tests {
         let applied = apply_staged_update_with(&staging, &exe_a, "1.0.1-rc.1", false, |_, _| Ok(())).unwrap().unwrap();
         assert_eq!(applied.to_version, "1.0.1-rc.2");
         assert_eq!(std::fs::read(&exe_a).unwrap(), b"rc2-binary");
+    }
+
+    #[test]
+    fn separate_installs_get_isolated_staging_slots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("update-staging");
+        let bin_a = tmp.path().join("install-a");
+        let bin_b = tmp.path().join("install-b");
+        std::fs::create_dir_all(&bin_a).unwrap();
+        std::fs::create_dir_all(&bin_b).unwrap();
+        let exe_a = bin_a.join("mare");
+        let exe_b = bin_b.join("mare");
+        std::fs::write(&exe_a, b"bin-a-old").unwrap();
+        std::fs::write(&exe_b, b"bin-b-old").unwrap();
+
+        let slot_a = staging_dir_for_base(&base, &exe_a);
+        let slot_b = staging_dir_for_base(&base, &exe_b);
+        assert_ne!(slot_a, slot_b, "separate installs must use distinct staging slots");
+
+        stage_binary_bytes(b"bin-a-new", "mare", "v1.0.1", "1.0.1", "mare", &slot_a, &exe_a, false, |_, _| Ok(()))
+            .unwrap();
+        stage_binary_bytes(b"bin-b-new", "mare", "v1.0.2", "1.0.2", "mare", &slot_b, &exe_b, false, |_, _| Ok(()))
+            .unwrap();
+
+        assert!(slot_a.join(STAGED_FILE_NAME).is_file());
+        assert!(slot_b.join(STAGED_FILE_NAME).is_file());
+        let applied_a = apply_staged_update_with(&slot_a, &exe_a, "1.0.0", false, |_, _| Ok(())).unwrap().unwrap();
+        assert_eq!(applied_a.to_version, "1.0.1");
+        assert_eq!(std::fs::read(&exe_a).unwrap(), b"bin-a-new");
+        assert!(slot_b.join(STAGED_FILE_NAME).is_file(), "applying A must leave B's staged record intact");
     }
 }

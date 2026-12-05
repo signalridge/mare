@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// The approval keys (Codex approval_overlay.rs): `y` allows once, `a` for the session —
+/// The approval keys: `y` allows once, `a` for the session —
 /// whichever item is highlighted.
 #[tokio::test]
 async fn approval_keys_answer_without_moving_the_selection() {
@@ -106,35 +106,47 @@ async fn exit_with_running_background_jobs_asks_first() {
     .await
 }
 
-/// Sub-agent approvals waiting behind the open one show as one line at the bottom
-/// (`agent/approval-queue`; Codex `pending_thread_approvals.rs`): the oldest and how many more;
-/// gone once nobody waits.
+/// Queued sub-agent approvals (`agent/approval-queue`) show waiting status with FIFO queue
+/// order on the live `below-editor` task dock and clear once resolved.
 #[tokio::test]
 async fn waiting_child_approvals_show_one_line_at_the_bottom() {
     local(async {
         let mut t = Term::new(json!([]), 80, 24).await;
-        let pending = json!({ "pending": [{ "label": "explorer", "run_id": "2" }, { "agent_id": "agent-5" }] });
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "s1", "label": "explorer" })).await;
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "s2", "label": "reviewer" })).await;
+        let pending = json!({ "pending": [{ "subagent_id": "s1", "label": "explorer" }, { "subagent_id": "s2", "label": "reviewer" }] });
         t.vt.host.emit_json("agent/approval-queue", pending).await;
-        t.until("the queue line", |s| s.contains("! approval needed: explorer · run 2 (+1)")).await;
+        t.until("dock waiting lines", |s| {
+            s.contains("! explorer")
+                && s.contains("Waiting for approval (#1)")
+                && s.contains("! reviewer")
+                && s.contains("Waiting for approval (#2)")
+        })
+        .await;
         t.vt.host.emit_json("agent/approval-queue", json!({ "pending": [] })).await;
-        t.until("the line to go", |s| !s.contains("approval needed")).await;
+        t.until("waiting cleared", |s| !s.contains("Waiting for approval")).await;
     })
     .await
 }
 
-/// With the `agents` action on a key the line ends with where to see them (`· ← for agents`,
-/// the key from the live keymap — the agents plugin binds ← by default); without one it is the
-/// plain line.
+/// With a waiting task in the `below-editor` dock, focusing via `<Down>` from the editor bottom
+/// edge shows dock actions, and rebinding `<Left>` still toggles `/agents` when bound.
 #[tokio::test]
 async fn the_waiting_line_names_the_agents_key_when_one_is_bound() {
     local(async {
         let mut t = Term::new(json!([]), 100, 24).await;
-        let pending = json!({ "pending": [{ "label": "explorer" }] });
-        t.vt.host.emit_json("agent/approval-queue", pending.clone()).await;
-        t.until("the hint", |s| s.contains("approval needed: explorer  · answered in order · ← for agents")).await;
-        exec(&t.vt.host, r#"mare.keymap.set("editor", "<Left>", false)"#).await;
+        t.vt.host.emit_json("subagent/started", json!({ "subagent_id": "s1", "label": "explorer" })).await;
+        let pending = json!({ "pending": [{ "subagent_id": "s1", "label": "explorer" }] });
         t.vt.host.emit_json("agent/approval-queue", pending).await;
-        t.until("the plain line", |s| s.contains("approval needed: explorer  · answered in order\n")).await;
+        t.until("waiting row in dock", |s| s.contains("! explorer") && s.contains("Waiting for approval")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused actions", |s| s.contains("Enter to view · x to stop · Esc")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("dock unfocused", |s| !s.contains("Enter to view · x to stop")).await;
+        exec(&t.vt.host, r#"mare.keymap.set("editor", "<Left>", false)"#).await;
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.step().await;
+        assert!(!t.screen().contains("sessions (/resume)"), "unbound <Left> must not open /agents");
     })
     .await
 }
@@ -279,9 +291,7 @@ async fn multi_select_keeps_checked_items_by_id_across_updates_and_tabs() {
 
 /// An approval that arrives while the Ctrl+T transcript is open is drawn over the overlay and
 /// answered there; the overlay stays open afterwards. Esc on the approval is the approval's Esc
-/// (it doesn't close the overlay). User decision 2026-11-12, after Kimi's approval
-/// panel taking focus (kimi-tui.ts:4025-4054); Codex instead defers approvals while its overlay
-/// is open (codex-rs/tui/src/app/input.rs:102/120/194).
+/// (it doesn't close the overlay).
 #[tokio::test]
 async fn an_approval_shows_and_answers_over_the_open_transcript() {
     local(async {
@@ -425,8 +435,7 @@ async fn select_items_of_several_lines_scroll_and_search() {
     .await
 }
 
-/// Ctrl+C dismisses the top dialog with a reason, as in Codex bottom_pane/mod.rs:3153 and
-/// bottom_pane/mcp_server_elicitation.rs:2443. Esc remains an ordinary cancellation.
+/// Ctrl+C dismisses the top dialog with a reason. Esc remains an ordinary cancellation.
 #[tokio::test]
 async fn ctrl_c_interrupts_every_modal_and_esc_cancels() {
     local(async {
@@ -501,7 +510,7 @@ async fn ctrl_c_closes_the_modal_then_the_transcript() {
 }
 
 /// UI-CANCEL: `cancel` (`mare.Token`) closes open `ui.select`, `ui.input`, and `ui.confirm`
-/// dialogs (ref: Kimi `question-dialog.ts:665`, Codex `async_questions/input.rs:274-284`).
+/// dialogs.
 #[tokio::test]
 async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
     local(async {
@@ -1012,12 +1021,17 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
             !screen.contains("Directory:"),
             "shell preview already shows cwd; body must not duplicate Directory:\n{screen}"
         );
-        let compact: String = screen
-            .lines()
-            .filter(|l| l.contains('│'))
-            .map(|l| l.trim_matches(|c: char| c == ' ' || c == '│').trim())
-            .collect::<Vec<_>>()
-            .join("");
+        let (mut left_pane, mut right_pane) = (String::new(), String::new());
+        for l in screen.lines().filter(|l| l.contains('│')) {
+            let trimmed = l.trim();
+            if let Some((left, right)) = trimmed.split_once("│ │") {
+                left_pane.push_str(left.trim_start_matches('│').trim());
+                right_pane.push_str(right.trim_end_matches('│').trim());
+            } else {
+                left_pane.push_str(trimmed.trim_matches(|c: char| c == ' ' || c == '│').trim());
+            }
+        }
+        let compact = format!("{left_pane}{right_pane}");
         assert!(
             compact.contains("\\x1b[30;40m"),
             "control/SGR escapes in shell preview must be rendered visibly instead of styled:\n{screen}"
@@ -1113,6 +1127,486 @@ async fn long_bash_approval_shows_tail_marker_cwd_exact_scope_and_generic_tool_a
         t.until("why prompt 2", |s| s.contains("Tell the model why")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
+    })
+    .await
+}
+
+/// Issue #316: `apply_patch` approval preview shows every affected file (add, update, delete,
+/// move) with proposed diffs in a scrollable preview pane, and reviewing or declining leaves all
+/// files on disk untouched.
+#[tokio::test]
+async fn apply_patch_approval_preview_shows_all_affected_files_scrolls_and_leaves_files_untouched() {
+    local(async {
+        let patch = concat!(
+            "*** Begin Patch\n",
+            "*** Add File: added.txt\n",
+            "+PREVIEW-ADD-LINE\n",
+            "*** Update File: edit.txt\n",
+            "@@\n",
+            "-before-edit\n",
+            "+after-edit\n",
+            "*** Delete File: remove.txt\n",
+            "*** Update File: old_name.txt\n",
+            "*** Move to: new_name.txt\n",
+            "@@\n",
+            "-move-before\n",
+            "+move-after\n",
+            "*** End Patch\n"
+        );
+        let script = json!([
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": patch } }] },
+            { "text": "patch declined" }
+        ]);
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch" },
+                "permissions": { "enabled": true, "preset": "read-only" }
+            }
+        });
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("edit.txt"), "before-edit\n").unwrap();
+        std::fs::write(env.cwd.join("remove.txt"), "REMOVE-LINE-1\nREMOVE-LINE-2\n").unwrap();
+        std::fs::write(env.cwd.join("old_name.txt"), "move-before\n").unwrap();
+
+        let mut t = Term::in_env(env, script, cfg, json!({}), 110, 16).await;
+        t.submit("apply multi-file patch").await;
+        t.until("apply_patch approval dialog", |s| s.contains("Allow apply_patch?") && s.contains("Preview")).await;
+
+        // Collect all visible preview frames while scrolling with Shift+Down so every affected
+        // file and diff is reachable in a compact scrollable viewport.
+        let mut frames = vec![t.screen()];
+        for _ in 0..16 {
+            t.key(KeyCode::Down, Modifiers::SHIFT);
+            t.step().await;
+            frames.push(t.screen());
+        }
+        let combined = frames.join("\n---\n");
+        for expected in [
+            "Add added.txt",
+            "PREVIEW-ADD-LINE",
+            "Update edit.txt",
+            "before-edit",
+            "after-edit",
+            "Delete remove.txt",
+            "REMOVE-LINE-1",
+            "REMOVE-LINE-2",
+            "Move old_name.txt → new_name.txt",
+            "move-before",
+            "move-after",
+        ] {
+            assert!(
+                combined.contains(expected),
+                "apply_patch approval preview must show {expected:?} across scrollable preview:\n{combined}"
+            );
+        }
+
+        // Reviewing the preview must not modify any file on disk.
+        assert!(!t._env.cwd.join("added.txt").exists(), "reviewing preview must not create added.txt");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("edit.txt")).unwrap(), "before-edit\n");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("remove.txt")).unwrap(), "REMOVE-LINE-1\nREMOVE-LINE-2\n");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("old_name.txt")).unwrap(), "move-before\n");
+        assert!(!t._env.cwd.join("new_name.txt").exists(), "reviewing preview must not create new_name.txt");
+
+        // Declining the patch leaves every file untouched.
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("why prompt apply_patch", |s| s.contains("Tell the model why")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+
+        assert!(!t._env.cwd.join("added.txt").exists(), "declined patch must not create added.txt");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("edit.txt")).unwrap(), "before-edit\n");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("remove.txt")).unwrap(), "REMOVE-LINE-1\nREMOVE-LINE-2\n");
+        assert_eq!(std::fs::read_to_string(t._env.cwd.join("old_name.txt")).unwrap(), "move-before\n");
+        assert!(!t._env.cwd.join("new_name.txt").exists(), "declined patch must not create new_name.txt");
+    })
+    .await
+}
+
+/// Issue #316: `apply_patch` approval preview obeys read policy (`deny_read`), even on an
+/// `Add File` overwrite targeting an existing read-denied file.
+#[tokio::test]
+async fn apply_patch_approval_preview_obeys_deny_read_on_add_overwrite() {
+    local(async {
+        let env = TestEnv::new().await;
+        let secret = env.cwd.join("secret.txt");
+        std::fs::write(&secret, "TOP-SECRET-ON-DISK-LINE\n").unwrap();
+
+        let secret_overwrite_patch =
+            concat!("*** Begin Patch\n", "*** Add File: secret.txt\n", "+OVERWRITE-ATTEMPT\n", "*** End Patch\n");
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch" },
+                "permissions": {
+                    "enabled": true,
+                    "preset": "read-only",
+                    "deny_read": [secret.to_string_lossy().to_string()],
+                    "accept_partial": ["fs_deny_read", "fs_protect", "network"]
+                }
+            }
+        });
+
+        let t = Term::in_env(env, json!([]), cfg, json!({}), 110, 22).await;
+        expose(&t.vt.host);
+
+        let (secret_node_type, leaked_secret): (String, bool) = eval(
+            &t.vt.host,
+            &format!(
+                r#"
+                local def = assert(C.cordis:get("tools"):get("apply_patch"))
+                local node = def.preview({{ input = {} }})
+                local encoded = mare.json.encode(node)
+                return tostring(node and node.type), encoded:find("TOP-SECRET-ON-DISK-LINE", 1, true) ~= nil
+                "#,
+                serde_json::to_string(secret_overwrite_patch).unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(secret_node_type, "code", "deny_read Add overwrite must fall back instead of dry-running");
+        assert!(!leaked_secret, "apply_patch preview must not read or leak deny_read file contents on Add overwrite");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "TOP-SECRET-ON-DISK-LINE\n");
+    })
+    .await
+}
+
+/// Issue #316: `apply_patch` approval preview rejects a single oversized file exceeding
+/// `plugins.tools.edit_max_bytes` before dry-run reading it into a diff.
+#[tokio::test]
+async fn apply_patch_approval_preview_rejects_oversized_file_over_edit_max_bytes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let big = env.cwd.join("big.txt");
+        std::fs::write(
+            &big,
+            "HEAD-LINE\nUNMENTIONED-MIDDLE-CONTEXT-DATA-EXCEEDING-LIMIT-1234567890-ABCDEFGH\nTAIL-LINE\n",
+        )
+        .unwrap();
+
+        let big_update_patch = concat!(
+            "*** Begin Patch\n",
+            "*** Update File: big.txt\n",
+            "@@\n",
+            "-HEAD-LINE\n",
+            "+NEW-HEAD-LINE\n",
+            "*** End Patch\n"
+        );
+        let script = json!([
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": big_update_patch } }] },
+            { "text": "big denied" }
+        ]);
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch", "edit_max_bytes": 48 },
+                "permissions": { "enabled": true, "preset": "read-only" }
+            }
+        });
+
+        let mut t = Term::in_env(env, script, cfg, json!({}), 110, 22).await;
+        expose(&t.vt.host);
+
+        let (big_node_type, big_leaked): (String, bool) = eval(
+            &t.vt.host,
+            &format!(
+                r#"
+                local def = assert(C.cordis:get("tools"):get("apply_patch"))
+                local node = def.preview({{ input = {} }})
+                local encoded = mare.json.encode(node)
+                return tostring(node and node.type), encoded:find("UNMENTIONED-MIDDLE-CONTEXT", 1, true) ~= nil
+                "#,
+                serde_json::to_string(big_update_patch).unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(big_node_type, "code", "oversized file (> edit_max_bytes) must not produce a dry-run diff preview");
+        assert!(!big_leaked, "oversized file contents must never appear in preview node");
+
+        t.submit("update big").await;
+        t.until("big apply_patch dialog", |s| s.contains("Allow apply_patch?") && s.contains("Preview")).await;
+        let big_screen = t.screen();
+        assert!(
+            !big_screen.contains("UNMENTIONED-MIDDLE-CONTEXT"),
+            "apply_patch preview must enforce edit_max_bytes before dry-run reading:\n{big_screen}"
+        );
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("why prompt big", |s| s.contains("Tell the model why")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+    })
+    .await
+}
+
+/// Issue #316: `edit_max_bytes` is strictly per-file, so a multi-file patch whose individual files
+/// each fit under the limit still produces dry-run diffs even when their combined size exceeds it.
+#[tokio::test]
+async fn apply_patch_approval_preview_allows_multifile_patch_within_per_file_edit_max_bytes() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Each file fits under the 48-byte per-file edit_max_bytes while their combined size exceeds 48.
+        let small_a = "alpha-before-line-0123456789!\n";
+        let small_b = "bravo-before-line-0123456789!\n";
+        assert!(small_a.len() <= 48 && small_b.len() <= 48 && small_a.len() + small_b.len() > 48);
+        std::fs::write(env.cwd.join("small_a.txt"), small_a).unwrap();
+        std::fs::write(env.cwd.join("small_b.txt"), small_b).unwrap();
+
+        let two_small_patch = concat!(
+            "*** Begin Patch\n",
+            "*** Update File: small_a.txt\n",
+            "@@\n",
+            "-alpha-before-line-0123456789!\n",
+            "+alpha-after-line-0123456789!!\n",
+            "*** Update File: small_b.txt\n",
+            "@@\n",
+            "-bravo-before-line-0123456789!\n",
+            "+bravo-after-line-0123456789!!\n",
+            "*** End Patch\n"
+        );
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch", "edit_max_bytes": 48 },
+                "permissions": { "enabled": true, "preset": "read-only" }
+            }
+        });
+
+        let t = Term::in_env(env, json!([]), cfg, json!({}), 110, 22).await;
+        expose(&t.vt.host);
+
+        let (two_small_type, has_both_small): (String, bool) = eval(
+            &t.vt.host,
+            &format!(
+                r#"
+                local def = assert(C.cordis:get("tools"):get("apply_patch"))
+                local node = def.preview({{ input = {} }})
+                local encoded = mare.json.encode(node)
+                return tostring(node and node.type),
+                    encoded:find("Update small_a.txt", 1, true) ~= nil
+                        and encoded:find("Update small_b.txt", 1, true) ~= nil
+                        and encoded:find("alpha-after-line", 1, true) ~= nil
+                        and encoded:find("bravo-after-line", 1, true) ~= nil
+                "#,
+                serde_json::to_string(two_small_patch).unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(
+            two_small_type, "lines",
+            "edit_max_bytes must be enforced per file, not summed across files in a patch"
+        );
+        assert!(has_both_small, "multi-file patch with files each <= edit_max_bytes must preview both diffs");
+    })
+    .await
+}
+
+/// Issue #316: Chained hunks (`Add File` followed by `Update File` on the same new path) render
+/// structured dry-run diffs in the TUI approval dialog without touching disk on decline.
+#[tokio::test]
+async fn apply_patch_approval_preview_renders_chained_hunks_via_dry_run() {
+    local(async {
+        let env = TestEnv::new().await;
+        let chained_patch = concat!(
+            "*** Begin Patch\n",
+            "*** Add File: chained.txt\n",
+            "+chain-v1\n",
+            "*** Update File: chained.txt\n",
+            "@@\n",
+            "-chain-v1\n",
+            "+chain-v2\n",
+            "*** End Patch\n"
+        );
+        let script = json!([
+            { "tool_calls": [{ "name": "apply_patch", "arguments": { "input": chained_patch } }] },
+            { "text": "chained denied" }
+        ]);
+        let cfg = json!({
+            "reduce_motion": true,
+            "plugins": {
+                "tools": { "edit_mode": "apply_patch" },
+                "permissions": { "enabled": true, "preset": "read-only" }
+            }
+        });
+
+        let mut t = Term::in_env(env, script, cfg, json!({}), 110, 22).await;
+        t.submit("chained patch").await;
+        t.until("chained apply_patch dialog", |s| s.contains("Allow apply_patch?") && s.contains("Preview")).await;
+        let chained_screen = t.screen();
+        assert!(
+            chained_screen.contains("Add chained.txt")
+                && chained_screen.contains("Update chained.txt")
+                && chained_screen.contains("chain-v2")
+                && chained_screen.contains("+1 −1"),
+            "chained hunks must render structured dry-run diffs:\n{chained_screen}"
+        );
+        t.key(KeyCode::Char('n'), Modifiers::NONE);
+        t.until("why prompt chained", |s| s.contains("Tell the model why")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        assert!(!t._env.cwd.join("chained.txt").exists(), "declined chained patch must not create chained.txt");
+    })
+    .await
+}
+
+/// Issue #313: a background MCP elicitation arriving while an active user dialog (e.g. history
+/// picker) owns input must queue behind it instead of preempting focus, while a user-initiated
+/// nested dialog still opens immediately.
+#[tokio::test]
+async fn repro_313_background_elicitation_defers_behind_active_dialog() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            HIST_PICKED = nil
+            ELICIT_RES = nil
+            mare.task.spawn(function()
+                local idx, err = mare.ui.select({
+                    title = "History Picker",
+                    items = { "older prompt", "latest prompt" },
+                })
+                HIST_PICKED = { idx = idx, err = err }
+            end)
+            "#,
+        )
+        .await;
+        t.until("history picker open", |s| s.contains("History Picker") && s.contains("older prompt")).await;
+
+        // Invoke the real MCP elicitation module from an async task while History Picker is active.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                local elicit = require("mcp.elicit").elicit
+                local client = {
+                    respond = function(_, id, r)
+                        ELICIT_RES = { id = id, r = r }
+                    end,
+                }
+                elicit(
+                    { name = "demo" },
+                    client,
+                    {
+                        id = "req-313",
+                        params = {
+                            mode = "form",
+                            message = "Provide token",
+                            requestedSchema = {
+                                type = "object",
+                                properties = { token = { type = "string", title = "API Token" } },
+                            },
+                        },
+                    }
+                )
+            end)
+            "#,
+        )
+        .await;
+
+        t.until_vt("background elicitation queued behind History Picker", |t| t.vt.delayed_modal_count() == 1).await;
+        let while_picker_open = t.screen();
+        assert!(
+            while_picker_open.contains("History Picker") && !while_picker_open.contains("MCP demo asks for input"),
+            "background elicitation dialog must defer behind active History Picker instead of preempting focus:\n{while_picker_open}"
+        );
+
+        // Selecting an item in History Picker completes it, and the queued elicitation opens next.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("queued mcp elicitation promotes after picker closes", |s| {
+            s.contains("MCP demo asks for input") && s.contains("Answer")
+        })
+        .await;
+        assert_eq!(eval::<Option<i64>>(&t.vt.host, "return HIST_PICKED and HIST_PICKED.idx").await, Some(1));
+
+        // User-initiated nested dialog (`?` help) while elicitation is open must still open immediately.
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("user-initiated help opens immediately over elicitation", |s| s.contains("Keys")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("elicitation returns after nested help closes", |s| s.contains("MCP demo asks for input")).await;
+
+        // Answer the elicitation and submit the schema input field.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("elicitation schema input field opens", |s| s.contains("API Token")).await;
+        t.vt.type_str("secret-42");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("elicitation responded", |t| {
+            eval::<bool>(&t.vt.host, "return ELICIT_RES ~= nil").now_or_never().unwrap_or(false)
+        })
+        .await;
+        let (action, token): (String, String) =
+            eval(&t.vt.host, "return ELICIT_RES.r.action, ELICIT_RES.r.content.token").await;
+        assert_eq!(action, "accept");
+        assert_eq!(token, "secret-42");
+    })
+    .await
+}
+
+/// Issue #313: a background `mare.ui.input` also defers behind an active modal while a user-initiated
+/// nested `mare.ui.input` opens immediately.
+#[tokio::test]
+async fn background_input_defers_behind_active_modal_and_nested_user_input_opens_immediately() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            BASE_RES = nil
+            BG_INPUT = nil
+            NESTED_INPUT = nil
+            mare.task.spawn(function()
+                BASE_RES = mare.ui.select({ title = "Base Picker", items = { "one", "two" } })
+            end)
+            "#,
+        )
+        .await;
+        t.until("base picker open", |s| s.contains("Base Picker")).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                BG_INPUT = mare.ui.input({ title = "Queued Background Input", background = true })
+            end)
+            "#,
+        )
+        .await;
+        t.until_vt("background input queued behind Base Picker", |t| t.vt.delayed_modal_count() == 1).await;
+        assert!(!t.screen().contains("Queued Background Input"), "background input must defer:\n{}", t.screen());
+
+        // User-initiated nested input opens immediately over Base Picker.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                NESTED_INPUT = mare.ui.input({ title = "Nested User Input" })
+            end)
+            "#,
+        )
+        .await;
+        t.until("nested user input opens immediately", |s| s.contains("Nested User Input")).await;
+        assert!(!t.screen().contains("Queued Background Input"));
+        t.vt.type_str("user-val");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("base picker returns after nested user input", |s| s.contains("Base Picker")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return NESTED_INPUT").await.as_deref(), Some("user-val"));
+
+        // Completing Base Picker promotes Queued Background Input.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("queued background input promotes", |s| s.contains("Queued Background Input")).await;
+        t.vt.type_str("bg-val");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("background input resolved", |t| {
+            eval::<bool>(&t.vt.host, "return BG_INPUT ~= nil").now_or_never().unwrap_or(false)
+        })
+        .await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return BG_INPUT").await.as_deref(), Some("bg-val"));
     })
     .await
 }

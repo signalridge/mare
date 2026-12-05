@@ -1063,8 +1063,13 @@ async fn pending_disk_cache_hydrates_before_bare_id_and_catalog_typo_resolution(
         let cache_dir = home.path().join("state/models-cache");
         std::fs::create_dir_all(&cfg_dir).unwrap();
         std::fs::create_dir_all(&cache_dir).unwrap();
-        let cache_json = r#"{"fetched_at": 9999999999, "models": [{"id": "shared-cached", "context_window": 128000}]}"#;
-        std::fs::write(cache_dir.join("beta.json"), cache_json).unwrap();
+        let cache_json = scoped_models_cache_for_compat_endpoint(
+            "k-beta",
+            &format!("{}/beta", server.base),
+            9_999_999_999,
+            json!([{"id": "shared-cached", "context_window": 128000}]),
+        );
+        std::fs::write(cache_dir.join("beta.json"), &cache_json).unwrap();
         let init_lua = format!(
             r#"
 mare.provider("alpha", {{
@@ -1092,7 +1097,7 @@ mare.provider("beta", {{
         std::fs::write(env.config_dir().join("init.lua"), &init_lua).unwrap();
         let env_cache_dir = env.home.path().join("state/models-cache");
         std::fs::create_dir_all(&env_cache_dir).unwrap();
-        std::fs::write(env_cache_dir.join("beta.json"), cache_json).unwrap();
+        std::fs::write(env_cache_dir.join("beta.json"), &cache_json).unwrap();
         let h = env
             .host()
             .user_config(false)
@@ -1138,7 +1143,7 @@ mare.provider("beta", {{
         std::fs::write(env_cold.config_dir().join("init.lua"), &init_lua).unwrap();
         let cold_cache_dir = env_cold.home.path().join("state/models-cache");
         std::fs::create_dir_all(&cold_cache_dir).unwrap();
-        std::fs::write(cold_cache_dir.join("beta.json"), cache_json).unwrap();
+        std::fs::write(cold_cache_dir.join("beta.json"), &cache_json).unwrap();
         let h_cold = env_cold
             .host()
             .user_config(false)
@@ -1214,6 +1219,143 @@ mare.provider("beta", {{
         );
         assert_eq!(server.count("/alpha/chat/completions"), 0, "alpha must receive 0 requests");
         assert_eq!(server.count("/beta/chat/completions"), 0, "beta must receive 0 requests");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resumed_session_keeps_cold_ambiguous_default_unselected() {
+    local(async {
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[compat_text("must not run"), compat_stop()]);
+        server.route("/alpha/chat/completions", vec![Resp::sse(ok_sse.clone())]);
+        server.route("/beta/chat/completions", vec![Resp::sse(ok_sse)]);
+
+        let env = TestEnv::new().await;
+        let cfg_dir = env.config_dir();
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let cache_dir = env.home.path().join("state/models-cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            cache_dir.join("beta.json"),
+            scoped_models_cache_for_compat_endpoint(
+                "k-beta",
+                &format!("{}/beta", server.base),
+                9_999_999_999,
+                json!([{"id": "shared-cached", "context_window": 128000}]),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("init.lua"),
+            format!(
+                r#"
+mare.setup {{
+    model = "shared-cached",
+    plugins = {{ preset = "minimal", permissions = {{ enabled = false }}, ["provider-faux"] = {{ enabled = false }} }},
+}}
+mare.provider("alpha", {{
+    wire = "openai-chat",
+    base_url = "{base}/alpha",
+    api_key = "k-alpha",
+    list_models = false,
+    models = {{ {{ model_id = "shared-cached", context_window = 128000, max_output = 4096 }} }},
+}})
+mare.provider("beta", {{
+    wire = "openai-chat",
+    base_url = "{base}/beta",
+    api_key = "k-beta",
+}})
+"#,
+                base = server.base,
+            ),
+        )
+        .unwrap();
+        env.write_durable_session(
+            "2026-01-01T00-00-00Z_ambiguous-default.jsonl",
+            &[msg("m1", None, "user", "continue after restart"), run_end("m1")],
+        );
+
+        // This exercises the real session restoration path without a model entry in the session.
+        let h = env.host().user_config(false).resume().build().await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (current_ref, ready, reason): (Option<String>, bool, String) = eval(
+            &h,
+            r#"
+            local current = LLM:current()
+            local ok, why = LLM:ready()
+            return current and current.ref or nil, ok == true, tostring(why or "")
+            "#,
+        )
+        .await;
+        assert_eq!(
+            current_ref, None,
+            "resume must leave the ambiguous bare default unresolved instead of choosing alpha"
+        );
+        assert!(!ready, "ambiguous restored default must fail readiness: {reason}");
+        assert!(
+            reason.contains("ambiguous model")
+                && reason.contains("alpha/shared-cached")
+                && reason.contains("beta/shared-cached"),
+            "resumed session must report both matches: {reason}"
+        );
+
+        let response = h.prompt("continue", json!({})).await.unwrap();
+        assert!(
+            response["error"]["message"].as_str().unwrap_or("").contains("ambiguous model"),
+            "prompt after resume must preserve the default-model ambiguity: {response}"
+        );
+        assert_eq!(server.count("/alpha/chat/completions"), 0, "alpha must receive no generation request");
+        assert_eq!(server.count("/beta/chat/completions"), 0, "beta must receive no generation request");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn explicit_model_ref_hydrates_pending_catalog_before_using_static_seed() {
+    local(async {
+        let server = MockServer::start().await;
+        let mut env = TestEnv::new().await;
+        env.set_var("DEEPSEEK_API_KEY", "test-deepseek");
+        let cache_dir = env.home.path().join("state/models-cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            cache_dir.join("deepseek.json"),
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &[&format!("{}/deepseek", server.base)],
+                9_999_999_999,
+                json!([{"id": "only-live", "context_window": 64000}]),
+            ),
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .builtins(&["provider-openai-compat"])
+            .config(json!({
+                "providers": {
+                    "deepseek": { "base_url": format!("{}/deepseek", server.base) }
+                },
+                "plugins": {
+                    "preset": "minimal",
+                    "permissions": { "enabled": false },
+                    "provider-faux": { "enabled": false }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let resolved: Option<String> =
+            eval(&h, r#"local model = LLM:resolve("deepseek/deepseek-flash") return model and model.ref or nil"#).await;
+        assert_eq!(
+            resolved, None,
+            "explicit provider/id must synchronously honor its pending disk catalog over a built-in seed"
+        );
+        h.shutdown().await;
     })
     .await;
 }

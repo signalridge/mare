@@ -370,27 +370,67 @@ def registered_commands(mare: str) -> dict:
         return json.loads(out.read_text(encoding="utf-8"))
 
 
-TUI_ONLY_CMD = re.compile(
-    r'ctx\.commands:register\(\s*"([^"]+)"\s*,\s*\{(.*?)\}\s*\)',
-    re.S,
+TUI_ONLY_CMD_HEAD = re.compile(
+    r'\b(?:[A-Za-z_]\w*\.)?commands:register\(\s*"([^"]+)"\s*,\s*\{',
 )
 TUI_CMD_FIELD = {
     "description": re.compile(r'\bdescription\s*=\s*"([^"]+)"'),
     "args": re.compile(r'\bargs\s*=\s*"([^"]+)"'),
+    "availability": re.compile(r'\bavailability\s*=\s*"([^"]+)"'),
     "local_only": re.compile(r'\blocal_only\s*=\s*true\b'),
 }
 
 
+def _extract_lua_table_body(text: str, open_brace_idx: int) -> str | None:
+    """Return the contents inside balanced `{ ... }` starting at `open_brace_idx`."""
+    depth = 0
+    i = open_brace_idx
+    n = len(text)
+    in_str: str | None = None
+    while i < n:
+        ch = text[i]
+        if in_str is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == "-" and i + 1 < n and text[i + 1] == "-":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx + 1 : i]
+        i += 1
+    return None
+
+
 def tui_only_commands(existing: set[str]) -> list[dict]:
-    """Built-in slash commands whose plugin returns early outside TUI mode (such as `/lua`)."""
+    """Built-in TUI-only slash commands missed by headless probing (e.g. `/lua`, `/notifications`)."""
     extra: list[dict] = []
     for path in sorted((PRESET / "plugins").rglob("*.lua")):
         text = path.read_text(encoding="utf-8")
-        if 'mare.mode ~= "tui"' not in text:
-            continue
-        for m in TUI_ONLY_CMD.finditer(text):
-            name, body = m.group(1), m.group(2)
+        is_tui_file = 'mare.mode ~= "tui"' in text
+        for m in TUI_ONLY_CMD_HEAD.finditer(text):
+            name = m.group(1)
             if name in existing:
+                continue
+            body = _extract_lua_table_body(text, m.end() - 1)
+            if body is None:
+                continue
+            av = TUI_CMD_FIELD["availability"].search(body)
+            is_tui_cmd = is_tui_file or (av is not None and av.group(1) == "tui")
+            if not is_tui_cmd:
                 continue
             dm = TUI_CMD_FIELD["description"].search(body)
             am = TUI_CMD_FIELD["args"].search(body)
@@ -485,17 +525,74 @@ def gen_options(lua: str, lang: str) -> str:
 
 FUNC = re.compile(r"^function ((?:mare|ui)(?:\.\w+)*[.:]\w+)\((.*?)\) end")
 METHOD = re.compile(r"^function (\w+):(\w+)\((.*?)\) end")
-CLASS = re.compile(r"^---@class ([\w.]+)")
+CLASS = re.compile(r"^---@class (?:\(exact\) )?([\w.]+)")
 LOCAL = re.compile(r"^local (\w+) = \{\}")
 SERVICE_FIELD = re.compile(r"^---@field ([\w-]+) ([\w.]+)", re.M)
-METHOD_FIELD = re.compile(r"^---@field (\w+) fun\(self: ([\w.]+)(?:,\s*(.*?))?\)(?::\s*(.*))?$")
+SERVICE_OVERLOAD = re.compile(
+    r'^---@overload fun\(self: mare\.Ctx, name: "([\w-]+)"\): ([\w.]+)\|nil',
+    re.M,
+)
+
+
+def _parse_method_field(line: str) -> tuple[str, str, str, str] | None:
+    m = re.match(r"^---@field (\w+)\s+fun\(", line)
+    if not m:
+        return None
+    name = m.group(1)
+    idx = m.end() - 1
+    depth = 0
+    end_paren = -1
+    for i in range(idx, len(line)):
+        ch = line[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                end_paren = i
+                break
+    if end_paren < 0:
+        return None
+    params_str = line[idx + 1 : end_paren].strip()
+    self_m = re.match(r"^self:\s*([\w.]+)(?:,\s*(.*))?$", params_str)
+    if not self_m:
+        return None
+    cls = self_m.group(1)
+    raw_params = (self_m.group(2) or "").strip()
+    rest = line[end_paren + 1 :].strip()
+    desc = ""
+    if rest.startswith(":"):
+        bdepth = 0
+        pos = 1
+        while pos < len(rest) and rest[pos].isspace():
+            pos += 1
+        while pos < len(rest):
+            ch = rest[pos]
+            if ch in "([{<":
+                bdepth += 1
+            elif ch in ")]}>":
+                bdepth = max(0, bdepth - 1)
+            elif ch.isspace() and bdepth == 0:
+                desc = rest[pos:].strip()
+                break
+            pos += 1
+    else:
+        desc = rest
+    return name, cls, raw_params, desc
+
+
+def _ctx_service_expr(name: str) -> str:
+    return f"ctx.{name}" if re.fullmatch(r"[A-Za-z_]\w*", name) else f'ctx:get("{name}")'
 
 
 def service_fields(types: Path) -> dict[str, str]:
-    """Class -> how a plugin reaches it: `mare.UsageService` -> `ctx.usage`, `mare.Ctx` -> `ctx`
+    """Class -> how a plugin reaches it: `mare.UsageService` -> `ctx.usage`,
+    `UpdateCheckService` -> `ctx:get("update-check")`, `mare.Ctx` -> `ctx`
     (from ctx.lua)."""
     ctx = (types / "mare/services/ctx.lua").read_text(encoding="utf-8")
-    fields = {cls: f"ctx.{field}" for field, cls in SERVICE_FIELD.findall(ctx)}
+    fields = {cls: _ctx_service_expr(field) for field, cls in SERVICE_FIELD.findall(ctx)}
+    for name, cls in SERVICE_OVERLOAD.findall(ctx):
+        fields.setdefault(cls, _ctx_service_expr(name))
     # ctx itself: its methods (`ctx:after`, `ctx:get`, ...) are in-process plugin API too
     fields["mare.Ctx"] = "ctx"
     return fields
@@ -504,6 +601,8 @@ def service_fields(types: Path) -> dict[str, str]:
 def gen_lua_api(lang: str) -> str:
     types = PRESET / "types"
     services = service_fields(types)
+    field_method_targets = dict(services)
+    field_method_targets["mare.RegistrationContext"] = "mare.RegistrationContext"
     groups: dict[str, list[tuple[str, str, str]]] = {}
     for path in sorted(types.rglob("*.lua")):
         rel = path.relative_to(types).as_posix()
@@ -529,11 +628,10 @@ def gen_lua_api(lang: str) -> str:
             elif not line.startswith("---"):
                 pending = None
             if line.startswith("---"):
-                mf = METHOD_FIELD.match(line)
-                if mf and mf.group(2) in services:
-                    field_ns = services[mf.group(2)]
-                    mname = mf.group(1)
-                    raw_params = mf.group(3) or ""
+                mf = _parse_method_field(line)
+                if mf and mf[1] in field_method_targets:
+                    mname, cls_name, raw_params, inline_desc = mf
+                    field_ns = field_method_targets[cls_name]
                     # strip LuaLS type annotations from param list (`names: string[], fn: fun(...)` -> `names, fn`)
                     pnames: list[str] = []
                     depth = 0
@@ -556,8 +654,9 @@ def gen_lua_api(lang: str) -> str:
                         tok = "".join(cur).strip().split(":", 1)[0].strip()
                         if tok:
                             pnames.append(tok)
-                    sig = f"{field_ns}:{mname}({', '.join(pnames)})"
-                    summary = " ".join(doc).strip()
+                    receiver = "registration" if cls_name == "mare.RegistrationContext" else field_ns
+                    sig = f"{receiver}:{mname}({', '.join(pnames)})"
+                    summary = " ".join(doc + ([inline_desc] if inline_desc else [])).strip()
                     entries = groups.setdefault(field_ns, [])
                     dup = next((i for i, e in enumerate(entries) if e[0] == sig), None)
                     if dup is None:
@@ -566,6 +665,18 @@ def gen_lua_api(lang: str) -> str:
                         entries[dup] = (sig, summary, rel)
                     doc = []
                     continue
+                if pending == "mare.RegistrationContext":
+                    dm = re.match(r"^---@field\s+(\w+)\s+(\S+)\s+(.+)$", line)
+                    if dm:
+                        fname, ftype, fdesc = dm.groups()
+                        field_ns = field_method_targets[pending]
+                        sig = f"registration.{fname}"
+                        summary = f"`{ftype}` — {fdesc.strip()}"
+                        entries = groups.setdefault(field_ns, [])
+                        if all(e[0] != sig for e in entries):
+                            entries.append((sig, summary, rel))
+                        doc = []
+                        continue
                 body = line[3:].strip()
                 if not body.startswith("@"):
                     doc.append(body)
@@ -728,7 +839,14 @@ def rpc_fields(catalog: dict, schema: dict, lang: str) -> list[str]:
     return out
 
 
-def rpc_entry(catalog: dict, name: str, spec: dict, lang: str, level: str) -> list[str]:
+def rpc_entry(
+    catalog: dict,
+    name: str,
+    spec: dict,
+    lang: str,
+    level: str,
+    direct_result_titles: set[str] | None = None,
+) -> list[str]:
     params = spec.get("params", spec)
     out = [f"{level} `{name}`", ""]
     desc = rpc_resolve(catalog, params).get("description", "")
@@ -756,6 +874,19 @@ def rpc_entry(catalog: dict, name: str, spec: dict, lang: str, level: str) -> li
             else:
                 out += [f"{STRINGS['rpc.result'][lang]}:", ""]
             out += rpc_fields(catalog, result, lang)
+            if direct_result_titles is not None:
+                for fname, fprop in (resolved.get("properties") or {}).items():
+                    f_resolved = rpc_resolve(catalog, fprop) if isinstance(fprop, dict) else {}
+                    if f_resolved.get("type") == "array" and isinstance(f_resolved.get("items"), dict):
+                        item_schema = rpc_resolve(catalog, f_resolved["items"])
+                        item_title = item_schema.get("title") if isinstance(item_schema, dict) else None
+                        if (
+                            isinstance(item_title, str)
+                            and item_schema.get("properties")
+                            and item_title not in direct_result_titles
+                        ):
+                            out += [f"`{fname}[]` (`{cell(item_title)}`):", ""]
+                            out += rpc_fields(catalog, item_schema, lang)
         else:
             label = (
                 rpc_type(result)
@@ -802,16 +933,23 @@ def gen_rpc(catalog: dict, lang: str) -> str:
     out = header(lang, "rpc")
     out += [f"{STRINGS['rpc.version'][lang]}: **{catalog['protocol_version']}**", ""]
     out += [f"## {STRINGS['rpc.methods'][lang]}", ""]
+    direct_result_titles: set[str] = set()
+    for mspec in catalog["methods"].values():
+        res = mspec.get("result")
+        if isinstance(res, dict):
+            resolved_res = rpc_resolve(catalog, res)
+            if isinstance(resolved_res, dict) and isinstance(resolved_res.get("title"), str):
+                direct_result_titles.add(resolved_res["title"])
     families: dict[str, list[str]] = {}
     for name in sorted(catalog["methods"]):
         families.setdefault(name.split(".", 1)[0], []).append(name)
     for family, names in families.items():
         if names == [family]:
-            out += rpc_entry(catalog, family, catalog["methods"][family], lang, "###")
+            out += rpc_entry(catalog, family, catalog["methods"][family], lang, "###", direct_result_titles)
             continue
         out += [f"### {family}", ""]
         for name in names:
-            out += rpc_entry(catalog, name, catalog["methods"][name], lang, "####")
+            out += rpc_entry(catalog, name, catalog["methods"][name], lang, "####", direct_result_titles)
     for key, section in (
         ("notifications", "rpc.notifications"),
         ("client_notifications", "rpc.client_notifications"),

@@ -69,6 +69,8 @@ async fn fallback_completion_footer_follows_rebound_keys() {
 async fn completion_navigation_respects_keymap_conditions() {
     local(async {
         let mut t = Term::new(json!([]), 140, 24).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
         expose(&t.vt.host);
         exec(
             &t.vt.host,
@@ -229,23 +231,68 @@ async fn long_tool_command_uses_the_current_expand_binding() {
             local D = { ctx = C, cfg = { preview_lines = 1 }, U = mare.ui,
               service = { service = { get_keymap = function(_, _, context) return UI_SERVICE:get_keymap(context) end } } }
             local nodes = require('ui.tool_nodes')(D)
-            function MAKE_TOOL_HINT()
-              local node = nodes.bash_node({ arguments = { command = 'echo first\necho second' } }, nil, false)
+            function MAKE_TOOL_HINT(tag)
+              local node = nodes.bash_node({ arguments = { command = 'echo ' .. (tag or 'first') .. '\necho second' } }, nil, false)
               mare.ui.push('tool', { node = node })
             end
-            MAKE_TOOL_HINT()
+            MAKE_TOOL_HINT('one')
         "#).await;
         t.until("long tool command", |s| s.contains("more line")).await;
         let screen = t.screen();
         assert!(screen.contains("Ctrl+X to expand") && !screen.contains("Ctrl+O to expand"), "{screen}");
-        exec(&t.vt.host, "mare.keymap.set('editor', '<C-x>', false); mare.keymap.set('editor', '<M-z>', 'toggle-expand'); MAKE_TOOL_HINT()").await;
+        exec(&t.vt.host, "mare.keymap.set('editor', '<C-x>', false); mare.keymap.set('editor', '<M-z>', 'toggle-expand'); MAKE_TOOL_HINT('two')").await;
         t.until("new tool hint", |s| s.contains("Alt+Z to expand")).await;
-        exec(&t.vt.host, "mare.keymap.set('editor', '<M-z>', false); MAKE_TOOL_HINT()").await;
+        exec(&t.vt.host, "mare.keymap.set('editor', '<M-z>', false); MAKE_TOOL_HINT('three')").await;
         t.until("unbound tool hint", |s| s.matches("more line").count() >= 3).await;
         let screen = t.screen();
         let newest = screen.lines().rfind(|line| line.contains("more line")).unwrap();
         assert!(!newest.contains("to expand"), "unbound action should have no key hint: {screen}");
+
+        exec(&t.vt.host, "mare.o.icons = 'ascii'; mare.keymap.set('editor', '<C-x>', 'toggle-expand'); MAKE_TOOL_HINT('four')").await;
+        t.until("ascii tool hint", |s| s.contains("... 1 more line (Ctrl+X to expand)")).await;
     }).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repro_489_shell_mode_collapsed_output_shows_configured_expand_key() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([]),
+            json!({ "plugins": { "shell-mode": { "preview_lines": 5 } } }),
+            json!({}),
+            120,
+            24,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            "mare.keymap.set('editor', '<C-o>', false); mare.keymap.set('editor', '<C-x>', 'toggle-expand')",
+        )
+        .await;
+        t.vt.type_str("!!seq 1 20");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("shell output collapsed", |s| s.contains("15 more lines")).await;
+        let screen = t.screen();
+        assert!(
+            screen.contains("Ctrl+X to expand") && !screen.contains("ctrl+o to expand"),
+            "collapsed shell-mode output must show rebound expand key Ctrl+X:\n{screen}"
+        );
+        exec(&t.vt.host, "mare.keymap.set('editor', '<C-x>', false)").await;
+        t.vt.type_str("!!seq 1 12");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("unbound shell output collapsed", |s| s.contains("7 more lines")).await;
+        let unbound_screen = t.screen();
+        let newest = unbound_screen.lines().rfind(|l| l.contains("7 more lines")).unwrap();
+        assert!(
+            !newest.contains("to expand"),
+            "unbound toggle-expand should omit expand key hint in shell-mode: {unbound_screen}"
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -790,6 +837,68 @@ async fn copy_picker_typing_filters_without_changing_preference() {
         let screen = t.screen();
         assert!(screen.contains("Copy which part?") && screen.contains("/ a"), "{screen}");
         assert!(!eval::<bool>(&t.vt.host, "return (mare.state.read() or {}).copy_always_full == true").await);
+    })
+    .await
+}
+
+/// Issue #779: `← for agents` hints in `statusline/hints.lua` and `agent-approvals/line.lua` are
+/// gated on `editor_empty` when bound with `when = "editor_empty"`, and stay visible when bound
+/// to an unconditional custom key.
+#[tokio::test]
+async fn agents_hint_gates_on_editor_empty_and_follows_rebind_repro_779() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 120, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            C.cordis:emit("subagent/started", { subagent_id = "sub-hint-1", label = "explorer" })
+            function RENDER_APPROVAL_LINE()
+                local node = require("agent-approvals.line").render({ "explorer" })
+                if not node then return "" end
+                local out = {}
+                local function collect(n)
+                    if type(n) == "table" then
+                        if n.text then out[#out + 1] = n.text end
+                        for _, s in ipairs(n.spans or {}) do collect(s) end
+                        if n.child then collect(n.child) end
+                    end
+                end
+                collect(node)
+                return table.concat(out)
+            end
+            "#,
+        )
+        .await;
+
+        t.until("statusline shows ← for agents while editor is empty", |s| s.contains("← for agents")).await;
+        let line_empty: String = eval(&t.vt.host, "return RENDER_APPROVAL_LINE()").await;
+        assert!(line_empty.contains("← for agents"), "{line_empty}");
+
+        // Typing into the editor disables `<Left>` (`when = "editor_empty"`), so hints disappear.
+        t.vt.type_str("hello");
+        t.until("statusline hides ← for agents when editor is non-empty", |s| !s.contains("for agents")).await;
+        let line_typed: String = eval(&t.vt.host, "return RENDER_APPROVAL_LINE()").await;
+        assert!(!line_typed.contains("for agents"), "{line_typed}");
+
+        // Binding an unconditional custom shortcut keeps the hint reachable even with text in the editor.
+        exec(&t.vt.host, r#"REBOUND_AGENTS = mare.keymap.set("editor", "<M-a>", "agents")"#).await;
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.step().await;
+        t.vt.type_str("hello");
+        t.until("unconditional Alt+A shows for agents even with non-empty editor", |s| {
+            s.to_lowercase().contains("alt+a for agents")
+        })
+        .await;
+        let line_rebound: String = eval(&t.vt.host, "return RENDER_APPROVAL_LINE()").await;
+        assert!(line_rebound.to_lowercase().contains("alt+a for agents"), "{line_rebound}");
+
+        // Clearing back to empty restores `← for agents`.
+        exec(&t.vt.host, r#"mare.keymap.remove(REBOUND_AGENTS)"#).await;
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.until("clearing editor restores ← for agents", |s| s.contains("← for agents")).await;
     })
     .await
 }

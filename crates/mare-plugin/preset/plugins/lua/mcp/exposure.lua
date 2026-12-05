@@ -6,30 +6,82 @@ return function(D)
 
 	-- ---- tool names ---------------------------------------------------------------
 
-	local function hashed(base, server, tool)
+	local function hashed(base, server, tool, extra)
 		local h = mare.crypto.sha256(server .. "/" .. tool):sub(1, 8)
-		return base:sub(1, MAX_NAME - 9) .. "_" .. h
+		local suffix = "_" .. h .. (extra or "")
+		return base:sub(1, MAX_NAME - #suffix) .. suffix
 	end
-	--- tool name → registered name for one server's list: a short hash suffix when longer
-	--- than 64, when two of its tools sanitize alike, or when the name is taken by another
-	--- server or a built-in
-	local function name_tools(e, tools)
-		local base, count = {}, {}
-		for _, t in ipairs(tools) do
-			local s = "mcp__" .. sanitize(e.name) .. "__" .. sanitize(t.name)
-			base[t.name] = s
-			count[s] = (count[s] or 0) + 1
-		end
-		local names = {}
-		for _, t in ipairs(tools) do
-			local s = base[t.name]
-			local taken = (owned[s] and owned[s] ~= e.name) or (not owned[s] and ctx.tools:get(s) ~= nil)
-			if #s > MAX_NAME or count[s] > 1 or taken then
-				s = hashed(s, e.name, t.name)
+	--- Resolve model-facing tool names across all active servers (`overrides[server] = tools`
+	--- optionally supplies an updated tool list for `server`), computing collision groups across
+	--- the full active catalog so every colliding member receives a deterministic hash suffix.
+	local function resolve_all_names(overrides)
+		local candidates = {}
+		local counts = {}
+		local servers = D.servers or {}
+		local blocked = D.config and D.config.blocked
+		local server_names = {}
+		local seen = {}
+		for sname, srv in pairs(servers) do
+			local list = overrides and overrides[sname]
+			if list ~= nil or ((not blocked or not blocked(srv)) and type(srv.tools) == "table") then
+				seen[sname] = true
+				server_names[#server_names + 1] = sname
 			end
-			names[t.name] = s
 		end
-		return names
+		if overrides then
+			for sname in pairs(overrides) do
+				if not seen[sname] then
+					server_names[#server_names + 1] = sname
+				end
+			end
+		end
+		table.sort(server_names)
+
+		for _, sname in ipairs(server_names) do
+			local srv = servers[sname]
+			local list = (overrides and overrides[sname]) or (srv and srv.tools)
+			for _, t in ipairs(type(list) == "table" and list or {}) do
+				if type(t) == "table" and type(t.name) == "string" then
+					local base = "mcp__" .. sanitize(sname) .. "__" .. sanitize(t.name)
+					counts[base] = (counts[base] or 0) + 1
+					candidates[#candidates + 1] = { server = sname, tool = t.name, base = base }
+				end
+			end
+		end
+
+		table.sort(candidates, function(a, b)
+			if a.server ~= b.server then
+				return a.server < b.server
+			end
+			return a.tool < b.tool
+		end)
+
+		local used = {}
+		local by_server = {}
+		for _, sname in ipairs(server_names) do
+			by_server[sname] = {}
+		end
+		for _, c in ipairs(candidates) do
+			local s = c.base
+			local non_mcp_taken = (not owned[s]) and (ctx.tools:get(s) ~= nil)
+			local resolved = s
+			if #s > MAX_NAME or (counts[s] or 0) > 1 or non_mcp_taken then
+				resolved = hashed(s, c.server, c.tool)
+				local n = 2
+				while used[resolved] or ((not owned[resolved]) and ctx.tools:get(resolved) ~= nil) do
+					resolved = hashed(s, c.server, c.tool, "_" .. tostring(n))
+					n = n + 1
+				end
+			end
+			used[resolved] = true
+			by_server[c.server][c.tool] = resolved
+		end
+		return by_server
+	end
+
+	--- tool name → registered name for one server's list (uses the shared collision-group resolver)
+	local function name_tools(e, tools)
+		return resolve_all_names({ [e.name] = tools })[e.name] or {}
 	end
 
 	local function requested_tier(e, tool)
@@ -94,6 +146,7 @@ return function(D)
 	end
 
 	return {
+		resolve_all_names = resolve_all_names,
 		name_tools = name_tools,
 		tool_tier = tool_tier,
 		requested_tier = requested_tier,

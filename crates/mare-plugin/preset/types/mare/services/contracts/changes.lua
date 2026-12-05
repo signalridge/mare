@@ -9,6 +9,8 @@ local change_file = object({
 	before = { oneOf = { string, boolean } },
 	after = { oneOf = { string, boolean } },
 	missing = boolean,
+	deleted = boolean,
+	unavailable = boolean,
 	old = string,
 	new = string,
 	adds = integer,
@@ -43,14 +45,27 @@ return {
 				lua_result = "mare.ChangeTurn[]",
 			},
 			rewind = {
-				doc = "Restore workspace files to their snapshot before `turn`.",
+				doc = "Restore workspace files to their snapshot before `turn`. Files whose changes "
+					.. "interleave with another turn are reported in `interleaved` and are not restored.",
 				lua_unchecked = true,
 				params = object({
 					turn = string,
 					force = boolean,
 				}, { "turn" }),
 				order = { "turn", "..." },
-				result = { oneOf = { open_object, { type = "null" } } },
+				result = {
+					oneOf = {
+						object({
+							restored = { type = "array", items = string },
+							conflicts = { type = "array", items = string },
+							missing = { type = "array", items = string },
+							refused = { type = "array", items = string },
+							interleaved = { type = "array", items = string },
+							failed = { type = "array", items = open_object },
+						}, nil, true),
+						{ type = "null" },
+					},
+				},
 			},
 		},
 		events = {
@@ -64,6 +79,7 @@ return {
 					conflicts = { type = "array", items = string },
 					missing = { type = "array", items = string },
 					refused = { type = "array", items = string },
+					interleaved = { type = "array", items = string },
 					failed = { type = "array", items = open_object },
 				}, { "turn" }, true),
 			},

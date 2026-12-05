@@ -57,7 +57,7 @@ mare.setup { editor = "nvim" }
 | `Ctrl+O` | 在紧凑和展开的工具输出与思考内容之间切换。 |
 | `Ctrl+T` | 打开对话记录视图。 |
 | `Ctrl+S` | 把输入送入正在运行的这一轮（引导）。 |
-| `Alt+Enter` | 把输入作为后续消息排队。在 Windows 上该键是 `Ctrl+Q`。 |
+| `Alt+Enter` | 把输入作为后续消息排队（支持 Kitty keyboard 的终端）。不支持该协议的终端（如 Apple Terminal、Windows）请使用 `Ctrl+Q`。 |
 | `Ctrl+V` | 粘贴剪贴板中的图片。在 Windows 上该键是 `Alt+V`。 |
 | `Ctrl+B` | 把正在运行的 shell 命令移到后台；没有运行中的命令时，光标左移。 |
 | `Ctrl+L` | 重绘屏幕。 |
@@ -78,7 +78,7 @@ mare.setup { editor = "nvim" }
 | 上下文 | `/init`、`/memory`、`/context`、`/add-dir` |
 | 安全 | `/permission`（`/permissions`）、`/yolo`、`/approval` |
 | 检查 | `/status`、`/usage`、`/diff`、`/jobs`、`/mcp`、`/doctor`、`/config`、`/debug` |
-| 界面 | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning` |
+| 界面 | `/theme`、`/statusline`、`/hotkeys`、`/terminal-setup`、`/show-reasoning`、`/notifications` |
 | 其他 | `/btw`、`/reload`、`/plugins`、`/exit`（`/quit`） |
 
 命令列表取决于启用了哪些插件，所以请以 `/help` 为准查看你安装中的权威列表。完整参考见[斜杠命令](../reference/slash-commands.md)。
@@ -108,7 +108,7 @@ mare.plugin("file-ref", { max_bytes = 200 * 1024 })
 !!cat .env.example    runs the command; the output is shown but not added to the context
 ```
 
-命令使用与智能体 `bash` 工具相同的已配置 shell 程序和 prelude，但它是一个独立的进程：不共享智能体 shell 的状态（工作目录、导出的变量），也不适用 `bash` 工具的 `env_include` 和 `env_exclude` 策略。`Esc` 或 `Ctrl+C` 可中止它。在空的 shell 提示符上按 Backspace 会退出 shell 模式。如果智能体正忙，输出会在当前工具结果之后送达，类似一条引导消息。模型最多看到输出的 2000 行或 50 KiB（中间部分会被截去）。
+命令使用与智能体 `bash` 工具相同的已配置 shell 程序和 prelude，并同样适用 `bash` 工具的 `env_include` 和 `env_exclude` 过滤策略，但它是一个独立的进程，不共享智能体 shell 的状态（工作目录、导出的变量）。`Esc` 或 `Ctrl+C` 可中止它。在空的 shell 提示符上按 Backspace 会退出 shell 模式。如果智能体正忙，输出会在当前工具结果之后送达，类似一条引导消息。模型最多看到输出的 2000 行或 50 KiB（中间部分会被截去）。
 
 你自己输入的 shell 命令不会经过审批提示，因为它们是你的命令。策略涵盖的范围见[权限](permissions.md)。
 

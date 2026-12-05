@@ -70,8 +70,8 @@ end
 --- Compute `{ limit, window, reserved, message, pressure, headroom }` for `model` and optional
 --- `request_max_tokens`, or `nil, error_message` when the configuration or model budget is invalid.
 --- When `headroom_explicit` is `false` and the model has no per-model `headroom_tokens` override,
---- the default headroom scales down to `DEFAULT_HEADROOM_RATIO` of the message budget on small
---- windows so default config does not exhaust the pressure budget.
+--- the default headroom is capped continuously at `DEFAULT_HEADROOM_RATIO` of the message budget
+--- (`min(headroom, max(1, floor(message * 0.2)))`) so pressure scales smoothly across window sizes.
 function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 	local valid, config_error = M.validate_config(cfg)
 	if not valid then
@@ -102,9 +102,7 @@ function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 	end
 	if not explicit_headroom then
 		local scaled = math.max(1, math.floor(message * DEFAULT_HEADROOM_RATIO))
-		if headroom >= message - scaled then
-			headroom = scaled
-		end
+		headroom = math.min(headroom, scaled)
 	end
 	local pressure = message - headroom
 	if pressure <= 0 then
@@ -131,6 +129,17 @@ function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 		message = message,
 		pressure = pressure,
 		headroom = headroom,
+	}
+end
+
+function M.summary(cfg, model, model_budget)
+	if not model or not model_budget then
+		return nil
+	end
+	local out_cap = math.min(cfg.summary_max_tokens or model_budget.headroom, model.max_output or model_budget.headroom)
+	return {
+		out_cap = out_cap,
+		input_budget = model_budget.window - out_cap,
 	}
 end
 

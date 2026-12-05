@@ -76,11 +76,17 @@ pub use extras::enabled::{Extra, extras, extras_for, install_plugins, plugin_sou
 pub use extras::state::{ExtrasFile, PluginSelection, extras_path, migrate_extras, migrate_extras_for, read_extras};
 pub use lock::{LockEntry, LockFile, PROJECT_SCOPE_KEY, lock_path, read_lock, set_project_scope};
 pub use ops::clean::{clean_only, remove_unused};
-pub use ops::report::{Status, UpdateCheck, check, diff_of, doctor, doctor_for, list, log_of, status};
+pub use ops::report::{
+    ContentHashStatus, PackageProvenance, Status, TagVerification, UpdateCheck, check, diff_of, dir_git_provenance,
+    doctor, doctor_for, list, log_of, package_provenance, status,
+};
 pub use ops::restore::{repair_lock, restore, restore_only};
 pub use ops::sync::{install_missing, install_missing_with_progress, sync, sync_only};
 pub use ops::update::{apply_pending_updates_with_progress, queue_pending_updates, update};
-pub use repo::hash::content_hash;
+pub use repo::checkout::worktree_status_call_count;
+pub use repo::hash::{
+    IntegrityCache, content_hash, ensure_integrity_cache, verify_hash_call_count, with_integrity_cache,
+};
 pub use repo::manifest::{
     Manifest, ManifestDiagnostic, PluginDependencies, PluginPlatform, PluginProvides, Recommended, WebManifest,
     manifest,

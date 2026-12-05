@@ -5,4 +5,4 @@ expression: "render(& env, 60, CALL, \"ui.ToolCall:render(CALL, RESULT, false, I
 ● Probe(cargo test)
   ⎿  running 6 tests
      test a ... ok
-     … 4 more lines (ctrl+o to expand)
+     … 4 more lines (Ctrl+O to expand)

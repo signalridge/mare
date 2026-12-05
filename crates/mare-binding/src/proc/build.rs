@@ -259,13 +259,57 @@ pub fn spawn_confined(
         sandbox.as_ref(),
     )?;
     let (mut child, monitor) = spawn_monitored(&mut cmd, sandbox.as_ref(), &format!("spawn {prog}"))?;
-    let monitor = attach_monitor(monitor, &mut child)?;
     let pid = child.id();
     let tree = super::super::trees::Tree::new(pid, owner);
+    let monitor = attach_monitor(monitor, &mut child, tree.identity())?;
     let stdin_h = child.stdin.take();
     let stdout_h = child.stdout.take();
     let stderr_h = child.stderr.take();
     Ok(RawProcess { pid, child, stdin: stdin_h, stdout: stdout_h, stderr: stderr_h, sandbox, monitor, tree })
+}
+
+/// Run a short-lived non-interactive command synchronously, confined by `prepared` when `Some`
+/// and owned by a `Tree` guard so process-tree registries and Job Objects are always released.
+pub(crate) fn run_sandboxed_output_sync(
+    prog: &str,
+    args: &[String],
+    cwd: &std::path::Path,
+    remove_env: &[&str],
+    prepared: Option<&Prepared>,
+    owner: Option<super::super::trees::Owner>,
+) -> mlua::Result<std::process::Output> {
+    let cwd_str = cwd.to_string_lossy();
+    let mut cmd = build_with_prepared(
+        prog,
+        args,
+        &cwd_str,
+        &[],
+        false,
+        &super::super::subenv::EnvPolicy::default(),
+        false,
+        prepared,
+    )?;
+    for key in remove_env {
+        cmd.env_remove(key);
+    }
+    let monitor = prepared.map(|sb| sb.start_monitor()).transpose()?.flatten();
+    let mut child = match platform::spawn_std(cmd.as_std_mut()) {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(m) = &monitor {
+                m.after_kill();
+            }
+            return Err(rt_err(format!("spawn {prog}: {e}")));
+        }
+    };
+    let pid = Some(child.id());
+    let _tree = super::super::trees::Tree::new(pid, owner);
+    let _monitor = super::attach_monitor_with(monitor, pid, _tree.identity(), || {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
+    // `_monitor` and `_tree` remain alive across `wait_with_output()` and clean up on return.
+    child.wait_with_output().map_err(|e| rt_err(format!("wait {prog}: {e}")))
 }
 
 #[cfg(test)]
@@ -322,5 +366,85 @@ mod tests {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let first_line = stdout.split('\n').next().unwrap_or("").trim_end_matches('\r');
         assert_eq!(first_line, "OK --short", "unexpected stdout: {stdout:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_sandboxed_output_sync_enforces_restrict_read() {
+        if crate::ossandbox::backend() == crate::ossandbox::Backend::None {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "top-secret\n").unwrap();
+
+        let lua = mlua::Lua::new();
+        let policy_tbl = lua.create_table().unwrap();
+        policy_tbl.set("level", "read-only").unwrap();
+        policy_tbl.set("restrict_read", true).unwrap();
+        let readable = lua.create_table().unwrap();
+        readable.push(ws.to_string_lossy().as_ref()).unwrap();
+        policy_tbl.set("readable", readable).unwrap();
+        let policy = crate::ossandbox::Policy::from_lua(&lua, &mlua::Value::Table(policy_tbl), &ws).unwrap().unwrap();
+        let prepared = Prepared::from_policy(policy, &ws).unwrap();
+
+        let args = vec![secret.to_string_lossy().into_owned()];
+        let owner = crate::trees::Owner::of(&lua);
+        crate::trees::clear_recorded_pids_for_test();
+        let sandboxed =
+            run_sandboxed_output_sync("cat", &args, &ws, &[], Some(&prepared), Some(owner.clone())).unwrap();
+        assert!(
+            !sandboxed.status.success(),
+            "sandboxed command must not read outside readable roots: stdout={}",
+            String::from_utf8_lossy(&sandboxed.stdout)
+        );
+        let unsandboxed = run_sandboxed_output_sync("cat", &args, &ws, &[], None, Some(owner.clone())).unwrap();
+        assert!(unsandboxed.status.success());
+        assert_eq!(String::from_utf8_lossy(&unsandboxed.stdout), "top-secret\n");
+        let pids = crate::trees::take_recorded_pids_for_test();
+        assert!(!pids.is_empty(), "expected child PIDs to be recorded");
+        let live = crate::trees::live_snapshot();
+        for pid in &pids {
+            assert!(!live.contains(pid), "LIVE must release completed short command pid {pid}");
+        }
+        assert!(owner.is_empty(), "Owner must release completed short commands");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_sandboxed_output_sync_cleans_up_tree_registry_across_consecutive_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let lua = mlua::Lua::new();
+        let owner = crate::trees::Owner::of(&lua);
+
+        for i in 0..4 {
+            let script = if i % 2 == 0 { "echo ok" } else { "exit 7" };
+            let args = vec!["-c".to_string(), script.to_string()];
+            crate::trees::clear_recorded_pids_for_test();
+            let out = run_sandboxed_output_sync("sh", &args, ws, &[], None, Some(owner.clone())).unwrap();
+            assert_eq!(out.status.success(), i % 2 == 0);
+            let pids = crate::trees::take_recorded_pids_for_test();
+            assert!(!pids.is_empty(), "expected child PID to be recorded for short command #{i}");
+            let live = crate::trees::live_snapshot();
+            for pid in &pids {
+                assert!(!live.contains(pid), "LIVE must release pid {pid} after short command #{i}");
+            }
+            assert!(owner.is_empty(), "Owner must release pid after short command #{i}");
+        }
+
+        crate::trees::clear_recorded_pids_for_test();
+        let err = run_sandboxed_output_sync("/nonexistent/mare-missing-bin", &[], ws, &[], None, Some(owner.clone()));
+        assert!(err.is_err());
+        let pids = crate::trees::take_recorded_pids_for_test();
+        let live = crate::trees::live_snapshot();
+        for pid in &pids {
+            assert!(!live.contains(pid), "LIVE must release failed command pid {pid}");
+        }
+        assert!(owner.is_empty());
     }
 }

@@ -3,53 +3,102 @@
 
 use crate::tty::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 
-/// Keys typed while the startup probe ran are in the same buffer as the terminal's replies:
-/// drop every reply — OSC (`ESC ] … BEL|ST`), DCS (`ESC P … ST`, XTGETTCAP), the CSI replies
-/// `ESC [ ? … c` (DA1), `ESC [ ? … $ y` (DECRPM), `ESC [ ? … u` (kitty keyboard flags) and the
-/// cursor-position report `ESC [ row ; col R` — and keep the rest for replay.
-pub fn strip_replies(buf: &[u8]) -> Vec<u8> {
-    let st_end = |i: usize| -> usize {
-        buf[i..]
-            .iter()
-            .position(|&b| b == 0x07)
-            .map(|p| i + p + 1)
-            .into_iter()
-            .chain(buf[i..].windows(2).position(|w| w == b"\x1b\\").map(|p| i + p + 2))
-            .min()
-            .unwrap_or(buf.len())
+/// Maximum unfinished escape tail carried across the startup probe handoff.
+pub const MAX_PROBE_HANDOFF_BYTES: usize = EscJoin::MAX_SEQ_LEN;
+
+/// Split raw startup probe bytes into `(typed_bytes, unfinished_tail)`: strips complete terminal
+/// replies (`OSC`, `DCS`, `APC`, `DA1`, `DECRPM`, kitty flags, cell size, DEC 2031, `CPR`),
+/// keeps typed user input in `typed_bytes`, and preserves a bounded unfinished trailing escape
+/// sequence in `unfinished_tail` so the live decoder can continue it across the probe handoff.
+pub fn strip_replies_with_tail(buf: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let st_end = |i: usize, allow_bel: bool| -> Option<usize> {
+        let bel = allow_bel.then(|| buf[i..].iter().position(|&b| b == 0x07).map(|p| i + p + 1)).flatten();
+        let cancel = buf[i..].iter().position(|&b| b == 0x18 || b == 0x1a).map(|p| i + p + 1);
+        let st = buf[i..].windows(2).position(|w| w == b"\x1b\\").map(|p| i + p + 2);
+        [bel, cancel, st].into_iter().flatten().min()
+    };
+    let is_csi_reply = |params: &[u8], fin_byte: u8| -> bool {
+        (params.first() == Some(&b'?')
+            && (matches!(fin_byte, b'c' | b'y' | b'u') || (fin_byte == b'n' && params.starts_with(b"?997;"))))
+            || (fin_byte == b't' && params.starts_with(b"6;"))
+            || (fin_byte == b'R' && params.contains(&b';') && params.iter().all(|b| b.is_ascii_digit() || *b == b';'))
     };
     let mut out = Vec::with_capacity(buf.len());
     let mut i = 0;
     while i < buf.len() {
         if buf[i..].starts_with(b"\x1b]") || buf[i..].starts_with(b"\x1bP") || buf[i..].starts_with(b"\x1b_") {
-            i = st_end(i);
-        } else if buf[i..].starts_with(b"\x1b[") {
-            // a CSI: parameters up to the final byte
-            let fin = buf[i + 2..].iter().position(|b| (0x40..=0x7E).contains(b)).map(|p| i + 2 + p);
+            let allow_bel = buf[i..].starts_with(b"\x1b]");
+            if let Some(end) = st_end(i, allow_bel) {
+                i = end;
+            } else {
+                let tail = &buf[i..];
+                let carried = if tail.len() <= MAX_PROBE_HANDOFF_BYTES {
+                    tail.to_vec()
+                } else {
+                    // Carry a bounded prefix so the live decoder immediately enters its
+                    // overflow-discard control state, preserving a trailing ESC only when present.
+                    let mut prefix = tail[..MAX_PROBE_HANDOFF_BYTES].to_vec();
+                    if tail.ends_with(b"\x1b") {
+                        prefix[MAX_PROBE_HANDOFF_BYTES - 1] = b'\x1b';
+                    } else if prefix[MAX_PROBE_HANDOFF_BYTES - 1] == b'\x1b' {
+                        prefix[MAX_PROBE_HANDOFF_BYTES - 1] = b' ';
+                    }
+                    prefix
+                };
+                return (out, carried);
+            }
+        } else if buf[i..].starts_with(b"\x1b\x1b[") {
+            let fin = buf[i + 3..].iter().position(|b| (0x40..=0x7E).contains(b)).map(|p| i + 3 + p);
             match fin {
                 Some(f) => {
-                    let params = &buf[i + 2..f];
-                    let reply = (params.first() == Some(&b'?') && matches!(buf[f], b'c' | b'y' | b'u'))
-                        || (buf[f] == b't' && params.starts_with(b"6;"))
-                        || (buf[f] == b'R'
-                            && params.contains(&b';')
-                            && params.iter().all(|b| b.is_ascii_digit() || *b == b';'));
-                    if !reply {
+                    if is_csi_reply(&buf[i + 3..f], buf[f]) {
+                        out.push(b'\x1b');
+                    } else {
                         out.extend_from_slice(&buf[i..=f]);
                     }
                     i = f + 1;
                 }
                 None => {
-                    out.extend_from_slice(&buf[i..]);
-                    i = buf.len();
+                    let tail = &buf[i..];
+                    let carried = if tail.len() <= MAX_PROBE_HANDOFF_BYTES { tail.to_vec() } else { Vec::new() };
+                    return (out, carried);
                 }
             }
+        } else if buf[i..].starts_with(b"\x1b[") {
+            // a CSI: parameters up to the final byte
+            let fin = buf[i + 2..].iter().position(|b| (0x40..=0x7E).contains(b)).map(|p| i + 2 + p);
+            match fin {
+                Some(f) => {
+                    if !is_csi_reply(&buf[i + 2..f], buf[f]) {
+                        out.extend_from_slice(&buf[i..=f]);
+                    }
+                    i = f + 1;
+                }
+                None => {
+                    let tail = &buf[i..];
+                    let carried = if tail.len() <= MAX_PROBE_HANDOFF_BYTES { tail.to_vec() } else { Vec::new() };
+                    return (out, carried);
+                }
+            }
+        } else if (i + 3 == buf.len() && &buf[i..] == b"\x1b\x1bO")
+            || (i + 2 == buf.len() && (&buf[i..] == b"\x1bO" || &buf[i..] == b"\x1b\x1b"))
+            || (i + 1 == buf.len() && buf[i] == b'\x1b')
+        {
+            return (out, buf[i..].to_vec());
         } else {
             out.push(buf[i]);
             i += 1;
         }
     }
-    out
+    (out, Vec::new())
+}
+
+/// Keys typed while the startup probe ran are in the same buffer as the terminal's replies:
+/// drop every reply — OSC (`ESC ] … BEL|ST`), DCS (`ESC P … ST`, XTGETTCAP), the CSI replies
+/// `ESC [ ? … c` (DA1), `ESC [ ? … $ y` (DECRPM), `ESC [ ? … u` (kitty keyboard flags) and the
+/// cursor-position report `ESC [ row ; col R` — and keep the rest for replay.
+pub fn strip_replies(buf: &[u8]) -> Vec<u8> {
+    strip_replies_with_tail(buf).0
 }
 
 /// What the startup probe learned.
@@ -74,6 +123,8 @@ pub struct Probe {
     pub da1: Vec<u32>,
     /// cell size in pixels (`CSI 16 t` → `CSI 6 ; h ; w t`), width × height
     pub cell_px: Option<(u32, u32)>,
+    /// DEC 2031 color-scheme report (`CSI ? 997 ; 1 n` = dark, `2` = light)
+    pub theme_dark: Option<bool>,
 }
 
 /// Terminals known to answer DECRQM / XTGETTCAP cleanly (others may echo unknown queries).
@@ -89,11 +140,24 @@ pub fn query_whitelisted(var: &dyn Fn(&str) -> Option<String>) -> bool {
 /// OSC 11 dynamic background color query (ST-terminated).
 pub const OSC11_QUERY: &[u8] = b"\x1b]11;?\x1b\\";
 
+/// DEC 2031 color-scheme status query (`CSI ? 996 n` -> `CSI ? 997 ; 1|2 n`).
+pub const COLOR_SCHEME_QUERY: &[u8] = b"\x1b[?996n";
+
+/// Whether a multiplexer session answers `CSI ?996n` with its own light/dark mode
+/// (`CSI ?997;Pn n`) while forwarding OSC 11 to the host terminal (currently Zellij),
+/// so its color-scheme report outranks the host background's luminance.
+pub fn multiplexer_owns_color_scheme(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    mare_shared::ansi::has_zellij_session(var)
+}
+
 /// The probe sequence. Everything is fenced by DA1 (`ESC [ c`), which every terminal answers.
-pub fn probe_query(osc11: bool, whitelisted: bool) -> Vec<u8> {
+pub fn probe_query(osc11: bool, whitelisted: bool, scheme_owner: bool) -> Vec<u8> {
     let mut q = Vec::new();
     if osc11 {
         q.extend_from_slice(OSC11_QUERY);
+    }
+    if scheme_owner {
+        q.extend_from_slice(COLOR_SCHEME_QUERY);
     }
     if whitelisted {
         // DECRQM 2026 / 2027; XTGETTCAP RGB (hex 524742) and Tc (hex 5463)
@@ -137,12 +201,20 @@ pub fn parse_probe(buf: &[u8]) -> Probe {
                 }
             }
             b'u' if params.starts_with('?') => p.kitty = params[1..].parse().ok(),
+            b'n' if params.starts_with("?997;") => match &params[5..] {
+                "1" => p.theme_dark = Some(true),
+                "2" => p.theme_dark = Some(false),
+                _ => {}
+            },
             b'c' if params.starts_with('?') => {
                 p.da1 = params[1..].split(';').filter_map(|v| v.parse().ok()).collect();
             }
             b't' if params.starts_with("6;") => {
                 let mut it = params[2..].split(';').filter_map(|v| v.parse::<u32>().ok());
-                if let (Some(h), Some(w)) = (it.next(), it.next()) {
+                if let (Some(h), Some(w)) = (it.next(), it.next())
+                    && w > 0
+                    && h > 0
+                {
                     p.cell_px = Some((w, h));
                 }
             }
@@ -180,7 +252,6 @@ pub struct EscapeProbe {
     pub rgb: Option<[u8; 3]>,
     pub probe: Probe,
     pub saw_da1: bool,
-    pub theme_report: bool,
 }
 
 /// Extract terminal capability / background / cursor-position data from a `tty::Event` escape reply.
@@ -229,11 +300,9 @@ pub fn parse_termina_escape(ev: &termina::Event) -> Option<EscapeProbe> {
             }
         }
         termina::Event::Csi(csi::Csi::Mode(csi::Mode::ReportTheme(theme))) => {
-            out.rgb = Some(match theme {
-                csi::ThemeMode::Dark => [0, 0, 0],
-                csi::ThemeMode::Light => [255, 255, 255],
-            });
-            out.theme_report = true;
+            let dark = matches!(theme, csi::ThemeMode::Dark);
+            out.rgb = Some(if dark { [0, 0, 0] } else { [255, 255, 255] });
+            out.probe.theme_dark = Some(dark);
             any = true;
         }
         termina::Event::Csi(csi::Csi::Window(win)) => {
@@ -318,6 +387,17 @@ fn decode_xterm_modify_other_keys_body(body: &str) -> Option<KeyEvent> {
     let cp = parts.next()?.split(':').next()?.parse::<u32>().ok()?;
     let code = csi_u_code(cp)?;
     Some(KeyEvent::new(code, csi_modifiers(mod_val)))
+}
+
+/// Map the final byte of an unmodified CSI/SS3 arrow sequence (`A`..=`D`) to its [`KeyCode`].
+pub(crate) fn legacy_arrow_code(b: u8) -> Option<KeyCode> {
+    match b {
+        b'A' => Some(KeyCode::Up),
+        b'B' => Some(KeyCode::Down),
+        b'C' => Some(KeyCode::Right),
+        b'D' => Some(KeyCode::Left),
+        _ => None,
+    }
 }
 
 /// Decode an xterm `modifyOtherKeys` sequence (`CSI 27 ; <mods> ; <codepoint> ~`), used by
@@ -505,6 +585,21 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
                 }
                 i += 2;
             }
+            // Legacy Escape-prefixed arrows (`ESC ESC [ A..D` or `ESC ESC O A..D`) -> Alt+Arrow.
+            Some(&'\x1b') => {
+                if let Some(&intro @ ('[' | 'O')) = cs.get(i + 2)
+                    && let Some(&fin) = cs.get(i + 3)
+                    && fin.is_ascii()
+                    && let Some(code) = legacy_arrow_code(fin as u8)
+                {
+                    let _ = intro;
+                    out.push(KeyEvent::new(code, Modifiers::ALT));
+                    i += 4;
+                } else {
+                    out.push(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
+                    i += 1;
+                }
+            }
             _ => {
                 out.push(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
                 i += 1;
@@ -539,9 +634,9 @@ pub struct EscJoin {
 
 impl EscJoin {
     /// How long a lone ESC waits for the rest of a sequence.
-    pub const ESC_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
+    pub const ESC_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
     /// How long a started sequence (`ESC [` / `ESC ]` / `ESC P` / `ESC _`…) waits for its end.
-    pub const SEQ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+    pub const SEQ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
     /// Maximum bytes buffered for one split sequence before dropping a malformed/unterminated reply.
     pub const MAX_SEQ_LEN: usize = 1024;
 
@@ -809,6 +904,7 @@ mod tests {
                 xtversion: Some("foot(1.16.2)".into()),
                 da1: vec![62, 4, 22],
                 cell_px: Some((10, 20)),
+                theme_dark: None,
             }
         );
         // typed `h`, `i` and the Left arrow survive; every reply is gone
@@ -970,10 +1066,70 @@ mod tests {
         let t0 = Instant::now();
         let mut j = EscJoin::default();
         assert!(j.push(k(KeyCode::Escape), t0).is_empty());
-        // 20 ms > ESC_TIMEOUT (10 ms) but < SEQ_TIMEOUT (50 ms): settles as Esc + 'x', not Alt+x.
+        // Between ESC_TIMEOUT (50 ms) and SEQ_TIMEOUT (100 ms): settles as Esc + 'x', not Alt+x.
+        let between = EscJoin::ESC_TIMEOUT + Duration::from_millis(10);
+        assert!(between < EscJoin::SEQ_TIMEOUT);
+        assert_eq!(j.push(k(KeyCode::Char('x')), t0 + between), vec![k(KeyCode::Escape), k(KeyCode::Char('x'))]);
+    }
+
+    #[test]
+    fn esc_join_preserves_delayed_csi_fragments_within_esc_timeout() {
+        use std::time::{Duration, Instant};
+        let k = |c| KeyEvent::new(c, Modifiers::NONE);
+        let t0 = Instant::now();
+        let mut j = EscJoin::default();
+        assert!(j.push(k(KeyCode::Escape), t0).is_empty());
+        assert!(j.push(k(KeyCode::Char('[')), t0 + Duration::from_millis(20)).is_empty());
+        assert!(j.push(k(KeyCode::Char('5')), t0 + Duration::from_millis(40)).is_empty());
+        assert_eq!(j.push(k(KeyCode::Char('~')), t0 + Duration::from_millis(60)), vec![k(KeyCode::PageUp)]);
+    }
+
+    #[test]
+    fn strip_replies_with_tail_carries_incomplete_sequences_within_budget() {
+        assert_eq!(strip_replies_with_tail(b"hi\x1b[?62;22c\x1bP>|Wez"), (b"hi".to_vec(), b"\x1bP>|Wez".to_vec()));
         assert_eq!(
-            j.push(k(KeyCode::Char('x')), t0 + Duration::from_millis(20)),
-            vec![k(KeyCode::Escape), k(KeyCode::Char('x'))]
+            strip_replies_with_tail(b"\x1b[?62;22c\x1b]11;rgb:1c1c/"),
+            (Vec::new(), b"\x1b]11;rgb:1c1c/".to_vec())
+        );
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b[6;20;"), (Vec::new(), b"\x1b[6;20;".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b"), (Vec::new(), b"\x1b".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1b"), (Vec::new(), b"\x1b\x1b".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1bO"), (Vec::new(), b"\x1b\x1bO".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b[?62;22c\x1b\x1b["), (Vec::new(), b"\x1b\x1b[".to_vec()));
+        assert_eq!(strip_replies_with_tail(b"\x1b\x1b[?62;22c"), (b"\x1b".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1b\x1b[?2026;2$y"), (b"\x1b".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1b\x1b[1;5R"), (b"\x1b".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1b\x1b[A"), (b"\x1b\x1b[A".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1bP>|partial\x18typed\x1b[?62;22c"), (b"typed".to_vec(), Vec::new()));
+        assert_eq!(strip_replies_with_tail(b"\x1b]11;part\x1aok\x1b[?62;22c"), (b"ok".to_vec(), Vec::new()));
+        let mut overlong = b"\x1bP>|".to_vec();
+        overlong.resize(MAX_PROBE_HANDOFF_BYTES + 10, b'x');
+        let (typed, tail) = strip_replies_with_tail(&overlong);
+        assert!(typed.is_empty());
+        assert_eq!(tail.len(), MAX_PROBE_HANDOFF_BYTES);
+        assert!(tail.starts_with(b"\x1bP>|"));
+
+        overlong.push(b'\x1b');
+        let (typed_esc, tail_esc) = strip_replies_with_tail(&overlong);
+        assert!(typed_esc.is_empty());
+        assert_eq!(tail_esc.len(), MAX_PROBE_HANDOFF_BYTES);
+        assert!(tail_esc.ends_with(b"\x1b"));
+
+        let mut overlong_csi = b"\x1b[".to_vec();
+        overlong_csi.resize(MAX_PROBE_HANDOFF_BYTES + 10, b'1');
+        assert_eq!(strip_replies_with_tail(&overlong_csi), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn decode_keys_maps_legacy_esc_prefixed_arrows_to_alt_arrows() {
+        assert_eq!(
+            decode_keys(b"\x1b\x1b[D\x1b\x1b[C\x1b\x1bOA\x1b\x1bOB"),
+            vec![
+                KeyEvent::new(KeyCode::Left, Modifiers::ALT),
+                KeyEvent::new(KeyCode::Right, Modifiers::ALT),
+                KeyEvent::new(KeyCode::Up, Modifiers::ALT),
+                KeyEvent::new(KeyCode::Down, Modifiers::ALT),
+            ]
         );
     }
 
@@ -1084,5 +1240,29 @@ mod tests {
         assert_eq!(replay[1], Event::Key(KeyEvent::new(KeyCode::Enter, Modifiers::CONTROL)));
         assert_eq!(replay[2], Event::Key(KeyEvent::new(KeyCode::Tab, Modifiers::SHIFT)));
         assert_eq!(replay[3], Event::Paste("\x1b[27;2;13~".into()));
+    }
+
+    #[test]
+    fn dec2031_reports_are_parsed_and_stripped() {
+        assert_eq!(parse_probe(b"\x1b[?997;1n").theme_dark, Some(true));
+        assert_eq!(parse_probe(b"\x1b[?997;2n").theme_dark, Some(false));
+        assert_eq!(parse_probe(b"\x1b[?997;3n").theme_dark, None);
+        assert_eq!(strip_replies(b"ab\x1b[?997;2ncd"), b"abcd");
+
+        let mut parser = termina::Parser::default();
+        parser.parse(b"\x1b[?997;2n", false);
+        let ev = crate::tty::Event::from(parser.pop().unwrap());
+        let ep = parse_escape_event(&ev).unwrap();
+        assert_eq!(ep.probe.theme_dark, Some(false));
+        assert_eq!(ep.rgb, Some([255, 255, 255]));
+    }
+
+    #[test]
+    fn multiplexer_color_scheme_ownership_and_query_follow_zellij() {
+        assert!(multiplexer_owns_color_scheme(&|k| (k == "ZELLIJ").then(|| "0".into())));
+        assert!(!multiplexer_owns_color_scheme(&|k| (k == "ZELLIJ").then(String::new)));
+        assert!(!multiplexer_owns_color_scheme(&|k| (k == "TMUX").then(|| "/tmp/tmux".into())));
+        assert!(probe_query(true, false, true).windows(COLOR_SCHEME_QUERY.len()).any(|w| w == COLOR_SCHEME_QUERY));
+        assert!(!probe_query(true, false, false).windows(COLOR_SCHEME_QUERY.len()).any(|w| w == COLOR_SCHEME_QUERY));
     }
 }

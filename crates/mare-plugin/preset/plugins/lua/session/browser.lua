@@ -1,10 +1,12 @@
 -- Session index, resume picker and search. Constructed on first use after the entry has
 -- registered its services and commands. The session state remains owned by the entry.
+---@param deps { ctx: mare.Ctx, state: table, dir: string, cfg?: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, msg_text: function, own_prompt: function, after_pick: function, delete_files: function, annotate: function, refresh: table, load_transcript: function, session: table, switching: function }
 return function(deps)
 	local ctx, S, dir = deps.ctx, deps.state, deps.dir
 	local msg_text, own_prompt, after_pick = deps.msg_text, deps.own_prompt, deps.after_pick
 	local delete_files, annotate = deps.delete_files, deps.annotate
 	local refresh = deps.refresh
+	---@type { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }
 	local cfg = deps.cfg or {}
 	local R = require("session.picker_rows")({ msg_text = msg_text, own_prompt = own_prompt })
 	local relative_time, session_preview = R.relative_time, R.session_preview
@@ -57,7 +59,7 @@ return function(deps)
 		refresh.warn_unsupported(unsupported)
 		local out = {}
 		for _, e in ipairs(rows) do
-			if (include_current or e.session_id ~= S.id) and mare.fs.exists(e.path) then
+			if (include_current or e.session_id ~= S.id) and mare.store.resolve_path(e.path) then
 				out[#out + 1] = e
 			end
 		end
@@ -94,8 +96,8 @@ return function(deps)
 	--- resolve_resume(arg, all) -> path, known | nil, err. `-N`: the Nth most recent session
 	--- here; a file path; otherwise an exact id, the session's name
 	--- (case-insensitive) or an id prefix — several matches are an error, never "the newest"
-	--- . `interactive` (the TUI's `-r <arg>`, Claude
-	--- Code): only a full id, `-N` or a file resumes at once; anything else comes back as
+	--- . `interactive` (the TUI's `-r <arg>`):
+	--- only a full id, `-N` or a file resumes at once; anything else comes back as
 	--- nil, nil, true — "search": the caller opens the picker with `arg` as the search text.
 	local function resolve_resume(arg, all, interactive)
 		if arg == nil or arg == "" then
@@ -116,8 +118,11 @@ return function(deps)
 			end
 			return s.path, s
 		end
-		if (arg:find("[/\\]") or arg:find("%.jsonl$")) and mare.fs.exists(arg) then
-			return mare.fs.resolve(arg)
+		if arg:find("[/\\]") or arg:find("%.jsonl$") or arg:find("%.jsonl%.gz$") then
+			local resolved = mare.store.resolve_path(mare.fs.resolve(arg))
+			if resolved then
+				return resolved
+			end
 		end
 		local hits, seen = {}, {}
 		local lower = arg:lower()
@@ -384,7 +389,7 @@ return function(deps)
 		local rows = mare.store.index_read({ scope = all and "all" or "project", archived = true })
 		local out = {}
 		for _, e in ipairs(rows) do
-			if mare.fs.exists(e.path) then
+			if mare.store.resolve_path(e.path) then
 				out[#out + 1] = e
 			end
 		end
@@ -417,10 +422,13 @@ return function(deps)
 			ui.notify("No archived sessions")
 			return
 		end
+		---@type mare.SelectItem[]
 		local items = {}
 		for i, s in ipairs(list) do
 			items[i] = {
-				label = s.title or s.preview or (s.path:match("([^/\\]+)%.jsonl$") or s.path),
+				label = s.title or s.preview or (s.path:match("([^/\\]+)%.jsonl%.gz$") or s.path:match(
+					"([^/\\]+)%.jsonl$"
+				) or s.path),
 				detail = relative_time(s.archived_at_ms or s.updated_at_ms or 0)
 					.. (all and s.cwd and (" · " .. s.cwd) or ""),
 			}
@@ -451,6 +459,7 @@ return function(deps)
 
 	local picker_ui = require("session.picker_ui")
 
+	---@return { PAGE: integer, R: table, view: table, cfg: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, ctx: mare.Ctx, S: table, load_transcript: function, index_rows: function, open_elsewhere: function, list_width: function, project_root: function, short_map: function, crashed_marks: function, short_id: function, picker_rows: function, picker_items: function, session_preview: function, scan_crashes: function, pick_archived: function, archive_session: function, delete_session: function, tail_cache: table, rename_session: function, refuse_busy: function, after_pick: function, options_line: function }
 	local function picker_deps()
 		return {
 			PAGE = PAGE,

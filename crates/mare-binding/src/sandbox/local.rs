@@ -1,6 +1,6 @@
 //! Worker-local bounded VM; only the process protocol is exposed to the parent.
 use super::{bridge, limits::Limits};
-use mare_shared::lua::{json_to_lua_lossless, nil_err, strict_lua_to_json};
+use mare_shared::lua::{json_to_lua_lossless, nil_err, reg, strict_lua_to_json};
 use mlua::{
     Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib, Table, UserData, UserDataMethods, Value,
     VmState,
@@ -36,6 +36,7 @@ pub(super) struct Sandbox {
     limits: Arc<Mutex<Limits>>,
     persistent: bool,
     exposed: Mutex<Vec<String>>,
+    preamble: Mutex<Option<String>>,
     epoch: Arc<std::sync::atomic::AtomicU64>,
     used: AtomicBool,
     terminated: AtomicBool,
@@ -84,7 +85,7 @@ impl Sandbox {
         let print_limits = shared_limits.clone();
         env.set(
             "print",
-            vm.create_function(move |_, args: mlua::Variadic<Value>| {
+            reg::worker_sync_fn(&vm, move |_, args: mlua::Variadic<Value>| {
                 let print_limits = print_limits.lock().unwrap().clone();
                 print_limits.check()?;
                 let mut o = out2.lock().unwrap();
@@ -130,7 +131,7 @@ impl Sandbox {
         let encode_limits = shared_limits.clone();
         json.set(
             "encode",
-            vm.create_function(move |lua, v: Value| {
+            reg::worker_sync_fn(&vm, move |lua, v: Value| {
                 let encode_limits = encode_limits.lock().unwrap().clone();
                 let text = serde_json::to_string(&strict_lua_to_json(lua, v)?).map_err(mlua::Error::external)?;
                 encode_limits.message_size(text.len())?;
@@ -140,7 +141,7 @@ impl Sandbox {
         let decode_limits = shared_limits.clone();
         json.set(
             "decode",
-            vm.create_function(move |lua, s: String| {
+            reg::worker_sync_fn(&vm, move |lua, s: String| {
                 let decode_limits = decode_limits.lock().unwrap().clone();
                 decode_limits.message_size(s.len())?;
                 let value: serde_json::Value = serde_json::from_str(&s).map_err(mlua::Error::external)?;
@@ -150,7 +151,7 @@ impl Sandbox {
         json.set("null", vm.null())?;
         json.set(
             "array",
-            vm.create_function(|lua, t: Option<Table>| {
+            reg::worker_sync_fn(&vm, |lua, t: Option<Table>| {
                 let t = t.unwrap_or(lua.create_table()?);
                 t.set_metatable(Some(lua.array_metatable()))?;
                 Ok(t)
@@ -183,6 +184,7 @@ impl Sandbox {
                 .flatten()
                 .unwrap_or(false),
             exposed: Mutex::new(exposed_names),
+            preamble: Mutex::new(opts.as_ref().map(|o| o.get::<Option<String>>("preamble")).transpose()?.flatten()),
             epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             used: AtomicBool::new(false),
             terminated: AtomicBool::new(false),
@@ -191,7 +193,7 @@ impl Sandbox {
 }
 impl UserData for Sandbox {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("configure", |parent, this, opts: Table| {
+        reg::sync_method(m, "mare.LuaSandbox", "configure", |parent, this, opts: Table| {
             let limits = Limits::new(&Some(opts.clone()))?;
             this.vm.set_memory_limit(limits.memory)?;
             for name in this.exposed.lock().unwrap().drain(..) {
@@ -212,15 +214,16 @@ impl UserData for Sandbox {
                 }
             }
             *this.limits.lock().unwrap() = limits;
+            *this.preamble.lock().unwrap() = opts.get::<Option<String>>("preamble")?;
             Ok(())
         });
-        m.add_method("stop", |_, this, ()| {
+        reg::sync_method(m, "mare.LuaSandbox", "stop", |_, this, ()| {
             this.terminated.store(true, Ordering::SeqCst);
             this.limits.lock().unwrap().stop("cancelled");
             Ok(())
         });
-        m.add_method("terminated", |_, this, ()| Ok(this.terminated.load(Ordering::SeqCst)));
-        m.add_async_method("run", |lua, this, code: String| async move {
+        reg::sync_method(m, "mare.LuaSandbox", "terminated", |_, this, ()| Ok(this.terminated.load(Ordering::SeqCst)));
+        reg::internal_async_method(m, "run", |lua, this, code: String| async move {
             this.terminated.store(false, Ordering::SeqCst);
             if !this.persistent && this.used.swap(true, Ordering::SeqCst) {
                 return nil_err(&lua, "sandbox: VM is single-use");
@@ -266,6 +269,23 @@ impl UserData for Sandbox {
                 // keep executing forever. The host observes the sticky token before resume.
                 Ok(VmState::Yield)
             })?;
+            let preamble_fn: Option<Function> = match this.preamble.lock().unwrap().clone() {
+                Some(src) => match this
+                    .vm
+                    .load(&src)
+                    .set_mode(mlua::chunk::ChunkMode::Text)
+                    .set_name("=preamble")
+                    .set_environment(this.env.clone())
+                    .into_function()
+                {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        this.vm.remove_global_hook();
+                        return nil_err(&lua, e);
+                    }
+                },
+                None => None,
+            };
             let f: Function = match this
                 .vm
                 .load(&code)
@@ -292,7 +312,12 @@ impl UserData for Sandbox {
                 _=limits.stopped.cancelled()=>Err(mlua::Error::runtime(limits.message())),
                 _=timeout=>{limits.stop("time limit exceeded");Err(mlua::Error::runtime(limits.message()))},
                 _=completion.cancelled()=>Ok(MultiValue::new()),
-                result=f.call_async::<MultiValue>(())=>result,
+                result=async {
+                    if let Some(p) = preamble_fn {
+                        p.call_async::<()>(()).await?;
+                    }
+                    f.call_async::<MultiValue>(()).await
+                }=>result,
             };
             this.vm.remove_global_hook();
             let output = {
@@ -339,6 +364,6 @@ impl UserData for Sandbox {
 }
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set("new", lua.create_function(|lua, opts: Option<Table>| Sandbox::new(lua, opts))?)?;
+    reg::set_sync_fn(lua, &t, "mare.sandbox", "new", |lua, opts: Option<Table>| Sandbox::new(lua, opts))?;
     mare.set("sandbox", t)
 }

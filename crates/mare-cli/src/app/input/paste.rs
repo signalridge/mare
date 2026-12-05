@@ -10,6 +10,7 @@ pub(in crate::app) enum ClipboardPaste {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::app) enum PasteTarget {
     MainEditor { draft_generation: u64 },
+    TranscriptComposer { view_token: u64, draft_generation: u64 },
     ModalInput { modal_generation: u64 },
     ModalSelect { modal_generation: u64 },
     ModalHelp { modal_generation: u64 },
@@ -68,17 +69,28 @@ fn choose_clipboard_paste(
 
 impl App {
     pub(in crate::app) fn capture_paste_target(&self) -> PasteTarget {
-        match &self.modal {
-            None => PasteTarget::MainEditor {
-                draft_generation: self.draft_generation.load(std::sync::atomic::Ordering::Relaxed),
-            },
-            Some(Modal::Input { .. }) => PasteTarget::ModalInput { modal_generation: self.modal_generation },
-            Some(Modal::Select { kind, allow_search, .. }) if kind != "confirm" && *allow_search => {
-                PasteTarget::ModalSelect { modal_generation: self.modal_generation }
-            }
-            Some(Modal::Help { .. }) => PasteTarget::ModalHelp { modal_generation: self.modal_generation },
-            Some(_) => PasteTarget::Ignored,
+        if self.modal_visible_in_current_view() {
+            return match &self.modal {
+                Some(Modal::Input { .. }) => PasteTarget::ModalInput { modal_generation: self.modal_generation },
+                Some(Modal::Select { kind, allow_search, .. }) if kind != "confirm" && *allow_search => {
+                    PasteTarget::ModalSelect { modal_generation: self.modal_generation }
+                }
+                Some(Modal::Help { .. }) => PasteTarget::ModalHelp { modal_generation: self.modal_generation },
+                _ => PasteTarget::Ignored,
+            };
         }
+        if self.transcript.is_open() {
+            if self.transcript.is_typing_search() {
+                return PasteTarget::Ignored;
+            }
+            return match self.transcript.active_composer_target() {
+                Some((view_token, draft_generation)) => {
+                    PasteTarget::TranscriptComposer { view_token, draft_generation }
+                }
+                None => PasteTarget::Ignored,
+            };
+        }
+        PasteTarget::MainEditor { draft_generation: self.draft_generation.load(std::sync::atomic::Ordering::Relaxed) }
     }
 
     fn paste_target_matches(&self, target: PasteTarget) -> bool {
@@ -86,20 +98,31 @@ impl App {
             // A modal opening is a transient focus change: the main editor draft is still the
             // originating draft unless it was actually reset/replaced.
             PasteTarget::MainEditor { draft_generation } => {
-                self.draft_generation.load(std::sync::atomic::Ordering::Relaxed) == draft_generation
+                !self.transcript.is_open()
+                    && self.draft_generation.load(std::sync::atomic::Ordering::Relaxed) == draft_generation
+            }
+            PasteTarget::TranscriptComposer { view_token, draft_generation } => {
+                self.transcript.is_open()
+                    && !self.modal_visible_in_current_view()
+                    && self.transcript.active_composer_target() == Some((view_token, draft_generation))
             }
             PasteTarget::ModalInput { modal_generation } => {
-                self.modal_generation == modal_generation && matches!(self.modal, Some(Modal::Input { .. }))
+                self.modal_visible_in_current_view()
+                    && self.modal_generation == modal_generation
+                    && matches!(self.modal, Some(Modal::Input { .. }))
             }
             PasteTarget::ModalSelect { modal_generation } => {
-                self.modal_generation == modal_generation
+                self.modal_visible_in_current_view()
+                    && self.modal_generation == modal_generation
                     && matches!(
                         &self.modal,
                         Some(Modal::Select { kind, allow_search, .. }) if kind != "confirm" && *allow_search
                     )
             }
             PasteTarget::ModalHelp { modal_generation } => {
-                self.modal_generation == modal_generation && matches!(self.modal, Some(Modal::Help { .. }))
+                self.modal_visible_in_current_view()
+                    && self.modal_generation == modal_generation
+                    && matches!(self.modal, Some(Modal::Help { .. }))
             }
             PasteTarget::Ignored => false,
         }
@@ -126,7 +149,7 @@ impl App {
         }
     }
 
-    pub(super) fn paste_clipboard(&mut self) -> bool {
+    pub(in crate::app) fn paste_clipboard(&mut self) -> bool {
         let target = self.capture_paste_target();
         let sequence = self.begin_paste(target);
         let reader = self.clipboard_reader.clone();
@@ -291,25 +314,10 @@ impl App {
         &mut self,
         elements: &[mare_tui::editor::TextElementSnapshot],
     ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
-        let mut selected: Vec<_> = elements
-            .iter()
-            .filter_map(|elem| {
-                self.attachments
-                    .iter()
-                    .find(|(id, _, _)| *id == elem.id)
-                    .map(|(_, token, image)| (elem.range.start, token.clone(), image.clone()))
-            })
-            .collect();
-        selected.sort_by_key(|(position, _, _)| *position);
+        let out = crate::app::editor_bridge::extract_images_and_markers(elements, &self.attachments);
         let live = self.ed().referenced_element_ids();
         self.attachments.retain(|(id, _, _)| live.contains(id));
-        let mut images = Vec::new();
-        let mut markers = Vec::new();
-        for (position, token, image) in selected {
-            images.push(image);
-            markers.push(serde_json::json!({"text":token,"offset":position}));
-        }
-        (images, markers)
+        out
     }
 
     /// Reclaim image ownership on a rejected submission, returning the restored text and the
@@ -344,7 +352,9 @@ impl App {
                 restored.push_str(rest);
                 consumed = text.len();
                 rest = "";
-                restored.push(' ');
+                if !restored.is_empty() {
+                    restored.push(' ');
+                }
                 self.fresh_image_marker(text)
             };
             // Only collide against markers active in the current editor buffer, not attachments
@@ -370,13 +380,13 @@ impl App {
 
     pub(in crate::app) fn handle_paste_at(&mut self, text: &str, at: Instant) {
         self.paste_guard.pasted(at);
-        if self.modal.is_none() {
+        if !self.modal_visible_in_current_view() && !self.transcript.is_open() {
             self.record_editor_activity(at);
         }
         // Genuine empty bracketed paste (`\x1b[200~\x1b[201~`): many terminals deliver this on
         // Cmd+V of a copied image — fall back to reading the system clipboard for an image before
         // text sanitization (an ANSI-only paste is not a genuine empty paste).
-        if self.modal.is_none() && text.is_empty() {
+        if !self.modal_visible_in_current_view() && !self.transcript.is_open() && text.is_empty() {
             let target = self.capture_paste_target();
             let sequence = self.begin_paste(target);
             let reader = self.clipboard_reader.clone();
@@ -415,17 +425,18 @@ impl App {
         let clean = mare_shared::ansi::sanitize(text, false);
         match target {
             PasteTarget::MainEditor { .. } => self.paste_into_main_editor(&clean),
+            PasteTarget::TranscriptComposer { .. } => self.paste_into_transcript_composer(&clean),
             PasteTarget::ModalInput { .. } => {
                 if let Some(Modal::Input { editor, .. }) = self.modal.as_mut() {
                     editor.paste_inline(clean.trim_end_matches('\n'));
                 }
             }
             PasteTarget::ModalSelect { .. } => {
+                let single_line = crate::app::view::modal::normalize_search_text(&clean);
                 if let Some(Modal::Select { filter, selected, tab, searching, .. }) = self.modal.as_mut() {
                     let (prev_selected, prev_tab) = (*selected, *tab);
-                    let first_line = clean.lines().next().unwrap_or("");
-                    if !first_line.is_empty() {
-                        filter.push_str(first_line);
+                    if !single_line.is_empty() {
+                        filter.paste_inline(single_line);
                         *searching = true;
                         *selected = 0;
                     }
@@ -434,12 +445,12 @@ impl App {
                 }
             }
             PasteTarget::ModalHelp { .. } => {
-                if let Some(Modal::Help { filter, selected, .. }) = self.modal.as_mut() {
-                    let first_line = clean.lines().next().unwrap_or("");
-                    if !first_line.is_empty() {
-                        filter.push_str(first_line);
-                        *selected = 0;
-                    }
+                let single_line = crate::app::view::modal::normalize_search_text(&clean);
+                if let Some(Modal::Help { filter, .. }) = self.modal.as_mut()
+                    && !single_line.is_empty()
+                {
+                    filter.paste_inline(single_line);
+                    self.reset_help_selection();
                 }
             }
             PasteTarget::Ignored => {}
@@ -449,6 +460,7 @@ impl App {
     /// Paste already-sanitized text into the main editor, independent of any modal that may be
     /// active (an async clipboard result can outlive the modal that opened after it started).
     fn paste_into_main_editor(&mut self, clean: &str) {
+        self.blur_tasks_dock();
         if clean.is_empty() {
             return;
         }
@@ -666,6 +678,7 @@ mod clipboard_tests {
                     placeholder: String::new(),
                     reply: Some(reply_a),
                     modal_id: 1,
+                    approval_subagent_id: None,
                 }));
                 let modal_a_target = app.capture_paste_target();
                 app.pop_modal_or_promote_delayed();
@@ -677,6 +690,7 @@ mod clipboard_tests {
                     placeholder: String::new(),
                     reply: Some(reply_b),
                     modal_id: 2,
+                    approval_subagent_id: None,
                 }));
                 app.handle_clipboard_paste_result(
                     modal_a_target,
@@ -885,6 +899,7 @@ mod clipboard_tests {
                     placeholder: String::new(),
                     reply: Some(reply),
                     modal_id: 1,
+                    approval_subagent_id: None,
                 }));
 
                 app.handle_clipboard_paste_ready(
@@ -1438,6 +1453,168 @@ mod clipboard_tests {
                 assert!(app.run_action("text.down"));
                 assert_eq!(app.ed().text(), "");
                 assert_late_main_editor_paste_is_dropped(&mut app, target, "");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn empty_paste_and_paste_clipboard_respect_choose_clipboard_paste_for_image_and_non_image() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let pic = tmp.path().join("finder.png");
+                let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([10, 20, 30, 255]));
+                img.save(&pic).unwrap();
+
+                let image_available = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let flag = image_available.clone();
+                let pic_path = pic.clone();
+                app.set_clipboard_reader(move |read_text| {
+                    choose_clipboard_paste(
+                        || {
+                            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                Ok(Some(mare_binding::image::load_path(&pic_path, 2000)?))
+                            } else {
+                                Ok(None)
+                            }
+                        },
+                        || if read_text { Ok(Some("fallback.txt".into())) } else { Ok(None) },
+                    )
+                    .map_err(|e| e.to_string())
+                });
+
+                // 1. Empty bracketed paste (`read_text = false`) when clipboard has no supported image: no text fallback.
+                app.handle_paste_at("", Instant::now());
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    app_rx.recv().await.expect("clipboard paste result")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert_eq!(app.ed().text(), "");
+                assert!(app.attachments.is_empty());
+
+                // 2. Explicit clipboard paste (`read_text = true`) when clipboard has no supported image: falls back to text.
+                assert!(app.paste_clipboard());
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    app_rx.recv().await.expect("clipboard paste result")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert_eq!(app.ed().text(), "fallback.txt");
+                assert!(app.attachments.is_empty());
+
+                // 3. When bounded image load succeeds, both empty paste and paste_clipboard attach `[Image #N]`.
+                app.ed().clear();
+                image_available.store(true, std::sync::atomic::Ordering::Relaxed);
+                app.handle_paste_at("", Instant::now());
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    app_rx.recv().await.expect("clipboard paste result")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert_eq!(app.ed().text(), "[Image #1]");
+                assert_eq!(app.attachments.len(), 1);
+                assert_eq!(app.attachments[0].2["mime"], "image/png");
+
+                assert!(app.paste_clipboard());
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    app_rx.recv().await.expect("second clipboard paste result")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert_eq!(app.ed().text(), "[Image #1][Image #2]");
+                assert_eq!(app.attachments.len(), 2);
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn slow_clipboard_image_read_stays_off_ui_event_loop_and_attaches_async() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (_tmp, host, mut app, mut app_rx) = paste_test_app_channel().await;
+                let (started_tx, started_rx) = mpsc::channel();
+                let (release_tx, release_rx) = mpsc::channel();
+                let release_rx = Mutex::new(release_rx);
+                app.set_clipboard_reader(move |_read_text| {
+                    let _ = started_tx.send(());
+                    // Bounded wait: a synchronous regression fails cleanly after 2s instead of
+                    // deadlocking, and dropping `release_tx` on panic unblocks worker shutdown.
+                    if release_rx.lock().unwrap().recv_timeout(Duration::from_secs(2)).is_err() {
+                        return Err("test clipboard reader cancelled".into());
+                    }
+                    Ok(Some(ClipboardPaste::Image(mare_binding::image::Encoded {
+                        mime: "image/jpeg",
+                        data: "AAAA".into(),
+                        width: 6,
+                        height: 4,
+                    })))
+                });
+
+                let t0 = std::time::Instant::now();
+                assert!(app.paste_clipboard());
+                assert!(t0.elapsed() < Duration::from_millis(500), "paste_clipboard must return immediately");
+                started_rx.recv_timeout(Duration::from_secs(2)).expect("background clipboard reader must start");
+                assert!(app.pending_main_editor_pastes(), "paste must remain tracked as in-flight");
+
+                // Release the blocked background worker and verify async attachment delivery.
+                release_tx.send(()).expect("release background clipboard reader");
+                let AppMsg::ClipboardPasteReady { sequence, target, report_error, result } =
+                    tokio::time::timeout(Duration::from_secs(2), app_rx.recv())
+                        .await
+                        .expect("background clipboard read must complete")
+                        .expect("clipboard paste message")
+                else {
+                    panic!("expected ClipboardPasteReady");
+                };
+                app.handle_clipboard_paste_ready(sequence, target, report_error, result);
+                assert!(!app.pending_main_editor_pastes());
+                assert_eq!(app.ed().text(), "[Image #1]");
+                assert_eq!(app.attachments.len(), 1);
+                assert_eq!(app.attachments[0].2["mime"], "image/jpeg");
+
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn dropped_file_url_attaches_valid_image_via_paste_into_main_editor() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (tmp, host, mut app, _app_rx) = paste_test_app_channel().await;
+                let dir = tmp.path().join("with space");
+                std::fs::create_dir_all(&dir).unwrap();
+                let img_path = dir.join("shot 1.png");
+                let mut png = Vec::new();
+                ::image::DynamicImage::ImageRgba8(::image::RgbaImage::from_pixel(
+                    2,
+                    2,
+                    ::image::Rgba([0, 255, 0, 255]),
+                ))
+                .write_to(&mut std::io::Cursor::new(&mut png), ::image::ImageFormat::Png)
+                .unwrap();
+                std::fs::write(&img_path, &png).unwrap();
+
+                let file_url = url::Url::from_file_path(&img_path).unwrap().to_string();
+                app.paste_into_main_editor(&file_url);
+                assert_eq!(app.ed().text(), "[Image #1]");
+                assert_eq!(app.attachments.len(), 1);
+                assert_eq!(app.attachments[0].2["mime"], "image/png");
 
                 host.shutdown().await;
             })

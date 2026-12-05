@@ -309,7 +309,7 @@ pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<S
     let on = |event: &str, f: mlua::Function| kernel.host_on(&ctx, owner, event, f, mare_kernel::HostOn::default());
     let store = Rc::new(RefCell::new(Grants::default()));
     let s = store.clone();
-    let end = lua.create_function(move |lua, _: Value| {
+    let end = mare_shared::lua::reg::internal_sync_fn(lua, move |lua, _: Value| {
         mare_binding::ossandbox::revoke_permission_lifts(lua);
         let mut g = s.borrow_mut();
         g.turn = Profile::default();
@@ -319,7 +319,7 @@ pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<S
     })?;
     on("turn/completed", end)?;
     let s = store.clone();
-    let reset = lua.create_function(move |lua, _: Value| {
+    let reset = mare_shared::lua::reg::internal_sync_fn(lua, move |lua, _: Value| {
         *s.borrow_mut() = Grants::default();
         mare_binding::ossandbox::set_permission_reads(lua, vec![]);
         mare_binding::ossandbox::revoke_permission_lifts(lua);
@@ -329,7 +329,7 @@ pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<S
     on("approval/changed", reset.clone())?;
     on("sandbox/changed", reset)?;
     let s = store.clone();
-    let lift = lua.create_function(move |lua, call: Table| {
+    let lift = mare_shared::lua::reg::sync_fn(lua, "mare.subagent.permission_lift", move |lua, call: Table| {
         let Some(base) = mare_binding::ossandbox::ceiling(lua) else { return Ok(false) };
         let g = s.borrow();
         let any = !g.session.read.is_empty()
@@ -356,25 +356,30 @@ pub(crate) fn install(lua: &Lua, kernel: &mare_kernel::Kernel) -> mlua::Result<S
     })?;
     crate::agent::subagent_table(lua)?.set("permission_lift", lift)?;
     let s = store.clone();
-    let commit = lua.create_function(move |lua, (call, permissions, scope): (Table, Value, Option<String>)| {
-        let permissions = lua_to_json(lua, permissions)?;
-        let Some(id) = call.get::<Option<String>>("id")? else { return Ok(()) };
-        let mut g = s.borrow_mut();
-        if let Some((granted, session)) = g.pending.remove(&id) {
-            let Some(base) = mare_binding::ossandbox::ceiling(lua) else { return Ok(()) };
-            let granted = granted.narrow(&Profile::parse_answer(lua, &permissions, &base.root)?, lua, &base.root)?;
-            if session && scope.as_deref() == Some(mare_shared::SESSION_SCOPE) {
-                g.session = g.session.union(&granted);
-            } else if scope.is_some() {
-                g.turn = g.turn.union(&granted);
+    let commit = mare_shared::lua::reg::sync_fn(
+        lua,
+        "mare.subagent.permission_commit",
+        move |lua, (call, permissions, scope): (Table, Value, Option<String>)| {
+            let permissions = lua_to_json(lua, permissions)?;
+            let Some(id) = call.get::<Option<String>>("id")? else { return Ok(()) };
+            let mut g = s.borrow_mut();
+            if let Some((granted, session)) = g.pending.remove(&id) {
+                let Some(base) = mare_binding::ossandbox::ceiling(lua) else { return Ok(()) };
+                let granted =
+                    granted.narrow(&Profile::parse_answer(lua, &permissions, &base.root)?, lua, &base.root)?;
+                if session && scope.as_deref() == Some(mare_shared::SESSION_SCOPE) {
+                    g.session = g.session.union(&granted);
+                } else if scope.is_some() {
+                    g.turn = g.turn.union(&granted);
+                }
+                mare_binding::ossandbox::set_permission_reads(
+                    lua,
+                    g.session.read.iter().chain(&g.turn.read).cloned().collect(),
+                );
             }
-            mare_binding::ossandbox::set_permission_reads(
-                lua,
-                g.session.read.iter().chain(&g.turn.read).cloned().collect(),
-            );
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
     crate::agent::subagent_table(lua)?.set("permission_commit", commit)?;
     Ok(store)
 }

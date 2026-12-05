@@ -1,4 +1,4 @@
-//! RPC filter error coverage, following reference implementation.
+//! RPC filter error coverage.
 
 use std::process::Stdio;
 

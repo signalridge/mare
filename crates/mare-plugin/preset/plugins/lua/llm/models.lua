@@ -169,6 +169,7 @@ return function(D)
 			if type(entry.stream) == "function" then
 				---@type fun(req: table, sink: fun(ev: mare.StreamEvent), cancel?: mare.Token): table
 				local remote_stream = entry.stream
+				---@param req mare.LlmRequest
 				entry.stream = function(req, sink)
 					local wire_req = sanitize_wire_request(self_llm, caller, req)
 					local msg = remote_stream(wire_req, sink, req.cancel)
@@ -466,7 +467,7 @@ return function(D)
 			end
 		end
 		-- Prefer undated aliases over dated snapshots of the same version; among dated snapshots,
-		-- pick the newest date (pi model-resolver.ts:291-299).
+		-- pick the newest date.
 		local da, db = date_key(a), date_key(b)
 		if da ~= db then
 			if da == nil then
@@ -549,7 +550,7 @@ return function(D)
 	end
 
 	--- Single model-reference resolution and bare-id disambiguation shared across CLI, /model,
-	--- ACP, and Lua (`pi` model-resolver.ts: collect all candidates deterministically before
+	--- ACP, and Lua (collect all candidates deterministically before
 	--- choosing; never depend on table iteration or registration order).
 	--- Returns `model | nil, err_reason`.
 	local function resolve_ref(caller, ref)
@@ -634,9 +635,15 @@ return function(D)
 	end
 
 	local function resolve_ref_hydrated(caller, ref)
-		if type(ref) == "string" and ref ~= "" and not models[ref] then
+		if type(ref) == "string" and ref ~= "" then
 			local prov = string.match(ref, "^([^/]+)/")
-			D.catalog.ensure_loaded(prov and providers[prov] and prov or nil)
+			if prov and providers[prov] then
+				-- An exact static seed is only a fallback until this provider's pending live catalog
+				-- has loaded; it must not make an explicit ref skip hydration.
+				D.catalog.ensure_loaded(prov)
+			elseif not models[ref] then
+				D.catalog.ensure_loaded(nil)
+			end
 		end
 		return resolve_ref(caller, ref)
 	end
@@ -741,8 +748,14 @@ return function(D)
 
 	--- params_only: the model stays and only its effort / effort scope changed — listeners
 	--- record it, but it is not a model switch (no pruning, re-measuring or switch notes)
-	local function emit_model_changed(self, caller, m, opts, scoped_only, params_only)
+	local function emit_model_changed(self, caller, m, opts, scoped_only, params_only, meta)
 		local emit = opts and opts.checked and ctx.bus.emit_checked or ctx.bus.emit
+		local source = opts and type(opts.source) == "string" and opts.source ~= "" and opts.source or nil
+		local correlation_id = opts
+				and type(opts.correlation_id) == "string"
+				and opts.correlation_id ~= ""
+				and opts.correlation_id
+			or nil
 		emit(ctx.bus, "llm/model-changed", {
 			model = m,
 			effort = self:effort(caller),
@@ -750,8 +763,14 @@ return function(D)
 			scope = state.active_scope,
 			scoped_only = scoped_only or false,
 			params_only = params_only or nil,
+			change_kind = meta and meta.change_kind or nil,
+			target_scope = meta and meta.target_scope or nil,
+			also_global = meta and meta.also_global == true or false,
+			source = source,
+			correlation_id = correlation_id,
 		})
 	end
+	D.emit_model_changed = emit_model_changed
 
 	local function resolve_save(opts, field, label)
 		if opts and opts[field] ~= nil then
@@ -835,7 +854,22 @@ return function(D)
 			lib.save_state(ctx, "recent_models", recent, true)
 		end
 		local checked_restore = opts and opts.restoring and opts.checked
-		emit_model_changed(self, caller, m, { checked = checked_restore }, false)
+		emit_model_changed(
+			self,
+			caller,
+			m,
+			{
+				checked = checked_restore,
+				source = opts and opts.source,
+				correlation_id = opts and opts.correlation_id,
+			},
+			false,
+			nil,
+			{
+				change_kind = (opts and opts.restoring) and "restore" or "model",
+				also_global = false,
+			}
+		)
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
 		-- model data use the process-only `llm/model-changed` event above. A checked emission goes
 		-- through the host's one entry (ctx.bus).
@@ -851,6 +885,9 @@ return function(D)
 	--- set_model(ref, opts?) -> the detached descriptor of the selected model. The descriptor is
 	--- built before anything changes, so a failure leaves the selection as it was.
 	function llm.set_model(self, caller, ref, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "set_model options must be a table")
+		end
 		local m, why = resolve_ref_hydrated(caller, ref)
 		if not m then
 			lib.fail("llm.unknown_model", why or ("unknown model: " .. tostring(ref)))
@@ -861,12 +898,13 @@ return function(D)
 		end
 		-- the result is encoded and checked against the contract before anything changes
 		mare.contracts.validate("llm", "set_model", descriptor)
-		select_model(
-			self,
-			caller,
-			ref,
-			opts and { target = opts.target, save = opts.save, source_unknown = opts.source_unknown }
-		)
+		select_model(self, caller, ref, opts and {
+			target = opts.target,
+			save = opts.save,
+			source_unknown = opts.source_unknown,
+			source = opts.source,
+			correlation_id = opts.correlation_id,
+		})
 		return descriptor
 	end
 
@@ -925,13 +963,24 @@ return function(D)
 		return m and params.select(m, { only = { effort = true } }).wanted.effort or nil
 	end
 	-- Drop only the transient choice; remembered/configured defaults stay intact.
-	function llm.reset_session_effort(self, caller)
-		local m = self:current(caller)
+	function llm.reset_session_effort(self, caller, opts)
+		local target = type(opts) == "table" and opts.model or nil
+		local m
+		if target ~= nil then
+			m = self:resolve(caller, target)
+			if not m then
+				lib.fail("llm.unknown_model", ("unknown model: %s"):format(tostring(target)))
+			end
+		else
+			m = self:current(caller)
+		end
 		if m and state.params[m.ref] then
 			state.params[m.ref].effort = nil
 		end
-		state.scoped_params = {}
-		state.scoped_cleared = {}
+		if not (type(opts) == "table" and opts.keep_scopes == true) then
+			state.scoped_params = {}
+			state.scoped_cleared = {}
+		end
 	end
 	--- the provider can't serve without credentials it lacks — the readiness rule
 	--- (llm/readiness.lua missing_credentials): a provider that needs none (faux without a
@@ -950,9 +999,17 @@ return function(D)
 		end
 		state.scoped_params = {}
 		state.scoped_cleared = {}
-		state.model = state.default_model
 		local has_default = type(state.default_model) == "string" and state.default_model ~= ""
-		local m = self:current(caller)
+		state.model = state.default_model
+		-- Resolve an explicit default after hydrating its pending catalogs. `current()` is a
+		-- non-blocking lookup for UI display and may return the first static match before disk
+		-- catalogs reveal that a bare id is ambiguous.
+		local m
+		if has_default then
+			m = resolve_ref_hydrated(caller, state.default_model)
+		else
+			m = self:current(caller)
+		end
 		local p = m and providers[m.provider]
 		if
 			not m
@@ -980,14 +1037,16 @@ return function(D)
 		then
 			return nil
 		end
-		local ref = state.default_model and self:resolve(caller, state.default_model) == m and state.default_model
-			or m.ref
+		local ref = has_default and state.default_model or m.ref
 		state.model = m.ref
 		if state.params[m.ref] then
 			state.params[m.ref].effort = nil
 		end
 		apply_pinned(ref, m)
-		emit_model_changed(self, caller, m, { checked = true }, false)
+		emit_model_changed(self, caller, m, { checked = true }, false, nil, {
+			change_kind = "reset",
+			also_global = false,
+		})
 		-- Session restoration uses checked emission because this follows mutation in a committed
 		-- switch. A failing listener keeps the host's poison barrier intact.
 		ctx.bus:emit_checked("model/changed", { ref = m.ref, provider_id = m.provider, model_id = m.id })
@@ -996,7 +1055,16 @@ return function(D)
 	--- select_effort(effort, opts?): internal helper behind set_effort and restore_selection.
 	local function select_effort(self, caller, e, opts)
 		local save = resolve_save(opts, "target", "effort target")
-		local m = self:current(caller)
+		local cur = self:current(caller)
+		local m
+		if opts and opts.target_model ~= nil then
+			m = self:resolve(caller, opts.target_model)
+			if not m then
+				lib.fail("llm.unknown_model", ("unknown model: %s"):format(tostring(opts.target_model)))
+			end
+		else
+			m = cur
+		end
 		if not m then
 			lib.fail("llm.no_effort", "no model selected")
 		end
@@ -1040,16 +1108,27 @@ return function(D)
 				self:remember_param(caller, m.ref, "effort", e)
 			end
 		end
-		emit_model_changed(self, caller, m, opts, not updates_global, true)
+		if not (opts and opts.target_model) or (cur and cur.ref == m.ref) then
+			emit_model_changed(self, caller, m, opts, not updates_global, true, {
+				change_kind = (opts and opts.restoring) and "restore" or "effort",
+				target_scope = scope,
+				also_global = scope ~= nil and (opts and opts.also_global == true) or false,
+			})
+		end
 	end
 
 	--- set_effort(effort, opts?): the public setter (RPC `llm.set_effort`)
 	function llm.set_effort(self, caller, e, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "set_effort options must be a table")
+		end
 		select_effort(self, caller, e, opts and {
 			target = opts.target,
 			scope_name = opts.scope_name,
 			also_global = opts.also_global,
 			save = opts.save,
+			source = opts.source,
+			correlation_id = opts.correlation_id,
 		})
 	end
 
@@ -1064,7 +1143,12 @@ return function(D)
 			select_model(self, caller, selection.model, { save = false, restoring = true, checked = true })
 		end
 		if selection.effort ~= nil then
-			select_effort(self, caller, selection.effort, { save = false, restoring = true, checked = true })
+			select_effort(self, caller, selection.effort, {
+				save = false,
+				restoring = true,
+				checked = true,
+				target_model = selection.target_model,
+			})
 		end
 		return {}
 	end
@@ -1090,6 +1174,9 @@ return function(D)
 	end
 
 	function llm.clear_scope(self, caller, scope, model, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "clear_scope options must be a table")
+		end
 		if type(scope) ~= "string" or scope == "" then
 			return
 		end
@@ -1111,20 +1198,32 @@ return function(D)
 		end
 		if state.active_scope == scope then
 			state.active_scope = nil
-			if m then
-				emit_model_changed(self, caller, m, opts, true, true)
+			local cur = self:current(caller)
+			if cur then
+				emit_model_changed(self, caller, cur, opts, true, true, {
+					change_kind = "clear_scope",
+					target_scope = scope,
+					also_global = false,
+				})
 			end
 		end
 	end
 
 	function llm.set_active_scope(self, caller, scope, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "set_active_scope options must be a table")
+		end
 		if scope ~= nil and (type(scope) ~= "string" or scope == "") then
-			error("active scope must be nil or a non-empty string")
+			lib.fail("invalid_arguments", "active scope must be nil or a non-empty string")
 		end
 		state.active_scope = scope
 		local m = self:current(caller)
 		if m then
-			emit_model_changed(self, caller, m, opts, true, true)
+			emit_model_changed(self, caller, m, opts, true, true, {
+				change_kind = "active_scope",
+				target_scope = scope,
+				also_global = false,
+			})
 		end
 	end
 

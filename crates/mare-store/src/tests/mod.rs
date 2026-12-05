@@ -3,6 +3,7 @@ pub(super) const SESSION: &str = "{\"type\":\"session\",\"session_id\":\"s\",\"v
 use super::*;
 
 mod bound_and_snapshot;
+mod compression;
 mod delete;
 mod locking;
 mod read_write;

@@ -15,12 +15,12 @@ return function(ctx, args)
 		a = string.match(a, "^%-%-session%s*(.*)$")
 	end
 	if a ~= "" then
-		local _, err = E.set(ctx, a, { session = session })
+		local used, err, msg = E.set(ctx, a, { session = session })
 		if err then
 			ui.notify(err, "warning")
 			return false, err
 		end
-		return
+		return msg or ("Effort: " .. tostring(used))
 	end
 	local m = ctx:get("llm"):current()
 	local levels = E.levels(m, ctx:get("llm"))
@@ -30,17 +30,21 @@ return function(ctx, args)
 			others[#others + 1] = d.id
 		end
 		if #others > 0 then
-			ui.notify(
-				("%s has no effort parameter; its parameters: %s"):format(m.ref, table.concat(others, ", ")),
-				"info"
-			)
-			return
+			local msg = ("%s has no effort parameter; its parameters: %s"):format(m.ref, table.concat(others, ", "))
+			ui.notify(msg, "info")
+			return msg
 		end
-		ui.notify((m and m.ref or "No model selected") .. ": no reasoning effort to set", "info")
-		return
+		local msg = (m and m.ref or "No model selected") .. ": no reasoning effort to set"
+		ui.notify(msg, "info")
+		return msg
 	end
 	local cur = ctx:get("llm"):effort()
-	local items, sel = {}, 1
+	if (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected()) then
+		return ("Effort: %s (%s)\nAvailable: %s"):format(cur or "default", m.ref, table.concat(levels, ", "))
+	end
+	---@type mare.SelectItem[]
+	local items = {}
+	local sel = 1
 	for i, e in ipairs(levels) do
 		items[i] = { label = e, detail = e == cur and "current" or nil }
 		if e == cur then

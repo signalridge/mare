@@ -65,7 +65,14 @@ return {
 					}
 					local plugins_total = 0
 					local yielded_plugins = {}
-					for _, r in ipairs(rows) do
+					local MAX_PROFILE_ROWS = 120
+					local start_row = math.max(1, #rows - MAX_PROFILE_ROWS + 1)
+					if start_row > 1 then
+						lines[#lines + 1] = ui.Line({
+							ui.Span(("… %d earlier timeline row(s) omitted …"):format(start_row - 1)):hl("MareDim"),
+						})
+					end
+					for idx, r in ipairs(rows) do
 						local is_plugin = string.find(r.label, "^plugin ") ~= nil
 						local pname, porigin, pflags = string.match(r.label, "^plugin ([^%s]+) %(([^%)]+)%)%s*(.*)$")
 						local plugin_yielded = porigin ~= nil
@@ -81,14 +88,16 @@ return {
 						if is_plugin then
 							plugins_total = plugins_total + r.took
 						end
-						local slow = (is_plugin and r.took > 5) or (not is_plugin and r.took > 30)
-						lines[#lines + 1] = ui.Line({
-							ui.Span(("%8.2fms "):format(r.at)):hl("MareMuted"),
-							ui.Span(r.took > 0 and ("%7.2fms  "):format(r.took) or ("%9s  "):format(""))
-								:hl(slow and "MareWarning" or "MareDim"),
-							ui.Span(r.label)
-								:hl(plugin_yielded and "MareWarning" or (is_plugin and "MareText" or "MareAccent")),
-						})
+						if idx >= start_row then
+							local slow = (is_plugin and r.took > 5) or (not is_plugin and r.took > 30)
+							lines[#lines + 1] = ui.Line({
+								ui.Span(("%8.2fms "):format(r.at)):hl("MareMuted"),
+								ui.Span(r.took > 0 and ("%7.2fms  "):format(r.took) or ("%9s  "):format(""))
+									:hl(slow and "MareWarning" or "MareDim"),
+								ui.Span(r.label)
+									:hl(plugin_yielded and "MareWarning" or (is_plugin and "MareText" or "MareAccent")),
+							})
+						end
 					end
 					lines[#lines + 1] = ui.Gap()
 					lines[#lines + 1] = ui.Line({
@@ -103,7 +112,9 @@ return {
 							ui.Span(("warning: %d plugin(s) yielded during apply:"):format(#yielded_plugins))
 								:hl("MareWarning"),
 						})
-						for _, y in ipairs(yielded_plugins) do
+						local shown_yields = math.min(#yielded_plugins, 20)
+						for i = 1, shown_yields do
+							local y = yielded_plugins[i]
 							lines[#lines + 1] = ui.Line({
 								ui.Span(
 									("  %s (%s) — defer async work out of apply (e.g. ctx:spawn or ui/ready)"):format(
@@ -111,6 +122,15 @@ return {
 										y.origin
 									)
 								):hl("MareWarning"),
+							})
+						end
+						if #yielded_plugins > shown_yields then
+							lines[#lines + 1] = ui.Line({
+								ui.Span(
+									("  … %d more yielded plugin(s) omitted …"):format(
+										#yielded_plugins - shown_yields
+									)
+								):hl("MareDim"),
 							})
 						end
 					end
@@ -132,7 +152,7 @@ return {
 					local slow_ms = tonumber(o.slow_callback_ms) or 1000
 					local aggregate_ms = math.min(slow_ms, 2)
 					local record_ms = tonumber(o.slow_callback_record_ms) or 1000
-					local table_rows = tonumber(o.slow_callback_table_rows) or 100
+					local table_rows = math.min(math.max(1, tonumber(o.slow_callback_table_rows) or 100), 40)
 					-- Lua callbacks over min(slow_callback_ms, 2ms), aggregated by (plugin, event)
 					local timings = mare.profile.callback_timings(table_rows) or {}
 					if #timings > 0 then
@@ -218,7 +238,11 @@ return {
 							})
 						end
 					end
-					ui.overlay("Profile", ui.Lines(lines))
+					local ok, err = pcall(ui.overlay, "Profile", ui.Lines(lines))
+					if not ok then
+						local msg = require("mare_lib").clean_error(err)
+						error(msg ~= "" and msg or "failed to display profile", 0)
+					end
 				end,
 			})
 		end)

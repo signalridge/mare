@@ -64,26 +64,16 @@ def evaluate_jobs(jobs: list[dict]) -> list[str]:
                 f"CI job {name!r} conclusion is {conclusion!r} (expected 'success'; skipped does not count)"
             )
 
-    for name in REQUIRED_JOBS:
+    for name in (BUILD_LINUX_JOB, *REQUIRED_JOBS):
         job = by_name.get(name)
         if job is None:
             errors.append(f"missing required CI job: {name}")
             continue
         conclusion = job.get("conclusion")
-        if conclusion not in ALLOWED_CONCLUSIONS:
+        if conclusion != "success":
             errors.append(
-                f"CI job {name!r} conclusion is {conclusion!r} (expected 'success' or 'skipped')"
+                f"CI job {name!r} conclusion is {conclusion!r} (must be 'success'; skipped does not count)"
             )
-
-    build_job = by_name.get(BUILD_LINUX_JOB)
-    if build_job is not None and build_job.get("conclusion") == "success":
-        for shard in LINUX_SHARD_JOBS:
-            shard_job = by_name.get(shard)
-            if shard_job is not None and shard_job.get("conclusion") != "success":
-                errors.append(
-                    f"CI job {shard!r} conclusion is {shard_job.get('conclusion')!r} "
-                    f"(must be 'success' when {BUILD_LINUX_JOB!r} succeeded)"
-                )
 
     return errors
 
@@ -232,22 +222,29 @@ class ReleaseGateSelfTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("no ci.yml workflow runs" in e for e in errs), errs)
 
-    def test_required_jobs_allow_skipped_when_changes_succeeded(self):
-        jobs = self._all_ok_jobs()
-        for job in jobs:
-            if job["name"] in ("actionlint", "yamllint", "cargo-deny", "stylua · public-api-lint"):
-                job["conclusion"] = "skipped"
+    def test_skipped_required_jobs_fail(self):
         runs = [self._run(101)]
-        ok, msgs = check_runs(runs, lambda _id: jobs, expected_commit=self.TEST_COMMIT)
-        self.assertTrue(ok, msgs)
+        for skipped_name in (
+            BUILD_LINUX_JOB,
+            *REQUIRED_JOBS,
+        ):
+            with self.subTest(skipped=skipped_name):
+                jobs = self._all_ok_jobs()
+                for job in jobs:
+                    if job["name"] == skipped_name:
+                        job["conclusion"] = "skipped"
+                ok, errs = check_runs(runs, lambda _id, j=jobs: j, expected_commit=self.TEST_COMMIT)
+                self.assertFalse(ok)
+                self.assertTrue(any(skipped_name in e and "skipped" in e for e in errs), errs)
 
         # Docs-only commit where all conditional jobs (including build-linux-tests) were skipped.
         docs_only = [
             {"name": n, "conclusion": "success" if n in ALWAYS_REQUIRED_JOBS else "skipped"}
             for n in (*ALWAYS_REQUIRED_JOBS, BUILD_LINUX_JOB, *REQUIRED_JOBS)
         ]
-        ok, msgs = check_runs(runs, lambda _id: docs_only, expected_commit=self.TEST_COMMIT)
-        self.assertTrue(ok, msgs)
+        ok, errs = check_runs(runs, lambda _id: docs_only, expected_commit=self.TEST_COMMIT)
+        self.assertFalse(ok)
+        self.assertTrue(any("skipped" in e for e in errs), errs)
 
     def test_ci_failures_missing_jobs_or_skipped_changes_fail(self):
         skipped_changes = self._all_ok_jobs()

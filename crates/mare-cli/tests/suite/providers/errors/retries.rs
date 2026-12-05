@@ -1,7 +1,6 @@
 use super::*;
 
-/// PROV-E1 / others #15: HTTP errors extract and surface server request-id / trace-id headers
-/// (Kimi `errors.test.ts:200-297`, `openai-quota-error.ts`).
+/// HTTP errors extract and surface server request-id / trace-id headers.
 #[tokio::test]
 async fn http_errors_preserve_server_request_id() {
     local(async {
@@ -33,7 +32,7 @@ async fn http_errors_preserve_server_request_id() {
     .await
 }
 
-/// PROV-E1 review #1: Minute rate limit 429 ("Token usage per minute exceeds the limit of 10000")
+/// Minute rate limit 429 ("Token usage per minute exceeds the limit of 10000")
 /// must retry as rate_limit and succeed WITHOUT triggering agent compaction.
 #[tokio::test]
 async fn minute_rate_limit_429_retries_without_compaction() {
@@ -78,7 +77,7 @@ async fn minute_rate_limit_429_retries_without_compaction() {
     .await
 }
 
-/// PROV-E1 review #4: OpenAI Responses route (HTTP and in-stream error paths) wires
+/// OpenAI Responses route (HTTP and in-stream error paths) wires
 /// parse_reply_left and retries with max_output_tokens = remaining room.
 #[tokio::test]
 async fn responses_route_retries_with_remaining_reply_room() {
@@ -121,10 +120,10 @@ async fn responses_route_retries_with_remaining_reply_room() {
     .await
 }
 
-/// PROV-E1 review #6: Budget-adjusted reply_left retry must run on_attempt (stopping on
-/// persistence failure) and emit llm/retry with reset = true when partial output was streamed.
+/// Budget-adjusted reply_left retry must run `before_retry` (stopping on
+/// persistence failure) and emit `llm/retry` with `reset = true` when partial output was streamed.
 #[tokio::test]
-async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
+async fn budget_adjusted_retry_runs_before_retry_and_emits_retry_reset() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
@@ -137,9 +136,9 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
         server.route(
             "/compat",
             vec![
-                // Case 1: on_attempt fails -> no second call
+                // Case 1: before_retry fails -> no second call
                 Resp::status(400, json!({"error": {"message": err_msg}}).to_string()),
-                // Case 2: partial output then error -> on_attempt succeeds, llm/retry emitted with reset=true
+                // Case 2: partial output then error -> before_retry succeeds, llm/retry emitted with reset=true
                 Resp::sse(partial_then_err),
                 Resp::sse(fixture("openai-compat.sse")),
             ],
@@ -147,7 +146,7 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
         let h = provider_host(&mut env, &server, json!({})).await;
         expose(&h);
 
-        // Case 1: on_attempt returns false -> must fail with kind="persist" and NOT make a 2nd request
+        // Case 1: before_retry returns false -> must fail with kind="persist" and NOT make a 2nd request
         let m_persist: Value = mare_shared::lua::lua_to_json(
             h.lua(),
             h.lua()
@@ -157,7 +156,8 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
                     return LLM:stream({
                         model = m,
                         messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
-                        on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return false end,
+                    }, nil, {
+                        before_retry = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return false end,
                     })"#,
                 )
                 .call_async::<mlua::Value>(())
@@ -165,9 +165,9 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(m_persist["error_kind"], "persist", "on_attempt failure must surface as persist: {m_persist}");
+        assert_eq!(m_persist["error_kind"], "persist", "before_retry failure must surface as persist: {m_persist}");
         assert_eq!(eval::<i64>(&h, "return ON_ATTEMPT_CALLS").await, 1);
-        assert_eq!(server.count("/compat"), 1, "on_attempt failure must prevent second provider call");
+        assert_eq!(server.count("/compat"), 1, "before_retry failure must prevent second provider call");
 
         // Case 2: partial output before error -> llm/retry emitted with reset = true
         let m_reset: Value = mare_shared::lua::lua_to_json(
@@ -183,7 +183,8 @@ async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
                         turn_id = "turn-1",
                         step_id = "step-1",
                         messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
-                        on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return true end,
+                    }, nil, {
+                        before_retry = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return true end,
                     })"#,
                 )
                 .call_async::<mlua::Value>(())
@@ -379,7 +380,6 @@ async fn openai_responses_model_not_found_preserves_code_and_kind() {
 /// table-driven error classification across every built-in provider, `errors.map` /
 /// `errors.codes` overrides, generic fallback, and removal of `provider-openai` `M.classify` and
 /// hardcoded vendor rules from `llm/errors.lua`.
-/// Reference: pi `packages/ai/test/error-body.test.ts:23-99`; Codex `core/src/client_tests.rs:1872`.
 #[tokio::test]
 async fn provider_errors_classify_through_one_table() {
     local(async {
@@ -922,6 +922,304 @@ async fn generic_body_error_type_never_overrides_http_status_but_decides_in_stre
         assert_eq!((k503_gen.as_str(), r503_gen), ("server", true), "custom generic code must yield to HTTP 503");
         assert_eq!((k200_gen.as_str(), r200_gen), ("invalid", false), "custom generic code must decide on HTTP 200");
         assert_eq!((k503_spec.as_str(), r503_spec), ("invalid", false), "non-generic custom code must still override HTTP 503");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #272 (1): Digits inside `request_id` (e.g. `req-500-abc`) appended to diagnostics must not
+/// trigger retry status-word classification on an otherwise non-retryable stream error.
+#[tokio::test]
+async fn repro_272_request_id_digits_must_not_trigger_retry_classification() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = "data: {\"error\":{\"message\":\"custom upstream rejection without status\",\"request_id\":\"req-500-abc\"}}\n\n";
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route("/compat", vec![Resp::sse(sse), Resp::sse(ok_sse)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let msg = stream(&h, "compat/chat-model").await;
+        assert_eq!(
+            server.count("/compat"),
+            1,
+            "digits '500' inside request_id must not cause a non-retryable stream error to be retried: {msg}"
+        );
+        assert_eq!(msg["stop_reason"], "error", "{msg}");
+        assert_ne!(msg["error_kind"], "server", "{msg}");
+        assert!(
+            msg["error"].as_str().is_some_and(|e| e.contains("[request-id: req-500-abc]")),
+            "request_id diagnostic must still be preserved: {msg}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #272 (2): Unstructured transient disconnect messages (`"terminated: ECONNRESET"`) must retry.
+#[tokio::test]
+async fn repro_272_unstructured_transient_disconnect_message_retries() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = "data: {\"error\":{\"message\":\"terminated: ECONNRESET\"}}\n\n";
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route("/compat", vec![Resp::sse(sse), Resp::sse(ok_sse)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let msg = stream(&h, "compat/chat-model").await;
+        assert_ne!(
+            msg["stop_reason"], "error",
+            "unstructured transient disconnect ('terminated: ECONNRESET') should retry: {msg}"
+        );
+        assert_eq!(server.count("/compat"), 2, "{msg}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #272 (3): Verified gateway mid-stream disconnect phrases retry, while status-like digits in
+/// inline IDs/byte counts and non-transient `"account terminated"` messages do not retry.
+#[tokio::test]
+async fn repro_272_gateway_mid_stream_disconnects_and_inline_id_negatives() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+
+        let retryable_messages = [
+            "stream disconnected before completion: stream closed before response.completed",
+            "The provider ended the response before it was complete.",
+            "The connection to the provider was reset.",
+            "The provider reported a failure while generating the response.",
+        ];
+        let non_retryable_messages = [
+            "upstream failure (request_id=req_011CU503xyz)",
+            "image exceeds 5 MB maximum: 5316784 bytes > 5242880 bytes",
+            "account terminated",
+        ];
+
+        let mut responses = Vec::new();
+        for msg in retryable_messages {
+            responses.push(Resp::sse(format!("data: {}\n\n", json!({ "error": { "message": msg } }))));
+            responses.push(Resp::sse(ok_sse.clone()));
+        }
+        for msg in non_retryable_messages {
+            responses.push(Resp::sse(format!("data: {}\n\n", json!({ "error": { "message": msg } }))));
+        }
+        server.route("/compat", responses);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        for expected in retryable_messages {
+            let res = stream(&h, "compat/chat-model").await;
+            assert_ne!(
+                res["stop_reason"], "error",
+                "verified transient disconnect ({expected}) must retry and succeed: {res}"
+            );
+        }
+        for expected in non_retryable_messages {
+            let res = stream(&h, "compat/chat-model").await;
+            assert_eq!(res["stop_reason"], "error", "non-retryable stream error ({expected}) must not retry: {res}");
+        }
+        let expected_calls = retryable_messages.len() * 2 + non_retryable_messages.len();
+        assert_eq!(server.count("/compat"), expected_calls);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_324_openai_responses_cyber_policy_classified_as_refusal() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let http_400 = json!({
+            "error": {
+                "message": "Your request was blocked by cyber safety policy.",
+                "type": "invalid_request_error",
+                "code": "cyber_policy"
+            }
+        });
+        let sse_failed = responses_event(json!({
+            "type": "response.failed",
+            "response": {
+                "error": {
+                    "code": "cyber_policy",
+                    "message": "Your request was blocked by cyber safety policy."
+                }
+            }
+        }));
+        server.route(
+            "/openai",
+            vec![
+                Resp::status(400, http_400.to_string()),
+                Resp::sse(sse_failed.clone()),
+                Resp::status(400, http_400.to_string()),
+                Resp::sse(sse_failed),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": { "llm": { "retries": 2, "retry_base_ms": 1, "retry_max_ms": 2 } },
+                "providers": {
+                    "custom-resp": {
+                        "wire": "openai-responses",
+                        "base_url": format!("{}/openai", server.base),
+                        "api_key": "test-key",
+                        "models": [{ "model_id": "gpt-6.1-terra", "context_window": 128000, "max_output": 4096 }]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        for model in ["openai/gpt-6.1-terra", "custom-resp/gpt-6.1-terra"] {
+            let http_msg = stream(&h, model).await;
+            assert_eq!(http_msg["stop_reason"], "error", "{model} HTTP: {http_msg}");
+            assert_eq!(http_msg["error_kind"], "refusal", "{model} HTTP cyber_policy must map to refusal: {http_msg}");
+            assert_eq!(http_msg["error_code"], "llm.refusal", "{model} HTTP: {http_msg}");
+            assert_eq!(http_msg["error_data"]["raw_code"], "cyber_policy", "{model} HTTP: {http_msg}");
+
+            let sse_msg = stream(&h, model).await;
+            assert_eq!(sse_msg["stop_reason"], "error", "{model} SSE: {sse_msg}");
+            assert_eq!(sse_msg["error_kind"], "refusal", "{model} SSE cyber_policy must map to refusal: {sse_msg}");
+            assert_eq!(sse_msg["error_code"], "llm.refusal", "{model} SSE: {sse_msg}");
+            assert_eq!(sse_msg["error_data"]["raw_code"], "cyber_policy", "{model} SSE: {sse_msg}");
+        }
+        assert_eq!(server.count("/openai"), 4, "cyber_policy refusal must be terminal (no retries)");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #753 A-P1-19: `llm.http_error` passes `{ max_bytes = 16384 }` to `resp:text(...)`, bounds
+/// `body`/`raw_message`/`message` at 16,384 bytes even when mocked `text()` ignores opts, flags
+/// `body_truncated`/`json_truncated`, and preserves HTTP status vs non-4xx/5xx `malformed_response`.
+#[tokio::test]
+async fn http_error_bounds_oversize_error_bodies_and_classifies_truncated_json() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let padding = "x".repeat(20_000);
+        let huge_json = format!(r#"{{"error":{{"message":"overflow_detail_{padding}"}}}}"#);
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route("/compat", vec![Resp::status(502, huge_json), Resp::sse(ok_sse)]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } } }),
+        )
+        .await;
+
+        let wire_msg = stream(&h, "compat/chat-model").await;
+        assert_eq!(
+            wire_msg["stop_reason"], "stop",
+            "HTTP 502 with >16KiB truncated JSON must still retry as server: {wire_msg}"
+        );
+        assert_eq!(server.count("/compat"), 2);
+
+        let report_json: String = eval(
+            &h,
+            r#"
+            local seen_opts
+            local big = '{"error":{"message":"' .. string.rep("z", 20000) .. '"}}'
+            local resp502 = {
+                status = 502,
+                headers = {},
+                text = function(_, opts)
+                    seen_opts = opts
+                    return big:sub(1, opts.max_bytes), true
+                end,
+            }
+            local e502 = LLM:http_error("OpenAI", resp502)
+
+            local resp200 = {
+                status = 200,
+                headers = {},
+                text = function(_, opts)
+                    return big:sub(1, opts.max_bytes), true
+                end,
+            }
+            local e200 = LLM:http_error("OpenAI", resp200)
+
+            -- Legacy/mock resp:text() ignoring opts and returning >16384 bytes still gets capped cleanly.
+            local mock_err = LLM:http_error("Anthropic", {
+                status = 400,
+                headers = { ["request-id"] = "req-long-1" },
+                text = function() return big end,
+            })
+
+            return mare.json.encode({
+                max_bytes = seen_opts and seen_opts.max_bytes,
+                e502 = {
+                    kind = e502.kind,
+                    retryable = e502.retryable,
+                    body_len = #e502.body,
+                    raw_len = #e502.raw_message,
+                    msg_len = #e502.message,
+                    body_truncated = e502.body_truncated,
+                    json_truncated = e502.json_truncated,
+                    data_body_truncated = e502.data and e502.data.body_truncated,
+                    data_json_truncated = e502.data and e502.data.json_truncated,
+                },
+                e200 = {
+                    kind = e200.kind,
+                    retryable = e200.retryable,
+                    json_truncated = e200.json_truncated,
+                },
+                mock = {
+                    kind = mock_err.kind,
+                    body_len = #mock_err.body,
+                    raw_len = #mock_err.raw_message,
+                    msg_len = #mock_err.message,
+                    body_truncated = mock_err.body_truncated,
+                    json_truncated = mock_err.json_truncated,
+                },
+            })
+            "#,
+        )
+        .await;
+        let report: Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(report["max_bytes"], 16384, "{report}");
+        assert_eq!(report["e502"]["kind"], "server", "{report}");
+        assert_eq!(report["e502"]["retryable"], true, "{report}");
+        assert_eq!(report["e502"]["body_truncated"], true, "{report}");
+        assert_eq!(report["e502"]["json_truncated"], true, "{report}");
+        assert_eq!(report["e502"]["data_body_truncated"], true, "{report}");
+        assert_eq!(report["e502"]["data_json_truncated"], true, "{report}");
+        assert!(report["e502"]["body_len"].as_u64().unwrap() <= 16384, "{report}");
+        assert!(report["e502"]["raw_len"].as_u64().unwrap() <= 16384, "{report}");
+        assert!(report["e502"]["msg_len"].as_u64().unwrap() <= 16384, "{report}");
+
+        assert_eq!(report["e200"]["kind"], "malformed_response", "{report}");
+        assert_eq!(report["e200"]["retryable"], false, "{report}");
+        assert_eq!(report["e200"]["json_truncated"], true, "{report}");
+
+        assert_eq!(report["mock"]["kind"], "invalid", "{report}");
+        assert_eq!(report["mock"]["body_truncated"], true, "{report}");
+        assert_eq!(report["mock"]["json_truncated"], true, "{report}");
+        assert!(report["mock"]["body_len"].as_u64().unwrap() <= 16384, "{report}");
+        assert!(report["mock"]["raw_len"].as_u64().unwrap() <= 16384, "{report}");
+        assert!(report["mock"]["msg_len"].as_u64().unwrap() <= 16384, "{report}");
 
         h.shutdown().await;
     })

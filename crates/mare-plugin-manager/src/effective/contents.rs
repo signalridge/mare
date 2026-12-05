@@ -63,30 +63,32 @@ fn manifest_kind_paths<'a>(m: &'a Manifest, kind: &str) -> &'a [String] {
 /// load order. Uses custom paths declared in `mare-plugin.toml` when present and non-empty, or
 /// falls back to `<root>/<kind>`. `only` narrows a package's plugins, not its other contents.
 pub fn content_dirs(cfg: &serde_json::Value, kind: &str) -> Vec<(String, PathBuf)> {
-    if !CONTENT_KINDS.contains(&kind) {
-        return vec![];
-    }
-    let mut out = Vec::new();
-    for p in installed(cfg) {
-        let declared = manifest(&p.dir).ok().flatten();
-        let custom = declared.as_ref().map(|m| manifest_kind_paths(m, kind)).unwrap_or(&[]);
-        if !custom.is_empty() {
-            let mut seen = BTreeSet::new();
-            for rel in custom {
-                if let Some(d) = safe_pkg_subpath(&p.dir, rel)
-                    && d.is_dir()
-                    && seen.insert(d.clone())
-                {
-                    out.push((p.name.clone(), d));
-                }
-            }
-        } else if let Some(d) = safe_pkg_subpath(&p.dir, kind)
-            && d.is_dir()
-        {
-            out.push((p.name, d));
+    crate::repo::hash::ensure_integrity_cache(|| {
+        if !CONTENT_KINDS.contains(&kind) {
+            return vec![];
         }
-    }
-    out
+        let mut out = Vec::new();
+        for p in installed(cfg) {
+            let declared = manifest(&p.dir).ok().flatten();
+            let custom = declared.as_ref().map(|m| manifest_kind_paths(m, kind)).unwrap_or(&[]);
+            if !custom.is_empty() {
+                let mut seen = BTreeSet::new();
+                for rel in custom {
+                    if let Some(d) = safe_pkg_subpath(&p.dir, rel)
+                        && d.is_dir()
+                        && seen.insert(d.clone())
+                    {
+                        out.push((p.name.clone(), d));
+                    }
+                }
+            } else if let Some(d) = safe_pkg_subpath(&p.dir, kind)
+                && d.is_dir()
+            {
+                out.push((p.name, d));
+            }
+        }
+        out
+    })
 }
 
 /// Where the packages' `types/` are mirrored for LuaLS (`.luarc.json` `workspace.library` lists

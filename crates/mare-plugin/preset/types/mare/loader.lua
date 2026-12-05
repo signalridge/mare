@@ -1,9 +1,12 @@
 ---@meta _
 -- LuaLS definitions: reloads, the request gate, deprecation and the bytecode cache (entry: types/mare.lua)
 
---- plugins started, plugins of removed packages disposed, everything else reloaded (a plugin
---- whose new definition fails keeps the old one), packages' config() again. Also emitted as
---- `reload/completed`.
+--- Full reload (`/reload`): re-run init.lua, install newly declared packages, start their
+--- plugins, dispose plugins of removed packages, reload everything else (a plugin whose new
+--- definition fails keeps its old one), and re-run packages' `config()`. Also emitted as
+--- `reload/completed`. Raises a structured `mare.Error` (`{ code, message }`) with
+--- `code = "busy"` when a reload or model request is already active, or `code = "unavailable"`
+--- when a required host or service reload dependency is unavailable.
 ---@async
 ---@return {added: string[], removed: string[], replaced: string[], reloaded: string[], notices: string[]}
 function mare.reload() end

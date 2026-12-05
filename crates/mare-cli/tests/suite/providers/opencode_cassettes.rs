@@ -1,8 +1,8 @@
-//! Public opencode recordings, replayed as cassettes (cassette v1, unchanged) through the real
-//! provider plugins: `tests/fixtures/cassettes/opencode/` (anomalyco/opencode@0e447fc,
-//! `packages/ai/test/fixtures/recordings/`, MIT; provenance and selection in its SOURCES.md).
+//! Public provider recordings replayed as cassettes (cassette v1, unchanged) through the real
+//! provider plugins: `tests/fixtures/cassettes/opencode/` (MIT; provenance and selection in its
+//! SOURCES.md).
 //!
-//! Response-only replay: the recorded requests are opencode's serialization, not mare's. Every
+//! Response-only replay: the recorded requests reflect the original harness serialization, not mare's. Every
 //! interaction of a cassette is one model call, decoded on its own. The expected values were read
 //! from the raw response bodies (not from mare's output), in mare's usage convention: `input` is
 //! the prompt minus cached and cache-written tokens, `output` includes reasoning (Gemini: candidates
@@ -114,7 +114,7 @@ fn check(rel: &str, i: usize, msg: &Value, want: &Turn) {
 /// `reasoning` across tool loops (Z.ai, Groq gpt-oss, Cerebras), text and a tool call in one turn
 /// (Z.ai), a whole tool call in one chunk (Mistral, Groq), content on the finish chunk (Mistral),
 /// an indexed second argument chunk with no id and an empty name (Mistral-hosted GLM: "stop" with a
-/// tool call is still a tool call — opencode mistral.recorded.test.ts:161), arguments on the finish
+/// tool call is still a tool call), arguments on the finish
 /// chunk and top-level `cached_tokens` (Together AI), usage in a trailing `choices: []` chunk with
 /// arguments split mid-word (DigitalOcean), `\r\n\r\n` events, usage-only early chunks and a
 /// thought signature on a trailing empty part (Vertex).
@@ -427,7 +427,7 @@ async fn a_gateways_anthropic_style_cache_writes_are_cache_writes() {
 /// A provider's error body reaches the caller as written, and a 4xx that is not a rate limit is not
 /// retried even with retries left (the cassette has one interaction: a retry would find none).
 /// Venice 404 `{"error": "<string>"}` (no type, no code), Vercel gateway 401 on `/v1/messages`
-/// without Anthropic's error envelope (opencode vercel-native: not retryable), Moonshot 400
+/// without Anthropic's error envelope (not retryable), Moonshot 400
 /// `invalid_request_error` for `tool_choice: "required"`.
 #[tokio::test]
 async fn opencode_cassettes_error_bodies_reach_the_caller_without_retry() {
@@ -459,8 +459,8 @@ async fn opencode_cassettes_error_bodies_reach_the_caller_without_retry() {
     .await
 }
 
-/// (opencode http-recorder test/http.test.ts:50: a wrong request does not consume
-/// an interaction): with request matching, a recorded request serves only the request it recorded.
+/// A wrong request does not consume an interaction: with request matching, a recorded request
+/// serves only the request it recorded.
 /// mare's real request is captured first; replayed against itself it is served, and the same
 /// request with only `model` changed is refused with the JSON path that differs, and nothing is
 /// consumed.
@@ -511,7 +511,7 @@ async fn request_matching_serves_only_the_recorded_request() {
 
 /// The assistant message of mare's second request (turn 1 decoded from the cassette's first
 /// interaction, its tool calls answered `{}`, turn 2 served the second interaction), and the
-/// assistant message of the request opencode recorded for that second interaction.
+/// assistant message of the recorded request for that second interaction.
 async fn second_turn(rel: &str) -> (Value, Value) {
     let mut env = TestEnv::new().await;
     let server = MockServer::start().await;
@@ -568,10 +568,10 @@ return LLM:stream({ model = m, tools = tools, messages = history }, function() e
 }
 
 /// What a gateway needs back on the next tool turn goes back as it came, compared with the request
-/// opencode recorded for the same turn: a Gemini thought signature directly on the call it belongs
+/// recorded for the same turn: a Gemini thought signature directly on the call it belongs
 /// to and on no other (Venice); the Claude thinking signature, format and id in
 /// `reasoning_details` beside the reasoning text (Venice, OpenRouter); and the reasoning text in the
-/// field it arrived in — `reasoning` for OpenRouter, Groq and Cerebras (terra backlog ②),
+/// field it arrived in — `reasoning` for OpenRouter, Groq and Cerebras,
 /// `reasoning_content` for Venice.
 #[tokio::test]
 async fn signatures_and_reasoning_go_back_as_the_gateway_sent_them() {
@@ -618,7 +618,7 @@ async fn signatures_and_reasoning_go_back_as_the_gateway_sent_them() {
     .await
 }
 
-/// reference implementation checks signatures on the original blocks after replay;
+/// Checks signatures on the original blocks after replay;
 /// this three-turn Venice recording additionally places a text signature on a contentless tail.
 #[tokio::test]
 async fn venice_text_signature_survives_the_recorded_three_turns() {
@@ -844,11 +844,11 @@ return { message = M1, thinking_deltas = table.concat(thinking) }"#,
     (assistant, m1["message"].clone(), m1["thinking_deltas"].as_str().unwrap().to_string())
 }
 
-/// opencode openai-chat.test.ts:1547 ("uses reasoning details as display fallback without inventing
-/// a scalar replay field", review): a `reasoning.summary` entry and a
-/// `reasoning.encrypted` one, with no scalar reasoning field — the summary is the shown thinking, and
-/// the next request carries exactly these entries (summary text included) and no `reasoning` /
-/// `reasoning_content`. And :1569: an entry of an unknown type is not echoed back.
+/// Uses reasoning details as display fallback without inventing a scalar replay field: a
+/// `reasoning.summary` entry and a `reasoning.encrypted` one, with no scalar reasoning field —
+/// the summary is the shown thinking, and the next request carries exactly these entries (summary
+/// text included) and no `reasoning` / `reasoning_content`. An entry of an unknown type is not
+/// echoed back.
 #[tokio::test]
 async fn reasoning_details_of_every_kind_go_back_whole() {
     local(async {
@@ -894,7 +894,7 @@ async fn reasoning_details_of_every_kind_go_back_whole() {
     .await
 }
 
-/// opencode openai-chat.ts:1042-1074: encrypted details are opaque, even if identities repeat.
+/// Encrypted details are opaque, even if identities repeat.
 #[tokio::test]
 async fn independent_encrypted_reasoning_details_are_replayed_in_order() {
     local(async {
@@ -927,8 +927,7 @@ async fn independent_encrypted_reasoning_details_are_replayed_in_order() {
     .await
 }
 
-/// opencode openai-chat.ts:1042-1104, openai-chat.test.ts:1729-1775 and 1877-1891:
-/// consecutive text or summary pieces merge unless their identities conflict.
+/// Consecutive text or summary pieces merge unless their identities conflict.
 #[tokio::test]
 async fn reasoning_detail_text_merges_only_compatible_consecutive_entries() {
     local(async {
@@ -965,8 +964,7 @@ async fn reasoning_detail_text_merges_only_compatible_consecutive_entries() {
 }
 
 /// A later piece of the same text entry whose `text` is not a string is skipped: the response
-/// completes and the text received so far is kept (opencode decodes before merging,
-/// openai-chat.ts:152).
+/// completes and the text received so far is kept (decoded before merging).
 #[tokio::test]
 async fn a_detail_piece_of_the_wrong_shape_is_skipped_and_the_text_kept() {
     local(async {

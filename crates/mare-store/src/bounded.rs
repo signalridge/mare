@@ -8,7 +8,7 @@ pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// True when `path` is a gzip-compressed JSONL rollout (`.jsonl.gz`).
 pub fn is_gzip(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".jsonl.gz"))
+    crate::compression::is_compressed_path(path)
 }
 
 fn open_cancelled(path: &Path, cancelled: &impl Fn() -> bool) -> Result<File> {

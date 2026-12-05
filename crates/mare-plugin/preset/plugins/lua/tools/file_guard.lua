@@ -32,19 +32,18 @@ return function(D)
 		observed_paths = {}
 	end)
 
-	--- version_of(path, data?, max_bytes?) -> version, data | nil, nil, err (err ends in
-	--- "(too_large)" when the file is over max_bytes)
+	--- version_of(path, data?, max_bytes?) -> version, data | nil, nil, err, kind
 	local function version_of(path, data, max_bytes)
 		local st = mare.fs.stat(path)
 		if not st or st.kind ~= "file" then
 			return nil
 		end
-		local err
+		local err, kind
 		if not data then
-			data, err = mare.fs.read(path, max_bytes and { max_bytes = max_bytes } or nil)
+			data, err, kind = mare.fs.read(path, max_bytes and { max_bytes = max_bytes } or nil)
 		end
 		if not data then
-			return nil, nil, err
+			return nil, nil, err, kind
 		end
 		return { kind = "present", size = #data, mtime = st.mtime, hash = mare.crypto.sha256(data) }, data
 	end
@@ -53,15 +52,42 @@ return function(D)
 	-- symlink or another spelling of the same file finds them;
 	-- a file that doesn't exist yet is keyed by its resolved path. Computed at record time, so
 	-- an atomic replace (new inode) re-keys the record with the edit that caused it.
+	local function path_key(path, abs_path)
+		local abs = abs_path or mare.fs.resolve(path)
+		local ok_rp, rp = pcall(mare.fs.resolve_path, abs)
+		local ci = ok_rp and type(rp) == "table" and rp.case_insensitive == true
+		local pat = mare.os == "windows" and "^(.*)[/\\]([^/\\]+)$" or "^(.*)/([^/]+)$"
+		local dir, name = abs:match(pat)
+		if dir == "" then
+			dir = "/"
+		elseif mare.os == "windows" and dir and dir:match("^%a:$") then
+			dir = dir .. "\\"
+		end
+		local real
+		if dir and name then
+			local rdir = mare.fs.realpath(dir)
+			local last = rdir:sub(-1)
+			local sep = (last == "/" or (mare.os == "windows" and last == "\\")) and ""
+				or ((mare.os == "windows" and rdir:find("\\", 1, true)) and "\\" or "/")
+			real = rdir .. sep .. name
+		else
+			real = mare.fs.realpath(abs)
+		end
+		if mare.os == "windows" then
+			real = real:gsub("\\", "/")
+		end
+		return ci and real:lower() or real, ci
+	end
 	local function obs_key(path)
-		return mare.fs.identity(path) or ("path:" .. path)
+		return mare.fs.identity(path) or ("path:" .. path_key(path, path))
 	end
 	local function record(path, obs)
 		observed[obs_key(path)] = obs
+		local pk = path_key(path, path)
 		if obs and obs.kind == "present" then
-			observed_paths[path] = true
+			observed_paths[pk] = true
 		else
-			observed_paths[path] = nil
+			observed_paths[pk] = nil
 		end
 		ctx.bus:emit("fs/observed", { path = path, observation = obs })
 	end
@@ -88,11 +114,11 @@ return function(D)
 	local function guard(path, verb, tool)
 		-- editing loads the whole file: bounded, and only UTF-8 text (`too_large` / `not_text`); a
 		-- write that replaces the file needn't understand its old bytes
-		local cur, data, rerr = version_of(path, nil, verb == "edit" and cfg.edit_max_bytes or nil)
+		local cur, data, rerr, rkind = version_of(path, nil, verb == "edit" and cfg.edit_max_bytes or nil)
 		if cur then
 			hashed[cur] = data
 		end
-		if rerr and string.find(tostring(rerr), "(too_large)", 1, true) then
+		if rkind == "too_large" then
 			return nil,
 				("%s %s: %s"):format(tool, short_path(path), (string.gsub(tostring(rerr), "^cannot read [^:]*: ", "")))
 		end
@@ -108,7 +134,7 @@ return function(D)
 			local prior = observed[obs_key(path)]
 			if verb == "edit" or cur then
 				if not prior then
-					if cur and observed_paths[path] then
+					if cur and observed_paths[path_key(path, path)] then
 						return nil,
 							("%s %s: the file changed since you read it — read it again before editing (stale)"):format(
 								tool,
@@ -177,13 +203,13 @@ return function(D)
 		-- name a new file and leave the other links with the old content
 		local st = cur.version and mare.fs.stat(target)
 		local linked = st and (st.nlink or 1) > 1
-		local ok, err = mare.fs.write(
+		local ok, err, kind = mare.fs.write(
 			target,
 			content,
 			{ atomic = not linked, create_new = cur.version == nil, mode = opts and opts.mode or nil }
 		)
 		if not ok then
-			if not cur.version and mare.fs.exists(path) then
+			if not cur.version and (kind == "already_exists" or mare.fs.exists(path)) then
 				return nil,
 					("%s %s: the file was created by someone else meanwhile — read it first"):format(
 						tool,
@@ -202,6 +228,8 @@ return function(D)
 	--- `mare.exec.run` fresh threads and cross-plugin service calls such as `apply_patch`.
 	local function make_lock_table(shared)
 		local locks = {} -- key -> {locked, waiters}
+		---@param paths string[]
+		---@param cancel? mare.Token
 		local function acquire(paths, cancel)
 			local keys, seen = {}, {}
 			for _, p in ipairs(paths) do
@@ -212,11 +240,18 @@ return function(D)
 				-- which a canonicalized file path is not)
 				local id = mare.fs.identity(p)
 				local abs = mare.fs.resolve(p)
-				local dir, name = abs:match("^(.*)[/\\]([^/\\]+)$")
-				local real = dir and dir ~= "" and (mare.fs.realpath(dir) .. "/" .. name) or mare.fs.realpath(abs)
+				local real, ci = path_key(p, abs)
 				local ks = { "path:" .. real }
 				if id then
-					ks[2] = "id:" .. tostring(id)
+					ks[#ks + 1] = "id:" .. tostring(id)
+					local target_real = mare.fs.realpath(abs)
+					if mare.os == "windows" then
+						target_real = target_real:gsub("\\", "/")
+					end
+					if ci then
+						target_real = target_real:lower()
+					end
+					ks[#ks + 1] = "path:" .. target_real
 				end
 				for _, k in ipairs(ks) do
 					if not seen[k] then

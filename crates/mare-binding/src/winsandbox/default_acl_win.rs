@@ -237,13 +237,9 @@ pub(crate) fn verify_dir_inheritance(
 
 /// Serialize read-modify-write DACL updates per canonical path across processes using `LockFileEx`.
 pub(crate) fn with_path_acl_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    use sha2::{Digest, Sha256};
     use std::os::windows::io::AsRawHandle;
 
-    let key = crate::realpath::canonical_path_key(path)
-        .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/").to_lowercase());
-    let digest = Sha256::digest(key.as_bytes());
-    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let hex = super::super::grants::acl_lock_stem(path);
     let dir = mare_shared::paths::state_dir().join("acl-locks");
     mare_shared::private::create_dir_all(&dir).map_err(|e| format!("acl lock dir: {e}"))?;
     let lock_path = dir.join(format!("{hex}.lock"));
@@ -379,9 +375,30 @@ fn grant_write_locked(path: &Path, sid: &str) -> Result<(), String> {
 
 const NUL_MASK: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE;
 
-/// RAII guard revoking ephemeral per-session temp capability SIDs from `\\.\NUL` on drop so the
-/// 64 KiB DACL cannot be exhausted across sessions.
+fn null_device_ledger_path() -> std::path::PathBuf {
+    mare_shared::paths::state_dir().join("acl-locks").join("nul-leases.json")
+}
+
+fn load_null_device_ledger(path: &Path) -> super::super::grants::NullDeviceLeaseLedger {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_null_device_ledger(path: &Path, ledger: &super::super::grants::NullDeviceLeaseLedger) {
+    if ledger.leases.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec(ledger) {
+        let _ = mare_shared::paths::write_atomic(path, &bytes, mare_shared::paths::WriteMode::Private);
+    }
+}
+
+/// RAII guard coordinating cross-process leases for ephemeral per-session temp capability SIDs on
+/// `\\.\NUL` so the 64 KiB DACL cannot leak while never revoking `NUL` out from under another
+/// live sandbox sharing the same ephemeral SID.
 pub(super) struct NullDeviceGuard {
+    lease_id: String,
+    ledger_path: std::path::PathBuf,
     ephemeral_sids: Vec<String>,
 }
 
@@ -390,12 +407,16 @@ impl Drop for NullDeviceGuard {
         if self.ephemeral_sids.is_empty() {
             return;
         }
-        let sids: Vec<LocalSid> = self.ephemeral_sids.iter().filter_map(|s| LocalSid::parse(s).ok()).collect();
-        if sids.is_empty() {
-            return;
-        }
         let _ = with_path_acl_lock(Path::new(r"\\.\NUL"), || {
-            revoke_null_device(&sids);
+            let mut ledger = load_null_device_ledger(&self.ledger_path);
+            let revoke_strs = ledger.release(&self.lease_id, &self.ephemeral_sids, super::super::grants::owner_is_live);
+            if !revoke_strs.is_empty() {
+                let sids: Vec<LocalSid> = revoke_strs.iter().filter_map(|s| LocalSid::parse(s).ok()).collect();
+                if !sids.is_empty() {
+                    revoke_null_device(&sids);
+                }
+            }
+            save_null_device_ledger(&self.ledger_path, &ledger);
             Ok(())
         });
     }
@@ -462,16 +483,20 @@ fn revoke_null_device(sids: &[LocalSid]) {
 }
 
 /// Best-effort access to the null device for capability-restricted processes that open NUL for
-/// redirection. Preserve its existing DACL and grant only missing capability SIDs, without
-/// inheritance, and return a guard that revokes ephemeral SIDs on teardown.
+/// redirection. Preserve its existing DACL, grant missing capability SIDs without inheritance,
+/// and register an owner-tracked cross-process lease for every ephemeral temp SID.
 pub(super) fn allow_null_device(caps: &[LocalSid], cap_strs: &[String]) -> NullDeviceGuard {
     use std::os::windows::io::AsRawHandle;
-    let mut guard = NullDeviceGuard { ephemeral_sids: Vec::new() };
+    let lease_id = uuid::Uuid::new_v4().to_string();
+    let ledger_path = null_device_ledger_path();
+    let mut guard =
+        NullDeviceGuard { lease_id: lease_id.clone(), ledger_path: ledger_path.clone(), ephemeral_sids: Vec::new() };
     if caps.is_empty() {
         return guard;
     }
     let _ = with_path_acl_lock(Path::new(r"\\.\NUL"), || {
         let Some(handle) = open_null_device_dac() else { return Ok(()) };
+        let mut tracked_ephemeral = Vec::new();
         unsafe {
             let mut sd = std::ptr::null_mut();
             let mut dacl = std::ptr::null_mut();
@@ -486,17 +511,17 @@ pub(super) fn allow_null_device(caps: &[LocalSid], cap_strs: &[String]) -> NullD
                 &mut sd,
             );
             if code == 0 {
-                let missing: Vec<(usize, &LocalSid)> = caps
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, cap)| !has_exact(dacl, ACCESS_ALLOWED_ACE_TYPE, 0, NUL_MASK, cap.0))
-                    .collect();
+                let already_present: Vec<bool> =
+                    caps.iter().map(|cap| has_exact(dacl, ACCESS_ALLOWED_ACE_TYPE, 0, NUL_MASK, cap.0)).collect();
+                let missing: Vec<(usize, &LocalSid)> =
+                    caps.iter().enumerate().filter(|(idx, _)| !already_present[*idx]).collect();
+                let mut added_ok = true;
                 if !missing.is_empty() {
                     let entries: Vec<_> =
                         missing.iter().map(|(_, cap)| explicit(cap.0, SET_ACCESS, NUL_MASK, 0)).collect();
                     let mut updated = std::ptr::null_mut();
-                    if SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), dacl, &mut updated) == 0 {
-                        let set_rc = SetSecurityInfo(
+                    added_ok = SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), dacl, &mut updated) == 0
+                        && SetSecurityInfo(
                             handle.as_raw_handle(),
                             SE_KERNEL_OBJECT,
                             DACL_SECURITY_INFORMATION,
@@ -504,19 +529,18 @@ pub(super) fn allow_null_device(caps: &[LocalSid], cap_strs: &[String]) -> NullD
                             std::ptr::null_mut(),
                             updated,
                             std::ptr::null_mut(),
-                        );
-                        if set_rc == 0 {
-                            for (idx, _) in &missing {
-                                if let Some(s) = cap_strs.get(*idx)
-                                    && crate::winsandbox::grants::is_ephemeral_temp_sid(s)
-                                {
-                                    guard.ephemeral_sids.push(s.clone());
-                                }
-                            }
-                        }
-                    }
+                        ) == 0;
                     if !updated.is_null() {
                         LocalFree(updated.cast());
+                    }
+                }
+                for (idx, &was_present) in already_present.iter().enumerate() {
+                    if (was_present || added_ok)
+                        && let Some(s) = cap_strs.get(idx)
+                        && super::super::grants::is_ephemeral_temp_sid(s)
+                        && !tracked_ephemeral.contains(s)
+                    {
+                        tracked_ephemeral.push(s.clone());
                     }
                 }
             }
@@ -524,6 +548,21 @@ pub(super) fn allow_null_device(caps: &[LocalSid], cap_strs: &[String]) -> NullD
                 LocalFree(sd);
             }
         }
+        let mut ledger = load_null_device_ledger(&ledger_path);
+        let stale_strs = ledger.acquire(
+            lease_id.clone(),
+            super::super::grants::current_process_owner(),
+            tracked_ephemeral.clone(),
+            super::super::grants::owner_is_live,
+        );
+        if !stale_strs.is_empty() {
+            let stale_sids: Vec<LocalSid> = stale_strs.iter().filter_map(|s| LocalSid::parse(s).ok()).collect();
+            if !stale_sids.is_empty() {
+                revoke_null_device(&stale_sids);
+            }
+        }
+        save_null_device_ledger(&ledger_path, &ledger);
+        guard.ephemeral_sids = tracked_ephemeral;
         Ok(())
     });
     guard

@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use mare_shared::lua::reg;
 use mlua::{Lua, Table};
 
 #[derive(Clone)]
@@ -194,106 +195,88 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         move |p: &str| -> PathBuf { crate::realpath::expand(p, &cwd) }
     };
     let t = lua.create_table()?;
-    t.set(
-        "dirs",
-        lua.create_function(|lua, ()| {
-            Ok(dirs_checked(lua)?.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.workspace", "dirs", |lua, ()| {
+        Ok(dirs_checked(lua)?.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())
+    })?;
     let check_cwd = cwd.clone();
-    t.set(
-        "check",
-        lua.create_function(move |lua, (path, peers): (String, Option<Vec<String>>)| {
-            crate::exec_ctx::check(lua, "read", &path)?;
-            let physical = match validate_workspace_root_in_lua(lua, &check_cwd, &path) {
-                Ok(p) => p,
-                Err(e) => return Ok((None, Some(e))),
-            };
-            if let Some(peers) = peers {
-                for peer in peers {
-                    let peer_canon = canon(Path::new(&peer));
-                    if let Err(e) = check_protected_overlap(&physical, &peer_canon) {
-                        return Ok((None, Some(e)));
-                    }
+    reg::set_sync_fn(lua, &t, "mare.workspace", "check", move |lua, (path, peers): (String, Option<Vec<String>>)| {
+        crate::exec_ctx::check(lua, "read", &path)?;
+        let physical = match validate_workspace_root_in_lua(lua, &check_cwd, &path) {
+            Ok(p) => p,
+            Err(e) => return Ok((None, Some(e))),
+        };
+        if let Some(peers) = peers {
+            for peer in peers {
+                let peer_canon = canon(Path::new(&peer));
+                if let Err(e) = check_protected_overlap(&physical, &peer_canon) {
+                    return Ok((None, Some(e)));
                 }
             }
-            Ok((Some(physical.to_string_lossy().into_owned()), None))
-        })?,
-    )?;
+        }
+        Ok((Some(physical.to_string_lossy().into_owned()), None))
+    })?;
     let (d, set_cwd) = (dirs.clone(), cwd.clone());
-    t.set(
-        "set_dirs",
-        lua.create_function(move |lua, extra: Vec<String>| {
-            let cwd_canon = d.read().unwrap()[0].clone();
-            let mut validated = Vec::with_capacity(extra.len());
-            for raw in extra {
-                crate::exec_ctx::check(lua, "read", &raw)?;
-                let physical = validate_workspace_root_in_lua(lua, &set_cwd, &raw).map_err(mlua::Error::runtime)?;
-                if physical != cwd_canon && !validated.contains(&physical) {
-                    validated.push(physical);
+    reg::set_sync_fn(lua, &t, "mare.workspace", "set_dirs", move |lua, extra: Vec<String>| {
+        let cwd_canon = d.read().unwrap()[0].clone();
+        let mut validated = Vec::with_capacity(extra.len());
+        for raw in extra {
+            crate::exec_ctx::check(lua, "read", &raw)?;
+            let physical = validate_workspace_root_in_lua(lua, &set_cwd, &raw).map_err(mlua::Error::runtime)?;
+            if physical != cwd_canon && !validated.contains(&physical) {
+                validated.push(physical);
+            }
+        }
+        let mut all_roots = Vec::with_capacity(1 + validated.len());
+        all_roots.push(cwd_canon.clone());
+        all_roots.extend(validated.iter().cloned());
+        for (i, candidate) in all_roots.iter().enumerate() {
+            for (j, other) in all_roots.iter().enumerate() {
+                if i != j {
+                    check_protected_overlap(candidate, other).map_err(mlua::Error::runtime)?;
                 }
             }
-            let mut all_roots = Vec::with_capacity(1 + validated.len());
-            all_roots.push(cwd_canon.clone());
-            all_roots.extend(validated.iter().cloned());
-            for (i, candidate) in all_roots.iter().enumerate() {
-                for (j, other) in all_roots.iter().enumerate() {
-                    if i != j {
-                        check_protected_overlap(candidate, other).map_err(mlua::Error::runtime)?;
-                    }
-                }
-            }
-            {
-                let mut v = d.write().unwrap();
-                v.truncate(1);
-                v.extend(validated);
-            }
-            Ok(dirs_checked(lua)?.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())
-        })?,
-    )?;
+        }
+        {
+            let mut v = d.write().unwrap();
+            v.truncate(1);
+            v.extend(validated);
+        }
+        Ok(dirs_checked(lua)?.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())
+    })?;
     let (d, r, add_cwd) = (dirs.clone(), resolve.clone(), cwd.clone());
-    t.set(
-        "add",
-        lua.create_function(move |lua, p: String| {
-            let p = r(&p);
-            crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
-            let p_str = p.to_str().ok_or_else(|| mlua::Error::runtime("path is not valid UTF-8"))?;
-            let physical = validate_workspace_root_in_lua(lua, &add_cwd, p_str).map_err(mlua::Error::runtime)?;
-            let mut v = d.write().unwrap();
-            for existing in v.iter() {
-                check_protected_overlap(&physical, existing).map_err(mlua::Error::runtime)?;
-            }
-            if !v.contains(&physical) {
-                v.push(physical);
-            }
-            Ok(true)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.workspace", "add", move |lua, p: String| {
+        let p = r(&p);
+        crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
+        let p_str = p.to_str().ok_or_else(|| mlua::Error::runtime("path is not valid UTF-8"))?;
+        let physical = validate_workspace_root_in_lua(lua, &add_cwd, p_str).map_err(mlua::Error::runtime)?;
+        let mut v = d.write().unwrap();
+        for existing in v.iter() {
+            check_protected_overlap(&physical, existing).map_err(mlua::Error::runtime)?;
+        }
+        if !v.contains(&physical) {
+            v.push(physical);
+        }
+        Ok(true)
+    })?;
     let (d, r) = (dirs.clone(), resolve.clone());
-    t.set(
-        "remove",
-        lua.create_function(move |lua, p: String| {
-            let p = r(&p);
-            crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
-            let p = canon(&p);
-            let mut v = d.write().unwrap();
-            // the first entry (cwd) is permanent
-            if v.first() != Some(&p) {
-                v.retain(|x| x != &p);
-            }
-            Ok(())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.workspace", "remove", move |lua, p: String| {
+        let p = r(&p);
+        crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
+        let p = canon(&p);
+        let mut v = d.write().unwrap();
+        // the first entry (cwd) is permanent
+        if v.first() != Some(&p) {
+            v.retain(|x| x != &p);
+        }
+        Ok(())
+    })?;
     let (d, r) = (dirs, resolve);
-    t.set(
-        "contains",
-        lua.create_function(move |lua, p: String| {
-            let p = r(&p);
-            crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
-            let p = canon(&p);
-            Ok(d.read().unwrap().iter().any(|dir| crate::realpath::path_within(&p, dir)))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.workspace", "contains", move |lua, p: String| {
+        let p = r(&p);
+        crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
+        let p = canon(&p);
+        Ok(d.read().unwrap().iter().any(|dir| crate::realpath::path_within(&p, dir)))
+    })?;
     mare.set("workspace", t)?;
     Ok(())
 }

@@ -28,6 +28,128 @@ pub(super) async fn read_policy_image(
     })
 }
 
+pub(super) fn safe_param_id<'a>(params: &'a Option<J>, key: &str) -> &'a str {
+    params
+        .as_ref()
+        .and_then(|v| v.get(key))
+        .and_then(J::as_str)
+        .filter(|s| mare_shared::diagnostics::is_safe_metadata_id(s))
+        .unwrap_or("-")
+}
+
+pub(super) fn safe_request_id(id: &RequestId) -> String {
+    match id {
+        RequestId::Number(n) => format!("n:{n}"),
+        RequestId::String(s) if mare_shared::diagnostics::is_safe_metadata_id(s) => format!("s:{s}"),
+        RequestId::String(s) => {
+            let hex = mare_binding::update::sha256_hex(s.as_bytes());
+            format!("s:sha256:{}", &hex[..16])
+        }
+    }
+}
+
+pub(super) struct RpcTrace {
+    conn_id: u64,
+    request_id: String,
+    method: String,
+    session_id: String,
+    turn_id: String,
+    started: Option<std::time::Instant>,
+    finished: bool,
+}
+
+impl RpcTrace {
+    pub(super) fn start(conn: &Conn, id: &RequestId, method: &str, params: &Option<J>) -> Self {
+        if !tracing::enabled!(target: "mare::rpc", tracing::Level::DEBUG) {
+            return Self {
+                conn_id: conn.id.0,
+                request_id: String::new(),
+                method: String::new(),
+                session_id: String::new(),
+                turn_id: String::new(),
+                started: None,
+                finished: false,
+            };
+        }
+        let started = Some(std::time::Instant::now());
+        let request_id = safe_request_id(id);
+        let session_id = safe_param_id(params, "session_id").to_owned();
+        let turn_id = safe_param_id(params, "turn_id").to_owned();
+        tracing::debug!(
+            target: "mare::rpc",
+            phase = "start",
+            conn_id = conn.id.0,
+            role = if conn.is_owner() { "owner" } else { "peer" },
+            remote = conn.is_remote_transport(),
+            request_id = %request_id,
+            method = %method,
+            session_id = %session_id,
+            turn_id = %turn_id,
+            "rpc request started"
+        );
+        Self {
+            conn_id: conn.id.0,
+            request_id,
+            method: method.to_owned(),
+            session_id,
+            turn_id,
+            started,
+            finished: false,
+        }
+    }
+
+    pub(super) fn finish(mut self, outcome: &Result<J, proto::RpcError>, activations: usize) {
+        self.finished = true;
+        if let Some(started) = self.started {
+            let (outcome_label, error_code) = match outcome {
+                Ok(_) => ("ok", "-"),
+                Err(err) => match err.error_code() {
+                    Some("cancelled") => ("cancelled", "cancelled"),
+                    Some(code) => ("error", code),
+                    None => ("error", "internal"),
+                },
+            };
+            tracing::debug!(
+                target: "mare::rpc",
+                phase = "finish",
+                conn_id = self.conn_id,
+                request_id = %self.request_id,
+                method = %self.method,
+                session_id = %self.session_id,
+                turn_id = %self.turn_id,
+                outcome = %outcome_label,
+                error_code = %error_code,
+                activations = activations,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "rpc request finished"
+            );
+        }
+    }
+}
+
+impl Drop for RpcTrace {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Some(started) = self.started
+        {
+            tracing::debug!(
+                target: "mare::rpc",
+                phase = "finish",
+                conn_id = self.conn_id,
+                request_id = %self.request_id,
+                method = %self.method,
+                session_id = %self.session_id,
+                turn_id = %self.turn_id,
+                outcome = "cancelled",
+                error_code = "cancelled",
+                activations = 0usize,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "rpc request finished"
+            );
+        }
+    }
+}
+
 /// Handle one host → mare request and return any stream cursor activations to install after sending the reply.
 pub(super) async fn handle_with_activations(
     conn: &Rc<Conn>,
@@ -76,7 +198,7 @@ async fn handle(
         let arguments = p.clone().unwrap_or_else(|| json!({}));
         let (result, pending) = super::services::REQUEST_ACTIVATIONS
             .scope(RefCell::new(Vec::new()), async {
-                let res = super::services::call(conn, service, operation, arguments).await;
+                let res = Box::pin(super::services::call(conn, service, operation, arguments)).await;
                 let pending = super::services::REQUEST_ACTIVATIONS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
                 (res, pending)
             })
@@ -98,7 +220,17 @@ async fn handle(
     }
     match method {
         methods::SERVICES_LIST | methods::SERVICES_REGISTER | methods::REGISTRATIONS_RELEASE => {
-            super::services::handle(conn, method, p).await
+            let (result, pending) = super::services::REQUEST_ACTIVATIONS
+                .scope(RefCell::new(Vec::new()), async {
+                    let res = Box::pin(super::services::handle(conn, method, p)).await;
+                    let pending =
+                        super::services::REQUEST_ACTIVATIONS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+                    (res, pending)
+                })
+                .await;
+            let value = result?;
+            activations.extend(pending);
+            Ok(value)
         }
         methods::INITIALIZE => {
             if conn.handshake.get() != HandshakeState::Uninitialized {
@@ -147,6 +279,7 @@ async fn handle(
                     .clamp(1, proto::MAX_CALLBACK_TIMEOUT_MS),
             ));
             conn.approval_timeout.set(ip.approval_timeout_ms.map(Duration::from_millis));
+            let reply_hold = conn.begin_answerer_activation();
             let effective_caps = match apply_connection_capabilities(conn, ip.capabilities).await {
                 Ok(c) => c,
                 Err(e) => {
@@ -163,6 +296,14 @@ async fn handle(
             guard.armed = false;
             conn.handshake.set(HandshakeState::Ready);
             drop(permit);
+            if effective_caps.ui {
+                super::queue_ui_ready_active(conn, activations);
+            }
+            if effective_caps.approvals || effective_caps.ui {
+                activations.push(super::PendingActivation::ResumeAnswerer(Some(reply_hold)));
+            } else {
+                drop(reply_hold);
+            }
 
             let session = if let Ok(rt) = conn.rpc.anchor_session_for(conn) {
                 rt.host.session_snapshot(&rt.session_id).await.ok().filter(J::is_object)
@@ -174,9 +315,32 @@ async fn handle(
                 .map(|s| s.to_string())
                 .collect();
             methods.extend(super::services::operations(conn, &anchor));
+            let shell_assets = conn.rpc.manager.web().server_asset_info();
+            let build_commit =
+                option_env!("MARE_GIT_COMMIT").filter(|c| !c.is_empty() && *c != "unknown").map(str::to_string);
+            let (commit, locked_commit, branch, local, dirty, dist_digest) = match shell_assets {
+                Some(info) => (
+                    info.commit.or(build_commit),
+                    info.locked_commit,
+                    info.branch,
+                    info.local,
+                    info.dirty,
+                    info.dist_digest,
+                ),
+                None => (build_commit, None, None, None, None, None),
+            };
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
-                server: proto::ServerInfo { name: "mare".into(), version: env!("CARGO_PKG_VERSION").into() },
+                server: proto::ServerInfo {
+                    name: "mare".into(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    commit,
+                    locked_commit,
+                    branch,
+                    local,
+                    dirty,
+                    dist_digest,
+                },
                 capabilities: proto::ServerCapabilities { methods, callbacks: effective_caps },
                 session,
             };
@@ -192,7 +356,17 @@ async fn handle(
             if conn.closed.get() {
                 return Err(rpc_err(proto::ErrorCode::InvalidRequest, "connection closed"));
             }
+            let reply_hold = conn.begin_answerer_activation();
             let capabilities = apply_connection_capabilities(conn, sp.capabilities.into()).await?;
+            drop(_permit);
+            if capabilities.ui {
+                super::queue_ui_ready_active(conn, activations);
+            }
+            if capabilities.approvals || capabilities.ui {
+                activations.push(super::PendingActivation::ResumeAnswerer(Some(reply_hold)));
+            } else {
+                drop(reply_hold);
+            }
             Ok(serde_json::to_value(proto::SetCapabilitiesResult { capabilities }).unwrap_or(J::Null))
         }
         methods::OPTIONS_GET => {
@@ -216,7 +390,9 @@ async fn handle(
             // identity: only owner writes on the anchor session propagate into runtime defaults
             let sync_base = conn.is_owner()
                 && conn.rpc.anchor_session_id.borrow().as_deref().is_none_or(|d| d == rt.session_id.as_str());
-            options_set(conn, &rt, sp.values, sync_base).await?;
+            let res = options_set(conn, &rt, sp.values, sync_base).await;
+            conn.rpc.wake_events();
+            res?;
             Ok(ok())
         }
         methods::CONFIG_DESCRIBE => {
@@ -232,6 +408,7 @@ async fn handle(
         )
         .map_err(|e| internal(e.into())),
         methods::SHUTDOWN => {
+            let _: proto::EmptyParams = params(p).map_err(invalid)?;
             conn.cancel_pending(None, "shutdown");
             conn.shutdown_requested.set(true);
             Ok(ok())
@@ -271,6 +448,7 @@ async fn handle(
             Ok(serde_json::to_value(res).unwrap_or(J::Null))
         }
         methods::PEER_INFO => {
+            let _: proto::EmptyParams = params(p).map_err(invalid)?;
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
             let info = proto::PeerInfo {
                 name: me.get("name").and_then(J::as_str).unwrap_or("mare").to_string(),
@@ -292,10 +470,14 @@ async fn handle(
                 inbound_message(conn, mp).await.map_err(|(code, message)| proto::RpcError::coded(code, message))?;
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
         }
-        methods::FLAGS_LIST => Ok(super::packages::flags_list(&anchor)),
+        methods::FLAGS_LIST => {
+            let _: proto::EmptyParams = params(p).map_err(invalid)?;
+            Ok(super::packages::flags_list(&anchor))
+        }
         methods::FLAGS_GET => super::packages::flags_get(&anchor, p),
-        methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p).await,
+        methods::UI_ATTACH => ui_bridge::handle_ui_attach(conn, p, activations).await,
         methods::UI_DETACH => ui_bridge::handle_ui_detach(conn, p).await,
+        methods::UI_CLOSE_OVERLAY => ui_bridge::handle_ui_close_overlay(conn, p).await,
         other => Err(rpc_err(proto::ErrorCode::MethodNotFound, format!("unknown method `{other}`"))),
     }
 }

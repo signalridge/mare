@@ -4,7 +4,7 @@
 -- part of the `llm` plugin (plugins/llm.lua).
 return function(P, D)
 	local ctx = D.ctx
-	local copy = require("mare_lib.copy_plain")
+	local copy = require("mare_lib").copy_deep
 
 	-- ---- wire ---------------------------------------------------------------------------------
 
@@ -301,7 +301,7 @@ return function(P, D)
 				end
 				merge(into[key], value)
 			else
-				into[key] = value
+				into[key] = copy(value)
 			end
 		end
 	end

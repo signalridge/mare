@@ -156,9 +156,10 @@ async fn crash_guard_corruption_during_finish_and_release_notifies_user() {
             .globals()
             .set(
                 "corrupt_guard",
-                h.lua()
-                    .create_function(move |_, ()| std::fs::write(&guard, b"{corrupt").map_err(mlua::Error::external))
-                    .unwrap(),
+                mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+                    std::fs::write(&guard, b"{corrupt").map_err(mlua::Error::external)
+                })
+                .unwrap(),
             )
             .unwrap();
 
@@ -241,8 +242,8 @@ return {
     .await
 }
 
-/// Error events inside a 200 stream keep their code / type / status (Codex
-/// sse/responses.rs:388-417): a 429 is a retried rate limit, an exhausted quota is final,
+/// Error events inside a 200 stream keep their code / type / status:
+/// a 429 is a retried rate limit, an exhausted quota is final,
 /// response.failed with server_is_overloaded counts against overloaded_retries.
 #[tokio::test]
 async fn mid_stream_error_events_are_classified_by_their_code() {

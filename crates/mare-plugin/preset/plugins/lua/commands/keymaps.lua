@@ -22,6 +22,7 @@ local function cycle_model(ctx)
 	ui.notify(("Model: %s (%d/%d)"):format(nxt, table.find(list, nxt), #list))
 end
 
+---@param key string
 local function register_editor_action(sub, name, key, fn, desc)
 	local h = mare.keymap.action(name, fn, {
 		desc = desc,
@@ -35,6 +36,7 @@ local function register_editor_action(sub, name, key, fn, desc)
 	end)
 end
 
+---@param ctx mare.Ctx
 function M.register(ctx, commands)
 	-- the model keys exist while the llm service is up: registered from a follower of it (they go
 	-- with it and come back with a new provider); spawned work stays on the plugin's own fiber
@@ -76,7 +78,10 @@ function M.register(ctx, commands)
 		-- when the current one is adjusted (never a silent clamp)
 		sub:on("llm/model-changed", function(ev)
 			if type(ev) == "table" and ev.model and not ev.params_only then
-				require("commands.effort").on_model_changed(ctx, ev.model)
+				local m = (ev.model.ref and ctx:get("llm"):resolve(ev.model.ref)) or ctx:get("llm"):current()
+				if m then
+					require("commands.effort").on_model_changed(ctx, m)
+				end
 			end
 		end)
 	end)

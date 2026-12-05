@@ -72,8 +72,9 @@ return {
 				end,
 				complete = function(ev)
 					local tok = ev.token or ""
-					-- `@"my dir/fi`: the quote only opens a path with spaces
-					local q = string.gsub(string.sub(tok, 2), '^"', "")
+					local open_q = string.match(tok, "^@([\"'])")
+					local raw = open_q and string.sub(tok, 3) or string.sub(tok, 2)
+					local q = open_q and string.gsub(raw, "\\([\\" .. open_q .. "])", "%1") or raw
 					local list = all_files() or {}
 					local matched
 					if q == "" then
@@ -85,18 +86,52 @@ return {
 					else
 						matched = mare.text.fuzzy(q, list, cfg.limit)
 					end
-					local unclosed_quote = string.sub(tok, 1, 2) == '@"'
-						and not string.find(string.sub(tok, 3), '"', 1, true)
+					local unclosed_quote = false
+					if open_q then
+						unclosed_quote = true
+						local j = 1
+						while j <= #raw do
+							local ch = string.sub(raw, j, j)
+							if ch == "\\" and j < #raw then
+								local nxt = string.sub(raw, j + 1, j + 1)
+								if nxt == open_q or nxt == "\\" then
+									j = j + 2
+								else
+									j = j + 1
+								end
+							elseif ch == open_q then
+								unclosed_quote = false
+								break
+							else
+								j = j + 1
+							end
+						end
+					end
+					local function format_ref(p)
+						local needs_quotes = string.find(p, "%s") ~= nil
+							or string.find(p, '"', 1, true) ~= nil
+							or string.find(p, "'", 1, true) ~= nil
+						if not needs_quotes then
+							return "@" .. p, false
+						end
+						local escaped = string.gsub(p, "\\", "\\\\")
+						if not string.find(p, '"', 1, true) then
+							return '@"' .. escaped .. '"', true
+						end
+						if not string.find(p, "'", 1, true) then
+							return "@'" .. escaped .. "'", true
+						end
+						return '@"' .. string.gsub(escaped, '"', '\\"') .. '"', true
+					end
 					local items = {}
 					for _, p in ipairs(matched) do
 						local is_dir = string.sub(p, -1) == "/"
-						local quoted = string.find(p, "%s") ~= nil
-						local ref = quoted and ('@"' .. p .. '"') or ("@" .. p)
+						local ref, quoted = format_ref(p)
 						items[#items + 1] = {
 							label = ref,
 							insert = ref .. (is_dir and "" or " "),
 							cursor_offset = (quoted and is_dir) and (#ref - 1) or nil,
-							consume_trailing = unclosed_quote and '"' or nil,
+							consume_trailing = unclosed_quote and open_q or nil,
 							icon = ui.file_icon(p),
 							style = ui.filetype_style(p),
 						}
@@ -106,7 +141,7 @@ return {
 			})
 		end)
 
-		--- the `@` references of `text`, in order: @"quoted path", @'quoted path', @plain
+		--- the `@` references of `text`, in order: { path = ..., explicit = bool }
 		local function refs_of(text)
 			local out, i = {}, 1
 			text = " " .. text
@@ -116,14 +151,45 @@ return {
 					break
 				end
 				local q = string.sub(text, e + 1, e + 1)
-				local close = (q == '"' or q == "'") and string.find(text, q, e + 2, true) or nil
-				if close then
-					out[#out + 1] = string.sub(text, e + 2, close - 1)
-					i = close + 1
+				if q == '"' or q == "'" then
+					local buf, j, close = {}, e + 2, nil
+					while j <= #text do
+						local ch = string.sub(text, j, j)
+						if ch == "\\" and j < #text then
+							local nxt = string.sub(text, j + 1, j + 1)
+							if nxt == q or nxt == "\\" then
+								buf[#buf + 1] = nxt
+								j = j + 2
+							else
+								buf[#buf + 1] = ch
+								j = j + 1
+							end
+						elseif ch == q then
+							close = j
+							break
+						else
+							buf[#buf + 1] = ch
+							j = j + 1
+						end
+					end
+					if close then
+						out[#out + 1] = { path = table.concat(buf), explicit = true }
+						i = close + 1
+					else
+						local word = string.match(text, "^[^%s]+", e + 1)
+						if word then
+							local p = string.gsub(word, "[,.;:!?)]+$", "")
+							local explicit = p:find("[/\\]") ~= nil or p:sub(1, 1) == "." or p:find(".", 1, true) ~= nil
+							out[#out + 1] = { path = p, explicit = explicit }
+						end
+						i = e + 1 + #(word or "")
+					end
 				else
 					local word = string.match(text, "^[^%s]+", e + 1)
 					if word then
-						out[#out + 1] = (string.gsub(word, "[,.;:!?)]+$", ""))
+						local p = string.gsub(word, "[,.;:!?)]+$", "")
+						local explicit = p:find("[/\\]") ~= nil or p:sub(1, 1) == "." or p:find(".", 1, true) ~= nil
+						out[#out + 1] = { path = p, explicit = explicit }
 					end
 					i = e + 1 + #(word or "")
 				end
@@ -132,6 +198,7 @@ return {
 		end
 
 		local function check_read_policy(target)
+			---@param spec mare.SandboxSpec
 			local function sandbox_allows(spec)
 				local okc, allowed_sb, reason = pcall(mare.proc.sandbox.check, "read", target, spec, mare.cwd)
 				if not okc then
@@ -165,6 +232,7 @@ return {
 			local policies = {}
 			local cur_spec, cur_snapshot = mare.proc.sandbox.snapshot_current()
 			local cur = (cur_snapshot and cur_snapshot ~= false) and cur_snapshot or nil
+			---@type mare.SandboxSpec?
 			local policy = verdict.sandbox_grant or cur
 			if policy ~= nil then
 				local okp_sb, err = sandbox_allows(policy)
@@ -186,6 +254,7 @@ return {
 				policies[#policies + 1] = cur
 			end
 			for _, sb in ipairs(verdict.sandboxes or {}) do
+				---@cast sb mare.SandboxSpec
 				local oksb, err = sandbox_allows(sb)
 				if not oksb then
 					return false, err
@@ -196,8 +265,11 @@ return {
 		end
 
 		--- (block, bytes) for one reference; a note instead of the contents when it can't be attached
-		local function attach(p, left)
+		local function attach(p, left, explicit)
 			local function skip(why)
+				if not explicit then
+					return nil, 0
+				end
 				return ("[@%s not attached: %s — use the read tool if it is needed]"):format(p, why), 0
 			end
 			local allowed, deny_why, policies = check_read_policy(p)
@@ -308,7 +380,8 @@ return {
 							texts[#texts + 1] = block.text
 						end
 						for _, t in ipairs(texts) do
-							for _, p in ipairs(refs_of(t)) do
+							for _, ref in ipairs(refs_of(t)) do
+								local p = ref.path
 								if p ~= "" and not seen[p] then
 									seen[p] = true
 									attached[#attached + 1] = { type = "mention", path = p }
@@ -324,12 +397,15 @@ return {
 			end
 			local text = msg.content[1] and msg.content[1].text or ""
 			local left = cfg.max_total_bytes
-			for _, p in ipairs(refs_of(text)) do
+			for _, ref in ipairs(refs_of(text)) do
+				local p = ref.path
 				if p ~= "" and not seen[p] then
-					seen[p] = true
-					local block, n = attach(p, left)
+					local block, n = attach(p, left, ref.explicit)
 					left = left - n
-					attached[#attached + 1] = block
+					if block then
+						seen[p] = true
+						attached[#attached + 1] = block
+					end
 				end
 			end
 			if #attached > 0 then

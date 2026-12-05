@@ -26,41 +26,86 @@ function Install-MareExecutable {
     [string]$SourcePath,
     [Parameter(Mandatory = $true)]
     [string]$InstallDir,
-    [string]$FileName = "mare.exe"
+    [string]$FileName = "mare.exe",
+    [int]$LockTimeoutMs = 30000,
+    [scriptblock]$VerifyInstalled = $null,
+    [scriptblock]$AfterBackup = $null
   )
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
   $ResolvedInstallDir = (Resolve-Path -LiteralPath $InstallDir).ProviderPath
 
-  $TargetPath = Join-Path $ResolvedInstallDir $FileName
-  $Nonce = "$PID." + [guid]::NewGuid().ToString("N").Substring(0, 8)
-  $StagedPath = Join-Path $ResolvedInstallDir "$FileName.$Nonce.new"
-  $BackupPath = Join-Path $ResolvedInstallDir "$FileName.$Nonce.bak"
-
-  # Stage inside the install directory so all renames stay on the same volume.
-  Copy-Item -LiteralPath $SourcePath -Destination $StagedPath -Force
-
-  $MovedOld = $false
-  try {
-    if (Test-Path -LiteralPath $TargetPath) {
-      # Windows refuses overwriting a running executable, but allows renaming it on the same volume.
-      [System.IO.File]::Move($TargetPath, $BackupPath)
-      $MovedOld = $true
-    }
-    [System.IO.File]::Move($StagedPath, $TargetPath)
-  } catch {
-    Remove-Item -LiteralPath $StagedPath -Force -ErrorAction SilentlyContinue
-    if ($MovedOld -and (Test-Path -LiteralPath $BackupPath) -and -not (Test-Path -LiteralPath $TargetPath)) {
-      try {
-        [System.IO.File]::Move($BackupPath, $TargetPath)
-      } catch {
+  $LockPath = Join-Path $ResolvedInstallDir "$FileName.install.lock"
+  $LockStream = $null
+  $Deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(0, $LockTimeoutMs))
+  while ($true) {
+    try {
+      $LockStream = [System.IO.File]::Open(
+        $LockPath,
+        [System.IO.FileMode]::OpenOrCreate,
+        [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None
+      )
+      break
+    } catch [System.IO.IOException] {
+      if ([DateTime]::UtcNow -ge $Deadline) {
+        throw "Timed out waiting for concurrent install lock $LockPath"
       }
+      Start-Sleep -Milliseconds 50
     }
-    throw
   }
 
-  # Remove only the backup created by this run (best-effort if still held open by a running process).
-  if ($MovedOld) {
-    Remove-Item -LiteralPath $BackupPath -Force -ErrorAction SilentlyContinue
+  try {
+    $TargetPath = Join-Path $ResolvedInstallDir $FileName
+    $Nonce = "$PID." + [guid]::NewGuid().ToString("N").Substring(0, 8)
+    $StagedPath = Join-Path $ResolvedInstallDir "$FileName.$Nonce.new"
+    $BackupPath = Join-Path $ResolvedInstallDir "$FileName.$Nonce.bak"
+
+    # Stage inside the install directory so all renames stay on the same volume.
+    Copy-Item -LiteralPath $SourcePath -Destination $StagedPath -Force
+
+    $MovedOld = $false
+    $SwappedNew = $false
+    try {
+      if (Test-Path -LiteralPath $TargetPath) {
+        # Windows refuses overwriting a running executable, but allows renaming it on the same volume.
+        [System.IO.File]::Move($TargetPath, $BackupPath)
+        $MovedOld = $true
+        if ($AfterBackup) {
+          & $AfterBackup $StagedPath $TargetPath $BackupPath
+        }
+      }
+      [System.IO.File]::Move($StagedPath, $TargetPath)
+      $SwappedNew = $true
+      if ($VerifyInstalled) {
+        & $VerifyInstalled $TargetPath
+      }
+    } catch {
+      Remove-Item -LiteralPath $StagedPath -Force -ErrorAction SilentlyContinue
+      if ($MovedOld -and (Test-Path -LiteralPath $BackupPath)) {
+        try {
+          if ($SwappedNew -and (Test-Path -LiteralPath $TargetPath)) {
+            Remove-Item -LiteralPath $TargetPath -Force -ErrorAction Stop
+          }
+          if (-not (Test-Path -LiteralPath $TargetPath)) {
+            [System.IO.File]::Move($BackupPath, $TargetPath)
+          }
+        } catch {
+        }
+      } elseif ($SwappedNew -and (Test-Path -LiteralPath $TargetPath)) {
+        Remove-Item -LiteralPath $TargetPath -Force -ErrorAction SilentlyContinue
+      }
+      throw
+    }
+
+    # Remove only the backup created by this run (best-effort if still held open by a running process).
+    if ($MovedOld) {
+      Remove-Item -LiteralPath $BackupPath -Force -ErrorAction SilentlyContinue
+    }
+  } finally {
+    if ($LockStream) {
+      $LockStream.Dispose()
+    }
+    Remove-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
   }
 }
 
@@ -141,7 +186,14 @@ try {
   }
 
   Expand-Archive -Path $ArchivePath -DestinationPath $TempDir -Force
-  Install-MareExecutable -SourcePath (Join-Path $TempDir "mare-$Tag-$Target\mare.exe") -InstallDir $InstallDir
+  Install-MareExecutable -SourcePath (Join-Path $TempDir "mare-$Tag-$Target\mare.exe") -InstallDir $InstallDir -VerifyInstalled {
+    param($ExePath)
+    $global:LASTEXITCODE = 0
+    & $ExePath --version
+    if ($LASTEXITCODE -ne 0) {
+      throw "Installed binary verification failed ($ExePath --version exited with $LASTEXITCODE)"
+    }
+  }
 
   $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
   $NewPath = Add-MarePathEntry -CurrentPath $UserPath -Entry $InstallDir
@@ -152,8 +204,6 @@ try {
     }
     Write-Host "Added $InstallDir to your User PATH (restart new terminals if needed)."
   }
-
-  & (Join-Path $InstallDir "mare.exe") --version
 } finally {
   Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }

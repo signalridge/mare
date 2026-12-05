@@ -61,9 +61,9 @@ pub(super) fn code_label(lang: &str, streaming: bool, st: &CodeCardStyle) -> Str
     if streaming { format!("{base} {}", st.streaming_glyph) } else { base }
 }
 
-pub(super) fn top_label_row(first_w: usize, avail: usize, label: &str, st: &CodeCardStyle) -> Option<Line> {
+pub(super) fn top_label_row(avail: usize, label: &str, st: &CodeCardStyle) -> Option<Line> {
     let label_w = str_width(label);
-    if label_w == 0 || first_w + label_w + 2 <= avail {
+    if label_w == 0 {
         return None;
     }
     let shown = if label_w + 1 > avail { truncate_str(label, avail.saturating_sub(1), "") } else { label.to_string() };
@@ -77,19 +77,9 @@ pub(super) fn top_label_row(first_w: usize, avail: usize, label: &str, st: &Code
     Some(line)
 }
 
-pub(super) fn attach_inline_label(first_row: &mut Line, first_w: usize, avail: usize, label: &str, st: &CodeCardStyle) {
-    let label_w = str_width(label);
-    if label_w > 0 && first_w + label_w + 2 <= avail {
-        let lab = Span::styled(format!("{label} "), st.card.patch(st.lang));
-        let pad = avail - first_w - label_w - 1;
-        first_row.spans.push(Span::styled(" ".repeat(pad), st.card));
-        first_row.spans.push(lab);
-    }
-}
-
 impl Renderer<'_> {
     /// A code block as a card: `code_bg` rows between `▄` / `▀` edges, the language
-    /// top right (`lang ⋯` while it streams), optional line numbers, never wrapped.
+    /// top right (`lang ⋯` while it streams) on its own row, optional line numbers, never wrapped.
     pub(super) fn render_code(&mut self, lang: &str, text: &str, streaming: bool) {
         let text = text.strip_suffix('\n').unwrap_or(text);
         let avail = self.avail();
@@ -111,11 +101,8 @@ impl Renderer<'_> {
             lines.into_iter().enumerate().map(|(i, l)| format_code_card_line(l.spans, i, nw, &st)).collect();
         let label = code_label(lang, streaming, &st);
         self.emit_code(code_edge_line(&st.top_glyph, avail, st.edge));
-        let first_w = body.first().map(Line::width).unwrap_or(0);
-        if let Some(extra) = top_label_row(first_w, avail, &label, &st) {
+        if let Some(extra) = top_label_row(avail, &label, &st) {
             body.insert(0, extra);
-        } else if let Some(first_row) = body.first_mut() {
-            attach_inline_label(first_row, first_w, avail, &label, &st);
         }
         for l in body {
             self.emit_code(l);

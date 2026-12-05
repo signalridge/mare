@@ -540,6 +540,7 @@ async fn renderer_top_reanchors_after_height_only_resize() {
         t.vt.wait_startup_settled().await;
         // Settle any pending startup theme reflow at 80x20 before testing a pure height-only resize.
         t.vt.resize(80, 20);
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
 
@@ -619,6 +620,146 @@ async fn reflow_during_held_commit_before_does_not_duplicate_block() {
     .await
 }
 
+#[tokio::test]
+async fn repro_433_held_commit_before_respects_expand_toggle() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 20).await;
+        wait_vt(&mut t, "startup to finish", |t| !t.vt.starting()).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            _G.__commit_calls = 0
+            _G.__allow_release = { false, false }
+            _G.__commit_before_seen = {}
+            _G.__committed_after_lines = nil
+            mare.on("ui/commit-before", function(ev)
+                _G.__commit_calls = _G.__commit_calls + 1
+                local idx = _G.__commit_calls
+                _G.__commit_before_seen[idx] = table.concat(ev.lines or {}, "\n")
+                while not _G.__allow_release[idx] do
+                    mare.task.sleep(10)
+                end
+                return ev
+            end)
+            mare.on("ui/commit-after", function(ev)
+                _G.__committed_after_lines = table.concat(ev.lines or {}, "\n")
+            end)
+            local id = mare.ui.push("tool", {
+                node = "COMPACT_HELD_MARKER",
+                expanded = "EXPANDED_HELD_MARKER",
+            })
+            mare.ui.finish(id)
+            "#,
+        )
+        .await;
+        // First frame moves the finished block into `held` and starts call #1 of `ui/commit-before`.
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<i64>(&t.vt.host, "return _G.__commit_calls").await < 1 {
+            assert!(Instant::now() < deadline, "timed out waiting for initial ui/commit-before call");
+            t.step().await;
+        }
+        assert!(eval::<bool>(&t.vt.host, "return _G.__committed_after_lines == nil").await);
+
+        // Toggle expand (`Ctrl+O`) while call #1 is still pending: must re-render held lines and
+        // spawn call #2 with the expanded state.
+        t.ctrl('o');
+        t.step().await;
+        assert!(t.vt.expand_all(), "Ctrl+O must enable expand_all");
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<i64>(&t.vt.host, "return _G.__commit_calls").await < 2 {
+            assert!(Instant::now() < deadline, "timed out waiting for refreshed ui/commit-before call #2");
+            t.step().await;
+        }
+
+        // Release stale call #1 first: its CommitReady(old_id) must be ignored (nothing committed yet).
+        exec(&t.vt.host, "_G.__allow_release[1] = true").await;
+        t.step().await;
+        t.step().await;
+        assert!(
+            eval::<bool>(&t.vt.host, "return _G.__committed_after_lines == nil").await,
+            "stale pre-toggle CommitReady must be ignored and not committed to scrollback"
+        );
+
+        // Release refreshed call #2: now scrollback receives the expanded commit.
+        let _ = t.vt.output();
+        exec(&t.vt.host, "_G.__allow_release[2] = true").await;
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while eval::<bool>(&t.vt.host, "return _G.__committed_after_lines == nil").await {
+            assert!(Instant::now() < deadline, "timed out waiting for ui/commit-after");
+            t.step().await;
+        }
+        t.step().await;
+
+        let committed: String = eval(&t.vt.host, "return _G.__committed_after_lines or ''").await;
+        assert!(
+            committed.contains("EXPANDED_HELD_MARKER") && !committed.contains("COMPACT_HELD_MARKER"),
+            "ui/commit-after scrollback commit must contain post-toggle EXPANDED_HELD_MARKER: {committed:?}"
+        );
+
+        // Also clear the live area (Ctrl+O live notice etc.) by checking raw scrollback output:
+        // the committed block in scrollback above the live area must show EXPANDED_HELD_MARKER.
+        let scrollback_text = t.history();
+        assert!(
+            scrollback_text.contains("EXPANDED_HELD_MARKER") && !scrollback_text.contains("COMPACT_HELD_MARKER"),
+            "scrollback must contain EXPANDED_HELD_MARKER, not COMPACT_HELD_MARKER:\n{scrollback_text}"
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_435_clear_screen_drops_pending_held_commits() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 20).await;
+        wait_vt(&mut t, "startup to finish", |t| !t.vt.starting()).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            _G.__commit_before_done = false
+            mare.on("ui/commit-before", function(ev)
+                mare.task.sleep(120)
+                _G.__commit_before_done = true
+                return ev
+            end)
+            local id = mare.ui.push("notice", { node = "OLD_SESSION_HELD_ROW" })
+            mare.ui.finish(id)
+            "#,
+        )
+        .await;
+        // First frame moves the block into `held` awaiting `ui/commit-before`.
+        t.step().await;
+        assert!(!eval::<bool>(&t.vt.host, "return _G.__commit_before_done == true").await);
+
+        // Clear the screen (session transition) while `ui/commit-before` is still pending.
+        exec(&t.vt.host, "mare.ui.clear()").await;
+        t.step().await;
+        assert!(
+            !t.screen().contains("OLD_SESSION_HELD_ROW"),
+            "clear must immediately remove pending held rows from live screen:\n{}",
+            t.screen()
+        );
+
+        // Once the in-flight `ui/commit-before` resolves later, stale held rows must not leak into the new session.
+        let deadline = Instant::now() + TRANSITION_WAIT;
+        while !eval::<bool>(&t.vt.host, "return _G.__commit_before_done == true").await {
+            assert!(Instant::now() < deadline, "timed out waiting for ui/commit-before");
+            t.step().await;
+            tokio::task::yield_now().await;
+        }
+        t.step().await;
+        t.step().await;
+
+        let hist = t.history();
+        assert!(
+            !hist.contains("OLD_SESSION_HELD_ROW") && !t.screen().contains("OLD_SESSION_HELD_ROW"),
+            "stale held commit from before clear must not leak into new session scrollback:\n{hist}"
+        );
+    })
+    .await
+}
+
 /// A CPR reply queried before a commit frame shifts the live area down on a non-full screen
 /// carries a stale cursor row and must be discarded rather than anchoring `Renderer.top` too high.
 #[tokio::test]
@@ -627,6 +768,7 @@ async fn stale_cpr_after_commit_frame_is_rejected_on_non_full_screen() {
         let mut t = Term::new(json!([]), 80, 40).await;
         t.vt.wait_startup_settled().await;
         t.vt.resize(80, 40);
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
 
@@ -723,6 +865,7 @@ async fn split_inband_osc11_and_cpr_replies_route_cleanly_in_event_loop() {
         let mut t = Term::new(json!([]), 80, 40).await;
         t.vt.wait_startup_settled().await;
         t.vt.resize(80, 40);
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
 
@@ -1084,6 +1227,7 @@ async fn stale_inband_cpr_through_step_loop_is_not_reanchored_by_probe_fallback(
         let mut t = Term::new(json!([]), 80, 40).await;
         t.vt.wait_startup_settled().await;
         t.vt.resize(80, 40);
+        t.vt.frame().await;
         let out = t.vt.output();
         t.parser.process(&out);
 
@@ -1669,7 +1813,10 @@ async fn external_editor_preserves_side_failure_backfill_while_open() {
 
         // Missing model causes `/side` start to fail and backfill `/side why failed` into the editor.
         exec(&t.vt.host, r#"C.cordis:get("commands"):run("/side why failed")"#).await;
-        t.vt.drain_cmds();
+        wait_vt(&mut t, "side failure backfill queued in external-editor deferred path", |t| {
+            t.vt.pending_external_editor_cmds() >= 1
+        })
+        .await;
         assert_ne!(
             t.vt.editor_text(),
             "/side why failed",
@@ -1701,6 +1848,7 @@ async fn resize_while_cpr_pending_discards_stale_reply_before_requerying() {
         t.vt.wait_startup_settled().await;
         // Settle any pending startup theme reflow at 80x40 before testing height-only resizes.
         t.vt.resize(80, 40);
+        t.vt.frame().await;
         let init_out = t.vt.output();
         t.parser.process(&init_out);
         assert!(t.vt.scroll_insert_ready(), "initial renderer should be anchored before testing resize CPR race");
@@ -1747,6 +1895,100 @@ async fn resize_while_cpr_pending_discards_stale_reply_before_requerying() {
         t.vt.run_production_loop_for(Duration::from_millis(50)).await;
         assert!(t.vt.scroll_insert_ready(), "fresh post-resize CPR reply must anchor renderer.top");
         tokio::time::resume();
+    })
+    .await
+}
+
+/// Rejecting `queue_input` (`input/submit` while the agent is busy) must restore the rejected
+/// draft (`text`, `images`, and normalized `image_markers`) via `set_editor` instead of failing on a
+/// stale `ev` reference.
+#[tokio::test]
+async fn ui_queue_input_rejection_restores_editor_draft() {
+    local(async {
+        let mut t = Term::build(json!([{ "text": "hold" }]), json!({}), json!({}), 80, 24, |_| {}).await;
+        wait_vt(&mut t, "startup to finish", |t| !t.vt.starting()).await;
+
+        expose(&t.vt.host);
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+                local held_tx, held_rx = mare.task.channel()
+                local rel_tx, rel_rx = mare.task.channel()
+                C.cordis:on("turn/started", function()
+                    if held_tx then
+                        local tx = held_tx; held_tx = nil
+                        tx:send(true)
+                        rel_rx:recv()
+                    end
+                end)
+                C.cordis:get("policy"):voter("session/commit-ready", function()
+                    if REJECT_QUEUE then
+                        return { decision = "deny", reason = "queue write denied" }
+                    end
+                end)
+                HELD_TURN = AG:prompt("hold")
+                HELD_REL = rel_tx
+                held_rx:recv()
+
+                RESTORED_CALLS = 0
+                NOTIFY_LAST = nil
+                local orig_set_editor = mare.ui.set_editor
+                local orig_notify = mare.ui.notify
+                mare.ui.set_editor = function(text, opts)
+                    RESTORED_CALLS = RESTORED_CALLS + 1
+                    RESTORED_TEXT = text
+                    RESTORED_PREPEND = opts and opts.prepend
+                    RESTORED_IMAGES = opts and opts.images
+                    RESTORED_MARKERS = opts and opts.image_markers
+                    return orig_set_editor(text, opts)
+                end
+                mare.ui.notify = function(msg, level)
+                    NOTIFY_LAST = { msg = msg, level = level }
+                    return orig_notify(msg, level)
+                end
+
+                REJECT_QUEUE = true
+                C.cordis:emit("input/submit", {
+                    text = "recover [Image #1]",
+                    images = { { type = "image", mime = "image/png", data = "AQID" } },
+                    image_markers = { { text = "[Image #1]", offset = 8, ignored = true } },
+                })
+            "#,
+        )
+        .await;
+
+        wait_vt(&mut t, "rejected queue input restored to editor", |t| t.vt.editor_text() == "recover [Image #1]")
+            .await;
+
+        let encoded: String = eval(
+            &t.vt.host,
+            r#"
+                HELD_REL:send(true)
+                AG:wait(HELD_TURN.turn_id)
+                return mare.json.encode({
+                    calls = RESTORED_CALLS,
+                    text = RESTORED_TEXT,
+                    prepend = RESTORED_PREPEND,
+                    images = RESTORED_IMAGES,
+                    markers = RESTORED_MARKERS,
+                    notify = NOTIFY_LAST,
+                })
+            "#,
+        )
+        .await;
+        let out: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(out["calls"], 1);
+        assert_eq!(out["text"], "recover [Image #1]");
+        assert_eq!(out["prepend"], true);
+        assert_eq!(out["images"], json!([{ "type": "image", "mime": "image/png", "data": "AQID" }]));
+        assert_eq!(out["markers"], json!([{ "text": "[Image #1]", "offset": 8 }]));
+        assert_eq!(out["notify"]["level"], "error");
+        assert!(
+            out["notify"]["msg"].as_str().unwrap_or("").contains("Input was not queued:"),
+            "unexpected notify message: {:?}",
+            out["notify"]
+        );
     })
     .await
 }

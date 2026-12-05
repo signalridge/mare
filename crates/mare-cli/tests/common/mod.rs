@@ -1,4 +1,4 @@
-//! Shared test support (after Codex `core/tests/common`): a per-test environment with its own
+//! Shared test support: a per-test environment with its own
 //! MARE_HOME and workspace, a Host builder, Lua helpers and a tiny scripted HTTP/SSE server.
 //!//! MARE_HOME (and a few MARE_* / API-key variables) are process-wide. Nextest starts each test
 //! in a private environment; [`TestEnv`] serializes temporary overrides within that process.
@@ -42,6 +42,11 @@ pub async fn local<F: Future>(f: F) -> F::Output {
 fn env_lock() -> Arc<tokio::sync::Mutex<()>> {
     static LOCK: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
     LOCK.get_or_init(Default::default).clone()
+}
+
+/// Acquire the process-wide environment lock from a synchronous `#[test]`.
+pub fn lock_env_blocking() -> tokio::sync::OwnedMutexGuard<()> {
+    env_lock().blocking_lock_owned()
 }
 
 /// A temp MARE_HOME + workspace, holding the process-wide environment lock for its lifetime.
@@ -369,6 +374,126 @@ pub fn run_end(leaf: &str) -> Value {
 /// artifact row and expected mode bits.
 pub fn assert_registered(home: &Path) {
     mare_host::artifacts::assert_registered(home).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Build scoped `models-cache/<provider>.json` content matching `lua/llm/catalog.lua` for one or more
+/// `(auth_scope, target, fetched_at, models)` specs evaluated inside Lua's own `codec` + `http` bindings.
+fn build_scoped_models_cache(lua_builder: &str, args: impl mlua::IntoLuaMulti) -> String {
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    mare_binding::codec::install(&lua, &mare).unwrap();
+    mare_binding::http::install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.load(lua_builder).call(args).unwrap()
+}
+
+pub fn scoped_models_cache_for_env(
+    env_name: &str,
+    env_val: &str,
+    base_urls: &[&str],
+    fetched_at: u64,
+    models: Value,
+) -> String {
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    mare_binding::codec::install(&lua, &mare).unwrap();
+    mare_binding::http::install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    let urls = mare_shared::lua::json_to_lua(&lua, &json!(base_urls)).unwrap();
+    let m_val = mare_shared::lua::json_to_lua(&lua, &models).unwrap();
+    lua.load(
+        r#"
+        local env_name, env_val, base_urls, fetched_at, models = ...
+        local auth = mare.crypto.sha256(mare.crypto.sha256("env:" .. env_name .. ":" .. env_val))
+        local scopes = {}
+        for _, base in ipairs(base_urls) do
+            local clean = tostring(base):gsub("/+$", "")
+            local models_url = mare.http.build_url(clean .. "/models")
+            for _, target in ipairs({
+                { url = models_url },
+                { url = models_url, headers = {} },
+                { base_url = mare.http.build_url(base) },
+            }) do
+                local scope = mare.crypto.sha256(mare.json.encode_strict({
+                    auth = auth,
+                    target = target,
+                }))
+                scopes[scope] = { fetched_at = fetched_at, models = models }
+            end
+        end
+        return mare.json.encode({ scopes = scopes })
+        "#,
+    )
+    .call((env_name, env_val, urls, fetched_at, m_val))
+    .unwrap()
+}
+
+pub fn scoped_models_cache_for_auth_json(
+    auth_key_name: &str,
+    api_key: &str,
+    target_url: &str,
+    query: Value,
+    fetched_at: u64,
+    models: Value,
+) -> String {
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    mare_binding::codec::install(&lua, &mare).unwrap();
+    mare_binding::http::install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    let q_val = mare_shared::lua::json_to_lua(&lua, &query).unwrap();
+    let m_val = mare_shared::lua::json_to_lua(&lua, &models).unwrap();
+    lua.load(
+        r#"
+        local key_name, api_key, target_url, query, fetched_at, models = ...
+        local part = mare.crypto.sha256(mare.json.encode_strict({ source = "auth:" .. key_name, key = api_key }))
+        local auth = mare.crypto.sha256(part)
+        local scope = mare.crypto.sha256(mare.json.encode_strict({
+            auth = auth,
+            target = { url = mare.http.build_url(target_url, query) },
+        }))
+        return mare.json.encode({ scopes = { [scope] = { fetched_at = fetched_at, models = models } } })
+        "#,
+    )
+    .call((auth_key_name, api_key, target_url, q_val, fetched_at, m_val))
+    .unwrap()
+}
+
+pub fn scoped_models_cache_for_compat_endpoint(
+    api_key: &str,
+    base_url: &str,
+    fetched_at: u64,
+    models: Value,
+) -> String {
+    let models_json = serde_json::to_string(&models).unwrap();
+    build_scoped_models_cache(
+        r#"
+        local api_key, base_url, fetched_at, models_json = ...
+        local models = mare.json.decode(models_json)
+        local models_url = mare.http.build_url(base_url .. "/models")
+        local auths = {
+            mare.crypto.sha256(mare.crypto.sha256("init:" .. api_key)),
+            "api_key:" .. mare.crypto.sha256(api_key),
+        }
+        local targets = {
+            { url = models_url, headers = { cfg = {} } },
+            { url = models_url, headers = {} },
+            { url = models_url },
+        }
+        local scopes = {}
+        for _, auth in ipairs(auths) do
+            for _, target in ipairs(targets) do
+                local scope = mare.crypto.sha256(mare.json.encode_strict({
+                    auth = auth,
+                    target = target,
+                }))
+                scopes[scope] = { fetched_at = fetched_at, models = models }
+            end
+        end
+        return mare.json.encode({ scopes = scopes })
+        "#,
+        (api_key, base_url, fetched_at, models_json),
+    )
 }
 
 #[cfg(test)]

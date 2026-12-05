@@ -7,7 +7,7 @@ use crate::app::*;
 /// If the controlling terminal is lost while stopped, quit cleanly instead of re-entering.
 pub(in crate::app) fn suspend(app: &mut App, guard: &TermGuard) {
     if !app.transcript.is_open() {
-        app.renderer.erase();
+        app.erase_live_area(app_now());
     }
     app.ui.focus_known.store(false, std::sync::atomic::Ordering::Relaxed);
     if !suspend_terminal(guard) {
@@ -16,7 +16,9 @@ pub(in crate::app) fn suspend(app: &mut App, guard: &TermGuard) {
     }
     app.reacquire_terminal(app_now());
     app.emit("ui/resume", serde_json::json!({}));
-    super::probe::refresh_background_inband(app);
+    app.probe_state.theme_dark = None;
+    app.theme_osc11_due = None;
+    super::probe::refresh_background_inband(app, true);
 }
 
 #[cfg(unix)]
@@ -89,6 +91,11 @@ impl TermGuard {
     /// The probe found the kitty keyboard protocol: push the flags (once).
     pub(in crate::app) fn enable_kitty(&self) {
         mare_tui::modes::enable_kitty();
+    }
+
+    /// Kitty keyboard is unavailable inside tmux: negotiate xterm `modifyOtherKeys` mode 2.
+    pub(in crate::app) fn enable_modify_other_keys(&self) {
+        mare_tui::modes::enable_modify_other_keys();
     }
 
     /// Hand the terminal back in its original state (exit, Ctrl+Z, external editor).

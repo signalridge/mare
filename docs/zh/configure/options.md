@@ -25,7 +25,7 @@
 | `key_conflicts` | table |  | extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"\|"any", by = "…", fix = "…" }, … } (appended to the built-in table) |
 | `keys` | table |  | key -&gt; action shorthand |
 | `logo` | boolean or string |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
-| `lua_memory_mb` | number | `512` | **仅限单次调用.** Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect) |
+| `lua_memory_mb` | integer | `512` | **仅限单次调用.** Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect) |
 | `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false } |
 | `model` | string |  | model as provider/id |
 | `models` | table |  | per-model overrides |
@@ -35,24 +35,24 @@
 | `peer` | boolean or table |  | peer socket + registry: false disables; { name = "...", allow = { "agent.prompt", "events.subscribe", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user |
 | `perf` | table |  | cache sizes (entries) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 } |
 | `plugins` | table | `{ allow_insecure = false, concurrency = 8, sources = {  }, timeout = 120, url_format = "https://github.com/%s.git" }` | packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) } |
-| `policy_timeout_ms` | number | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
+| `policy_timeout_ms` | integer | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
-| `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields |
+| `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead |
-| `shutdown_grace_ms` | number | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
+| `shutdown_grace_ms` | integer | `4000` | grace period (ms) for cooperative tasks during host shutdown before process-tree termination |
 | `slow_callback_ms` | number | `1000` | Lua callback busy-time threshold in ms for slow-callback warnings (default 1000 ms; /profile aggregates callbacks over 2 ms) |
 | `slow_callback_record_ms` | number | `1000` | Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile |
-| `slow_callback_table_rows` | number | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |
+| `slow_callback_table_rows` | integer | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |
 | `spinner` | table |  | spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille |
-| `stall_ms` | number | `10000` | a plugin still loading, unloading or waiting for a service after this many ms is reported (/plugins tree, `mare plugin tree --json`, the log, a notice); never aborted; 0 turns it off |
-| `terminal` | table | `{ ambiwidth = "single", color = "auto", probe = { background = true, enabled = true }, reflow = { mode = "auto" } }` | terminal capability, probing, reflow, and ambiwidth configuration (`terminal.{ambiwidth,color,probe.{enabled,background},reflow.{mode,max_rows}}`) |
+| `stall_ms` | integer | `10000` | a plugin still loading, unloading or waiting for a service after this many ms is reported (/plugins tree, `mare plugin tree --json`, the log, a notice); never aborted; 0 turns it off |
+| `terminal` | table | `{ ambiwidth = "single", clipboard = "auto", color = "auto", probe = { background = true, enabled = true }, reflow = { mode = "auto" } }` | terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`) |
 | `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
 | `theme` | table |  | named style overrides { MareX = spec } |
 | `trust_default` | string | `"ask"` | project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask\|trust\|distrust |
 | `ui` | table | `{ layout = { regions = {  } }, stopping = { spinner = true }, tool_call = { spinner = "braille" }, working = { elapsed = "auto", glyph = "ember", interrupt_hint = true, label = "glint", preset = "combined", sep = "dot", text_throttle_ms = 250, tips = true, tokens = true, tools = "still" } }` | UI configuration: { layout = { ... }, working = ..., tool_call = { ... }, stopping = { ... } } |
 | `update_check` | boolean or string | `"notify"` | check GitHub releases for a newer mare: "notify" \| "auto" (stage standalone updates) \| false (at most daily, interactive sessions; nothing else is sent) |
-| `watchdog_ms` | number | `10000` | **仅限单次调用.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |
-| `webserver` | table | `{ accept_partial = {  }, allowed_origins = {  }, enabled = false, header_read_timeout_ms = 30000, host = "127.0.0.1", max_connections = 256, plain_http = false, port = 0, remote_admin = false, trusted_hosts = {  }, ws_max_message_bytes = 67108864, ws_ping_interval_ms = 15000, ws_pong_timeout_ms = 10000 }` | Host HTTP/WebSocket RPC listener: { enabled, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial } |
+| `watchdog_ms` | integer | `10000` | **仅限单次调用.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |
+| `webserver` | table | `{ accept_partial = {  }, allowed_origins = {  }, auto_install = true, enabled = false, header_read_timeout_ms = 30000, host = "127.0.0.1", max_connections = 256, plain_http = false, port = 0, remote_admin = false, trusted_hosts = {  }, ui_package = "signalridge/mare-web", ws_max_message_bytes = 67108864, ws_ping_interval_ms = 15000, ws_pong_timeout_ms = 10000 }` | Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial } |
 
 ## 插件选项
 
@@ -327,7 +327,7 @@
 | `cache_retention` | none\|short\|long |  | Prompt cache retention tier: "none" \| "short" \| "long" (nil = global/short). |
 | `callback_ports` | list |  | Local ports tried for the browser login callback (default 1455, 1457). |
 | `codex_base_url` | string | `"https://chatgpt.com/backend-api"` | ChatGPT (Codex) endpoint root. |
-| `compact_timeout_ms` | integer |  | Timeout for /responses/compact requests (ms). |
+| `compact_timeout_ms` | integer |  | Timeout for /responses/compact requests in ms (default 300000). |
 | `device_code_timeout_ms` | integer |  | How long the device-code login waits (default 15 minutes). |
 | `headers` | map | `{}` | Extra request headers, merged over the computed ones (e.g. a proxy's auth header). |
 | `originator` | string | `"mare"` | Originator reported to the API. |
@@ -387,6 +387,8 @@
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `branch_summary` | boolean | `true` | Summarize the branch left behind when switching branches. |
+| `compress_after_days` | integer | `7` | Compress inactive session logs untouched for at least this many days. |
+| `compress_cold_logs` | boolean | `true` | Compress inactive session logs to .jsonl.gz in the background without deleting data. |
 | `picker_looks` | map |  | Looks to add or replace, by name. |
 | `picker_segments` | map |  | Custom picker segments by name. |
 | `picker_split` | map |  | The list's share of a wide picker next to its preview. |
@@ -451,6 +453,14 @@
 | `extra_agent_dirs` | list | `{}` | Additional agent definition directories; project-relative paths require trust. |
 | `notify_inline_bytes` | integer | `4096` | Completion notices include a sub-agent's output up to this size. |
 
+### `tasks`
+
+| 选项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `dock_max_items` | integer | `5` | Maximum visible task rows in the below-editor dock before scrolling. |
+| `dock_max_ratio` | number | `0.25` | Maximum share of screen height the task dock may occupy before scrolling. |
+| `dock_redraw_ms` | integer | `100` | Leading/trailing redraw coalescing interval in ms for task progress updates. |
+
 ### `theme-default`
 
 | 选项 | 类型 | 默认值 | 说明 |
@@ -488,6 +498,7 @@
 | `search_results` | integer | `5` | Default result count of tool_search. |
 | `shell` | string |  | Path of the shell; default $SHELL (bash/zsh) or bash; Windows: Git Bash. |
 | `shell_buffer_bytes` | integer | `1048576` | Output of one command the persistent shell keeps in memory. |
+| `shell_login` | boolean | `true` | Start Unix bash/zsh shells as login shells (`-lc`/`-l`); set false for non-login shells (`-c`). |
 | `shell_session` | string | `"persistent"` | "persistent" (one shell per agent) or "fresh" (a new shell per call). |
 | `stall_ms` | integer | `30000` | A command silent this long is returned as "still running"; 0 = only the timeout. |
 | `timeout_ms` | integer | `600000` | Generic per-tool timeout. |

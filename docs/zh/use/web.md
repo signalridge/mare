@@ -1,6 +1,6 @@
 # 本地 WebSocket 与 HTTP 监听
 
-mare 内置了带鉴权的宿主 HTTP/WebSocket 监听服务（`--web` / `webserver`），用来暴露基于 WebSocket 的 mare RPC 协议 3.0（JSON-RPC 2.0 信封）、插件注册的 HTTP 路由，以及插件声明的静态资源（`web = { dir }`）。mare 本身不打包独立前端界面，页面由插件或外部客户端通过这些端点接入。
+mare 内置了带鉴权的宿主 HTTP/WebSocket 监听服务（`--web` / `webserver`），用来暴露基于 WebSocket 的 mare RPC 协议 3.2（JSON-RPC 2.0 信封）、插件注册的 HTTP 路由，以及插件声明的静态资源（`web = { dir }`）。mare 本身不打包独立前端界面，页面由插件或外部客户端通过这些端点接入。
 
 ## 启动监听服务
 
@@ -36,7 +36,7 @@ mare web url
 | 路径 | 需要鉴权 | 作用 |
 |---|---|---|
 | `/readyz`、`/healthz` | 否 | 健康检查：`GET` 返回 `{"status":"ready"}`，`HEAD` 返回 `200` 且响应体为空 |
-| `/rpc`、`/`（WebSocket 升级） | 是 | 双向 mare RPC 协议 3.0 流，使用 JSON-RPC 2.0 信封（每个文本帧一个 JSON 对象；二进制帧以 `1003` 关闭）。连接关闭或断开时会自动取消未完成回调并释放该连接持有的订阅与注册项 |
+| `/rpc`、`/`（WebSocket 升级） | 是 | 双向 mare RPC 协议 3.2 流，使用 JSON-RPC 2.0 信封（每个文本帧一个 JSON 对象；二进制帧以 `1003` 关闭）。连接关闭或断开时会自动取消未完成回调并释放该连接持有的订阅与注册项 |
 | 插件路由（`webserver.register_route`） | 是 | Lua 插件或 RPC 注册的动态 HTTP 路由（支持 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`ANY`，最多 256 条） |
 | 静态资源（`web = { dir }`） | 是 | 插件声明或 `webserver.register_assets` 挂载的静态目录（最多 64 个挂载，单文件上限 32 MiB） |
 
@@ -113,12 +113,27 @@ mare.setup {
 
 ## 挂载插件资源与路由
 
-插件可以在定义表里声明静态目录，或通过 `webserver` 服务注册动态接口：
+插件可以在定义表的 `web` 字段（或 `mare-plugin.toml` 的 `[web]`）中声明静态目录、`build_manifest`（如 `web-build.json`）以及声明式 `panels`，也可以通过 `webserver` 服务注册动态接口：
 
 ```lua
 return {
   name = "my-panel",
-  web = { dir = "dist", prefix = "/panel", index = "index.html", fallback = "index.html" },
+  web = {
+    dir = "dist",
+    prefix = "/panel",
+    index = "index.html",
+    fallback = "index.html",
+    build_manifest = "web-build.json",
+    panels = {
+      {
+        panel_id = "overview",
+        title = "Overview",
+        slot = "sidebar",
+        entry = "panels/overview.html",
+        scope = "session",
+      },
+    },
+  },
   inject = { "webserver" },
   apply = function(ctx)
     ctx.webserver:register_route("/api/ping", {
@@ -131,10 +146,15 @@ return {
 }
 ```
 
+- **不可变资源索引（`web-build.json`）与缓存策略**：通过 `build_manifest`（`schema_version = 1`、规范摘要 `mare-dist-v1`）校验的资源会在内存建立只读快照索引，并通过 `/_mare/assets/v1/<dist-hex>/<path>` 提供不可变访问。该路径下的非 HTML 资源返回 `Cache-Control: private, max-age=31536000, immutable`，而 HTML、面板入口页及 SPA 回退页统一返回 `Cache-Control: no-store`。同一来源与资源根目录下若存在规格冲突的同名面板，会报告 `webserver.panel_conflict` 并停止发布该冲突面板。
+- **来源状态（`provenance_status`）**：`webserver.list_assets` 会报告每个挂载的 `dist_digest`、`asset_epoch`、`content_hash_status`（`matched` / `mismatch` / `skipped` / `absent`）和 `provenance_status`（`release_verified` / `commit_pin` / `local_dev` / `unverified` / `mismatch`）。`web-build.json` 校验失败时将拒绝提供文件服务。
+- **面板入口传输安全限制**：在非环回明文 HTTP（`plain_http = true`）监听下，无论是可变前缀路径还是 `/_mare/assets/v1/` 路径，请求已声明的面板入口文件都会返回 `403`（仅环回地址或启用 TLS 时允许访问）。
+- **保留前缀**：动态路由和资源挂载 `prefix` 均禁止注册在 `/_mare` 命名空间下。
+
 静态挂载和路由由 `HostManager` 跨会话统一维护，在所属插件或会话销毁时自动撤销。
 
 ## 相关页面
 
-- [mare RPC 协议 3.0](../integrate/rpc.md)：`/rpc` 端点使用的完整协议
+- [mare RPC 协议 3.2](../integrate/rpc.md)：`/rpc` 端点使用的完整协议
 - [选项](../configure/options.md)：`webserver` 全部字段与默认值
 - [插件](../extend/plugins.md)：插件生命周期与 `web` 声明字段

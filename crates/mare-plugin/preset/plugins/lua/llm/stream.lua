@@ -9,7 +9,21 @@ return function(D)
 	local classify = D.errors.classify
 	local transform_messages = D.history.transform_messages
 	local side_calls = D.side_calls or {}
+	local send_meta = D._send_meta or setmetatable({}, { __mode = "k" })
+	D._send_meta = send_meta
 	local projection = require("llm.projection")
+
+	local function tool_names(tools)
+		local names = {}
+		if type(tools) == "table" then
+			for _, tool in ipairs(tools) do
+				if type(tool) == "table" and type(tool.name) == "string" then
+					names[#names + 1] = tool.name
+				end
+			end
+		end
+		return names
+	end
 
 	--- Track auxiliary work until its result and usage event have both been handled.
 	--- The token is a child of the caller's token, so either owner can cancel it.
@@ -19,33 +33,46 @@ return function(D)
 			error(failure, 0)
 		end
 		if (req.purpose or "other") == "agent" then
-			return run(req)
+			return run(req, nil)
 		end
 		local copy = {}
 		for k, v in pairs(req) do
 			copy[k] = v
 		end
+		if D.is_tools_constrained(req) and D.constrained_requests then
+			D.constrained_requests[copy] = true
+		end
 		local session = D.follow.session()
 		local info = session and session.info and session:info() or nil
-		copy._usage_owner = info and info.session_id or nil
-		copy._usage_at = info and info.leaf_entry_id or nil
+		local usage_owner = info and info.session_id or nil
+		local usage_at = info and info.leaf_entry_id or nil
+		local usage_meta = { owner = usage_owner, at = usage_at }
 		copy.cancel = req.cancel and req.cancel:child() or mare.task.token()
-		local entry = { owner = copy._usage_owner, token = copy.cancel }
+		local entry = { owner = usage_owner, token = copy.cancel }
 		side_calls[entry] = true
 		local side_guard <close> = lib.guard(function()
 			side_calls[entry] = nil
 		end)
-		local result = table.pack(pcall(run, copy))
+		local result = table.pack(pcall(run, copy, usage_meta, entry))
 		if not result[1] then
 			error(result[2], 0)
 		end
 		return table.unpack(result, 2, result.n)
 	end
 
+	local function cancel_entry(entry)
+		entry.token:cancel()
+		if entry.extra_tokens then
+			for _, tok in ipairs(entry.extra_tokens) do
+				tok:cancel()
+			end
+		end
+	end
+
 	function llm.cancel_side_requests(_, _, owner)
 		for entry in pairs(side_calls) do
 			if entry.owner == owner then
-				entry.token:cancel()
+				cancel_entry(entry)
 			end
 		end
 	end
@@ -62,7 +89,7 @@ return function(D)
 	ctx:effect(function()
 		return function()
 			for entry in pairs(side_calls) do
-				entry.token:cancel()
+				cancel_entry(entry)
 			end
 		end
 	end, "llm side calls")
@@ -115,7 +142,11 @@ return function(D)
 	end
 
 	--- Stream a completion with retries (only before any content arrived).
-	function llm.stream(self, caller, req, sink)
+	---@param req mare.LlmRequest
+	function llm.stream(self, caller, req, sink, control, explicit_usage_meta, tools_tracker)
+		local req_cancel = req.cancel
+		local tools_constrained = D.is_tools_constrained(req)
+		local usage_meta = explicit_usage_meta
 		local mare_code = D.errors.mare_code
 		local model = req.model or self:current(caller)
 		local readiness = require("llm.readiness")
@@ -393,7 +424,8 @@ return function(D)
 			* (IDLE_MULT[req.effort or ""] or 1)
 		req.idle_timeout_ms = req.idle_timeout_ms or idle
 		req.header_timeout_ms = req.header_timeout_ms or idle
-		req._default_first_event_timeout_ms = idle
+		local default_first_event_timeout_ms = idle
+		local reply_cap = nil
 		req.sse_max_line_bytes = req.sse_max_line_bytes or cfg.sse_max_line_bytes
 		req.sse_max_event_bytes = req.sse_max_event_bytes or cfg.sse_max_event_bytes
 		local function emit_usage(result)
@@ -405,8 +437,8 @@ return function(D)
 					subscription = result.subscription,
 					purpose = req.purpose or "other",
 					request_id = req.request_id,
-					session_id = req._usage_owner,
-					leaf_entry_id = req._usage_at,
+					session_id = usage_meta and usage_meta.owner or nil,
+					leaf_entry_id = usage_meta and usage_meta.at or nil,
 				})
 			end
 		end
@@ -470,12 +502,15 @@ return function(D)
 		local reply_capped = false
 		local function before_retry(next_attempt_num, delay_ms, err_res, kind, reset, max_attempts)
 			-- the caller records the new attempt (request marker) before it is sent
-			if req.on_attempt then
-				local okr, perr = pcall(req.on_attempt, next_attempt_num)
+			local before_retry_cb = type(control) == "table" and control.before_retry or nil
+			if before_retry_cb then
+				local okr, perr = pcall(before_retry_cb, next_attempt_num)
 				if not okr then
-					mare.log("warn", "on_attempt failed before a retry: " .. err_text(perr))
+					mare.log("warn", "before_retry failed before a retry: " .. err_text(perr))
+				elseif perr ~= true and perr ~= false then
+					mare.log("warn", "before_retry returned non-boolean before a retry: " .. type(perr))
 				end
-				if not okr or perr == false then
+				if not okr or perr ~= true then
 					return failed({ message = "session write failed before a retry", kind = "persist" }, "persist")
 				end
 			end
@@ -514,9 +549,12 @@ return function(D)
 					delay_ms = delay_ms,
 					reset = reset,
 				})
-				if reset and req.on_reset then
-					pcall(req.on_reset, "failed")
-				end
+			end
+			local reset_cb = type(control) == "table" and control.reset or nil
+			if reset and reset_cb then
+				pcall(reset_cb, "failed")
+			end
+			if req.turn_id and req.step_id then
 				ctx.bus:emit("step/started", {
 					turn_id = req.turn_id,
 					step_id = req.step_id,
@@ -528,6 +566,7 @@ return function(D)
 			return nil
 		end
 		local function attempts()
+			local saw_tools_selected = false
 			while true do
 				-- nothing is committed before the provider's end signal: a failed attempt's partial
 				-- text and tool-call deltas are discarded and the UI is reset
@@ -556,20 +595,94 @@ return function(D)
 						sink(ev)
 					end
 				end
+				local send_req = projection.request(tools_constrained and req or D.constrain_tools(req))
+				local tools_selected_cb = type(control) == "table"
+						and type(control.tools_selected) == "function"
+						and control.tools_selected
+					or nil
+				-- Reset caller tool bindings to this attempt's prepared declarations if a previous attempt
+				-- narrowed them, so an unfiltered resend/fallback starts from the full attempt declarations.
+				if saw_tools_selected then
+					saw_tools_selected = false
+					if tools_tracker then
+						tools_tracker.narrowed = false
+					end
+					if tools_selected_cb then
+						tools_selected_cb(tool_names(send_req.tools))
+					end
+				end
 				local function wrapped(ev)
+					if type(ev) == "table" and ev.type == "tools_selected" then
+						saw_tools_selected = true
+						if tools_tracker then
+							tools_tracker.narrowed = true
+						end
+						if tools_selected_cb then
+							tools_selected_cb(ev.names or {})
+						end
+						return
+					end
 					emitted = true
 					local safe = filtered:push(ev)
 					if safe then
 						publish(safe)
 					end
 				end
-				local ok, res = pcall(
-					p.stream,
-					-- a request already constrained (and bound) keeps that one snapshot on every
-					-- attempt; anything else (side requests, no executable binding) is constrained here
-					projection.request(req._tools_constrained and req or D.constrain_tools(req)),
-					wrapped
-				)
+				local ok, res
+				local aborted_by_persist = nil
+				do
+					local meta = {
+						reply_cap = reply_cap,
+						default_first_event_timeout_ms = default_first_event_timeout_ms,
+						before_resend = function(resend_kind, resend_err, reencode, reused_names)
+							attempt = attempt + 1
+							local persist_err =
+								before_retry(attempt, 0, resend_err, resend_kind, emitted, math.max(retries, attempt))
+							if persist_err then
+								aborted_by_persist = persist_err
+								return false
+							end
+							if reencode == false then
+								if reused_names ~= nil then
+									saw_tools_selected = true
+									if tools_tracker then
+										tools_tracker.narrowed = true
+									end
+									if tools_selected_cb then
+										tools_selected_cb(reused_names)
+									end
+								elseif saw_tools_selected then
+									saw_tools_selected = false
+									if tools_tracker then
+										tools_tracker.narrowed = false
+									end
+									if tools_selected_cb then
+										tools_selected_cb(tool_names(send_req.tools))
+									end
+								end
+							elseif saw_tools_selected then
+								saw_tools_selected = false
+								if tools_tracker then
+									tools_tracker.narrowed = false
+								end
+								if tools_selected_cb then
+									tools_selected_cb(tool_names(send_req.tools))
+								end
+							end
+							return true
+						end,
+					}
+					send_meta[send_req] = meta
+					send_meta[wrapped] = meta
+					local _restore_meta <close> = lib.guard(function()
+						send_meta[send_req] = nil
+						send_meta[wrapped] = nil
+					end)
+					ok, res = pcall(p.stream, send_req, wrapped)
+				end
+				if aborted_by_persist then
+					return aborted_by_persist
+				end
 				local flushed, flush_error = pcall(function()
 					if ok and type(res) == "table" and res.stop_reason ~= "aborted" and res.stop_reason ~= "error" then
 						for _, ev in ipairs(filtered:finish()) do
@@ -583,18 +696,39 @@ return function(D)
 					ok, res = false, flush_error
 				end
 
-				res = mare.projection.project(res)
+				res = projection.message(res)
 				-- Preserve usage already returned by a side attempt, even if its empty
 				-- response is subsequently retried or another provider is tried.
 				if (req.purpose or "other") ~= "agent" then
 					emit_usage(res)
 				end
+				if ok and res and res.stop_reason ~= "error" and type(res.usage) == "table" then
+					local cw = type(model) == "table" and tonumber(model.context_window) or nil
+					if cw and cw > 0 then
+						local u = res.usage
+						local input_tokens = lib.usage_window_input(u)
+						local len_input, len_output = lib.usage_length_window(u)
+						local silent_stop = res.stop_reason == "stop" and input_tokens > cw
+						local silent_length = res.stop_reason == "length" and len_output == 0 and len_input >= cw * 0.99
+						if silent_stop or silent_length then
+							partial = {}
+							ok, res =
+								false, {
+									message = ("silent context overflow (%s): input tokens (%d) reached context window (%d)"):format(silent_stop and "stop" or "length", silent_stop and input_tokens or len_input, cw),
+									kind = "context_overflow",
+									usage = u,
+								}
+						end
+					end
+				end
 				local has_visible = false
 				if ok and res then
 					for _, b in ipairs(res.content or {}) do
 						if type(b) == "table" then
-							if b.type == "text" then
-								if type(b.text) == "string" and b.text:match("%S") ~= nil then
+							local is_text_like = b.type == "text"
+								or (type(b.type) == "string" and b.type:find(".", 1, true) ~= nil)
+							if is_text_like then
+								if lib.has_non_whitespace(b.text) then
 									has_visible = true
 									break
 								end
@@ -617,26 +751,14 @@ return function(D)
 					-- Never persist reasoning-only or whitespace-only text as an interrupted partial reply.
 					partial = {}
 					if res.stop_reason == "length" then
-						local cw = type(model) == "table" and tonumber(model.context_window) or nil
-						local u = type(res.usage) == "table" and res.usage or nil
-						local inp, out = require("mare_lib").usage_length_window(u)
-						if cw and cw > 0 and u and out == 0 and inp >= cw * 0.99 then
-							-- Xiaomi MiMo style silent overflow
-							ok, res =
-								false, {
-									message = ("silent context overflow (length): input tokens (%d) reached context window (%d)"):format(inp, cw),
-									kind = "context_overflow",
-								}
-						else
-							-- thinking/reasoning consumed the entire max_tokens budget with zero visible
-							-- output; retrying with the same parameters would burn the budget again
-							ok, res =
-								false, {
-									message = "empty response from model (cut at max_tokens — thinking exhausted output budget; increase max_tokens or lower reasoning effort)",
-									kind = "invalid",
-									should_retry = false,
-								}
-						end
+						-- thinking/reasoning consumed the entire max_tokens budget with zero visible
+						-- output; retrying with the same parameters would burn the budget again
+						ok, res =
+							false, {
+								message = "empty response from model (cut at max_tokens — thinking exhausted output budget; increase max_tokens or lower reasoning effort)",
+								kind = "invalid",
+								should_retry = false,
+							}
 					else
 						-- a clean end with no content is transient;
 						-- an empty answer the content filter produced is not
@@ -686,12 +808,12 @@ return function(D)
 				local cancelled = req.cancel and req.cancel:is_cancelled()
 				-- prompt fits in the context window, only prompt + max_tokens exceeded it:
 				-- cap max_tokens to the remaining window and resend once instead of compacting
-				local min_reply = tonumber(type(model) == "table" and model.min_output_tokens)
+				local model_tbl = type(model) == "table" and model --[[@as table]] or nil
+				local min_reply = tonumber(model_tbl and model_tbl.min_output_tokens)
 				if min_reply then
 					min_reply = math.max(1, math.floor(min_reply))
 				else
-					min_reply =
-						math.min(1024, math.max(1, tonumber(type(model) == "table" and model.max_tokens) or 1024))
+					min_reply = math.min(1024, math.max(1, tonumber(model_tbl and model_tbl.max_tokens) or 1024))
 				end
 				local current_cap = (req.params_overlay and req.params_overlay.reserved) or req.max_tokens
 				if
@@ -705,7 +827,7 @@ return function(D)
 				then
 					reply_capped = true
 					req.max_tokens = res.reply_left
-					req._reply_cap = res.reply_left
+					reply_cap = res.reply_left
 					attempt = attempt + 1
 					local persist_err = before_retry(attempt, 0, res, "context_overflow", emitted, retries)
 					if persist_err then
@@ -745,6 +867,11 @@ return function(D)
 				if kind == "auth" and not auth_refreshed and D.api_keys.has_cmd_auth(model.provider) then
 					auth_refreshed = true
 					llm.invalidate_api_key(llm, nil, model.provider)
+					attempt = attempt + 1
+					local persist_err = before_retry(attempt, 0, res, kind, emitted, math.max(retries, attempt))
+					if persist_err then
+						return persist_err
+					end
 					goto next_attempt
 				end
 				attempt = attempt + 1
@@ -800,7 +927,7 @@ return function(D)
 				if persist_err then
 					return persist_err
 				end
-				if not mare.task.sleep(delay, req.cancel) then
+				if not mare.task.sleep(delay, req_cancel) then
 					return aborted()
 				end
 				::next_attempt::
@@ -841,6 +968,9 @@ return function(D)
 			return false
 		end
 		local k = res.error_kind
+		if k == "persist" then
+			return false
+		end
 		-- a retryable error whose Retry-After exceeded the limit keeps its own kind for this
 		-- decision: an overloaded model asking for a long wait is still overloaded
 		if k == "retry_delay_too_long" and res.original_error_kind then
@@ -877,7 +1007,9 @@ return function(D)
 			)
 	end
 	local stream_one = llm.stream
-	local function stream_with_fallback(self, caller, req, sink)
+	local function stream_with_fallback(self, caller, req, sink, control, explicit_usage_meta, side_entry)
+		local usage_meta = explicit_usage_meta
+		local tools_tracker = { narrowed = false }
 		local emitted = false
 		local function tracked_sink(ev)
 			if
@@ -895,7 +1027,7 @@ return function(D)
 				sink(ev)
 			end
 		end
-		local res = stream_one(self, caller, req, tracked_sink)
+		local res = stream_one(self, caller, req, tracked_sink, control, usage_meta, tools_tracker)
 		if req.no_fallback and not (req.cancel and req.cancel:is_cancelled()) and fallback_worthy(res) then
 			-- the caller opted out of `fallback_models` to run its own chain: tell it this error
 			-- is one they would have answered (overloaded, missing model, quota)
@@ -935,12 +1067,67 @@ return function(D)
 					r2[k] = v
 				end
 				r2.model = m
-				if r2._rebuild_tool_declarations then
-					r2 = r2._rebuild_tool_declarations(r2)
-				elseif r2.effort ~= nil then
+				local prepare_fb = type(control) == "table" and control.prepare_fallback or nil
+				local send_fb = r2
+				if type(prepare_fb) == "function" then
+					local prepared = prepare_fb(r2)
+					if type(prepared) ~= "table" then
+						error("prepare_fallback must return an LlmRequest table (got " .. type(prepared) .. ")", 0)
+					end
+					if req.cancel and req.cancel:is_cancelled() then
+						return {
+							role = "assistant",
+							stop_reason = "aborted",
+							content = {},
+							fallback_from = first and first.ref,
+							fallback_reason = why,
+						}
+					end
+					-- Copy onto a fresh call-scoped table so caller-owned `prepared` is never mutated.
+					send_fb = {}
+					for k, v in pairs(prepared) do
+						send_fb[k] = v
+					end
+					if D.is_tools_constrained(prepared) and D.constrained_requests then
+						D.constrained_requests[send_fb] = true
+					end
+					if side_entry and send_fb.cancel ~= nil and send_fb.cancel ~= side_entry.token then
+						side_entry.extra_tokens = side_entry.extra_tokens or {}
+						side_entry.extra_tokens[#side_entry.extra_tokens + 1] = send_fb.cancel
+					end
+				elseif send_fb.effort ~= nil then
 					-- Direct llm:stream callers have no agent rebuild to clamp the fallback.
-					r2.effort = llm.clamp_effort(llm, caller, m, r2.effort)
+					send_fb.effort = llm.clamp_effort(llm, caller, m, send_fb.effort)
 				end
+				local cancel_watcher = nil
+				if req.cancel then
+					if not send_fb.cancel or send_fb.cancel == req.cancel then
+						send_fb.cancel = req.cancel
+					else
+						local linked = send_fb.cancel:child()
+						if req.cancel:is_cancelled() then
+							linked:cancel()
+						else
+							cancel_watcher = mare.task.spawn(function()
+								req.cancel:wait()
+								linked:cancel()
+							end)
+						end
+						send_fb.cancel = linked
+					end
+				end
+				local _cancel_watch_guard <close> = cancel_watcher
+						and lib.guard(function()
+							cancel_watcher:abort()
+						end)
+					or nil
+				if tools_tracker.narrowed then
+					tools_tracker.narrowed = false
+					if type(control) == "table" and type(control.tools_selected) == "function" then
+						control.tools_selected(tool_names(send_fb.tools))
+					end
+				end
+				local reset_cb = type(control) == "table" and control.reset or nil
 				if emitted then
 					local ev_err = {
 						code = (type(res.error_code) == "string" and res.error_code ~= "" and res.error_code)
@@ -970,22 +1157,22 @@ return function(D)
 							delay_ms = 0,
 							reset = true,
 						})
-						if req.on_reset then
-							pcall(req.on_reset, "failed")
+						if reset_cb then
+							pcall(reset_cb, "failed")
 						end
 						ctx.bus:emit("step/started", {
 							turn_id = req.turn_id,
 							step_id = req.step_id,
 							turn = req.turn,
-							model = r2.model,
+							model = send_fb.model,
 							attempt = 1,
 						})
-					elseif req.on_reset then
-						pcall(req.on_reset, "failed")
+					elseif reset_cb then
+						pcall(reset_cb, "failed")
 					end
 					emitted = false
 				end
-				local res2 = stream_one(self, caller, r2, tracked_sink)
+				local res2 = stream_one(self, caller, send_fb, tracked_sink, control, usage_meta, tools_tracker)
 				res2.fallback_from = first and first.ref
 				res2.fallback_reason = why
 				if not fallback_worthy(res2) then
@@ -997,9 +1184,9 @@ return function(D)
 		return res
 	end
 
-	function llm.stream(self, caller, req, sink)
-		return projection.call(with_side_request, req, function(owned)
-			return stream_with_fallback(self, caller, owned, sink)
+	function llm.stream(self, caller, req, sink, control)
+		return projection.call(with_side_request, req, function(owned, explicit_usage_meta, side_entry)
+			return stream_with_fallback(self, caller, owned, sink, control, explicit_usage_meta, side_entry)
 		end)
 	end
 
@@ -1014,7 +1201,7 @@ return function(D)
 
 	--- Provider-side compaction. Returns
 	--- {items, model, provider} | nil, err ("unsupported" when the provider has none).
-	local function compact_remote(self, caller, req)
+	local function compact_remote(self, caller, req, explicit_usage_meta)
 		local model = req.model or self:current(caller)
 		if not self:supports_remote_compact(caller, model) then
 			return nil, "unsupported", "unsupported"
@@ -1031,7 +1218,8 @@ return function(D)
 		request_params.effort = request_params.effort or req.effort
 		req.params = request_params
 		local ok, res, err, kind, failed_usage, failed_subscription = pcall(p.compact, projection.request(req))
-		res, err = mare.projection.project(res), mare.projection.project(err)
+		res, err = projection.message(res), projection.message(err)
+		local compact_usage_meta = explicit_usage_meta
 		local function emit_compact_usage(usage, subscription)
 			if type(usage) == "table" then
 				ctx.bus:emit("llm/usage", {
@@ -1040,8 +1228,8 @@ return function(D)
 					provider_id = model.provider,
 					subscription = subscription,
 					purpose = req.purpose or "compact",
-					session_id = req._usage_owner,
-					leaf_entry_id = req._usage_at,
+					session_id = compact_usage_meta and compact_usage_meta.owner or nil,
+					leaf_entry_id = compact_usage_meta and compact_usage_meta.at or nil,
 				})
 			end
 		end
@@ -1064,8 +1252,8 @@ return function(D)
 	end
 
 	function llm.compact_remote(self, caller, req)
-		return projection.call(with_side_request, req, function(owned)
-			return compact_remote(self, caller, owned)
+		return projection.call(with_side_request, req, function(owned, explicit_usage_meta)
+			return compact_remote(self, caller, owned, explicit_usage_meta)
 		end)
 	end
 

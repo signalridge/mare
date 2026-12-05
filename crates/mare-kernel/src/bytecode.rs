@@ -126,7 +126,51 @@ fn load_binary_fn(lua: &Lua, code: &[u8], chunk_name: &str, env: Option<Table>) 
     chunk.into_function()
 }
 
-fn write_cache_entry(cache: &Path, owner: &str, source: &str, mtime: u128, source_size: u64, code: &[u8]) {
+fn encode_cache_path(path: &Path) -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(path.as_os_str().as_bytes().to_vec())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let mut bytes = Vec::with_capacity(path.as_os_str().len() * 2);
+        for unit in path.as_os_str().encode_wide() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        Some(bytes)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        path.to_str().map(|s| s.as_bytes().to_vec())
+    }
+}
+
+fn decode_cache_path(bytes: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(OsString::from_vec(bytes.to_vec())))
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        if bytes.len() % 2 != 0 {
+            return None;
+        }
+        let wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        Some(PathBuf::from(OsString::from_wide(&wide)))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::str::from_utf8(bytes).ok().map(PathBuf::from)
+    }
+}
+
+fn write_cache_entry(cache: &Path, owner: &[u8], source: &[u8], mtime: u128, source_size: u64, code: &[u8]) {
     if let Some(d) = cache.parent()
         && mare_shared::private::create_dir_all(d).is_ok()
         && mare_shared::private::is_private_owned_dir(d)
@@ -141,8 +185,8 @@ fn write_cache_entry(cache: &Path, owner: &str, source: &str, mtime: u128, sourc
             fnv(code),
         )
         .into_bytes();
-        out.extend_from_slice(owner.as_bytes());
-        out.extend_from_slice(source.as_bytes());
+        out.extend_from_slice(owner);
+        out.extend_from_slice(source);
         out.extend_from_slice(code);
         let _ = mare_shared::paths::write_atomic_cache(cache, &out, mare_shared::paths::WriteMode::Private);
     }
@@ -163,14 +207,21 @@ fn load_cached_chunk_at(
     }
     let meta = std::fs::metadata(path)?;
     let mtime = modified_nanos(&meta);
-    let owner = owner_path.map(normalize_cache_path).unwrap_or_default();
-    let source = normalize_cache_path(path);
+    let owner_bytes = match owner_path {
+        Some(owner) => encode_cache_path(&normalize_cache_path(owner)),
+        None => Some(Vec::new()),
+    };
+    let source_bytes = encode_cache_path(&normalize_cache_path(path));
+    let Some((owner, source)) = owner_bytes.zip(source_bytes) else {
+        let src = std::fs::read(path)?;
+        return compile_source_fn(lua, &src, chunk_name, env);
+    };
     let cache = cache_path_for(directory, &owner, &source);
     let (cached_bytes, may_write) = read_cache_if_trusted(directory, &cache);
     if let Some(data) = cached_bytes
         && let Some(entry) = parse_entry(&data)
-        && entry.owner == owner
-        && entry.source == source
+        && entry.owner == owner.as_slice()
+        && entry.source == source.as_slice()
         && entry.mtime == mtime
         && entry.source_size == meta.len()
     {
@@ -194,7 +245,7 @@ fn load_cached_chunk_at(
     Ok(f)
 }
 
-const CACHE_MAGIC: &str = "mare-luac-v2";
+const CACHE_MAGIC: &str = "mare-luac-v3";
 
 fn lua_version() -> u32 {
     // SAFETY: Lua 5.5's lua_version ignores its state argument, including a null pointer.
@@ -206,8 +257,8 @@ fn modified_nanos(meta: &std::fs::Metadata) -> u128 {
 }
 
 struct CacheEntry<'a> {
-    owner: &'a str,
-    source: &'a str,
+    owner: &'a [u8],
+    source: &'a [u8],
     mtime: u128,
     source_size: u64,
     code: &'a [u8],
@@ -237,13 +288,7 @@ fn parse_entry(data: &[u8]) -> Option<CacheEntry<'_>> {
     if code.len() != code_len || !code.starts_with(mlua::ffi::LUA_SIGNATURE) || fnv(code) != checksum {
         return None;
     }
-    Some(CacheEntry {
-        owner: std::str::from_utf8(owner).ok()?,
-        source: std::str::from_utf8(source).ok()?,
-        mtime,
-        source_size,
-        code,
-    })
+    Some(CacheEntry { owner, source, mtime, source_size, code })
 }
 
 fn luac_dir() -> PathBuf {
@@ -252,26 +297,27 @@ fn luac_dir() -> PathBuf {
 
 #[cfg(test)]
 fn cache_path(directory: &Path, source: &str) -> PathBuf {
-    cache_path_for(directory, "", &normalize_cache_path(Path::new(source)))
+    let encoded = encode_cache_path(&normalize_cache_path(Path::new(source))).unwrap_or_default();
+    cache_path_for(directory, &[], &encoded)
 }
 
-fn cache_path_for(directory: &Path, owner: &str, source: &str) -> PathBuf {
+fn cache_path_for(directory: &Path, owner: &[u8], source: &[u8]) -> PathBuf {
     let mut h = fnv::FnvHasher::default();
     h.write(env!("CARGO_PKG_VERSION").as_bytes());
     h.write(&[0]);
     h.write(&lua_version().to_le_bytes());
     h.write(&[0]);
     if !owner.is_empty() {
-        h.write(owner.as_bytes());
+        h.write(owner);
         h.write(&[0]);
     }
-    h.write(source.as_bytes());
+    h.write(source);
     directory.join(format!("{:016x}.luac", h.finish()))
 }
 
-fn normalize_cache_path(path: &Path) -> String {
+fn normalize_cache_path(path: &Path) -> PathBuf {
     if let Ok(canon) = dunce::canonicalize(path) {
-        return canon.to_string_lossy().into_owned();
+        return canon;
     }
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -288,7 +334,7 @@ fn normalize_cache_path(path: &Path) -> String {
             other => out.push(other.as_os_str()),
         }
     }
-    out.to_string_lossy().into_owned()
+    out
 }
 
 /// `mare.loader.reset([path])` (Neovim `vim.loader.reset`): drop the bytecode cache, or all
@@ -300,15 +346,20 @@ pub fn loader_reset(path: Option<&Path>) -> usize {
 
 fn loader_reset_at(directory: &Path, path: Option<&Path>) -> usize {
     if let Some(p) = path {
-        let raw_target = p.to_string_lossy();
-        let norm_target = normalize_cache_path(p);
+        let raw_target = encode_cache_path(p);
+        let norm_path = normalize_cache_path(p);
+        let norm_target = encode_cache_path(&norm_path);
         let mut n = 0;
-        let direct = cache_path_for(directory, "", &raw_target);
-        if std::fs::remove_file(&direct).is_ok() {
-            n += 1;
+        if let Some(raw) = raw_target.as_deref() {
+            let direct = cache_path_for(directory, &[], raw);
+            if std::fs::remove_file(&direct).is_ok() {
+                n += 1;
+            }
         }
-        if norm_target != raw_target {
-            let direct_norm = cache_path_for(directory, "", &norm_target);
+        if let Some(norm) = norm_target.as_deref()
+            && raw_target.as_deref() != Some(norm)
+        {
+            let direct_norm = cache_path_for(directory, &[], norm);
             if std::fs::remove_file(&direct_norm).is_ok() {
                 n += 1;
             }
@@ -321,13 +372,13 @@ fn loader_reset_at(directory: &Path, path: Option<&Path>) -> usize {
             let Ok(data) = std::fs::read(&entry_path) else {
                 continue;
             };
-            if let Some(parsed) = parse_entry(&data)
-                && (parsed.source == raw_target
-                    || parsed.source == norm_target
-                    || normalize_cache_path(Path::new(parsed.source)) == norm_target)
-                && std::fs::remove_file(&entry_path).is_ok()
-            {
-                n += 1;
+            if let Some(parsed) = parse_entry(&data) {
+                let matches = raw_target.as_deref().is_some_and(|raw| parsed.source == raw)
+                    || norm_target.as_deref().is_some_and(|norm| parsed.source == norm)
+                    || decode_cache_path(parsed.source).is_some_and(|s| normalize_cache_path(&s) == norm_path);
+                if matches && std::fs::remove_file(&entry_path).is_ok() {
+                    n += 1;
+                }
             }
         }
         return n;
@@ -382,27 +433,39 @@ fn loader_prune_at(directory: &Path) -> usize {
         let fresh = if let Some(entry) = parse_entry(&data) {
             let owner_ok = if entry.owner.is_empty() {
                 true
-            } else {
-                match std::fs::metadata(entry.owner) {
+            } else if let Some(owner_path) = decode_cache_path(entry.owner) {
+                match std::fs::metadata(&owner_path) {
                     Ok(_) => true,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
                     Err(e) => {
-                        tracing::warn!(path = %entry.owner, error = %e, "cannot inspect Lua owner while pruning cache");
+                        tracing::warn!(
+                            path = %owner_path.display(),
+                            error = %e,
+                            "cannot inspect Lua owner while pruning cache"
+                        );
                         continue;
                     }
                 }
+            } else {
+                false
             };
             if !owner_ok {
                 false
-            } else {
-                match std::fs::metadata(entry.source) {
+            } else if let Some(source_path) = decode_cache_path(entry.source) {
+                match std::fs::metadata(&source_path) {
                     Ok(meta) => modified_nanos(&meta) == entry.mtime && meta.len() == entry.source_size,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
                     Err(e) => {
-                        tracing::warn!(path = %entry.source, error = %e, "cannot inspect Lua source while pruning cache");
+                        tracing::warn!(
+                            path = %source_path.display(),
+                            error = %e,
+                            "cannot inspect Lua source while pruning cache"
+                        );
                         continue;
                     }
                 }
+            } else {
+                false
             }
         } else {
             false
@@ -742,19 +805,19 @@ mod tests {
         // yet whose Lua bytecode body fails to load in the VM.
         let bad_code = b"\x1bLua\x00corrupt-vm-bytecode-payload";
         let meta = std::fs::metadata(&source).unwrap();
-        let source_str = normalize_cache_path(&source);
+        let source_bytes = encode_cache_path(&normalize_cache_path(&source)).unwrap();
         let mut forged = format!(
             "{CACHE_MAGIC} {} {} {} {} 0 {} {} {:016x}\n",
             env!("CARGO_PKG_VERSION"),
             lua_version(),
             modified_nanos(&meta),
             meta.len(),
-            source_str.len(),
+            source_bytes.len(),
             bad_code.len(),
             fnv(bad_code),
         )
         .into_bytes();
-        forged.extend_from_slice(source_str.as_bytes());
+        forged.extend_from_slice(&source_bytes);
         forged.extend_from_slice(bad_code);
         std::fs::write(&cache, forged).unwrap();
 
@@ -919,8 +982,8 @@ mod tests {
         assert_eq!(luac_entries.len(), 1, "unnormalized and normalized paths must share one .luac file");
         let raw = std::fs::read(&luac_entries[0]).unwrap();
         let entry = parse_entry(&raw).expect("valid .luac header");
-        assert_eq!(entry.owner, normalize_cache_path(&sub));
-        assert_eq!(entry.source, normalize_cache_path(&source));
+        assert_eq!(entry.owner, encode_cache_path(&normalize_cache_path(&sub)).unwrap().as_slice());
+        assert_eq!(entry.source, encode_cache_path(&normalize_cache_path(&source)).unwrap().as_slice());
     }
 
     #[test]
@@ -993,8 +1056,8 @@ mod tests {
             assert!(cache.is_file());
             let meta = std::fs::metadata(&source).unwrap();
             let mtime = modified_nanos(&meta);
-            let source_str = normalize_cache_path(&source);
-            write_cache_entry(&cache, "", &source_str, mtime, meta.len(), b"not-valid-lua-bytecode");
+            let source_bytes = encode_cache_path(&normalize_cache_path(&source)).unwrap();
+            write_cache_entry(&cache, &[], &source_bytes, mtime, meta.len(), b"not-valid-lua-bytecode");
             let f = load_cached_chunk_at(&lua, None, &source, "@sample.lua", None, &cache_dir).unwrap();
             assert_eq!(f.call::<i64>(()).unwrap(), 42);
 
@@ -1017,5 +1080,100 @@ mod tests {
         std::fs::remove_file(&stale_src).unwrap();
         let pruned = loader_prune_at(&cache_dir);
         assert!(pruned >= 2, "expected corrupt and stale entries to be pruned, got {pruned}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_owner_and_source_paths_partition_cache_and_prune_losslessly() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = TestDir::new();
+        let cache_dir = dir.path().join("cache/luac");
+
+        let src_ff = dir.path().join(OsStr::from_bytes(b"mod_\xff.lua"));
+        let src_fe = dir.path().join(OsStr::from_bytes(b"mod_\xfe.lua"));
+        let src_rep = dir.path().join("mod_\u{FFFD}.lua");
+
+        let owner_ff = dir.path().join(OsStr::from_bytes(b"owner_\xff"));
+        let owner_fe = dir.path().join(OsStr::from_bytes(b"owner_\xfe"));
+        let owner_rep = dir.path().join("owner_\u{FFFD}");
+
+        // Lossless encoding and cache-key partitioning must hold across all Unix platforms,
+        // including filesystems such as macOS APFS that reject non-UTF-8 filenames with EILSEQ.
+        let enc_src_ff = encode_cache_path(&normalize_cache_path(&src_ff)).unwrap();
+        let enc_src_fe = encode_cache_path(&normalize_cache_path(&src_fe)).unwrap();
+        let enc_src_rep = encode_cache_path(&normalize_cache_path(&src_rep)).unwrap();
+        assert_ne!(enc_src_ff, enc_src_fe);
+        assert_ne!(enc_src_ff, enc_src_rep);
+        assert_ne!(enc_src_fe, enc_src_rep);
+        assert_eq!(decode_cache_path(&enc_src_ff), Some(normalize_cache_path(&src_ff)));
+
+        let enc_own_ff = encode_cache_path(&normalize_cache_path(&owner_ff)).unwrap();
+        let enc_own_fe = encode_cache_path(&normalize_cache_path(&owner_fe)).unwrap();
+        let enc_own_rep = encode_cache_path(&normalize_cache_path(&owner_rep)).unwrap();
+        assert_ne!(enc_own_ff, enc_own_fe);
+        assert_ne!(enc_own_ff, enc_own_rep);
+        assert_ne!(enc_own_fe, enc_own_rep);
+        assert_eq!(decode_cache_path(&enc_own_ff), Some(normalize_cache_path(&owner_ff)));
+
+        assert_ne!(cache_path_for(&cache_dir, &[], &enc_src_ff), cache_path_for(&cache_dir, &[], &enc_src_fe));
+        assert_ne!(cache_path_for(&cache_dir, &[], &enc_src_ff), cache_path_for(&cache_dir, &[], &enc_src_rep));
+        assert_ne!(
+            cache_path_for(&cache_dir, &enc_own_ff, &enc_src_ff),
+            cache_path_for(&cache_dir, &enc_own_fe, &enc_src_ff)
+        );
+
+        match std::fs::write(&src_ff, "return 101\n") {
+            Ok(()) => {
+                let t = SystemTime::now() - Duration::from_secs(10);
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&src_ff)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(t))
+                    .unwrap();
+                write_settled(&src_fe, "return 202\n");
+            }
+            // macOS APFS rejects non-UTF-8 filenames in VFS (EILSEQ = 92).
+            #[cfg(target_os = "macos")]
+            Err(err) if err.raw_os_error() == Some(92) => return,
+            Err(err) => panic!("failed to write non-UTF-8 test source {}: {err}", src_ff.display()),
+        }
+
+        std::fs::create_dir_all(&owner_ff).unwrap();
+        std::fs::create_dir_all(&owner_fe).unwrap();
+
+        let lua = Lua::new();
+        // Distinct non-UTF-8 source paths must not conflate under U+FFFD.
+        let f_src_ff = load_cached_chunk_at(&lua, None, &src_ff, "@ff.lua", None, &cache_dir).unwrap();
+        assert_eq!(f_src_ff.call::<i64>(()).unwrap(), 101);
+        let f_src_fe = load_cached_chunk_at(&lua, None, &src_fe, "@fe.lua", None, &cache_dir).unwrap();
+        assert_eq!(f_src_fe.call::<i64>(()).unwrap(), 202);
+
+        // Distinct non-UTF-8 owner paths for the same source must not share a cache entry.
+        let shared = dir.path().join("shared_nonutf8_owner.lua");
+        write_settled(&shared, "return 303\n");
+        let f_own_ff = load_cached_chunk_at(&lua, Some(&owner_ff), &shared, "@own_ff.lua", None, &cache_dir).unwrap();
+        let f_own_fe = load_cached_chunk_at(&lua, Some(&owner_fe), &shared, "@own_fe.lua", None, &cache_dir).unwrap();
+        assert_ne!(
+            f_own_ff.info().source.as_deref(),
+            f_own_fe.info().source.as_deref(),
+            "distinct non-UTF-8 owners must not collide in bytecode cache"
+        );
+
+        let luac_count = std::fs::read_dir(&cache_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "luac"))
+            .count();
+        assert_eq!(luac_count, 4, "all 4 distinct non-UTF-8 entries must be cached separately");
+
+        // Prune keeps live non-UTF-8 entries and removes only missing ones.
+        assert_eq!(loader_prune_at(&cache_dir), 0);
+        std::fs::remove_file(&src_ff).unwrap();
+        assert_eq!(loader_prune_at(&cache_dir), 1);
+        assert_eq!(loader_reset_at(&cache_dir, Some(&src_fe)), 1);
+        assert_eq!(loader_reset_at(&cache_dir, Some(&shared)), 2);
     }
 }

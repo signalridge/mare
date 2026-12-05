@@ -7,23 +7,39 @@ mare.state = {}
 --- The whole state (`{}` when missing); nil + error when the file is corrupt.
 ---@return table|nil state, string|nil err
 function mare.state.read() end
+--- Non-blocking counterpart to `mare.state.read()` for yieldable coroutines.
+---@async
+---@return table|nil state, string|nil err
+function mare.state.read_async() end
 --- `fn(state)` edits the table in place or returns a replacement; must not yield. Existing JSON
 --- nulls are passed as `mare.json.null` so unchanged values survive an update.
 ---@param fn fun(state: table): table|nil
 ---@return table
 function mare.state.update(fn) end
+--- Non-blocking counterpart to `mare.state.update(fn)`: performs disk I/O off the reactor with
+--- optimistic CAS retries under the file lock, so `fn(state)` must not yield and may be re-run
+--- if another writer updates `state.json` concurrently.
+---@async
+---@param fn fun(state: table): table|nil
+---@return table
+function mare.state.update_async(fn) end
 --- Set (nil removes) one key.
 ---@param key string
 ---@param value any
 function mare.state.set(key, value) end
+--- Non-blocking counterpart to `mare.state.set(key, value)` for yieldable coroutines.
+---@async
+---@param key string
+---@param value any
+function mare.state.set_async(key, value) end
 
----@class mare.StateSnapshot
+---@class (exact) mare.StateSnapshot
 ---@field namespace string
 ---@field revision integer safe monotonic CAS token; zero only when no envelope exists
 ---@field exists boolean false for absent/deleted data, including a retained revision tombstone
 ---@field value any strict JSON; absent/deleted value is mare.json.null, present JSON null stays distinct
 ---@alias mare.StateErrorCode "invalid_request"|"invalid_namespace"|"invalid_value"|"read_only"|"denied"|"cancelled"|"lock_timeout"|"corrupt"|"unsupported_version"|"revision_exhausted"|"io"|"unknown_state"
----@class mare.StateFailure
+---@class (exact) mare.StateFailure
 ---@field code mare.StateErrorCode
 ---@field message string
 ---@alias mare.StateReadResult {status: "ok", snapshot: mare.StateSnapshot}|{status: "rejected", error: mare.StateFailure}

@@ -58,7 +58,7 @@ async fn a_service_created_after_an_await_in_spawn_belongs_to_its_plugin() {
 
 /// Tasks that return, raise or are aborted all leave no effect behind; a task that returns is not
 /// aborted by its own cleanup, and its values (nil in the middle included) come back whole.
-const TASKS: &str = r#"return { name = "tasks", inject = { "task" }, apply = function(ctx)
+const TASKS: &str = r#"return { name = "native_tasks_probe", inject = { "task" }, apply = function(ctx)
   mare._ctx = ctx
   mare._effects = function() return #ctx.fiber._disposables:values() end
   mare._stuck = ctx:spawn(function() mare.task.sleep(60000) end)
@@ -71,7 +71,7 @@ type Outcome = (i64, Option<i64>, Option<i64>, Option<i64>, i64, i64, i64, i64);
 async fn a_task_ends_cleanly_however_it_ends() {
     local(async {
         let env = TestEnv::new().await;
-        write_plugin(&env, "tasks", TASKS);
+        write_plugin(&env, "native_tasks_probe", TASKS);
         let h = host(&env).await;
         // a raising task starts after build(), whose startup must report no plugin problem
         let (n, a, b, c, returned, raised, aborted, base): Outcome = eval(
@@ -105,7 +105,7 @@ async fn a_task_ends_cleanly_however_it_ends() {
 async fn a_task_aborted_before_it_ran_leaves_no_effect() {
     local(async {
         let env = TestEnv::new().await;
-        write_plugin(&env, "tasks", TASKS);
+        write_plugin(&env, "native_tasks_probe", TASKS);
         let h = host(&env).await;
         let (base, after, first, second): (i64, i64, Option<i64>, Option<i64>) = eval(
             &h,

@@ -227,6 +227,48 @@ pub fn list_rows(
     (rows, Scroll { top: start, visible: height, total: items.len() })
 }
 
+fn rgb_luminance(r: u8, g: u8, b: u8) -> f64 {
+    let ch = |v: u8| {
+        let x = f64::from(v) / 255.0;
+        if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+}
+
+fn rgb_contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let (la, lb) = (rgb_luminance(a.0, a.1, a.2), rgb_luminance(b.0, b.1, b.2));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn ensure_contrast_rgb(fg: Color, bg: Color, floor: f64) -> Color {
+    let (Color::Rgb(fr, fg_c, fb), Color::Rgb(br, bg_c, bb)) = (fg, bg) else {
+        return fg;
+    };
+    if rgb_contrast((fr, fg_c, fb), (br, bg_c, bb)) >= floor {
+        return fg;
+    }
+    let target = if rgb_luminance(br, bg_c, bb) < 0.2 { (255u8, 255u8, 255u8) } else { (0u8, 0u8, 0u8) };
+    let mix = |t: f64| {
+        (
+            (f64::from(fr) + (f64::from(target.0) - f64::from(fr)) * t).round().clamp(0.0, 255.0) as u8,
+            (f64::from(fg_c) + (f64::from(target.1) - f64::from(fg_c)) * t).round().clamp(0.0, 255.0) as u8,
+            (f64::from(fb) + (f64::from(target.2) - f64::from(fb)) * t).round().clamp(0.0, 255.0) as u8,
+        )
+    };
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..16 {
+        let mid = (lo + hi) * 0.5;
+        if rgb_contrast(mix(mid), (br, bg_c, bb)) >= floor {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let (r, g, b) = mix(hi);
+    Color::Rgb(r, g, b)
+}
+
 /// One list row, truncated to `width`; a selected one gets `MareSelection` when focused,
 /// `MareSelectionInactive` otherwise.
 pub fn list_row(it: &Line, selected: bool, focused: bool, width: usize, theme: &Theme) -> Line {
@@ -237,6 +279,13 @@ pub fn list_row(it: &Line, selected: bool, focused: bool, width: usize, theme: &
             for s in &mut l.spans {
                 if s.style.bg.is_none() {
                     s.style.bg = st.bg;
+                }
+                if s.style.fg.is_none() {
+                    s.style.fg = st.fg;
+                }
+                s.style.dim = false;
+                if let (Some(fg), Some(bg)) = (s.style.fg, s.style.bg) {
+                    s.style.fg = Some(ensure_contrast_rgb(fg, bg, 4.5));
                 }
                 if st.bold {
                     s.style.bold = true;
@@ -341,11 +390,23 @@ pub fn split(left: Vec<Line>, right: Vec<Line>, gap: usize) -> Vec<Line> {
     out
 }
 
-/// The character positions of `text` that `pattern` matches (fuzzy, smart case), sorted; None
+/// Build a [`nucleo_matcher::Utf32Str`] indexed by extended grapheme clusters so filtering and
+/// highlight indices stay aligned even when ASCII bases carry combining marks (e.g. `e\u{0301}x`).
+pub fn fuzzy_utf32<'a>(text: &'a str, buf: &'a mut Vec<char>) -> nucleo_matcher::Utf32Str<'a> {
+    buf.clear();
+    if text.is_ascii() {
+        nucleo_matcher::Utf32Str::Ascii(text.as_bytes())
+    } else {
+        buf.extend(nucleo_matcher::chars::graphemes(text));
+        nucleo_matcher::Utf32Str::Unicode(buf)
+    }
+}
+
+/// The grapheme positions of `text` that `pattern` matches (fuzzy, smart case), sorted; None
 /// when it doesn't match.
 fn match_indices(text: &str, pattern: &str) -> Option<Vec<u32>> {
     use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-    use nucleo_matcher::{Config, Matcher, Utf32Str};
+    use nucleo_matcher::{Config, Matcher};
     // one matcher per thread, reused: `Matcher::new` allocates its scoring matrices, and a
     // popup highlights every visible row on every frame
     thread_local! {
@@ -354,7 +415,8 @@ fn match_indices(text: &str, pattern: &str) -> Option<Vec<u32>> {
     let pat = Pattern::parse(pattern, CaseMatching::Smart, Normalization::Smart);
     let mut buf = Vec::new();
     let mut idx: Vec<u32> = Vec::new();
-    let found = MATCHER.with(|m| pat.indices(Utf32Str::new(text, &mut buf), &mut m.borrow_mut(), &mut idx).is_some());
+    let hay = fuzzy_utf32(text, &mut buf);
+    let found = MATCHER.with(|m| pat.indices(hay, &mut m.borrow_mut(), &mut idx).is_some());
     if !found {
         return None;
     }
@@ -363,7 +425,30 @@ fn match_indices(text: &str, pattern: &str) -> Option<Vec<u32>> {
     Some(idx)
 }
 
-/// Highlight the characters of `text` matched by `pattern` (fuzzy, smart case) with `hl`.
+/// Map sorted grapheme indices from `match_indices` to coalesced UTF-8 byte ranges in `text`.
+fn grapheme_byte_ranges(text: &str, idx: &[u32]) -> Vec<std::ops::Range<usize>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(idx.len());
+    let mut next = 0usize;
+    for (gi, (byte_start, g)) in text.grapheme_indices(true).enumerate() {
+        while next < idx.len() && (idx[next] as usize) < gi {
+            next += 1;
+        }
+        if next < idx.len() && idx[next] as usize == gi {
+            let byte_end = byte_start + g.len();
+            if let Some(last) = ranges.last_mut()
+                && last.end == byte_start
+            {
+                last.end = byte_end;
+            } else {
+                ranges.push(byte_start..byte_end);
+            }
+        }
+    }
+    ranges
+}
+
+/// Highlight the graphemes of `text` matched by `pattern` (fuzzy, smart case) with `hl`.
 pub fn highlight_matches(text: &str, pattern: &str, base: Style, hl: Style) -> Vec<Span> {
     if pattern.trim().is_empty() {
         return vec![Span::styled(text, base)];
@@ -371,49 +456,21 @@ pub fn highlight_matches(text: &str, pattern: &str, base: Style, hl: Style) -> V
     let Some(idx) = match_indices(text, pattern) else {
         return vec![Span::styled(text, base)];
     };
-    let mut out: Vec<Span> = vec![];
-    let mut cur = String::new();
-    let mut cur_hl = false;
-    for (i, ch) in text.chars().enumerate() {
-        let h = idx.binary_search(&(i as u32)).is_ok();
-        if h != cur_hl && !cur.is_empty() {
-            out.push(Span::styled(std::mem::take(&mut cur), if cur_hl { hl } else { base }));
-        }
-        cur_hl = h;
-        cur.push(ch);
-    }
-    if !cur.is_empty() {
-        out.push(Span::styled(cur, if cur_hl { hl } else { base }));
-    }
-    out
+    let ranges = grapheme_byte_ranges(text, &idx);
+    let out = highlight_byte_ranges(&Line::styled(text, base), &ranges, hl);
+    if out.spans.is_empty() { vec![Span::styled(text, base)] } else { out.spans }
 }
 
 /// [`highlight_matches`] on an already styled line (a multi-line select item's row): matched
-/// characters take `hl`, the rest keep their style.
+/// graphemes take `hl`, the rest keep their style (even when a grapheme spans styled segments).
 pub fn highlight_line(line: &Line, pattern: &str, hl: Style) -> Line {
     if pattern.trim().is_empty() {
         return line.clone();
     }
-    let Some(idx) = match_indices(&line.plain(), pattern) else { return line.clone() };
-    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
-    let mut i = 0u32;
-    for span in &line.spans {
-        let mut cur = String::new();
-        let mut cur_hl = false;
-        for ch in span.text.chars() {
-            let h = idx.binary_search(&i).is_ok();
-            if h != cur_hl && !cur.is_empty() {
-                out.push(Span::styled(std::mem::take(&mut cur), if cur_hl { hl } else { span.style }));
-            }
-            cur_hl = h;
-            cur.push(ch);
-            i += 1;
-        }
-        if !cur.is_empty() {
-            out.push(Span::styled(cur, if cur_hl { hl } else { span.style }));
-        }
-    }
-    out
+    let plain = line.plain();
+    let Some(idx) = match_indices(&plain, pattern) else { return line.clone() };
+    let ranges = grapheme_byte_ranges(&plain, &idx);
+    highlight_byte_ranges(line, &ranges, hl)
 }
 
 #[cfg(test)]
@@ -586,5 +643,81 @@ mod tests {
         assert_eq!(row.spans[0].style.bg, Some(bg), "inactive selection should apply theme bg");
         assert!(row.spans[0].style.italic, "inactive selection should apply theme italic");
         assert!(!row.spans[0].style.bold, "inactive selection should not hardcode bold when theme omits it");
+    }
+
+    #[test]
+    fn repro_291_highlight_matches_at_grapheme_boundaries() {
+        let base = Style::new();
+        let hl = Style::new().bold();
+        let spans = highlight_matches("e\u{0301}x", "x", base, hl);
+        let matched: String = spans.iter().filter(|s| s.style.bold).map(|s| s.text.as_str()).collect();
+        assert_eq!(matched, "x", "decomposed accent shifted highlight: {spans:?}");
+
+        let accent_spans = highlight_matches("e\u{0301}x", "e", base, hl);
+        let accent_matched: String = accent_spans.iter().filter(|s| s.style.bold).map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            accent_matched, "e\u{0301}",
+            "matching decomposed base must highlight full grapheme: {accent_spans:?}"
+        );
+
+        let zwj = highlight_matches("👩\u{200d}💻x", "x", base, hl);
+        let zwj_matched: String = zwj.iter().filter(|s| s.style.bold).map(|s| s.text.as_str()).collect();
+        assert_eq!(zwj_matched, "x", "ZWJ emoji shifted highlight: {zwj:?}");
+
+        let split = Line::new(vec![Span::styled("e", Style::new().italic()), Span::styled("\u{0301}x", base)]);
+        let hl_line = highlight_line(&split, "x", hl);
+        let line_matched: String = hl_line.spans.iter().filter(|s| s.style.bold).map(|s| s.text.as_str()).collect();
+        assert_eq!(line_matched, "x", "highlight_line shifted across split grapheme: {:?}", hl_line.spans);
+        assert!(hl_line.spans[0].style.italic && !hl_line.spans[0].style.bold);
+
+        // Grapheme spanning two styled segments: both segments of "👩\u{200d}💻" are highlighted while "x" keeps base style.
+        let split_zwj = Line::new(vec![Span::styled("👩", Style::new().italic()), Span::styled("\u{200d}💻x", base)]);
+        let hl_zwj = highlight_line(&split_zwj, "👩", hl);
+        let zwj_hl_text: String = hl_zwj.spans.iter().filter(|s| s.style.bold).map(|s| s.text.as_str()).collect();
+        assert_eq!(zwj_hl_text, "👩\u{200d}💻", "{:?}", hl_zwj.spans);
+        assert_eq!(hl_zwj.spans.last().unwrap().text, "x");
+        assert!(!hl_zwj.spans.last().unwrap().style.bold);
+    }
+
+    #[test]
+    fn selected_focused_row_lifts_low_contrast_dim_and_subtle_foregrounds() {
+        fn luminance(c: Color) -> f64 {
+            let Color::Rgb(r, g, b) = c else { return 0.0 };
+            let ch = |v: u8| {
+                let x = f64::from(v) / 255.0;
+                if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+        }
+        fn contrast(a: Color, b: Color) -> f64 {
+            let (la, lb) = (luminance(a), luminance(b));
+            let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+            (hi + 0.05) / (lo + 0.05)
+        }
+
+        // Exact palette from theme-default (dark & light) for `/resume` row 2 (`time · id`).
+        for (sel_bg, dim_fg, subtle_fg) in [
+            (Color::Rgb(0x3f, 0x40, 0x62), Color::Rgb(0x8f, 0x91, 0xb1), Color::Rgb(0x70, 0x73, 0x88)),
+            (Color::Rgb(0xbb, 0xbd, 0xea), Color::Rgb(0x65, 0x68, 0x79), Color::Rgb(0x82, 0x84, 0x93)),
+        ] {
+            let mut theme = Theme::default();
+            theme.set_style("MareSelection", Style::new().bg(sel_bg));
+            let row = Line::new(vec![
+                Span::styled("  5m ago", Style::new().fg(dim_fg).dim()),
+                Span::styled(" · ", Style::new().fg(subtle_fg)),
+                Span::styled("abcd1234", Style::new().fg(dim_fg)),
+            ]);
+            let out = list_row(&row, true, true, 40, &theme);
+            for span in &out.spans {
+                assert!(!span.style.dim, "selected focused span must not keep dim attribute: {span:?}");
+                if let Some(fg) = span.style.fg {
+                    let ratio = contrast(fg, sel_bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "selected row fg {fg:?} on {sel_bg:?} has too low contrast ({ratio:.2}): {out:?}"
+                    );
+                }
+            }
+        }
     }
 }

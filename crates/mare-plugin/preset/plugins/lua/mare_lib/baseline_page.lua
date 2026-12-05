@@ -26,16 +26,16 @@ return function(list, count, cursor, max_bytes, limit)
 	local start_idx = 1
 	if cursor ~= nil then
 		local n = tonumber(cursor)
-		if not n or n < 1 or math.floor(n) ~= n then
-			require("mare_lib").fail("invalid_arguments", "invalid baseline cursor")
+		if type(n) ~= "number" or n < 1 or math.floor(n) ~= n then
+			return require("mare_lib").fail("invalid_arguments", "invalid baseline cursor")
 		end
 		start_idx = math.floor(n)
 	end
 	local max_items = nil
 	if limit ~= nil then
 		local n = tonumber(limit)
-		if not n or n < 1 or math.floor(n) ~= n then
-			require("mare_lib").fail("invalid_arguments", "limit must be an integer >= 1")
+		if type(n) ~= "number" or n < 1 or math.floor(n) ~= n then
+			return require("mare_lib").fail("invalid_arguments", "limit must be an integer >= 1")
 		end
 		max_items = math.floor(n)
 	end

@@ -13,19 +13,24 @@ mare --json "Run the tests and fix any failures"
 This is what a run that never starts looks like. A bad argument still ends with a `settled` record, so a reader always gets an outcome:
 
 ```json
-{"type":"session","data":{"protocol_version":"3.1","cwd":"/work/app"}}
+{"type":"session","data":{"protocol_version":"3.2","cwd":"/work/app"}}
 {"type":"turn.failed","data":{"error":{"code":"invalid_arguments","message":"unexpected argument '--bogus' found"}}}
 {"type":"settled","data":{"text":"","error":{"code":"invalid_arguments","message":"unexpected argument '--bogus' found"},"exit_code":2,"reason":"usage"}}
 ```
 
 ## Records
 
-Each line has two keys:
+Every line carries a `type` and a `data` object, and emitted public event records include event-stream envelope metadata:
 
 | Key | Meaning |
 |---|---|
 | `type` | `session`, an event name, `lagged`, `dropped`, `turn.failed` or `settled`. |
 | `data` | The record payload, always an object. |
+| `session_id` | Session id on emitted event records when a session is bound. |
+| `session_epoch` | Session instance identifier on emitted event records. |
+| `seq` | Monotonic per-epoch event sequence number on emitted event records (`lagged.data.from_seq..to_seq` refers to this counter). |
+| `turn_id` | Turn id on emitted event records that belong to a turn. |
+| `ignorable` | `true` on delta and advisory event records when `--stream-deltas` is passed (omitted otherwise). |
 
 Readers should ignore keys they do not know. New fields are added without notice and do not change the meaning of existing ones.
 

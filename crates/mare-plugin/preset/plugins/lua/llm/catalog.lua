@@ -265,11 +265,6 @@ return function(D)
 			local entry = j.scopes[scope]
 			return type(entry) == "table" and type(entry.models) == "table" and entry or nil
 		end
-		if type(j.models) == "table" then
-			if j.scope == nil or j.scope == scope then
-				return j
-			end
-		end
 		return nil
 	end
 
@@ -363,8 +358,8 @@ return function(D)
 		return fallback_name or p.name
 	end
 
-	-- models.dev: local read order (disk cache -> bundled snapshot, adapted from magpie
-	-- catalog.go:678-700) answers offline and hydrates slim built-in seeds; disk reads stay
+	-- models.dev: local read order (disk cache -> bundled snapshot) answers offline and
+	-- hydrates slim built-in seeds; disk reads stay
 	-- off the apply() startup path and run lazily on hydration or catalogue refresh.
 	local mdev_path = catalog_dir .. "/models.dev.json"
 	local mdev_mem
@@ -452,9 +447,10 @@ return function(D)
 
 	local function models_dev(force, timeout_ms)
 		if cfg.models_dev == false then
-			return nil
+			return nil, false
 		end
 		local c = load_local_models_dev()
+		local fresh = false
 		local delta = c and (os.time() - (tonumber(c.fetched_at) or 0)) or nil
 		local age = (delta and delta >= 0) and (delta * 1000) or math.huge
 		local missing = has_missing_registered_provider(c)
@@ -501,6 +497,7 @@ return function(D)
 										dynamically_loaded_tools = e.dynamically_loaded_tools,
 										limit = e.limit,
 										input = type(e.modalities) == "table" and e.modalities.input or nil,
+										output = type(e.modalities) == "table" and e.modalities.output or nil,
 										cost = e.cost,
 									}
 									if type(e.tool_call) == "boolean" then
@@ -522,6 +519,7 @@ return function(D)
 					providers = trimmed,
 					absent_providers = next(absent) ~= nil and absent or nil,
 				}
+				fresh = true
 				if mare.mode ~= "child" then
 					pcall(mare.fs.write, mdev_path, mare.json.encode(c), { atomic = true, mode = 384 })
 				end
@@ -533,7 +531,7 @@ return function(D)
 			end
 		end
 		mdev_mem = c
-		return c
+		return c, fresh
 	end
 	--- fill what a listing didn't say from a models.dev entry (never overriding the listing)
 	local function enrich(p, l, e, src_map, md_prov, matched_id, is_provider_entry)
@@ -617,6 +615,21 @@ return function(D)
 				l.input = inp
 				mark("input")
 			end
+		end
+		if l.output == nil and type(e.output) == "table" then
+			local outp = {}
+			for _, x in ipairs(e.output) do
+				if type(x) == "string" and x ~= "" then
+					outp[#outp + 1] = x
+				end
+			end
+			if #outp > 0 then
+				l.output = outp
+				mark("output")
+			end
+		end
+		if l.model_type == nil and type(e.type) == "string" and e.type ~= "" then
+			l.model_type = e.type
 		end
 		if l.cost == nil and type(e.cost) == "table" then
 			l.cost = {
@@ -857,6 +870,10 @@ return function(D)
 					default_effort = type(entry.default_effort) == "string" and entry.default_effort or nil,
 					edit_tool = type(entry.edit_tool) == "string" and entry.edit_tool or nil,
 					input = type(entry.input) == "table" and entry.input or nil,
+					output = type(entry.output) == "table" and entry.output or nil,
+					model_type = (type(entry.model_type) == "string" and entry.model_type ~= "" and entry.model_type)
+						or (type(entry.type) == "string" and entry.type ~= "" and entry.type)
+						or nil,
 					cost = type(entry.cost) == "table" and entry.cost or nil,
 					-- models.dev's wire protocol for the model (llm/routes layer 4)
 					protocol = type(entry.protocol) == "string" and entry.protocol or nil,
@@ -1110,6 +1127,8 @@ return function(D)
 		return list, snapshot
 	end
 
+	local rehydrate_static_from_models_dev
+
 	-- model catalogue refresh: in the background after ui/ready (never on the startup path),
 	-- for providers whose cache is older than catalog_refresh_ms; a failure keeps what's there
 	function llm.refresh_models(_, _, name, opts)
@@ -1143,7 +1162,12 @@ return function(D)
 		if not scope or not same_refresh_state(name, p, gen, scope) then
 			return 0
 		end
-		local md = (opts and opts._models_dev) or models_dev(opts and opts.force and not deadline, remaining_ms())
+		local md, md_fresh
+		if opts and opts._models_dev ~= nil then
+			md, md_fresh = opts._models_dev, opts._models_dev_fresh == true
+		else
+			md, md_fresh = models_dev(opts and opts.force and not deadline, remaining_ms())
+		end
 		if not same_refresh_state(name, p, gen, scope) then
 			return 0
 		end
@@ -1173,14 +1197,65 @@ return function(D)
 			end
 			pending_catalog[name] = nil
 			active_scopes[name] = scope
+			local static_md_changed = p._builtin_seeds ~= false
+					and type(md) == "table"
+					and rehydrate_static_from_models_dev(name, p, md, not md_fresh)
+				or false
 			local added, removed, changed = add_listed(p, list, true, md)
-			if added > 0 or removed > 0 or changed > 0 then
+			if static_md_changed or added > 0 or removed > 0 or changed > 0 then
 				hydrated_gen[name] = (hydrated_gen[name] or 0) + 1
 				ctx.bus:emit("llm/providers-changed")
 			end
 			return added
 		end)
 	end
+	local function is_loopback_url(url)
+		if type(url) ~= "string" then
+			return false
+		end
+		local host = url:match("^https?://%[([^%]]+)%]") or url:match("^https?://([^/:?#]+)")
+		if type(host) ~= "string" then
+			return false
+		end
+		host = host:lower()
+		return host == "localhost" or host == "127.0.0.1" or host == "::1" or host:match("%.localhost$") ~= nil
+	end
+	local function is_offline_local_probe(prov, err_msg)
+		if type(prov) ~= "table" or not prov.no_key then
+			return false
+		end
+		local url
+		if type(prov.warm_url) == "function" then
+			local wok, u = pcall(prov.warm_url)
+			if wok and type(u) == "string" then
+				url = u
+			end
+		end
+		if not url and type(prov.catalog_target) == "function" then
+			local tok, t = pcall(prov.catalog_target)
+			if tok and type(t) == "table" and type(t.url) == "string" then
+				url = t.url
+			end
+		end
+		if not url and type(prov.catalog) == "function" then
+			local cok, desc = pcall(prov.catalog, false)
+			if cok and type(desc) == "table" and type(desc.url) == "string" then
+				url = desc.url
+			end
+		end
+		if not is_loopback_url(url) then
+			return false
+		end
+		local lc = type(err_msg) == "string" and err_msg:lower() or ""
+		return lc:find("connection refused", 1, true) ~= nil
+			or lc:find("tcp connect error", 1, true) ~= nil
+			or lc:find("failed to connect", 1, true) ~= nil
+			or lc:find("error sending request for url", 1, true) ~= nil
+			or lc:find("os error 111", 1, true) ~= nil
+			or lc:find("os error 61", 1, true) ~= nil
+			or lc:find("os error 10061", 1, true) ~= nil
+	end
+
 	--- refresh_catalog{ name?, min_age_ms?, force?, configured?, on_open? } -> { [provider] = added | err }:
 	--- the lists older than min_age_ms (default catalog_refresh_ms); `configured` only the
 	--- providers with credentials (a listing needs them). Refresh points: after
@@ -1197,11 +1272,11 @@ return function(D)
 			or (opts.on_open and cfg.catalog_open_refresh_ms)
 			or cfg.catalog_refresh_ms
 			or 0
-		local forced_mdev
+		local forced_mdev, forced_mdev_fresh
 		if opts.force and not opts.timeout_ms then
-			local ok_md, md_val = pcall(models_dev, true) -- once for all providers
+			local ok_md, md_val, fresh = pcall(models_dev, true) -- once for all providers
 			if ok_md then
-				forced_mdev = md_val
+				forced_mdev, forced_mdev_fresh = md_val, fresh
 			end
 		end
 		for name, p in pairs(providers) do
@@ -1220,12 +1295,18 @@ return function(D)
 			if wanted and age >= min_age then
 				local r_opts
 				if forced_mdev or opts.timeout_ms then
-					r_opts = { _models_dev = forced_mdev, timeout_ms = opts.timeout_ms }
+					r_opts = {
+						_models_dev = forced_mdev,
+						_models_dev_fresh = forced_mdev_fresh,
+						timeout_ms = opts.timeout_ms,
+					}
 				end
 				local ok, res = pcall(llm.refresh_models, llm, caller, name, r_opts)
-				out[name] = ok and res or tostring(res)
+				local clean = not ok and (lib.clean_error(res):gsub("%s*[\r\n]+%s*", " ")) or nil
+				out[name] = ok and res or clean
 				if not ok then
-					mare.log("info", ("model catalogue %s: %s"):format(name, tostring(res)))
+					local level = is_offline_local_probe(p, clean) and "debug" or "info"
+					mare.log(level, ("model catalogue %s: %s"):format(name, clean))
 				end
 			end
 		end
@@ -1271,22 +1352,29 @@ return function(D)
 		return m, src
 	end
 
-	local function rehydrate_static_from_disk_models_dev(pname, cur_p)
-		if not cur_p or cur_p._builtin_seeds == false then
+	rehydrate_static_from_models_dev = function(pname, cur_p, md_table, require_match)
+		if not cur_p then
 			return false
 		end
-		local pid = models_dev_id(cur_p)
-		if not pid then
+		if
+			require_match
+			and (cur_p._builtin_seeds == false or type(md_table) ~= "table" or type(md_table.providers) ~= "table")
+		then
 			return false
 		end
-		local md_disk = load_disk_models_dev()
-		if type(md_disk) ~= "table" or type(md_disk.providers) ~= "table" then
+		local pid = models_dev_id(cur_p, pname)
+		if require_match and not pid then
 			return false
 		end
 		local changed = false
 		for ref, raw_seed in pairs(raw_seeds) do
-			if raw_seed.provider == pname and mdev().lookup(md_disk, pid, raw_seed.id) ~= nil then
-				local rebuilt, src = build_static_model(ref, raw_seed, cur_p, md_disk)
+			if
+				raw_seed.provider == pname and (not require_match or mdev().lookup(md_table, pid, raw_seed.id) ~= nil)
+			then
+				local rebuilt, src = build_static_model(ref, raw_seed, cur_p, md_table)
+				if model_changed(static_models[ref], rebuilt) then
+					changed = true
+				end
 				static_models[ref] = rebuilt
 				local cur_m = models[ref]
 				if cur_m and not cur_m.listed then
@@ -1299,6 +1387,14 @@ return function(D)
 			end
 		end
 		return changed
+	end
+
+	local function rehydrate_static_from_disk_models_dev(pname, cur_p)
+		if not cur_p or cur_p._builtin_seeds == false or not models_dev_id(cur_p) then
+			return false
+		end
+		local md_disk = load_disk_models_dev()
+		return rehydrate_static_from_models_dev(pname, cur_p, md_disk, true)
 	end
 
 	local function hydrate_one(pname)
@@ -1406,16 +1502,7 @@ return function(D)
 		for _, pname in ipairs(targets) do
 			local p = providers[pname]
 			if p then
-				for ref, raw_seed in pairs(raw_seeds) do
-					if raw_seed.provider == pname then
-						local built, src = build_static_model(ref, raw_seed, p, md)
-						static_models[ref] = built
-						local cur = models[ref]
-						if cur and not cur.listed then
-							models[ref] = apply_overrides(clone_model(built), src)
-						end
-					end
-				end
+				rehydrate_static_from_models_dev(pname, p, md, false)
 			end
 		end
 	end
@@ -1470,7 +1557,7 @@ return function(D)
 
 	--- Resolve an explicit `provider/id` reference from the local models.dev catalog (disk cache
 	--- or bundled snapshot) when no live `/models` listing has replaced the provider's seeds.
-	--- Adapted from magpie (`internal/catalog/catalog.go:1433-1488`): keeps `/model` focused on
+	--- Keeps `/model` focused on
 	--- flagship seeds while allowing explicit refs and resumed sessions to resolve any known model.
 	local function resolve_from_models_dev(prov, id)
 		ensure_static_enriched(prov)
@@ -1487,7 +1574,7 @@ return function(D)
 		end
 		local md = D.startup_done and load_local_models_dev() or (mdev_mem or load_bundled_models_dev())
 		local pm = md and md.providers and md.providers[pid] or nil
-		-- Exact provider/id lookup only (pi model-resolver.ts:179-188, opencode model-resolver.ts:536).
+		-- Exact provider/id lookup only.
 		local entry = type(pm) == "table" and pm[id] or nil
 		if type(entry) ~= "table" then
 			return nil
@@ -1571,5 +1658,6 @@ return function(D)
 				end
 			end
 		end,
+		is_offline_local_probe = is_offline_local_probe,
 	}
 end

@@ -57,8 +57,8 @@ fn rpc_login_without_a_ui_or_key_is_refused_with_needs_ui() {
     client.shutdown_and_wait();
 }
 
-/// An empty OPENAI_API_KEY is unset (api_key ignores it too; Codex login/src/auth/manager.rs:1053-1057
-/// drops empty values): openai is not configured and a key-less login needs a UI.
+/// An empty OPENAI_API_KEY is unset (api_key ignores empty values): openai is not configured and
+/// a key-less login needs a UI.
 #[test]
 fn rpc_empty_openai_api_key_is_not_configured_and_login_needs_ui() {
     let root = tempfile::tempdir().unwrap();

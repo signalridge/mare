@@ -1145,6 +1145,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn set_trust_revokes_session_attached_during_persistence() {
+        let _home = HomeGuard::enter();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let d1 = TempDir::new("mare-ws-race-test");
+                let trusted_opts = || {
+                    let mut o = opts(d1.path().to_path_buf(), true);
+                    o.no_user_plugins = false;
+                    o.project_trusted = true;
+                    o
+                };
+                let h1 = Host::new(trusted_opts()).await.unwrap();
+                let h2 = Host::new(trusted_opts()).await.unwrap();
+                assert!(h1.workspace.is_trusted() && h2.workspace.is_trusted());
+
+                let reg = std::rc::Rc::new(crate::WorkspaceRegistry::new());
+                let ws_id = h1.workspace.id().clone();
+                assert_eq!(reg.attach("s1", &h1), None);
+
+                let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+                let release = std::sync::Arc::new(tokio::sync::Notify::new());
+                let task = tokio::task::spawn_local({
+                    let reg = std::rc::Rc::clone(&reg);
+                    let ws_id = ws_id.clone();
+                    let entered = std::sync::Arc::clone(&entered);
+                    let release = std::sync::Arc::clone(&release);
+                    async move {
+                        reg.set_trust_with_persist(&ws_id, false, true, move |_, _| async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            Ok(())
+                        })
+                        .await
+                    }
+                });
+
+                entered.notified().await;
+                assert_eq!(
+                    reg.trusted_override(&ws_id),
+                    None,
+                    "trusted_override must not be published before persistence completes"
+                );
+                assert_eq!(reg.attach("s2", &h2), None);
+                release.notify_one();
+
+                assert!(task.await.unwrap().unwrap());
+                assert_eq!(reg.trusted_override(&ws_id), Some(false));
+                assert!(!h1.workspace.is_trusted(), "s1 trust must be revoked");
+                assert!(
+                    !h2.workspace.is_trusted(),
+                    "session attached while set_trust persistence was in flight must have trust revoked"
+                );
+
+                h1.shutdown().await;
+                h2.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn sync_declarative_assets_deduplicates_worktree_status_in_shared_repo() {
+        let _home = HomeGuard::enter();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = TempDir::new("mare-sync-dedup");
+                let git = |args: &[&str]| {
+                    let st = std::process::Command::new("git").current_dir(dir.path()).args(args).output().unwrap();
+                    assert!(st.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&st.stderr));
+                };
+                git(&["init", "-b", "main"]);
+                git(&["config", "user.email", "test@example.com"]);
+                git(&["config", "user.name", "Test"]);
+
+                for name in ["alpha", "beta", "gamma"] {
+                    let pdir = dir.path().join(".mare/plugins").join(name);
+                    let web = pdir.join("dist");
+                    std::fs::create_dir_all(&web).unwrap();
+                    std::fs::write(web.join("index.html"), format!("<h1>{name}</h1>")).unwrap();
+                    std::fs::write(
+                        pdir.join("init.lua"),
+                        format!(r#"return {{ name = "{name}", web = {{ dir = "dist" }}, apply = function() end }}"#),
+                    )
+                    .unwrap();
+                }
+                git(&["add", "."]);
+                git(&["commit", "-m", "init"]);
+
+                let mut o = opts(dir.path().to_path_buf(), true);
+                o.no_user_plugins = false;
+                o.project_trusted = true;
+                let before_boot = mare_plugin_manager::worktree_status_call_count();
+                let host = Host::new(o).await.unwrap();
+                let boot_delta = mare_plugin_manager::worktree_status_call_count() - before_boot;
+                assert_eq!(
+                    boot_delta, 1,
+                    "startup + sync_web_assets must invoke git status only once for shared git repo, got {boot_delta}"
+                );
+                assert_eq!(host.web.assets_snapshot().len(), 3);
+
+                let before_sync = mare_plugin_manager::worktree_status_call_count();
+                host.sync_web_assets();
+                let sync_delta = mare_plugin_manager::worktree_status_call_count() - before_sync;
+                assert_eq!(
+                    sync_delta, 1,
+                    "direct sync_declarative_assets across 3 shared-repo plugins must invoke git status only once, got {sync_delta}"
+                );
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn shutdown_all_report_drains_closing_queue_concurrently_and_shares_in_flight_report() {
         tokio::task::LocalSet::new()
             .run_until(async {
@@ -1212,6 +1324,52 @@ mod tests {
 
                 let _ = r1_tx.send(());
                 let _ = r2_tx.send(());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_shutdown_waiter_preserves_shutdown_tracking_and_unconfirmed_report() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let d1 = TempDir::new("mare-mgr-test");
+                let mgr = HostManager::new();
+                let s1 = mgr.create_session(opts(d1.path().to_path_buf(), true)).await.unwrap();
+                let s1_id = s1.session_id.clone();
+
+                // Pin a blocking_scope task on s1 so host.shutdown_report() reports `stop_unconfirmed()`
+                // and cannot return until blocking_scope drains (or times out).
+                let (e_tx, e_rx) = tokio::sync::oneshot::channel();
+                let (r_tx, r_rx) = tokio::sync::oneshot::channel();
+                mare_binding::blocking::spawn(s1.host.lua(), move || {
+                    let _ = e_tx.send(());
+                    let _ = r_rx.blocking_recv();
+                })
+                .unwrap();
+                e_rx.await.unwrap();
+                drop(s1);
+
+                // Start waiter B concurrently, and start waiter A wrapped in a short timeout that cancels it
+                // while shutdown is actively in progress.
+                let mgr_a = std::rc::Rc::clone(&mgr);
+                let mgr_b = std::rc::Rc::clone(&mgr);
+                let waiter_b = tokio::task::spawn_local(async move { mgr_b.shutdown_all_report().await });
+                let timed =
+                    tokio::time::timeout(std::time::Duration::from_millis(25), mgr_a.shutdown_all_report()).await;
+                assert!(timed.is_err(), "first waiter must time out while host shutdown is still running");
+
+                // Concurrent waiter B and subsequent waiter must both receive the real aggregated shutdown
+                // report (never an empty default report or silently dropped tracking).
+                let rep = waiter_b.await.unwrap();
+                assert_eq!(rep.sessions.len(), 1, "concurrent waiter must preserve tracked session: {rep:?}");
+                assert_eq!(rep.sessions[0].session_id, s1_id);
+                assert!(rep.stop_unconfirmed(), "unconfirmed stop must be preserved: {rep:?}");
+                assert!(rep.sessions[0].report.unconfirmed_tasks.contains(&"blocking_scope"));
+
+                let rep_again = mgr.shutdown_all_report().await;
+                assert_eq!(rep_again, rep);
+
+                let _ = r_tx.send(());
             })
             .await;
     }

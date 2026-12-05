@@ -16,35 +16,32 @@ pub fn install(lua: &Lua, mare: &Table, cli_flags: Option<&J>) -> mlua::Result<(
     store.seed_cli_json(cli_flags);
 
     let t = lua.create_table()?;
-    t.set(
-        "register",
-        lua.create_function(|lua, (name, opts): (String, Table)| {
-            let ty_str: String = opts
-                .get("type")
-                .map_err(|_| rt_err(format!("mare.flags.register({name}): `opts.type` is required")))?;
-            let flag_type = FlagType::parse(&ty_str).map_err(rt_err)?;
-            let description: Option<String> = opts.get("description")?;
-            let default = match opts.get::<Value>("default")? {
-                Value::Nil => None,
-                v => Some(FlagValue::from_lua(v, flag_type).map_err(rt_err)?),
-            };
-            let layer = crate::config_origin::current_layer(lua);
-            let source = if layer == "runtime" { "runtime".to_string() } else { format!("config:{layer}") };
-            let spec = FlagSpec { name, flag_type, description, default, source: Some(source) };
-            if let Some(warn) = FlagStore::of(lua).register(spec).map_err(rt_err)? {
-                tracing::warn!("{warn}");
-            }
-            Ok(())
-        })?,
-    )?;
-    t.set(
-        "get",
-        lua.create_function(|lua, name: String| match FlagStore::of(lua).get(&name) {
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.flags", "register", |lua, (name, opts): (String, Table)| {
+        let ty_str: String =
+            opts.get("type").map_err(|_| rt_err(format!("mare.flags.register({name}): `opts.type` is required")))?;
+        let flag_type = FlagType::parse(&ty_str).map_err(rt_err)?;
+        let description: Option<String> = opts.get("description")?;
+        let default = match opts.get::<Value>("default")? {
+            Value::Nil => None,
+            v => Some(FlagValue::from_lua(v, flag_type).map_err(rt_err)?),
+        };
+        let layer = crate::config_origin::current_layer(lua);
+        let source = if layer == "runtime" { "runtime".to_string() } else { format!("config:{layer}") };
+        let spec = FlagSpec { name, flag_type, description, default, source: Some(source) };
+        if let Some(warn) = FlagStore::of(lua).register(spec).map_err(rt_err)? {
+            tracing::warn!("{warn}");
+        }
+        Ok(())
+    })?;
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.flags", "get", |lua, name: String| {
+        match FlagStore::of(lua).get(&name) {
             Some(v) => v.to_lua(lua),
             None => Ok(Value::Nil),
-        })?,
-    )?;
-    t.set("list", lua.create_function(|lua, ()| json_to_lua(lua, &FlagStore::of(lua).list_json()))?)?;
+        }
+    })?;
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.flags", "list", |lua, ()| {
+        json_to_lua(lua, &FlagStore::of(lua).list_json())
+    })?;
     mare.set("flags", t)
 }
 

@@ -41,6 +41,12 @@ local function file_node(cfg, f, only)
 			ui.Line({ ui.Span("  (no backup: too large, a link, or trimmed)"):hl("MareDim") }),
 		})
 	end
+	if f.unavailable then
+		return ui.Lines({
+			head,
+			ui.Line({ ui.Span("  (result unavailable: its backup was trimmed)"):hl("MareDim") }),
+		})
+	end
 	if collapsed(cfg, f, only) then
 		return ui.Lines({
 			head,
@@ -69,12 +75,16 @@ local function journal_turns(svc)
 end
 
 local function gather(scope)
+	local root, rerr = git.repo_root()
+	if not root then
+		return nil, rerr
+	end
 	local args = ({
 		unstaged = { "diff", "--no-color" },
 		staged = { "diff", "--no-color", "--cached" },
 		committed = { "show", "--no-color", "--format=", "HEAD" },
 	})[scope]
-	local d, err = git.run(args)
+	local d, err = git.run(args, nil, { cwd = root })
 	if not d then
 		return nil, err
 	end
@@ -142,7 +152,9 @@ end
 function M.create(ctx, cfg, svc)
 	local last = nil
 	return function(only)
-		local items, acts = {}, {}
+		---@type mare.SelectItem[]
+		local items = {}
+		local acts = {}
 		local list = {}
 		if table.find(cfg.scopes, "turns") or table.find(cfg.scopes, "session") then
 			list = journal_turns(svc) or {}

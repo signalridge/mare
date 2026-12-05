@@ -217,7 +217,7 @@ fn acp_lists_and_resumes_fork_sessions_and_hides_archived_sessions() {
 }
 
 /// An in-place session rekey triggered by a plugin during a turn must keep the client-facing ACP
-/// `sessionId` fixed (matching kimi-code), must not abort the in-flight prompt or leak its
+/// `sessionId` fixed, must not abort the in-flight prompt or leak its
 /// `in_flight_prompts` slot, and must keep streaming updates and accepting follow-up prompts and
 /// `session/close` under the original ACP `sessionId`.
 #[test]
@@ -355,9 +355,8 @@ fn acp_session_list_returns_rfc3339_updated_at_and_ignores_file_mtime_drift() {
         ),
     )
     .unwrap();
-    // Write the older-activity session LAST (and append a non-message name record) so its file
-    // mtime is strictly newer than `newer.jsonl` while its logical activity remains earlier.
-    std::thread::sleep(std::time::Duration::from_millis(25));
+    // Set deterministic mtimes (60s newer for `older.jsonl`) without sleeping so `older.jsonl`
+    // has a strictly newer filesystem mtime while its logical activity remains earlier.
     std::fs::write(
         &older_path,
         format!(
@@ -368,6 +367,15 @@ fn acp_session_list_returns_rfc3339_updated_at_and_ignores_file_mtime_drift() {
         ),
     )
     .unwrap();
+    let base_mtime = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for (path, offset_secs) in [(&newer_path, 0u64), (&empty_path, 10), (&older_path, 60)] {
+        let times = std::fs::FileTimes::new().set_modified(base_mtime + std::time::Duration::from_secs(offset_secs));
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_times(times).unwrap();
+    }
+    assert!(
+        std::fs::metadata(&older_path).unwrap().modified().unwrap()
+            > std::fs::metadata(&newer_path).unwrap().modified().unwrap()
+    );
 
     let mut rpc = acp_in_home(home.path(), json!([{ "text": "ok" }]), &[], &[]);
     let _ = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
@@ -484,16 +492,16 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
     assert!(!new_names.contains(&"running-only"), "running-only command must be excluded: {new_names:?}");
     assert!(!new_names.contains(&"lua"), "local_only /lua must be excluded: {new_names:?}");
     for tui_cmd in [
-        "help",
-        "status",
         "debug",
-        "config",
         "doctor",
         "hotkeys",
         "terminal-setup",
         "show-reasoning",
         "commands",
         "skills",
+        "statusline",
+        "notifications",
+        "copy",
         "theme",
         "login",
         "context",
@@ -507,7 +515,12 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
     ] {
         assert!(!new_names.contains(&tui_cmd), "TUI-only /{tui_cmd} must be excluded from ACP: {new_names:?}");
     }
-    for (name, hint) in [("model", "provider/id"), ("effort", "level"), ("memory", "add [--user] <text>")] {
+    for text_cmd in ["help", "status", "config", "model", "effort", "memory"] {
+        assert!(new_names.contains(&text_cmd), "text-returning /{text_cmd} must be advertised in ACP: {new_names:?}");
+    }
+    for (name, hint) in
+        [("config", "[filter]"), ("model", "[provider/id]"), ("effort", "[level]"), ("memory", "[add [--user] <text>]")]
+    {
         let definition = new_cmds.iter().find(|c| c["name"] == name).unwrap_or_else(|| panic!("missing /{name}"));
         assert_eq!(definition["input"]["hint"], hint);
     }
@@ -561,7 +574,16 @@ fn acp_advertises_and_executes_available_slash_commands_on_new_and_load() {
         cmd_updates.iter().filter_map(|u| u["params"]["update"]["content"]["text"].as_str()).collect();
     assert_eq!(cmd_text, "pong:hello world", "command output must stream as agent_message_chunk: {cmd_updates:?}");
 
-    for (line, expected) in [("/web mode disabled", "web_search mode: disabled"), ("/web", "mode: disabled")] {
+    for (line, expected) in [
+        ("/help", "/help"),
+        ("/config", "option"),
+        ("/status", "version"),
+        ("/memory", "AGENTS.md"),
+        ("/model", "Current model:"),
+        ("/effort", "Effort:"),
+        ("/web mode disabled", "web_search mode: disabled"),
+        ("/web", "mode: disabled"),
+    ] {
         let id = rpc.request(
             "session/prompt",
             json!({

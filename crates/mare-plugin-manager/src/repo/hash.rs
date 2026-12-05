@@ -1,29 +1,25 @@
 //! The content hash of a checkout (Yazi `hash.rs`): taking it, locking it, verifying it.
 
-use super::checkout::{head, short, worktree_status};
+use super::checkout::{WorktreeStatus, cached_worktree_status, short, status_cache_key};
 use crate::*;
 
 /// Every file under `dir` (symlinks not followed, `.git` skipped) as (`/`-separated relative
 /// path, full path), sorted by the relative path.
 pub(crate) fn walk_files(dir: &Path) -> Vec<(String, PathBuf)> {
-    fn go(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            if e.file_name() == ".git" {
-                continue;
-            }
-            let p = e.path();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() {
-                go(base, &p, out);
-            } else {
-                let rel = p.strip_prefix(base).unwrap_or(&p);
-                let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-                out.push((rel.join("/"), p));
-            }
-        }
-    }
-    let mut out = vec![];
-    go(dir, dir, &mut out);
+    let mut out = walkdir::WalkDir::new(dir)
+        .min_depth(1)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.file_name() != ".git")
+        .filter_map(std::result::Result::ok)
+        .filter(|e| !e.file_type().is_dir())
+        .map(|e| {
+            let p = e.into_path();
+            let rel = p.strip_prefix(dir).unwrap_or(&p);
+            let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            (rel.join("/"), p)
+        })
+        .collect::<Vec<_>>();
     out.sort();
     out
 }
@@ -57,7 +53,7 @@ pub fn content_hash(dir: &Path) -> Result<String> {
 /// Nothing in the checkout differs from its HEAD per git: no edits, no untracked or ignored
 /// files (a hash taken then is the commit's content).
 fn pristine(o: &PkgOptions, dir: &Path) -> bool {
-    worktree_status(o, dir).is_clean()
+    cached_worktree_status(o, dir).is_clean()
 }
 
 /// The hash to lock for a checkout at `commit`: taken when the checkout is pristine (and then it
@@ -81,6 +77,7 @@ pub(crate) fn lock_hash(o: &PkgOptions, dir: &Path, commit: &str, prev: Option<&
     Ok(Some(have))
 }
 
+#[derive(Clone)]
 pub(crate) enum HashCheck {
     /// matches, or there's no hash to compare (an older lock)
     Ok,
@@ -89,16 +86,116 @@ pub(crate) enum HashCheck {
     Mismatch(String),
 }
 
-pub(crate) fn verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry) -> HashCheck {
-    let Some(want) = &e.hash else { return HashCheck::Ok };
+#[derive(Default)]
+struct IntegrityCacheInner {
+    heads: BTreeMap<PathBuf, Option<String>>,
+    hashes: BTreeMap<(PathBuf, String, String), HashCheck>,
+    statuses: BTreeMap<PathBuf, WorktreeStatus>,
+}
+
+/// Scoped cache reusing checkout `HEAD`, `worktree_status`, and content-hash integrity checks
+/// within a single startup, reload, or multi-phase package operation. Invalidated automatically
+/// whenever `mare_plugin_manager` mutates a checkout.
+#[derive(Clone, Default)]
+pub struct IntegrityCache(std::sync::Arc<std::sync::Mutex<IntegrityCacheInner>>);
+
+impl IntegrityCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn get_head(&self, key: &Path) -> Option<Option<String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).heads.get(key).cloned()
+    }
+
+    pub(crate) fn set_head(&self, key: PathBuf, value: Option<String>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).heads.insert(key, value);
+    }
+
+    pub(crate) fn get_hash(&self, key: &(PathBuf, String, String)) -> Option<HashCheck> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).hashes.get(key).cloned()
+    }
+
+    pub(crate) fn set_hash(&self, key: (PathBuf, String, String), result: HashCheck) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).hashes.insert(key, result);
+    }
+
+    pub(crate) fn get_status(&self, key: &Path) -> Option<WorktreeStatus> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).statuses.get(key).cloned()
+    }
+
+    pub(crate) fn set_status(&self, key: PathBuf, result: WorktreeStatus) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).statuses.insert(key, result);
+    }
+
+    pub fn invalidate_checkout(&self, dir: &Path) {
+        let key = crate::lock::checkout_identity_key(dir);
+        let status_key = status_cache_key(dir);
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        inner.heads.remove(&key);
+        inner.heads.remove(&status_key);
+        inner.statuses.remove(&key);
+        inner.statuses.remove(&status_key);
+        inner.hashes.retain(|(d, _, _), _| d != &key);
+    }
+}
+
+thread_local! {
+    static INTEGRITY_CACHE: std::cell::RefCell<Option<IntegrityCache>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` on this thread reusing `HEAD`, `worktree_status`, and content-hash integrity checks stored in `cache`.
+pub fn with_integrity_cache<R>(cache: &IntegrityCache, f: impl FnOnce() -> R) -> R {
+    let prev = INTEGRITY_CACHE.with(|c| c.replace(Some(cache.clone())));
+    struct Restore(Option<IntegrityCache>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            INTEGRITY_CACHE.with(|c| *c.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(prev);
+    f()
+}
+
+pub(crate) fn current_integrity_cache() -> Option<IntegrityCache> {
+    INTEGRITY_CACHE.with(|c| c.borrow().clone())
+}
+
+/// Run `f` inside the active thread-local [`IntegrityCache`], or create a scoped one for `f`.
+pub fn ensure_integrity_cache<R>(f: impl FnOnce() -> R) -> R {
+    if current_integrity_cache().is_some() {
+        f()
+    } else {
+        let cache = IntegrityCache::new();
+        with_integrity_cache(&cache, f)
+    }
+}
+
+pub(crate) fn invalidate_checkout(dir: &Path) {
+    if let Some(cache) = current_integrity_cache() {
+        cache.invalidate_checkout(dir);
+    }
+}
+
+static VERIFY_HASH_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Number of actual `verify_hash` content-hash computations performed in this process.
+#[doc(hidden)]
+pub fn verify_hash_call_count() -> u64 {
+    VERIFY_HASH_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn compute_verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry, want: &str) -> HashCheck {
+    VERIFY_HASH_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let have = match content_hash(dir) {
         Ok(h) => h,
         Err(err) => return HashCheck::Mismatch(format!("content hash not computed: {err:#}")),
     };
-    if &have == want {
+    if have == want {
         return HashCheck::Ok;
     }
-    if head(o, dir).as_deref() != Some(e.commit.as_str()) {
+    if super::checkout::cached_head(o, dir).as_deref() != Some(e.commit.as_str()) {
         return HashCheck::Skipped("not at the locked commit".into());
     }
     if !pristine(o, dir) {
@@ -109,6 +206,20 @@ pub(crate) fn verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry) -> HashChec
         short(&e.commit),
         dir.display()
     ))
+}
+
+pub(crate) fn verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry) -> HashCheck {
+    let Some(want) = &e.hash else { return HashCheck::Ok };
+    if let Some(cache) = current_integrity_cache() {
+        let key = (crate::lock::checkout_identity_key(dir), e.commit.clone(), want.clone());
+        if let Some(cached) = cache.get_hash(&key) {
+            return cached;
+        }
+        let result = compute_verify_hash(o, dir, e, want);
+        cache.set_hash(key, result.clone());
+        return result;
+    }
+    compute_verify_hash(o, dir, e, want)
 }
 
 #[cfg(test)]
@@ -156,5 +267,31 @@ mod tests {
                 assert!(matches!(res, HashCheck::Mismatch(_)));
             }
         }
+    }
+
+    #[test]
+    fn walk_files_skips_git_and_symlink_cycles_and_sorts_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("z/sub")).unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+        std::fs::write(root.join("z/sub/file.lua"), "return 1\n").unwrap();
+        std::fs::write(root.join("a/init.lua"), "return 2\n").unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(root.join(".git/objects/obj"), "ignored\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root, root.join("loop_dir")).unwrap();
+
+        let rels: Vec<String> = walk_files(root).into_iter().map(|(rel, _)| rel).collect();
+        #[cfg(unix)]
+        assert_eq!(rels, vec!["a/init.lua", "loop_dir", "z/sub/file.lua"]);
+        #[cfg(not(unix))]
+        assert_eq!(rels, vec!["a/init.lua", "z/sub/file.lua"]);
+
+        let h_before = content_hash(root).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/other\n").unwrap();
+        assert_eq!(content_hash(root).unwrap(), h_before, ".git changes must not affect content hash");
+        assert!(walk_files(&root.join("does-not-exist")).is_empty());
     }
 }

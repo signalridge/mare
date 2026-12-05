@@ -80,7 +80,7 @@ pub mod session_records;
 pub use outcome::{AgentTerminationReason, CancellationCause};
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "3.1";
+pub const PROTOCOL_VERSION: &str = "3.2";
 /// Longest accepted `prompt` `request_id`, in UTF-8 bytes (the schema states it as `maxLength`,
 /// which counts characters, so for non-ASCII ids the byte limit is the binding one).
 pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
@@ -475,10 +475,16 @@ pub mod methods {
     pub const UI_EDITOR_STATE: &str = "ui.editor_state";
     pub const UI_ATTACH: &str = "ui.attach";
     pub const UI_DETACH: &str = "ui.detach";
+    pub const UI_CLOSE_OVERLAY: &str = "ui.close_overlay";
+    pub const UI_RESPONDER_CHANGED: &str = "ui.responder_changed";
     /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// watched filesystem target changed (policy-filtered)
     pub const FS_CHANGED: &str = "fs/changed";
+    /// registered web panels or their availability changed
+    pub const WEBSERVER_PANELS_CHANGED: &str = "webserver/panels-changed";
+    /// mounted static web assets changed
+    pub const WEBSERVER_ASSETS_CHANGED: &str = "webserver/assets-changed";
 
     /// mare → host requests (callbacks)
     /// typed approval request
@@ -579,10 +585,22 @@ pub struct InitializeResult {
     pub session: Option<Value>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ServerInfo {
     pub name: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dist_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1080,6 +1098,8 @@ pub struct UiOverlayParams {
     pub open: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1164,6 +1184,34 @@ pub struct UiDetachParams {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UiDetachResult {
     pub session_id: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UiCloseOverlayParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct UiCloseOverlayResult {
+    pub session_id: String,
+    pub closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_id: Option<String>,
+}
+
+/// `ui.responder_changed` notification (mare → host): emitted when an attached UI
+/// connection loses responder status on a session (for example, superseded by another tab).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct UiResponderChangedParams {
+    pub session_id: String,
+    pub responder: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1310,7 +1358,7 @@ pub fn compatible(version: &str) -> bool {
 // approvals and history
 // ---------------------------------------------------------------------------
 
-/// An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;
+/// An approval decision: allow-class decisions run the call;
 /// `allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;
 /// `abort` denies and ends the current turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1370,6 +1418,29 @@ impl PermissionGrantScope {
     }
 }
 
+/// Subagent attribution attached to an `approval.request` when triggered by a child subagent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_epoch: Option<String>,
+}
+
 /// `approval.request` (mare → host): a tool call or a network host needs approval.
 /// No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1424,6 +1495,9 @@ pub struct ApprovalRequestParams {
     /// Requested maximum lifetime, when this is a structured permission request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<PermissionGrantScope>,
+    /// Subagent origin metadata when the request originated from a delegated child subagent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ApprovalOrigin>,
 }
 
 // Omission keeps legacy full-approval behavior; an explicit null must not accidentally
@@ -1452,6 +1526,34 @@ pub struct ApprovalRequestResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amendment: Option<Value>,
     /// shown to the model when denied
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Server notification emitted when the set or availability of web panels changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WebserverPanelsChangedParams {
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_epoch: Option<String>,
+}
+
+/// Server notification emitted when mounted static web assets change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WebserverAssetsChangedParams {
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_epoch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dist_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

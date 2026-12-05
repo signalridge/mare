@@ -8,10 +8,15 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use http_body_util::Full;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationMetadataSource, AuthorizationRequest,
     AuthorizationSession, CredentialRefreshGuard, CredentialStore, OAuthHttpClient, OAuthHttpClientError,
@@ -19,6 +24,7 @@ use rmcp::transport::auth::{
 };
 use sha2::Digest;
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
+use tokio_util::sync::CancellationToken;
 
 /// OAuth options of one server (`oauth = { ... }` in the config).
 #[derive(Debug, Clone, Default)]
@@ -62,7 +68,7 @@ fn safe_name(key: &str) -> String {
 /// `<state_dir>/mcp-oauth/<name>-<sha256(url)[..16]>.json`
 pub(crate) fn oauth_file_in(state_dir: &Path, key: &str, url: &str) -> PathBuf {
     let h = sha2::Sha256::digest(url.trim_end_matches('/').as_bytes());
-    let hex: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let hex = hex::encode(&h[..8]);
     state_dir.join("mcp-oauth").join(format!("{}-{hex}.json", safe_name(key)))
 }
 
@@ -71,29 +77,96 @@ pub fn oauth_file(key: &str, url: &str) -> PathBuf {
     oauth_file_in(&mare_shared::paths::state_dir(), key, url)
 }
 
-/// Forget the tokens of `key` at `url` under `state_dir`. True when any existed.
-pub(crate) fn logout_in(state_dir: &Path, key: &str, url: Option<&str>) -> std::io::Result<bool> {
-    let Some(u) = url else {
-        return Ok(false);
-    };
-    match std::fs::remove_file(oauth_file_in(state_dir, key, u)) {
+fn remove_oauth_file(path: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-/// Forget the tokens of `key` at `url`. True when any existed.
-pub(crate) fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
-    logout_in(&mare_shared::paths::state_dir(), key, url)
+/// Forget the tokens of `key` at `url` under `state_dir`. True when any existed.
+#[cfg(test)]
+pub(crate) fn logout_in(state_dir: &Path, key: &str, url: Option<&str>) -> std::io::Result<bool> {
+    let Some(u) = url else {
+        return Ok(false);
+    };
+    remove_oauth_file(&oauth_file_in(state_dir, key, u))
+}
+
+/// Forget the tokens stored at `path` after acquiring the cross-process refresh lock and waiting
+/// for any in-flight credential save on that path to finish. True when any existed.
+pub(crate) async fn logout_at(path: &Path) -> std::io::Result<bool> {
+    let store = FileCredentialStore(path.to_path_buf());
+    let refresh_guard = store
+        .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let save_lock = in_process_save_lock(path).await;
+    let guard = save_lock.lock_owned().await;
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        // Drop `_keep_guard` (save lock) before `_keep_refresh` (OS + refresh lock).
+        let _keep_refresh = refresh_guard;
+        let _keep_guard = guard;
+        #[cfg(test)]
+        maybe_pause_for_test(&path, "logout");
+        remove_oauth_file(&path)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Forget the tokens of `key` at `url` after waiting for any in-flight refresh or credential
+/// save on that path to finish. True when any existed.
+pub(crate) async fn logout(key: &str, url: Option<&str>) -> std::io::Result<bool> {
+    if let Some(u) = url {
+        return logout_at(&oauth_file(key, u)).await;
+    }
+    Ok(false)
 }
 
 const REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const REFRESH_LOCK_POLL: Duration = Duration::from_millis(15);
 const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const CALLBACK_MAX_HEAD_BYTES: usize = 64 * 1024;
 
-async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
+struct RefreshLockEntry {
+    mutex: Arc<Mutex<()>>,
+    active_guard: StdMutex<Weak<RefreshLockGuard>>,
+}
+
+fn refresh_lock_map() -> &'static StdMutex<HashMap<PathBuf, Weak<RefreshLockEntry>>> {
+    static LOCKS: OnceLock<StdMutex<HashMap<PathBuf, Weak<RefreshLockEntry>>>> = OnceLock::new();
+    LOCKS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+async fn in_process_refresh_lock(cred_path: &Path) -> Arc<RefreshLockEntry> {
+    let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
+    let map = refresh_lock_map();
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, v| v.strong_count() > 0);
+    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let entry =
+        Arc::new(RefreshLockEntry { mutex: Arc::new(Mutex::new(())), active_guard: StdMutex::new(Weak::new()) });
+    guard.insert(key, Arc::downgrade(&entry));
+    entry
+}
+
+async fn active_refresh_guard(cred_path: &Path) -> Option<Arc<RefreshLockGuard>> {
+    let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
+    let entry = {
+        let map = refresh_lock_map().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&key).and_then(Weak::upgrade)
+    }?;
+    let weak = entry.active_guard.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    weak.upgrade()
+}
+
+async fn in_process_save_lock(cred_path: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
     let key = mare_shared::private::canonicalize_lock_key(cred_path.to_path_buf()).await;
     let map = LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
@@ -108,9 +181,10 @@ async fn in_process_refresh_lock(cred_path: &Path) -> Arc<Mutex<()>> {
 }
 
 struct RefreshLockGuard {
-    // Drop OS file lock before releasing the in-process mutex.
+    // Drop OS file lock before releasing the in-process mutex and registry entry.
     _file: mare_shared::private::LockGuard,
     _in_process: OwnedMutexGuard<()>,
+    _entry: Arc<RefreshLockEntry>,
 }
 
 pub struct FileCredentialStore(pub PathBuf);
@@ -142,8 +216,8 @@ impl FileCredentialStore {
     ) -> Result<CredentialRefreshGuard, AuthError> {
         let lock_path = mare_shared::paths::sibling_lock_path(&self.0);
         let deadline = tokio::time::Instant::now() + timeout;
-        let mem_lock = in_process_refresh_lock(&self.0).await;
-        let in_process = tokio::time::timeout_at(deadline, mem_lock.lock_owned()).await.map_err(|_| {
+        let entry = in_process_refresh_lock(&self.0).await;
+        let in_process = tokio::time::timeout_at(deadline, entry.mutex.clone().lock_owned()).await.map_err(|_| {
             AuthError::CredentialStoreError(format!(
                 "timed out waiting for in-process OAuth refresh lock {}",
                 lock_path.display()
@@ -168,35 +242,299 @@ impl FileCredentialStore {
                         lock_path.display()
                     )),
                 })?;
-        Ok(CredentialRefreshGuard::new(RefreshLockGuard { _file: file_guard, _in_process: in_process }))
+        let guard = Arc::new(RefreshLockGuard { _file: file_guard, _in_process: in_process, _entry: entry.clone() });
+        *entry.active_guard.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&guard);
+        Ok(CredentialRefreshGuard::new(guard))
+    }
+}
+
+fn token_generation(creds: &StoredCredentials) -> Option<(Option<String>, Option<String>)> {
+    let v = serde_json::to_value(creds.token_response.as_ref()?).ok()?;
+    let access = v.get("access_token").and_then(|x| x.as_str()).map(str::to_string);
+    let refresh = v.get("refresh_token").and_then(|x| x.as_str()).map(str::to_string);
+    Some((access, refresh))
+}
+
+/// True when `current` on disk is still the same credential generation as `rejected`.
+fn same_credential_generation(current: &StoredCredentials, rejected: &StoredCredentials) -> bool {
+    let (Some(cur_tok), Some(rej_tok)) = (token_generation(current), token_generation(rejected)) else {
+        return false;
+    };
+    current.client_id == rejected.client_id
+        && current.issuer == rejected.issuer
+        && current.token_received_at == rejected.token_received_at
+        && cur_tok == rej_tok
+}
+
+/// Observes refresh rejection and transient throttling signals across one connection's OAuth manager.
+#[derive(Default)]
+pub(crate) struct RefreshObserver {
+    refresh_rejected: AtomicBool,
+    retry_after_ms: StdMutex<Option<u64>>,
+}
+
+impl RefreshObserver {
+    pub(crate) fn record_rejected(&self) {
+        self.refresh_rejected.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_rejected(&self) -> bool {
+        self.refresh_rejected.swap(false, Ordering::SeqCst)
+    }
+
+    pub(crate) fn record_retry_after_ms(&self, ms: u64) {
+        *self.retry_after_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(ms);
+    }
+
+    pub(crate) fn clear_retry_after(&self) {
+        *self.retry_after_ms.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(crate) fn take_retry_after_ms(&self) -> Option<u64> {
+        self.retry_after_ms.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+struct ObservedCredentialStore {
+    inner: FileCredentialStore,
+    observer: Arc<RefreshObserver>,
+    last_loaded: StdMutex<Option<StoredCredentials>>,
+}
+
+impl ObservedCredentialStore {
+    fn new(inner: FileCredentialStore, observer: Arc<RefreshObserver>) -> Self {
+        Self { inner, observer, last_loaded: StdMutex::new(None) }
+    }
+}
+
+#[async_trait::async_trait]
+impl CredentialStore for ObservedCredentialStore {
+    async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
+        let loaded = self.inner.load().await?;
+        *self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded.clone();
+        Ok(loaded)
+    }
+    async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
+        let expected = self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.inner.save_if_present_and_matching(&c, expected.as_ref()).await?;
+        *self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+        Ok(())
+    }
+    async fn clear(&self) -> Result<(), AuthError> {
+        self.inner.clear().await?;
+        *self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(())
+    }
+    async fn on_refresh_token_rejected(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
+        self.observer.record_rejected();
+        self.inner.on_refresh_token_rejected(credentials).await?;
+        let remaining = self.inner.load().await?;
+        *self.last_loaded.lock().unwrap_or_else(|e| e.into_inner()) = remaining;
+        Ok(())
+    }
+    async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
+        self.inner.acquire_refresh_guard().await
+    }
+}
+
+struct LoginSaveGate {
+    cancel: CancellationToken,
+    in_flight_save: Arc<Mutex<()>>,
+}
+
+struct LoginCredentialStore {
+    inner: ObservedCredentialStore,
+    gate: LoginSaveGate,
+}
+
+#[async_trait::async_trait]
+impl CredentialStore for LoginCredentialStore {
+    async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
+        self.inner.load().await
+    }
+    async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
+        self.inner.inner.save_with_gate(c, Some(&self.gate)).await
+    }
+    async fn clear(&self) -> Result<(), AuthError> {
+        self.inner.clear().await
+    }
+    async fn on_refresh_token_rejected(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
+        self.inner.on_refresh_token_rejected(credentials).await
+    }
+    async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
+        self.inner.acquire_refresh_guard().await
+    }
+}
+
+#[cfg(test)]
+struct TestBlockingPause {
+    entered_tx: tokio::sync::oneshot::Sender<()>,
+    release_rx: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+fn test_blocking_pauses() -> &'static StdMutex<HashMap<(PathBuf, &'static str), TestBlockingPause>> {
+    static PAUSES: OnceLock<StdMutex<HashMap<(PathBuf, &'static str), TestBlockingPause>>> = OnceLock::new();
+    PAUSES.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+fn install_test_blocking_pause(
+    path: &Path,
+    op: &'static str,
+) -> (tokio::sync::oneshot::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    test_blocking_pauses()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((path.to_path_buf(), op), TestBlockingPause { entered_tx, release_rx });
+    (entered_rx, release_tx)
+}
+
+#[cfg(test)]
+fn maybe_pause_for_test(path: &Path, op: &'static str) {
+    let pause = test_blocking_pauses().lock().unwrap_or_else(|e| e.into_inner()).remove(&(path.to_path_buf(), op));
+    if let Some(pause) = pause {
+        let _ = pause.entered_tx.send(());
+        let _ = pause.release_rx.recv();
+    }
+}
+
+impl FileCredentialStore {
+    /// Persist refreshed credentials only while the credential file still exists on disk and (when
+    /// `expected` was observed) still matches the expected generation. Prevents a concurrent
+    /// refresh from resurrecting credentials removed by `logout` or overwriting a newer login.
+    async fn save_if_present_and_matching(
+        &self,
+        c: &StoredCredentials,
+        expected: Option<&StoredCredentials>,
+    ) -> Result<(), AuthError> {
+        let active_refresh = active_refresh_guard(&self.0).await;
+        let save_lock = in_process_save_lock(&self.0).await;
+        let guard = save_lock.lock_owned().await;
+        let data = serde_json::to_vec_pretty(c).map_err(|e| AuthError::InternalError(e.to_string()))?;
+        let path = self.0.clone();
+        let expected = expected.cloned();
+        tokio::task::spawn_blocking(move || -> Result<(), AuthError> {
+            // Keep any active refresh lock alive until disk I/O completes; drop save lock first.
+            let _keep_refresh = active_refresh;
+            let _keep_guard = guard;
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(AuthError::AuthorizationRequired);
+                }
+                Err(e) => return Err(AuthError::InternalError(e.to_string())),
+            };
+            let current: StoredCredentials = serde_json::from_slice(mare_shared::strip_utf8_bom_bytes(&bytes))
+                .map_err(|e| AuthError::InternalError(e.to_string()))?;
+            if let Some(exp) = expected.as_ref()
+                && !same_credential_generation(&current, exp)
+            {
+                return Err(AuthError::AuthorizationRequired);
+            }
+            #[cfg(test)]
+            maybe_pause_for_test(&path, "save_matching");
+            write_private(&path, &data).map_err(|e| AuthError::InternalError(e.to_string()))
+        })
+        .await
+        .map_err(|e| AuthError::InternalError(e.to_string()))?
+    }
+
+    async fn save_with_gate(&self, c: StoredCredentials, gate: Option<&LoginSaveGate>) -> Result<(), AuthError> {
+        let active_refresh = active_refresh_guard(&self.0).await;
+        let save_lock = match gate {
+            Some(gate) => gate.in_flight_save.clone(),
+            None => in_process_save_lock(&self.0).await,
+        };
+        let guard = save_lock.lock_owned().await;
+        let cancel = if let Some(gate) = gate {
+            if gate.cancel.is_cancelled() {
+                return Err(AuthError::CredentialStoreError("OAuth login cancelled".into()));
+            }
+            Some(gate.cancel.clone())
+        } else {
+            None
+        };
+        let data = serde_json::to_vec_pretty(&c).map_err(|e| AuthError::InternalError(e.to_string()))?;
+        let path = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let _keep_refresh = active_refresh;
+            let _keep_guard = guard;
+            #[cfg(test)]
+            maybe_pause_for_test(&path, "save");
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(std::io::Error::other("OAuth login cancelled"));
+            }
+            write_private(&path, &data)
+        })
+        .await
+        .map_err(|e| AuthError::InternalError(e.to_string()))?
+        .map_err(|e| AuthError::InternalError(e.to_string()))
     }
 }
 
 #[async_trait::async_trait]
 impl CredentialStore for FileCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        match tokio::fs::read(&self.0).await {
-            Ok(b) => serde_json::from_slice(mare_shared::strip_utf8_bom_bytes(&b))
-                .map(Some)
-                .map_err(|e| AuthError::InternalError(e.to_string())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(AuthError::InternalError(e.to_string())),
-        }
-    }
-    async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
-        let data = serde_json::to_vec_pretty(&c).map_err(|e| AuthError::InternalError(e.to_string()))?;
+        let save_lock = in_process_save_lock(&self.0).await;
+        let guard = save_lock.lock_owned().await;
         let path = self.0.clone();
-        tokio::task::spawn_blocking(move || write_private(&path, &data))
-            .await
-            .map_err(|e| AuthError::InternalError(e.to_string()))?
+        let bytes = tokio::task::spawn_blocking(move || {
+            let _keep_guard = guard;
+            #[cfg(test)]
+            maybe_pause_for_test(&path, "load");
+            match std::fs::read(&path) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
+        .await
+        .map_err(|e| AuthError::InternalError(e.to_string()))?
+        .map_err(|e| AuthError::InternalError(e.to_string()))?;
+        bytes
+            .map(|b| serde_json::from_slice(mare_shared::strip_utf8_bom_bytes(&b)))
+            .transpose()
             .map_err(|e| AuthError::InternalError(e.to_string()))
     }
+    async fn save(&self, c: StoredCredentials) -> Result<(), AuthError> {
+        self.save_with_gate(c, None).await
+    }
     async fn clear(&self) -> Result<(), AuthError> {
-        match tokio::fs::remove_file(&self.0).await {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(AuthError::InternalError(e.to_string())),
+        let active_refresh = active_refresh_guard(&self.0).await;
+        let save_lock = in_process_save_lock(&self.0).await;
+        let guard = save_lock.lock_owned().await;
+        let path = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let _keep_refresh = active_refresh;
+            let _keep_guard = guard;
+            #[cfg(test)]
+            maybe_pause_for_test(&path, "clear");
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        })
+        .await
+        .map_err(|e| AuthError::InternalError(e.to_string()))?
+        .map_err(|e| AuthError::InternalError(e.to_string()))
+    }
+    async fn on_refresh_token_rejected(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
+        // rmcp invokes this while holding `acquire_refresh_guard`; never reacquire the guard here.
+        let Some(current) = self.load().await? else {
+            return Ok(());
+        };
+        if !same_credential_generation(&current, credentials) {
+            tracing::debug!(
+                path = %self.0.display(),
+                "preserving newer OAuth credentials after stale refresh rejection"
+            );
+            return Ok(());
         }
+        self.clear().await
     }
     async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
         self.acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT).await.map(Some)
@@ -360,22 +698,18 @@ impl reqwest::dns::Resolve for OAuthDns {
     }
 }
 
-fn ca_bundle_roots(ca: &str) -> Result<Vec<reqwest::Certificate>, String> {
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+
+pub(super) fn ca_bundle_certs(ca: &str) -> Result<Vec<CertificateDer<'static>>, String> {
     let pem = std::fs::read(ca).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
-    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
+    let certs = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("tls.ca_bundle {ca}: {e}"))?;
     if certs.is_empty() {
         return Err(format!("tls.ca_bundle {ca}: no certificates found"));
     }
     Ok(certs)
-}
-
-/// Add one server's `tls.ca_bundle` to a client builder (same roots and diagnostics as the
-/// Streamable HTTP transport).
-pub(super) fn add_ca_bundle(mut b: reqwest::ClientBuilder, ca: &str) -> Result<reqwest::ClientBuilder, String> {
-    for cert in ca_bundle_roots(ca)? {
-        b = b.add_root_certificate(cert);
-    }
-    Ok(b)
 }
 
 /// The OAuth HTTP client: mare's client settings (proxy variables, `MARE_CA_CERTIFICATE`,
@@ -385,6 +719,7 @@ struct OAuthHttpClients {
     follow: reqwest::Client,
     stop: reqwest::Client,
     policy: OAuthAddressPolicy,
+    observer: Arc<RefreshObserver>,
 }
 
 impl OAuthHttpClients {
@@ -393,6 +728,7 @@ impl OAuthHttpClients {
         allow_private: bool,
         ca_bundle: Option<&str>,
         env: &dyn Fn(&str) -> Option<String>,
+        observer: Arc<RefreshObserver>,
     ) -> Result<Self, String> {
         let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
         let hop_policy = policy.clone();
@@ -414,7 +750,7 @@ impl OAuthHttpClients {
             }),
         )?;
         let stop = oauth_client(base, allow_private, ca_bundle, env, reqwest::redirect::Policy::none())?;
-        Ok(Self { follow, stop, policy })
+        Ok(Self { follow, stop, policy, observer })
     }
 
     /// The no-redirect client, installed through `AuthorizationManager::with_client` on the
@@ -434,14 +770,11 @@ fn oauth_client(
     redirect: reqwest::redirect::Policy,
 ) -> Result<reqwest::Client, String> {
     let policy = OAuthAddressPolicy::for_resource(base, allow_private, env);
-    let roots = ca_bundle.map(ca_bundle_roots).transpose()?.unwrap_or_default();
-    let mut b = crate::http::base_builder_with(env)?
+    let roots = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
+    let b = crate::http::base_builder_with_extra_ca(env, roots)?
         .timeout(OAUTH_HTTP_TIMEOUT)
         .dns_resolver(Arc::new(OAuthDns { inner: crate::http::OfflineDnsResolver, policy }))
         .redirect(redirect);
-    for root in &roots {
-        b = b.add_root_certificate(root.clone());
-    }
     crate::http::build_client(b)
 }
 
@@ -487,7 +820,22 @@ impl OAuthHttpClient for OAuthHttpClients {
             };
             let request = reqwest::Request::try_from(request).map_err(|e| Box::new(e) as OAuthHttpClientError)?;
             let response = client.execute(request).await.map_err(|e| Box::new(e) as OAuthHttpClientError)?;
-            let mut builder = http::Response::builder().status(response.status()).version(response.version());
+            let status = response.status();
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                let header_pairs: Vec<(String, String)> = response
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+                    .collect();
+                if let Some(ms) = crate::http::retry_after_ms(&header_pairs) {
+                    self.observer.record_retry_after_ms(ms);
+                } else {
+                    self.observer.clear_retry_after();
+                }
+            } else if status.is_success() {
+                self.observer.clear_retry_after();
+            }
+            let mut builder = http::Response::builder().status(status).version(response.version());
             for (name, value) in response.headers() {
                 builder = builder.header(name, value);
             }
@@ -519,10 +867,8 @@ async fn fetch_metadata(
         crate::http::check_offline_url(url)?;
         crate::http::check_offline_proxy_for_url_with(url, None, env)?;
     }
-    let mut b = crate::http::base_builder_with(env)?;
-    if let Some(ca) = ca_bundle {
-        b = add_ca_bundle(b, ca)?;
-    }
+    let extra_ca = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
+    let b = crate::http::base_builder_with_extra_ca(env, extra_ca)?;
     let http = crate::http::build_client(b)?;
     let resp = http
         .get(url)
@@ -537,51 +883,197 @@ async fn fetch_metadata(
         .map_err(|e| mare_shared::redact::redact_str(&format!("authorization server metadata: {e}")))
 }
 
-/// One auth-param of a `WWW-Authenticate` value (`error="insufficient_scope"`, `scope=a`), by
-/// case-insensitive name; quoted or bare token values.
-pub(crate) fn auth_param(header: &str, name: &str) -> Option<String> {
-    let mut rest = header;
-    while !rest.is_empty() {
-        let start = rest.find(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-')?;
-        rest = &rest[start..];
-        let key_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
-        let key = &rest[..key_end];
-        let after = rest[key_end..].trim_start();
-        let Some(after) = after.strip_prefix('=') else {
-            // the scheme name (`Bearer`) or a token68: skip it
-            rest = &rest[key_end..];
-            continue;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ParamSlot {
+    Valid(String),
+    Invalid,
+}
+
+/// One parsed `Bearer` authentication challenge from a `WWW-Authenticate` header (RFC 9110 §11.2,
+/// RFC 6750 §3). Duplicate or malformed parameters within the same challenge are marked invalid.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct BearerChallenge {
+    params: HashMap<String, ParamSlot>,
+}
+
+impl BearerChallenge {
+    fn add_param(&mut self, name: &str, value: Option<String>) {
+        let key = name.to_ascii_lowercase();
+        let entry = match (self.params.get(&key), value) {
+            (None, Some(v)) => ParamSlot::Valid(v),
+            _ => ParamSlot::Invalid,
         };
-        let after = after.trim_start();
-        let (value, tail) = if let Some(q) = after.strip_prefix('"') {
-            let mut out = String::new();
-            let mut chars = q.char_indices();
-            let mut end = q.len();
-            while let Some((i, c)) = chars.next() {
-                match c {
-                    '\\' => {
-                        if let Some((_, n)) = chars.next() {
-                            out.push(n);
-                        }
-                    }
-                    '"' => {
-                        end = i + 1;
-                        break;
-                    }
-                    c => out.push(c),
-                }
-            }
-            (out, &q[end.min(q.len())..])
-        } else {
-            let end = after.find(|c: char| c == ',' || c.is_whitespace()).unwrap_or(after.len());
-            (after[..end].to_string(), &after[end..])
-        };
-        if key.eq_ignore_ascii_case(name) {
-            return Some(value);
-        }
-        rest = tail;
+        self.params.insert(key, entry);
     }
-    None
+
+    pub(crate) fn param(&self, name: &str) -> Option<&str> {
+        match self.params.get(&name.to_ascii_lowercase()) {
+            Some(ParamSlot::Valid(v)) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+
+    /// When this Bearer challenge carries `error="insufficient_scope"`, returns `Some(required_scope)`.
+    /// Invalid or malformed `scope` values yield `Some(None)`.
+    pub(crate) fn insufficient_scope(&self) -> Option<Option<String>> {
+        if self.param("error") != Some("insufficient_scope") {
+            return None;
+        }
+        let scope = self.param("scope").filter(|s| valid_bearer_scope(s)).map(str::to_string);
+        Some(scope)
+    }
+}
+
+/// Parse every `Bearer` challenge contained in a single `WWW-Authenticate` header field value.
+/// Follows RFC 9110 §11.2 (`challenge = auth-scheme [ 1*SP ( token68 / #auth-param ) ]`) using a
+/// segment parser so parameters never leak across
+/// challenge boundaries (e.g. `Basic realm="internal", scope="a", Bearer scope="b"`).
+pub(crate) fn parse_bearer_challenges(header: &str) -> Vec<BearerChallenge> {
+    let Some(segments) = split_unquoted_segments(header) else {
+        return Vec::new();
+    };
+    let mut challenges = Vec::new();
+    let mut current: Option<BearerChallenge> = None;
+
+    for segment in segments {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((name, value)) = parse_auth_param(trimmed) {
+            if let Some(challenge) = current.as_mut() {
+                challenge.add_param(name, value);
+            }
+            continue;
+        }
+        if let Some(challenge) = current.take() {
+            challenges.push(challenge);
+        }
+        let Some((scheme, first_param)) = parse_challenge_start(trimmed) else {
+            return challenges;
+        };
+        if scheme.eq_ignore_ascii_case("bearer") {
+            let mut challenge = BearerChallenge::default();
+            if let Some((name, value)) = first_param {
+                challenge.add_param(name, value);
+            }
+            current = Some(challenge);
+        }
+    }
+
+    if let Some(challenge) = current {
+        challenges.push(challenge);
+    }
+    challenges
+}
+
+/// Find the first `Bearer` challenge in `header` whose `error` is `insufficient_scope`, returning
+/// `Some(required_scope)` (`Some(None)` when `scope` is absent or invalid).
+pub(crate) fn bearer_insufficient_scope(header: &str) -> Option<Option<String>> {
+    parse_bearer_challenges(header).into_iter().find_map(|c| c.insufficient_scope())
+}
+
+/// One auth-param of a `Bearer` challenge within a `WWW-Authenticate` value
+/// (`error="insufficient_scope"`, `scope=a`), by case-insensitive name; quoted or bare token values.
+#[cfg(test)]
+pub(crate) fn auth_param(header: &str, name: &str) -> Option<String> {
+    parse_bearer_challenges(header).into_iter().find_map(|c| c.param(name).map(str::to_string))
+}
+
+type AuthParameter<'a> = (&'a str, Option<String>);
+type ChallengeStart<'a> = (&'a str, Option<AuthParameter<'a>>);
+
+fn parse_challenge_start(segment: &str) -> Option<ChallengeStart<'_>> {
+    let parameter_start = segment.find(char::is_whitespace);
+    let (scheme, parameter) = match parameter_start {
+        Some(pos) => (&segment[..pos], parse_auth_param(segment[pos..].trim())),
+        None => (segment, None),
+    };
+    is_http_token(scheme).then_some((scheme, parameter))
+}
+
+fn parse_auth_param(segment: &str) -> Option<AuthParameter<'_>> {
+    let (name, value) = segment.split_once('=')?;
+    let name = name.trim();
+    is_http_token(name).then_some((name, parse_auth_param_value(value.trim())))
+}
+
+fn parse_auth_param_value(value: &str) -> Option<String> {
+    if let Some(quoted) = value.strip_prefix('"') {
+        let quoted = quoted.strip_suffix('"')?;
+        let mut decoded = String::with_capacity(quoted.len());
+        let mut chars = quoted.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                decoded.push(chars.next()?);
+            } else {
+                decoded.push(c);
+            }
+        }
+        Some(decoded)
+    } else {
+        is_http_token(value).then(|| value.to_string())
+    }
+}
+
+fn split_unquoted_segments(header: &str) -> Option<Vec<&str>> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+
+    for (pos, ch) in header.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ',' | ';' if !in_quotes => {
+                segments.push(&header[start..pos]);
+                start = pos + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+
+    if in_quotes || escaped {
+        None
+    } else {
+        segments.push(&header[start..]);
+        Some(segments)
+    }
+}
+
+fn valid_bearer_scope(scope: &str) -> bool {
+    scope
+        .split(' ')
+        .all(|token| !token.is_empty() && token.bytes().all(|b| matches!(b, b'!' | b'#'..=b'[' | b']'..=b'~')))
+}
+
+fn is_http_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
 }
 
 fn same_origin(a: &url::Url, b: &url::Url) -> bool {
@@ -719,12 +1211,10 @@ async fn probe_challenge(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
     let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
-    let mut b = crate::http::base_builder_with(env)?
+    let extra_ca = ca_bundle.map(ca_bundle_certs).transpose()?.unwrap_or_default();
+    let b = crate::http::base_builder_with_extra_ca(env, extra_ca)?
         .redirect(reqwest::redirect::Policy::none())
         .timeout(DISCOVERY_PROBE_TIMEOUT);
-    if let Some(ca) = ca_bundle {
-        b = add_ca_bundle(b, ca)?;
-    }
     let http = crate::http::build_client(b)?;
     let resp = http
         .get(base.clone())
@@ -740,43 +1230,41 @@ async fn probe_challenge(
     for value in resp.headers().get_all(reqwest::header::WWW_AUTHENTICATE) {
         let Ok(value) = value.to_str() else { continue };
         reject_rmcp_cross_origin_pointers(value, &base)?;
-        let scope = auth_param(value, "scope").filter(|s| !s.trim().is_empty());
-        if let Some(pointer) = auth_param(value, "resource_metadata").filter(|p| !p.trim().is_empty()) {
-            let target = url::Url::parse(pointer.trim()).or_else(|_| base.join(pointer.trim()));
-            match target {
-                Ok(t) if same_origin(&base, &t) => {
-                    if same_origin_challenge.is_none() {
-                        same_origin_challenge = format_normalized_challenge(Some(t.as_str()), scope.as_deref())?;
+        for challenge in parse_bearer_challenges(value) {
+            let scope = challenge.param("scope").filter(|s| !s.trim().is_empty());
+            if let Some(pointer) = challenge.param("resource_metadata").filter(|p| !p.trim().is_empty()) {
+                let target = url::Url::parse(pointer.trim()).or_else(|_| base.join(pointer.trim()));
+                match target {
+                    Ok(t) if same_origin(&base, &t) => {
+                        if same_origin_challenge.is_none() {
+                            same_origin_challenge = format_normalized_challenge(Some(t.as_str()), scope)?;
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "the MCP server's protected resource metadata is on another origin ({}); \
+                             mare only follows metadata on the server's own origin",
+                            mare_shared::redact::redact_str(pointer)
+                        ));
                     }
                 }
-                _ => {
-                    return Err(format!(
-                        "the MCP server's protected resource metadata is on another origin ({}); \
-                         mare only follows metadata on the server's own origin",
-                        mare_shared::redact::redact_str(&pointer)
-                    ));
-                }
+            } else if scope_only_challenge.is_none()
+                && let Some(sc) = scope
+            {
+                scope_only_challenge = format_normalized_challenge(None, Some(sc))?;
             }
-        } else if scope_only_challenge.is_none()
-            && let Some(sc) = scope
-        {
-            scope_only_challenge = format_normalized_challenge(None, Some(&sc))?;
         }
     }
     Ok(same_origin_challenge.or(scope_only_challenge))
 }
 
-/// Resolve and check the authorization server metadata of `server_url`: the configured
-/// `auth_server_metadata_url`, otherwise discovery (RFC 9728 protected resource metadata, then
-/// RFC 8414 / OIDC at the server's origin). Endpoints rmcp synthesizes when the server publishes
-/// nothing are refused: current MCP revisions require metadata discovery.
-pub(crate) async fn discover(
-    m: &mut AuthorizationManager,
+async fn resolve_and_check_metadata(
+    m: &AuthorizationManager,
     server_url: &str,
     opts: &OAuthOpts,
     env: &dyn Fn(&str) -> Option<String>,
     register: bool,
-) -> Result<(), String> {
+) -> Result<AuthorizationMetadata, String> {
     let meta = if let Some(meta_url) = &opts.auth_server_metadata_url {
         fetch_metadata(meta_url, opts.ca_bundle.as_deref(), crate::http::offline_guard_active(), env).await?
     } else {
@@ -794,6 +1282,32 @@ pub(crate) async fn discover(
     };
     check_metadata(&meta)?;
     check_metadata_addresses(server_url, &meta, env, register)?;
+    Ok(meta)
+}
+
+/// Extract the canonical RFC 8707 `resource` indicator resolved during discovery (local, zero
+/// network I/O) so a loopback runtime manager backed by [`OAuthHttpClients`] preserves the exact
+/// `resource` parameter discovered via PRM.
+async fn discovered_resource_url(disc: &mut AuthorizationManager, meta: &AuthorizationMetadata) -> Option<String> {
+    disc.set_metadata(meta.clone());
+    disc.configure_client_id("__mare_resource_probe").ok()?;
+    let auth_url = disc.get_authorization_url(&[]).await.ok()?;
+    let parsed = url::Url::parse(&auth_url).ok()?;
+    parsed.query_pairs().find(|(k, _)| k == "resource").map(|(_, v)| v.into_owned())
+}
+
+/// Resolve and check the authorization server metadata of `server_url`: the configured
+/// `auth_server_metadata_url`, otherwise discovery (RFC 9728 protected resource metadata, then
+/// RFC 8414 / OIDC at the server's origin). Endpoints rmcp synthesizes when the server publishes
+/// nothing are refused: current MCP revisions require metadata discovery.
+pub(crate) async fn discover(
+    m: &mut AuthorizationManager,
+    server_url: &str,
+    opts: &OAuthOpts,
+    env: &dyn Fn(&str) -> Option<String>,
+    register: bool,
+) -> Result<(), String> {
+    let meta = resolve_and_check_metadata(m, server_url, opts, env, register).await?;
     if is_loopback(server_url) {
         // The private-allowing manager's `with_client` client carries no per-request redirect
         // policy. Restore rmcp's split here: registration follows its redirects (address and hop
@@ -868,12 +1382,37 @@ pub(crate) async fn auth_manager_with_mode(
     auth_manager_with_env(url, key, mode, None, &process_env).await
 }
 
+#[cfg(test)]
 async fn auth_manager_with_env(
     url: &str,
     key: &str,
     mode: AuthManagerMode,
     ca_bundle: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
+) -> Result<AuthorizationManager, String> {
+    auth_manager_with_env_and_observer(url, key, mode, ca_bundle, env, Arc::new(RefreshObserver::default())).await
+}
+
+#[cfg(test)]
+async fn auth_manager_with_env_and_observer(
+    url: &str,
+    key: &str,
+    mode: AuthManagerMode,
+    ca_bundle: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    observer: Arc<RefreshObserver>,
+) -> Result<AuthorizationManager, String> {
+    auth_manager_with_env_and_observer_and_gate(url, key, mode, ca_bundle, env, observer, None).await
+}
+
+async fn auth_manager_with_env_and_observer_and_gate(
+    url: &str,
+    key: &str,
+    mode: AuthManagerMode,
+    ca_bundle: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    observer: Arc<RefreshObserver>,
+    save_gate: Option<LoginSaveGate>,
 ) -> Result<AuthorizationManager, String> {
     let enforce_offline = match mode {
         AuthManagerMode::Default => crate::http::offline_guard_active(),
@@ -890,7 +1429,7 @@ async fn auth_manager_with_env(
     let allow_private = is_loopback(url);
     // mare's own client carries the CA roots (MARE_CA_CERTIFICATE / SSL_CERT_FILE / SSL_CERT_DIR
     // and the server's tls.ca_bundle).
-    let http = OAuthHttpClients::build(&base, allow_private, ca_bundle, env)?;
+    let http = OAuthHttpClients::build(&base, allow_private, ca_bundle, env, observer.clone())?;
     let mut m = if allow_private {
         // rmcp's `allow_private_metadata_addresses` (and with it the declared candidate order,
         // including a private IP authorization server) is only set by
@@ -904,18 +1443,91 @@ async fn auth_manager_with_env(
     } else {
         AuthorizationManager::new_with_oauth_http_client(url, Arc::new(http)).await.map_err(|e| e.to_string())?
     };
-    m.set_credential_store(FileCredentialStore(oauth_file(key, url)));
+    let observed = ObservedCredentialStore::new(FileCredentialStore(oauth_file(key, url)), observer);
+    if let Some(gate) = save_gate {
+        m.set_credential_store(LoginCredentialStore { inner: observed, gate });
+    } else {
+        m.set_credential_store(observed);
+    }
     Ok(m)
 }
 
 /// The OAuth manager for one server, with its `tls.ca_bundle` applied to discovery, registration
 /// and token requests as well as the transport.
+#[cfg(test)]
 pub(crate) async fn auth_manager_with_ca(
     url: &str,
     key: &str,
     ca_bundle: Option<&str>,
 ) -> Result<AuthorizationManager, String> {
     auth_manager_with_env(url, key, AuthManagerMode::Default, ca_bundle, &process_env).await
+}
+
+async fn auth_manager_for_login(
+    url: &str,
+    key: &str,
+    ca_bundle: Option<&str>,
+    save_gate: LoginSaveGate,
+) -> Result<AuthorizationManager, String> {
+    auth_manager_with_env_and_observer_and_gate(
+        url,
+        key,
+        AuthManagerMode::Default,
+        ca_bundle,
+        &process_env,
+        Arc::new(RefreshObserver::default()),
+        Some(save_gate),
+    )
+    .await
+}
+
+/// Resolve metadata and build the runtime `AuthorizationManager` + [`RefreshObserver`] for
+/// connecting to an OAuth MCP server. Both loopback and non-loopback connections route runtime
+/// token refreshes through [`OAuthHttpClients`] so `Retry-After` headers, CA roots, proxy/DNS
+/// address policy, and redirect rules apply identically.
+pub(crate) async fn connect_auth_manager(
+    server_url: &str,
+    key: &str,
+    opts: &OAuthOpts,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(AuthorizationManager, Arc<RefreshObserver>), String> {
+    if crate::http::offline_guard_active() {
+        crate::http::check_offline_url(server_url)?;
+        crate::http::check_offline_proxy_for_url_with(server_url, None, env)?;
+    }
+    let base = url::Url::parse(server_url).map_err(|e| format!("invalid MCP server URL: {e}"))?;
+    let allow_private = is_loopback(server_url);
+    let observer = Arc::new(RefreshObserver::default());
+    let http =
+        Arc::new(OAuthHttpClients::build(&base, allow_private, opts.ca_bundle.as_deref(), env, observer.clone())?);
+    let (mut manager, meta) = if allow_private {
+        // Loopback discovery still runs through `new_allowing_private_addresses` so rmcp preserves
+        // declared candidate order (including private-IP authorization servers). Afterwards we
+        // transfer the validated metadata and canonical PRM `resource` to an adapter-backed
+        // manager so runtime refreshes flow through `OAuthHttpClients` (capturing `Retry-After`
+        // and applying the same SSRF/address/TLS/redirect policy).
+        let mut disc =
+            AuthorizationManager::new_allowing_private_addresses(server_url).await.map_err(|e| e.to_string())?;
+        disc.with_client(http.stop_client()).map_err(|e| e.to_string())?;
+        let meta = resolve_and_check_metadata(&disc, server_url, opts, env, false).await?;
+        let effective_resource =
+            discovered_resource_url(&mut disc, &meta).await.unwrap_or_else(|| server_url.to_string());
+        let manager = AuthorizationManager::new_with_oauth_http_client(&effective_resource, http)
+            .await
+            .map_err(|e| e.to_string())?;
+        (manager, meta)
+    } else {
+        let manager =
+            AuthorizationManager::new_with_oauth_http_client(server_url, http).await.map_err(|e| e.to_string())?;
+        let meta = resolve_and_check_metadata(&manager, server_url, opts, env, false).await?;
+        (manager, meta)
+    };
+    manager.set_metadata(meta);
+    manager.set_credential_store(ObservedCredentialStore::new(
+        FileCredentialStore(oauth_file(key, server_url)),
+        observer.clone(),
+    ));
+    Ok((manager, observer))
 }
 
 #[cfg(test)]
@@ -941,16 +1553,13 @@ fn url_state_param(raw_url: &str) -> Option<String> {
     url::Url::parse(raw_url).ok().and_then(|u| u.query().and_then(|q| query_param(q, "state")))
 }
 
-/// Parse one HTTP request head (`GET /callback?code=… HTTP/1.1`). `base` is the redirect URI's
-/// origin (`http://127.0.0.1:port`).
-pub(crate) fn parse_callback(head: &str, base: &str, path_prefix: &str) -> Callback {
-    let line = head.lines().next().unwrap_or("");
-    let mut parts = line.split_whitespace();
-    let (Some(_method), Some(target)) = (parts.next(), parts.next()) else { return Callback::Other };
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+/// Classify a callback path + optional query (from Hyper's `Request::uri()` or a pasted URL).
+/// `base` is the redirect URI's origin (`http://127.0.0.1:port`).
+pub(crate) fn classify_callback_parts(path: &str, query: Option<&str>, base: &str, path_prefix: &str) -> Callback {
     if path != path_prefix {
         return Callback::Other;
     }
+    let query = query.unwrap_or("");
     if let Some(err) = query_param(query, "error") {
         let desc = query_param(query, "error_description").map(|d| format!(": {d}")).unwrap_or_default();
         return Callback::Error {
@@ -958,45 +1567,64 @@ pub(crate) fn parse_callback(head: &str, base: &str, path_prefix: &str) -> Callb
             state: query_param(query, "state"),
         };
     }
-    Callback::Url(format!("{base}{target}"))
+    if query.is_empty() {
+        Callback::Url(format!("{base}{path}"))
+    } else {
+        Callback::Url(format!("{base}{path}?{query}"))
+    }
 }
 
-/// Read a request head: until the blank line, at most 64 KiB, at most 10 s.
-async fn read_head(sock: &mut tokio::net::TcpStream) -> std::io::Result<String> {
-    use tokio::io::AsyncReadExt;
-    const MAX: usize = 64 * 1024;
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
-    let read = async {
-        loop {
-            let n = sock.read(&mut chunk).await?;
-            if n == 0 {
-                break;
+fn callback_text_response(status: http::StatusCode, body: String) -> http::Response<Full<bytes::Bytes>> {
+    http::Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(http::header::CONNECTION, "close")
+        .body(Full::new(bytes::Bytes::from(body)))
+        .expect("valid plain-text callback response")
+}
+
+/// Serve one loopback HTTP/1 OAuth callback connection via Hyper with bounded header read timeout
+/// and request head size.
+async fn serve_callback_connection<T, F, Fut>(
+    sock: tokio::net::TcpStream,
+    base: &str,
+    path_prefix: &str,
+    read_timeout: Duration,
+    on_callback: F,
+) -> Option<T>
+where
+    F: Fn(Callback) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = (http::StatusCode, String, Option<T>)> + Send + 'static,
+    T: Send + 'static,
+{
+    let base = base.to_string();
+    let path_prefix = path_prefix.to_string();
+    let on_callback = Arc::new(on_callback);
+    let outcome: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
+    let outcome_svc = outcome.clone();
+    let svc = service_fn(move |req: http::Request<hyper::body::Incoming>| {
+        let base = base.clone();
+        let path_prefix = path_prefix.clone();
+        let on_callback = on_callback.clone();
+        let outcome_svc = outcome_svc.clone();
+        async move {
+            let cb = classify_callback_parts(req.uri().path(), req.uri().query(), &base, &path_prefix);
+            let (status, body, res) = on_callback(cb).await;
+            if let Some(val) = res {
+                *outcome_svc.lock().await = Some(val);
             }
-            buf.extend_from_slice(&chunk[..n]);
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.windows(2).any(|w| w == b"\n\n") || buf.len() >= MAX {
-                break;
-            }
+            Ok::<_, std::convert::Infallible>(callback_text_response(status, body))
         }
-        Ok::<_, std::io::Error>(())
-    };
-    tokio::time::timeout(CALLBACK_READ_TIMEOUT, read)
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "callback request timed out"))??;
-    Ok(String::from_utf8_lossy(&buf).into_owned())
-}
-
-async fn respond(sock: &mut tokio::net::TcpStream, status: &str, body: &str) {
-    use tokio::io::AsyncWriteExt;
-    let _ = sock
-        .write_all(
-            format!(
-                "HTTP/1.1 {status}\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
-        )
-        .await;
+    });
+    let mut builder = http1::Builder::new();
+    builder
+        .keep_alive(false)
+        .timer(TokioTimer::new())
+        .header_read_timeout(read_timeout)
+        .max_buf_size(CALLBACK_MAX_HEAD_BYTES)
+        .max_header_size(CALLBACK_MAX_HEAD_BYTES);
+    let _ = builder.serve_connection(TokioIo::new(sock), svc).await;
+    outcome.lock().await.take()
 }
 
 /// A started login: the session and the callback listeners (127.0.0.1 and ::1).
@@ -1006,14 +1634,31 @@ pub struct OAuthLogin {
     pub(crate) url: String,
     pub(crate) redirect: String,
     cred_path: PathBuf,
-    state: Arc<Mutex<Option<Pending>>>,
+    state: Arc<StdMutex<Option<Pending>>>,
+    cancel: CancellationToken,
+    in_flight_save: Arc<Mutex<()>>,
     paste_tx: mpsc::UnboundedSender<String>,
     paste_rx: Arc<Mutex<mpsc::UnboundedReceiver<String>>>,
 }
 
 /// Start a login: listen on 127.0.0.1 and ::1 (same port; `callback_port` when configured),
 /// discover (or take the configured) authorization server metadata, and build the URL to open.
+#[cfg(test)]
 pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> Result<OAuthLogin, String> {
+    begin_with_cancel(server_url, key, opts, None).await
+}
+
+/// Start a login, cancelling discovery and releasing bound listeners immediately if `cancel` fires.
+pub(crate) async fn begin_with_cancel(
+    server_url: String,
+    key: String,
+    opts: OAuthOpts,
+    cancel: Option<CancellationToken>,
+) -> Result<OAuthLogin, String> {
+    let cancel = cancel.unwrap_or_default();
+    if cancel.is_cancelled() {
+        return Err("OAuth login cancelled".into());
+    }
     crate::http::check_offline_url(&server_url)?;
     let port = opts.callback_port.unwrap_or(0);
     let v4 = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| {
@@ -1026,36 +1671,62 @@ pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> R
     }
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let cred_path = oauth_file(&key, &server_url);
-    let mut manager = auth_manager_with_ca(&server_url, &key, opts.ca_bundle.as_deref()).await?;
-    discover(&mut manager, &server_url, &opts, &process_env, opts.client_id.is_none()).await?;
-    let mut req = AuthorizationRequest::new(redirect.clone())
-        .with_client_name(opts.client_name.clone().unwrap_or_else(|| "mare".into()))
-        .with_initial_scope_selection();
-    if !opts.scopes.is_empty() {
-        req = req.with_scopes(opts.scopes.clone());
-    }
-    if let Some(id) = &opts.client_id {
-        req = req.with_preregistered_client(id.clone());
-    }
-    if let Some(s) = &opts.client_secret {
-        req = req.with_client_secret(s.clone());
-    }
-    let session = AuthorizationSession::new(manager, req)
-        .await
-        .map_err(|(_, e)| mare_shared::redact::redact_str(&e.to_string()))?;
+    let in_flight_save = in_process_save_lock(&cred_path).await;
+    let session = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("OAuth login cancelled".into()),
+        res = async {
+            let mut manager = auth_manager_for_login(
+                &server_url,
+                &key,
+                opts.ca_bundle.as_deref(),
+                LoginSaveGate { cancel: cancel.clone(), in_flight_save: in_flight_save.clone() },
+            )
+            .await?;
+            discover(&mut manager, &server_url, &opts, &process_env, opts.client_id.is_none()).await?;
+            let mut req = AuthorizationRequest::new(redirect.clone())
+                .with_client_name(opts.client_name.clone().unwrap_or_else(|| "mare".into()))
+                .with_initial_scope_selection();
+            if !opts.scopes.is_empty() {
+                req = req.with_scopes(opts.scopes.clone());
+            }
+            if let Some(id) = &opts.client_id {
+                req = req.with_preregistered_client(id.clone());
+            }
+            if let Some(s) = &opts.client_secret {
+                req = req.with_client_secret(s.clone());
+            }
+            AuthorizationSession::new(manager, req)
+                .await
+                .map_err(|(_, e)| mare_shared::redact::redact_str(&e.to_string()))
+        } => res?,
+    };
     let url = session.get_authorization_url().to_string();
     let (paste_tx, paste_rx) = mpsc::unbounded_channel();
     Ok(OAuthLogin {
         url,
         redirect,
         cred_path,
-        state: Arc::new(Mutex::new(Some((session, listeners)))),
+        state: Arc::new(StdMutex::new(Some((session, listeners)))),
+        cancel,
+        in_flight_save,
         paste_tx,
         paste_rx: Arc::new(Mutex::new(paste_rx)),
     })
 }
 
 impl OAuthLogin {
+    /// Abort an in-progress login wait and immediately release any bound callback listeners.
+    pub(crate) fn cancel(&self) {
+        self.cancel.cancel();
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    /// Wait for any in-flight `spawn_blocking` credential write started by this login to finish.
+    pub(crate) async fn wait_save_idle(&self) {
+        let _ = self.in_flight_save.lock().await;
+    }
+
     /// The redirected URL pasted by the user (browser on another machine, e.g. over SSH).
     pub(crate) fn paste(&self, url: String) {
         let _ = self.paste_tx.send(url);
@@ -1064,17 +1735,19 @@ impl OAuthLogin {
     /// Wait for the browser's redirect (either listener) or a pasted URL; exchange the code and
     /// store the tokens.
     pub(crate) async fn finish(&self, timeout: Duration) -> Result<(), String> {
-        let Some((session, listeners)) = self.state.lock().await.take() else {
+        if self.cancel.is_cancelled() {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
+            return Err("OAuth login cancelled".into());
+        }
+        let Some((session, listeners)) = self.state.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return Err("this login was already finished".into());
         };
-        let store = FileCredentialStore(self.cred_path.clone());
+        let store = Arc::new(FileCredentialStore(self.cred_path.clone()));
+        let session = Arc::new(Mutex::new(Some(session)));
         let base = self.redirect.trim_end_matches("/callback").to_string();
-        let expected_state = url_state_param(&self.url);
-        let state_matches = |got: Option<&str>| match expected_state.as_deref() {
-            Some(exp) => got == Some(exp),
-            None => true,
-        };
+        let expected_state = Arc::new(url_state_param(&self.url));
         let mut paste = self.paste_rx.lock().await;
+        let cancel = self.cancel.clone();
         let wait = async {
             loop {
                 let accept = async {
@@ -1087,18 +1760,20 @@ impl OAuthLogin {
                 tokio::select! {
                     pasted = paste.recv() => {
                         let Some(pasted) = pasted else { continue };
-                        let pasted = pasted.trim().to_string();
-                        let (head_path, query) = match url::Url::parse(&pasted) {
-                            Ok(u) => (u.path().to_string(), u.query().unwrap_or("").to_string()),
-                            Err(e) => return Err(format!("not a URL: {e}")),
-                        };
-                        let target = if query.is_empty() { head_path.clone() } else { format!("{head_path}?{query}") };
-                        match parse_callback(&format!("GET {target} HTTP/1.1"), &base, "/callback") {
+                        let pasted = pasted.trim();
+                        let parsed = url::Url::parse(pasted).map_err(|e| format!("not a URL: {e}"))?;
+                        match classify_callback_parts(parsed.path(), parsed.query(), &base, "/callback") {
                             Callback::Url(u) => {
                                 let _guard = store
                                     .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
                                     .await
                                     .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
+                                if cancel.is_cancelled() {
+                                    return Err("OAuth login cancelled".into());
+                                }
+                                let Some(session) = session.lock().await.take() else {
+                                    return Err("this login was already finished".into());
+                                };
                                 return session
                                     .handle_callback_url(&u)
                                     .await
@@ -1106,7 +1781,7 @@ impl OAuthLogin {
                                     .map_err(|e| mare_shared::redact::redact_str(&e.to_string()));
                             }
                             Callback::Error { message, state } => {
-                                if !state_matches(state.as_deref()) {
+                                if expected_state.as_deref().is_some_and(|exp| state.as_deref() != Some(exp)) {
                                     return Err("OAuth callback state mismatch".into());
                                 }
                                 return Err(mare_shared::redact::redact_str(&message));
@@ -1115,53 +1790,116 @@ impl OAuthLogin {
                         }
                     }
                     acc = accept => {
-                        let (mut sock, _) = acc.map_err(|e| e.to_string())?;
-                        let head = match read_head(&mut sock).await {
-                            Ok(h) => h,
-                            Err(_) => continue,
-                        };
-                        match parse_callback(&head, &base, "/callback") {
-                            Callback::Other => {
-                                respond(&mut sock, "404 Not Found", "").await;
-                            }
-                            Callback::Error { message, state } => {
-                                // Validate OAuth `state` before terminating the listener so unrelated
-                                // local requests to `/callback?error=...` cannot abort an active login.
-                                if !state_matches(state.as_deref()) {
-                                    respond(&mut sock, "400 Bad Request", "mare: invalid OAuth state").await;
-                                    continue;
+                        let (sock, _) = acc.map_err(|e| e.to_string())?;
+                        let store = store.clone();
+                        let session = session.clone();
+                        let expected_state = expected_state.clone();
+                        let outcome = serve_callback_connection(
+                            sock,
+                            &base,
+                            "/callback",
+                            CALLBACK_READ_TIMEOUT,
+                            move |cb| {
+                                let store = store.clone();
+                                let session = session.clone();
+                                let expected_state = expected_state.clone();
+                                async move {
+                                    let state_matches = |got: Option<&str>| match expected_state.as_deref() {
+                                        Some(exp) => got == Some(exp),
+                                        None => true,
+                                    };
+                                    match cb {
+                                        Callback::Other => (http::StatusCode::NOT_FOUND, String::new(), None),
+                                        Callback::Error { message, state } => {
+                                            // Validate OAuth `state` before terminating the listener so unrelated
+                                            // local requests to `/callback?error=...` cannot abort an active login.
+                                            if !state_matches(state.as_deref()) {
+                                                return (
+                                                    http::StatusCode::BAD_REQUEST,
+                                                    "mare: invalid OAuth state".to_string(),
+                                                    None,
+                                                );
+                                            }
+                                            let e = mare_shared::redact::redact_str(&message);
+                                            (
+                                                http::StatusCode::BAD_REQUEST,
+                                                format!("mare: login failed — {e}"),
+                                                Some(Err(e)),
+                                            )
+                                        }
+                                        Callback::Url(u) => {
+                                            if !state_matches(url_state_param(&u).as_deref()) {
+                                                return (
+                                                    http::StatusCode::BAD_REQUEST,
+                                                    "mare: invalid OAuth state".to_string(),
+                                                    None,
+                                                );
+                                            }
+                                            let _guard = match store.acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT).await {
+                                                Ok(g) => g,
+                                                Err(e) => {
+                                                    let e = mare_shared::redact::redact_str(&e.to_string());
+                                                    return (
+                                                        http::StatusCode::BAD_REQUEST,
+                                                        format!("mare: login failed — {e}"),
+                                                        Some(Err(e)),
+                                                    );
+                                                }
+                                            };
+                                            let Some(session) = session.lock().await.take() else {
+                                                let e = "this login was already finished".to_string();
+                                                return (
+                                                    http::StatusCode::BAD_REQUEST,
+                                                    format!("mare: login failed — {e}"),
+                                                    Some(Err(e)),
+                                                );
+                                            };
+                                            let res = session
+                                                .handle_callback_url(&u)
+                                                .await
+                                                .map(|_| ())
+                                                .map_err(|e| mare_shared::redact::redact_str(&e.to_string()));
+                                            let (status, body) = match &res {
+                                                Ok(()) => (
+                                                    http::StatusCode::OK,
+                                                    "mare: logged in — you can close this window".to_string(),
+                                                ),
+                                                Err(e) => (
+                                                    http::StatusCode::BAD_REQUEST,
+                                                    format!("mare: login failed — {e}"),
+                                                ),
+                                            };
+                                            (status, body, Some(res))
+                                        }
+                                    }
                                 }
-                                let e = mare_shared::redact::redact_str(&message);
-                                respond(&mut sock, "400 Bad Request", &format!("mare: login failed — {e}")).await;
-                                return Err(e);
-                            }
-                            Callback::Url(u) => {
-                                if !state_matches(url_state_param(&u).as_deref()) {
-                                    respond(&mut sock, "400 Bad Request", "mare: invalid OAuth state").await;
-                                    continue;
-                                }
-                                let _guard = store
-                                    .acquire_refresh_guard_with(REFRESH_LOCK_TIMEOUT)
-                                    .await
-                                    .map_err(|e| mare_shared::redact::redact_str(&e.to_string()))?;
-                                let res = session
-                                    .handle_callback_url(&u)
-                                    .await
-                                    .map(|_| ())
-                                    .map_err(|e| mare_shared::redact::redact_str(&e.to_string()));
-                                let body = match &res {
-                                    Ok(()) => "mare: logged in — you can close this window".to_string(),
-                                    Err(e) => format!("mare: login failed — {e}"),
-                                };
-                                respond(&mut sock, if res.is_ok() { "200 OK" } else { "400 Bad Request" }, &body).await;
-                                return res;
-                            }
+                            },
+                        )
+                        .await;
+                        if let Some(res) = outcome {
+                            return res;
                         }
                     }
                 }
             }
         };
-        tokio::time::timeout(timeout, wait).await.map_err(|_| "timed out waiting for the browser login".to_string())?
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => {
+                let _ = self.in_flight_save.lock().await;
+                Err("OAuth login cancelled".to_string())
+            }
+            res = tokio::time::timeout(timeout, wait) => {
+                match res {
+                    Ok(inner) => inner,
+                    Err(_) => {
+                        self.cancel.cancel();
+                        let _ = self.in_flight_save.lock().await;
+                        Err("timed out waiting for the browser login".to_string())
+                    }
+                }
+            }
+        }
     }
 }
 

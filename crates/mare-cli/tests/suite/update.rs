@@ -174,8 +174,79 @@ async fn mare_update_standalone_picks_musl_archive_from_independent_manifest_and
         assert_eq!(report["self_update"]["status"], "staged");
         assert_eq!(report["self_update"]["latest_version"], "99.0.0");
 
-        let staged_file = env.home.path().join("state").join("update-staging").join("staged.json");
+        let staged_file = mare_binding::update::staging_dir_for_base(
+            &env.home.path().join("state").join("update-staging"),
+            std::path::Path::new(mare_bin()),
+        )
+        .join("staged.json");
         assert!(staged_file.is_file(), "staged.json must exist at {}", staged_file.display());
+
+        // Second distinct install sharing the same MARE_HOME stages into its own slot without clobbering.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other_exe = other_dir.path().join("mare");
+        std::fs::copy(mare_bin(), &other_exe).unwrap();
+        let mock2 = MockServer::start().await;
+        let fake_bin2 = b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"mare 99.1.0\"; exit 0; fi\n";
+        let x86_name2 = "mare-v99.1.0-x86_64-unknown-linux-musl.tar.gz";
+        let arm_name2 = "mare-v99.1.0-aarch64-unknown-linux-musl.tar.gz";
+        let x86_arch2 = mare_shared::lua::test_support::tar_gz("mare-v99.1.0-x86_64-unknown-linux-musl/mare", fake_bin2);
+        let arm_arch2 = mare_shared::lua::test_support::tar_gz("mare-v99.1.0-aarch64-unknown-linux-musl/mare", fake_bin2);
+        let checksums2 = format!(
+            "{}  {x86_name2}\n{}  {arm_name2}\n",
+            mare_binding::update::sha256_hex(&x86_arch2),
+            mare_binding::update::sha256_hex(&arm_arch2),
+        );
+        mock2.route(
+            "/releases/latest",
+            vec![Resp::status(
+                200,
+                json!({
+                    "tag_name": "v99.1.0",
+                    "assets": [
+                        { "name": x86_name2, "browser_download_url": format!("{}/dl/{x86_name2}", mock2.base) },
+                        { "name": arm_name2, "browser_download_url": format!("{}/dl/{arm_name2}", mock2.base) },
+                        { "name": "checksums.txt", "browser_download_url": format!("{}/dl/checksums.txt", mock2.base) }
+                    ]
+                })
+                .to_string(),
+            )],
+        );
+        mock2.route("/dl/checksums.txt", vec![Resp::status(200, checksums2)]);
+        let mut r2_x86 = Resp::status(200, "");
+        r2_x86.raw = Some(x86_arch2);
+        mock2.route(&format!("/dl/{x86_name2}"), vec![r2_x86]);
+        let mut r2_arm = Resp::status(200, "");
+        r2_arm.raw = Some(arm_arch2);
+        mock2.route(&format!("/dl/{arm_name2}"), vec![r2_arm]);
+
+        let url2 = format!("{}/releases/latest", mock2.base);
+        let home2 = env.home.path().to_path_buf();
+        let other_exe_clone = other_exe.clone();
+        let out2 = tokio::task::spawn_blocking(move || {
+            let mut cmd = Command::new(&other_exe_clone);
+            cmd.env("MARE_HOME", &home2).env("MARE_UPDATE_URL", &url2).args([
+                "update",
+                "--self",
+                "--method",
+                "standalone",
+                "-y",
+                "--json",
+            ]);
+            run_output(&mut cmd)
+        })
+        .await
+        .unwrap();
+        assert!(out2.status.success(), "stderr: {}", String::from_utf8_lossy(&out2.stderr));
+
+        let other_staged =
+            mare_binding::update::staging_dir_for_base(&env.home.path().join("state").join("update-staging"), &other_exe)
+                .join("staged.json");
+        assert!(other_staged.is_file(), "second install must have its own staged.json");
+        assert!(staged_file.is_file(), "first install's staged.json must remain intact");
+        let first_json: serde_json::Value = serde_json::from_slice(&std::fs::read(&staged_file).unwrap()).unwrap();
+        let second_json: serde_json::Value = serde_json::from_slice(&std::fs::read(&other_staged).unwrap()).unwrap();
+        assert_eq!(first_json["version"], "99.0.0");
+        assert_eq!(second_json["version"], "99.1.0");
     })
     .await
 }

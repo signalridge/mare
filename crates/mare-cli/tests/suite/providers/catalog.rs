@@ -422,7 +422,16 @@ async fn apply_does_not_read_catalog_or_auth_and_headless_first_request_hydrates
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "cached-from-disk", "context_window": 99000}, {"id": "deepseek-flash", "context_window": 42000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &[&format!("{}/compat", server.base)],
+                9_999_999_999,
+                json!([
+                    {"id": "cached-from-disk", "context_window": 99000},
+                    {"id": "deepseek-flash", "context_window": 42000}
+                ]),
+            ),
         )
         .unwrap();
         let auth_path = env.home.path().join("state/auth.json");
@@ -506,8 +515,13 @@ return {
             mare.fs.stat = spy.orig_stat
             mare.fs._fs_spy = nil
 
-            -- Seed model before request/prepare has static 1000000 (resolve does no blocking I/O).
-            local before_m = assert(LLM:resolve("deepseek/deepseek-flash"))
+            -- Inspect the nonblocking model list before request/prepare. Explicit resolution
+            -- hydrates pending catalogs, so it cannot be used to observe the cold seed.
+            local before_m
+            for _, m in ipairs(LLM:models()) do
+              if m.ref == "deepseek/deepseek-flash" then before_m = m end
+            end
+            assert(before_m)
             local seed_before = before_m.context_window
 
             -- Headless first request (no ui/ready!): prepare_request barrier awaits disk cache for
@@ -533,7 +547,7 @@ return {
             reload_reads.is_empty(),
             "full reload apply (llm + provider-* + statusline render) must not read auth.json or models-cache: {reload_reads:?}"
         );
-        assert_eq!(seed_before, 1_048_576, "resolve must not block on disk I/O");
+        assert_eq!(seed_before, 1_048_576, "model list must not block on disk catalog I/O");
         assert_eq!(
             seed_after_prepare, 42000,
             "headless request/prepare barrier must hydrate seed model's cached context_window"
@@ -560,7 +574,13 @@ async fn lazy_hydration_is_single_flight_checks_refresh_gen_and_logs_errors() {
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "cached-sf", "context_window": 77000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &["https://api.deepseek.com"],
+                9_999_999_999,
+                json!([{"id": "cached-sf", "context_window": 77000}]),
+            ),
         )
         .unwrap();
 
@@ -631,10 +651,16 @@ async fn lazy_hydration_is_single_flight_checks_refresh_gen_and_logs_errors() {
             -- 2. Race with invalidate (refresh_gen bump): register a fresh provider with a pending
             --    cache, suspend its hydrate read, trigger auth_set (bumps refresh_gen), then resume
             --    and verify the stale disk payload is NOT written back.
-            mare.fs.write(
-              mare.paths.state .. "/models-cache/raceprov.json",
-              '{"fetched_at": 9999999999, "models": [{"id": "stale-from-old-gen"}]}'
-            )
+            local race_scope = mare.crypto.sha256(mare.json.encode_strict({
+              auth = "same-scope",
+              target = { url = "http://127.0.0.1:1/models" },
+            }))
+            local stale_cache = mare.json.encode({
+              scopes = {
+                [race_scope] = { fetched_at = 9999999999, models = { { id = "stale-from-old-gen" } } },
+              },
+            })
+            mare.fs.write(mare.paths.state .. "/models-cache/raceprov.json", stale_cache)
             local rm = LLM:register_provider({
               provider = "raceprov",
               replace = true,
@@ -653,7 +679,7 @@ async fn lazy_hydration_is_single_flight_checks_refresh_gen_and_logs_errors() {
                 if r_reads == 1 then
                   r_ent_tx:send(true)
                   r_rel_rx:recv()
-                  return '{"fetched_at": 9999999999, "models": [{"id": "stale-from-old-gen"}]}'
+                  return stale_cache
                 end
               end
               return orig_read(p, ...)
@@ -671,7 +697,10 @@ async fn lazy_hydration_is_single_flight_checks_refresh_gen_and_logs_errors() {
             end)
             assert(r_entered == true, "raceprov prepare_request did not enter disk read")
             -- Bump refresh_gen via invalidate (same path as llm/login -> invalidate_catalog)
-            mare.fs.write(mare.paths.state .. "/models-cache/raceprov.json", '{"fetched_at": 9999999999, "models": []}')
+            mare.fs.write(
+              mare.paths.state .. "/models-cache/raceprov.json",
+              mare.json.encode({ scopes = { [race_scope] = { fetched_at = 9999999999, models = mare.json.array({}) } } })
+            )
             LLM:invalidate_catalog("raceprov")
             r_rel_tx:send(true)
             recv_or_timeout(race_done_rx, "race_done")
@@ -1088,7 +1117,13 @@ async fn reload_restores_startup_done_for_current_and_background_hydration() {
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "cached-after-reload", "context_window": 55000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &["https://api.deepseek.com"],
+                9_999_999_999,
+                json!([{"id": "cached-after-reload", "context_window": 55000}]),
+            ),
         )
         .unwrap();
 
@@ -2929,7 +2964,13 @@ async fn reload_config_changing_provider_preserves_startup_done_for_current_and_
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("deepseek.json"),
-            r#"{"fetched_at": 9999999999, "models": [{"id": "cached-after-cfg-reload", "context_window": 61000}]}"#,
+            scoped_models_cache_for_env(
+                "DEEPSEEK_API_KEY",
+                "test-deepseek",
+                &["http://127.0.0.1:18001/v1", "http://127.0.0.1:18002/v1"],
+                9_999_999_999,
+                json!([{"id": "cached-after-cfg-reload", "context_window": 61000}]),
+            ),
         )
         .unwrap();
         std::fs::create_dir_all(env.config_dir()).unwrap();
@@ -3078,9 +3119,13 @@ async fn readiness_prepare_preserves_model_when_already_hydrated_and_replaces_wh
 
                 recv_or_timeout(write_entered_rx, "write_entered")
 
-                -- Capture static seed while refresh_models holds the per-provider lock (pending_catalog is still true).
-                local seed_m = assert(LLM:resolve("refprov/seed-p"))
-                assert(seed_m.context_window == 16000)
+                -- Inspect the cold seed without awaiting hydration while refresh_models holds the
+                -- catalog lock. Explicit resolve would wait for the write release we send below.
+                local seed_m
+                for _, m in ipairs(LLM:models()) do
+                  if m.ref == "refprov/seed-p" then seed_m = m end
+                end
+                assert(seed_m and seed_m.context_window == 16000)
 
                 local prep_done_tx, prep_done_rx = mare.task.channel()
                 local args2 = {{ model = seed_m }}

@@ -187,15 +187,7 @@ fn ansi256_to_16(n: u8) -> u8 {
         n
     } else if n >= 232 {
         let g = (n - 232) * 10 + 8;
-        if g < 64 {
-            0
-        } else if g < 140 {
-            8
-        } else if g < 200 {
-            7
-        } else {
-            15
-        }
+        rgb_to_16(g, g, g)
     } else {
         let idx = n - 16;
         let level = |v: u8| if v == 0 { 0 } else { v * 40 + 55 };
@@ -306,8 +298,28 @@ pub fn style_sgr(st: Style, mode: ColorMode) -> String {
     out
 }
 
+/// Whether `line_to_ansi` can use Background Color Erase (`CSI n X`) for `fill_bg` rows.
+/// Defaults conservatively to `false` until terminal capabilities confirm both `bce` and `ech`.
+static BCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_bce(on: bool) {
+    if BCE.swap(on, std::sync::atomic::Ordering::AcqRel) != on {
+        theme_changed();
+    }
+}
+
+pub fn bce() -> bool {
+    BCE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Encode a line as an ANSI string, clipped to `width` cells. Ends with a reset.
 pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
+    line_to_ansi_with_bce(line, width, mode, bce())
+}
+
+/// Encode a line as an ANSI string with explicit `bce_ech` capability (`true` emits `CSI n X`
+/// for `fill_bg` padding; `false` falls back to literal space padding).
+pub fn line_to_ansi_with_bce(line: &Line, width: usize, mode: ColorMode, bce_ech: bool) -> String {
     let line = if line.width() > width { truncate_line(line, width) } else { line.clone() };
     let mut out = String::new();
     let mut last: Option<Style> = None;
@@ -316,14 +328,16 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
             continue;
         }
         if last != Some(span.style) {
-            let prev_link = last.map_or(0, |l| l.link);
-            if prev_link != span.style.link {
+            let prev_link = last.map_or((0, 0), |l| (l.link, l.link_occ));
+            let cur_link = (span.style.link, span.style.link_occ);
+            if prev_link != cur_link {
                 // OSC 8 hyperlinks: close the previous target, open the new one
-                if prev_link != 0 {
+                if prev_link.0 != 0 {
                     out.push_str("\x1b]8;;\x1b\\");
                 }
                 if let Some(url) = link_url(span.style.link) {
-                    out.push_str("\x1b]8;;");
+                    let occ = if span.style.link_occ != 0 { span.style.link_occ } else { u64::from(span.style.link) };
+                    let _ = write!(out, "\x1b]8;id={occ};");
                     out.extend(url.chars().filter(|c| !c.is_control()));
                     out.push_str("\x1b\\");
                 }
@@ -344,11 +358,15 @@ pub fn line_to_ansi(line: &Line, width: usize, mode: ColorMode) -> String {
     }
     if let Some(bg) = line.fill_bg {
         let w = line.width();
-        if w < width {
+        if w < width && mode != ColorMode::NoColor && bg != Color::Reset {
             let mut st = Style::new();
             st.bg = Some(bg);
             out.push_str(&style_sgr(st, mode));
-            out.extend(std::iter::repeat_n(' ', width - w));
+            if bce_ech {
+                let _ = write!(out, "\x1b[{}X", width - w);
+            } else {
+                out.extend(std::iter::repeat_n(' ', width - w));
+            }
         }
     }
     out.push_str("\x1b[0m");
@@ -412,5 +430,17 @@ mod repro_213_tests {
         // NoColor must still emit no color SGR at all (including bright 90..97).
         let no_color = style_sgr(Style::new().fg(Color::Rgb(0xa0, 0xa4, 0xff)), ColorMode::NoColor);
         assert_eq!(no_color, "\x1b[0m");
+    }
+
+    #[test]
+    fn repro_439_ansi256_grayscale_ramp_matches_rgb_to_16_thresholds() {
+        for n in 232..=255u8 {
+            let g = (n - 232) * 10 + 8;
+            assert_eq!(
+                ansi256_to_16(n),
+                rgb_to_16(g, g, g),
+                "indexed gray {n} (level {g}) must use the same ANSI-16 threshold as Rgb({g},{g},{g})"
+            );
+        }
     }
 }

@@ -7,7 +7,7 @@ local M = {}
 
 --- Register a named key action with optional default keys; removed when the caller is disposed.
 ---@param name string
----@param fn? fun(ev: {key?: string, context?: mare.KeyContext}): boolean
+---@param fn? fun(ev: {key?: string, context?: mare.KeyContext, [string]: any}): boolean
 ---@param opts? {contexts?: mare.KeyContext[]?, desc?: string?, keys?: table<mare.KeyContext, any>?, [string]: any}
 ---@return table
 function M:action(name, fn, opts) end
@@ -35,6 +35,11 @@ function M:cancel_markdown(document_id) end
 ---@return integer|boolean|nil
 ---@return string?
 function M:card(opts) end
+
+--- Claim ownership of a submitted editor draft before dispatching asynchronous work. Unclaimed offers expire immediately when `input/submit` dispatch returns or is cancelled; claims require matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC) and return `{ claimed = false }` if expired, already claimed, or mismatched.
+---@param draft_id mare.DraftId
+---@return {claimed: boolean}
+function M:claim_draft(draft_id) end
 
 --- Clear the conversation scrollback in the connected UI frontend.
 ---@return table
@@ -252,7 +257,7 @@ function M:renderer(kind, r) end
 ---@return string|nil
 function M:select(opts) end
 
---- Submit the current editor buffer (or override text) to the session's agent lane.
+--- Submit the current editor buffer (or override text) to the session's agent lane. In RPC mode, consuming a shared draft records a session-and-epoch-scoped offer (`draft_id` on `input/submit`) that expires immediately when dispatch finishes or is cancelled unless claimed; in local fallback, `restore_local_draft` prepends a consumed draft back on dispatch/submission failure.
 ---@param text? string
 ---@param opts? {attachments?: table<string, any>[], mode?: "prompt"|"steer"|"follow_up"}
 ---@return {handled: boolean, result?: table<string, any>, revision: integer}
@@ -300,6 +305,12 @@ function M:set_queue_mode(mode) end
 ---@return table
 function M:set_queued(n) end
 
+--- Restore or discard a claimed editor draft once its submission settles. Scoped to matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC); single-use settlement returns `{ settled = false }` on duplicates, unclaimed/expired offers, or session/epoch mismatches, while `action = "restore"` fails with `busy` (retaining the claim) when an external editor lock is held and local `restore_local_draft` handles non-RPC fallback recovery.
+---@param draft_id mare.DraftId
+---@param action "restore"|"discard"
+---@return {settled: boolean}
+function M:settle_draft(draft_id, action) end
+
 --- Register a named statusline segment; returns a release disposer.
 ---@param status_id string
 ---@param def {align?: "left"|"right", order?: number, keep?: boolean, render: fun(width: integer, flush_gen?: integer): mare.Node|nil}
@@ -317,17 +328,27 @@ function M:style(name, spec) end
 ---@return table
 function M:theme(colors) end
 
---- Open or update the live transcript view with `title` and `node`.
+--- Open or update the live transcript view with `title` and `node` (and optional stable `view_id`, `subagent_id`, `header`, `footer`, `composer`).
 ---@param title string
 ---@param node mare.Node
----@param opts? {keys?: ({action: string|any[], label: string, [string]: any})[], [string]: any}
+---@param opts? {composer?: {placeholder?: string, prompt?: string, readonly_reason?: string, submit_action?: string}, keys?: ({action: string|any[], label: string, [string]: any})[], subagent_id?: string, view_id?: string, footer?: mare.Node, header?: mare.Node, [string]: any}
 ---@return table
 function M:transcript(title, node, opts) end
 
---- Close the open transcript view (optionally matching `title`).
----@param title? string
+--- Clear the draft editor for a transcript view `view_id` (optionally only if its revision matches).
+---@param view_id string
+---@param revision? integer
 ---@return table
-function M:transcript_close(title) end
+function M:transcript_clear_draft(view_id, revision) end
+
+--- Close the open transcript view (optionally matching `title` or `{ view_id, title }`).
+---@param opts? {title?: string, view_id?: string}
+---@return table
+function M:transcript_close(opts) end
+
+--- Return the stable view id of the currently open plugin transcript view, or nil.
+---@return string|nil
+function M:transcript_id() end
 
 --- Return the title of the currently open transcript view, or nil.
 ---@return string|nil

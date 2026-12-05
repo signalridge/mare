@@ -13,7 +13,7 @@ mare --json "Run the tests and fix any failures"
 開始できない実行は、次のようになります。不正な引数でも `settled` レコードで終わるため、読み手は必ず結果を得られます。
 
 ```json
-{"type":"session","data":{"protocol_version":"3.1","cwd":"/work/app"}}
+{"type":"session","data":{"protocol_version":"3.2","cwd":"/work/app"}}
 {"type":"turn.failed","data":{"error":{"code":"invalid_arguments","message":"unexpected argument '--bogus' found"}}}
 {"type":"settled","data":{"text":"","error":{"code":"invalid_arguments","message":"unexpected argument '--bogus' found"},"exit_code":2,"reason":"usage"}}
 ```

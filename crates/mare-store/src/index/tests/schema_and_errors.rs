@@ -455,3 +455,168 @@ fn stale_deletion_rolls_back_if_the_source_returns_after_sql_delete() {
         assert!(shared.lock().unwrap().unsupported().is_empty());
     }
 }
+
+#[test]
+fn list_checked_drops_compressed_unsupported_sibling_without_failing() {
+    let dir = OwnedTempDir::new();
+    let good = dir.path().join("--w--/good.jsonl");
+    let bad_plain = dir.path().join("--w--/bad.jsonl");
+    let bad_gz = crate::compression::compressed_path(&bad_plain);
+    append(&good, &[header("good", "/w")]);
+    append(&bad_plain, &[header("bad", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+
+    std::fs::remove_file(&bad_plain).unwrap();
+    {
+        let mut enc =
+            flate2::write::GzEncoder::new(std::fs::File::create(&bad_gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, b"{\"type\":\"session\",\"version\":99,\"session_id\":\"bad\"}\n").unwrap();
+        enc.finish().unwrap();
+    }
+
+    let query = Query { kinds: Kinds::Any, ..Default::default() };
+    let (rows, total) = index.list_checked(&query).unwrap();
+    assert_eq!(ids(&rows), ["good"]);
+    assert_eq!(total, 1);
+    assert_eq!(index.unsupported(), [norm(&bad_gz)]);
+}
+
+#[test]
+fn list_checked_keeps_listing_usable_on_persistent_per_file_refresh_error() {
+    let dir = OwnedTempDir::new();
+    let good = dir.path().join("--w--/good.jsonl");
+    let broken = dir.path().join("--w--/broken.jsonl");
+    append(&good, &[header("good", "/w")]);
+    append(&broken, &[header("broken", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+
+    // Corrupt the header of `broken.jsonl` so `update_with_change` persistently errors.
+    std::fs::write(&broken, "{broken json header\n").unwrap();
+
+    let query = Query { kinds: Kinds::Any, ..Default::default() };
+    let (rows, total) = index.list_checked(&query).unwrap();
+    assert_eq!(total, 2);
+    assert!(rows.iter().any(|r| r.session_id == "good"), "good session must still be listed: {rows:?}");
+}
+
+#[test]
+fn list_checked_propagates_database_errors_instead_of_swallowing_them() {
+    let dir = OwnedTempDir::new();
+    let session = dir.path().join("--w--/s.jsonl");
+    append(&session, &[header("s", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+
+    // Mutate the file so `list_checked` attempts `update_with_change`, and inject a SQLite write error.
+    append(&session, &[user("1", "new msg", 1)]);
+    index
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER fail_sessions_insert BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'injected db write failure'); END;",
+        )
+        .unwrap();
+
+    let err = index.list_checked(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap_err();
+    assert!(
+        err.chain().any(|c| c.downcast_ref::<rusqlite::Error>().is_some()),
+        "database errors must propagate from list_checked: {err:#}"
+    );
+    assert!(format!("{err:#}").contains("injected db write failure"), "{err:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn list_checked_keeps_listing_usable_when_one_transcript_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePermissions(std::path::PathBuf, std::fs::Permissions);
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+
+    let dir = OwnedTempDir::new();
+    let good = dir.path().join("--w--/good.jsonl");
+    let locked = dir.path().join("--w--/locked.jsonl");
+    append(&good, &[header("good", "/w")]);
+    append(&locked, &[header("locked", "/w")]);
+    let mut index = Index::open(dir.path()).unwrap();
+    index.ensure_built().unwrap();
+
+    // Mutate `locked.jsonl` so `list_checked` attempts to refresh it, then deny read access.
+    append(&locked, &[user("1", "hidden", 1)]);
+    let original_perms = std::fs::metadata(&locked).unwrap().permissions();
+    let _guard = RestorePermissions(locked.clone(), original_perms);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let (rows, total) = index.list_checked(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap();
+    assert_eq!(total, 2);
+    assert!(rows.iter().any(|r| r.session_id == "good"), "good session must remain visible: {rows:?}");
+}
+
+#[test]
+fn index_builds_rebuilds_catches_up_and_migrates_sessions_with_70kib_legacy_headers() {
+    let dir = OwnedTempDir::new();
+    let root = dir.path();
+    let plain = root.join("--w--/legacy-70k.jsonl");
+    let gz_plain = root.join("--w--/legacy-gz-70k.jsonl");
+    let gz = crate::compression::compressed_path(&gz_plain);
+    let dup = root.join("--w--/dup-70k.jsonl");
+    let big_blob = "h".repeat(70 * 1024);
+
+    let plain_hdr = json!({
+        "type": "session",
+        "version": crate::CURRENT_VERSION,
+        "session_id": "legacy-plain-70k",
+        "cwd": "/w",
+        "meta": { "blob": big_blob },
+    });
+    let gz_hdr = json!({
+        "type": "session",
+        "version": crate::CURRENT_VERSION,
+        "session_id": "legacy-gz-70k",
+        "cwd": "/w",
+        "origin": "subagent",
+        "meta": { "blob": big_blob },
+    });
+
+    append(&plain, &[plain_hdr.clone(), user("m1", "initial", 1)]);
+    std::fs::create_dir_all(gz.parent().unwrap()).unwrap();
+    {
+        let mut enc =
+            flate2::write::GzEncoder::new(std::fs::File::create(&gz).unwrap(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, format!("{gz_hdr}\n{}\n", user("m1", "gz msg", 2)).as_bytes()).unwrap();
+        enc.finish().unwrap();
+    }
+
+    // Initial build & explicit rebuild must both verify 70 KiB headers cleanly.
+    let mut index = Index::open(root).unwrap();
+    assert!(index.ensure_built().unwrap());
+    assert_eq!(index.rebuild().unwrap(), 2);
+    let rows = all(&index);
+    assert_eq!(ids(&rows), ["legacy-gz-70k", "legacy-plain-70k"]);
+
+    // Incremental catch_up and list_checked must verify 70 KiB headers on grown files.
+    append(&plain, &[user("m2", "followup", 3)]);
+    let updated = index.update(&plain, None).unwrap().expect("70 KiB session must update");
+    assert_eq!(updated.message_count, 2);
+    assert_eq!(updated.last_input.as_deref(), Some("followup"));
+    let (checked_rows, checked_total) = index.list_checked(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap();
+    assert_eq!(checked_total, 2);
+    assert_eq!(checked_rows.len(), 2);
+
+    // Duplicate session_id resolution must also read 70 KiB headers without failing.
+    append(&dup, &[plain_hdr, user("m1", "dup", 4)]);
+    let dup_res = index.update(&dup, None).unwrap();
+    assert!(dup_res.is_none(), "duplicate of existing 70 KiB session must resolve cleanly");
+
+    // Classification migration must read 70 KiB headers without leaving migration incomplete.
+    index.conn.execute("UPDATE sessions SET kind = 'main' WHERE session_id = 'legacy-gz-70k'", []).unwrap();
+    index.conn.execute("DELETE FROM kv WHERE k = 'classification_version'", []).unwrap();
+    index.migrate_pending_classification().unwrap();
+    let migrated = all(&index).into_iter().find(|r| r.session_id == "legacy-gz-70k").unwrap();
+    assert_eq!(migrated.kind, "agent");
+}

@@ -13,9 +13,11 @@ pub(crate) type ExitRx =
 pub struct Imp {
     pub(super) master: Option<File>,
     pid: u32,
+    identity: crate::trees::TreeIdentity,
     exit_rx: ExitRx,
     exited: Arc<(Mutex<bool>, Condvar)>,
     wait_thread: Option<std::thread::JoinHandle<()>>,
+    _live: crate::trees::LiveGuard,
 }
 
 fn winsize(cols: u16, rows: u16) -> libc::winsize {
@@ -35,7 +37,7 @@ fn set_winsize(fd: RawFd, cols: u16, rows: u16) -> io::Result<()> {
 /// concurrently by another thread can inherit them (a held master keeps the terminal open:
 /// the child never sees the hangup).
 #[cfg(target_os = "linux")]
-fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
+pub(crate) fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
     let last = io::Error::last_os_error;
     unsafe {
         let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
@@ -82,11 +84,123 @@ fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
     Ok((master, slave))
 }
 
+unsafe fn set_fd_cloexec(fd: RawFd) {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags != -1 && (flags & libc::FD_CLOEXEC) == 0 {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_fd_bytes(name: &[u8]) -> Option<RawFd> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut val: u32 = 0;
+    for &b in name {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        val = val.checked_mul(10)?.checked_add((b - b'0') as u32)?;
+    }
+    let fd = RawFd::try_from(val).ok()?;
+    (fd > 2).then_some(fd)
+}
+
+/// Async-signal-safe Linux `/proc/self/fd` (or `/dev/fd`) walk using raw `open` + `getdents64`
+/// into a stack buffer (no heap allocation after `fork()`).
+#[cfg(target_os = "linux")]
+unsafe fn cloexec_from_fd_dir() -> bool {
+    const FD_DIR_CANDIDATES: [&core::ffi::CStr; 2] = [c"/proc/self/fd", c"/dev/fd"];
+    let mut dir_fd = -1;
+    for path in FD_DIR_CANDIDATES {
+        dir_fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        if dir_fd >= 0 {
+            break;
+        }
+    }
+    if dir_fd < 0 {
+        return false;
+    }
+
+    // `struct linux_dirent64`: u64 d_ino (0..8), i64 d_off (8..16), u16 d_reclen (16..18),
+    // u8 d_type (18..19), char d_name[] (19..).
+    const HEADER_LEN: usize = 19;
+    let mut buf = [0u8; 4096];
+    let mut ok = true;
+    loop {
+        let n = unsafe { libc::syscall(libc::SYS_getdents64, dir_fd, buf.as_mut_ptr(), buf.len()) };
+        if n == 0 {
+            break;
+        }
+        if n < 0 {
+            let err = io::Error::last_os_error().raw_os_error();
+            if err == Some(libc::EINTR) {
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        let n = n as usize;
+        let mut pos = 0usize;
+        while pos < n {
+            if pos + HEADER_LEN >= n {
+                ok = false;
+                break;
+            }
+            let reclen = u16::from_ne_bytes([buf[pos + 16], buf[pos + 17]]) as usize;
+            if reclen <= HEADER_LEN || pos + reclen > n {
+                ok = false;
+                break;
+            }
+            let slice = &buf[pos + HEADER_LEN..pos + reclen];
+            let name_len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+            if let Some(fd) = parse_fd_bytes(&slice[..name_len])
+                && fd != dir_fd
+            {
+                unsafe { set_fd_cloexec(fd) };
+            }
+            pos += reclen;
+        }
+        if !ok {
+            break;
+        }
+    }
+    unsafe { libc::close(dir_fd) };
+    ok
+}
+
+const MAX_SWEEP_FDS: libc::rlim_t = 65_536;
+
+fn fallback_fd_limit(rlimit_ok: bool, rlim_cur: libc::rlim_t, rlim_max: libc::rlim_t) -> RawFd {
+    const OPEN_MAX_FALLBACK: RawFd = 10_240;
+    if !rlimit_ok {
+        return OPEN_MAX_FALLBACK;
+    }
+    if rlim_cur != libc::RLIM_INFINITY {
+        rlim_cur.min(MAX_SWEEP_FDS) as RawFd
+    } else if rlim_max != libc::RLIM_INFINITY {
+        rlim_max.min(MAX_SWEEP_FDS) as RawFd
+    } else {
+        MAX_SWEEP_FDS as RawFd
+    }
+}
+
+/// Async-signal-safe fallback sweep when neither `close_range` nor `/proc/self/fd` is available.
+unsafe fn cloexec_rlimit_fallback() {
+    let mut rlim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let ok = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } == 0;
+    let limit = fallback_fd_limit(ok, rlim.rlim_cur, rlim.rlim_max);
+    for fd in 3..limit {
+        unsafe { set_fd_cloexec(fd) };
+    }
+}
+
 /// In the child before exec: descriptors above stderr that someone opened without
 /// close-on-exec get it now, so the program inherits only its terminal. Marking (rather than
-/// closing, as portable-pty did) keeps std's exec-error pipe working. Linux: one
-/// async-signal-safe `close_range(CLOSE_RANGE_CLOEXEC)` (5.11+); else (and as the fallback)
-/// the `/dev/fd` walk.
+/// closing, as portable-pty did) keeps std's exec-error pipe working. Must be async-signal-safe
+/// (no heap allocations): Linux uses `close_range(CLOSE_RANGE_CLOEXEC)` (5.11+), then raw
+/// `getdents64` on `/proc/self/fd` or `/dev/fd`, then bounded `RLIMIT_NOFILE` sweep.
 fn cloexec_inherited() {
     #[cfg(target_os = "linux")]
     {
@@ -96,24 +210,25 @@ fn cloexec_inherited() {
         {
             return;
         }
-    }
-    if let Ok(dir) = std::fs::read_dir("/dev/fd") {
-        let fds: Vec<RawFd> =
-            dir.filter_map(|e| e.ok()?.file_name().into_string().ok()?.parse().ok()).filter(|fd| *fd > 2).collect();
-        for fd in fds {
-            unsafe {
-                let flags = libc::fcntl(fd, libc::F_GETFD);
-                if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
-                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-                }
-            }
+        if unsafe { cloexec_from_fd_dir() } {
+            return;
         }
     }
+    unsafe { cloexec_rlimit_fallback() };
 }
 
 #[cfg(test)]
 thread_local! {
     static FAIL_MASTER_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_WAIT_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn spawn_wait_thread(f: impl FnOnce() + Send + 'static) -> io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(test)]
+    if FAIL_WAIT_THREAD.with(|flag| flag.replace(false)) {
+        return Err(io::Error::other("injected PTY wait_thread failure"));
+    }
+    std::thread::Builder::new().name("mare-pty-wait".into()).spawn(f)
 }
 
 fn clone_master(master: &File) -> io::Result<File> {
@@ -189,10 +304,12 @@ impl Imp {
         // the slave copies were moved into `cmd`: drop it so only the child holds the slave
         drop(cmd);
         let pid = child.id();
+        let identity = crate::trees::identity_for_registered_pid(pid);
+        let live_guard = crate::trees::LiveGuard::acquire(identity.clone());
         let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
         let exited = Arc::new((Mutex::new(false), Condvar::new()));
         let exited_sig = exited.clone();
-        let wait_thread = match std::thread::Builder::new().name("mare-pty-wait".into()).spawn(move || {
+        let wait_thread = match spawn_wait_thread(move || {
             use std::os::unix::process::ExitStatusExt;
             let res =
                 child.wait().map(|s| (s.code().map(|c| c as u32), s.signal())).map_err(|e| (e.kind(), e.to_string()));
@@ -204,22 +321,40 @@ impl Imp {
             Ok(handle) => handle,
             Err(e) => {
                 if let Ok(raw_pid) = i32::try_from(pid) {
+                    crate::trees::signal_tree_identity(Some(&identity), crate::platform::Signal::Kill);
                     unsafe {
                         libc::kill(raw_pid, libc::SIGKILL);
                         libc::waitpid(raw_pid, std::ptr::null_mut(), 0);
                     }
                 }
+                drop(live_guard);
+                crate::trees::unregister_failed_spawn(&identity);
                 return Err(e);
             }
         };
         Ok((
-            Self { master: Some(master), pid, exit_rx, exited, wait_thread: Some(wait_thread) },
+            Self {
+                master: Some(master),
+                pid,
+                identity,
+                exit_rx,
+                exited,
+                wait_thread: Some(wait_thread),
+                _live: live_guard,
+            },
             Box::new(reader),
             Box::new(writer),
         ))
     }
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+    #[cfg(test)]
+    pub(crate) fn set_pid_for_test(&mut self, pid: u32) {
+        self.pid = pid;
+    }
+    pub(crate) fn tree_identity(&self) -> crate::trees::TreeIdentity {
+        self.identity.clone()
     }
     pub(crate) fn exit_watcher(&self) -> ExitRx {
         self.exit_rx.clone()
@@ -258,6 +393,18 @@ impl Imp {
     }
     pub fn kill(&mut self) -> io::Result<()> {
         if self.exit_rx.borrow().is_some() {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = self.identity.pidfd() {
+            match crate::trees::pidfd_send_signal_raw(fd, libc::SIGKILL) {
+                Ok(()) => return Ok(()),
+                Err(err) if err.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
+                Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        if !self.identity.is_root_present() {
             return Ok(());
         }
         let Ok(pid) = i32::try_from(self.pid) else {
@@ -389,5 +536,132 @@ mod failure_tests {
         assert!(Imp::spawn(command, None).is_err());
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(!dir.path().join("continued").exists());
+    }
+
+    #[test]
+    fn wait_thread_failure_stops_child_and_cleans_up_live_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let args = vec!["-c".to_string(), "sleep 1; touch continued".to_string()];
+        let command =
+            super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
+        FAIL_WAIT_THREAD.with(|flag| flag.set(true));
+        crate::trees::clear_recorded_pids_for_test();
+        assert!(Imp::spawn(command, None).is_err());
+        let pids = crate::trees::take_recorded_pids_for_test();
+        assert!(!pids.is_empty(), "expected child PID to be recorded before wait_thread failure");
+        let live = crate::trees::live_snapshot();
+        for pid in &pids {
+            assert!(!live.contains(pid), "failed terminal wait_thread spawn must clean up LIVE registry for pid {pid}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(!dir.path().join("continued").exists());
+    }
+
+    #[test]
+    fn imp_kill_with_stale_identity_ignores_unrelated_pid() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let args = vec!["-c".to_string(), "exit 0".to_string()];
+        let command =
+            super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
+        let (mut term, _r, _w) = Imp::spawn(command, None).unwrap();
+        term.wait().unwrap();
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo READY; while IFS= read -r line; do echo \"ACK:$line\"; done"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut unrelated = cmd.spawn().unwrap();
+        let unrelated_pid = unrelated.id();
+        let mut stdin = unrelated.stdin.take().unwrap();
+        let mut stdout = BufReader::new(unrelated.stdout.take().unwrap());
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim_end(), "READY");
+
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut guard = KillOnDrop(unrelated);
+
+        // Reset exit_rx so Imp::kill() exercises identity verification rather than the cached exit fast-path.
+        let (_fresh_tx, fresh_rx) = tokio::sync::watch::channel(None);
+        term.exit_rx = fresh_rx;
+        term.pid = unrelated_pid;
+        term.kill().unwrap();
+
+        assert!(guard.0.try_wait().unwrap().is_none(), "Imp::kill terminated unrelated process");
+        writeln!(stdin, "PING").unwrap();
+        stdin.flush().unwrap();
+        let mut ack = String::new();
+        stdout.read_line(&mut ack).unwrap();
+        assert_eq!(ack.trim_end(), "ACK:PING", "Imp::kill must not signal unrelated PID");
+    }
+
+    #[test]
+    fn terminal_drop_without_tree_cleans_up_live_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let command =
+            super::super::TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: vec![], cols: 80, rows: 24 };
+        let (term, _r, _w) = Imp::spawn(command, None).unwrap();
+        let pid = term.pid();
+        assert!(crate::trees::live_snapshot().contains(&pid), "spawned Terminal must be registered in LIVE");
+        drop(term);
+        assert!(
+            !crate::trees::live_snapshot().contains(&pid),
+            "dropping standalone Terminal without outer Tree must unregister LIVE pid {pid} and stop child"
+        );
+    }
+
+    fn make_non_cloexec_pipe() -> (File, File) {
+        let mut fds = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let r = unsafe { File::from_raw_fd(fds[0]) };
+        let w = unsafe { File::from_raw_fd(fds[1]) };
+        assert_eq!(unsafe { libc::fcntl(r.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        assert_eq!(unsafe { libc::fcntl(w.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        (r, w)
+    }
+
+    #[test]
+    fn cloexec_fallbacks_parse_and_mark_open_fds_without_heap_alloc() {
+        assert_eq!(parse_fd_bytes(b"0"), None);
+        assert_eq!(parse_fd_bytes(b"2"), None);
+        assert_eq!(parse_fd_bytes(b"3"), Some(3));
+        assert_eq!(parse_fd_bytes(b"123"), Some(123));
+        assert_eq!(parse_fd_bytes(b"."), None);
+        assert_eq!(parse_fd_bytes(b".."), None);
+        assert_eq!(parse_fd_bytes(b"12a"), None);
+        assert_eq!(parse_fd_bytes(b""), None);
+
+        #[cfg(target_os = "linux")]
+        {
+            let (r, w) = make_non_cloexec_pipe();
+            assert!(unsafe { cloexec_from_fd_dir() });
+            assert_ne!(unsafe { libc::fcntl(r.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+            assert_ne!(unsafe { libc::fcntl(w.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        }
+
+        let (r2, w2) = make_non_cloexec_pipe();
+        unsafe { cloexec_rlimit_fallback() };
+        assert_ne!(unsafe { libc::fcntl(r2.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        assert_ne!(unsafe { libc::fcntl(w2.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+
+        assert_eq!(fallback_fd_limit(false, 0, 0), 10_240);
+        assert_eq!(fallback_fd_limit(true, 4096, 8192), 4096);
+        assert_eq!(fallback_fd_limit(true, libc::RLIM_INFINITY, 32_768), 32_768);
+        assert_eq!(fallback_fd_limit(true, libc::RLIM_INFINITY, libc::RLIM_INFINITY), 65_536);
+        assert_eq!(fallback_fd_limit(true, 200_000, libc::RLIM_INFINITY), 65_536);
     }
 }

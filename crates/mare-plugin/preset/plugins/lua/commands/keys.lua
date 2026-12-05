@@ -96,40 +96,19 @@ function M.groups()
 		end
 	end
 	local bound = { { "Ctrl+C", "interrupt / clear input · twice to exit (reserved)" } }
-	local list = mare.keymap.list()
-	local is_core = {}
-	for _, a in ipairs(mare.keymap.actions()) do
-		if a.core and not a.declines then
-			is_core[a.name] = true
-		end
-	end
-	local function when_mask(when)
-		local all, none = 0, 0
-		local bits = { editor_empty = 1, completion_open = 2, paste_burst = 4, working = 8 }
+	local hinted_editor = {}
+	local function capability_suffix(when)
 		local items = type(when) == "string" and { when } or (type(when) == "table" and when or {})
 		for _, w in ipairs(items) do
-			if type(w) == "string" then
-				local neg, bare = w:match("^(!?)(.+)$")
-				local b = bits[bare]
-				if b then
-					if neg == "!" then
-						none = none | b
-					else
-						all = all | b
-					end
-				end
+			if w == "kitty_keyboard" then
+				return " [needs kitty]"
+			end
+			if w == "!kitty_keyboard" then
+				return " [no kitty]"
 			end
 		end
-		local mask = 0
-		for s = 0, 15 do
-			if (s & all) == all and (s & none) == 0 then
-				mask = mask | (1 << s)
-			end
-		end
-		return mask
+		return ""
 	end
-	local blocked = {}
-	local hinted_editor = {}
 	local function is_hinted_in_editor(action, key)
 		if type(action) ~= "string" or action:match("^fn:") then
 			return true
@@ -144,32 +123,21 @@ function M.groups()
 		end
 		return set_keys[key] == true
 	end
-	local printable_done = false
+	-- Predicate masks, declining actions and printable fallbacks are resolved by the core keymap;
+	-- this module only formats the reachable bindings.
+	local reachable = mare.keymap.reachable("editor")
 	for _, ctx_name in ipairs({ "editor", "text", "global" }) do
-		for _, k in ipairs(list) do
+		for _, k in ipairs(reachable) do
 			if k.context == ctx_name then
-				local is_print = #k.key == 1 and not k.key:find("%s")
 				local ok_global = ctx_name ~= "global" or is_hinted_in_editor(k.action, k.key)
-				if ok_global and not (printable_done and is_print) then
-					local cov = blocked[k.key] or 0
-					local sm = when_mask(k.when)
-					if (sm & (~cov & 0xFFFF)) ~= 0 then
-						if k.context ~= "text" and k.action ~= "editor.submit" then
-							bound[#bound + 1] = { M.pretty(k.key), k.desc or "" }
-						end
-						if is_core[k.action] then
-							blocked[k.key] = cov | sm
-						end
-					end
+				if ok_global and ctx_name ~= "text" and k.action ~= "editor.submit" then
+					bound[#bound + 1] = { M.pretty(k.key), (k.desc or k.action) .. capability_suffix(k.when) }
 				end
 			end
 		end
-		if ctx_name == "text" then
-			printable_done = true
-		end
 	end
 	local by_action, order = {}, {}
-	for _, k in ipairs(list) do
+	for _, k in ipairs(reachable) do
 		if k.context == "text" or k.action == "editor.submit" then
 			local g = by_action[k.action]
 			if not g then
@@ -215,17 +183,24 @@ function M.groups()
 	return out
 end
 
---- the groups as overlay lines (key column `width` cells)
+--- the groups as overlay lines (key column `width` cells minimum, widening per group with ≥2 spaces gap)
 function M.lines(width)
-	local fmt = "%-" .. tostring(width or 18) .. "s"
+	local groups = M.groups()
+	local base_w = tonumber(width) or 18
 	local lines = {}
-	for gi, g in ipairs(M.groups()) do
+	for gi, g in ipairs(groups) do
 		if gi > 1 then
 			lines[#lines + 1] = ui.Gap()
 		end
+		local col_w = base_w
+		for _, e in ipairs(g.entries) do
+			col_w = math.max(col_w, mare.text.width(e[1]) + 2)
+		end
 		lines[#lines + 1] = ui.Line({ ui.Span(g.title):hl("MareHeading") })
 		for _, e in ipairs(g.entries) do
-			lines[#lines + 1] = ui.Line({ ui.Span(fmt:format(e[1])):hl("MareAccent"), ui.Span(e[2]):hl("MareMuted") })
+			local kw = mare.text.width(e[1])
+			local key_col = e[1] .. string.rep(" ", math.max(2, col_w - kw))
+			lines[#lines + 1] = ui.Line({ ui.Span(key_col):hl("MareAccent"), ui.Span(e[2]):hl("MareMuted") })
 		end
 	end
 	return lines

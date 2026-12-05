@@ -14,8 +14,8 @@ return function(D)
 		local alive, sequence, fault = true, 0, nil
 		local parent_route_snapshot = parent_opts and parent_opts.route_snapshot or nil
 		local session = D.svc.session
-		---@type {session_id: string, session_epoch: string, ephemeral?: boolean}|nil
-		local owner = session and session:info() or nil
+		---@type mare.SessionOwner|nil
+		local owner = session and session:identity() or nil
 		local ephemeral = (parent_opts and parent_opts.lifetime == "ephemeral-read-only")
 			or (session and session:info().ephemeral)
 			or (mare.args and mare.args.no_session)
@@ -26,11 +26,11 @@ return function(D)
 			if not session then
 				return nil, "nested execution requires a session provider"
 			end
-			local current = session:info()
-			if not owner or current.session_id ~= owner.session_id or current.session_epoch ~= owner.session_epoch then
+			local current = session:identity()
+			if not owner or current ~= owner then
 				return nil, "session changed during nested execution"
 			end
-			local ok, err = pcall(session.add_record, session, kind, data, { persist = true })
+			local ok, err = pcall(session.add_record, session, kind, data, { persist = true, owner = owner })
 			if not ok then
 				return nil, type(err) == "table" and err.message or tostring(err)
 			end
@@ -113,8 +113,7 @@ return function(D)
 						state = state,
 						side_effect = info.side_effect,
 						idempotent = info.idempotent,
-						session_id = owner.session_id,
-						session_epoch = owner.session_epoch,
+						owner = owner,
 						durable = true,
 						cancel = info.cancel or (execution and execution.cancel),
 					})
@@ -138,11 +137,14 @@ return function(D)
 					end
 				end)
 				local audience = options.audience or "program"
+				---@type mare.SandboxSpec?
 				local forwarded_sandbox = parent_opts and parent_opts.sandbox or nil
 				if options.sandbox ~= nil then
+					---@type mare.SandboxSpec
+					local child_sandbox = options.sandbox
 					forwarded_sandbox = forwarded_sandbox ~= nil
-							and (mare.proc.sandbox.intersect(forwarded_sandbox, options.sandbox) or forwarded_sandbox)
-						or options.sandbox
+							and (mare.proc.sandbox.intersect(forwarded_sandbox, child_sandbox) or forwarded_sandbox)
+						or child_sandbox
 				end
 				local forwarded_on_output = nil
 				if audience == "model" then
@@ -238,18 +240,65 @@ return function(D)
 				end
 				phase:finish()
 				if not ok then
-					return { content = tostring(result), is_error = true }
+					mare.log("debug", ("nested tool %s failed: %s"):format(tostring(name), tostring(result)))
+					return { content = require("mare_lib").clean_error(result), is_error = true }
 				end
 				return result
 			end
 			local function invoke(name, arguments)
 				return run(name, arguments, ordered.reserve({ name = name, arguments = arguments }))
 			end
-			local function batch(calls)
-				assert(type(calls) == "table" and #calls <= 128, "invalid nested batch")
+			local function validate_batch(calls, opts, prefix)
+				local p = prefix and (prefix .. ": ") or ""
+				local shape = '{ name = "<tool name>", arguments = {...} }'
+				local dense, count = require("mare_lib").is_dense_list(calls)
+				if type(calls) ~= "table" then
+					error(p .. ("calls must be an array of %s objects (got %s)"):format(shape, type(calls)), 0)
+				end
+				if not dense then
+					error(p .. ("calls must be a dense array of %s objects"):format(shape), 0)
+				end
+				if count > 128 then
+					error(p .. "calls exceeds maximum batch size of 128", 0)
+				end
+				for index = 1, count do
+					local call = calls[index]
+					if type(call) ~= "table" then
+						if type(call) == "function" then
+							error(p .. ("calls[%d] must be a %s table, not a Lua callback"):format(index, shape), 0)
+						end
+						error(p .. ("calls[%d] must be a %s table (got %s)"):format(index, shape, type(call)), 0)
+					end
+					if type(call.name) ~= "string" then
+						error(p .. ("calls[%d].name must be a string (expected %s)"):format(index, shape), 0)
+					end
+					if call.name == "" then
+						error(p .. ("calls[%d].name must be a non-empty string (expected %s)"):format(index, shape), 0)
+					end
+					if call.arguments ~= nil and type(call.arguments) ~= "table" then
+						error(
+							p
+								.. ("calls[%d].arguments must be a table when provided (expected %s)"):format(
+									index,
+									shape
+								),
+							0
+						)
+					end
+				end
+				if opts ~= nil and type(opts) ~= "table" then
+					error(p .. "opts must be a table when provided", 0)
+				end
+			end
+			local function batch(calls, batch_opts)
+				local label, opts
+				if type(batch_opts) == "table" then
+					label = batch_opts.label
+					opts = batch_opts.opts
+				end
+				validate_batch(calls, opts, label)
 				local tasks, results = {}, mare.json.array()
 				for index, call in ipairs(calls) do
-					assert(type(call) == "table" and type(call.name) == "string", "invalid nested batch call")
 					local phase = ordered.reserve({ name = call.name, arguments = call.arguments })
 					tasks[index] = mare.task.spawn(function()
 						return run(call.name, call.arguments, phase)

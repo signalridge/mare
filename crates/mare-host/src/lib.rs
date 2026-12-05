@@ -31,6 +31,7 @@ mod startup;
 mod test_utils;
 pub mod ui_shell;
 mod ui_wait;
+pub mod web_assets;
 pub mod web_registry;
 pub mod workspace;
 
@@ -51,7 +52,10 @@ pub use startup::flags::discover_cli_flags;
 pub use startup::session_identity::{RuntimeSet, SessionCallGuard};
 pub use startup::trust::TrustChoice;
 pub use ui_shell::{UiAttachment, UiShellState};
-pub use web_registry::{AssetResolve, WebListenerInfo, WebRegistry, WebRouteRequest, WebRouteResponse};
+pub use web_registry::{
+    AssetResolve, PanelConflictDiagnostic, ProvenanceInfo, ProvenanceStatus, WebAssetsChange, WebListenerInfo,
+    WebPanelInfo, WebPanelsChange, WebRegistry, WebRouteRequest, WebRouteResponse, WebServerAssetInfo,
+};
 pub use workspace::{
     WorkspaceId, WorkspaceRegistry, WorkspaceSnapshot, WorkspaceState, resolve_workspace_trust,
     sync_workspace_trust_args,
@@ -121,6 +125,9 @@ pub struct Host {
     /// Plugins whose last reload finished with a failure: the next config reload retries them
     /// even with unchanged options. Doesn't block requests by itself.
     reload_retry: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// Per-plugin unresolved option-write reload revisions shared between runtime config writes
+    /// and `/reload` / `/reload config`.
+    pub(crate) pending_option_reloads: std::rc::Rc<std::cell::RefCell<config::txn::PendingReloads>>,
     reload_epoch: std::cell::Cell<u64>,
     /// A full reload can also fail before/after plugin activation (packages and hooks).
     reload_full_incomplete: std::cell::Cell<bool>,
@@ -158,6 +165,10 @@ pub struct Host {
     orchestrator: std::cell::RefCell<Option<std::rc::Rc<SessionOrchestrator>>>,
     /// Deferred startup GC guard held by TUI hosts until after the first frame is drawn.
     startup_gc: std::cell::RefCell<Option<startup::StartupGcGuard>>,
+    /// `app/ready` has completed on this host.
+    app_ready_done: std::cell::Cell<bool>,
+    /// `ui/ready` has been emitted once on this host.
+    ui_ready_emitted: std::cell::Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -292,6 +303,12 @@ impl Host {
         );
     }
 
+    /// Synchronize `terminal.clipboard` backend preference into shared UI state.
+    pub fn sync_clipboard_backend(&self, config: &serde_json::Value) {
+        let pref = config.pointer("/terminal/clipboard").and_then(serde_json::Value::as_str);
+        self.ui.set_clipboard_backend(mare_shared::ui::ClipboardBackend::from_config_str(pref));
+    }
+
     /// Bind an in-flight call to this host's current session; fails if a session switch is already
     /// in progress, and while any guard is held `kernel.begin_session_switch` refuses new switches.
     pub fn bind_session_call(&self) -> anyhow::Result<SessionCallGuard> {
@@ -390,4 +407,15 @@ impl ShutdownReport {
     pub fn stop_unconfirmed(&self) -> bool {
         !self.unconfirmed_tasks.is_empty() || !self.unconfirmed_trees.is_empty()
     }
+}
+
+/// Eagerly triggers public host `UserData` and child-VM capability registrations for
+/// API-parity inspection without launching a subagent session.
+#[doc(hidden)]
+pub fn register_public_host_apis(lua: &mlua::Lua) -> mlua::Result<()> {
+    mare_shared::lua::reg::register_userdata::<agent::AgentHandle>(lua)?;
+    mare_shared::lua::reg::register_userdata::<agent::SubagentTranscriptReader>(lua)?;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    approvals::shared_rule::install(lua, tx)?;
+    Ok(())
 }

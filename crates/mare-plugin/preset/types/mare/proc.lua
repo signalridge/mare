@@ -1,7 +1,7 @@
 ---@meta _
 -- LuaLS definitions: processes, jobs, the OS sandbox, the tool execution context and pseudo-terminals (entry: types/mare.lua)
 
----@class mare.JobStatus
+---@class (exact) mare.JobStatus
 ---@field pid integer|nil
 ---@field state "running"|"exited"
 ---@field code integer|nil
@@ -14,31 +14,44 @@
 ---@field cancelled boolean|nil (wait only)
 ---@field stop_unconfirmed? boolean (wait with timeout/cancel only)
 ---@field background_left? boolean (wait only: shell exited while descendants hold output pipe)
+---@field spill_incomplete? boolean
 
 --- A process started with mare.proc.start: output lives in a bounded ring buffer in Rust.
----@class mare.ShellConfig
+---@class (exact) mare.ShellConfig
 ---@field path string
 ---@field args string[] arguments before the command
 ---@field transport "argv"|"stdin" stdin: pass the command as `input` (legacy WSL launcher)
 ---@field kind "bash"|"zsh"|"sh"|"wsl"|"powershell"
+---@field argv_limit? integer Windows only: the longest serialized command line (UTF-16 code units, quoting included) the shell can take; a longer script goes in environment variables (`mare.proc.shell_script`)
 ---@field msys_blocked? boolean ToolsService:shell() only: PowerShell because Git Bash cannot start in this sandbox
 
 --- Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh.
---- Windows (pi's order): `shell_path` → %ProgramFiles%\Git\bin\bash.exe →
+--- Windows: `shell_path` → %ProgramFiles%\Git\bin\bash.exe →
 --- %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on PATH; the error lists every location checked.
 --- `model = true`: the default for model commands under the current sandbox — PowerShell inside
 --- the Windows default-tier sandbox (Git Bash cannot start there) unless `shell_path` is set.
 --- `model = true, powershell = true`: the PowerShell that can start under this call's sandbox
 --- (an unpackaged build), `nil` when this call does not need a Windows default-tier PowerShell
 --- replacement, or an actionable error when the default tier has no launchable PowerShell.
----@param opts? {shell_path?: string, model?: boolean, powershell?: boolean}
+--- `login = false`: on Unix, launch bash/zsh without `-l` (`-c` instead of `-lc`).
+---@param opts? {shell_path?: string, login?: boolean, model?: boolean, powershell?: boolean}
 ---@return mare.ShellConfig|nil, string? err
 function mare.proc.shell(opts) end
 --- PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy
 --- Bypass -Command`; Windows only.
 ---@return mare.ShellConfig|nil, string? err
 function mare.proc.powershell() end
---- `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths.
+--- The spawn form of one one-shot script through `cfg`: `args` (the command line), `input` (the
+--- script on stdin for the legacy WSL launcher), or `env` (a script beyond `cfg.argv_limit`, in
+--- numbered variables that an argv runner joins and unsets) — stdin, cwd and the sandbox of the
+--- call are untouched. Merge `env` into the spawn environment.
+---@param cfg mare.ShellConfig
+---@param script string
+---@return string[] args
+---@return string|nil input
+---@return table<string,string>|nil env
+function mare.proc.shell_script(cfg, script) end
+--- `C:\x\y` or `C:` → `/mnt/c/x/y` or `/mnt/c` (default WSL mount root only); nil for drive-relative `C:x` and other paths.
 ---@param p string
 ---@return string|nil
 function mare.proc.wsl_path(p) end
@@ -62,7 +75,7 @@ function Job:status() end
 --- New output since the last read (moves the cursor). `dropped`: bytes pushed out of the ring
 --- before they were read; `done`: the process exited and everything was read.
 ---@param opts? {max_bytes?: integer, stream?: "stdout"|"stderr"}
----@return {text: string, dropped: integer, offset: integer, done: boolean}
+---@return {text: string, dropped: integer, offset: integer, done: boolean, spill_incomplete?: boolean}
 function Job:read(opts) end
 --- Output from an absolute offset; does not move the cursor.
 ---@param offset integer
@@ -132,12 +145,12 @@ function Process:kill(sig) end
 --- private addresses need `allow_local`). Backends: Seatbelt (macOS), bubblewrap then Landlock
 --- (Linux); none usable → error `SANDBOX_UNAVAILABLE`, never an unconfined run.
 ---@alias mare.SandboxLevel "read-only"|"workspace-write"|"danger-full-access"|"full-access"
----@class mare.SandboxNetwork
+---@class (exact) mare.SandboxNetwork
 ---@field allow? string[]
 ---@field deny? string[]
 ---@field default? "deny"|"allow"
 ---@field allow_local? boolean
----@class mare.SandboxPolicy
+---@class (exact) mare.SandboxPolicy
 ---@field level? mare.SandboxLevel default "workspace-write"
 ---@field cwd? string workspace root (default: the call's cwd)
 ---@field exclude_tmpdir_env_var? boolean workspace-write: omit default environment/platform temp roots (default false)
@@ -155,7 +168,7 @@ function Process:kill(sig) end
 ---@field accept_partial? mare.SandboxCap[] dimensions accepted as unenforced when the backend lacks them (else the call is refused with SANDBOX_INSUFFICIENT); "network" = net_block + net_proxy + unix_socket
 ---@field unavailable? mare.SandboxCap[] (normalized output) required capabilities unavailable on this host
 ---@field marker? string (normalized output) the denial marker for this level
----@alias mare.SandboxSpec boolean|mare.SandboxLevel|"current"|mare.SandboxPolicy
+---@alias mare.SandboxSpec boolean|mare.SandboxLevel|"current"|mare.SandboxPolicy|mare.SandboxSnapshot
 --- A sandbox capability dimension. A policy requires fs_write (always),
 --- fs_protect (protected paths under writable workspace roots), fs_read (restrict_read), fs_deny_read (deny_read paths), net_block (network = false) or net_proxy (domain filtering) plus
 --- unix_socket (any restricted network); a backend lacking one refuses the call
@@ -164,7 +177,7 @@ function Process:kill(sig) end
 --- What a sandbox actually enforces here: every required dimension is in `enforced` or
 --- `unavailable`; `enforcement` is "partial" only when something required is unavailable, which
 --- happens only for dimensions the policy listed in `accept_partial`.
----@class mare.SandboxReport
+---@class (exact) mare.SandboxReport
 ---@field level mare.SandboxLevel
 ---@field mechanism "seatbelt"|"bwrap"|"landlock"|"windows-acl"|"windows-user"|"none"
 ---@field reads? string Windows default tier: "not controlled"; enhanced tier: deny-read ACLs
@@ -179,7 +192,7 @@ function Process:kill(sig) end
 ---@field note? string backend caveat (e.g. an older Landlock ABI)
 ---@field temp? string Windows workspace-write with a writable root containing %TEMP%: "temp directory not separately isolated …"
 --- Only set when the sandbox itself refused (never for ordinary failures).
----@class mare.SandboxDenial
+---@class (exact) mare.SandboxDenial
 ---@field sandbox_denied "write"|"read"|"network"|"unavailable"|"insufficient"
 ---@field path? string
 ---@field host? string
@@ -218,7 +231,7 @@ function mare.proc.spawn(opts) end
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, env_include?: string[], env_exclude?: string[], input?: string, timeout_ms?: number, kill_grace_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec, spill?: string, spill_prefix?: string} `spill`: a file that receives the complete output; with `spill_prefix` it must be the caller's spill file `<state>/spill/<prefix>-*.log` (exempt from writable roots, never from deny_read), without it any path the write policy allows
 --- `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not
 --- start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command.
----@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, background_left?: boolean, background_job?: mare.Job, dropped: integer, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
+---@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, background_left?: boolean, background_job?: mare.Job, dropped: integer, spill_incomplete?: boolean, spill_unfinished?: boolean, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
 function mare.proc.run(opts) end
 ---@class mare.ProcManager
 local ProcManager = {}
@@ -349,6 +362,17 @@ function mare.proc.sandbox.capabilities(cwd) end
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], clear_env?: boolean, stdin?: boolean, input?: string, tty?: boolean, cols?: integer, rows?: integer, on_policy_change?: "fence"|"stop", sandbox?: mare.SandboxSpec, buffer_bytes?: integer, spill?: string, spill_prefix?: string} `input`: written to stdin, then stdin is closed (or written to the PTY when `tty = true`); `on_policy_change`: `"fence"` (default, blocks sandbox policy changes with `PTY_POLICY_BUSY` while alive) or `"stop"` (stops the job when sandbox policy changes)
 ---@return mare.Job
 function mare.proc.start(opts) end
+--- Retain live `mare.Job` handles in the host Lua VM across a `/reload` of the given generation.
+---@param generation integer
+---@param jobs table<string, mare.Job>
+function mare.proc.retain_jobs(generation, jobs) end
+--- Retrieve and clear `mare.Job` handles retained for `generation`.
+---@param generation integer
+---@return table<string, mare.Job>
+function mare.proc.take_retained_jobs(generation) end
+--- Drop and terminate any retained `mare.Job` handles up to `generation` (or all when omitted) left unclaimed after reload.
+---@param generation? integer
+function mare.proc.drop_unclaimed_retained_jobs(generation) end
 ---@param url string
 function mare.proc.open(url) end
 --- The absolute path of an executable, or nil; starts no process (Neovim `exepath()`). A bare
@@ -363,6 +387,38 @@ function mare.proc.which(name) end
 --- coroutines it starts) is checked by core against the sandbox policy.
 ---@class mare.exec
 mare.exec = {}
+
+---@class (exact) mare.ExecCtx
+---@field lifetime? "ephemeral-read-only"
+---@field tool? string
+---@field tool_call_id? string
+---@field approval_key? string
+---@field approval_snapshot? string
+---@field projection_version? integer
+---@field projection_authorization? mare.ProjectionAuthorization
+---@field session_id? string
+---@field session_epoch? string
+---@field session_generation? string
+---@field execution_id? string
+---@field cwd? string
+---@field sandbox? any
+---@field read_grants? string[]
+---@field denials? {sandbox_denied: string, path?: string, host?: string, op: string}[]
+---@field unconfined? boolean
+---@field cancel? mare.Token
+---@field run_cancel? mare.Token
+
+---@class (exact) mare.ExecRecordInfo
+---@field phase "start"|"finish"
+---@field tool? string
+---@field tool_call_id? string
+---@field session_id? string
+---@field session_epoch? string
+---@field execution_id? string
+---@field outcome? "ok"|"error"|"refused"|"cancelled"|"timeout"
+---@field error_code? string
+---@field duration_ms? integer
+
 --- Run `fn(...)` tagged with `ctx` (an outer context is never replaced: a nested run belongs
 --- to the outer call). While a session journal (`mare.store.open`) is open, a new call is
 --- admitted only on its durable start — a journal write with `ack = ctx.tool_call_id`;
@@ -372,9 +428,12 @@ mare.exec = {}
 --- approved is matched by it and escapes the inherited ceiling.
 --- lifetime="ephemeral-read-only" skips journal admission only with an explicit confined
 --- read-only sandbox blocking all network. Unknown or unsafe lifetimes fail before fn runs.
----@param ctx {lifetime?: "ephemeral-read-only", tool?: string, tool_call_id?: string, approval_key?: string, approval_snapshot?: string, projection_version?: integer, projection_authorization?: mare.ProjectionAuthorization, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token}
+---@param ctx mare.ExecCtx
 ---@param fn async fun(...): ...
 function mare.exec.run(ctx, fn, ...) end
+--- Emit one metadata-only execution-boundary diagnostic entry under `mare::exec` (`debug` level).
+---@param info mare.ExecRecordInfo
+function mare.exec.record(info) end
 --- A detached, read-only view of the calling code's context (nil outside tool calls).
 --- `denials` lists refusals so far; changing this view cannot change the active policy.
 ---@return {tool?: string, tool_call_id?: string, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token, denials?: {sandbox_denied: string, path?: string, host?: string, op: string}[]}|nil
@@ -426,7 +485,7 @@ function Pty:page(opts) end
 ---@param opts? {protected_pgid?: integer} additional group protected against SIGKILL, checked at delivery
 ---@return integer pgid signalled
 function Pty:signal(signal, opts) end
---- Stop the whole owned tree, wait for root and tree disappearance. Idempotent, bounded.
+--- Stop the whole owned tree cleanly (Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL), wait for root and tree disappearance. Idempotent, bounded.
 --- The policy-change fence remains held until the owned tree is confirmed gone.
 ---@async
 ---@param opts? {grace_ms?: integer}
@@ -436,11 +495,6 @@ function Pty:stop(opts) end
 ---@param rows integer
 function Pty:resize(cols, rows) end
 function Pty:kill() end
---- Stop the terminal process tree cleanly (Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL).
----@async
----@param opts? {grace_ms?: number}
----@return {stopped: boolean, stop_unconfirmed: boolean}
-function Pty:stop(opts) end
 ---@return integer|nil exit code, nil while running
 function Pty:try_wait() end
 --- Actual process outcome; signal remains separate from an exit code.

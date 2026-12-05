@@ -226,7 +226,7 @@ fn late_updates_replay_and_narrow_resize() {
     resumed.wait_exit(15);
 }
 
-// Adapted from DeepSeek Harness `python/sdk/tests/test_client.py:506`
+// Cancelling an in-flight turn cleans up pending work on a non-image terminal.
 #[test]
 fn cancelled_turn_and_no_image_terminal() {
     let body = format!("```drawing\nslow-cancel\n```\n\nCANCEL-TAIL {}", "pending ".repeat(300));

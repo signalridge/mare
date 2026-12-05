@@ -44,7 +44,13 @@ class LuaApiPageTests(unittest.TestCase):
             page,
         )
         self.assertIn("## ctx.theme", page)
+        self.assertIn('## ctx:get("update-check")', page)
+        self.assertIn('| `ctx:get("update-check"):check()` |', page)
         self.assertIn("| `ctx:get(name)` |", page)
+        self.assertIn("## mare.RegistrationContext", page)
+        self.assertIn("| `registration.id` |", page)
+        self.assertIn("| `registration:on_abort(fn)` |", page)
+        self.assertIn("| `registration:on_commit(fn)` |", page)
         self.assertEqual(gen_docs.stale_pages({PAGE: page}), [])
 
     def test_a_changed_method_doc_makes_the_page_stale(self):
@@ -166,6 +172,14 @@ class EventCatalogBinaryTests(unittest.TestCase):
             for seen in (seen_events, seen_cmds):
                 self.assertTrue(seen["cwd"].is_relative_to(mare_tmp.resolve()), seen["cwd"])
                 self.assertEqual(seen["env"].get("TMPDIR"), seen["env"].get("HOME"))
+
+    def test_tui_only_commands_includes_child_context_notifications_and_lua(self):
+        extra = gen_docs.tui_only_commands(set())
+        by_name = {d["name"]: d for d in extra}
+        self.assertIn("lua", by_name)
+        self.assertIn("notifications", by_name)
+        self.assertIn("Show recent notifications", by_name["notifications"]["description"])
+        self.assertIn("TUI", by_name["notifications"]["description"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -1447,7 +1447,53 @@ async fn approved_git_grants_reach_real_sandbox_git_fetch_across_repos_workdir_s
         //    host sandbox ceiling: child requests physical `.git` write -> next ordinary `bash`
         //    must NOT drop the grant via the `full-access` early return and must update FETCH_HEAD
         //    to head_a_v5 while keeping unapproved sibling `.git` non-writable.
-        let sub_full_res: String = eval(
+        let probe_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        std::fs::write(
+            probe_dir.join("capped-full-probe.lua"),
+            r#"return {
+                name = "capped-full-probe",
+                inject = { "bus", "permissions" },
+                contracts = { probe = { owner = "capped-full-probe", events = {
+                    ["capped-full-state"] = {
+                        doc = "child preset and sandbox state",
+                        mode = "emit",
+                        expose = "both",
+                        delivery = "required",
+                        ignorable = false,
+                        data = { type = "object", additionalProperties = true },
+                        example = {},
+                    },
+                } } },
+                apply = function(ctx)
+                    if mare.mode ~= "child" then return end
+                    local function report(phase)
+                        local pol = mare.proc.sandbox.current()
+                        local preset = ctx.permissions:preset()
+                        local desc = ctx.permissions:describe(preset)
+                        ctx.bus:emit("probe/capped-full-state", {
+                            phase = phase,
+                            preset = preset,
+                            like = desc and desc.like or nil,
+                            ceiling = mare.args and mare.args.permission_ceiling or nil,
+                            sandbox_level = pol and pol.level or nil,
+                        })
+                    end
+                    ctx:on("turn/started", function() report("start") end)
+                    ctx:on("turn/completed", function() report("end") end)
+                end,
+            }"#,
+        )
+        .unwrap();
+        let (sub_full_res, child_start_preset, child_start_like, child_start_ceiling, child_start_level, child_end_preset, child_end_level): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
             &h,
             r#"
             assert(P:set("capped_full"))
@@ -1473,10 +1519,42 @@ async fn approved_git_grants_reach_real_sandbox_git_fetch_across_repos_workdir_s
                     plugins = { ["provider-faux"] = { script_json = mare.json.encode_strict(script) } },
                 },
             })
-            return mare.json.encode(child:wait())
+            local seen = {}
+            while true do
+                local ev = child:next_event()
+                if not ev then break end
+                if ev.name == "probe/capped-full-state" and ev.payload then
+                    seen[ev.payload.phase] = ev.payload
+                    if ev.payload.phase == "end" then break end
+                end
+            end
+            local done = mare.json.encode(child:wait())
+            assert(seen.start and seen["end"], "missing child probe events: " .. done)
+            return done,
+                   tostring(seen.start.preset),
+                   tostring(seen.start.like),
+                   tostring(seen.start.ceiling),
+                   tostring(seen.start.sandbox_level),
+                   tostring(seen["end"].preset),
+                   tostring(seen["end"].sandbox_level)
             "#,
         )
         .await;
+        assert_eq!(
+            child_start_preset, "capped_full",
+            "child subagent must preserve preset capped_full instead of falling back to auto"
+        );
+        assert_eq!(child_start_like, "full-access", "capped_full must retain full-access approval behavior");
+        assert_eq!(child_start_ceiling, "capped_full", "child ceiling must remain capped_full");
+        assert_eq!(
+            child_start_level, "workspace-write",
+            "child subagent must keep an active workspace-write sandbox ceiling"
+        );
+        assert_eq!(
+            (child_end_preset.as_str(), child_end_level.as_str()),
+            ("capped_full", "workspace-write"),
+            "child preset and sandbox ceiling must remain intact through turn completion"
+        );
         assert!(
             !ref_b.join(".git/full-sibling-denied").exists(),
             "unapproved sibling repo .git must remain non-writable under capped full-access child"

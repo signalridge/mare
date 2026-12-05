@@ -4,6 +4,8 @@
 
 ## サービス
 
+![Defined・LOADING・Providing から ACTIVE への Cordis-Lua ファイバーおよびサービスライフサイクル（PENDING・リロードロールバック・effect クリーンアップを含む）](../../assets/diagrams/plugin-service-lifecycle.svg)
+
 ### サービスを使う
 
 必要なサービスを `inject` に指定します。すると `ctx.<name>` または `ctx:get(name)` で使えるようになります。メソッドはコロンで呼び出します。
@@ -93,6 +95,8 @@ return {
 サービスは公開される前にコントラクトと照合されます。コントラクトがない場合や必須のメソッドが欠けている場合は拒否されます。サービスは提供されず、理由はそのプラグインの問題として記録されます。組み込みがすでに定義している名前のコントラクトを、再宣言することはできません。
 
 コントラクトはメソッドを 1 つずつ記述することもでき、そうすると Lua の外の呼び出し元にメソッドが公開されます。`required` の一覧の代わりに `methods` を書き、メソッドごとに `doc`、`params` と `result` の JSON Schema、位置引数の順序 `order`、`expose = "both"` を指定します。カーネルは引数と結果をスキーマで検査し、コントラクトから JSON アダプタを派生します。そのメソッドは RPC メソッド `service.method` になります。
+
+登録メソッド (`registration = true`) では、コントラクトに `registration_context = true` を設定すると、宣言した引数の後にカーネルから `mare.RegistrationContext`（`id`、`on_abort`、`on_commit`）が渡されます。`on_abort` に登録したコールバックは、コミット前に初期化が失敗または取り消されたときにリソースを解放できます（返された非同期クリーンアップ関数は `spawn_local` で非同期実行され、アボート完了はその終了を待ちません）。`on_commit` は登録のコミット完了時に実行され、初回コミット中に例外を投げると登録はロールバックされて破棄されます（コミット後の登録では即座に実行され、ロールバックせずエラーのみが伝播します）。
 
 ### 組み込みサービスを置き換える
 
@@ -227,7 +231,7 @@ ctx.policy:voter("tool/before", function(call, info)
 end)
 ```
 
-プラグインは上のように policy サービスの `voter` で投票します (`inject = { "policy" }`)。決定点のリスナー (`ctx:on`) は投票者ではありません。`init.lua` では `mare.policy.voter(point, fn, opts)` が同じものです。
+プラグインは上のように policy サービスの `voter` で投票します (`inject = { "policy" }`)。決定点のリスナー (`ctx:on`) は投票者ではありません。`init.lua` では `mare.policy.voter(point, fn, opts)` が同じものです。なお、サブエージェントの子ホストは `load_init = false` で起動するため、`init.lua` の `mare.policy.voter` は親セッションにのみ適用されます。親と子の両方でポリシーを有効にするにはプラグイン内で `ctx.policy:voter` を登録してください。
 
 書き換えは、それより前の `tool/rewrite` のチェーンで行われます。各書き換え者は、その時点の引数を持つ呼び出しのコピーを受け取り、`nil` または新しい引数のテーブルを返します。エラー、タイムアウト、テーブル以外の結果は書き換えの失敗となり、呼び出しは拒否されます。
 
@@ -276,7 +280,7 @@ end)
 | `provider/request` | waterfall | 送信前の `{ provider, url, headers, body, model }`。 |
 | `llm/usage` | notify | プロバイダーへのリクエストごとの使用量（`usage.cache_write_1h?` は `cache_write` の内数、`usage.cost?`）。 |
 | `compact/before` | bail | `false` でコンパクションを取り消します。 |
-| `option/changed` | notify | `mare.o.<name> = value` または再読み込みの後の `{ name, value }`。 |
+| `option/changed` | notify | `mare.o.<name> = value` または再読み込みの後の `{ name, value?, redacted? }`。`redacted = true` は機密値が置換されたことを示し、通常の更新ではフラグは省略されます。 |
 | `option/apply` | checked | 実行時のプラグインオプション書き込みで、通知の前に送られる `{ name = "plugins.<p>.<path>", value }`。所有プラグインがここで適用し、エラーなら書き込みは失敗してすべて元に戻ります。 |
 | `theme/changed` | notify | テーマのスナップショット。 |
 | `theme/palette` | waterfall | スタイルが組み立てられる前に、フレーバーのパレットを調整します。 |

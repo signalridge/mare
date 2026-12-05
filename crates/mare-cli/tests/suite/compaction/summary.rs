@@ -84,7 +84,7 @@ async fn compaction_works_when_the_session_plugin_is_disabled() {
     .await
 }
 
-/// Mid-turn compaction follows Codex: the whole turn goes into the
+/// Mid-turn compaction: the whole turn goes into the
 /// summary, which is the last message; the turn's prompt is kept verbatim before it. The
 /// summary request reports its usage as `compact`, the conversation's as `agent`.
 #[tokio::test]
@@ -321,9 +321,9 @@ async fn manual_compaction_with_no_cut_keeps_history_and_sends_no_request() {
     .await
 }
 
-/// /compact twice with nothing new: no model call and the kept user messages stay (pi
-/// compaction.ts:901); a later compaction lets earlier kept messages compete again (Codex
-/// compact.rs:526-545); the previous summary is sent once, without mare's footer and lists.
+/// `/compact` twice with nothing new: no model call and the kept user messages stay;
+/// a later compaction lets earlier kept messages compete again;
+/// the previous summary is sent once, without mare's footer and lists.
 #[tokio::test]
 async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summary_once() {
     local(async {
@@ -365,7 +365,7 @@ async fn compacting_again_reuses_the_kept_messages_and_sends_the_previous_summar
     .await
 }
 
-/// /compact <focus> reaches the split-turn summary too (pi compaction.ts:1079)...
+/// `/compact <focus>` reaches the split-turn summary too...
 #[tokio::test]
 async fn a_compact_focus_reaches_the_turn_prefix_summary() {
     local(async {
@@ -404,7 +404,7 @@ async fn a_compact_focus_reaches_the_turn_prefix_summary() {
 }
 
 /// A summary request that doesn't fit first cuts tool results to 2000 characters in the request
-/// copy (pi utils.ts:95, :150), and only then drops the oldest units.
+/// copy, and only then drops the oldest units.
 #[tokio::test]
 async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything() {
     local(async {
@@ -438,8 +438,7 @@ async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything
     .await
 }
 
-/// Summary model window/limit failure falls back once to the current model and records both usages
-/// (Codex `codex-rs/core/src/compact_model_fallback.rs:9-35`).
+/// Summary model window/limit failure falls back once to the current model and records both usages.
 #[tokio::test]
 async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_records_both_usages() {
     local(async {
@@ -531,10 +530,8 @@ async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_r
 /// b1-1520 CMP1b #1: the summary model's own request opts out of `fallback_models` so the
 /// current model is tried next, but errors `fallback_models` answer (overloaded, a missing model)
 /// must still reach them: summary model → current model → fallback_models.
-/// Reference tests: Codex core/tests/suite/compact.rs:3391 (a not-found previous model falls
-/// back to the selected model) and :3765 (advised errors fall back, then retry on the selected
-/// model); Kimi packages/agent-core-v2/test/agent/fullCompaction/fullCompaction.test.ts:908 (a
-/// filtered response fails fast — kept as the policy counter-example below). reference implementation none.
+/// A not-found or overload error falls back/retries, while a filtered response fails fast (kept
+/// as the policy counter-example below).
 #[tokio::test]
 async fn summary_model_overload_or_missing_model_tries_current_then_global_fallback() {
     local(async {
@@ -620,9 +617,8 @@ async fn summary_model_overload_or_missing_model_tries_current_then_global_fallb
 
 /// b11 CMP1b #1: an overloaded summary model that asks to wait longer than
 /// `retry_after_max_ms` fails as `retry_delay_too_long` (original kind `overloaded`); that is
-/// still an overload, so it hands over: summary model → current model → fallback_models.
-/// Reference test: Codex core/tests/suite/compact.rs:3765 (advised errors fall back, then retry
-/// on the selected model); retry_after.rs:862 (server advice decides the wait).
+/// still an overload, so it hands over: summary model → current model → fallback_models
+/// (advised errors fall back and retry using server-advised delay).
 #[tokio::test]
 async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over() {
     local(async {
@@ -682,7 +678,6 @@ async fn summary_model_overloaded_with_a_too_long_retry_after_still_hands_over()
 
 /// b20 CMP1b (should-fix): a filtered answer is a refusal even when it carries text — it is
 /// never committed as the summary and never handed to the current model.
-/// Reference test: Kimi packages/agent-core-v2/test/agent/fullCompaction/fullCompaction.test.ts:908.
 #[tokio::test]
 async fn filtered_summary_text_is_not_a_summary() {
     local(async {
@@ -719,8 +714,7 @@ async fn filtered_summary_text_is_not_a_summary() {
     .await
 }
 
-/// Counter-example: policy refusal and cancellation never fall back to the current model
-/// (Codex `codex-rs/core/src/compact_model_fallback.rs:15-22`, `tests/suite/compact.rs:1451`).
+/// Counter-example: policy refusal and cancellation never fall back to the current model.
 #[tokio::test]
 async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
     local(async {
@@ -779,7 +773,7 @@ async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
 }
 
 /// Budget/window failure on the configured summary model must also return an error kind and fall
-/// back once to the current model (Codex `codex-rs/core/src/compact_model_fallback.rs:9-22`).
+/// back once to the current model.
 #[tokio::test]
 async fn summary_model_budget_failure_falls_back_to_current_model() {
     local(async {
@@ -1547,6 +1541,293 @@ async fn degenerate_summary_routes_through_summary_model_and_waterfall_fallbacks
         .await;
         assert!(ok3, "substantive waterfall summary must succeed");
         assert!(text3.contains("Substantive waterfall recovery summary"), "{text3}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_445_trim_result_respects_per_result_budget_and_never_grows_just_over_2000() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([
+                overflow,
+                { "text": "## Summary\nS1" },
+                overflow,
+                { "text": "## Summary\nS2" },
+                overflow,
+                { "text": "## Summary\nS3" },
+                overflow,
+                { "text": "## Summary\nS4" },
+                overflow,
+                { "text": "## Summary\nS5" }
+            ]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+
+        // 1. Error tool_result just over 2000 chars (2005 chars) must NOT become longer after trim.
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            local just_over = string.rep("E", 800) .. "MID_5" .. string.rep("T", 1200)
+            assert(#just_over == 2005)
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "FIRST" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c1", name = "bash", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c1", is_error = true, content = { { type = "text", text = just_over } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok1, retry1_len): (bool, i64) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local len = 0
+            for _, b in ipairs(tr and tr.content or {}) do
+                if b.type == "text" then len = len + (utf8.len(b.text) or #b.text) end
+            end
+            return r.status == "compacted", len
+            "#,
+        )
+        .await;
+        assert!(ok1);
+        assert!(
+            retry1_len <= 2005,
+            "trimmed error tool_result just over 2000 chars must not grow longer (got {retry1_len} > 2005)"
+        );
+
+        // 2. Multi-block tool_result (two 1500-char text blocks = 3000 chars total) must be
+        //    budgeted per tool_result (<= 2000 chars content + marker, not 3000 chars untouched).
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "SECOND" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c2", name = "bash", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c2", content = {
+                    { type = "text", text = string.rep("A", 1500) },
+                    { type = "text", text = string.rep("B", 1500) },
+                } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok2, retry2_len, has_trunc): (bool, i64, bool) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local len, joined = 0, ""
+            for _, b in ipairs(tr and tr.content or {}) do
+                if b.type == "text" then
+                    len = len + (utf8.len(b.text) or #b.text)
+                    joined = joined .. b.text
+                end
+            end
+            return r.status == "compacted", len, joined:find("truncated", 1, true) ~= nil
+            "#,
+        )
+        .await;
+        assert!(ok2);
+        assert!(
+            has_trunc && retry2_len <= 2000,
+            "multi-block tool_result (3000 chars) must be budgeted across the whole tool_result <= 2000 chars (len={retry2_len}, has_trunc={has_trunc})"
+        );
+
+        // 3. Non-error tool_result just over 2000 chars (2001 chars) must never grow longer
+        //    (when marker overhead prevents token savings, it stays untouched at 2001).
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            local just_over_ok = string.rep("x1 ", 667)
+            assert(#just_over_ok == 2001)
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "THIRD" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c3", name = "read", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c3", content = { { type = "text", text = just_over_ok } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok3, retry3_len): (bool, i64) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local len = 0
+            for _, b in ipairs(tr and tr.content or {}) do
+                if b.type == "text" then len = len + (utf8.len(b.text) or #b.text) end
+            end
+            return r.status == "compacted", len
+            "#,
+        )
+        .await;
+        assert!(ok3);
+        assert!(retry3_len <= 2001, "2001-char tool_result must not grow longer (got {retry3_len})");
+
+        // 4. Error tool_result of 2100 chars shrinks cleanly to <= 2000 chars including marker.
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            local err_2100 = "H2100 " .. string.rep("e", 2088) .. " T2100"
+            assert(#err_2100 == 2100)
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "THREE-B" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c3b", name = "bash", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c3b", is_error = true, content = { { type = "text", text = err_2100 } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok3b, retry3b_len, has_h3b, has_t3b, has_o3b): (bool, i64, bool, bool, bool) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local txt = (tr and tr.content and tr.content[1] and tr.content[1].text) or ""
+            return r.status == "compacted", utf8.len(txt) or #txt,
+                txt:find("H2100", 1, true) ~= nil,
+                txt:find("T2100", 1, true) ~= nil,
+                txt:find("characters omitted", 1, true) ~= nil
+            "#,
+        )
+        .await;
+        assert!(ok3b);
+        assert!(retry3b_len <= 2000, "trimmed 2100-char error tool_result must fit <= 2000 chars (got {retry3b_len})");
+        assert!(has_h3b && has_t3b && has_o3b, "2100-char error tool_result must keep head, tail, and marker");
+
+        // 4. Error tool_result of 5000 chars preserves both head and tail within the 2000-char budget.
+        exec(
+            &h,
+            r#"
+            SENT = {}
+            local big_err = "ERR-HEAD " .. string.rep("x", 4980) .. " ERR-TAIL"
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "FOURTH" } } },
+                { role = "assistant", content = { { type = "tool_call", id = "c4", name = "bash", arguments = {} } } },
+                { role = "tool_result", tool_call_id = "c4", is_error = true, content = { { type = "text", text = big_err } } },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "last" } } },
+            })
+            "#,
+        )
+        .await;
+        let (ok4, retry4_len, has_head, has_tail, has_omit): (bool, i64, bool, bool, bool) = eval(
+            &h,
+            r#"
+            local r = K:run()
+            local sent = mare.json.decode(SENT[2])
+            local tr
+            for _, m in ipairs(sent) do
+                if m.role == "tool_result" then tr = m end
+            end
+            local txt = (tr and tr.content and tr.content[1] and tr.content[1].text) or ""
+            return r.status == "compacted", utf8.len(txt) or #txt,
+                txt:find("ERR-HEAD", 1, true) ~= nil,
+                txt:find("ERR-TAIL", 1, true) ~= nil,
+                txt:find("characters omitted", 1, true) ~= nil
+            "#,
+        )
+        .await;
+        assert!(ok4);
+        assert!(retry4_len <= 2000, "trimmed error tool_result must fit 2000-char budget (got {retry4_len})");
+        assert!(has_head && has_tail && has_omit, "error tool_result must preserve head, tail, and omission marker");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#682): OpenAI Responses refusals keep `stop_reason = "stop"` for normal display
+/// (`provider_anomalies`), yet local compaction must still reject them instead of committing
+/// refusal prose as the conversation summary.
+#[tokio::test]
+async fn openai_responses_refusal_is_rejected_by_local_compaction() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let raw_chunks = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/providers/openai-responses/refusal.chunks.txt"),
+        )
+        .unwrap();
+        let refusal_sse: String = raw_chunks
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| format!("data: {l}\n\n"))
+            .collect();
+        server.route("/openai", vec![Resp::sse(refusal_sse)]);
+        let h = env
+            .host()
+            .builtins(&["provider-openai", "compact", "usage"])
+            .config(json!({
+                "model": "openai/gpt-6.1-terra",
+                "providers": { "openai": { "base_url": format!("{}/openai", server.base), "api_key": "test-openai" } },
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "compact": { "auto": false, "keep_recent_tokens": 1, "recent_user_tokens": 0, "stages": ["local"] }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, &long_history(3)).await;
+        let (ok, err, encoded): (bool, String, String) = eval(
+            &h,
+            r#"
+            local m = A:list_messages().data
+            m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+            A:set_messages(m)
+            local ok, err = pcall(K.run, K)
+            return ok and type(err) == "table" and err.status == "compacted", tostring(err), mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert!(!ok, "OpenAI Responses refusal must not succeed as local compaction summary: err={err}, msgs={encoded}");
+        assert!(err.contains("filtered"), "expected filtered/policy refusal error: {err}");
+        assert!(!encoded.contains("I cannot assist with that."), "refusal prose must not replace conversation history: {encoded}");
         h.shutdown().await;
     })
     .await

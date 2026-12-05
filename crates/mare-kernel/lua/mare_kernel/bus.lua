@@ -31,16 +31,31 @@ end
 
 -- one listener: it runs in the context it was registered in (a listener registered
 -- under a restricted grant or a tool's sandbox stays restricted, whoever emits)
-local function invoke(host, hook, args, ...)
+local function invoke_packed(host, hook, args, ev_copy)
 	local all = table.pack(table.unpack(args, 1, args.n))
-	for i = 1, select("#", ...) do
-		all.n = all.n + 1
-		all[all.n] = (select(i, ...))
-	end
+	all.n = all.n + 1
+	all[all.n] = ev_copy
 	return future.runSync(host, hook.scope, hook.callback, table.unpack(all, 1, all.n))
 end
 
+local function invoke_n(host, hook, ev_copy, n, a1, a2, a3, packed)
+	if n <= 1 then
+		return future.runSync(host, hook.scope, hook.callback, a1, ev_copy)
+	elseif n == 2 then
+		return future.runSync(host, hook.scope, hook.callback, a1, a2, ev_copy)
+	elseif n == 3 then
+		return future.runSync(host, hook.scope, hook.callback, a1, a2, a3, ev_copy)
+	end
+	return invoke_packed(host, hook, packed, ev_copy)
+end
+
 local EV_MT = { __metatable = "mare.EventEnvelope" }
+local EV_CALL_MT = {
+	__metatable = "mare.EventEnvelope",
+	__call = function(self, ...)
+		return self.next(...)
+	end,
+}
 
 local function copy_ev(ev, event, nextFn)
 	local out = {
@@ -52,12 +67,7 @@ local function copy_ev(ev, event, nextFn)
 	}
 	if nextFn ~= nil then
 		out.next = nextFn
-		return setmetatable(out, {
-			__metatable = "mare.EventEnvelope",
-			__call = function(_, ...)
-				return nextFn(...)
-			end,
-		})
+		return setmetatable(out, EV_CALL_MT)
 	end
 	return setmetatable(out, EV_MT)
 end
@@ -81,41 +91,36 @@ return function(root, prims)
 		return { type = event }
 	end
 
+	local function resolve_fast(mode, event, ...)
+		if
+			type(event) == "string"
+			and (event:sub(1, 9) == "internal/" or listenerCount(events, "internal/dispatch") == 0)
+		then
+			if listenerCount(events, event) == 0 then
+				return nil, false
+			end
+			return listeners(events, event), false
+		end
+		local _, hooks, _, args = resolve(events, mode, event, ...)
+		return hooks, true, args
+	end
+
 	-- one listener call on `event`, awaited and timed like the engine's
 	-- (mare.profile callback timings under the event's own name)
-	local function call(event, hook, args, ...)
-		local extra = table.pack(...)
-		local function run()
-			return cordis.await(invoke(host, hook, args, table.unpack(extra, 1, extra.n)))
-		end
+	local function call_n(event, hook, ev_copy, n, a1, a2, a3, packed)
 		if not timed then
-			return run()
+			return cordis.await(invoke_n(host, hook, ev_copy, n, a1, a2, a3, packed))
 		end
-		return timed(event, owner(hook), run)
+		return timed(event, owner(hook), function()
+			return cordis.await(invoke_n(host, hook, ev_copy, n, a1, a2, a3, packed))
+		end)
 	end
 
-	local function listener_args(args)
-		if args.n <= 1 then
-			return { n = 1, [1] = args[1] }
+	local function pack_if_needed(n, ...)
+		if n >= 4 then
+			return table.pack(...)
 		end
-		return args
-	end
-
-	-- every listener in order, each awaited, its result ignored (a notification, never a bail).
-	-- A failure goes to `onError(err, hook)`: true goes on with the rest, false stops and raises.
-	local function sequence(ev, onError, event, ...)
-		local _, hooks, _, args = resolve(events, "serial", event, ...)
-		local payload = listener_args(args)
-		for _, hook in ipairs(hooks) do
-			if not hook.removed then
-				local ok, err = pcall(function()
-					call(event, hook, payload, copy_ev(ev, event))
-				end)
-				if not ok and not onError(err, hook) then
-					error(err, 0)
-				end
-			end
-		end
+		return nil
 	end
 
 	-- the plugins listening to `event`, in dispatch order (diagnostics, order tests)
@@ -163,42 +168,60 @@ return function(root, prims)
 	-- how many live listeners an event has on the tree (the one count the Rust `listener_count`
 	-- reads)
 	function bus.listener_count(event)
-		local n = 0
-		for _, hook in ipairs(listeners(events, event)) do
-			if not hook.removed then
-				n = n + 1
-			end
-		end
-		return n
+		return listenerCount(events, event)
 	end
 
-	function bus.emit_ev(ev, event, ...)
-		local failures = {}
-		sequence(ev, function(err, hook)
-			failures[#failures + 1] = { owner(hook), message(err) }
-			return true
-		end, event, ...)
+	local function sequence_dispatch(ev, checked, event, ...)
+		local hooks, used_resolve, rargs = resolve_fast("serial", event, ...)
+		if not hooks or #hooks == 0 then
+			return nil
+		end
+		local n, a1, a2, a3, packed
+		if used_resolve then
+			n = rargs.n
+			a1, a2, a3 = rargs[1], rargs[2], rargs[3]
+			if n >= 4 then
+				packed = rargs
+			end
+		else
+			n = select("#", ...)
+			a1, a2, a3 = ...
+			packed = pack_if_needed(n, ...)
+		end
+		local ev_resolved = ev or default_ev(event, a1)
+		local failures
+		for i = 1, #hooks do
+			local hook = hooks[i]
+			if not hook.removed then
+				local ok, err = pcall(call_n, event, hook, copy_ev(ev_resolved, event), n, a1, a2, a3, packed)
+				if not ok then
+					if checked then
+						return owner(hook), message(err)
+					end
+					if not failures then
+						failures = {}
+					end
+					failures[#failures + 1] = { owner(hook), message(err) }
+				end
+			end
+		end
 		return failures
 	end
 
+	function bus.emit_ev(ev, event, ...)
+		return sequence_dispatch(ev, false, event, ...)
+	end
+
 	function bus.emit(event, ...)
-		return bus.emit_ev(default_ev(event, (...)), event, ...)
+		return sequence_dispatch(nil, false, event, ...)
 	end
 
 	function bus.emit_checked_ev(ev, event, ...)
-		local plugin = "?"
-		local ok, err = pcall(sequence, ev, function(_, hook)
-			plugin = owner(hook)
-			return false
-		end, event, ...)
-		if ok then
-			return nil
-		end
-		return plugin, message(err)
+		return sequence_dispatch(ev, true, event, ...)
 	end
 
 	function bus.emit_checked(event, ...)
-		return bus.emit_checked_ev(default_ev(event, (...)), event, ...)
+		return sequence_dispatch(nil, true, event, ...)
 	end
 
 	-- the first answer that is not nil (or null) wins, `false` included (a refusal); a failing listener is reported (in the
@@ -210,16 +233,35 @@ return function(root, prims)
 	-- `before()` runs ahead of every listener (Rust: re-binding a persistence record to its
 	-- session, so an earlier listener cannot strip it from a later one)
 	function bus.bail_each_ev(ev, before, event, ...)
-		local _, hooks, _, args = resolve(events, "bail", event, ...)
-		local payload = listener_args(args)
-		local failures = {}
-		for _, hook in ipairs(hooks) do
+		local hooks, used_resolve, rargs = resolve_fast("bail", event, ...)
+		if not hooks or #hooks == 0 then
+			return nil
+		end
+		local n, a1, a2, a3, packed
+		if used_resolve then
+			n = rargs.n
+			a1, a2, a3 = rargs[1], rargs[2], rargs[3]
+			if n >= 4 then
+				packed = rargs
+			end
+		else
+			n = select("#", ...)
+			a1, a2, a3 = ...
+			packed = pack_if_needed(n, ...)
+		end
+		local ev_resolved = ev or default_ev(event, a1)
+		local failures
+		for i = 1, #hooks do
+			local hook = hooks[i]
 			if not hook.removed then
 				if before then
 					before()
 				end
-				local ok, result = pcall(call, event, hook, payload, copy_ev(ev, event))
+				local ok, result = pcall(call_n, event, hook, copy_ev(ev_resolved, event), n, a1, a2, a3, packed)
 				if not ok then
+					if not failures then
+						failures = {}
+					end
 					failures[#failures + 1] = { owner(hook), message(result) }
 				elseif result ~= nil and result ~= cordis.null then
 					return result, failures
@@ -230,25 +272,44 @@ return function(root, prims)
 	end
 
 	function bus.bail_each(before, event, ...)
-		return bus.bail_each_ev(default_ev(event, (...)), before, event, ...)
+		return bus.bail_each_ev(nil, before, event, ...)
 	end
 
 	-- around form: `function(data, ev)`; `ev.next(data?)` (or calling `ev(data?)`) passes on to
 	-- the rest of the chain; the first registered is outermost; past the last listener the value is
 	-- the result.
-	local function waterfall(ev, failed, checked, event, ...)
-		local _, hooks, _, args = resolve(events, "waterfall", event, ...)
+	local function waterfall(ev, checked, event, ...)
+		local hooks, used_resolve, rargs = resolve_fast("waterfall", event, ...)
+		if not hooks or #hooks == 0 then
+			if used_resolve then
+				return rargs[1], nil
+			end
+			return (...), nil
+		end
+		local n, a1, a2, a3, packed
+		if used_resolve then
+			n = rargs.n
+			a1, a2, a3 = rargs[1], rargs[2], rargs[3]
+			if n >= 4 then
+				packed = rargs
+			end
+		else
+			n = select("#", ...)
+			a1, a2, a3 = ...
+			packed = pack_if_needed(n, ...)
+		end
+		local ev_resolved = ev or default_ev(event, a1)
 		local scope = host.capture and host.capture() or nil
 		local index = 0
-		local dispatch
-		dispatch = function(current)
+		local failed
+		local function dispatch(cn, ca1, ca2, ca3, cpacked)
 			index = index + 1
 			while hooks[index] and hooks[index].removed do
 				index = index + 1
 			end
 			local hook = hooks[index]
 			if not hook then
-				return current[1]
+				return ca1
 			end
 			local called, rest = false, nil
 			local function nextFn(...)
@@ -256,56 +317,72 @@ return function(root, prims)
 					error("next() called multiple times", 2)
 				end
 				called = true
-				local passed = select("#", ...) > 0 and table.pack(...) or current
-				if scope then
-					rest = scope.run(dispatch, passed)
+				local nn = select("#", ...)
+				if nn > 0 then
+					local na1, na2, na3 = ...
+					local npacked = pack_if_needed(nn, ...)
+					if scope then
+						rest = scope.run(dispatch, nn, na1, na2, na3, npacked)
+					else
+						rest = dispatch(nn, na1, na2, na3, npacked)
+					end
+				elseif scope then
+					rest = scope.run(dispatch, cn, ca1, ca2, ca3, cpacked)
 				else
-					rest = dispatch(passed)
+					rest = dispatch(cn, ca1, ca2, ca3, cpacked)
 				end
 				return rest
 			end
-			local ok, result = pcall(call, event, hook, listener_args(current), copy_ev(ev, event, nextFn))
+			local ok, result =
+				pcall(call_n, event, hook, copy_ev(ev_resolved, event, nextFn), cn, ca1, ca2, ca3, cpacked)
 			if not ok then
 				if checked then
-					failed.owner = failed.owner or owner(hook)
+					failed = failed or owner(hook)
 					error(result, 0)
 				end
-				failed.list[#failed.list + 1] = { owner(hook), message(result) }
+				if not failed then
+					failed = {}
+				end
+				failed[#failed + 1] = { owner(hook), message(result) }
 				if called then
 					return rest
 				end
-				return dispatch(current)
+				return dispatch(cn, ca1, ca2, ca3, cpacked)
 			end
 			return result
 		end
-		return dispatch(args)
+		if checked then
+			local ok, result = pcall(dispatch, n, a1, a2, a3, packed)
+			if ok then
+				return result, nil
+			end
+			return nil, failed or "?", message(result)
+		end
+		local ok, result = pcall(dispatch, n, a1, a2, a3, packed)
+		if not ok then
+			if not failed then
+				failed = {}
+			end
+			failed[#failed + 1] = { "?", message(result) }
+			result = nil
+		end
+		return result, failed
 	end
 
 	function bus.waterfall_ev(ev, event, value, ...)
-		local failed = { list = {} }
-		local ok, result = pcall(waterfall, ev, failed, false, event, value, ...)
-		if not ok then
-			failed.list[#failed.list + 1] = { "?", message(result) }
-			result = nil
-		end
-		return result, #failed.list > 0 and failed.list or nil
+		return waterfall(ev, false, event, value, ...)
 	end
 
 	function bus.waterfall(event, value, ...)
-		return bus.waterfall_ev(default_ev(event, value), event, value, ...)
+		return waterfall(nil, false, event, value, ...)
 	end
 
 	function bus.waterfall_checked_ev(ev, event, value, ...)
-		local failed = {}
-		local ok, result = pcall(waterfall, ev, failed, true, event, value, ...)
-		if ok then
-			return result
-		end
-		return nil, failed.owner or "?", message(result)
+		return waterfall(ev, true, event, value, ...)
 	end
 
 	function bus.waterfall_checked(event, value, ...)
-		return bus.waterfall_checked_ev(default_ev(event, value), event, value, ...)
+		return waterfall(nil, true, event, value, ...)
 	end
 
 	return bus

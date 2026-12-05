@@ -29,10 +29,10 @@ function M:concurrency_safe(call) end
 ---@return string
 function M:cwd() end
 
---- Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines that run hooks/constraints and immediately finalize via `bind_declarations`.
+--- Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines that run hooks/constraints and immediately finalize via `bind_declarations`. Pass `explicit_declarations` when filtering against a synthesized child tool ceiling.
 ---@param model? mare.Model
 ---@param names? string[]
----@param opts? {include_deferred_candidates?: boolean, step_id?: string}
+---@param opts? {explicit_declarations?: string[], include_deferred_candidates?: boolean, step_id?: string}
 ---@return table<string, any>[]
 function M:definitions(model, names, opts) end
 
@@ -40,6 +40,10 @@ function M:definitions(model, names, opts) end
 ---@param name string
 ---@return table
 function M:disable(name) end
+
+--- Discovery source identities advertised by registered lazy search sources.
+---@return string[]
+function M:discovery_sources() end
 
 --- Active edit tool strategy for `model` (`apply_patch` or `replace`).
 ---@param model? mare.Model
@@ -134,7 +138,7 @@ function M:readonly(name) end
 
 --- Register a tool owned by the caller; released on disposer/release or disconnect. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`.
 ---@param name string
----@param opts {access?: (fun(args: table, ctx?: table): table[]), concurrency_safe?: (boolean|fun(args: table): boolean), description: (string|fun(): string), exposure?: "direct"|"deferred"|"nested", guidelines?: (string[]|fun(): string[]), idempotent?: boolean, parameters: (table|fun(model?: mare.Model): table), side_effect?: "read"|"write"|"external", snippet?: string, timeout_ms?: (number|boolean), admit?: (fun(): boolean|string|nil), allow_nested?: boolean, command?: (table|fun(args: table, ctx: {cwd: string}): table|nil), command_tool?: boolean, display?: table, enabled?: (boolean|fun(model?: mare.Model, edit_mode?: string): boolean), examples?: table[], execute?: (fun(args: table, ctx?: mare.ToolContext): mare.ToolResult|string), external_schema?: boolean, freeform?: table, is_current?: (fun(): boolean), output_schema?: table, param_order?: string[], permission_request?: boolean, preview?: (fun(args: table, cwd?: string): mare.Node|nil), render?: (fun(...): any), search?: table, sensitive_inputs?: string[], sort_key?: string, summary?: (string|fun(args: table): string), terminate?: boolean, timeout_policy?: "managed", unconfined?: boolean}
+---@param opts {access?: (fun(args: table, ctx?: table): table[]), concurrency_safe?: (boolean|fun(args: table): boolean), description: (string|fun(): string), exposure?: "direct"|"deferred"|"nested", guidelines?: (string[]|fun(): string[]), idempotent?: boolean, parameters: (table|fun(model?: mare.Model): table), side_effect?: "read"|"write"|"external", snippet?: string, timeout_ms?: (number|boolean), admit?: (fun(): boolean|string|nil), allow_nested?: boolean, command?: (table|fun(args: table, ctx: {cwd: string}): table|nil), command_tool?: boolean, display?: table, enabled?: (boolean|fun(model?: mare.Model, edit_mode?: string): boolean), examples?: table[], execute?: (fun(args: table, ctx?: mare.ToolContext): mare.ToolResult|string), external_schema?: boolean, freeform?: table, is_current?: (fun(): boolean), output_schema?: table, param_order?: string[], permission_request?: boolean, preview?: (fun(args: table, cwd?: string): mare.Node|nil), render?: (fun(...): any), search?: table, sensitive_inputs?: string[], sort_key?: string, source?: string, summary?: (string|fun(args: table): string), terminate?: boolean, timeout_policy?: "managed", transcript?: table, unconfined?: boolean}
 ---@return fun()
 ---@return fun(): boolean
 function M:register(name, opts) end
@@ -146,9 +150,13 @@ function M:register(name, opts) end
 function M:register_executor(executor_id, definition) end
 
 --- Register a search source prepared before `tool_search` reads the deferred catalog.
----@param definition {prepare: async fun()}
+---@param definition {prepare: async fun(), sources?: string[]|fun(): string[]}
 ---@return fun() dispose releases this registration
 function M:register_search_source(definition) end
+
+--- Return the tool-result error code constants owned by the `tools` service.
+---@return table<string, string>
+function M:result_codes() end
 
 --- Monotonic tool registry revision counter.
 ---@return integer
@@ -173,11 +181,12 @@ function M:shadow(name, def) end
 ---@return string?
 function M:shell() end
 
---- Build `(shell, args, input?)` for executing a shell command string.
+--- Build `(shell, args, input?, env?)` for executing a shell command string; merge `env` (a script too long for the Windows command line) into the spawn environment.
 ---@param cmd string
 ---@return string
 ---@return string[]
 ---@return string?
+---@return table<string,string>?
 function M:shell_command(cmd) end
 
 --- Return `(side_effect, idempotent, unconfined)` classification for tool `name`.

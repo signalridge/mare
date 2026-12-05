@@ -111,8 +111,11 @@ local function make_model_admission(ctx, S, metrics, run_compact)
 	end
 end
 
+---@param ctx mare.Ctx
 local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 	-- Only the prepared request can account for additions made by request/build and tool binding.
+	---@param req mare.LlmRequest
+	---@param history mare.Message[]
 	return function(req, history)
 		local msgs, model = req.messages, req.model
 		if S.busy then
@@ -130,7 +133,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 			if S.svc.usage and S.usage_version == S.version and S.usage_model == model.ref then
 				used = math.max(used, S.svc.usage:context_tokens() or 0)
 			end
-			if S.stalled and limit and used <= limit * 0.9 then
+			if (S.stalled or S.length_cap_key) and limit and used <= limit * 0.9 then
 				S.reset_compaction_guard()
 			end
 			if
@@ -178,10 +181,29 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				if changed then
 					msgs = lib.replace_history(msgs, start, #history, after)
 				end
+				local res_kind = not called and type(res) == "table" and type(res.data) == "table" and res.data.kind
+					or nil
+				local keep_cap = S.prepared and S.prepared.keep_length_cap
+				if S.prepared then
+					S.prepared.keep_length_cap = nil
+				end
 				if called and type(res) == "table" and (res.status == "compacted" or res.status == "unchanged") then
-					S.fail_backoff, S.retry_at = nil, 0
+					S.fail_backoff, S.retry_at, S.length_cap_key = nil, 0, nil
 					S.last_compacted = metrics.estimate(ctx.agent:messages()) + S.prepared.overhead
+				elseif res_kind == "length" then
+					S.length_cap_key = S.prepared.length_cap_record
+					S.fail_backoff, S.retry_at = nil, 0
+					local msg = type(res) == "table" and res.message or "summary hit the token cap and is incomplete"
+					ctx.bus:emit("host/notice", {
+						level = "warning",
+						text = "Automatic compaction paused: " .. tostring(msg),
+					})
+				elseif res_kind == "length_suppressed" then
+					S.fail_backoff, S.retry_at = nil, 0
 				else
+					if not keep_cap then
+						S.length_cap_key = nil
+					end
 					S.fail_backoff =
 						math.min((S.fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
 					S.retry_at = mare.task.clock() + S.fail_backoff
@@ -211,10 +233,17 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 		return { handled = true, succeeded = called, res = res }
 	end
 
+	local manual_cmd_depth = 0
+	local deferred_cmd_error = nil
+
 	local function on_completed(ev)
 		if ev.reason ~= "auto" and ev.status == "completed" then
 			S.reset_compaction_guard()
 			S.last_compacted = metrics.estimate(ctx.agent:messages()) + metrics.overhead()
+		end
+		local suppressed = S.prepared and S.prepared.length_suppressed or false
+		if S.prepared then
+			S.prepared.length_suppressed = nil
 		end
 		if not mare.ui.connected() then
 			return
@@ -228,20 +257,30 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			local msg = require("mare_lib").error_message(ev.error) or tostring(ev.error)
 			if ev.changed then
 				ui.notify("Compaction incomplete: " .. msg, "warning")
-			else
+			elseif manual_cmd_depth > 0 then
+				if not suppressed then
+					deferred_cmd_error = msg
+				end
+			elseif not suppressed then
 				ui.notify("Compaction failed: " .. msg, "error")
 			end
 			return
 		end
+		local function fmt_tok(n)
+			if n >= 1000 then
+				return ("%dk"):format(n // 1000)
+			end
+			return tostring(n)
+		end
+		local before_str = ev.tokens_before_measured and fmt_tok(ev.tokens_before) or ("~" .. fmt_tok(ev.tokens_before))
+		local after_str = ev.tokens_after_measured and fmt_tok(ev.tokens_after) or ("~" .. fmt_tok(ev.tokens_after))
 		local id = mare.ui.push("info", {
 			node = ui.Line({
 				ui.Span("◆ "):hl("MareMark"),
 				ui.Span(
-					("Compacted conversation (%dk → %dk tokens)"):format(
-						ev.tokens_before // 1000,
-						ev.tokens_after // 1000
-					)
-				):hl("MareMuted"),
+					("Compacted conversation (%s → %s tokens, incl. system/tools)"):format(before_str, after_str)
+				)
+					:hl("MareMuted"),
 			}),
 			expanded = ev.summary and ui.Markdown(ev.summary) or nil,
 		})
@@ -262,7 +301,12 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 			then
 				return
 			end
+			deferred_cmd_error = nil
+			manual_cmd_depth = manual_cmd_depth + 1
 			local ok, res = pcall(compact.run, compact, ctx, args)
+			manual_cmd_depth = manual_cmd_depth - 1
+			local pending_err = deferred_cmd_error
+			deferred_cmd_error = nil
 			if not ok then
 				local kind = type(res) == "table" and res.data and res.data.kind or nil
 				if kind ~= "cancelled" then
@@ -271,6 +315,8 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 				end
 			elseif type(res) == "table" and res.status == "nothing_to_compact" then
 				ui.notify("Compaction skipped: nothing to compact", "warning")
+			elseif pending_err then
+				ui.notify("Compaction failed: " .. pending_err, "error")
 			end
 			mare.ui.working(nil)
 		end)

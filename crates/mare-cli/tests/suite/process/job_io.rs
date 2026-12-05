@@ -594,3 +594,85 @@ async fn deferred_notify_runs_in_host_context_and_wakes_idle_agent() {
     })
     .await
 }
+
+/// Repeated foreground `bash` calls with `tty = true` keep their completed job records retained
+/// while releasing PTY master handles and writer threads on exit.
+#[cfg(unix)]
+#[tokio::test]
+async fn repeated_foreground_tty_jobs_release_pty_resources_while_retained() {
+    #[cfg(target_os = "linux")]
+    use mare_shared::test_support::{count_proc_threads, count_ptmx_fds};
+
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
+        expose(&h);
+        global(&h, "J", h.service_table("jobs").unwrap());
+
+        #[cfg(target_os = "linux")]
+        let (base_writers, base_ptmx) = (count_proc_threads("mare-pty-writer"), count_ptmx_fds());
+
+        // Start one live background TTY job to prove the helper positively observes live PTY
+        // writer threads and master FDs before completing it.
+        let live = call_tool(
+            &h,
+            "bash",
+            json!({ "command": "echo LIVE_BG; read _", "tty": true, "run_in_background": true }),
+        )
+        .await;
+        assert!(live["is_error"] != true, "{live}");
+        let live_id = job_id(&content(&live));
+        let ready =
+            call_tool(&h, "job_output", json!({ "job_id": live_id, "until": "LIVE_BG", "timeout_ms": 5000 })).await;
+        assert!(ready["is_error"] != true && content(&ready).contains("LIVE_BG"), "{ready}");
+        #[cfg(target_os = "linux")]
+        {
+            let (live_writers, live_ptmx) = (count_proc_threads("mare-pty-writer"), count_ptmx_fds());
+            assert!(
+                live_writers > base_writers && live_ptmx > base_ptmx,
+                "helper must observe live PTY resources: writers {base_writers}->{live_writers}, ptmx {base_ptmx}->{live_ptmx}"
+            );
+        }
+        let finish_live =
+            call_tool(&h, "job_write", json!({ "job_id": live_id, "input": "\n", "timeout_ms": 5000 })).await;
+        assert!(finish_live["is_error"] != true, "{finish_live}");
+
+        for i in 0..5 {
+            let r = call_tool(&h, "bash", json!({ "command": format!("echo fg-tty-{i}"), "tty": true })).await;
+            assert!(r["is_error"] != true, "{r}");
+            assert!(content(&r).contains(&format!("fg-tty-{i}")), "{r}");
+        }
+
+        // Completed foreground TTY jobs are still retained in the jobs registry with readable status.
+        let retained_count: usize = eval(
+            &h,
+            r#"local list = J:list({}).data
+               local completed = 0
+               for _, item in ipairs(list) do
+                   if item.status == "completed" then completed = completed + 1 end
+               end
+               return completed"#,
+        )
+        .await;
+        assert_eq!(retained_count, 6, "expected all 6 completed TTY jobs retained");
+
+        #[cfg(target_os = "linux")]
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let (writers, ptmx) = (count_proc_threads("mare-pty-writer"), count_ptmx_fds());
+                if writers <= base_writers && ptmx <= base_ptmx {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "retained foreground TTY jobs leaked resources: mare-pty-writer {base_writers}->{writers}, ptmx fds {base_ptmx}->{ptmx}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}

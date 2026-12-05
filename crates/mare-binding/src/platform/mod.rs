@@ -35,9 +35,16 @@ mod term;
 mod win;
 
 pub use notify::notify_native;
+#[cfg(unix)]
+pub(crate) use process::signal_tree_verified;
+pub(crate) use process::spawn_std;
 pub use process::{adopt_std, exit, isolate_std, signal_tree, spawn, tree_alive};
 #[cfg(target_os = "linux")]
 pub(crate) use session_tree::alive as session_alive;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use term::open_pty;
+#[cfg(windows)]
+pub(crate) use win::{JobHandle, job_handle, prune_if_same as prune_job_if_same};
 
 /// Error text for a capability a platform backend doesn't provide yet.
 pub fn not_implemented(what: &str) -> io::Error {
@@ -113,7 +120,7 @@ pub fn pipe_name(path: &std::path::Path) -> String {
     use sha2::Digest;
     let norm = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
     let h = sha2::Sha256::digest(norm.as_bytes());
-    let hex: String = h.iter().take(12).map(|b| format!("{b:02x}")).collect();
+    let hex = hex::encode(&h[..12]);
     format!(r"\\.\pipe\mare-{hex}")
 }
 
@@ -175,6 +182,13 @@ impl Terminal {
     }
     pub fn pid(&self) -> u32 {
         self.imp.pid()
+    }
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_pid_for_test(&mut self, pid: u32) {
+        self.imp.set_pid_for_test(pid);
+    }
+    pub(crate) fn tree_identity(&self) -> crate::trees::TreeIdentity {
+        self.imp.tree_identity()
     }
     /// Exit code once the program ended (a signal counts as 1, as portable-pty reported it).
     pub fn exit_status(&mut self) -> io::Result<Option<TerminalExitStatus>> {

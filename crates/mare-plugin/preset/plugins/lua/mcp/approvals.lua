@@ -45,15 +45,15 @@ return function(D)
 		end
 		return j
 	end
-	local function approval_key(e)
-		local r = e.raw
+	local function approval_key(e, effective, connection_spec)
+		local r = effective and e.srv or e.raw
 		local identity = {
 			command = r.command,
 			args = r.args,
 			env = r.env,
 			env_file = r.env_file,
-			env_include = r.env_include,
-			env_exclude = r.env_exclude,
+			env_include = connection_spec and connection_spec.env_include or r.env_include,
+			env_exclude = connection_spec and connection_spec.env_exclude or r.env_exclude,
 			cwd = r.cwd,
 			url = r.url,
 			headers = r.headers,
@@ -75,8 +75,16 @@ return function(D)
 			-- each partial overlay's layer and file (nil when none, so keys of plain definitions
 			-- keep their persisted bytes)
 			overlays = e.overlays,
+			workspace = effective and mare.cwd or nil,
 		}
 		return e.name .. "|" .. mare.crypto.sha256(mare.json.encode(identity)):sub(1, 16)
+	end
+	local function source_id(e)
+		-- Keep source authorization aligned with the effective connection spec, including the
+		-- process-wide environment policy merged by mcp.connection. Persisted approval keys keep
+		-- their existing identity in approved(e) / approve(e).
+		local spec = D.connection and D.connection.spec_of and D.connection.spec_of(e)
+		return "mcp:" .. approval_key(e, true, spec)
 	end
 	local function needs_approval(e)
 		return e.source == "project" or e.source == "env"
@@ -138,5 +146,11 @@ return function(D)
 		end)
 	end
 
-	return { approved = approved, approve = approve, enabled = enabled, set_enabled = set_enabled }
+	return {
+		approved = approved,
+		approve = approve,
+		enabled = enabled,
+		set_enabled = set_enabled,
+		source_id = source_id,
+	}
 end

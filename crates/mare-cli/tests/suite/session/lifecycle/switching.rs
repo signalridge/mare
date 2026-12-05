@@ -33,7 +33,10 @@ async fn new_during_stream_keeps_the_aborted_turn_in_the_old_session() {
         global(&h, "OLD_ID", old_id.clone());
         wait_until(10, "new session after old turn ends", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return S:info().session_id ~= OLD_ID and not A:get().busy").await }
+            async move {
+                eval::<bool>(&h, "return S:info().session_id ~= OLD_ID and not A:get().busy and not S:switching()")
+                    .await
+            }
         })
         .await;
         let res = h.prompt("NEW-REQUEST", json!({})).await.unwrap();
@@ -302,7 +305,7 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
         global(&h, "OLD_ID", old_id);
         wait_until(5, "side request drains and session changes", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return SIDE_DONE and S:info().session_id ~= OLD_ID").await }
+            async move { eval::<bool>(&h, "return SIDE_DONE and S:info().session_id ~= OLD_ID and not S:switching()").await }
         }).await;
         let (cancelled, side): (bool, i64) = eval(&h, "return SIDE_CANCELLED, U:totals().side_requests").await;
         assert!(cancelled, "the old session's side request must receive cancellation");
@@ -456,7 +459,9 @@ async fn new_cancels_running_compaction_before_switching() {
         exec(&h, r#"CM:run("/new")"#).await;
         wait_until(5, "compaction stops before the session switch", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return not K:busy() and S:info().session_id ~= OLD_ID").await }
+            async move {
+                eval::<bool>(&h, "return not K:busy() and S:info().session_id ~= OLD_ID and not S:switching()").await
+            }
         })
         .await;
         let old_log = std::fs::read_to_string(old_path).unwrap();
@@ -889,13 +894,11 @@ async fn session_ended_not_emitted_on_failed_close_or_child_mode() {
         )
         .await;
         h.prompt("hello", json!({})).await.unwrap();
-        let fail = h
-            .lua()
-            .create_function(|lua, ()| {
-                mare_binding::exec_gate::fail_session_journal_ops(lua, 0, false, true);
-                Ok(())
-            })
-            .unwrap();
+        let fail = mare_shared::lua::reg::test_sync_fn(h.lua(), |lua, ()| {
+            mare_binding::exec_gate::fail_session_journal_ops(lua, 0, false, true);
+            Ok(())
+        })
+        .unwrap();
         global(&h, "FAIL_CLOSE", fail);
         let ok: bool = eval(
             &h,
@@ -1697,13 +1700,11 @@ async fn multi_runtime_delete_command_rolls_back_on_failure_and_closes_after_suc
         let deleted_ids = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         {
             let deleted_ids = std::sync::Arc::clone(&deleted_ids);
-            let record_deleted = h
-                .lua()
-                .create_function(move |_, sid: String| {
-                    deleted_ids.lock().unwrap().push(sid);
-                    Ok(())
-                })
-                .unwrap();
+            let record_deleted = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, sid: String| {
+                deleted_ids.lock().unwrap().push(sid);
+                Ok(())
+            })
+            .unwrap();
             h.lua().globals().set("RECORD_DELETED", record_deleted).unwrap();
         }
 
@@ -1868,13 +1869,11 @@ async fn multi_runtime_delete_refuses_busy_turn_and_blocks_late_write_resurrecti
         let late_write_blocked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let flag = std::sync::Arc::clone(&late_write_blocked);
-            let record = h
-                .lua()
-                .create_function(move |_, blocked: bool| {
-                    flag.store(blocked, std::sync::atomic::Ordering::SeqCst);
-                    Ok(())
-                })
-                .unwrap();
+            let record = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, blocked: bool| {
+                flag.store(blocked, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
             h.lua().globals().set("RECORD_LATE_BLOCKED", record).unwrap();
         }
         exec(
@@ -2182,6 +2181,509 @@ async fn multi_runtime_delete_keeps_writes_during_failed_drain() {
         assert!(mgr.session(&sid).is_ok());
 
         mgr.shutdown_all().await;
+    })
+    .await;
+}
+
+/// Cancelling a caller switching sessions while `retire_deferred_old` is paused inside
+/// `finish_switch` must NOT abort `lease.identity_switch` prematurely (because `publish()`
+/// has zero yields after `call_sync` and `finish_switch` adopts `identity_switch` + arms
+/// `finish <close>` before `retire_deferred_old` / `discard_target`). And if completion itself
+/// errors during `retire_deferred_old`, `finish <close>` / `attempt(..., true)` poisons cleanly.
+#[tokio::test]
+async fn cancelled_caller_during_retire_deferred_old_keeps_reservation_and_failure_poisons() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target_file = env.write_session("retire-cancel-target.jsonl", &[msg("m1", None, "user", "hello")]);
+        let target_sid = {
+            let first_line = std::fs::read_to_string(&target_file).unwrap().lines().next().unwrap().to_string();
+            let header: Value = serde_json::from_str(&first_line).unwrap();
+            header["session_id"].as_str().unwrap().to_string()
+        };
+
+        let mgr = mare_host::HostManager::new();
+        let opts = || mare_host::HostOptions {
+            cwd: env.cwd.clone(),
+            mode: mare_shared::ui::Mode::Print,
+            config: json!({
+                "model": "faux/echo",
+                "shutdown_grace_ms": 50,
+                "plugins": {
+                    "preset": "minimal",
+                    "permissions": { "enabled": false },
+                    "provider-faux": { "script_json": "[]" }
+                }
+            }),
+            load_init: false,
+            project_trusted: true,
+            args: json!({}),
+            no_user_plugins: true,
+        };
+        let s1 = mgr.create_session(opts()).await.unwrap();
+        let s2 = mgr.create_session(opts()).await.unwrap();
+        expose(&s1.host);
+        expose(&s2.host);
+
+        // Wrap `mare.task.spawn_completion` and reload `session` BEFORE seeding a live writer
+        // so `session.store_switch` captures the wrapper while preserving the open `S.file`
+        // created by the subsequent prompt.
+        exec(
+            &s1.host,
+            r#"
+            RETIRE_PAUSED_TX, RETIRE_PAUSED_RX = mare.task.channel()
+            RETIRE_RESUME_TX, RETIRE_RESUME_RX = mare.task.channel()
+            ARM_RETIRE_PAUSE = false
+            IN_COMPLETION = false
+            local orig_spawn = mare.task.spawn_completion
+            mare.task.spawn_completion = function(ctx, fn)
+                return orig_spawn(ctx, function()
+                    IN_COMPLETION = true
+                    fn()
+                end)
+            end
+            local orig_now = mare.task.now
+            mare.task.now = function()
+                if ARM_RETIRE_PAUSE and IN_COMPLETION then
+                    ARM_RETIRE_PAUSE = false
+                    RETIRE_PAUSED_TX:send(true)
+                    local action = RETIRE_RESUME_RX:recv()
+                    if action == "fail" then
+                        error("injected failure during retire_deferred_old")
+                    end
+                end
+                return orig_now()
+            end
+            package.loaded["session.store_switch"] = nil
+            C.cordis:get("kernel"):reload("session")
+            S = C.cordis:get("session")
+            "#,
+        )
+        .await;
+
+        // Prompt once on s1 so `S.file` is open and switching triggers `retire_deferred_old`.
+        s1.host.prompt("seed writer before switch", json!({})).await.unwrap();
+        exec(&s1.host, "ARM_RETIRE_PAUSE = true").await;
+
+        global(&s1.host, "TARGET_PATH", target_file.to_string_lossy().to_string());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let h1 = s1.host.clone();
+        let cancel_call = cancel.clone();
+        let switch_task = tokio::task::spawn_local(async move {
+            let fut = h1.lua().load("S:switch({ kind = 'load', path = TARGET_PATH })").exec_async();
+            tokio::select! {
+                _ = cancel_call.cancelled() => Err(mare_kernel::ServiceCallError::Cancelled),
+                res = fut => res.map_err(mare_kernel::ServiceCallError::from),
+            }
+        });
+
+        let paused: bool =
+            eval(&s1.host, "return mare.task.timeout(5000, function() return RETIRE_PAUSED_RX:recv() end)").await;
+        assert!(paused, "finish_switch must reach retire_deferred_old inside completion task");
+
+        // Cancel caller coroutine and force GC while `retire_deferred_old` is paused:
+        // `identity_switch` is already adopted by the completion task, so `s2` must still be blocked.
+        cancel.cancel();
+        let res = tokio::time::timeout(std::time::Duration::from_secs(3), switch_task).await.unwrap().unwrap();
+        assert!(matches!(res, Err(mare_kernel::ServiceCallError::Cancelled)));
+
+        exec(&s1.host, "collectgarbage('collect'); mare.task.sleep(10)").await;
+        global(&s2.host, "TARGET_SID", target_sid.clone());
+        let blocked_code: String = eval(
+            &s2.host,
+            r#"
+            local ok, err = pcall(function()
+                return C.cordis:get("kernel"):begin_session_switch({ session_id = TARGET_SID })
+            end)
+            assert(not ok, "completion task must retain target_sid reservation during retire_deferred_old after caller cancel")
+            return type(err) == "table" and tostring(err.code) or tostring(err)
+            "#,
+        )
+        .await;
+        assert_eq!(blocked_code, "session.already_loaded");
+
+        // Trigger a failure inside `retire_deferred_old`: `attempt(..., true)` must poison the session
+        // and release `identity_switch` cleanly on completion exit.
+        exec(&s1.host, r#"RETIRE_RESUME_TX:send("fail"); mare.task.sleep(30)"#).await;
+        let poison_err: String = eval(&s1.host, "return tostring(mare.task.session_error() or '')").await;
+        assert!(
+            poison_err.contains("injected failure during retire_deferred_old"),
+            "failure inside retire_deferred_old must poison the session: {poison_err:?}"
+        );
+        assert!(s1.host.prompt("blocked after poison", json!({})).await.is_err());
+
+        mgr.shutdown_all().await;
+    })
+    .await;
+}
+
+/// Cancelling a caller switching into a readonly session while `finish_switch` completion is
+/// yielded inside `discard_target:discard_async()` must preserve `identity_switch` reservation
+/// until `discard_async` finishes, then unlock cleanly without poisoning `s1`.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn cancelled_caller_during_discard_async_keeps_reservation_until_completion() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let target_file = env.write_session("discard-cancel-target.jsonl", &[msg("m1", None, "user", "readonly")]);
+        let body = std::fs::read_to_string(&target_file).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&target_file, &body).unwrap();
+        let target_sid = {
+            let first_line = body.lines().next().unwrap();
+            let header: Value = serde_json::from_str(first_line).unwrap();
+            header["session_id"].as_str().unwrap().to_string()
+        };
+        let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
+        let checkpoint_before = ix.lock().unwrap().checkpoint(&target_file).unwrap();
+
+        let mgr = mare_host::HostManager::new();
+        let opts = || mare_host::HostOptions {
+            cwd: env.cwd.clone(),
+            mode: mare_shared::ui::Mode::Print,
+            config: json!({
+                "model": "faux/echo",
+                "shutdown_grace_ms": 50,
+                "plugins": {
+                    "preset": "minimal",
+                    "permissions": { "enabled": false },
+                    "provider-faux": { "script_json": "[]" }
+                }
+            }),
+            load_init: false,
+            project_trusted: true,
+            args: json!({}),
+            no_user_plugins: true,
+        };
+        let s1 = mgr.create_session(opts()).await.unwrap();
+        let s2 = mgr.create_session(opts()).await.unwrap();
+        expose(&s1.host);
+        expose(&s2.host);
+        fake_ui(&s1.host).await;
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel::<()>();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+        mare_binding::store::before_discard_close(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        global(&s1.host, "TARGET_PATH", target_file.to_string_lossy().to_string());
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let h1 = s1.host.clone();
+        let cancel_wait = cancel.clone();
+        let mut load_task = tokio::task::spawn_local(async move {
+            let fut = h1
+                .lua()
+                .load(
+                    r#"
+                    mare.ui.select = function() return 3 end
+                    return S:switch({ kind = "load", path = TARGET_PATH })
+                    "#,
+                )
+                .exec_async();
+            tokio::select! {
+                _ = cancel_wait.cancelled() => Err(mare_kernel::ServiceCallError::Cancelled),
+                res = fut => res.map_err(mare_kernel::ServiceCallError::from),
+            }
+        });
+
+        tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx) => {
+                r.expect("finish_switch must enter discard_async").unwrap();
+            }
+            early = &mut load_task => {
+                panic!("S:load exited before entering discard_async: {:?}", early);
+            }
+        }
+
+        // Cancel caller coroutine and force GC while `discard_async` is still paused off-reactor.
+        cancel.cancel();
+        let load_res = tokio::time::timeout(std::time::Duration::from_secs(3), load_task)
+            .await
+            .expect("cancelled S:load must return promptly")
+            .unwrap();
+        assert!(matches!(load_res, Err(mare_kernel::ServiceCallError::Cancelled)));
+
+        exec(&s1.host, "collectgarbage('collect'); mare.task.sleep(10)").await;
+        global(&s2.host, "TARGET_SID", target_sid.clone());
+        let blocked_code: String = eval(
+            &s2.host,
+            r#"
+            local ok, err = pcall(function()
+                return C.cordis:get("kernel"):begin_session_switch({ session_id = TARGET_SID })
+            end)
+            assert(not ok, "completion task must keep target_sid reservation during discard_async after caller cancel")
+            return type(err) == "table" and tostring(err.code) or tostring(err)
+            "#,
+        )
+        .await;
+        assert_eq!(blocked_code, "session.already_loaded");
+        assert!(
+            mare_store::SessionFile::open_existing(&target_file, None).is_err(),
+            "target lock must still be held while discard_async is paused"
+        );
+
+        resume_tx.send(()).unwrap();
+        wait_until(5, "discard_async completes and unlocks target", || {
+            let h1 = s1.host.clone();
+            let path = target_file.clone();
+            async move { !h1.is_session_switching() && mare_store::SessionFile::open_existing(&path, None).is_ok() }
+        })
+        .await;
+
+        let (readonly, has_err): (bool, bool) =
+            eval(&s1.host, "return S:info().readonly == true, mare.task.session_error() ~= nil").await;
+        assert!(readonly, "s1 must have switched into readonly mode");
+        assert!(!has_err, "caller cancel during discard_async must not poison the session");
+        assert_eq!(std::fs::read_to_string(&target_file).unwrap(), body);
+        assert_eq!(ix.lock().unwrap().checkpoint(&target_file).unwrap(), checkpoint_before);
+
+        mgr.shutdown_all().await;
+    })
+    .await;
+}
+
+#[cfg(debug_assertions)]
+fn collect_quarantine_files(state_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let quarantine_dir = state_root.join("quarantine");
+    match std::fs::read_dir(&quarantine_dir) {
+        Ok(rd) => {
+            for entry in rd {
+                out.push(entry.expect("read quarantine entry").path());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("read quarantine dir {}: {e}", quarantine_dir.display()),
+    }
+    out
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn concurrent_first_yieldable_writes_serialize_through_ensure_file() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&[]).build().await;
+        expose(&h);
+
+        let initial_path: Option<String> = eval(&h, "return S:info().path").await;
+        assert!(initial_path.is_none(), "fresh host session must start unpersisted");
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_open_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let h1 = h.clone();
+        let mut first = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &h1,
+                r#"
+                local ok, err = pcall(S.add_record, S, "concurrent/probe", { idx = 1 }, { sync = true, persist = true })
+                return ok == true, tostring(err or "")
+                "#,
+            )
+            .await
+        });
+
+        tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx) => {
+                r.expect("first write must pause inside open_async").unwrap();
+            }
+            early = &mut first => {
+                panic!("first write exited before pausing in open_async: {:?}", early);
+            }
+        }
+
+        let mut others = Vec::new();
+        for idx in 2..=6 {
+            let hn = h.clone();
+            let code = format!(
+                r#"
+                local ok, err = pcall(S.add_record, S, "concurrent/probe", {{ idx = {idx} }}, {{ sync = true, persist = true }})
+                return ok == true, tostring(err or "")
+                "#
+            );
+            others.push(tokio::task::spawn_local(async move { eval::<(bool, String)>(&hn, &code).await }));
+        }
+        let hm = h.clone();
+        let mem_write = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &hm,
+                r#"
+                local ok, err = pcall(S.add_record, S, "concurrent/memory-during-ensure", { tag = "mem" })
+                return ok == true, tostring(err or "")
+                "#,
+            )
+            .await
+        });
+        let hname = h.clone();
+        let name_write = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &hname,
+                r#"
+                local ok, err = pcall(S.update, S, "name-during-ensure")
+                return ok == true, tostring(err or "")
+                "#,
+            )
+            .await
+        });
+
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!first.is_finished(), "first write must still be paused in open_async");
+        assert!(others.iter().all(|t| !t.is_finished()), "competing persistent writes must wait on commit_mutex");
+        assert!(!mem_write.is_finished(), "memory write must serialize on commit_mutex during ensure_file");
+        assert!(!name_write.is_finished(), "name update must serialize on commit_mutex during ensure_file");
+
+        resume_tx.send(()).unwrap();
+
+        let (ok1, err1) = first.await.unwrap();
+        assert!(ok1, "first write failed: {err1}");
+        for (i, t) in others.into_iter().enumerate() {
+            let (ok, err) = t.await.unwrap();
+            assert!(ok, "concurrent write #{} failed: {err}", i + 2);
+        }
+        let (ok_mem, err_mem) = mem_write.await.unwrap();
+        assert!(ok_mem, "concurrent memory write failed: {err_mem}");
+        let (ok_name, err_name) = name_write.await.unwrap();
+        assert!(ok_name, "concurrent name update failed: {err_name}");
+
+        let path: String = eval(&h, "return S:info().path or ''").await;
+        assert!(!path.is_empty(), "session file path must be published");
+        let quarantined = collect_quarantine_files(&env.home.path().join("state"));
+        assert!(quarantined.is_empty(), "unexpected quarantine files: {quarantined:?}");
+
+        let body = std::fs::read_to_string(&path).unwrap();
+        let rows: Vec<Value> = body.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).collect();
+        let headers = rows.iter().filter(|r| r["type"] == "session").count();
+        assert_eq!(headers, 1, "expected exactly 1 session header: {body}");
+        let mut probe_idxs: Vec<i64> = rows
+            .iter()
+            .filter(|r| r["type"] == "custom" && r["kind"] == "concurrent/probe")
+            .map(|r| r["data"]["idx"].as_i64().unwrap())
+            .collect();
+        probe_idxs.sort_unstable();
+        assert_eq!(probe_idxs, vec![1, 2, 3, 4, 5, 6], "missing/duplicate probe records on disk: {body}");
+        assert!(
+            rows.iter().any(|r| {
+                r["type"] == "custom" && r["kind"] == "concurrent/memory-during-ensure" && r["data"]["tag"] == "mem"
+            }),
+            "concurrent memory record lost before S.file publish: {body}"
+        );
+        assert!(
+            rows.iter().any(|r| r["type"] == "name" && r["name"] == "name-during-ensure"),
+            "concurrent session name update lost before S.file publish: {body}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn cancelled_open_async_releases_lock_before_next_open_succeeds() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&[]).build().await;
+        expose(&h);
+
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        mare_binding::store::before_open_async(move || {
+            let _ = paused_tx.send(());
+            let _ = resume_rx.recv();
+        });
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let cancel_wait = cancel.clone();
+        let h1 = h.clone();
+        let mut first = tokio::task::spawn_local(async move {
+            let fut = h1
+                .lua()
+                .load(r#"return S:add_record("cancelled/first", { idx = 1 }, { sync = true, persist = true })"#)
+                .exec_async();
+            tokio::select! {
+                _ = cancel_wait.cancelled() => Err(mare_kernel::ServiceCallError::Cancelled),
+                res = fut => res.map_err(mare_kernel::ServiceCallError::from),
+            }
+        });
+
+        tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(5), paused_rx) => {
+                r.expect("first write must pause inside open_async").unwrap();
+            }
+            early = &mut first => {
+                panic!("first write exited before pausing in open_async: {:?}", early);
+            }
+        }
+
+        cancel.cancel();
+        let res1 = tokio::time::timeout(std::time::Duration::from_secs(3), first)
+            .await
+            .expect("cancelled first write must return promptly")
+            .unwrap();
+        assert!(matches!(res1, Err(mare_kernel::ServiceCallError::Cancelled)));
+
+        let (wait_tx, wait_rx) = tokio::sync::oneshot::channel();
+        mare_binding::store::before_await_pending_closes(move || {
+            let _ = wait_tx.send(());
+        });
+
+        let h2 = h.clone();
+        let mut second = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &h2,
+                r#"
+                local ok, err = pcall(S.add_record, S, "after/cancel", { ok = true }, { sync = true, persist = true })
+                return ok == true, tostring(err or "")
+                "#,
+            )
+            .await
+        });
+
+        tokio::select! {
+            r = tokio::time::timeout(std::time::Duration::from_secs(5), wait_rx) => {
+                r.expect("second write must observe pending cancelled open in await_pending_closes").unwrap();
+            }
+            early = &mut second => {
+                panic!("second write finished without waiting for pending cancelled open: {:?}", early);
+            }
+        }
+        assert!(!second.is_finished(), "second write must stay blocked until cancelled open releases reservation");
+
+        resume_tx.send(()).unwrap();
+        let (ok2, err2) = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+            .await
+            .expect("second write must finish once cancelled open releases reservation")
+            .unwrap();
+        assert!(ok2, "second write after cancelled open failed: {err2}");
+
+        let path: String = eval(&h, "return S:info().path or ''").await;
+        assert!(!path.is_empty(), "session file path must be published");
+        let quarantined = collect_quarantine_files(&env.home.path().join("state"));
+        assert!(quarantined.is_empty(), "unexpected quarantine files: {quarantined:?}");
+
+        let body = std::fs::read_to_string(&path).unwrap();
+        let rows: Vec<Value> = body.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).collect();
+        let headers = rows.iter().filter(|r| r["type"] == "session").count();
+        assert_eq!(headers, 1, "expected exactly 1 session header: {body}");
+        assert!(
+            rows.iter().any(|r| r["type"] == "custom" && r["kind"] == "after/cancel" && r["data"]["ok"] == true),
+            "after/cancel record missing from disk: {body}"
+        );
+
+        h.shutdown().await;
     })
     .await;
 }

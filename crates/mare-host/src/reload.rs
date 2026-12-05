@@ -45,7 +45,9 @@ impl Host {
         // of its own holding the reload gate, marked pending before its first suspension point:
         // closing the slot of the plugin that runs this reload (`commands`) disposes the caller,
         // not the sync, and a sync cut short is retried by the next `/reload config`.
-        let mut started = vec![];
+        let mut started = std::collections::BTreeSet::new();
+        let mut slot_replaced_ok = std::collections::BTreeSet::new();
+        let mut slot_failed = std::collections::BTreeSet::new();
         if slot_state(&old) != slot_state(&new) || self.slot_sync_pending.get() {
             self.slot_sync_pending.set(true);
             let this = self.clone();
@@ -57,11 +59,14 @@ impl Host {
                 this.slot_sync_pending.set(false);
                 out
             });
-            let (added, notices) = sync.await.map_err(|e| anyhow::anyhow!("slot sync: {e}"))?;
+            let slot_out = sync.await.map_err(|e| anyhow::anyhow!("slot sync: {e}"))?;
             changed.push("plugins (slots)".into());
-            failures.extend(notices);
-            reloaded.extend(added.iter().cloned());
-            started = added;
+            failures.extend(slot_out.notices);
+            reloaded.extend(slot_out.started_ok.iter().cloned());
+            reloaded.extend(slot_out.replaced_ok.iter().cloned());
+            started = slot_out.started_ok;
+            slot_replaced_ok = slot_out.replaced_ok;
+            slot_failed = slot_out.failed;
         }
         // plugins whose opts changed → reload just those (and their dependents)
         let empty = serde_json::json!({});
@@ -75,6 +80,8 @@ impl Host {
         }
         let retry = self.reload_retry.take();
         self.reload_pending.borrow_mut().extend(retry);
+        let opt_pending = self.pending_option_reloads.borrow().snapshot_revs();
+        self.reload_pending.borrow_mut().extend(opt_pending.keys().cloned());
         names.extend(self.reload_pending.borrow().iter().cloned());
         let definitions = self.kernel.def_names();
         self.reload_pending.borrow_mut().retain(|name| definitions.contains(name));
@@ -86,8 +93,28 @@ impl Host {
                 self.reload_pending.borrow_mut().insert(n.clone());
             }
         }
-        // just started on the new config: nothing to reload
+        // just started cleanly on the new config: nothing to reload
         self.reload_pending.borrow_mut().retain(|n| !started.contains(n));
+        let is_disabled = |cfg: &serde_json::Value, name: &str| {
+            cfg.get(mare_shared::PLUGINS_KEY)
+                .and_then(|p| p.get(name))
+                .and_then(|p| p.get("enabled"))
+                .and_then(|v| v.as_bool())
+                == Some(false)
+        };
+        {
+            let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+            let pf = self.plugin_failures.borrow();
+            for (name, &rev) in &opt_pending {
+                let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == *name);
+                if started.contains(name)
+                    || slot_replaced_ok.contains(name)
+                    || (!definitions.contains(name) && !has_def_failure)
+                {
+                    pending_reloads.mark_succeeded(name, rev);
+                }
+            }
+        }
         // The whole tree follows the rows once (loader apply_rows): a changed row
         // updates its fiber with the new config, a row turned off is disposed, the rest are left
         // alone. Reloading each name would replace its definition and keep the old config.
@@ -95,7 +122,9 @@ impl Host {
         if !pending.is_empty() {
             // the changed plugins' definitions are read again first (a broken one keeps its
             // plugin running as it is and is retried by the next config reload)
+            let mut failed_prep = std::collections::BTreeSet::new();
             for (n, message) in self.kernel.prepare_changed_defs(&pending).await {
+                failed_prep.insert(n.clone());
                 self.reload_retry.borrow_mut().insert(n);
                 failures.push(message);
             }
@@ -105,7 +134,48 @@ impl Host {
                     if !report.failures.is_empty() {
                         self.reload_retry.borrow_mut().extend(pending.iter().cloned());
                     }
-                    reloaded.extend(pending);
+                    let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+                    let pf = self.plugin_failures.borrow();
+                    let is_settled_base = |name: &str| {
+                        let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == name);
+                        !failed_prep.contains(name)
+                            && !has_def_failure
+                            && !report.failed_plugins.iter().any(|p| p == name)
+                            && !report.restored.iter().any(|r| r == name)
+                    };
+                    let is_settled = |name: &str| {
+                        let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == name);
+                        is_settled_base(name)
+                            && !report.kept.iter().any(|k| k == name)
+                            && (report.applied.iter().any(|a| a == name)
+                                || report.started.iter().any(|s| s == name)
+                                || started.contains(name)
+                                || slot_replaced_ok.contains(name)
+                                || (!definitions.iter().any(|d| d == name) && !has_def_failure)
+                                || (is_disabled(&new, name) && !self.kernel.plugin_active(name)))
+                    };
+                    for (name, &rev) in &opt_pending {
+                        if is_settled(name) {
+                            pending_reloads.mark_succeeded(name, rev);
+                        } else {
+                            self.reload_retry.borrow_mut().insert(name.clone());
+                        }
+                    }
+                    // When a non-option reload (e.g. cancelled `reload_config` retry) already applied a plugin on the
+                    // prior attempt, Kernel reports it in `report.kept` while `pending` still tracks it; keep reporting
+                    // it as reloaded if settled without error, while `opt_pending` still waits for actual option apply.
+                    let settled_pending: Vec<String> = pending
+                        .into_iter()
+                        .filter(|name| {
+                            is_settled(name)
+                                || (!opt_pending.contains_key(name)
+                                    && is_settled_base(name)
+                                    && report.kept.iter().any(|k| k == name))
+                        })
+                        .collect();
+                    reloaded.extend(report.applied.iter().filter(|name| is_settled(name)).cloned());
+                    reloaded.extend(report.started.iter().filter(|name| is_settled(name)).cloned());
+                    reloaded.extend(settled_pending);
                     failures.extend(report.failures);
                 }
                 Err(e) => {
@@ -190,11 +260,14 @@ impl Host {
         let revoking_pending = self.pending_session_trust_revoke.get();
         if revoking_pending {
             self.workspace.set_trusted(false);
+            let cwd = self.cwd.clone();
+            let has_decision = tokio::task::spawn_blocking(move || mare_config::trust::decision(&cwd).is_some())
+                .await
+                .unwrap_or(false);
             if let Ok(mare) = self.lua().globals().get::<mlua::Table>("mare") {
                 let _ = mare.set("trusted", false);
                 if let Ok(Some(args)) = mare.get::<Option<mlua::Table>>("args") {
-                    let arg_value =
-                        if mare_config::trust::decision(&self.cwd).is_none() { "undecided" } else { "untrusted" };
+                    let arg_value = if has_decision { "untrusted" } else { "undecided" };
                     let _ = args.set("trust", arg_value);
                     let _ = args.set("trust_pending", false);
                 }
@@ -202,6 +275,8 @@ impl Host {
         }
         let mut notices: Vec<String> = vec![];
         let mut changed = vec![];
+        let pkg_integrity = mare_plugin_manager::IntegrityCache::new();
+        let _pkg_integrity_guard = crate::plugins::packages::LuaIntegrityGuard::enter(self.lua(), &pkg_integrity);
         let config = if self.reload.load_init {
             let (_, new, ch) = self.reevaluate().await?;
             changed = ch;
@@ -230,24 +305,30 @@ impl Host {
                     ui.send(mare_shared::ui::UiCmd::Working { label: None, detail: None, background: false });
                 }
             };
-            let (problems, ()) = tokio::join!(install_packages(self.lua(), &config, &self.cancel, Some(tx)), shown);
+            let (problems, ()) = tokio::join!(
+                install_packages(self.lua(), &config, &self.cancel, Some(tx), Some(&pkg_integrity)),
+                shown
+            );
             package_notices = problems;
             notices.extend(package_notices.iter().cloned());
         }
         let SlotSync { added, removed, replaced, notices: sync_notices, failures: definition_failures } =
-            self.sync_definitions(&config).await;
+            self.sync_definitions(&config, Some(&pkg_integrity)).await;
         let mut failures = definition_failures;
         if self.reload.load_init && !self.reload.no_user_plugins {
-            failures.extend(plugin_failures::unavailable_packages(&self.kernel, &config, &package_notices));
+            failures.extend(mare_plugin_manager::with_integrity_cache(&pkg_integrity, || {
+                plugin_failures::unavailable_packages(&self.kernel, &config, &package_notices)
+            }));
         }
         notices.extend(sync_notices);
         let init_problems = if self.reload.load_init {
-            let problems = package_hooks(&self.kernel, "init", &config).await;
+            let problems = package_hooks(&self.kernel, "init", &config, Some(&pkg_integrity)).await;
             notices.extend(problems.iter().cloned());
             problems
         } else {
             vec![]
         };
+        let opt_pending = self.pending_option_reloads.borrow().snapshot_revs();
         let report = self.kernel.reload_report_in_host_transaction(None).await?;
         failures.extend(plugin_failures::package_hook_failures(&self.kernel, &config, "init", &init_problems));
         let reloaded = report.applied;
@@ -260,11 +341,38 @@ impl Host {
             self.reload_retry.borrow_mut().extend(self.kernel.def_names());
             self.reload_retry.borrow_mut().extend(report.restored.iter().cloned());
         }
+        {
+            let mut pending_reloads = self.pending_option_reloads.borrow_mut();
+            let defs = self.kernel.def_names();
+            let is_disabled = |name: &str| {
+                config
+                    .get(mare_shared::PLUGINS_KEY)
+                    .and_then(|p| p.get(name))
+                    .and_then(|p| p.get("enabled"))
+                    .and_then(|v| v.as_bool())
+                    == Some(false)
+            };
+            for (name, &rev) in &opt_pending {
+                let settled = !failures.iter().any(|f| f.plugin == *name)
+                    && !report.failed_plugins.iter().any(|p| p == name)
+                    && !report.restored.iter().any(|r| r == name)
+                    && !report.kept.iter().any(|k| k == name)
+                    && (reloaded.iter().any(|a| a == name)
+                        || report.started.iter().any(|s| s == name)
+                        || !defs.contains(name)
+                        || (is_disabled(name) && !self.kernel.plugin_active(name)));
+                if settled {
+                    pending_reloads.mark_succeeded(name, rev);
+                } else {
+                    self.reload_retry.borrow_mut().insert(name.clone());
+                }
+            }
+        }
         notices.extend(plugin_failures::reload_notices(&self.kernel, &report.failures));
         // waiting for a service nobody provides: shown, not a failure
         notices.extend(report.pending.iter().cloned());
         if self.reload.load_init {
-            let problems = package_hooks(&self.kernel, "config", &config).await;
+            let problems = package_hooks(&self.kernel, "config", &config, Some(&pkg_integrity)).await;
             failures.extend(plugin_failures::package_hook_failures(&self.kernel, &config, "config", &problems));
             notices.extend(problems);
             notices.extend(self.finish_reevaluate(&config, &changed)?);
@@ -297,7 +405,7 @@ impl Host {
         let previous_failures = self.plugin_failures.replace(failures);
         self.kernel.retain_problems(|problem| !previous_failures.iter().any(|f| f.owns_package_problem(problem)));
         self.reloaded.set(true);
-        self.sync_web_assets();
+        mare_plugin_manager::with_integrity_cache(&pkg_integrity, || self.sync_web_assets());
         if !incomplete {
             let startup = self.startup_problems.take();
             let retained: Vec<_> = startup
@@ -355,45 +463,55 @@ impl Host {
     /// definition. A definition that no longer reads keeps a running plugin on its old one; a
     /// refusal (same-source twins, the reserved name) never does. Shared by a full `/reload`,
     /// `/reload config` when a slot changed, and a project trusted mid-session.
-    pub(crate) async fn sync_definitions(self: &Arc<Self>, config: &serde_json::Value) -> SlotSync {
+    pub(crate) async fn sync_definitions(
+        self: &Arc<Self>,
+        config: &serde_json::Value,
+        integrity: Option<&mare_plugin_manager::IntegrityCache>,
+    ) -> SlotSync {
         let mut notices = vec![];
         // a definition that no longer loads: a running plugin keeps its definition (and keeps
         // running; WezTerm keeps the last good config), any other is recorded as failed
         let mut definition_failures = vec![];
         let mut kept = vec![];
         let essential = self.kernel.essential_services();
-        let (mut defs, refusals) = wanted_defs(
-            &self.kernel,
-            config,
-            &self.cwd,
-            self.workspace.is_trusted(),
-            self.reload.no_user_plugins,
-            &mut |src, e, slot| {
-                let running = plugin_failures::running_def(&self.kernel, src);
-                // responsible for what the same-name definition it would replace provides: the
-                // running one, or the one read now (a left-out built-in's slot included)
-                let mut same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
-                same_name.extend(slot.iter().filter(|s| !same_name.contains(s)).cloned().collect::<Vec<_>>());
-                let failure = PluginFailure::plugin(
-                    &src.name_hint,
-                    "definition",
-                    e.clone(),
-                    Some(src),
-                    &same_name,
-                    &essential,
-                    plugin_failures::source_package_required(config, src),
-                );
-                match running {
-                    // the kernel's reload reports it ("keeping the running definition")
-                    Some(d) => kept.push(d),
-                    None => {
-                        self.kernel.add_problem(e);
-                        notices.push(failure.notice());
-                        definition_failures.push(failure);
+        let mut run_wanted = || {
+            wanted_defs(
+                &self.kernel,
+                config,
+                &self.cwd,
+                self.workspace.is_trusted(),
+                self.reload.no_user_plugins,
+                &mut |src, e, slot| {
+                    let running = plugin_failures::running_def(&self.kernel, src);
+                    // responsible for what the same-name definition it would replace provides: the
+                    // running one, or the one read now (a left-out built-in's slot included)
+                    let mut same_name = self.kernel.def(&src.name_hint).map(|d| d.services()).unwrap_or_default();
+                    same_name.extend(slot.iter().filter(|s| !same_name.contains(s)).cloned().collect::<Vec<_>>());
+                    let failure = PluginFailure::plugin(
+                        &src.name_hint,
+                        "definition",
+                        e.clone(),
+                        Some(src),
+                        &same_name,
+                        &essential,
+                        plugin_failures::source_package_required(config, src),
+                    );
+                    match running {
+                        // the kernel's reload reports it ("keeping the running definition")
+                        Some(d) => kept.push(d),
+                        None => {
+                            self.kernel.add_problem(e);
+                            notices.push(failure.notice());
+                            definition_failures.push(failure);
+                        }
                     }
-                }
-            },
-        );
+                },
+            )
+        };
+        let (mut defs, refusals) = match integrity {
+            Some(cache) => mare_plugin_manager::with_integrity_cache(cache, run_wanted),
+            None => run_wanted(),
+        };
         // a kept definition is still subject to its slot (closed, or left out by the preset)
         defs.extend(kept.into_iter().filter(|d| {
             // a refusal stops only a kept definition from the refused source
@@ -430,31 +548,534 @@ fn slot_state(config: &serde_json::Value) -> (Option<String>, std::collections::
     (preset, enabled)
 }
 
+struct SlotSyncOutcome {
+    started_ok: std::collections::BTreeSet<String>,
+    replaced_ok: std::collections::BTreeSet<String>,
+    failed: std::collections::BTreeSet<String>,
+    notices: Vec<String>,
+}
+
 impl Host {
     /// The slot sync of a `/reload config` (called with the reload gate held): resolve the set,
-    /// reload replaced definitions inside the held lock, start the added ones. Returns the added
-    /// names and the notices.
-    async fn run_slot_sync(self: &Arc<Self>, config: &serde_json::Value) -> (Vec<String>, Vec<String>) {
-        let sync = self.sync_definitions(config).await;
+    /// reload replaced definitions inside the held lock, start the added ones. Returns structured
+    /// start/replace/failure outcome together with notices.
+    async fn run_slot_sync(self: &Arc<Self>, config: &serde_json::Value) -> SlotSyncOutcome {
+        let sync = self.sync_definitions(config, None).await;
         let mut notices = sync.notices;
+        let mut failed: std::collections::BTreeSet<String> = sync.failures.iter().map(|f| f.plugin.clone()).collect();
+        let mut replaced_ok = std::collections::BTreeSet::new();
         for n in &sync.replaced {
             match self.kernel.reload_report_in_host_transaction(Some(n)).await {
                 Ok(report) => {
-                    if !report.failures.is_empty() {
+                    let clean = report.failures.is_empty()
+                        && !report.failed_plugins.iter().any(|p| p == n)
+                        && !report.restored.iter().any(|r| r == n)
+                        && !report.kept.iter().any(|k| k == n)
+                        && (report.applied.iter().any(|a| a == n) || report.started.iter().any(|s| s == n));
+                    if clean {
+                        replaced_ok.insert(n.clone());
+                    } else {
+                        failed.insert(n.clone());
                         self.reload_retry.borrow_mut().insert(n.clone());
                     }
                     notices.extend(report.failures);
                 }
                 Err(e) => {
+                    failed.insert(n.clone());
                     self.reload_retry.borrow_mut().insert(n.clone());
                     notices.push(format!("plugin {n} reload failed: {e}"));
                 }
             }
         }
-        if let Err(e) = self.kernel.start().await {
-            notices.push(format!("starting plugins: {e}"));
+        let mut started_ok = std::collections::BTreeSet::new();
+        match self.kernel.start_with_tree().await {
+            Ok(tree) => {
+                for n in &sync.added {
+                    let row = tree.iter().find(|row| row.id == *n);
+                    let active = !failed.contains(n)
+                        && row.is_some_and(|row| !row.disabled && row.state.as_deref() == Some("ACTIVE"));
+                    if active {
+                        started_ok.insert(n.clone());
+                    } else {
+                        let already_failed = failed.contains(n);
+                        failed.insert(n.clone());
+                        self.reload_retry.borrow_mut().insert(n.clone());
+                        if !already_failed {
+                            let notice = match row {
+                                Some(r) if r.state.as_deref() == Some("PENDING") => {
+                                    let missing = if r.missing.is_empty() {
+                                        "missing service".to_string()
+                                    } else {
+                                        r.missing.join(", ")
+                                    };
+                                    format!("plugin {n} pending (waiting for: {missing})")
+                                }
+                                Some(r) if r.state.as_deref() == Some("FAILED") => {
+                                    format!("plugin {n} failed to start")
+                                }
+                                _ => format!("plugin {n} did not start"),
+                            };
+                            notices.push(notice);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                for n in &sync.added {
+                    failed.insert(n.clone());
+                    self.reload_retry.borrow_mut().insert(n.clone());
+                }
+                notices.push(format!("starting plugins: {e}"));
+            }
         }
         self.plugin_failures.borrow_mut().extend(sync.failures);
-        (sync.added, notices)
+        SlotSyncOutcome { started_ok, replaced_ok, failed, notices }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HostOptions;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn reload_config_retains_pending_when_added_slot_start_fails() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-reload-slot-test-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function(_, cfg)
+                            if cfg.mode == "boom" then error("slot start boom") end
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { enabled = false } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                // Simulate unresolved pending reload for `coldplug` while slot is added with `mode = "boom"`.
+                let items = host.pending_option_reloads.borrow_mut().record_commit(
+                    &["coldplug".to_string()],
+                    &[],
+                    &[],
+                );
+                host.pending_option_reloads.borrow_mut().mark_failed(
+                    "coldplug",
+                    items[0].committed_rev,
+                    items[0].attempt,
+                    "prior reload failed",
+                );
+
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { enabled = true, mode = 'boom' } } }\n",
+                )
+                .unwrap();
+                let report = host.reload_config().await.unwrap();
+                let reloaded_list = report["reloaded"].as_array().cloned().unwrap_or_default();
+                assert!(
+                    !reloaded_list.contains(&json!("coldplug")),
+                    "failed added slot start must NOT appear in reloaded: {report:?}"
+                );
+                assert!(
+                    !report["failures"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+                    "failed added slot start must surface failure notice: {report:?}"
+                );
+                let pending_after_fail = host.pending_option_reloads.borrow().snapshot_revs();
+                assert!(
+                    pending_after_fail.contains_key("coldplug"),
+                    "failed added slot start must NOT clear PendingReloads (report={report:?}, pending={pending_after_fail:?})"
+                );
+
+                // Fixing `mode = "ok"` and reloading must now apply `coldplug` cleanly and clear `PendingReloads`.
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { enabled = true, mode = 'ok' } } }\n",
+                )
+                .unwrap();
+                let ok_report = host.reload_config().await.unwrap();
+                assert_eq!(ok_report["failures"], json!([]), "expected clean recovery reload: {ok_report:?}");
+                assert!(
+                    !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    "clean reload must clear PendingReloads"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reload_config_retains_pending_when_row_is_kept() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-reload-kept-test-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function()
+                            mare._kept_test_applies = (mare._kept_test_applies or 0) + 1
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(cfg_dir.join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let applies_before: i64 = host.lua().load("return mare._kept_test_applies or 0").eval().unwrap();
+                let items = host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
+                host.pending_option_reloads.borrow_mut().mark_failed(
+                    "coldplug",
+                    items[0].committed_rev,
+                    items[0].attempt,
+                    "prior reload failed",
+                );
+                host.reload_pending.borrow_mut().insert("coldplug".to_string());
+
+                let report = host.reload_config().await.unwrap();
+                assert_eq!(report["failures"], json!([]), "{report:?}");
+                let applies_after: i64 = host.lua().load("return mare._kept_test_applies or 0").eval().unwrap();
+                assert_eq!(applies_after, applies_before, "unchanged row must be kept without re-applying");
+                assert!(
+                    host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    "kept row in apply_rows_report must NOT clear PendingReloads"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reload_all_clears_pending_when_failed_plugin_recovers_into_started() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-reload-all-started-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function(_, cfg)
+                            if cfg.mode == "boom" then error("initial start boom") end
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { enabled = true, mode = 'boom' } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let items = host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
+                host.pending_option_reloads.borrow_mut().mark_failed(
+                    "coldplug",
+                    items[0].committed_rev,
+                    items[0].attempt,
+                    "prior reload failed",
+                );
+
+                // Recovery puts `coldplug` into `report.started` (`FAILED -> ACTIVE` first apply), NOT `applied`.
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { enabled = true, mode = 'ok' } } }\n",
+                )
+                .unwrap();
+                let full_report = host.reload_all().await.unwrap();
+                assert_eq!(full_report["notices"], json!([]), "{full_report:?}");
+                assert!(
+                    !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    "full reload recovering FAILED -> ACTIVE via report.started must clear PendingReloads"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reload_config_restored_old_definition_excluded_from_reloaded_and_kept_pending() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir = TempDir(std::env::temp_dir().join(format!("mare-reload-restored-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function()
+                            mare._restored_v1_applies = (mare._restored_v1_applies or 0) + 1
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { mode = 'ok' } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                let items = host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
+                host.pending_option_reloads.borrow_mut().mark_failed(
+                    "coldplug",
+                    items[0].committed_rev,
+                    items[0].attempt,
+                    "prior reload failed",
+                );
+
+                // Replace `coldplug.lua` with a failing new definition so `apply_rows_report()`
+                // restores old v1 into `ACTIVE` (Kernel includes it in `report.applied` AND
+                // `report.restored`). Public `reloaded` must exclude it and keep it pending.
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function()
+                            error("new definition v2 apply boom")
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { coldplug = { mode = 'next' } } }\n",
+                )
+                .unwrap();
+                let fail_report = host.reload_config().await.unwrap();
+                let reloaded_list = fail_report["reloaded"].as_array().cloned().unwrap_or_default();
+                assert!(
+                    !fail_report["failures"].as_array().map(|a| a.is_empty()).unwrap_or(true),
+                    "expected v2 failure notice: {fail_report:?}"
+                );
+                assert!(
+                    !reloaded_list.contains(&json!("coldplug")),
+                    "restored old definition must NOT be advertised in public reloaded: {fail_report:?}"
+                );
+                assert!(
+                    host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    "restored old definition must retain PendingReloads"
+                );
+
+                // Fix `coldplug.lua` cleanly: reload_config now settles and advertises `coldplug` in `reloaded`.
+                std::fs::write(
+                    cfg_dir.join("plugins/coldplug.lua"),
+                    r#"return {
+                        name = "coldplug",
+                        config_schema = {
+                            mode = { type = "string", default = "ok", desc = "reloads plugin" },
+                        },
+                        apply = function()
+                            mare._restored_v3_applies = (mare._restored_v3_applies or 0) + 1
+                        end,
+                    }"#,
+                )
+                .unwrap();
+                let ok_report = host.reload_config().await.unwrap();
+                assert_eq!(ok_report["failures"], json!([]), "{ok_report:?}");
+                assert!(
+                    ok_report["reloaded"].as_array().cloned().unwrap_or_default().contains(&json!("coldplug")),
+                    "clean v3 recovery must report coldplug in reloaded: {ok_report:?}"
+                );
+                assert!(
+                    !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    "clean v3 recovery must clear PendingReloads"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn reload_config_pending_kept_plugin_is_publicly_reloaded_when_not_option_pending() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                struct TempDir(std::path::PathBuf);
+                impl Drop for TempDir {
+                    fn drop(&mut self) {
+                        let _ = std::fs::remove_dir_all(&self.0);
+                    }
+                }
+                let dir =
+                    TempDir(std::env::temp_dir().join(format!("mare-reload-kept-pending-{}", std::process::id())));
+                let _ = std::fs::remove_dir_all(&dir.0);
+                let cfg_dir = dir.0.join("config");
+                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+                std::fs::write(
+                    cfg_dir.join("plugins/probe2.lua"),
+                    r#"return {
+                        name = "probe2",
+                        config_schema = { n = { type = "integer", default = 1 } },
+                        apply = function() end,
+                    }"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    cfg_dir.join("init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { probe2 = { n = 1 } } }\n",
+                )
+                .unwrap();
+                let prev_home = std::env::var_os("MARE_HOME");
+                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
+
+                let host = Host::new(HostOptions {
+                    cwd: dir.0.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({}),
+                    load_init: true,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: false,
+                })
+                .await
+                .unwrap();
+
+                // Simulate a previously cancelled `reload_config()` where `probe2` had already been
+                // applied in Kernel (so `apply_rows_report()` now classifies it in `report.kept`),
+                // while `host.reload_pending` still holds `"probe2"` and `pending_option_reloads` does not.
+                host.reload_pending.borrow_mut().insert("probe2".to_string());
+                let report = host.reload_config().await.unwrap();
+                assert_eq!(report["failures"], json!([]), "{report:?}");
+                assert!(
+                    report["reloaded"].as_array().cloned().unwrap_or_default().contains(&json!("probe2")),
+                    "cancelled-retry kept plugin not in pending_option_reloads must appear in reloaded: {report:?}"
+                );
+
+                host.shutdown().await;
+                match prev_home {
+                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                    None => unsafe { std::env::remove_var("MARE_HOME") },
+                }
+            })
+            .await;
     }
 }

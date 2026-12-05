@@ -24,6 +24,7 @@ return {
 				doc = "Update project trust for this workspace across all active sessions attached to it.",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "primary",
 				admin = true,
 				scope = "workspace",

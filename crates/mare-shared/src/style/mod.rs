@@ -21,10 +21,11 @@ mod width;
 mod wrap;
 
 pub use cells::{
-    display_path, expand_tabs, expand_tabs_from, overlay_line, sanitize, slice_cells, truncate_line, truncate_str,
+    display_path, expand_line_tabs, expand_tabs, expand_tabs_from, highlight_byte_ranges, overlay_line, sanitize,
+    slice_cells, truncate_line, truncate_str,
 };
-pub use model::{Color, Line, Span, Style, link_id, theme_name, theme_name_id};
-pub use sgr::{ColorMode, line_to_ansi, no_color_env, resolve_icons, style_sgr};
+pub use model::{Color, Line, Span, Style, link_id, next_md_doc_id, theme_name, theme_name_id};
+pub use sgr::{ColorMode, bce, line_to_ansi, line_to_ansi_with_bce, no_color_env, resolve_icons, set_bce, style_sgr};
 pub use theme::{MdConfig, SPINNER_FRAMES, SPINNER_STILL, Theme};
 pub use width::{
     WidthMethod, ambiwidth_double, grapheme_width, set_ambiwidth_double, set_width_method, set_width_overrides,

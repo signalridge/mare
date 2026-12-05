@@ -57,7 +57,7 @@ return function(D)
 		end
 		local r = {
 			layer = layer,
-			where = where or rule.where,
+			where = where,
 			provider = rule.provider,
 			route = rule.route,
 			family = rule.family,
@@ -214,7 +214,8 @@ return function(D)
 	-- the model layer: what the catalogue says (reasoning, efforts, effort_map, verbosity), then
 	-- `mare.model{ params = }` (definitions, or plain values = that model's defaults)
 	local function model_rules(model)
-		local derived = { layer = "model", where = "model " .. tostring(model.ref), spec = 4, seq = 0, define = {} }
+		local derived =
+			{ derived = true, layer = "model", where = "model " .. tostring(model.ref), spec = 4, seq = 0, define = {} }
 		if not model.reasoning then
 			derived.remove = { "effort" }
 		else
@@ -275,15 +276,32 @@ return function(D)
 				problems[k] = nil
 			end
 		end
-		for i, raw in ipairs(type(list) == "table" and list or {}) do
-			local layer = (type(raw) == "table" and raw._layer == "project") and "project" or "user"
-			local r, err = normalize(raw, layer, type(raw) == "table" and raw._where or nil)
-			if r then
-				config_rules[#config_rules + 1] = r
-			else
-				local where = type(raw) == "table" and raw._where
-				problems["config:" .. i] = ("mare.params%s: %s"):format(where and (" (" .. where .. ")") or "", err)
+		for i, entry in ipairs(type(list) == "table" and list or {}) do
+			if type(entry) ~= "table" or type(entry.rule) ~= "table" then
+				problems["config:" .. i] = ("mare.params (#%d): entry must be a { rule, source } record"):format(i)
 				mare.log("warn", problems["config:" .. i])
+			elseif
+				type(entry.source) ~= "table" or (entry.source.layer ~= "user" and entry.source.layer ~= "project")
+			then
+				local got = type(entry.source) == "table" and tostring(entry.source.layer) or type(entry.source)
+				problems["config:" .. i] = ('mare.params (#%d): entry.source.layer must be "user" or "project", got %s'):format(
+					i,
+					got
+				)
+				mare.log("warn", problems["config:" .. i])
+			elseif entry.source.where ~= nil and type(entry.source.where) ~= "string" then
+				problems["config:" .. i] = ("mare.params (#%d): entry.source.where must be a string"):format(i)
+				mare.log("warn", problems["config:" .. i])
+			else
+				local layer = entry.source.layer
+				local where = entry.source.where
+				local r, err = normalize(entry.rule, layer, where)
+				if r then
+					config_rules[#config_rules + 1] = r
+				else
+					problems["config:" .. i] = ("mare.params%s: %s"):format(where and (" (" .. where .. ")") or "", err)
+					mare.log("warn", problems["config:" .. i])
+				end
 			end
 		end
 		version = version + 1
@@ -306,6 +324,11 @@ return function(D)
 
 	local function merge_option(def, o, rule)
 		local cur = def.index[o.value]
+		-- Model-derived options cannot reopen a value a provider explicitly removed; later
+		-- user/project/agent/session/request rules can still add it back.
+		if rule.derived and def.gone[o.value] then
+			return
+		end
 		def.gone[o.value] = nil
 		if not cur then
 			cur = { value = o.value, wire = {} }
@@ -336,11 +359,12 @@ return function(D)
 				return
 			end
 			for _, v in ipairs(type(vals) == "table" and vals or { vals }) do
-				d.index[v] = nil
 				d.gone[v] = true
 				for i = #d.options, 1, -1 do
 					if d.options[i].value == v then
-						table.remove(d.options, i)
+						local removed = { value = v, wire = {} }
+						d.options[i] = removed
+						d.index[v] = removed
 					end
 				end
 			end
@@ -474,6 +498,14 @@ return function(D)
 				for i, o in ipairs(d.options) do
 					d.rank[o.value] = i
 				end
+				-- Retain removed slots only until the rank is recorded.
+				for i = #d.options, 1, -1 do
+					local value = d.options[i].value
+					if d.gone[value] then
+						d.index[value] = nil
+						table.remove(d.options, i)
+					end
+				end
 				if d.type == "bool" then
 					d.list = { true, false }
 				else
@@ -528,9 +560,7 @@ return function(D)
 	end
 	P.offers = offers
 
-	-- Canonical effort aliases and nearest-effort rules adapted from magpie
-	-- (`https://github.com/yetone/magpie`, `internal/catalog/catalog.go`, MIT License,
-	-- Copyright (c) 2026 yetone).
+	-- Canonical effort aliases and nearest-effort rules (MIT License, Copyright (c) 2026 yetone).
 	local EFFORT_ALIASES = {
 		none = "off",
 		light = "low",
@@ -555,7 +585,7 @@ return function(D)
 		return r[v]
 	end
 
-	--- nearest offered option (higher on a tie; non-off effort requests never clamp to off/none);
+	--- nearest offered option (effort ties round up, other enum ties down; non-off effort requests never clamp to off/none);
 	--- an explicit alias (a model's effort_map) wins first, then an exact offered option.
 	--- For effort parameters, vendor words (`light`, `extra_high`, `none`) map to canonical ranks.
 	--- An option no layer defines ranks as the middle (`medium` / 4) so clamping always lands on an
@@ -579,7 +609,8 @@ return function(D)
 			if not (skip_off and is_off_effort(e)) then
 				local re = option_rank(d, e) or mid
 				local dist = math.abs(re - w)
-				if dist < bestd or (dist == bestd and re > bestr) then
+				local tie_better = d.id == "effort" and re > bestr or d.id ~= "effort" and re < bestr
+				if dist < bestd or (dist == bestd and tie_better) then
 					best, bestd, bestr = e, dist, re
 				end
 			end
@@ -637,6 +668,16 @@ return function(D)
 					best, brank, bspec, bsrc = v, rk, spec, { layer = layer, where = where }
 				end
 			end
+			if opts.remembered_only then
+				mem = mem or remembered(model.ref)
+				offer("user", -1, mem[name], "state.json")
+				if best ~= nil then
+					R.wanted[name] = best
+					R.params[name] = best
+					R.sources[name] = bsrc
+				end
+				goto continue
+			end
 			local dr = d.src.default
 			if dr then
 				offer(dr.layer, dr.spec, d.default, dr.where)
@@ -680,26 +721,36 @@ return function(D)
 				if d.type == "enum" and d.aliases[v] then
 					v = d.aliases[v]
 				elseif not offers(d, v) then
-					local policy = d.on_unsupported or "clamp"
-					if policy == "error" then
-						R.error = ("not sent: %s %s is not offered by %s (route %s; options: %s)"):format(
-							name,
-							tostring(v),
-							tostring(model.ref),
-							tostring(route),
-							table.concat(d.list, " ")
+					if
+						name == "effort"
+						and (type(v) ~= "string" or (option_rank(d, v) == nil and not P.known_option("effort", v)))
+					then
+						R.error = ("unknown effort %q; expected one of: off, minimal, low, medium, high, xhigh, max"):format(
+							tostring(v)
 						)
 						v = nil
-					elseif policy == "as_is" and passes_value(d, route) then
-						R.notes[#R.notes + 1] = { param = name, from = best, to = best, kind = "as_is" }
 					else
-						v = P.clamp(d, v)
-						R.notes[#R.notes + 1] = {
-							param = name,
-							from = best,
-							to = v,
-							kind = policy == "as_is" and "as_is_clamped" or "clamp",
-						}
+						local policy = d.on_unsupported or "clamp"
+						if policy == "error" then
+							R.error = ("not sent: %s %s is not offered by %s (route %s; options: %s)"):format(
+								name,
+								tostring(v),
+								tostring(model.ref),
+								tostring(route),
+								table.concat(d.list, " ")
+							)
+							v = nil
+						elseif policy == "as_is" and passes_value(d, route) then
+							R.notes[#R.notes + 1] = { param = name, from = best, to = best, kind = "as_is" }
+						else
+							v = P.clamp(d, v)
+							R.notes[#R.notes + 1] = {
+								param = name,
+								from = best,
+								to = v,
+								kind = policy == "as_is" and "as_is_clamped" or "clamp",
+							}
+						end
 					end
 				end
 				R.params[name] = v

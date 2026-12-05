@@ -176,7 +176,8 @@ async fn unsigned_thinking_is_replayed_only_within_the_current_tool_loop() {
         let body = run(off, false).await;
         assert!(thinking_blocks(&body).is_empty(), "{body}");
 
-        // the same history on the Responses route: no reasoning item, the thought as text
+        // the same history on the Responses route: no reasoning item, and the other route's
+        // reasoning is dropped rather than leaked into assistant text
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         server.route("/gw/anthropic", vec![Resp::sse(unsigned_thinking_sse("PLAN-A"))]);
@@ -204,7 +205,10 @@ async fn unsigned_thinking_is_replayed_only_within_the_current_tool_loop() {
         let body = reqs[1].json();
         let input = body["input"].as_array().unwrap();
         assert!(!input.iter().any(|i| i["type"] == "reasoning"), "{body}");
-        assert!(reqs[1].body.contains("PLAN-A"), "the other route's thinking stays readable as text: {body}");
+        assert!(
+            !reqs[1].body.contains("PLAN-A"),
+            "the other route's reasoning must be dropped instead of converted into assistant text: {body}"
+        );
         h.shutdown().await;
     })
     .await

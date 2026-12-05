@@ -5,7 +5,7 @@
 -- answers from a snapshot while a full /reload runs.
 
 --- One plugin's state.
----@class mare.PluginStatus
+---@class (exact) mare.PluginStatus
 ---@field name string
 ---@field defined boolean a definition with this name is registered (false: unknown, turned off, or its file could not be read)
 ---@field active boolean it is running (applied)
@@ -21,7 +21,7 @@
 ---@field failure? mare.PluginFailure its latest startup or reload failure, until a full /reload succeeds
 
 --- A non-fatal declaration warning attached to a plugin, keyed by `(plugin, reporter, key)`.
----@class mare.PluginProblem
+---@class (exact) mare.PluginProblem
 ---@field plugin string the target plugin name
 ---@field reporter string the plugin (or `"host"`) that reported the problem
 ---@field key string stable per-problem key under that reporter
@@ -29,7 +29,7 @@
 ---@field message string
 
 --- One definition read under a plugin name.
----@class mare.PluginSource
+---@class (exact) mare.PluginSource
 ---@field origin "builtin"|"package"|"user"|"project"
 ---@field path? string its file or directory (none for a built-in compiled into mare)
 ---@field tags string[]
@@ -40,7 +40,7 @@
 
 --- A plugin or config file that failed at startup or in the latest full /reload (kept until a
 --- full /reload succeeds).
----@class mare.PluginFailure
+---@class (exact) mare.PluginFailure
 ---@field plugin string the plugin's name, or the config file (`init.lua`, `.mare/init.lua`)
 ---@field kind "plugin"|"config"
 ---@field phase "definition"|"setup"|"start"|"override"|"config" `start`: a dependency is missing; `override`: refused for colliding without `override = true`
@@ -91,7 +91,7 @@ function mare.plugins.clear_problem(plugin, key) end
 
 -- LuaLS definitions: the package manager (entry: types/mare.lua)
 
----@class mare.PluginManifest
+---@class (exact) mare.PluginManifest
 ---@field name? string
 ---@field description? string
 ---@field requires? string
@@ -110,6 +110,7 @@ function mare.plugins.clear_problem(plugin, key) end
 ---@field deps? {required: string[], optional: string[]}
 ---@field conflicts? string[]
 ---@field plugins? string[]
+---@field web? {dir: string, prefix?: string, index?: string, fallback?: string, build_manifest?: string, panels?: mare.PanelSpecV1[]}
 
 --- Package manager for `/plugins`; the same operations as `mare plugin …`.
 ---@async
@@ -178,8 +179,9 @@ function mare.plugins.watched() end
 ---@return string? err a conflict with an enabled plugin
 function mare.plugins.set_enabled(name, on, source) end
 ---@async
----@return {ok: boolean, log: string[], error?: string}
-function mare.plugins.fetch_catalog() end
+---@param opts? {on_line?: fun(line: string), cancel?: mare.Token} on_line: log lines as they arrive; cancel aborts the fetch
+---@return {ok: boolean, cancelled?: boolean, log: string[], error?: string}
+function mare.plugins.fetch_catalog(opts) end
 ---@return string text mare's NEWS.md
 function mare.plugins.mare_news() end
 --- Ensure mare's bundled runtime assets (`mare.paths.runtime`, including `skills/`, `types/`, and

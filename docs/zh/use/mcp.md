@@ -128,7 +128,7 @@ mare mcp login linear         # OAuth login in the browser
 
 `enable` 和 `disable` 按项目记录在 `~/.local/state/mare/mcp-disabled.json` 中；它们从不修改你的配置文件。
 
-在会话内，`/mcp` 打开服务器面板，显示它们的状态（`connected`、`needs_login`、`needs_approval`、`disabled` 等）以及适合每个服务器的操作：显示工具和 schema、重新连接、登录或登出、启用或禁用。同样的操作也可以作为子命令使用：`/mcp login <server>`、`/mcp logout <server>`、`/mcp reconnect <server>`、`/mcp enable <server>`、`/mcp disable <server>` 和 `/mcp tools <server>`。`mare doctor` 也会检查 MCP 服务器。
+在会话内，`/mcp` 打开服务器面板，显示它们的状态（`connected`、`needs_login`、`needs_approval`、`disabled` 等）以及适合每个服务器的操作：显示工具和 schema、重新连接、登录、取消登录或登出、启用或禁用。同样的操作也可以作为子命令使用：`/mcp login <server>`、`/mcp cancel <server>`、`/mcp logout <server>`、`/mcp reconnect <server>`、`/mcp enable <server>`、`/mcp disable <server>` 和 `/mcp tools <server>`。`mare doctor` 也会检查 MCP 服务器。
 
 ## OAuth
 
@@ -138,7 +138,7 @@ mare mcp login linear         # OAuth login in the browser
 mare mcp login linear
 ```
 
-mare 会打开浏览器，完成 OAuth 流程，保存令牌，并用它们重新连接服务器。需要登录的服务器在你登录之前显示为 `needs_login`。`/mcp logout <server>` 会忘记已保存的令牌。`login` 只适用于配置了 `oauth` 的 HTTP 服务器。
+mare 会打开浏览器，完成 OAuth 流程，保存令牌，并用它们重新连接服务器。需要登录的服务器在你登录之前显示为 `needs_login`。重复执行 `/mcp login <server>` 或执行 `/mcp cancel <server>` 可以取消正在进行的登录并立即释放其回调监听端口（例如在使用固定 `callback_port` 时重新发起登录）。`/mcp logout <server>` 会忘记已保存的令牌。`login` 只适用于配置了 `oauth` 的 HTTP 服务器。
 
 mare 从服务器的受保护资源元数据找到授权服务器，或者读取服务器同源的授权服务器元数据。以下情况会拒绝登录：元数据在另一个源上；服务器没有发布任何元数据（这时设置 `auth_server_metadata_url`）；授权服务器没有声明 PKCE `S256`；授权、令牌、注册或撤销端点在回环地址以外的主机上使用明文 `http`。
 

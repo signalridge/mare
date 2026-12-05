@@ -171,7 +171,8 @@ impl Kernel {
         // it stays "incomplete" if it is cancelled midway
         const TARGET: &str = "<rows>";
         self.0.reload_incomplete.lock().unwrap().insert(TARGET.to_string());
-        self.0.reload_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let generation = self.0.reload_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let _retained_jobs_guard = super::reload::RetainedJobsCleanupGuard::new(self.lua(), generation);
         let _hold = self.reload_hold();
         let result = self.apply_rows_inner().await;
         self.0.reload_incomplete.lock().unwrap().remove(TARGET);
@@ -183,6 +184,9 @@ impl Kernel {
         let reload: Function = booted.get("reload")?;
         let report: Table = mare_shared::lua::call_async(self.lua(), &reload, mlua::Value::Nil).await?;
         let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+        let started = report.get::<Option<Vec<String>>>("started")?.unwrap_or_default();
+        let failed_plugins = report.get::<Option<Vec<String>>>("failed_plugins")?.unwrap_or_default();
+        let kept = report.get::<Option<Vec<String>>>("kept")?.unwrap_or_default();
         // waiting for a service nobody provides (Cordis PENDING): reported, not a failure
         let pending = report.get::<Option<Vec<String>>>("pending")?.unwrap_or_default();
         // a plugin whose new definition failed runs on its previous one again: its definition
@@ -208,20 +212,20 @@ impl Kernel {
             self.add_problem(msg.clone());
             failures.push(msg);
         }
-        Ok(crate::ReloadReport { applied, failures, restored, pending })
+        Ok(crate::ReloadReport { applied, started, failures, failed_plugins, restored, kept, pending })
     }
 }
 
 /// `prims.refused()` for boot.lua: [`Kernel::refused_definitions`].
 pub(crate) fn refused_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Function> {
-    lua.create_function(move |_, ()| {
+    mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
         Kernel::from_weak(&kernel).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?.refused_definitions()
     })
 }
 
 /// `prims.rows()` for boot.lua: the current rows of this kernel.
 pub(crate) fn rows_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result<Function> {
-    lua.create_function(move |_, ()| {
+    mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
         Kernel::from_weak(&kernel).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?.plugin_rows()
     })
 }
@@ -332,25 +336,12 @@ const EMPTY_ROW_CONFIG: &str = "mare.empty_row_config";
 /// Serialize a JSON value with recursively sorted object keys so `serde_json`'s `preserve_order`
 /// feature and Lua `pairs()` hash iteration order cannot cause spurious config mismatches.
 fn canonical_json_string(val: &serde_json::Value) -> mlua::Result<String> {
-    fn canonicalize(val: &serde_json::Value) -> serde_json::Value {
-        match val {
-            serde_json::Value::Object(map) => {
-                let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
-                entries.sort_unstable_by_key(|(a, _)| *a);
-                let mut out = serde_json::Map::with_capacity(entries.len());
-                for (k, v) in entries {
-                    out.insert(k.clone(), canonicalize(v));
-                }
-                serde_json::Value::Object(out)
-            }
-            serde_json::Value::Array(arr) => serde_json::Value::Array(arr.iter().map(canonicalize).collect()),
-            other => other.clone(),
-        }
-    }
     if val.as_object().is_some_and(|m| m.is_empty()) {
         return Ok("{}".to_string());
     }
-    serde_json::to_string(&canonicalize(val)).map_err(mlua::Error::external)
+    let mut sorted = val.clone();
+    sorted.sort_all_objects();
+    serde_json::to_string(&sorted).map_err(mlua::Error::external)
 }
 
 /// Resolve the JSON string of a prior `ROW_CACHE` entry, lazily computing it from
@@ -634,7 +625,7 @@ impl Kernel {
 /// `prims.profile_record(label, ms)` for the loader host plugin: one entry of the startup profile
 /// (`/profile`, `--startuptime`), as the old path records `plugin <name> (<origin>)` per apply.
 pub(crate) fn profile_prim(lua: &Lua) -> mlua::Result<Function> {
-    lua.create_function(|_, (label, ms): (String, f64)| {
+    mare_shared::lua::reg::internal_sync_fn(lua, |_, (label, ms): (String, f64)| {
         mare_shared::profile::record(&label, std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0));
         Ok(())
     })
@@ -673,7 +664,7 @@ pub(crate) fn measure_apply_prim(lua: &Lua, kernel: std::sync::Weak<crate::Kerne
             }
         }
     }
-    lua.create_async_function(move |lua, (f, args): (Function, mlua::MultiValue)| {
+    mare_shared::lua::reg::internal_async_fn(lua, move |lua, (f, args): (Function, mlua::MultiValue)| {
         let kernel = kernel.clone();
         async move {
             let context = mare_shared::exec_ctx::current(&lua);
@@ -830,16 +821,16 @@ mod tests {
                 let task = k.lua().create_table().unwrap();
                 task.set(
                     "token",
-                    k.lua()
-                        .create_function(|_, ()| {
-                            Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
-                        })
-                        .unwrap(),
+                    mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| {
+                        Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                    })
+                    .unwrap(),
                 )
                 .unwrap();
-                task.set("clock", k.lua().create_function(|_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                task.set("clock", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
                 mare.set("task", task).unwrap();
-                mare.set("log", k.lua().create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+                mare.set("log", mare_shared::lua::reg::test_sync_fn(k.lua(), |_, _: mlua::MultiValue| Ok(())).unwrap())
+                    .unwrap();
                 k.lua().globals().set("mare", mare).unwrap();
                 load_plugin(&k, "alpha", "return { name = 'alpha', apply = function() end }");
                 load_plugin(&k, "beta", "return { name = 'beta', inject = { 'missing_svc' }, apply = function() end }");
@@ -885,7 +876,7 @@ mod tests {
                 lua.globals()
                     .set(
                         "yield_once",
-                        lua.create_async_function(|_, ()| async move {
+                        mare_shared::lua::reg::test_async_fn(lua, |_, ()| async move {
                             tokio::task::yield_now().await;
                             Ok(())
                         })
@@ -1056,5 +1047,18 @@ mod tests {
         let second = super::fingerprint(&def);
         assert_eq!(first, expected);
         assert_eq!(second, expected);
+    }
+
+    #[test]
+    fn canonical_json_string_sorts_nested_objects_and_preserves_arrays() {
+        let a: serde_json::Value =
+            serde_json::from_str(r#"{"z":{"b":2,"a":1},"a":[{"y":1,"x":2},{"d":4,"c":3}]}"#).unwrap();
+        let b: serde_json::Value =
+            serde_json::from_str(r#"{"a":[{"x":2,"y":1},{"c":3,"d":4}],"z":{"a":1,"b":2}}"#).unwrap();
+        let ja = super::canonical_json_string(&a).unwrap();
+        let jb = super::canonical_json_string(&b).unwrap();
+        assert_eq!(ja, r#"{"a":[{"x":2,"y":1},{"c":3,"d":4}],"z":{"a":1,"b":2}}"#);
+        assert_eq!(ja, jb);
+        assert_eq!(super::canonical_json_string(&serde_json::json!({})).unwrap(), "{}");
     }
 }

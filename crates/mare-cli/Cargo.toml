@@ -75,11 +75,13 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 sha2.workspace = true
+hex.workspace = true
 agent-client-protocol.workspace = true
 mlua.workspace = true
 mare-store.workspace = true
 jiff.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 url.workspace = true
 http.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }
@@ -102,6 +104,8 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 dirs.workspace = true
 mare-shared = { workspace = true, features = ["test-support"] }
+# read_header_calls / reset_read_header_calls instrumentation for zero-read ACP assertions
+mare-store = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 # Kernel::call_export_from_lua, the tests' Lua-side caller of the export surface
 mare-kernel = { workspace = true, features = ["test-support"] }

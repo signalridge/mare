@@ -1,6 +1,6 @@
 # Local WebSocket and HTTP listener
 
-mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.0 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). It does not bundle a standalone frontend app by itself; plugins or external clients supply the UI over those endpoints.
+mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.2 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). It does not bundle a standalone frontend app by itself; plugins or external clients supply the UI over those endpoints.
 
 ## Starting the listener
 
@@ -36,7 +36,7 @@ Opening that `?token=...` URL in a browser exchanges it for a session cookie and
 | Path | Auth required | Purpose |
 |---|---|---|
 | `/readyz`, `/healthz` | No | Health check: `GET` returns `{"status":"ready"}`, `HEAD` returns status `200` with an empty body |
-| `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.0 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
+| `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.2 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
 | Plugin routes (`webserver.register_route`) | Yes | Dynamic HTTP handlers registered by Lua plugins or RPC (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `ANY`; max 256 routes) |
 | Static assets (`web = { dir }`) | Yes | Static files mounted by plugins or `webserver.register_assets` (max 64 mounts, 32 MiB max per file) |
 
@@ -113,12 +113,27 @@ mare.setup {
 
 ## Serving plugin assets and routes
 
-Plugins can mount static directories declaratively on their plugin definition table or register handlers through the `webserver` service:
+Plugins can mount static directories, a verified `build_manifest` (such as `web-build.json`), and declarative `panels` on their plugin definition table (or under `[web]` in `mare-plugin.toml`), or register dynamic handlers through the `webserver` service:
 
 ```lua
 return {
   name = "my-panel",
-  web = { dir = "dist", prefix = "/panel", index = "index.html", fallback = "index.html" },
+  web = {
+    dir = "dist",
+    prefix = "/panel",
+    index = "index.html",
+    fallback = "index.html",
+    build_manifest = "web-build.json",
+    panels = {
+      {
+        panel_id = "overview",
+        title = "Overview",
+        slot = "sidebar",
+        entry = "panels/overview.html",
+        scope = "session",
+      },
+    },
+  },
   inject = { "webserver" },
   apply = function(ctx)
     ctx.webserver:register_route("/api/ping", {
@@ -131,10 +146,15 @@ return {
 }
 ```
 
+- **Verified asset index (`web-build.json`) and caching**: Mounts with a valid `build_manifest` (`schema_version = 1`, canonical `mare-dist-v1` `dist_digest`) are verified into an immutable snapshot index and served under `/_mare/assets/v1/<dist-hex>/<path>`. Non-HTML files on `/_mare/assets/v1/` send `Cache-Control: private, max-age=31536000, immutable`; HTML files, declared panel entries, and SPA fallbacks always send `Cache-Control: no-store`. Conflicting normalized panel specs for the same active source and asset root emit `webserver.panel_conflict` and stop publishing the conflicting panel.
+- **Provenance tracking (`provenance_status`)**: `webserver.list_assets` exposes each mount's `dist_digest`, `asset_epoch`, `content_hash_status` (`matched` | `mismatch` | `skipped` | `absent`), and `provenance_status` (`release_verified` | `commit_pin` | `local_dev` | `unverified` | `mismatch`). Any mount whose `web-build.json` verification fails refuses to serve static files.
+- **Panel entry transport policy**: Requests for declared panel entry paths on a non-loopback plain-HTTP listener (`plain_http = true`) are rejected with `403` on both mutable prefix routes and `/_mare/assets/v1/` (loopback or TLS is required).
+- **Reserved namespace**: Dynamic routes and asset `prefix` mounts cannot register under `/_mare`.
+
 Active mounts and routes stay registered across the `HostManager` and are cleaned up automatically when the owning plugin or session disposes.
 
 ## Related
 
-- [mare RPC protocol 3.0](../integrate/rpc.md) for the protocol spoken over `/rpc`
+- [mare RPC protocol 3.2](../integrate/rpc.md) for the protocol spoken over `/rpc`
 - [Options](../configure/options.md) for every `webserver` field and default
 - [Plugins](../extend/plugins.md) for plugin lifecycle and `web` definitions

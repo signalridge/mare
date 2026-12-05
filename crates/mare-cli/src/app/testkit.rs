@@ -8,7 +8,7 @@ pub enum ClipboardFixture {
 }
 
 pub struct Vt {
-    app: App,
+    app: Box<App>,
     ui: Arc<UiShared>,
     ui_rx: mpsc::UnboundedReceiver<UiCmd>,
     app_rx: mpsc::UnboundedReceiver<AppMsg>,
@@ -45,7 +45,7 @@ impl Vt {
         let host = Host::with_ui(opts, ui.clone()).await?;
         let taps = host.kernel.open_cursor(Arc::new(|_| Some(true)));
         let (app_tx, app_rx) = mpsc::unbounded_channel();
-        let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
+        let mut app = Box::new(App::new(host.clone(), ui.clone(), app_tx, w, h));
         app.renderer.anchor(0);
         // keys arrive here at machine speed but are typed keys, never a paste (pastes go
         // through `paste`): the unbracketed-paste heuristic (on by default on Windows) would
@@ -152,6 +152,21 @@ impl Vt {
         self.app.modal.is_some()
     }
 
+    /// Number of background modals waiting in `delayed_approvals` behind an active modal.
+    pub fn delayed_modal_count(&self) -> usize {
+        self.app.delayed_approvals.len()
+    }
+
+    /// Current queue-editing mode (`mare_tui::queue_keys::{OFF, SELECTING, EDITING}`).
+    pub fn queue_mode(&self) -> u8 {
+        self.app.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Number of queued messages currently reported to the TUI.
+    pub fn queued_count(&self) -> usize {
+        self.app.ui.queued.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn drain(&mut self) {
         if self.app.external_editor_requested {
             self.app.external_editor_requested = false;
@@ -254,7 +269,7 @@ impl Vt {
         while let Some(due) = self.app.reflow.take_due(later, self.app.width) {
             match due {
                 mare_tui::reflow::Due::Rebuild => self.app.rebuild_history_from_reflow(),
-                mare_tui::reflow::Due::Repaint => self.app.renderer.erase(),
+                mare_tui::reflow::Due::Repaint => self.app.renderer.stage_erase(),
             }
         }
     }
@@ -432,6 +447,21 @@ impl Vt {
     /// Elapsed age of the oldest active notice card, if any.
     pub fn oldest_notice_age(&self) -> Option<Duration> {
         self.app.notices.oldest_age(Instant::now())
+    }
+
+    /// Whether any `App::dispatch` (`submit_draft`) task is still running.
+    pub fn dispatch_pending(&self) -> bool {
+        self.app.dispatch_in_flight.get() > 0
+    }
+
+    /// Text of all currently active notice cards.
+    pub fn notice_texts(&self) -> Vec<String> {
+        self.app.notices.texts()
+    }
+
+    /// Number of editor commands currently deferred while an external editor owns the terminal.
+    pub fn pending_external_editor_cmds(&self) -> usize {
+        self.app.external_editor.as_ref().map_or(0, |s| s.pending_editor_cmds.len())
     }
 }
 

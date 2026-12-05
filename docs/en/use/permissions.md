@@ -11,7 +11,7 @@ A preset sets the sandbox level and the approval behaviour together. Choose one 
 | Preset | Status bar | Sandbox | Asks |
 | --- | --- | --- | --- |
 | `read-only` | `READ` | Read everywhere. No writes. Network blocked (not on the default Windows tier, which cannot block it; see the sandbox section below). | Before a file write, and before anything that needs more than the sandbox gives. |
-| `auto` (default) | `AUTO` | Write in the workspace and temporary directories. Network open unless you turn it off. | When the model asks to leave the sandbox, and for tools that are not confined by it. |
+| `auto` (default) | `AUTO` | Write in the workspace and temporary directories. Network open unless you turn it off. | When the model asks to leave the sandbox, for tools that are not confined by it, and for dangerous commands (including destructive `git` commands; below). |
 | `full-access` | `FULL` | None. | Explicit `prompt` rules, unanalyzable commands when a restrictive rule applies in scope, and dangerous commands (below). |
 
 ```sh
@@ -58,7 +58,7 @@ When a tool call needs your decision, mare shows a dialog titled `Allow <tool>?`
 | Deny | `n` | Refuse this call. You are asked for an optional reason, which the model reads in the tool result. |
 | Deny and stop | `Ctrl+C` | Refuse and end the turn. |
 
-`Esc` denies the call and lets the turn continue. For a request for extra sandbox rights the choices are for this turn or for this session. Only one approval is shown at a time.
+`Esc` denies the call and lets the turn continue. Press `Ctrl+T` (`select.transcript`) while an approval dialog is open to inspect the full transcript without dropping or answering the pending prompt, then press `Esc`, `q`, or `Ctrl+T` to return to it. For a request for extra sandbox rights the choices are for this turn or for this session. Only one approval is shown at a time.
 
 If the call comes from a sub-agent, the dialog names it. Sub-agents inherit the parent's effective preset and sandbox at spawn time: narrowing the parent tightens running sub-agents immediately, while widening the parent to a looser preset (such as `full-access`) resynchronizes unpinned sub-agents on continuation (`subagent_steer`) and auto-allows in-flight sandbox requests already covered by the parent's current preset, while explicit read-only sub-agents remain restricted (see [Subagents and side threads](subagents.md#permission-inheritance-and-parent-changes)).
 
@@ -66,7 +66,7 @@ If the call comes from a sub-agent, the dialog names it. Sub-agents inherit the 
 
 The `permissions` plugin also registers the built-in `request_permissions` tool (see [Tools and shell mode](tools.md)). Instead of failing on a sandbox denial and retrying, the model can call `request_permissions` up front with `additional_permissions` (`read` paths, existing physical `write` directories, or `network` boolean / host allowlist), a required `justification`, and `scope` (`"turn"` by default, or `"session"`).
 
-You can grant all or only part of the request. The tool returns JSON (`{ permissions, scope }`) listing only newly approved or reused additional rights; access already present in the baseline preset is omitted, and a denied request grants nothing. Subsequent calls within that turn or session reuse the approved scope without prompting again. If the host sandbox baseline changes (`sandbox/changed`, for example after switching presets or updating the host policy), mare clears all transient turn and session grants and session approval caches so stale grants never carry over.
+You can grant all or only part of the request. The tool returns JSON (`{ permissions, scope, expires }`) listing only newly approved or reused additional rights along with the grant expiration (`"turn_end"` for `"turn"` scope or `"session_or_policy_change"` for `"session"` scope); access already present in the baseline preset is omitted, and a denied request grants nothing. Subsequent calls within that turn or session reuse the approved scope without prompting again. If the host sandbox baseline changes (`sandbox/changed`, for example after switching presets or updating the host policy), mare clears all transient turn and session grants and session approval caches so stale grants never carry over.
 
 ### Approval policy
 
@@ -85,11 +85,15 @@ Set it with `mare.plugin("approvals", { policy = "never" })` (RPC `options.set {
 
 ### Dangerous commands
 
-Some commands ask in every preset, including `full-access`: `rm -f` / `--force` and `find -delete` (found anywhere in the script, through wrappers), and on Windows `Remove-Item -Force`, `del /f` and `rd /s /q`. In headless runs nobody can answer, so they are denied. Only a rule that allows that exact command lets one pass without asking.
+Some commands ask in every preset, including `full-access`: `rm -f` / `--force` and `find -delete` (found anywhere in the script, through wrappers), and on Windows `Remove-Item -Force`, `del /f` and `rd /s /q`.
+
+In `auto` only (`full-access` unchanged), mare also asks before destructive `git` commands (`destructive_git`) that irreversibly discard uncommitted work or force-push remote history: `git reset --hard`, `git clean` with `-f` / `--force` (non-dry-run), `git checkout -- <paths>` (or `git checkout -f` / worktree path checkouts), `git restore` when it modifies the working tree (not `--staged` alone), and `git push --force` / `--force-with-lease` / `-f` (non-dry-run). Non-destructive forms such as `git reset --soft`, `git clean -n`, `git checkout <branch>`, `git restore --staged <paths>`, and `git push` do not prompt.
+
+In headless runs nobody can answer, so dangerous commands that would ask are denied. Only a rule that allows that exact command (or turning the built-in off via `dangerous.disable`) lets one pass without asking.
 
 ```lua
 mare.plugin("permissions", {
-  dangerous = { rules = { { "git", "push", "--force" } } },   -- add your own argv prefixes
+  dangerous = { rules = { { "git", "push", "--force" } } },   -- add your own argv prefixes (asks in every preset)
 })
 ```
 

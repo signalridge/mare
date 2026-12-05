@@ -130,19 +130,47 @@ pub fn cut(s: &[u8], n: usize, tail: bool, chars: bool) -> &[u8] {
     }
 }
 
-/// Cap a single line at `max` chars, returning `(line, was_capped)`.
-fn cap_line(l: &str, max: usize) -> (std::borrow::Cow<'_, str>, bool) {
-    if max == 0 || l.chars().count() <= max {
+/// Cap a single line at `max_chars` characters and `max_bytes` UTF-8 bytes, returning
+/// `(line, was_capped)`. When `max_bytes > 0`, the capped line (including any truncation
+/// suffix) is guaranteed not to exceed `max_bytes` UTF-8 bytes.
+fn cap_line(l: &str, max_chars: usize, max_bytes: usize) -> (std::borrow::Cow<'_, str>, bool) {
+    let char_over = max_chars > 0 && l.chars().count() > max_chars;
+    let byte_over = max_bytes > 0 && l.len() > max_bytes;
+    if !char_over && !byte_over {
         return (std::borrow::Cow::Borrowed(l), false);
     }
-    let head: String = l.chars().take(max).collect();
-    (std::borrow::Cow::Owned(format!("{head}… [line truncated]")), true)
+    const FULL_SUFFIX: &str = "… [line truncated]";
+    const SHORT_SUFFIX: &str = "…";
+    let (content_bytes, suffix) = if max_bytes == 0 || max_bytes > FULL_SUFFIX.len() {
+        (if max_bytes == 0 { usize::MAX } else { max_bytes - FULL_SUFFIX.len() }, FULL_SUFFIX)
+    } else if max_bytes > SHORT_SUFFIX.len() {
+        (max_bytes - SHORT_SUFFIX.len(), SHORT_SUFFIX)
+    } else {
+        (max_bytes, "")
+    };
+    let char_limit = if max_chars == 0 { usize::MAX } else { max_chars };
+    let mut head = String::new();
+    for (chars_seen, (idx, ch)) in l.char_indices().enumerate() {
+        if chars_seen >= char_limit || idx + ch.len_utf8() > content_bytes {
+            break;
+        }
+        head.push(ch);
+    }
+    (std::borrow::Cow::Owned(format!("{head}{suffix}")), true)
 }
 
 /// Truncate by lines and bytes (whichever limit hits first). Never returns partial lines.
 pub fn truncate(s: &str, max_lines: usize, max_bytes: usize, keep: Keep, max_line_chars: usize) -> Truncated {
-    // a single line longer than half the byte budget is cut by itself, so head/tail never
-    // come back empty (e.g. minified files)
+    // A single line longer than half the byte budget is cut by itself so head/tail never
+    // come back empty (even for multi-byte UTF-8 lines or small budgets). Reserve 1 byte for
+    // the line separator used when measuring line budget (`len + 1`).
+    let half_budget = (max_bytes / 2).saturating_sub(1);
+    let side_budget = match keep {
+        Keep::Middle => max_bytes / 2,
+        Keep::Head | Keep::Tail => max_bytes,
+    }
+    .saturating_sub(1);
+    let line_byte_cap = if half_budget > 0 { half_budget } else { side_budget };
     let line_cap = match max_line_chars {
         0 => max_bytes / 2,
         n => n.min(max_bytes / 2),
@@ -151,7 +179,7 @@ pub fn truncate(s: &str, max_lines: usize, max_bytes: usize, keep: Keep, max_lin
     let mut lines: Vec<std::borrow::Cow<str>> = s
         .split('\n')
         .map(|l| {
-            let (line, capped) = cap_line(l, line_cap);
+            let (line, capped) = cap_line(l, line_cap, line_byte_cap);
             any_line_capped |= capped;
             line
         })
@@ -251,76 +279,76 @@ pub fn retain(s: &str, bytes: usize, lines: usize, suffix: &str) -> Result<(Stri
 pub(super) fn register_truncate_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // truncate(s, {max_lines=2000, max_bytes=51200, keep="head"|"tail"|"middle", max_line_chars=0})
     //   -> text, {truncated, total_lines, shown_lines, omitted_lines}
-    t.set(
-        "truncate",
-        lua.create_function(|lua, (s, o): (String, Option<Table>)| {
-            let g = |k: &str, d: usize| o.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten()).unwrap_or(d);
-            let keep = match o.as_ref().and_then(|o| o.get::<Option<String>>("keep").ok().flatten()).as_deref() {
-                Some("tail") => Keep::Tail,
-                Some("middle") => Keep::Middle,
-                _ => Keep::Head,
-            };
-            let r = truncate(&s, g("max_lines", 2000), g("max_bytes", 50 * 1024), keep, g("max_line_chars", 0));
-            let info = lua.create_table()?;
-            info.set("truncated", r.truncated)?;
-            info.set("total_lines", r.total_lines)?;
-            info.set("shown_lines", r.shown_lines)?;
-            info.set("omitted_lines", r.omitted_lines)?;
-            info.set("head_lines", r.head_lines)?;
-            info.set("tail_lines", r.tail_lines)?;
-            Ok((r.text, info))
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, t, "mare.text", "truncate", |lua, (s, o): (String, Option<Table>)| {
+        let g = |k: &str, d: usize| o.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten()).unwrap_or(d);
+        let keep = match o.as_ref().and_then(|o| o.get::<Option<String>>("keep").ok().flatten()).as_deref() {
+            Some("tail") => Keep::Tail,
+            Some("middle") => Keep::Middle,
+            _ => Keep::Head,
+        };
+        let r = truncate(&s, g("max_lines", 2000), g("max_bytes", 50 * 1024), keep, g("max_line_chars", 0));
+        let info = lua.create_table()?;
+        info.set("truncated", r.truncated)?;
+        info.set("total_lines", r.total_lines)?;
+        info.set("shown_lines", r.shown_lines)?;
+        info.set("omitted_lines", r.omitted_lines)?;
+        info.set("head_lines", r.head_lines)?;
+        info.set("tail_lines", r.tail_lines)?;
+        Ok((r.text, info))
+    })?;
     // A generic bounded preview with a reserved, intact recovery notice.
-    t.set(
-        "retain",
-        lua.create_function(|_, (s, o): (String, Table)| {
-            let bytes = o.get::<Option<usize>>("max_bytes")?.unwrap_or(51200);
-            let lines = o.get::<Option<usize>>("max_lines")?.unwrap_or(2000);
-            let suffix = o.get::<Option<String>>("suffix")?.unwrap_or_default();
-            retain(&s, bytes, lines, &suffix).map_err(rt_err)
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, t, "mare.text", "retain", |_, (s, o): (String, Table)| {
+        let bytes = o.get::<Option<usize>>("max_bytes")?.unwrap_or(51200);
+        let lines = o.get::<Option<usize>>("max_lines")?.unwrap_or(2000);
+        let suffix = o.get::<Option<String>>("suffix")?.unwrap_or_default();
+        retain(&s, bytes, lines, &suffix).map_err(rt_err)
+    })?;
     // cut(s, n, {keep = "head"|"tail", unit = "bytes"|"chars"}) -> string: the first / last `n`
     //   bytes (never splitting a UTF-8 sequence) or code points (raw bytes when `s` isn't UTF-8)
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.text",
         "cut",
-        lua.create_function(|lua, (s, n, o): (mlua::LuaString, i64, Option<Table>)| {
+        |lua, (s, n, o): (mlua::LuaString, i64, Option<Table>)| {
             let opt = |k: &str| o.as_ref().and_then(|o| o.get::<Option<String>>(k).ok().flatten());
             let tail = opt("keep").as_deref() == Some("tail");
             let chars = opt("unit").as_deref() == Some("chars");
             let b = s.as_bytes();
             lua.create_string(cut(&b, n.max(0) as usize, tail, chars))
-        })?,
+        },
     )?;
     // Shared UTF-8 byte-boundary helpers (same rules as Rust `job::Ring`): never split a valid
     // multi-byte UTF-8 sequence while leaving genuinely invalid raw bytes untouched.
     // Indices follow Lua 1-based byte conventions (`align_start` returns 1..=#s+1; `align_end`
     // returns 0..=#s so `string.sub(s, 1, stop)` returns `""` when budget < first codepoint).
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.text",
         "utf8_align_start",
-        lua.create_function(|_, (s, start): (mlua::LuaString, i64)| {
+        |_, (s, start): (mlua::LuaString, i64)| {
             let b = s.as_bytes();
             let pos = if start <= 1 { 0 } else { ((start - 1) as usize).min(b.len()) };
             Ok(align_start_cut(&b, pos) + 1)
-        })?,
+        },
     )?;
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        t,
+        "mare.text",
         "utf8_align_end",
-        lua.create_function(|_, (s, stop): (mlua::LuaString, i64)| {
+        |_, (s, stop): (mlua::LuaString, i64)| {
             let b = s.as_bytes();
             let pos = if stop <= 0 { 0 } else { (stop as usize).min(b.len()) };
             Ok(align_end_cut(&b, pos))
-        })?,
+        },
     )?;
-    t.set(
-        "utf8_trim_tail",
-        lua.create_function(|lua, s: mlua::LuaString| {
-            let b = s.as_bytes();
-            let trim = trailing_incomplete_utf8_len(&b);
-            lua.create_string(&b[..b.len() - trim])
-        })?,
-    )?;
+    mare_shared::lua::reg::set_sync_fn(lua, t, "mare.text", "utf8_trim_tail", |lua, s: mlua::LuaString| {
+        let b = s.as_bytes();
+        let trim = trailing_incomplete_utf8_len(&b);
+        lua.create_string(&b[..b.len() - trim])
+    })?;
     Ok(())
 }
 
@@ -349,7 +377,8 @@ mod tests {
         let mare = lua.create_table().unwrap();
         let text = lua.create_table().unwrap();
         register_truncate_ops(&lua, &text).unwrap();
-        text.set("trunc_width", lua.create_function(|_, (s, _): (String, usize)| Ok(s)).unwrap()).unwrap();
+        text.set("trunc_width", mare_shared::lua::reg::test_sync_fn(&lua, |_, (s, _): (String, usize)| Ok(s)).unwrap())
+            .unwrap();
         mare.set("text", text).unwrap();
         lua.globals().set("mare", mare).unwrap();
 
@@ -418,7 +447,8 @@ mod tests {
         let mare = lua.create_table().unwrap();
         let text = lua.create_table().unwrap();
         register_truncate_ops(&lua, &text).unwrap();
-        text.set("trunc_width", lua.create_function(|_, (s, _): (String, usize)| Ok(s)).unwrap()).unwrap();
+        text.set("trunc_width", mare_shared::lua::reg::test_sync_fn(&lua, |_, (s, _): (String, usize)| Ok(s)).unwrap())
+            .unwrap();
         mare.set("text", text).unwrap();
         lua.globals().set("mare", mare).unwrap();
 
@@ -519,7 +549,10 @@ mod tests {
                         }},
                     }},
                     approval = {{ policy_version = function() return "1" end }},
-                    shell_env = {{ shell_config = function() return {{ path = "/bin/sh", args = {{ "-c" }} }} end }},
+                    shell_env = {{
+                        shell_config = function() return {{ path = "/bin/sh", args = {{ "-c" }} }} end,
+                        prelude = function(cmd) return cmd end,
+                    }},
                     bash_output = bash_output,
                 }}, {{
                     sandbox_report = function() return nil end,
@@ -565,5 +598,28 @@ mod tests {
         assert_eq!(bg2_text, format!("中{pad}结尾"), "2nd read must deliver complete '中' + tail");
         assert_eq!(bg2_dropped, 0);
         assert!(bg2_done);
+    }
+
+    #[test]
+    fn truncate_caps_multibyte_lines_within_byte_budget_for_small_limits() {
+        // Multi-byte line exceeding half-budget: char count (40 chars) < 50 (max_bytes/2),
+        // yet 120 UTF-8 bytes > max_bytes (100). Previously cap_line left it > max_bytes
+        // and head truncation produced shown_lines == 0, stalling read pagination.
+        let line1 = "中".repeat(40);
+        let input = format!("{line1}\nsecond line\n");
+        let r = truncate(&input, 200, 100, Keep::Head, 0);
+        assert!(r.truncated, "expected truncation");
+        assert!(r.shown_lines >= 1, "first line must fit inside byte budget, got shown_lines={}", r.shown_lines);
+        assert!(r.text.lines().next().unwrap().len() <= 100);
+
+        // Very small byte budget (25 bytes < marker length + 6): must still fit a line prefix
+        // instead of returning 0 shown lines.
+        let r_small = truncate("abcdefghijklmnopqrstuvwxyz\nsecond\n", 200, 25, Keep::Head, 0);
+        assert!(r_small.truncated);
+        assert!(
+            r_small.shown_lines >= 1,
+            "small budget must still show line 1, got shown_lines={}",
+            r_small.shown_lines
+        );
     }
 }

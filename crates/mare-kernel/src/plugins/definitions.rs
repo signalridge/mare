@@ -1,8 +1,12 @@
 //! Evaluating plugin files into definitions (top-level guard) and keeping the definition set.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mlua::{Lua, Table, Value};
+use sha2::Digest as _;
+
+static NEXT_PLUGIN_DEF_REVISION: AtomicU64 = AtomicU64::new(1);
 
 use crate::plugins::overrides;
 use crate::{Declared, Kernel, Origin, OverrideRefusal, PluginDef, PluginSource, ServiceContract};
@@ -66,10 +70,219 @@ fn top_level_guard(lua: &Lua) -> mlua::Result<Table> {
     Ok(meta)
 }
 
+fn lua_array_len(ctx: &str, tbl: &Table) -> anyhow::Result<usize> {
+    let len = tbl.raw_len();
+    let mut count = 0usize;
+    for pair in tbl.pairs::<Value, Value>() {
+        let (k, _) = pair?;
+        let Value::Integer(idx) = k else {
+            anyhow::bail!("{ctx}: expected an array table, found non-integer key");
+        };
+        if idx < 1 || usize::try_from(idx).ok().is_none_or(|i| i > len) {
+            anyhow::bail!("{ctx}: array indices must be contiguous 1..={len}");
+        }
+        count += 1;
+    }
+    if count != len {
+        anyhow::bail!("{ctx}: array must not have holes");
+    }
+    Ok(len)
+}
+
+fn parse_lua_string_list(ctx: &str, value: Value) -> anyhow::Result<Vec<String>> {
+    match value {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(tbl) => {
+            let len = lua_array_len(ctx, &tbl)?;
+            let mut out = Vec::with_capacity(len);
+            for i in 1..=len {
+                match tbl.raw_get::<Value>(i)? {
+                    Value::String(s) => out.push(s.to_str()?.to_string()),
+                    other => anyhow::bail!("{ctx}[{i}]: expected string, got {}", other.type_name()),
+                }
+            }
+            Ok(out)
+        }
+        other => anyhow::bail!("{ctx}: expected table array, got {}", other.type_name()),
+    }
+}
+
+fn parse_lua_panel_services(
+    ctx: &str,
+    value: Value,
+) -> anyhow::Result<Vec<mare_shared::web_panel::PanelServiceRequirement>> {
+    use mare_shared::web_panel::{MAX_SERVICES_PER_PANEL, PanelServiceRequirement};
+    match value {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(tbl) => {
+            let len = lua_array_len(ctx, &tbl)?;
+            if len > MAX_SERVICES_PER_PANEL {
+                anyhow::bail!("{ctx}: exceeds maximum of {MAX_SERVICES_PER_PANEL} service requirements");
+            }
+            let mut out = Vec::with_capacity(len);
+            for i in 1..=len {
+                let item = match tbl.raw_get::<Value>(i)? {
+                    Value::Table(t) => t,
+                    other => anyhow::bail!("{ctx}[{i}]: expected table, got {}", other.type_name()),
+                };
+                for pair in item.pairs::<Value, Value>() {
+                    let (k, _) = pair?;
+                    let Value::String(ks) = k else {
+                        anyhow::bail!("{ctx}[{i}]: keys must be strings");
+                    };
+                    let key = ks.to_str()?;
+                    if !matches!(&*key, "service" | "methods" | "optional_methods" | "capabilities") {
+                        anyhow::bail!("{ctx}[{i}]: unknown field `{key}`");
+                    }
+                }
+                let service = match item.raw_get::<Value>("service")? {
+                    Value::String(s) => s.to_str()?.to_string(),
+                    other => anyhow::bail!("{ctx}[{i}].service: expected string, got {}", other.type_name()),
+                };
+                let methods = parse_lua_string_list(&format!("{ctx}[{i}].methods"), item.raw_get("methods")?)?;
+                let optional_methods =
+                    parse_lua_string_list(&format!("{ctx}[{i}].optional_methods"), item.raw_get("optional_methods")?)?;
+                let capabilities =
+                    parse_lua_string_list(&format!("{ctx}[{i}].capabilities"), item.raw_get("capabilities")?)?;
+                out.push(PanelServiceRequirement { service, methods, optional_methods, capabilities });
+            }
+            Ok(out)
+        }
+        other => anyhow::bail!("{ctx}: expected table array, got {}", other.type_name()),
+    }
+}
+
+fn parse_lua_panels(plugin_name: &str, value: Value) -> anyhow::Result<Vec<mare_shared::web_panel::PanelSpecV1>> {
+    use mare_shared::web_panel::{MAX_PANELS_PER_PLUGIN, PanelScope, PanelSpecV1, validate_panel_list};
+    match value {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(tbl) => {
+            let ctx = format!("plugin `{plugin_name}`: `web.panels`");
+            let len = lua_array_len(&ctx, &tbl)?;
+            if len > MAX_PANELS_PER_PLUGIN {
+                anyhow::bail!("{ctx} exceeds maximum of {MAX_PANELS_PER_PLUGIN} panels");
+            }
+            let mut out = Vec::with_capacity(len);
+            for i in 1..=len {
+                let entry_tbl = match tbl.raw_get::<Value>(i)? {
+                    Value::Table(t) => t,
+                    other => anyhow::bail!(
+                        "plugin `{plugin_name}`: `web.panels[{i}]` must be a table, got {}",
+                        other.type_name()
+                    ),
+                };
+                if !matches!(entry_tbl.raw_get::<Value>("plugin")?, Value::Nil) {
+                    anyhow::bail!(
+                        "plugin `{plugin_name}`: `web.panels[{i}]` must not specify `plugin`; plugin identity is derived by the host"
+                    );
+                }
+                for pair in entry_tbl.pairs::<Value, Value>() {
+                    let (k, _) = pair?;
+                    let Value::String(ks) = k else {
+                        anyhow::bail!("plugin `{plugin_name}`: `web.panels[{i}]` keys must be strings");
+                    };
+                    let key = ks.to_str()?;
+                    if !matches!(
+                        &*key,
+                        "panel_id"
+                            | "title"
+                            | "icon"
+                            | "slot"
+                            | "entry"
+                            | "scope"
+                            | "requires_services"
+                            | "requires_remote_admin"
+                            | "order"
+                    ) {
+                        anyhow::bail!("plugin `{plugin_name}`: `web.panels[{i}]` has unknown field `{key}`");
+                    }
+                }
+                let req_str = |field: &str| -> anyhow::Result<String> {
+                    match entry_tbl.raw_get::<Value>(field)? {
+                        Value::String(s) => Ok(s.to_str()?.to_string()),
+                        other => anyhow::bail!(
+                            "plugin `{plugin_name}`: `web.panels[{i}].{field}` must be a string, got {}",
+                            other.type_name()
+                        ),
+                    }
+                };
+                let icon = match entry_tbl.raw_get::<Value>("icon")? {
+                    Value::Nil => None,
+                    Value::String(s) => Some(s.to_str()?.to_string()),
+                    other => anyhow::bail!(
+                        "plugin `{plugin_name}`: `web.panels[{i}].icon` must be a string, got {}",
+                        other.type_name()
+                    ),
+                };
+                let scope = match entry_tbl.raw_get::<Value>("scope")? {
+                    Value::Nil => PanelScope::Session,
+                    Value::String(s) => {
+                        let raw = s.to_str()?;
+                        PanelScope::parse(&raw).ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "plugin `{plugin_name}`: `web.panels[{i}].scope` must be \"session\" or \"host\", got `{raw}`"
+                            )
+                        })?
+                    }
+                    other => anyhow::bail!(
+                        "plugin `{plugin_name}`: `web.panels[{i}].scope` must be a string, got {}",
+                        other.type_name()
+                    ),
+                };
+                let requires_services = parse_lua_panel_services(
+                    &format!("plugin `{plugin_name}`: web.panels[{i}].requires_services"),
+                    entry_tbl.raw_get("requires_services")?,
+                )?;
+                let requires_remote_admin = match entry_tbl.raw_get::<Value>("requires_remote_admin")? {
+                    Value::Nil => false,
+                    Value::Boolean(b) => b,
+                    other => anyhow::bail!(
+                        "plugin `{plugin_name}`: `web.panels[{i}].requires_remote_admin` must be a boolean, got {}",
+                        other.type_name()
+                    ),
+                };
+                let order = match entry_tbl.raw_get::<Value>("order")? {
+                    Value::Nil => 0,
+                    Value::Integer(n) => i32::try_from(n).map_err(|_| {
+                        anyhow::anyhow!("plugin `{plugin_name}`: `web.panels[{i}].order` out of i32 range: {n}")
+                    })?,
+                    other => anyhow::bail!(
+                        "plugin `{plugin_name}`: `web.panels[{i}].order` must be an integer, got {}",
+                        other.type_name()
+                    ),
+                };
+                out.push(PanelSpecV1 {
+                    panel_id: req_str("panel_id")?,
+                    title: req_str("title")?,
+                    icon,
+                    slot: req_str("slot")?,
+                    entry: req_str("entry")?,
+                    scope,
+                    requires_services,
+                    requires_remote_admin,
+                    order,
+                });
+            }
+            validate_panel_list(out).map_err(|e| anyhow::anyhow!("plugin `{plugin_name}`: {e}"))
+        }
+        other => anyhow::bail!("plugin `{plugin_name}`: `web.panels` must be a table, got {}", other.type_name()),
+    }
+}
+
 fn parse_web_def(plugin_name: &str, value: Value) -> anyhow::Result<Option<crate::WebPluginDef>> {
     match value {
         Value::Nil => Ok(None),
         Value::Table(t) => {
+            for pair in t.pairs::<Value, Value>() {
+                let (k, _) = pair?;
+                let Value::String(ks) = k else {
+                    anyhow::bail!("plugin `{plugin_name}`: `web` keys must be strings");
+                };
+                let key = ks.to_str()?;
+                if !matches!(&*key, "dir" | "prefix" | "index" | "fallback" | "build_manifest" | "panels") {
+                    anyhow::bail!("plugin `{plugin_name}`: `web` has unknown field `{key}`");
+                }
+            }
             let dir = t
                 .get::<Option<String>>("dir")?
                 .map(|s| s.trim().to_string())
@@ -78,11 +291,28 @@ fn parse_web_def(plugin_name: &str, value: Value) -> anyhow::Result<Option<crate
             let opt_str = |k: &str| -> anyhow::Result<Option<String>> {
                 Ok(t.get::<Option<String>>(k)?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
             };
+            let build_manifest = match t.raw_get::<Value>("build_manifest")? {
+                Value::Nil => None,
+                Value::String(s) => {
+                    let raw = s.to_str()?;
+                    Some(
+                        mare_shared::web_panel::validate_normalized_relative_path(&raw)
+                            .map_err(|e| anyhow::anyhow!("plugin `{plugin_name}`: `web.build_manifest`: {e}"))?,
+                    )
+                }
+                other => anyhow::bail!(
+                    "plugin `{plugin_name}`: `web.build_manifest` must be a string, got {}",
+                    other.type_name()
+                ),
+            };
+            let panels = parse_lua_panels(plugin_name, t.raw_get("panels")?)?;
             Ok(Some(crate::WebPluginDef {
                 dir,
                 prefix: opt_str("prefix")?,
                 index: opt_str("index")?,
                 fallback: opt_str("fallback")?,
+                build_manifest,
+                panels,
             }))
         }
         other => anyhow::bail!("plugin `{plugin_name}`: `web` must be a table, got {}", other.type_name()),
@@ -158,20 +388,9 @@ const DEF_FIELDS: &[&str] = &[
     "apply",
 ];
 
-/// Removed legacy fields and their replacements.
-const REMOVED_FIELDS: &[(&str, &str)] = &[
-    (
-        "optional",
-        "a service the plugin can run without stays out of `inject`: read it with `ctx:get(name)` \
-         (`mare_lib.follow` wraps that), or register into it with `ctx:inject({ name }, fn)`",
-    ),
-    ("cordis", "every plugin is native now; delete the field"),
-    ("startup", "every plugin starts before the host is handed out (there is no deferred start); delete the field"),
-];
-
-/// A removed or unknown field is ignored, and said so the way an unknown option is: on the config
+/// An unknown field is ignored, and said so the way an unknown option is: on the config
 /// warning list (`mare._warnings`: stderr in headless / RPC / ACP, an error under `--strict-config`,
-/// listed by /config and doctor). Nothing is translated: the definition loads as written.
+/// listed by /config and doctor).
 fn warn_unread_fields(lua: &Lua, table: &Table, name: &str, file: &str) -> anyhow::Result<()> {
     let mut warnings = vec![];
     for pair in table.pairs::<Value, Value>() {
@@ -181,17 +400,12 @@ fn warn_unread_fields(lua: &Lua, table: &Table, name: &str, file: &str) -> anyho
         if DEF_FIELDS.contains(&key.as_str()) {
             continue;
         }
-        warnings.push(match REMOVED_FIELDS.iter().find(|(field, _)| *field == key) {
-            Some((field, instead)) => {
-                format!("plugin `{name}` ({file}): field `{field}` was removed and is ignored; {instead}")
-            }
-            None => format!(
-                "plugin `{name}` ({file}): unknown field `{key}` is ignored{}",
-                mare_shared::layout::closest_match(&key, DEF_FIELDS)
-                    .map(|near| format!(" — did you mean `{near}`?"))
-                    .unwrap_or_default()
-            ),
-        });
+        warnings.push(format!(
+            "plugin `{name}` ({file}): unknown field `{key}` is ignored{}",
+            mare_shared::layout::closest_match(&key, DEF_FIELDS)
+                .map(|near| format!(" — did you mean `{near}`?"))
+                .unwrap_or_default()
+        ));
     }
     if warnings.is_empty() {
         return Ok(());
@@ -212,6 +426,11 @@ fn warn_unread_fields(lua: &Lua, table: &Table, name: &str, file: &str) -> anyho
 }
 
 impl Kernel {
+    /// Current monotonic plugin-definition revision counter across the process.
+    pub fn current_def_revision() -> u64 {
+        NEXT_PLUGIN_DEF_REVISION.load(Ordering::Relaxed)
+    }
+
     /// Evaluate a plugin source into a definition.
     pub fn load_def(&self, src: &PluginSource) -> anyhow::Result<PluginDef> {
         let lua = self.lua();
@@ -219,6 +438,10 @@ impl Kernel {
         let env = mare_shared::lua::isolated_env(lua)?;
         let chunk_name = src.chunk_name();
         let file = chunk_name.trim_start_matches('@');
+        let source_hash = match src.file() {
+            Some(path) => std::fs::read(&path).ok().map(|bytes| sha2::Sha256::digest(&bytes).into()),
+            None => src.code.map(|code| sha2::Sha256::digest(code).into()),
+        };
         let chunk = src
             .load_chunk(lua, env.clone())
             .map_err(|e| anyhow::anyhow!("loading plugin {} ({file}): {e}", src.name_hint))?;
@@ -242,7 +465,7 @@ impl Kernel {
         // Bind `require` directly on the plugin's isolated environment table (caller identity
         // comes from the closure's owner, never from chunk names or call-stack inspection).
         env.raw_set("require", self.make_require(&name)?)?;
-        self.parse_def_table(table, src, env, name, file)
+        self.parse_def_table(table, src, env, name, file, source_hash)
     }
 
     fn parse_def_table(
@@ -252,6 +475,7 @@ impl Kernel {
         env: Table,
         name: String,
         file: &str,
+        source_hash: Option<[u8; 32]>,
     ) -> anyhow::Result<PluginDef> {
         let lua = self.lua();
         // one declaration, no alias for the old pair
@@ -348,6 +572,8 @@ impl Kernel {
             overrides,
             replaced: None,
             replaced_provide: vec![],
+            def_revision: NEXT_PLUGIN_DEF_REVISION.fetch_add(1, Ordering::Relaxed),
+            source_hash,
         })
     }
 
@@ -376,7 +602,7 @@ impl Kernel {
         env.raw_set("require", self.make_require(&name)?)?;
         let src = PluginSource { name_hint: name.clone(), origin: Origin::User, path: None, code: None };
         let def = self
-            .parse_def_table(table, &src, env, name.clone(), "<test>")
+            .parse_def_table(table, &src, env, name.clone(), "<test>", None)
             .map_err(|e| mlua::Error::runtime(e.to_string()))?;
         self.upsert_test_def(def);
         Ok(name)
@@ -579,5 +805,78 @@ mod tests {
         };
         let err = k.load_def(&src).err().expect("essential plugin contract must be rejected regardless of origin");
         assert!(err.to_string().contains("cannot declare essential service `demo_svc`"), "{err}");
+    }
+
+    #[test]
+    fn lua_web_panels_and_build_manifest_parse_normalize_and_reject_forgery() {
+        let k = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+        let src = PluginSource {
+            name_hint: "usage-ui".into(),
+            origin: Origin::User,
+            path: None,
+            code: Some(
+                br#"return {
+                    name = "usage-ui",
+                    web = {
+                        dir = "dist",
+                        build_manifest = "web-build.json",
+                        panels = {
+                            {
+                                panel_id = "overview",
+                                title = "Session Usage",
+                                icon = "chart",
+                                slot = "sidebar",
+                                entry = "panels/overview.html",
+                                scope = "session",
+                                requires_services = {
+                                    { service = "usage", methods = { "list", "get" }, optional_methods = { "reset" } },
+                                },
+                                requires_remote_admin = false,
+                                order = 20,
+                            },
+                            {
+                                panel_id = "host_info",
+                                title = "Host Info",
+                                slot = "future_slot",
+                                entry = "panels/host.htm",
+                                scope = "host",
+                            },
+                        },
+                    },
+                    apply = function() end,
+                }"#,
+            ),
+        };
+        let def = k.load_def(&src).unwrap();
+        let web = def.web.expect("web def parsed");
+        assert_eq!(web.dir, "dist");
+        assert_eq!(web.build_manifest.as_deref(), Some("web-build.json"));
+        assert_eq!(web.panels.len(), 2);
+        assert_eq!(web.panels[0].panel_id, "overview");
+        // Methods are normalized (sorted)
+        assert_eq!(web.panels[0].requires_services[0].methods, vec!["get", "list"]);
+        assert_eq!(web.panels[0].requires_services[0].optional_methods, vec!["reset"]);
+        // Defaults on second panel
+        assert_eq!(web.panels[1].slot, "future_slot");
+        assert_eq!(web.panels[1].scope, mare_shared::web_panel::PanelScope::Host);
+        assert!(!web.panels[1].requires_remote_admin);
+        assert_eq!(web.panels[1].order, 0);
+
+        // Plugin forgery, invalid entry, wildcards, and unknown fields are rejected
+        for bad_lua in [
+            r#"return { name = "x", web = { dir = "dist", panels = { { plugin = "forged", panel_id = "a", title = "A", slot = "main", entry = "a.html" } } } }"#,
+            r#"return { name = "x", web = { dir = "dist", panels = { { panel_id = "a", title = "A", slot = "main", entry = "../a.html" } } } }"#,
+            r#"return { name = "x", web = { dir = "dist", panels = { { panel_id = "a", title = "A", slot = "main", entry = "a.html?x=1" } } } }"#,
+            r#"return { name = "x", web = { dir = "dist", panels = { { panel_id = "a", title = "A", slot = "main", entry = "a.html", requires_services = { { service = "usage", methods = { "*" } } } } } } }"#,
+            r#"return { name = "x", web = { dir = "dist", build_manifest = "../escape.json" } }"#,
+        ] {
+            let bad_src = PluginSource {
+                name_hint: "bad".into(),
+                origin: Origin::User,
+                path: None,
+                code: Some(bad_lua.as_bytes().to_vec().leak()),
+            };
+            assert!(k.load_def(&bad_src).is_err(), "expected failure for: {bad_lua}");
+        }
     }
 }

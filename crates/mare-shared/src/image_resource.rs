@@ -1,6 +1,7 @@
 //! Demand-loaded UI image bytes. This is a bounded materialization cache, never persistent
 //! storage: the registered owner resolves opaque keys through its existing storage service.
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicU64, Ordering},
@@ -71,39 +72,39 @@ fn registry() -> &'static Mutex<HashMap<u64, Weak<Resolver>>> {
 fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(Default::default)
 }
+const CACHE_MAX: NonZeroUsize = NonZeroUsize::new(CACHE_ENTRIES).unwrap();
 type CacheKey = (u64, Arc<str>);
-type CacheEntry = (CacheKey, Arc<[u8]>);
-#[derive(Default)]
 struct Cache {
     bytes: usize,
-    entries: VecDeque<CacheEntry>,
+    entries: lru::LruCache<CacheKey, Arc<[u8]>>,
+}
+impl Default for Cache {
+    fn default() -> Self {
+        Self { bytes: 0, entries: lru::LruCache::new(CACHE_MAX) }
+    }
 }
 impl Cache {
-    fn get(&mut self, id: u64, key: &str) -> Option<Arc<[u8]>> {
-        let index = self.entries.iter().position(|((scope, k), _)| *scope == id && k.as_ref() == key)?;
-        let entry = self.entries.remove(index)?;
-        let bytes = entry.1.clone();
-        self.entries.push_back(entry);
-        Some(bytes)
+    fn get(&mut self, id: u64, key: impl Into<Arc<str>>) -> Option<Arc<[u8]>> {
+        self.entries.get(&(id, key.into())).cloned()
     }
     fn insert(&mut self, id: u64, key: Arc<str>, bytes: Arc<[u8]>) {
-        if let Some(index) = self.entries.iter().position(|((scope, k), _)| *scope == id && k == &key)
-            && let Some((_, old)) = self.entries.remove(index)
-        {
+        let cache_key = (id, key);
+        if let Some(old) = self.entries.pop(&cache_key) {
             self.bytes -= old.len();
         }
-        while self.bytes + bytes.len() > CACHE_BYTES || self.entries.len() >= CACHE_ENTRIES {
-            if let Some((_, old)) = self.entries.pop_front() {
-                self.bytes -= old.len();
-            } else {
+        while self.bytes.saturating_add(bytes.len()) > CACHE_BYTES {
+            let Some((_, old)) = self.entries.pop_lru() else {
                 break;
-            }
+            };
+            self.bytes -= old.len();
         }
         self.bytes += bytes.len();
-        self.entries.push_back(((id, key), bytes));
+        if let Some((_, evicted)) = self.entries.push(cache_key, bytes) {
+            self.bytes -= evicted.len();
+        }
     }
     fn remove_scope(&mut self, id: u64) {
-        self.entries.retain(|((scope, _), _)| *scope != id);
+        self.entries.retain(|(scope, _), _| *scope != id);
         self.bytes = self.entries.iter().map(|(_, bytes)| bytes.len()).sum();
     }
 }
@@ -205,7 +206,7 @@ impl Reference {
         if self.resolver.closed() {
             return Err("image resolver closed".into());
         }
-        if let Some(bytes) = cache().lock().unwrap().get(self.resolver.id, &self.key) {
+        if let Some(bytes) = cache().lock().unwrap().get(self.resolver.id, self.key.clone()) {
             return Ok(bytes);
         }
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -288,5 +289,79 @@ mod tests {
         assert!(Reference::new(id, "x".into(), 32, 16).is_err());
         let (next, _rx) = Resolver::register();
         assert_ne!(id, next.id());
+    }
+    #[test]
+    fn get_updates_access_order_for_byte_budget_and_entry_cap_eviction() {
+        // Byte-budget eviction respects LRU promotion from `get`.
+        let mut c = Cache::default();
+        for n in 0..4u8 {
+            c.insert(1, n.to_string().into(), vec![n; MAX_IMAGE_BYTES].into());
+        }
+        assert_eq!(c.bytes, CACHE_BYTES);
+        assert_eq!(c.get(1, "0").unwrap()[0], 0);
+        c.insert(1, "4".into(), vec![4; MAX_IMAGE_BYTES].into());
+        assert_eq!(c.bytes, CACHE_BYTES);
+        assert_eq!(c.entries.len(), 4);
+        assert!(c.get(1, "0").is_some(), "recently accessed entry must stay");
+        assert!(c.get(1, "1").is_none(), "least recently used entry must be evicted");
+
+        // Entry-count cap eviction respects LRU promotion and keeps exact byte count.
+        let mut small = Cache::default();
+        for n in 0..CACHE_ENTRIES {
+            small.insert(1, n.to_string().into(), vec![n as u8; 16].into());
+        }
+        assert_eq!(small.entries.len(), CACHE_ENTRIES);
+        assert_eq!(small.bytes, CACHE_ENTRIES * 16);
+        assert!(small.get(1, "0").is_some());
+        small.insert(1, "extra".into(), vec![99; 32].into());
+        assert_eq!(small.entries.len(), CACHE_ENTRIES);
+        assert_eq!(small.bytes, (CACHE_ENTRIES - 1) * 16 + 32);
+        assert!(small.get(1, "0").is_some());
+        assert!(small.get(1, "1").is_none());
+        assert_eq!(small.get(1, "extra").unwrap().len(), 32);
+    }
+    #[test]
+    fn replacement_and_remove_scope_preserve_budget_and_other_scopes() {
+        let mut c = Cache::default();
+        c.insert(1, "a".into(), vec![1; MAX_IMAGE_BYTES].into());
+        c.insert(1, "b".into(), vec![2; MAX_IMAGE_BYTES].into());
+        c.insert(2, "a".into(), vec![3; MAX_IMAGE_BYTES].into());
+        c.insert(2, "b".into(), vec![4; MAX_IMAGE_BYTES].into());
+        assert_eq!(c.bytes, CACHE_BYTES);
+
+        // Replacing an existing entry with a smaller payload updates bytes without duplicating and promotes it to MRU.
+        c.insert(1, "a".into(), vec![9; MAX_IMAGE_BYTES / 2].into());
+        assert_eq!(c.entries.len(), 4);
+        assert_eq!(c.bytes, CACHE_BYTES - MAX_IMAGE_BYTES / 2);
+        assert_eq!(c.get(1, "a").unwrap()[0], 9);
+
+        // Replacing an existing entry with a larger payload that overflows CACHE_BYTES evicts the LRU entry.
+        c.insert(1, "b".into(), vec![8; MAX_IMAGE_BYTES / 2].into());
+        c.insert(3, "fill".into(), vec![7; MAX_IMAGE_BYTES].into());
+        assert_eq!(c.bytes, CACHE_BYTES); // (2, "a") is now LRU
+        c.insert(1, "b".into(), vec![6; MAX_IMAGE_BYTES].into());
+        assert!(c.get(2, "a").is_none(), "growing replacement must evict LRU entry to stay within CACHE_BYTES");
+        assert!(c.bytes <= CACHE_BYTES);
+        assert_eq!(c.get(1, "b").unwrap()[0], 6);
+
+        // Re-insert (2, "a") for scope-removal check below.
+        c.remove_scope(3);
+        c.insert(2, "a".into(), vec![3; MAX_IMAGE_BYTES].into());
+        // Promote (2, "b") so scope 2 order is (2, "a") LRU, (2, "b") MRU.
+        assert_eq!(c.get(2, "b").unwrap()[0], 4);
+
+        // Removing scope 1 clears only scope 1 bytes and preserves scope 2 order and payloads.
+        c.remove_scope(1);
+        assert_eq!(c.entries.len(), 2);
+        assert_eq!(c.bytes, 2 * MAX_IMAGE_BYTES);
+        assert!(c.get(1, "a").is_none());
+        assert!(c.get(1, "b").is_none());
+        // Scope 2 order is (2, "a") LRU, (2, "b") MRU; adding two more MAX_IMAGE_BYTES + one more evicts (2, "a") first.
+        c.insert(3, "x".into(), vec![5; MAX_IMAGE_BYTES].into());
+        c.insert(3, "y".into(), vec![6; MAX_IMAGE_BYTES].into());
+        c.insert(3, "z".into(), vec![7; MAX_IMAGE_BYTES].into());
+        assert!(c.get(2, "a").is_none());
+        assert_eq!(c.get(2, "b").unwrap()[0], 4);
+        assert_eq!(c.bytes, CACHE_BYTES);
     }
 }

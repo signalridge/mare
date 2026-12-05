@@ -105,22 +105,28 @@ return function(D)
 			messages
 	end
 	local function owner(turn_id)
-		local info = D.follow.session():info()
-		return { session_id = info.session_id, session_epoch = info.session_epoch, turn_id = turn_id }
+		local sess = D.follow.session()
+		local info = sess and sess:info() or nil
+		local sess_owner = sess and sess.identity and sess:identity() or nil
+		return {
+			session_id = info and info.session_id or nil,
+			session_epoch = info and info.session_epoch or nil,
+			owner = sess_owner,
+			turn_id = turn_id,
+		}
 	end
 	local function project_content(value)
-		if type(value) == "table" then
-			return mare.projection.project(array_copy(value))
-		elseif type(value) == "string" then
-			return mare.projection.project(value)
-		end
-		return mare.json.array()
+		return D.persist.project_content(value)
 	end
 	local function try_commit(q, messages, cancel, expected, operation, sess_override)
-		expected.cancel = cancel
+		local commit_opts = {
+			owner = expected and expected.owner or nil,
+			turn_id = expected and expected.turn_id or nil,
+			cancel = cancel,
+		}
 		local sess = sess_override or D.follow.session()
 		local result, err, c3, c4, c5, c6 =
-			sess:commit({ version = 1, inbox = q, messages = messages, operation = operation }, expected)
+			sess:commit({ version = 1, inbox = q, messages = messages, operation = operation }, commit_opts)
 		if not result then
 			local err_code = c3 or c5 or "persist_failed"
 			local commit_phase = c4 or c6 or "pre_commit"
@@ -171,6 +177,7 @@ return function(D)
 			for _, entry in ipairs(q[lane] or {}) do
 				out[#out + 1] = {
 					input_id = entry.input_id,
+					client_id = entry.client_id,
 					lane = lane,
 					text = entry.text,
 				}
@@ -233,6 +240,7 @@ return function(D)
 				and {
 					session_id = expected_owner.session_id,
 					session_epoch = expected_owner.session_epoch,
+					owner = expected_owner.owner,
 					turn_id = turn_id,
 				}
 			or owner(turn_id)
@@ -350,7 +358,7 @@ return function(D)
 		return nil
 	end
 
-	local function build_user(text, images, content, source, peer_message, notification)
+	local function build_user(text, images, content, source, peer_message, notification, image_markers)
 		local msg
 		if type(content) == "table" and #content > 0 then
 			msg = {
@@ -364,9 +372,27 @@ return function(D)
 				table.insert(msg.content, img)
 			end
 		end
+		local safe_markers
+		if type(image_markers) == "table" and #image_markers > 0 then
+			local marker_text = type(text) == "string" and text or ""
+			if marker_text == "" and type(content) == "table" then
+				local parts = {}
+				for _, b in ipairs(content) do
+					if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
+						parts[#parts + 1] = b.text
+					end
+				end
+				marker_text = table.concat(parts, "\n")
+			end
+			local _, reconciled = require("mare_lib").project_text_and_markers(marker_text, image_markers, array_copy)
+			safe_markers = reconciled
+		end
 		-- the host's control fields are attached after the content is projected: they are its
 		-- classification, not user data a registered value may rewrite
-		msg = mare.projection.project(msg)
+		msg = D.persist.project_message(msg)
+		if safe_markers and #safe_markers > 0 then
+			msg.image_markers = safe_markers
+		end
 		if type(source) == "string" and source ~= "" then
 			msg.source = source
 		end
@@ -383,13 +409,15 @@ return function(D)
 	local function build_queued(e)
 		local msg
 		if type(e.custom_message) == "table" then
-			msg = mare.projection.project(copy(e.custom_message))
+			msg = D.persist.project_message(copy(e.custom_message))
 			msg.timestamp = mare.task.now()
 		else
-			msg = build_user(e.text, e.images, e.content, e.source, e.peer_message)
+			msg = build_user(e.text, e.images, e.content, e.source, e.peer_message, nil, e.image_markers)
 		end
-		msg._input_id = e.input_id
 		msg.input_id = e.input_id
+		if type(e.client_id) == "string" and e.client_id ~= "" then
+			msg.client_id = e.client_id
+		end
 		if e.input_attempt_id ~= nil then
 			msg.input_attempt_id = e.input_attempt_id
 		end
@@ -401,12 +429,20 @@ return function(D)
 
 	--- one user message carrying notifications (not user input: no input/transform)
 	local function note_message(notes)
-		local texts, ids = {}, {}
+		local texts, ids, visible = {}, {}, {}
 		for i, note in ipairs(notes) do
 			texts[i], ids[i] = note.text, note.note_id
+			if note.display ~= false then
+				visible[#visible + 1] = note.text
+			end
 		end
 		local msg = text_msg("user", table.concat(texts, "\n\n"))
 		msg.notification = true
+		if #visible == 0 then
+			msg.display = false
+		elseif #visible < #notes then
+			msg.display_text = table.concat(visible, "\n\n")
+		end
 		trusted_notifications[msg] = ids
 		return msg
 	end
@@ -414,8 +450,14 @@ return function(D)
 	--- Queue a notification for the model's next request. It is part of the inbox, so it is
 	--- committed with the session and survives exit, crash and resume until delivered.
 	--- `in_memory` (a session switch is replacing the inbox) keeps it out of any commit.
-	local function notify_enqueue(text, in_memory)
-		local note = { note_id = mare.crypto.random_hex(16), text = mare.projection.project(text) }
+	local function notify_enqueue(text, in_memory, display)
+		local note = {
+			note_id = mare.crypto.random_hex(16),
+			text = mare.projection.project(text),
+		}
+		if display == false then
+			note.display = false
+		end
 		local ok, err = true, nil
 		if not in_memory then
 			ok, err = pcall(mutate, function(q)
@@ -478,10 +520,10 @@ return function(D)
 	local function project_entry_fields(text, images, image_markers, content, custom_message)
 		local safe_text, safe_markers = require("mare_lib").project_text_and_markers(text, image_markers, array_copy)
 		return safe_text,
-			array_copy(images and mare.projection.project(images)),
+			array_copy(images and D.persist.project_content(images)),
 			safe_markers,
-			array_copy(content and mare.projection.project(content)),
-			custom_message and mare.projection.project(copy(custom_message)) or nil
+			array_copy(content and D.persist.project_content(content)),
+			custom_message and D.persist.project_message(copy(custom_message)) or nil
 	end
 
 	--- steer(text, opts?) / follow_up(text, opts?) — opts.images: image blocks
@@ -499,6 +541,7 @@ return function(D)
 		end
 		return {
 			input_id = mare.crypto.random_hex(16),
+			client_id = (opts and type(opts.client_id) == "string" and opts.client_id ~= "") and opts.client_id or nil,
 			revision = 1,
 			text = safe_text,
 			images = safe_images,
@@ -543,7 +586,7 @@ return function(D)
 			turn_id = params.turn_id or A.turn_id,
 			cancel = params.cancel,
 			session = session_identity(),
-			content = mare.projection.project(copy(vote_content)),
+			content = D.persist.project_content(copy(vote_content)),
 			input_context = projected_ctx,
 			source = params.source,
 			delivery = params.delivery,
@@ -609,10 +652,20 @@ return function(D)
 				-- exact post-transform content that will be committed.
 				local candidate
 				if type(item.custom_message) == "table" then
-					candidate = mare.projection.project(copy(item.custom_message))
+					candidate = D.persist.project_message(copy(item.custom_message))
 					candidate.timestamp = mare.task.now()
 				else
-					candidate = copy(build_user(item.text, item.images, item.content, item.source, item.peer_message))
+					candidate = copy(
+						build_user(
+							item.text,
+							item.images,
+							item.content,
+							item.source,
+							item.peer_message,
+							nil,
+							item.image_markers
+						)
+					)
 				end
 				candidate.content = project_content(candidate.content)
 				rec.voted_content_json = mare.json.encode(candidate.content)
@@ -649,8 +702,10 @@ return function(D)
 					break
 				end
 				candidate.input_attempt_id = attempt_id
-				candidate._input_id = item.input_id
 				candidate.input_id = item.input_id
+				if item.client_id ~= nil then
+					candidate.client_id = item.client_id
+				end
 				candidate.turn_id = A.turn_id
 				if item.input_context ~= nil then
 					candidate.input_context = mare.projection.project(copy(item.input_context))

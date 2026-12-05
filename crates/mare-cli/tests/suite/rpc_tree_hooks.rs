@@ -43,7 +43,7 @@ fn remote_hooks_attach_to_asynchronous_events_only() {
     rpc.shutdown_and_wait();
 }
 
-// The same distinction between delegation and a result is tested by reference implementation remote-event protocol.
+// Distinguishes between task delegation and a final result in remote-event propagation.
 #[test]
 fn request_build_requires_an_explicit_waterfall_reply() {
     for (answer, valid) in [(json!({"next": true}), true), (json!({}), false)] {

@@ -197,37 +197,36 @@ async fn shutdown_drains_spawned_coroutine_close_before_releasing_its_scope() {
             let entered = std::cell::RefCell::new(Some(entered));
             mare.set(
                 "_entered",
-                k.lua()
-                    .create_function(move |_, ()| {
-                        entered.borrow_mut().take().unwrap().send(()).unwrap();
-                        Ok(())
-                    })
-                    .unwrap(),
+                mare_shared::lua::reg::test_sync_fn(k.lua(), move |_, ()| {
+                    entered.borrow_mut().take().unwrap().send(()).unwrap();
+                    Ok(())
+                })
+                .unwrap(),
             )
             .unwrap();
             let observed = closed.clone();
             let restored = marker.clone();
             mare.set(
                 "_closed",
-                k.lua()
-                    .create_function(move |lua, ()| {
-                        let current = mare_shared::exec_ctx::current(lua);
-                        assert_eq!(current.is_some(), inherited, "close must retain its execution context");
-                        if let Some(current) = current {
-                            assert_eq!(current.get::<String>("scope_marker")?, "owned-close-scope");
-                        }
-                        std::fs::create_dir_all(&restored).map_err(mlua::Error::external)?;
-                        observed.store(true, Ordering::Release);
-                        Ok(())
-                    })
-                    .unwrap(),
+                mare_shared::lua::reg::test_sync_fn(k.lua(), move |lua, ()| {
+                    let current = mare_shared::exec_ctx::current(lua);
+                    assert_eq!(current.is_some(), inherited, "close must retain its execution context");
+                    if let Some(current) = current {
+                        assert_eq!(current.get::<String>("scope_marker")?, "owned-close-scope");
+                    }
+                    std::fs::create_dir_all(&restored).map_err(mlua::Error::external)?;
+                    observed.store(true, Ordering::Release);
+                    Ok(())
+                })
+                .unwrap(),
             )
             .unwrap();
             mare.set(
                 "_park",
-                k.lua()
-                    .create_async_function(|_, ()| async { std::future::pending::<mlua::Result<()>>().await })
-                    .unwrap(),
+                mare_shared::lua::reg::test_async_fn(k.lua(), |_, ()| async {
+                    std::future::pending::<mlua::Result<()>>().await
+                })
+                .unwrap(),
             )
             .unwrap();
             let def = k

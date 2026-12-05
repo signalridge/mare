@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// Ref: Codex `core/tests/suite/models_cache_auth.rs:109` & `model-provider/src/models_originator_tests.rs:191`
-/// (cache isolated per auth account/source + stale in-flight refresh discarded on generation bump).
+/// Cache isolated per auth account/source + stale in-flight refresh discarded on generation bump.
 #[tokio::test]
 async fn catalog_cache_isolates_auth_scopes_and_rejects_stale_refresh_generation() {
     local(async {
@@ -551,8 +550,7 @@ return m ~= nil and m.listed == true
     })
     .await
 }
-/// Ref: Codex `codex-rs/model-provider/src/models_endpoint_tests.rs:516` (catalog URL query params).
-/// Self-authored: OpenAI OAuth `catalog_target` must include effective
+/// OpenAI OAuth `catalog_target` must include effective catalog URL query params.
 /// `provider/request` headers, query parameters, and their dynamically resolved env values
 /// (without storing raw secrets in plaintext) so changing them invalidates the cache.
 #[tokio::test]
@@ -671,9 +669,7 @@ return (m_a1 ~= nil and m_a1.listed == true),
     })
     .await
 }
-/// Ref: reference implementation (rescoping on credential switch);
-/// Codex/Kimi Code 无跨进程 A→B→A 切回同类测试.
-/// Self-authored: `refresh_models` must bind the catalog scope to the exact
+/// `refresh_models` must bind the catalog scope to the exact
 /// OAuth credential and request snapshot used to fetch `/codex/models`, so an external
 /// A -> B -> A credential switch across processes without a local `refresh_gen` bump cannot
 /// publish or cache B's models under A's scope.
@@ -1084,8 +1080,7 @@ return type(r.vllm) == "number" and m ~= nil and m.listed == true
     .await
 }
 
-/// Custom compat credentials use the same 401 invalidation as built-in providers.
-/// Ref: Codex `model-provider/src/auth_tests.rs:357` (refresh after unauthorized response).
+/// Custom compat credentials use the same 401 invalidation/refresh as built-in providers.
 #[tokio::test]
 async fn custom_compat_cmd_credential_refreshes_after_401() {
     local(async {

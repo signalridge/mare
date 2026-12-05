@@ -73,9 +73,10 @@ return function(D)
 			copy[key] = value
 		end
 		copy.tools = tools
-		-- constrained once: its tool calls are bound to exactly these declarations, so every
-		-- attempt of this request sends them as they are (llm/stream.lua)
-		copy._tools_constrained = true
+		-- Track constrained request tables in module-local weak state so private flags never leak onto `req`.
+		if D.constrained_requests then
+			D.constrained_requests[copy] = true
+		end
 		return copy
 	end
 end

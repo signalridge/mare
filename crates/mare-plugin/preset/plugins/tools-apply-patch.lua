@@ -62,6 +62,7 @@ return {
 				name = "apply_patch",
 				order = 150,
 				text = DESCRIPTION,
+				---@param model mare.Model
 				when = function(model)
 					return tools:edit_mode(model) == "apply_patch"
 				end,
@@ -89,22 +90,136 @@ return {
 					"- Wrap commands, paths and identifiers in backticks; reference files as `path:line`.",
 					"- Don't dump large files you wrote; summarize what changed and suggest next steps (tests, build) when relevant.",
 				}, "\n"),
+				---@param model mare.Model?
 				when = function(model)
 					if not model then
 						return false
 					end
-					if model.gpt_rules ~= nil then
-						return model.gpt_rules == true
+					local raw = model --[[@as table]]
+					if raw.gpt_rules ~= nil then
+						return raw.gpt_rules == true
 					end
 					local llm = root_ctx:get("llm")
 					return llm ~= nil and llm:model_default(model, "gpt_rules") == true
 				end,
 			})
 		end)
+		-- Parent directory (lexical spelling, both separators) and last name of a path.
+		local function parent_and_name(path)
+			local ok, resolved = pcall(mare.fs.resolve_path, path)
+			local abs = ok and type(resolved) == "table" and resolved.logical or path
+			local dir, sep, name = abs:match("^(.*)([/\\])([^/\\]+)$")
+			if not dir or not name then
+				return nil, nil
+			end
+			if dir == "" then
+				dir = sep
+			elseif dir:match("^%a:$") then
+				dir = dir .. sep
+			end
+			return dir, name
+		end
+
+		-- Is `name` an entry of `dir`, spelled exactly like that? true | false | nil (the
+		-- directory could not be read, so the spelling cannot be confirmed)
+		local function lists_name(dir, name)
+			if not dir or not name then
+				return nil
+			end
+			local listed, entries = pcall(mare.fs.list, dir, { strict = true })
+			if not listed or type(entries) ~= "table" then
+				return nil
+			end
+			for _, e in ipairs(entries) do
+				if e.name == name then
+					return true
+				end
+			end
+			return false
+		end
+
+		-- A move whose two names resolve to one directory entry on a case-insensitive volume
+		-- (macOS, Windows, casefold mounts). `identity` is the volume's own answer to "same file
+		-- however the name is spelled" (a case-insensitive open of the destination reaches the
+		-- source entry), and the listing gives the spelling the volume stores, so no case folding
+		-- (ASCII or otherwise) happens here. Returns true (alias), false (not an alias) or
+		-- nil, error when the two names reach one file but the entries cannot be told apart:
+		-- falling back to write-and-remove could then delete the file. Updating in place and
+		-- renaming handles case-only renames while keeping symlinks on the write-and-remove path.
+		local function case_only_move(from, to)
+			local a, b = mare.fs.resolve(from), mare.fs.resolve(to)
+			if a == b then
+				return false
+			end
+			local dir_a, name_a = parent_and_name(a)
+			local dir_b, name_b = parent_and_name(b)
+			if not dir_a or not dir_b or name_a == name_b then
+				return false
+			end
+			-- the destination name must reach the source file; a file of its own, or no file at
+			-- all (a case-sensitive volume), is not a case alias
+			local id = mare.fs.identity(a)
+			if not id or mare.fs.identity(b) ~= id or mare.fs.identity(dir_a) ~= mare.fs.identity(dir_b) then
+				return false
+			end
+			-- the two names reach one file: only the directory entries tell an alias from two
+			-- entries. Read the resolved parent (a project directory may itself be a symlink,
+			-- which a no-follow open of the spelling would refuse).
+			local real
+			local okr, rerr = pcall(function()
+				real = mare.fs.realpath(dir_a)
+			end)
+			local listed, entries, lerr = false, nil, nil
+			if okr then
+				listed, entries, lerr = pcall(mare.fs.list, real, { no_follow = true, strict = true })
+			end
+			if not listed or type(entries) ~= "table" then
+				return nil,
+					("apply_patch %s: cannot tell whether %s is the same directory entry (%s)"):format(
+						from,
+						to,
+						tostring(rerr or lerr)
+					)
+			end
+			local stored, dst_is_entry = nil, false
+			for _, e in ipairs(entries) do
+				if e.name == name_b then
+					dst_is_entry = true
+				elseif e.name == name_a then
+					-- the source entry itself must be a regular file: a symlink is a different
+					-- entry and must keep the write-and-remove path, or it would be renamed onto
+					-- the file it points at
+					if e.kind ~= "file" then
+						return false
+					end
+					stored = e.name
+				end
+			end
+			if not stored then
+				-- the source was spelled in another case: find the entry the volume stores
+				for _, e in ipairs(entries) do
+					if mare.fs.identity(real .. "/" .. e.name) == id then
+						if e.kind ~= "file" or (stored and stored ~= e.name) then
+							return false
+						end
+						stored = e.name
+					end
+				end
+			end
+			if not stored then
+				return nil, ("apply_patch %s: cannot find the entry that %s names"):format(from, to)
+			end
+			-- the destination spelling must not be an entry of its own (a separate file or a
+			-- symlink that names the same file is not the source entry)
+			return not dst_is_entry and stored ~= name_b
+		end
+
 		tools:register("apply_patch", {
 			access = function(a)
 				local paths, err = mare.text.patch_paths(a.input)
-				assert(paths, err)
+				if not paths then
+					error(err or "invalid patch input", 0)
+				end
 				local out = {}
 				local function add(path, op)
 					out[#out + 1] = { kind = "file", op = op, path = path, recursive = false }
@@ -158,61 +273,70 @@ return {
 				if type(a) ~= "table" or type(a.input) ~= "string" or a.input == "" then
 					return nil
 				end
+				local project = mare.projection and mare.projection.project or function(s)
+					return s
+				end
 				local policy = mare.proc
 					and mare.proc.sandbox
 					and mare.proc.sandbox.current
 					and mare.proc.sandbox.current()
-				local policies = policy and { policy } or nil
-				local parsed = mare.text.patch_paths(a.input, { resolve = true })
-				if type(parsed) == "table" then
-					local readable = true
-					for _, item in ipairs(parsed) do
-						local check_path = item.path
-						if item.kind ~= "add" then
-							local st = mare.fs.stat(check_path, { policies = policies })
-							if not st or st.kind ~= "file" then
-								readable = false
-								break
-							end
+				local edit_max = (
+					mare.config
+					and mare.config.plugins
+					and mare.config.plugins.tools
+					and mare.config.plugins.tools.edit_max_bytes
+				) or (10 * 1024 * 1024)
+				local ok, sim = pcall(mare.text.apply_patch, a.input, {
+					dry_run = true,
+					max_bytes = edit_max,
+					preview_policies = policy and { policy } or nil,
+				})
+				if ok and type(sim) == "table" and type(sim.changes) == "table" and #sim.changes > 0 then
+					local out = {}
+					for _, ch in ipairs(sim.changes) do
+						local target = ch.move_to or ch.path
+						local display_path = mare.fs.relative(target)
+						if ch.kind == "delete" then
+							out[#out + 1] = ui.Line({ ui.Span("Delete " .. display_path):hl("MareToolName") })
+							out[#out + 1] = ui.Diff({
+								old = project(ch.old or ""),
+								new = "",
+								path = display_path,
+								full_path = target,
+							})
+						elseif ch.move_to and ch.move_to ~= ch.path then
+							local src_display = mare.fs.relative(ch.path)
+							out[#out + 1] = ui.Line({
+								ui.Span("Move " .. src_display .. " → " .. display_path):hl("MareToolName"),
+							})
+							out[#out + 1] = ui.Diff({
+								old = project(ch.old or ""),
+								new = project(ch.new or ""),
+								path = display_path,
+								full_path = target,
+							})
+						elseif ch.kind == "add" then
+							out[#out + 1] = ui.Line({ ui.Span("Add " .. display_path):hl("MareToolName") })
+							out[#out + 1] = ui.Diff({
+								old = project(ch.old or ""),
+								new = project(ch.new or ""),
+								path = display_path,
+								full_path = target,
+								is_new = ch.old == nil or nil,
+							})
+						else
+							out[#out + 1] = ui.Line({ ui.Span("Update " .. display_path):hl("MareToolName") })
+							out[#out + 1] = ui.Diff({
+								old = project(ch.old or ""),
+								new = project(ch.new or ""),
+								path = display_path,
+								full_path = target,
+							})
 						end
 					end
-					if readable then
-						local ok, sim = pcall(mare.text.apply_patch, a.input, { dry_run = true })
-						if ok and type(sim) == "table" and type(sim.changes) == "table" and #sim.changes > 0 then
-							local out = {}
-							for _, ch in ipairs(sim.changes) do
-								local target = ch.move_to or ch.path
-								local display_path = mare.fs.relative(target)
-								local project = mare.projection and mare.projection.project
-									or function(s)
-										return s
-									end
-								if ch.kind == "delete" then
-									out[#out + 1] = ui.Line({ ui.Span("Delete " .. display_path):hl("MareMuted") })
-								else
-									if ch.move_to and ch.move_to ~= ch.path then
-										local src_display = mare.fs.relative(ch.path)
-										out[#out + 1] = ui.Line({
-											ui.Span("Move " .. src_display .. " → " .. display_path):hl("MareMuted"),
-										})
-									end
-									out[#out + 1] = ui.Diff({
-										old = project(ch.old or ""),
-										new = project(ch.new or ""),
-										path = display_path,
-										full_path = target,
-										is_new = ch.kind == "add" or nil,
-									})
-								end
-							end
-							if #out > 0 then
-								return ui.Lines(out)
-							end
-						end
+					if #out > 0 then
+						return ui.Lines(out)
 					end
-				end
-				local project = mare.projection and mare.projection.project or function(s)
-					return s
 				end
 				return ui.Code(project(a.input), "diff")
 			end,
@@ -223,8 +347,10 @@ return {
 				-- errored and the file changed — re-read) / skipped (after the stop). Mutations of
 				-- the same file are queued.
 				local function rejected(err)
+					local lib = require("mare_lib")
+					local clean = type(lib.clean_error) == "function" and lib.clean_error(err) or tostring(err)
 					return {
-						content = "Patch rejected before any change: " .. tostring(err) .. "\nNo files were modified.",
+						content = "Patch rejected before any change: " .. clean .. "\nNo files were modified.",
 						is_error = true,
 					}
 				end
@@ -262,7 +388,7 @@ return {
 					end
 					-- simulate again under the lock: the plan is computed from what is on disk now,
 					-- not from before another edit of these files finished
-					local res, err = mare.text.apply_patch(a.input, { dry_run = true })
+					local res, err = mare.text.apply_patch(a.input, { dry_run = true, max_bytes = edit_max })
 					if not res then
 						return rejected(err)
 					end
@@ -323,7 +449,7 @@ return {
 								table.concat(refusals, "\n- ")
 							),
 							is_error = true,
-							error_code = "fs_guard",
+							error_code = tools:result_codes().FS_GUARD,
 						}
 					end
 
@@ -366,19 +492,88 @@ return {
 						elseif ch.move_to then
 							-- the moved file keeps its mode (an executable script stays executable)
 							local st = mare.fs.stat(ch.path)
-							ok, werr = tools:fs_commit(
-								ch.move_to,
-								ch.new or "",
-								dest,
-								"apply_patch",
-								{ mode = st and st.mode or nil }
-							)
-							-- the source goes unless it names the destination's own directory entry
-							-- (`a` → `./a`, or a case-only rename on a case-insensitive file system);
-							-- a hard link to the destination is a different entry and does go
-							if ok and mare.fs.realpath(ch.path) ~= mare.fs.realpath(ch.move_to) then
-								ok, werr = pcall(mare.fs.remove, ch.path)
-								tools:observe(ch.path)
+							local alias, aerr = case_only_move(ch.path, ch.move_to)
+							if alias == nil then
+								-- the two names reach one file but not the entries: write-and-remove
+								-- could delete it, so refuse rather than guess
+								ok, werr = nil, aerr
+							elseif alias then
+								-- a case-only move on a case-insensitive volume names one directory
+								-- entry: writing the destination would only rewrite that entry and
+								-- keep its spelling. Write where it is, then rename the entry.
+								ok, werr = tools:fs_commit(
+									ch.path,
+									ch.new or "",
+									cur,
+									"apply_patch",
+									{ mode = st and st.mode or nil }
+								)
+								if ok then
+									ok, werr = pcall(mare.fs.rename, ch.path, ch.move_to)
+								end
+								if ok then
+									-- the volume must now show the requested spelling, and a
+									-- directory that cannot be read cannot confirm it: neither
+									-- reports a move
+									local dir, name = parent_and_name(mare.fs.resolve(ch.move_to))
+									local moved = lists_name(dir, name)
+									if moved == nil then
+										ok, werr =
+											nil,
+											("apply_patch %s: cannot verify the directory entry %s"):format(
+												ch.path,
+												tostring(name or ch.move_to)
+											)
+									elseif not moved then
+										-- POSIX rename onto the same entry (an ext4 casefold
+										-- directory) reports success and keeps the spelling: move
+										-- through a free name in the same directory, and put the
+										-- entry back under its old name when the second rename fails
+										local tmp
+										for _ = 1, 4 do
+											tmp = dir and (dir .. "/.mare-case-" .. mare.crypto.random_hex(8))
+											if tmp and not mare.fs.exists(tmp) then
+												break
+											end
+											tmp = nil
+										end
+										ok, werr = tmp and pcall(mare.fs.rename, ch.path, tmp)
+										if ok then
+											ok, werr = pcall(mare.fs.rename, tmp, ch.move_to)
+											if not ok then
+												pcall(mare.fs.rename, tmp, ch.path)
+											end
+										else
+											ok, werr = nil, werr or "no free temporary name"
+										end
+										if ok and lists_name(dir, name) ~= true then
+											ok, werr =
+												nil,
+												("apply_patch %s: the directory entry is still not %s"):format(
+													ch.path,
+													tostring(name or ch.move_to)
+												)
+										end
+									end
+									if ok then
+										tools:observe(ch.path)
+									end
+								end
+							else
+								ok, werr = tools:fs_commit(
+									ch.move_to,
+									ch.new or "",
+									dest,
+									"apply_patch",
+									{ mode = st and st.mode or nil }
+								)
+								-- the source goes unless it names the destination's own directory
+								-- entry (`a` → `./a`); a hard link to the destination is a different
+								-- entry and does go
+								if ok and mare.fs.realpath(ch.path) ~= mare.fs.realpath(ch.move_to) then
+									ok, werr = pcall(mare.fs.remove, ch.path)
+									tools:observe(ch.path)
+								end
 							end
 						else
 							ok, werr = tools:fs_commit(ch.path, ch.new or "", cur, "apply_patch")
@@ -456,7 +651,7 @@ return {
 					local details = { version = 2, changes = stored, outcomes = outcomes, exact = exact }
 					if not stop then
 						return {
-							content = "Success. Updated the following files:\n" .. res.summary,
+							content = res.summary,
 							details = details,
 							changes = live_changes,
 						}

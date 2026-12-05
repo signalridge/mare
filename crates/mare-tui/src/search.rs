@@ -4,7 +4,7 @@
 //! Matching is a case-insensitive substring match (smart case: an uppercase letter in the query
 //! makes it case-sensitive), like list searches.
 
-use crate::style::{Line, Span, Style};
+use crate::style::{Line, Style, highlight_byte_ranges};
 
 fn needle(query: &str) -> (String, bool) {
     let sensitive = query.chars().any(char::is_uppercase);
@@ -24,51 +24,70 @@ pub fn find(lines: &[Line], query: &str) -> Vec<usize> {
     lines.iter().enumerate().filter(|(_, l)| hay(&l.plain(), sensitive).contains(&q)).map(|(i, _)| i).collect()
 }
 
+fn push_merged_range(ranges: &mut Vec<std::ops::Range<usize>>, start: usize, end: usize) {
+    if start >= end {
+        return;
+    }
+    if let Some(last) = ranges.last_mut()
+        && start <= last.end
+    {
+        last.end = last.end.max(end);
+    } else {
+        ranges.push(start..end);
+    }
+}
+
+/// Map `query` matches in `plain` (respecting smart-case and Unicode case expansions) to
+/// sorted, non-overlapping UTF-8 byte ranges in `plain`.
+fn match_byte_ranges(plain: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let (q, sensitive) = needle(query);
+    if q.is_empty() || plain.is_empty() {
+        return Vec::new();
+    }
+    if sensitive {
+        return plain.match_indices(&q).map(|(s, m)| s..s + m.len()).collect();
+    }
+    let lower = plain.to_lowercase();
+    let mut orig_start = Vec::with_capacity(lower.len());
+    let mut orig_end = Vec::with_capacity(lower.len());
+    let mut lc_chars = lower.chars();
+    let mut ok = true;
+    for (s, ch) in plain.char_indices() {
+        let e = s + ch.len_utf8();
+        let n_lc = ch.to_lowercase().count();
+        for _ in 0..n_lc {
+            let Some(lc_ch) = lc_chars.next() else {
+                ok = false;
+                break;
+            };
+            let len = lc_ch.len_utf8();
+            orig_start.extend(std::iter::repeat_n(s, len));
+            orig_end.extend(std::iter::repeat_n(e, len));
+        }
+        if !ok {
+            break;
+        }
+    }
+    if !ok || lc_chars.next().is_some() || orig_start.len() != lower.len() {
+        return plain.match_indices(&q).map(|(s, m)| s..s + m.len()).collect();
+    }
+    let mut ranges = Vec::new();
+    for (m_start, m) in lower.match_indices(&q) {
+        let m_last = m_start + m.len() - 1;
+        if let (Some(&s), Some(&e)) = (orig_start.get(m_start), orig_end.get(m_last)) {
+            push_merged_range(&mut ranges, s, e);
+        }
+    }
+    ranges
+}
+
 /// `line` with every occurrence of `query` restyled with `hl` (other styling kept).
 pub fn highlight(line: &Line, query: &str, hl: Style) -> Line {
     if query.is_empty() {
         return line.clone();
     }
-    let (q, sensitive) = needle(query);
-    // character ranges of the matches in the plain text (lowercasing can change byte lengths,
-    // so work on chars)
-    let plain: Vec<char> = line.plain().chars().collect();
-    let hay_chars: Vec<char> = hay(&plain.iter().collect::<String>(), sensitive).chars().collect();
-    let qc: Vec<char> = q.chars().collect();
-    if hay_chars.len() != plain.len() || qc.is_empty() {
-        return line.clone(); // case mapping changed the length: leave the line as is
-    }
-    let mut hit = vec![false; plain.len()];
-    let mut i = 0;
-    while i + qc.len() <= hay_chars.len() {
-        if hay_chars[i..i + qc.len()] == qc[..] {
-            hit[i..i + qc.len()].iter_mut().for_each(|h| *h = true);
-            i += qc.len();
-        } else {
-            i += 1;
-        }
-    }
-    let mut out = Line::new(vec![]);
-    out.fill_bg = line.fill_bg;
-    out.raw = line.raw.clone();
-    let mut ci = 0;
-    for span in &line.spans {
-        let mut cur = String::new();
-        let mut cur_hit = false;
-        for ch in span.text.chars() {
-            let h = hit.get(ci).copied().unwrap_or(false);
-            if h != cur_hit && !cur.is_empty() {
-                out.push(Span::styled(std::mem::take(&mut cur), if cur_hit { hl } else { span.style }));
-            }
-            cur_hit = h;
-            cur.push(ch);
-            ci += 1;
-        }
-        if !cur.is_empty() {
-            out.push(Span::styled(cur, if cur_hit { hl } else { span.style }));
-        }
-    }
-    out
+    let ranges = match_byte_ranges(&line.plain(), query);
+    highlight_byte_ranges(line, &ranges, hl)
 }
 
 /// Next match at or after `from` (wrapping), or the previous one before `from` when `back`.
@@ -87,6 +106,7 @@ pub fn step(matches: &[usize], from: usize, back: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::Span;
 
     #[test]
     fn finds_lines_smart_case_and_highlights_keeping_styles() {
@@ -123,5 +143,29 @@ mod tests {
         assert_eq!(step(&m, 10, true), Some(3));
         assert_eq!(step(&m, 3, true), Some(20), "wraps to the last");
         assert_eq!(step(&[], 0, false), None);
+    }
+
+    #[test]
+    fn repro_323_highlight_across_unicode_case_expansion() {
+        let bold = Style::new().bold();
+        let line = Line::new(vec![Span::raw("İstanbul "), Span::styled("needle", bold), Span::raw(" Needle")]);
+        assert_eq!(find(std::slice::from_ref(&line), "needle"), vec![0]);
+        assert_eq!(find(std::slice::from_ref(&line), "Needle"), vec![0]);
+        let hl = Style::new().reverse();
+
+        // Lowercase query highlights both matches even with 'İ' expanding on lowercasing.
+        let out_lower = highlight(&line, "needle", hl);
+        let hl_lower: Vec<&str> = out_lower.spans.iter().filter(|s| s.style == hl).map(|s| s.text.as_str()).collect();
+        assert_eq!(hl_lower, vec!["needle", "Needle"], "got {:?}", out_lower.spans);
+
+        // Exact-case query retains smart-case behavior and keeps unmatched styles intact.
+        let out_exact = highlight(&line, "Needle", hl);
+        let styled_exact: Vec<(&str, Style)> = out_exact.spans.iter().map(|s| (s.text.as_str(), s.style)).collect();
+        assert_eq!(styled_exact, [("İstanbul ", Style::new()), ("needle", bold), (" ", Style::new()), ("Needle", hl)]);
+
+        // Matching the expanded character itself maps back cleanly to the original 'İ' span.
+        let out_i = highlight(&line, "i\u{0307}stanbul", hl);
+        let hl_i: Vec<&str> = out_i.spans.iter().filter(|s| s.style == hl).map(|s| s.text.as_str()).collect();
+        assert_eq!(hl_i, vec!["İstanbul"], "got {:?}", out_i.spans);
     }
 }

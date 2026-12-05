@@ -389,6 +389,87 @@ jobs:
           junit_src="target/nextest/gate/junit.xml"
           if [[ -f "$junit_src" ]]; then
             cp "$junit_src" "$art_dir/junit.xml"
+          else
+            if [[ "$ACCEPT_OUTCOME" == "skipped" || "$ACCEPT_OUTCOME" == "cancelled" ]]; then
+              {
+                echo "status=not_started"
+                echo "os=${MATRIX_OS}"
+                echo "sha=${CANDIDATE_SHA}"
+                echo "tree=${CANDIDATE_TREE}"
+                echo "run=${GITHUB_RUN_ID}"
+                echo "attempt=${GITHUB_RUN_ATTEMPT}"
+                echo "accept_outcome=${ACCEPT_OUTCOME}"
+              } > "$art_dir/acceptance-not-started.txt"
+            fi
+            py=""
+            if command -v python3 >/dev/null 2>&1; then
+              py=python3
+            elif command -v python >/dev/null 2>&1; then
+              py=python
+            fi
+            if [[ -n "$py" ]]; then
+              VERDICT="$verdict" OUT_JUNIT="$art_dir/junit.xml" "$py" - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          outcome = os.environ["ACCEPT_OUTCOME"]
+          matrix_os = os.environ["MATRIX_OS"]
+          verdict = os.environ["VERDICT"]
+          is_skipped = outcome in ("skipped", "cancelled")
+
+          suites = ET.Element(
+              "testsuites",
+              {
+                  "name": "release-candidate",
+                  "tests": "1",
+                  "failures": "0" if is_skipped else "1",
+                  "errors": "0",
+                  "skipped": "1" if is_skipped else "0",
+              },
+          )
+          suite = ET.SubElement(
+              suites,
+              "testsuite",
+              {
+                  "name": f"release-acceptance-{matrix_os}",
+                  "tests": "1",
+                  "failures": "0" if is_skipped else "1",
+                  "errors": "0",
+                  "skipped": "1" if is_skipped else "0",
+              },
+          )
+          case = ET.SubElement(suite, "testcase", {"classname": "release-candidate", "name": matrix_os})
+          if is_skipped:
+              ET.SubElement(case, "skipped", {"message": f"{verdict} ({outcome})"})
+          else:
+              ET.SubElement(case, "failure", {"message": f"{verdict} ({outcome})"})
+          ET.ElementTree(suites).write(os.environ["OUT_JUNIT"], encoding="utf-8", xml_declaration=True)
+          PY
+            else
+              if [[ "$ACCEPT_OUTCOME" == "skipped" || "$ACCEPT_OUTCOME" == "cancelled" ]]; then
+                cat > "$art_dir/junit.xml" <<XML
+          <?xml version="1.0" encoding="utf-8"?>
+          <testsuites name="release-candidate" tests="1" failures="0" errors="0" skipped="1">
+            <testsuite name="release-acceptance-${MATRIX_OS}" tests="1" failures="0" errors="0" skipped="1">
+              <testcase classname="release-candidate" name="${MATRIX_OS}">
+                <skipped message="acceptance not started (${ACCEPT_OUTCOME})" />
+              </testcase>
+            </testsuite>
+          </testsuites>
+          XML
+              else
+                cat > "$art_dir/junit.xml" <<XML
+          <?xml version="1.0" encoding="utf-8"?>
+          <testsuites name="release-candidate" tests="1" failures="1" errors="0" skipped="0">
+            <testsuite name="release-acceptance-${MATRIX_OS}" tests="1" failures="1" errors="0" skipped="0">
+              <testcase classname="release-candidate" name="${MATRIX_OS}">
+                <failure message="acceptance failed before junit output (${ACCEPT_OUTCOME})" />
+              </testcase>
+            </testsuite>
+          </testsuites>
+          XML
+              fi
+            fi
           fi
 
           while IFS= read -r line; do

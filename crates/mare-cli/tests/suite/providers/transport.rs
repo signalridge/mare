@@ -141,7 +141,7 @@ async fn ws_server() -> (u16, Arc<std::sync::Mutex<WsSeen>>) {
     (port, seen)
 }
 
-/// Responses over one WebSocket (Codex responses_websocket.rs): `response.create`
+/// Responses over one WebSocket: `response.create`
 /// frames with the Responses body, the beta header on the handshake, the connection reused by
 /// the next turn instead of a new handshake.
 #[tokio::test]
@@ -174,8 +174,7 @@ async fn openai_websocket_transport_reuses_one_connection_across_turns() {
     .await
 }
 
-/// A WebSocket belongs to the credential it was opened with (provider corpus; Codex
-/// core/tests/suite/client_websockets.rs:1103, pi openai-codex-stream.test.ts:1520): after the
+/// A WebSocket belongs to the credential it was opened with: after the
 /// API key changes, the next turn opens a new handshake carrying the new authorization, and the
 /// connection opened with the old key gets no further `response.create` frame — a turn must
 /// never run under another account's connection.
@@ -214,8 +213,7 @@ async fn openai_websocket_opens_a_new_connection_when_the_credential_changes() {
 
 /// PROV-EOF regression: an in-stream `error` event without `status`/`status_code` must still
 /// invalidate and close the cached WebSocket connection; otherwise trailing frames left on the
-/// open socket would be consumed by the next turn (Codex responses_error_tests.rs:112,
-/// client_websockets.rs:2599).
+/// open socket would be consumed by the next turn.
 #[tokio::test]
 async fn openai_websocket_in_stream_error_without_status_closes_connection_before_next_turn() {
     use futures_util::{SinkExt, StreamExt};
@@ -643,7 +641,7 @@ async fn provider_requests_and_model_discovery_block_cross_origin_redirects() {
     .await
 }
 
-/// Ref: Codex `oauth` token + revoke redirect blocking.
+/// Verifies OAuth token and revoke endpoints block cross-origin redirects.
 
 #[tokio::test]
 async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {
@@ -1857,6 +1855,542 @@ async fn openai_websocket_recovers_after_transient_connect_failure_and_cooldown(
 
         ws_srv.abort();
         ws_srv2.abort();
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #306: a real half-open pooled Responses WebSocket (TCP silently blackholed while idle,
+/// no FIN/RST) must be detected by a bounded liveness check well before `stream_idle_timeout_ms`
+/// and routed through reconnection / HTTP fallback, while a healthy slow response continues.
+#[tokio::test]
+async fn openai_websocket_idle_liveness_evicts_half_open_and_preserves_slow_healthy() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    local(async {
+        // Real backend WS server: responds to every Ping with Pong (via tungstenite's poll_next)
+        // and optionally delays response events by `response_delay_ms` to test healthy slow turns.
+        let backend_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_port = backend_listener.local_addr().unwrap().port();
+        let backend_conns = Arc::new(AtomicUsize::new(0));
+        let backend_turns = Arc::new(AtomicUsize::new(0));
+        let response_delay_ms = Arc::new(AtomicU64::new(0));
+        let bc = backend_conns.clone();
+        let bt = backend_turns.clone();
+        let delay = response_delay_ms.clone();
+        let events: Vec<String> = fixture("openai-responses.sse")
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: ").map(str::to_string))
+            .collect();
+        let backend_srv = tokio::spawn(async move {
+            while let Ok((sock, _)) = backend_listener.accept().await {
+                let bc = bc.clone();
+                let bt = bt.clone();
+                let delay = delay.clone();
+                let events = events.clone();
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await else { return };
+                    bc.fetch_add(1, Ordering::SeqCst);
+                    while let Some(Ok(msg)) = ws.next().await {
+                        let Message::Text(_) = msg else { continue };
+                        bt.fetch_add(1, Ordering::SeqCst);
+                        let ms = delay.load(Ordering::SeqCst);
+                        if ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                        }
+                        for e in &events {
+                            if ws.send(Message::Text(e.clone().into())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        // TCP proxy between client and backend WS server: can silently blackhole an established
+        // TCP connection (simulating NAT/firewall silent drop — no FIN, no RST) or reject new WS
+        // upgrades with HTTP 503 while still forwarding HTTP requests to MockServer.
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let blackhole_current = Arc::new(tokio::sync::Notify::new());
+        let blackholed_ack = Arc::new(tokio::sync::Notify::new());
+        let reject_ws_upgrades = Arc::new(AtomicBool::new(false));
+        let http_server = MockServer::start().await;
+        http_server.route("/openai/responses", vec![Resp::sse(fixture("openai-responses.sse"))]);
+        let http_port = url::Url::parse(&http_server.base).unwrap().port().unwrap();
+        let bh_notify = blackhole_current.clone();
+        let bh_ack = blackholed_ack.clone();
+        let reject_ws = reject_ws_upgrades.clone();
+        let held_half_open = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let held_srv = held_half_open.clone();
+        let proxy_srv = tokio::spawn(async move {
+            while let Ok((mut client, _)) = proxy_listener.accept().await {
+                let bh = bh_notify.clone();
+                let bh_ack = bh_ack.clone();
+                let reject_ws = reject_ws.clone();
+                let held_srv = held_srv.clone();
+                tokio::spawn(async move {
+                    // Read full HTTP request headers before inspecting Upgrade header.
+                    let mut first = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    loop {
+                        let Ok(n) = client.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        first.extend_from_slice(&chunk[..n]);
+                        if first.windows(4).any(|w| w == b"\r\n\r\n") || first.len() >= 65536 {
+                            break;
+                        }
+                    }
+                    let req_head = String::from_utf8_lossy(&first).to_ascii_lowercase();
+                    let is_ws = req_head.contains("upgrade: websocket");
+                    if is_ws && reject_ws.load(Ordering::SeqCst) {
+                        let _ = client
+                            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    let target_port = if is_ws { backend_port } else { http_port };
+                    let Ok(mut upstream) = tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await else {
+                        return;
+                    };
+                    if upstream.write_all(&first).await.is_err() {
+                        return;
+                    }
+                    if !is_ws {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                        return;
+                    }
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => {}
+                        _ = bh.notified() => {
+                            // Drop upstream cleanly, keep client TCP socket alive without reading
+                            // or writing — a genuine half-open TCP connection (no FIN/RST).
+                            drop(upstream);
+                            held_srv.lock().await.push(client);
+                            bh_ack.notify_one();
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut env = TestEnv::new().await;
+        let h = provider_host(
+            &mut env,
+            &http_server,
+            json!({ "plugins": {
+                "llm": { "stream_idle_timeout_ms": 3000, "retries": 0 },
+                "provider-openai": {
+                    "base_url": format!("http://127.0.0.1:{proxy_port}/openai"),
+                    "transport": "websocket"
+                }
+            } }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            local ws_wire = require("provider-openai.wire")
+            ws_wire.WS_HEALTHCHECK_IDLE_MS = 10
+            ws_wire.WS_HEALTHCHECK_TIMEOUT_MS = 200
+            "#,
+        )
+        .await;
+
+        // Turn 1: establishes pooled WS connection #1.
+        let t1 = openai_call(&h).await.unwrap();
+        assert!(!t1["content"].as_array().unwrap().is_empty(), "{t1}");
+        assert_eq!(backend_conns.load(Ordering::SeqCst), 1);
+
+        // Silently break the pooled TCP connection (half-open) while idle.
+        blackhole_current.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2), blackholed_ack.notified())
+            .await
+            .expect("proxy acknowledged half-open socket");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // Turn 2: bounded liveness check must evict the half-open socket well before 3000ms
+        // and reconnect cleanly through the existing reconnection path.
+        let started = std::time::Instant::now();
+        let t2 = openai_call(&h).await;
+        let elapsed = started.elapsed();
+        assert!(
+            t2.is_ok(),
+            "half-open pooled WS must be evicted and reconnected instead of failing after full idle timeout: {t2:?} (elapsed={elapsed:?})"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "half-open pooled WS waited too long ({elapsed:?} vs stream_idle_timeout_ms=3000ms)"
+        );
+        assert_eq!(backend_conns.load(Ordering::SeqCst), 2, "must have opened a fresh WS connection");
+
+        // Turn 3: healthy slow response (server answers Ping promptly, then delays 450ms > 200ms
+        // healthcheck timeout before emitting response events) must continue on the SAME pooled socket.
+        response_delay_ms.store(450, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let t3 = openai_call(&h).await.expect("healthy slow response must continue on reused pooled WS");
+        assert!(!t3["content"].as_array().unwrap().is_empty(), "{t3}");
+        assert_eq!(backend_conns.load(Ordering::SeqCst), 2, "healthy slow turn must reuse pooled socket without reconnecting");
+        response_delay_ms.store(0, Ordering::SeqCst);
+
+        // Turn 4: half-open pooled socket + WS upgrade rejected -> falls back to HTTP.
+        blackhole_current.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2), blackholed_ack.notified())
+            .await
+            .expect("proxy acknowledged half-open socket");
+        reject_ws_upgrades.store(true, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let started = std::time::Instant::now();
+        let t4 = openai_call(&h).await.expect("failed reconnect after half-open eviction must fall back to HTTP");
+        assert!(!t4["content"].as_array().unwrap().is_empty(), "{t4}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500), "fallback must happen promptly");
+        assert_eq!(http_server.count("/openai/responses"), 1, "turn 4 must have fallen back to HTTP");
+
+        proxy_srv.abort();
+        backend_srv.abort();
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#693): OpenAI Responses WebSocket transport cancels a stalled WebSocket connect
+/// handshake promptly when the request cancellation token fires, without waiting for
+/// `websocket_connect_timeout_ms` or falling back to HTTP.
+#[tokio::test]
+async fn openai_websocket_stalled_connect_aborts_promptly_on_cancel() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    local(async {
+        let mut env = TestEnv::new().await;
+        let http_server = MockServer::start().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let acc_c = accepted.clone();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    res = listener.accept() => {
+                        let Ok((tcp, _)) = res else { break };
+                        acc_c.fetch_add(1, Ordering::SeqCst);
+                        held.push(tcp);
+                    }
+                }
+            }
+        });
+        let h = provider_host(
+            &mut env,
+            &http_server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "provider-openai": {
+                        "base_url": format!("http://127.0.0.1:{port}/openai"),
+                        "transport": "websocket",
+                        "websocket_connect_timeout_ms": 5000,
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            STREAM_DONE = false
+            STREAM_RES = nil
+            CANCEL_TOK = mare.task.token()
+            mare.task.spawn(function()
+                local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+                local ok, res = pcall(LLM.stream, LLM, {
+                    model = m,
+                    system = "S",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                    cancel = CANCEL_TOK,
+                }, function() end)
+                STREAM_RES = { ok = ok, res = res }
+                STREAM_DONE = true
+            end)
+            "#,
+        )
+        .await;
+        wait_until(5, "stalled WS listener accepted connection", || {
+            let a = accepted.clone();
+            async move { a.load(Ordering::SeqCst) >= 1 }
+        })
+        .await;
+        let started = std::time::Instant::now();
+        exec(&h, "CANCEL_TOK:cancel()").await;
+        wait_until(5, "stalled WS stream finished as aborted", || {
+            let hc = h.clone();
+            async move { eval::<bool>(&hc, "return STREAM_DONE == true").await }
+        })
+        .await;
+        let elapsed = started.elapsed();
+        let (ok_flag, stop_reason): (bool, String) = eval(
+            &h,
+            "return STREAM_RES.ok == true, tostring(type(STREAM_RES.res) == 'table' and STREAM_RES.res.stop_reason or '')",
+        )
+        .await;
+        assert!(ok_flag, "cancelled stream should return terminal table cleanly");
+        assert_eq!(stop_reason, "aborted");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "stalled WS connect must abort promptly on cancel, elapsed={elapsed:?}"
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "cancelled WS dial must open only the initial stalled connection (no HTTP fallback or retry)"
+        );
+        let _ = stop_tx.send(());
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), srv).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#693): retiring the OpenAI WebSocket pool via `llm/logout` aborts an active
+/// stalled WebSocket connect handshake immediately without releasing the handshake or falling
+/// back to HTTP.
+#[tokio::test]
+async fn openai_websocket_stalled_connect_aborts_promptly_on_scope_retire() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    local(async {
+        let mut env = TestEnv::new().await;
+        let http_server = MockServer::start().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let acc_c = accepted.clone();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let srv = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    res = listener.accept() => {
+                        let Ok((tcp, _)) = res else { break };
+                        acc_c.fetch_add(1, Ordering::SeqCst);
+                        held.push(tcp);
+                    }
+                }
+            }
+        });
+        let h = provider_host(
+            &mut env,
+            &http_server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "provider-openai": {
+                        "base_url": format!("http://127.0.0.1:{port}/openai"),
+                        "transport": "websocket",
+                        "websocket_connect_timeout_ms": 5000,
+                    }
+                }
+            }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            STREAM_DONE = false
+            STREAM_RES = nil
+            mare.task.spawn(function()
+                local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+                local ok, res = pcall(LLM.stream, LLM, {
+                    model = m,
+                    session_id = "sess-retire-stalled",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                    no_fallback = true,
+                }, function() end)
+                STREAM_RES = { ok = ok, res = res }
+                STREAM_DONE = true
+            end)
+            "#,
+        )
+        .await;
+        wait_until(5, "stalled WS listener accepted connection", || {
+            let a = accepted.clone();
+            async move { a.load(Ordering::SeqCst) >= 1 }
+        })
+        .await;
+        let started = std::time::Instant::now();
+        exec(&h, r#"C.cordis:get("bus"):emit("llm/logout", { provider = "openai" })"#).await;
+        wait_until(5, "stalled WS stream retired as aborted", || {
+            let hc = h.clone();
+            async move { eval::<bool>(&hc, "return STREAM_DONE == true").await }
+        })
+        .await;
+        let elapsed = started.elapsed();
+        let (ok_flag, stop_reason): (bool, String) = eval(
+            &h,
+            "return STREAM_RES.ok == true, tostring(type(STREAM_RES.res) == 'table' and STREAM_RES.res.stop_reason or '')",
+        )
+        .await;
+        assert!(ok_flag, "scope-retired WS dial must return terminal table cleanly");
+        assert_eq!(stop_reason, "aborted");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "stalled WS connect must abort promptly on scope retire without releasing handshake, elapsed={elapsed:?}"
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "scope-retired WS dial must never retry or open an HTTP fallback connection"
+        );
+        let _ = stop_tx.send(());
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), srv).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#724): stream frames must not be decoded multiple times across `is_progress` /
+/// WebSocket `next_event` / non-SSE `body` and the wire parser.
+#[tokio::test]
+async fn provider_stream_frames_are_decoded_once_per_frame() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        let anth_sse = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        );
+        let google_json = json!([
+            {"candidates":[{"content":{"role":"model","parts":[{"text":"hel"}]}}]},
+            {"candidates":[{"content":{"role":"model","parts":[{"text":"lo"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}
+        ])
+        .to_string();
+        let compat_json = json!({
+            "id": "chatcmpl-single",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1}
+        })
+        .to_string();
+
+        // WebSocket server for OpenAI Responses
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = listener.local_addr().unwrap().port();
+        let ws_srv = tokio::spawn(async move {
+            use futures_util::{SinkExt, StreamExt};
+            use tokio_tungstenite::tungstenite::Message;
+            if let Ok((tcp, _)) = listener.accept().await
+                && let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await
+                && let Some(Ok(Message::Text(_))) = ws.next().await
+            {
+                let frames = [
+                    json!({"type":"response.created","response":{"id":"r1","status":"in_progress"}}),
+                    json!({"type":"response.output_item.added","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","content":[]}}),
+                    json!({"type":"response.output_text.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"ws-hi"}),
+                    json!({"type":"response.output_item.done","output_index":0,"item":{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"ws-hi","annotations":[]}]}}),
+                    json!({"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}),
+                ];
+                for f in frames {
+                    let _ = ws.send(Message::Text(f.to_string().into())).await;
+                }
+            }
+        });
+
+        server.route("/anthropic", vec![Resp::sse(anth_sse), Resp::sse(anth_sse)]);
+        server.route("/google", vec![Resp::status(200, &google_json)]);
+        server.route("/compat", vec![Resp::status(200, &compat_json)]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "retries": 0 },
+                    "provider-openai": {
+                        "base_url": format!("http://127.0.0.1:{ws_port}/openai"),
+                        "transport": "websocket",
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let counts_json: String = eval(
+            &h,
+            r#"
+            local decode_count, encode_strict_count, decode_lossless_count = 0, 0, 0
+            local orig_decode = mare.json.decode
+            local orig_encode_strict = mare.json.encode_strict
+            local orig_decode_lossless = mare.json.decode_lossless
+            mare.json.decode = function(s)
+                decode_count = decode_count + 1
+                return orig_decode(s)
+            end
+            mare.json.encode_strict = function(v)
+                encode_strict_count = encode_strict_count + 1
+                return orig_encode_strict(v)
+            end
+            mare.json.decode_lossless = function(s)
+                decode_lossless_count = decode_lossless_count + 1
+                return orig_decode_lossless(s)
+            end
+            local function run(ref)
+                decode_count, encode_strict_count, decode_lossless_count = 0, 0, 0
+                local m = assert(LLM:resolve(ref))
+                local msg = LLM:stream({
+                    model = m,
+                    system = "S",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                }, function() end)
+                assert(msg.stop_reason == "stop", ref .. ": " .. tostring(msg.error))
+                return { dec = decode_count, enc = encode_strict_count, dec_l = decode_lossless_count, text = LLM:text_of(msg) }
+            end
+            -- Warm up Anthropic catalog load so stream frame decode count is isolated.
+            run("anthropic/claude-sonnet-5-5")
+            local res = {
+                anthropic = run("anthropic/claude-sonnet-5-5"),
+                openai_ws = run("openai/gpt-6.1-terra"),
+                google_body = run("google/gemini-2.5-pro"),
+                compat_body = run("compat/chat-model"),
+            }
+            mare.json.decode = orig_decode
+            mare.json.encode_strict = orig_encode_strict
+            mare.json.decode_lossless = orig_decode_lossless
+            return mare.json.encode(res)
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&counts_json).unwrap();
+        // Anthropic: 6 SSE frames -> 6 decode calls (not 12).
+        assert_eq!(v["anthropic"]["dec"], 6, "anthropic must decode once per SSE frame: {v}");
+        assert_eq!(v["anthropic"]["text"], "hi");
+        // OpenAI WS: 5 WS frames -> 5 decode calls (not 10).
+        assert_eq!(v["openai_ws"]["dec"], 5, "openai WS must decode once per frame: {v}");
+        assert_eq!(v["openai_ws"]["text"], "ws-hi");
+        // Google non-SSE JSON body: 1 decode (0 encode_strict, 0 decode_lossless) across 2 chunks.
+        assert_eq!(v["google_body"]["dec"], 1, "google body must decode once: {v}");
+        assert_eq!(v["google_body"]["enc"], 0, "google body must not re-encode chunks: {v}");
+        assert_eq!(v["google_body"]["dec_l"], 0, "google normal array body must not call decode_lossless: {v}");
+        assert_eq!(v["google_body"]["text"], "hello");
+        // OpenAI-compat non-SSE JSON body: 1 decode (not 2).
+        assert_eq!(v["compat_body"]["dec"], 1, "compat body must decode once: {v}");
+        assert_eq!(v["compat_body"]["text"], "ok");
+
+        ws_srv.abort();
         h.shutdown().await;
     })
     .await

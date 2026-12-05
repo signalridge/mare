@@ -8,6 +8,7 @@ local M = {}
 --- begin an atomic session identity switch: reserve target `session_id` (if given) and revoke session-only trust before publish; `handle:commit(session_id)` automatically marks any active session export call as committed
 ---@param opts? {session_id?: string}
 ---@return mare.host.SessionSwitchHandle
+---@async
 function M:begin_session_switch(opts) end
 
 --- return the opaque caller identifier of the running request
@@ -48,10 +49,12 @@ function M:provides(name) end
 --- reload plugin `name`, or all plugins
 ---@param name? string
 ---@return string[]
+---@async
 function M:reload(name) end
 
 --- wait until no reload is running
 ---@return table<string, any>
+---@async
 function M:reload_barrier() end
 
 --- the running (or latest) reload's generation: one more per plugin reload and per config row update

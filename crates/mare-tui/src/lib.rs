@@ -24,6 +24,9 @@ pub mod term;
 pub fn hooks() -> mare_shared::ui::UiHooks {
     mare_shared::ui::UiHooks {
         render: |node, width, theme| render::render_node(node, width, theme, 0),
+        render_with_expand_key: |node, width, theme, expand_key| {
+            render::render_node_with_expand_key(node, width, theme, 0, expand_key)
+        },
         normalize_key: keys::normalize_key,
         osc52: out::osc52,
     }
@@ -42,4 +45,6 @@ pub mod term_input;
 pub mod termcaps;
 pub mod termdetect;
 pub mod tty;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod win_input;
 pub mod winprobe;

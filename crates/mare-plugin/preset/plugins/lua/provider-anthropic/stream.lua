@@ -2,6 +2,7 @@
 -- in llm.send; compatibility callbacks preserve existing wire behavior.
 return function(D)
 	local cfg, M = D.cfg, D.M
+	local lib = require("mare_lib")
 
 	local function encode(req, endpoint)
 		local cfg = endpoint.wire_config
@@ -248,7 +249,7 @@ return function(D)
 		if type(data) ~= "string" or data == "" then
 			return false
 		end
-		local d = mare.json.decode(data)
+		local d = lib.decode_event_data(ev, data)
 		if type(d) ~= "table" then
 			return true
 		end

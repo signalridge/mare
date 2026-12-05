@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use mare_shared::lua::reg;
 use mlua::{Lua, Table};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
@@ -296,47 +297,38 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     // list() -> { {name, pid, cwd, socket, mode, status, started_at_ms, plugins?}, ... } (dead sessions
     // pruned; `plugins` = what plugins published, absent in older entries)
-    t.set(
-        "list",
-        lua.create_function(|lua, ()| {
-            crate::exec_ctx::refuse_deny_read(lua, "mare.peers.list")?;
-            mare_shared::lua::json_to_lua(lua, &Value::Array(list()))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.peers", "list", |lua, ()| {
+        crate::exec_ctx::refuse_deny_read(lua, "mare.peers.list")?;
+        mare_shared::lua::json_to_lua(lua, &Value::Array(list()))
+    })?;
     // self() -> this session's entry, or nil when it isn't registered as a peer
-    t.set(
-        "self",
-        lua.create_function(|lua, ()| match self_entry() {
-            Some(v) => mare_shared::lua::json_to_lua(lua, &v),
-            None => Ok(mlua::Value::Nil),
-        })?,
-    )?;
-    t.set("dir", lua.create_function(|_, ()| Ok(dir().to_string_lossy().into_owned()))?)?;
+    reg::set_sync_fn(lua, &t, "mare.peers", "self", |lua, ()| match self_entry() {
+        Some(v) => mare_shared::lua::json_to_lua(lua, &v),
+        None => Ok(mlua::Value::Nil),
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.peers", "dir", |_, ()| Ok(dir().to_string_lossy().into_owned()))?;
     // publish(namespace, fields|nil): this process's `plugins.<namespace>` (replaced whole; nil
     // removes it). Written with the next registry rewrite (throttled); kept but unwritten while
     // the session isn't registered.
-    t.set(
-        "publish",
-        lua.create_function(|lua, (ns, fields): (String, Option<Table>)| {
-            if !valid_namespace(&ns) {
-                return Err(mlua::Error::runtime(format!(
-                    "mare.peers.publish: namespace {ns:?} must be lowercase letters, digits, `.`, `_`, `-`"
-                )));
-            }
-            let fields = match fields {
-                None => None,
-                Some(t) => match mare_shared::lua::lua_to_json(lua, mlua::Value::Table(t))? {
-                    Value::Object(m) => Some(m),
-                    Value::Array(a) if a.is_empty() => Some(Map::new()),
-                    _ => {
-                        return Err(mlua::Error::runtime("mare.peers.publish: fields must be a table of named fields"));
-                    }
-                },
-            };
-            publish(lua, &ns, fields);
-            Ok(())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.peers", "publish", |lua, (ns, fields): (String, Option<Table>)| {
+        if !valid_namespace(&ns) {
+            return Err(mlua::Error::runtime(format!(
+                "mare.peers.publish: namespace {ns:?} must be lowercase letters, digits, `.`, `_`, `-`"
+            )));
+        }
+        let fields = match fields {
+            None => None,
+            Some(t) => match mare_shared::lua::lua_to_json(lua, mlua::Value::Table(t))? {
+                Value::Object(m) => Some(m),
+                Value::Array(a) if a.is_empty() => Some(Map::new()),
+                _ => {
+                    return Err(mlua::Error::runtime("mare.peers.publish: fields must be a table of named fields"));
+                }
+            },
+        };
+        publish(lua, &ns, fields);
+        Ok(())
+    })?;
     crate::peer_client::install(lua, &t)?;
     mare.set("peers", t)?;
     Ok(())

@@ -1,5 +1,10 @@
+---@param tok? (fun(): mare.Token)|mare.Token
+---@return mare.Token|nil
 local function resolve_token(tok)
-	return type(tok) == "function" and tok() or tok
+	if type(tok) == "function" then
+		return tok()
+	end
+	return tok
 end
 -- Asynchronous script cells. Results are consumed once, with an output cursor per cell.
 return function(ctx, run)
@@ -67,6 +72,7 @@ return function(ctx, run)
 		end
 		return result
 	end
+	---@param options? { terminate?: boolean, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token }
 	local function wait(cell_id, options, owner)
 		options = options or {}
 		local cell = cells[cell_key(owner, cell_id)]
@@ -104,6 +110,7 @@ return function(ctx, run)
 		end
 		return snapshot(cell, options)
 	end
+	---@param options? { cell_id?: string, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token, wait_cancel?: (fun(): mare.Token)|mare.Token, timeout_ms?: integer|boolean, state_owner?: string, output_channel?: { close: fun() }, [any]: any }
 	local function start(code, options, caller)
 		options = table.copy(options or {})
 		options.yield_time_ms = integer(options.yield_time_ms, 10000, 600000)
@@ -158,8 +165,13 @@ return function(ctx, run)
 			notified = false,
 		}
 		cells[key] = cell
-		options.cell_id = cell_id
-		options.cancel = token
+		---@type table
+		local run_opts = {}
+		for k, v in pairs(options) do
+			run_opts[k] = v
+		end
+		run_opts.cell_id = cell_id
+		run_opts.cancel = token
 		local channel, channel_error
 		if lib.callable(ctx.tools.output_channel) then
 			channel, channel_error = ctx.tools:output_channel()
@@ -167,14 +179,14 @@ return function(ctx, run)
 			channel_error = "active_output_unavailable"
 		end
 		cell.output_channel = channel
-		options.output_channel = channel
-		options.on_output = function(block)
+		run_opts.output_channel = channel
+		run_opts.on_output = function(block)
 			cell.items[#cell.items + 1] = table.copy(block)
 		end
-		options.on_yield = function()
+		run_opts.on_yield = function()
 			cell.notified = true
 		end
-		options.on_notify = function(block)
+		run_opts.on_notify = function(block)
 			if not channel then
 				error("notify unavailable: " .. tostring(channel_error), 0)
 			end
@@ -192,7 +204,7 @@ return function(ctx, run)
 			end
 		end
 		cell.task = ctx:spawn(function()
-			local ok, result = pcall(run, nil, caller, code, options)
+			local ok, result = pcall(run, nil, caller, code, run_opts)
 			if not ok then
 				result = { output = "", is_error = true, error = tostring(result), cancelled = token:is_cancelled() }
 			end
@@ -215,9 +227,12 @@ return function(ctx, run)
 				cell.items[#cell.items + 1] = { type = "text", text = result.error }
 			end
 		end)
-		local waiting = table.copy(options)
-		waiting.cancel = wait_cancel or caller_cancel
-		local result = wait(cell_id, waiting, owner)
+		local result = wait(cell_id, {
+			terminate = false,
+			yield_time_ms = options.yield_time_ms,
+			max_output_tokens = options.max_output_tokens,
+			cancel = wait_cancel or caller_cancel,
+		}, owner)
 		initial_done = not (wait_cancel and wait_cancel:is_cancelled())
 		return result
 	end

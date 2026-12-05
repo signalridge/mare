@@ -62,4 +62,48 @@ describe("mare_lib", function()
 			expect.eq(out, "hello")
 		end)
 	end)
+
+	describe("clean_error", function()
+		it("strips runtime error, stack traceback, and Lua file:line prefixes", function()
+			expect.eq(lib.clean_error(nil), "")
+			expect.eq(
+				lib.clean_error(
+					'runtime error: runtime error: [string "preset/plugins/foo.lua"]:42: File not found: x\nstack traceback:\n\t[C]: in ?'
+				),
+				"File not found: x"
+			)
+			expect.eq(lib.clean_error("...ins/lua/web/tools.lua:83: assertion failed!"), "assertion failed!")
+			expect.eq(
+				lib.clean_error("C:\\repo\\tools\\file_tools.lua:169: File not found: a.txt"),
+				"File not found: a.txt"
+			)
+			expect.eq(lib.clean_error("core/require:12: module 'nope' not found"), "module 'nope' not found")
+			expect.eq(
+				lib.clean_error({
+					code = "denied",
+					message = "runtime error: builtin/subagent.lua:10: blocked\nstack traceback:\n\tx",
+				}),
+				"blocked"
+			)
+			expect.eq(
+				lib.clean_error(
+					mare.error("invalid_result", "runtime error: preset/foo.lua:1: bad\nstack traceback:\n\tx")
+				),
+				"invalid_result: bad"
+			)
+			expect.eq(
+				lib.clean_error("test:15: runtime error: preset/plugins/fake.lua:42: leaf exploded"),
+				"leaf exploded"
+			)
+		end)
+
+		it("preserves non-Lua host:port and source file:line messages", function()
+			expect.eq(lib.clean_error("localhost:11434: connection refused"), "localhost:11434: connection refused")
+			expect.eq(
+				lib.clean_error("http://127.0.0.1:1234/v1/models: timeout"),
+				"http://127.0.0.1:1234/v1/models: timeout"
+			)
+			expect.eq(lib.clean_error("src/main.rs:42: expected `;`"), "src/main.rs:42: expected `;`")
+		end)
+	end)
 end)

@@ -13,6 +13,12 @@ on:
       - ".github/workflows/docs.yml"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      run_gen_docs:
+        description: "Build mare-cli and run scripts/gen_docs.py --check"
+        required: false
+        default: true
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -28,10 +34,16 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-rust
+        if: format('{0}', inputs.run_gen_docs) != 'false'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: format('{0}', inputs.run_gen_docs) != 'false'
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - name: Build mare (the generated pages read its --help and command registry)
+        if: format('{0}', inputs.run_gen_docs) != 'false'
         run: cargo build -p mare-cli
       - name: Load pinned CI tool versions
+        if: format('{0}', inputs.run_gen_docs) != 'false'
         id: tools
         shell: bash
         run: |
@@ -39,9 +51,11 @@ jobs:
           lua_ver="$(jq -er '.lua | strings' .github/ci-tools.json)"
           echo "lua=${lua_ver}" >> "$GITHUB_OUTPUT"
       - uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13.1.0
+        if: format('{0}', inputs.run_gen_docs) != 'false'
         with:
           luaVersion: ${{ steps.tools.outputs.lua }}
       - name: Generated reference pages are up to date
+        if: format('{0}', inputs.run_gen_docs) != 'false'
         run: python3 scripts/gen_docs.py --mare "$GITHUB_WORKSPACE/target/debug/mare" --check
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -53,6 +67,7 @@ jobs:
         run: |
           npm ci
           npm run build
+          npm run check:budget
       - name: Upload built site artifact for Pages deploy
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

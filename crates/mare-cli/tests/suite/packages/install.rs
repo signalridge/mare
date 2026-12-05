@@ -586,8 +586,6 @@ fn concurrent_pkg_processes_serialize_and_merge_lockfile() {
 
 /// (:509-515): real `mare plugin list | restore | clean` CLI subcommands and corrupt-lock
 /// isolation (non-zero exit, neither lockfile nor checkouts modified).
-/// Ref: Codex `codex-rs/cli/src/plugin_cmd_tests.rs:55` (preserving errors at CLI boundary);
-/// reference implementation.
 #[test]
 fn plugin_cli_loads_only_trusted_project_configuration() {
     let home = tempfile::tempdir().unwrap();

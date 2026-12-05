@@ -152,12 +152,7 @@ return function(D)
 		return ps_cfg
 	end
 	local function ps_command(ps, cmd)
-		local args = {}
-		for k, v in ipairs(ps.args) do
-			args[k] = v
-		end
-		args[#args + 1] = cmd
-		return ps.path, args
+		return D.shell_env.script_command(ps, cmd)
 	end
 	if ps_cfg then
 		local function ps_def(has_jobs)

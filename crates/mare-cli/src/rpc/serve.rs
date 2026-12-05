@@ -8,10 +8,11 @@ pub async fn run_manager(rpc: Rc<RpcRuntime>) -> Result<i32> {
     // with --peer the stdio session is also reachable over its socket
     // SIGTERM / SIGHUP and SIGINT (Ctrl+C in the host's terminal) all stop the running turn and
     // shut down normally, so plugins still see app/shutdown (headless does the same, headless.rs)
-    let stop = async {
+    let mut sigint = crate::signals::Interrupts::listen(true);
+    let stop = async move {
         tokio::select! {
             _ = crate::signals::terminate() => {}
-            _ = tokio::signal::ctrl_c() => {}
+            _ = sigint.recv() => {}
         }
     };
     let stdout = tokio::fs::File::from_std(crate::clone_protocol_stdout()?);
@@ -260,6 +261,7 @@ pub(crate) async fn serve_with_io<R>(
         explicit_sessions: RefCell::new(std::collections::HashSet::new()),
         suppressed_subscriptions: RefCell::new(std::collections::HashSet::new()),
         deferred_subscriptions: RefCell::new(HashMap::new()),
+        pending_registration_notes: RefCell::new(HashMap::new()),
         subscriptions: RefCell::new(HashMap::new()),
         tracking_failures: RefCell::new(HashMap::new()),
         sub_wake: Arc::new(tokio::sync::Notify::new()),
@@ -276,8 +278,18 @@ pub(crate) async fn serve_with_io<R>(
         inflight: Cell::new(0),
         inflight_notify: tokio::sync::Notify::new(),
         principal,
+        owns_process_lifecycle,
+        transport_dropped: Cell::new(false),
+        approvals_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+        ui_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+        replaced_hosts: RefCell::new(std::collections::HashSet::new()),
+        answerer_activation_inflight: Cell::new(0),
         remote_transport,
         peer_pid,
+        #[cfg(test)]
+        test_flush_barrier: RefCell::new(None),
+        #[cfg(test)]
+        test_disconnect_barrier: RefCell::new(None),
     });
     rpc.connections.borrow_mut().insert(conn.id, Rc::downgrade(&conn));
     for rt in rpc.active_sessions() {
@@ -459,10 +471,26 @@ pub(crate) async fn serve_with_io<R>(
             // request: handled concurrently so callbacks can be answered meanwhile
             (Some(method), Some(id)) => {
                 if conn.shutdown_requested.get() && method != methods::SHUTDOWN {
+                    log_rpc_reject(
+                        &conn,
+                        &id,
+                        &method,
+                        &params,
+                        "invalid_request",
+                        "rpc request rejected during shutdown",
+                    );
                     conn.send(&Message::error(Some(id), proto::ErrorCode::InvalidRequest, "server is shutting down"));
                     continue;
                 }
                 if conn.inflight.get() >= MAX_INFLIGHT {
+                    log_rpc_reject(
+                        &conn,
+                        &id,
+                        &method,
+                        &params,
+                        "overloaded",
+                        "rpc request rejected: server overloaded",
+                    );
                     conn.send(&Message::rpc_error(
                         Some(id),
                         proto::RpcError::coded(
@@ -473,6 +501,14 @@ pub(crate) async fn serve_with_io<R>(
                     continue;
                 }
                 if conn.requests.borrow().contains_key(&id) {
+                    log_rpc_reject(
+                        &conn,
+                        &id,
+                        &method,
+                        &params,
+                        "invalid_request",
+                        "rpc request rejected: duplicate request id",
+                    );
                     conn.send(&Message::error(
                         Some(id),
                         proto::ErrorCode::InvalidRequest,
@@ -486,29 +522,99 @@ pub(crate) async fn serve_with_io<R>(
                 let c = conn.clone();
                 tokio::task::spawn_local(async move {
                     let guard = RequestGuard { connection: c.clone(), id: id.clone() };
+                    let trace = dispatch::RpcTrace::start(&c, &id, &method, &params);
                     let is_shutdown = method == methods::SHUTDOWN;
                     // A request that reaches the plugin tree waits out a reload in progress, so it
                     // never runs against a tree half reloaded (the kernel's reload barrier; the
                     // whole Host::reload_all holds it); cancelling the request ends the wait.
                     let settled = envelope::reload_settled(&c, &method, &params, cancel.clone());
-                    let request = REQUEST_CANCEL.scope(cancel, async {
+                    let request = REQUEST_CANCEL.scope(cancel.clone(), async {
                         settled.await?;
                         Ok::<_, proto::RpcError>(handle_with_activations(&c, &method, &params).await)
                     });
-                    let (mut outcome, activations) = match request.await {
+                    let (mut outcome, mut activations) = match request.await {
                         Ok((res, acts)) => (res, acts),
                         Err(e) => (Err(e), Vec::new()),
                     };
+                    let mut shutdown_ok = false;
                     if !c.closed.get() && c.flush_events().await {
-                        c.refresh_post_flush_filter_outcome(&mut outcome, &activations);
-                        let reply = match outcome {
-                            Ok(v) => Message::response(id.clone(), v),
-                            Err(e) => Message::rpc_error(Some(id.clone()), e),
-                        };
-                        c.send(&reply);
-                        c.activate_subscriptions(activations);
+                        let has_pending_registration =
+                            activations.iter().any(|act| matches!(act, PendingActivation::RegistrationNotes(_)));
+                        let needs_reg_gate = outcome.is_ok()
+                            && activations.iter().any(|act| match act {
+                                PendingActivation::RegistrationNotes(d) => d.needs_reg_finalize(),
+                                _ => false,
+                            });
+                        if cancel.is_cancelled() && has_pending_registration {
+                            c.abort_activations(activations).await;
+                            let cancel_err = proto::RpcError::core(proto::ErrorCode::Cancelled, "request cancelled");
+                            trace.finish(&Err(cancel_err.clone()), 0);
+                            let _ = c.send(&Message::rpc_error(Some(id.clone()), cancel_err));
+                        } else {
+                            let mut _reg_permit = None;
+                            let mut abort_pre_send_cancel = false;
+                            let mut gate_closed_err: Option<proto::RpcError> = None;
+                            if needs_reg_gate {
+                                match c.reg_gate.acquire().await {
+                                    Ok(permit) => {
+                                        _reg_permit = Some(permit);
+                                        if cancel.is_cancelled() {
+                                            abort_pre_send_cancel = true;
+                                        } else {
+                                            c.prepare_scoped_registrations(&mut activations).await;
+                                            if cancel.is_cancelled() {
+                                                abort_pre_send_cancel = true;
+                                            }
+                                        }
+                                    }
+                                    Err(_) => {
+                                        gate_closed_err = Some(proto::RpcError::core(
+                                            proto::ErrorCode::Internal,
+                                            "registration gate closed",
+                                        ));
+                                    }
+                                }
+                            }
+                            if abort_pre_send_cancel {
+                                c.abort_activations(activations).await;
+                                let cancel_err =
+                                    proto::RpcError::core(proto::ErrorCode::Cancelled, "request cancelled");
+                                trace.finish(&Err(cancel_err.clone()), 0);
+                                let _ = c.send(&Message::rpc_error(Some(id.clone()), cancel_err));
+                            } else if let Some(err) = gate_closed_err {
+                                c.abort_activations(activations).await;
+                                trace.finish(&Err(err.clone()), 0);
+                                let _ = c.send(&Message::rpc_error(Some(id.clone()), err));
+                            } else if !c.closed.get() {
+                                c.refresh_post_flush_filter_outcome(&mut outcome, &mut activations);
+                                shutdown_ok = is_shutdown && outcome.is_ok();
+                                trace.finish(&outcome, activations.len());
+                                let reply_ok = outcome.is_ok();
+                                let reply = match outcome {
+                                    Ok(v) => Message::response(id.clone(), v),
+                                    Err(e) => Message::rpc_error(Some(id.clone()), e),
+                                };
+                                let queued = c.send(&reply);
+                                if reply_ok && queued {
+                                    let activated_regs = c.activate_subscriptions(activations);
+                                    if !activated_regs.is_empty() {
+                                        c.release_superseded_registrations(activated_regs).await;
+                                    }
+                                } else {
+                                    c.abort_activations(activations).await;
+                                }
+                            } else {
+                                c.abort_activations(activations).await;
+                                shutdown_ok = is_shutdown && outcome.is_ok();
+                                trace.finish(&outcome, 0);
+                            }
+                        }
+                    } else {
+                        c.abort_activations(activations).await;
+                        shutdown_ok = is_shutdown && outcome.is_ok();
+                        trace.finish(&outcome, 0);
                     }
-                    if is_shutdown {
+                    if shutdown_ok {
                         c.shutdown.set(true);
                         c.shutdown_notify.notify_one();
                     }
@@ -547,6 +653,14 @@ pub(crate) async fn serve_with_io<R>(
     if conn.output_lost.get() || input_closed {
         conn.closed.set(true);
     }
+    if !owns_process_lifecycle
+        && (input_closed || conn.output_lost.get())
+        && !conn.shutdown_requested.get()
+        && !conn.shutdown.get()
+        && !signaled
+    {
+        conn.transport_dropped.set(true);
+    }
     conn.conn_cancel.cancel();
     conn.cancel_pending(None, "disconnected");
     host.answerer.release(host.lua(), conn.id, "disconnected");
@@ -565,6 +679,14 @@ pub(crate) async fn serve_with_io<R>(
     #[cfg(test)]
     if input_closed {
         tests::notify_test_input_eof();
+    }
+    #[cfg(test)]
+    {
+        let barrier = conn.test_disconnect_barrier.borrow().clone();
+        if let Some((entered, release)) = barrier {
+            entered.notify_one();
+            release.notified().await;
+        }
     }
     // Withdraw registrations/hooks and dispose each session's kernel ctx before waking any
     // pending reverse RPCs (`callback.call`, UI prompts), so callers observing the cancel cannot
@@ -771,6 +893,34 @@ mod policy_hooks_nonpolicy_tests;
 #[cfg(test)]
 #[path = "policy_hooks_request_build_tests.rs"]
 mod policy_hooks_request_build_tests;
+fn log_rpc_reject(
+    conn: &Conn,
+    id: &RequestId,
+    method: &str,
+    params: &Option<J>,
+    error_code: &str,
+    message: &'static str,
+) {
+    if !tracing::enabled!(target: "mare::rpc", tracing::Level::DEBUG) {
+        return;
+    }
+    let request_id = dispatch::safe_request_id(id);
+    let session_id = dispatch::safe_param_id(params, "session_id");
+    let turn_id = dispatch::safe_param_id(params, "turn_id");
+    tracing::debug!(
+        target: "mare::rpc",
+        phase = "reject",
+        conn_id = conn.id.0,
+        request_id = %request_id,
+        method = %method,
+        session_id = %session_id,
+        turn_id = %turn_id,
+        outcome = "error",
+        error_code = %error_code,
+        "{message}"
+    );
+}
+
 #[cfg(test)]
 #[path = "policy_hooks_tests.rs"]
 mod policy_hooks_tests;

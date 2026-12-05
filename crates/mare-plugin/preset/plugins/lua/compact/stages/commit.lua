@@ -111,5 +111,28 @@ return function(D)
 		):format(where, a, b)
 	end
 
-	return { commit = commit, strip_summary = strip_summary, recovery_footer = recovery_footer }
+	local function record_counts(st, msg_before, msg_after, model)
+		local oh = D.overhead(model)
+		local total_before = msg_before + oh
+		local total_after = msg_after + oh
+		local basis = "context_estimated"
+		if
+			st
+			and st.before_measured
+			and not st.pruned_count
+			and not st.offloaded
+			and type(st.initial_before) == "number"
+		then
+			total_before = st.initial_before
+			basis = "context_measured_before"
+		end
+		return total_before, total_after, basis
+	end
+
+	return {
+		commit = commit,
+		strip_summary = strip_summary,
+		recovery_footer = recovery_footer,
+		record_counts = record_counts,
+	}
 end

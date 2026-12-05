@@ -1134,3 +1134,118 @@ fn session_fork_with_open_terminal_after_preset_change_returns_busy_without_pois
         host.shutdown().await;
     }));
 }
+
+#[test]
+fn lua_terminal_read_slice_stream_stays_bounded_by_max_bytes() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
+        let env = TestEnv::new().await;
+        ctx_probes(&env, &["a"]);
+        let host = env.host().builtins(&["terminal"]).user_plugins().no_session().build().await;
+        expose(&host);
+        global(&host, "TERM_PROXY", terminal_of(&host, "a").await);
+
+        let (sid, total_len): (String, usize) = eval(
+            &host,
+            r#"
+            local opened = TERM_PROXY:create({
+                cmd = "sh",
+                args = { "-c", "head -c 524288 /dev/zero | tr '\\0' 'A'" },
+            })
+            local sid = opened.terminal_id
+            local res = opened
+            for _ = 1, 100 do
+                if res.status ~= "running" then break end
+                res = TERM_PROXY:read({ terminal_id = sid, wait_ms = 2000 })
+            end
+            assert(res.status == "completed", "expected completed, got " .. tostring(res.status))
+            local full = TERM_PROXY:read({ terminal_id = sid, output_offset = 0, max_bytes = 600000 })
+            return sid, #full.text
+            "#,
+        )
+        .await;
+        assert_eq!(total_len, 524_288);
+
+        let (concat_bytes, elapsed_ms, sample_text, next_off, truncated): (usize, f64, String, usize, bool) = eval(
+            &host,
+            &format!(
+                r#"
+                local orig_concat = table.concat
+                local total_concat = 0
+                table.concat = function(t, sep, i, j)
+                    if type(t) == "table" and sep == nil and i == nil and j == nil then
+                        for _, v in ipairs(t) do
+                            if type(v) == "string" then
+                                total_concat = total_concat + #v
+                            end
+                        end
+                    end
+                    return orig_concat(t, sep, i, j)
+                end
+                local t0 = mare.task.clock()
+                local last
+                for _ = 1, 50 do
+                    last = TERM_PROXY:read({{ terminal_id = {:?}, output_offset = 1024, max_bytes = 64 }})
+                end
+                local elapsed_ms = mare.task.clock() - t0
+                table.concat = orig_concat
+                return total_concat, elapsed_ms, last.text, last.next_output_offset, last.truncated
+                "#,
+                sid
+            ),
+        )
+        .await;
+        eprintln!(
+            "[#725 perf] 50 bounded reads (max_bytes=64) over 512KiB buffer: concat_bytes={concat_bytes}, elapsed_ms={elapsed_ms:.2}"
+        );
+        assert_eq!(sample_text.len(), 64);
+        assert!(truncated);
+        assert_eq!(next_off, 1024 + 64);
+        assert!(
+            concat_bytes <= 50 * 256,
+            "slice_stream must only materialize the bounded max_bytes window, not the entire remaining buffer (concat_bytes={concat_bytes})"
+        );
+
+        // UTF-8 2/3/4-byte boundary & multi-chunk cursor pagination check (#725):
+        // "ab" + "é" (2B) + "你" (3B) + "好" (3B) + "😀" (4B) + "xyz" across split stdout writes.
+        let utf8_ok: bool = eval(
+            &host,
+            r#"
+            local expected = "abé你好😀xyz"
+            local opened2 = TERM_PROXY:create({
+                cmd = "sh",
+                args = {
+                    "-c",
+                    "printf 'ab\\303'; sleep 0.02; printf '\\251\\344\\275'; sleep 0.02; printf '\\240\\345\\245\\275\\360\\237'; sleep 0.02; printf '\\230\\200xyz'",
+                },
+            })
+            local sid2 = opened2.terminal_id
+            local res2 = opened2
+            for _ = 1, 100 do
+                if res2.status ~= "running" then break end
+                res2 = TERM_PROXY:read({ terminal_id = sid2, wait_ms = 2000 })
+            end
+            assert(res2.status == "completed", "expected completed utf8 proc, got " .. tostring(res2.status))
+            for _, cap in ipairs({ 1, 2, 3, 4, 5 }) do
+                local cursor = 0
+                local out = {}
+                local steps = 0
+                while true do
+                    steps = steps + 1
+                    assert(steps <= 32, "pagination stalled for max_bytes=" .. cap)
+                    local page = TERM_PROXY:read({ terminal_id = sid2, output_offset = cursor, max_bytes = cap })
+                    assert(utf8.len(page.text) ~= nil, "invalid UTF-8 returned at cap=" .. cap .. " offset=" .. cursor)
+                    out[#out + 1] = page.text
+                    cursor = page.next_output_offset
+                    if not page.truncated then break end
+                    assert(#page.text > 0, "empty page while truncated at cap=" .. cap)
+                end
+                assert(table.concat(out) == expected, "paginated text mismatch for cap=" .. cap)
+            end
+            return true
+            "#,
+        )
+        .await;
+        assert!(utf8_ok);
+        host.shutdown().await;
+    }));
+}

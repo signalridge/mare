@@ -69,6 +69,7 @@ Every plugin — built-in and third-party alike — uses the same open `require`
 | `tags` | string list | Kind of plugin, read without running it. `"provider"` marks a model provider. |
 | `wires` | string list | The wire formats it registers with the `llm` service. |
 | `providers` | string list | The LLM provider names it registers with the `llm` service (read even when disabled, for status and attribution). |
+| `web` | table | Static web asset mount and declarative panels: `{ dir, prefix?, index?, fallback?, build_manifest?, panels? }`. Each entry in `panels` declares `panel_id`, `title`, `slot`, `entry`, `icon?`, `scope?` (`"session"` \| `"host"`), `requires_services?`, `requires_remote_admin?`, `order?` (see [Web listener](../use/web.md)). |
 
 `cfg` is a merged copy of the `config_schema` defaults and whatever the user set in `plugins.<name>`, with tables merged recursively. `mare.plugin("hello", { greeting = "hi" })` changes `cfg.greeting`; an unknown key or a wrong type produces a warning with a "did you mean" hint, so declare every option in `config_schema`.
 

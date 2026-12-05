@@ -10,14 +10,21 @@ fn is_command_or_shell(text: &str) -> bool {
 }
 
 impl App {
+    /// Record a non-blank submitted prompt in editor history and reset active history browsing.
+    pub(in crate::app) fn record_submitted_history(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            self.history.record(text);
+        }
+        self.history.reset();
+    }
+
     pub(super) fn submit(&mut self, text: String) {
         if text.trim().is_empty() || self.refused_during_startup(&text) {
             return;
         }
         self.record_editor_activity(app_now());
         self.bump_draft_generation();
-        self.history.record(&text);
-        self.history.reset();
+        self.record_submitted_history(&text);
         // a completion request still on its way is for the text just sent: it must not reopen
         // the menu over the empty input
         self.completion.invalidate();
@@ -48,8 +55,7 @@ impl App {
         if self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed) == mare_tui::queue_keys::EDITING {
             self.cancel_queue_mode(true);
         }
-        self.history.record(&text);
-        self.history.reset();
+        self.record_submitted_history(&text);
         self.completion.invalidate();
         let (images, image_markers) = self.take_images(&elements);
         self.emit(event, serde_json::json!({ "text": text, "images": images, "image_markers":image_markers }));

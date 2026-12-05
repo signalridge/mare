@@ -316,9 +316,8 @@ async fn a_native_bus_emit_follows_a_live_headless_tap_filter() {
 
 /// A listener of every mare event (`internal/dispatch`, cordis' full stream) gets events nobody
 /// listens to by name: two such events, emitted through ctx.bus, both reach it, so the bus's
-/// quiet return never skips them (ported from Kimi Code
-/// packages/agent-core-v2/test/app/event/eventBus.test.ts:46, "delivers every published event to a
-/// full-stream subscriber"). The bus service shows no member besides its emit methods.
+/// quiet return never skips them (delivers every published event to a full-stream subscriber).
+/// The bus service shows no member besides its emit methods.
 #[tokio::test]
 async fn a_full_stream_listener_gets_events_nobody_listens_to_by_name() {
     local(async {

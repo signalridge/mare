@@ -27,6 +27,7 @@ end
 
 --- run(p, m, cancel, how_to_login) -> reason | nil: nil lets the prompt go on, a reason
 --- refuses it.
+---@param cancel? mare.Token
 function M.run(p, m, cancel, how_to_login)
 	local started = mare.task.clock()
 	local retries = 0

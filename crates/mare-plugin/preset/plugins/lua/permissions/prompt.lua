@@ -18,6 +18,7 @@ return function(D)
 			end
 			local base, extra = p, D.request.stores()
 			if not D.escalation.inc_empty(extra) then
+				---@type mare.SandboxPolicy
 				local spec = D.escalation.apply_inc(base, extra)
 				if base.restrict_read then
 					spec.reads_pinned = true

@@ -57,6 +57,10 @@ run-wrapper = 'mare-home-windows'
 filter = "package(mare-binding) and (test(/ossandbox::host_protection_tests::/) or test(/http_serve::sec_tests::/))"
 success-output = "immediate-final"
 
+[[profile.gate.overrides]]
+filter = 'package(mare-binding) & test(/macos_general_pasteboard/)'
+test-group = 'macos-pasteboard'
+
 [profile.gate.junit]
 path = "junit.xml"
 
@@ -84,11 +88,18 @@ run-wrapper = 'mare-home-windows'
 filter = "package(mare-binding) and (test(/ossandbox::host_protection_tests::/) or test(/http_serve::sec_tests::/))"
 success-output = "immediate-final"
 
+[[profile.ci.overrides]]
+filter = 'package(mare-binding) & test(/macos_general_pasteboard/)'
+test-group = 'macos-pasteboard'
+
 [test-groups.pty]
 max-threads = 2
 
 [test-groups.sandbox]
 max-threads = 2
+
+[test-groups.macos-pasteboard]
+max-threads = 1
 
 [[profile.default.overrides]]
 filter = 'package(mare-cli) & (test(/pty/) | test(/tui_pty/))'
@@ -97,6 +108,10 @@ test-group = 'pty'
 [[profile.default.overrides]]
 filter = 'package(mare-cli) & (test(/sandbox/) | test(/deny_read/) | test(/win_sandbox/) | test(/net_proxy_linux/))'
 test-group = 'sandbox'
+
+[[profile.default.overrides]]
+filter = 'package(mare-binding) & test(/macos_general_pasteboard/)'
+test-group = 'macos-pasteboard'
 
 [profile.live]
 # real-model runs (`just live`): a task can take minutes — glm-5.3-flash has reasoned ~10k tokens

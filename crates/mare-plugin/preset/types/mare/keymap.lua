@@ -4,29 +4,30 @@
 ---@alias mare.KeyAction "interrupt"|"transcript"|"quit-if-empty"|"quit"|"redraw"|"suspend"|"steer"|"history-search"|"external-editor"|"paste-image"|"follow-up"|"complete"|"newline"|"editor.submit"|"input.accept"|"input.cancel"|string|fun()|false
 --- A keymap context: "global", "text", "editor", "editor.completion", "editor.queue",
 --- "editor.history", "editor.selection", "input", "transcript", "transcript.search", "select",
---- "select.vim", "select.search", "confirm", "help", "info", or a plugin-declared subcontext
+--- "select.vim", "select.search", "select.approval", "confirm", "help", "info", or a plugin-declared subcontext
 --- (`mare.keymap.context`).
----@alias mare.KeyContext "global"|"text"|"editor"|"editor.completion"|"editor.queue"|"editor.history"|"editor.selection"|"input"|"transcript"|"transcript.search"|"select"|"select.vim"|"select.search"|"confirm"|"help"|"info"|string
+---@alias mare.KeyContext "global"|"text"|"editor"|"editor.completion"|"editor.queue"|"editor.history"|"editor.selection"|"input"|"transcript"|"transcript.search"|"select"|"select.vim"|"select.search"|"select.approval"|"confirm"|"help"|"info"|string
 --- Predicates the core evaluates (no Lua per key); "!x" negates, a list means all of them.
----@alias mare.KeyWhen "editor_empty"|"completion_open"|"paste_burst"|"working"|string
----@class mare.KeymapResolveOpts
+---@alias mare.KeyWhen "editor_empty"|"completion_open"|"paste_burst"|"working"|"kitty_keyboard"|string
+---@class (exact) mare.KeymapResolveOpts
 ---@field editor_empty? boolean
 ---@field working? boolean
 ---@field completion_open? boolean
 ---@field paste_burst? boolean
+---@field kitty_keyboard? boolean
 
----@class mare.KeymapResolveResult
+---@class (exact) mare.KeymapResolveResult
 ---@field key string
 ---@field masked boolean
 ---@field candidates {context: mare.KeyContext, action: string}[]
 
----@class mare.KeymapSnapshot
+---@class (exact) mare.KeymapSnapshot
 ---@field contexts {name: string, parents: string[], core: boolean, bindable: boolean, chain: string[]}[]
 ---@field actions {name: string, desc?: string, contexts?: string[], core: boolean, essential?: boolean, keys: string[]}[]
 ---@field bindings {context: string, key: string, key_label: string, action: string|false, unbound: boolean, when: string[], declines: boolean, rank: "default"|"plugin"|"user"|"project", desc?: string, active: boolean}[]
 ---@field conflicts {missing_essential: {action: string, context: string}[], unbound_essential: {context: string, action: string}[]}
 
----@class mare.KeymapListRow
+---@class (exact) mare.KeymapListRow
 ---@field key string
 ---@field context mare.KeyContext
 ---@field desc string
@@ -36,7 +37,18 @@
 ---@field priority? number
 ---@field owner? string
 
----@class mare.KeymapHandle
+---@class (exact) mare.KeymapReachableRow
+---@field context mare.KeyContext
+---@field key string
+---@field action string
+---@field declines boolean
+---@field desc? string
+---@field when? mare.KeyWhen|mare.KeyWhen[]
+---@field layer? "default"|"plugin"|"user"|"project"
+---@field priority? number
+---@field owner? string
+
+---@class (exact) mare.KeymapHandle
 ---@field key? string
 ---@field entry? table
 ---@field entries table[]
@@ -95,6 +107,11 @@ function mare.keymap.list(opts) end
 ---@param context? mare.KeyContext
 ---@return string[]
 function mare.keymap.hint(action, context) end
+--- Every binding reachable in `context`'s lookup chain after predicate-mask coverage, declining
+--- actions and printable fallbacks are resolved by the core keymap.
+---@param context mare.KeyContext
+---@return mare.KeymapReachableRow[]
+function mare.keymap.reachable(context) end
 --- Registered core and Lua actions (`core = true` for core actions).
 ---@return {name: string, desc?: string, contexts?: string[], core: boolean, essential?: boolean, declines?: boolean}[]
 function mare.keymap.actions() end

@@ -1,6 +1,28 @@
 ---@meta _
 -- LuaLS definitions: files, file index, file locks and the snapshot journal (entry: types/mare.lua)
 
+---@alias mare.FsErrorKind "denied"|"too_large"|"not_found"|"already_exists"|"not_text"|"io_failed"
+
+---@class mare.FsReadWindow
+---@field lines string[]
+---@field total integer
+---@field size integer
+---@field hash string
+---@field truncated boolean
+---@field truncated_lines integer[]
+
+---@class mare.FsStat
+---@field kind "file"|"dir"|"other"
+---@field size integer
+---@field mtime number
+---@field ctime integer
+---@field mode? integer
+---@field nlink? integer
+
+---@class mare.FsWatchHandle
+---@field truncated boolean
+---@field stop async fun()
+
 ---@class mare.fs
 mare.fs = {}
 ---@type string
@@ -17,36 +39,52 @@ function mare.fs.resolve(p) end
 ---@param p string
 ---@return string
 function mare.fs.relative(p) end
+---@class (exact) mare.FsReadOpts
+---@field max_bytes? integer
+---@field no_follow? boolean
+---@field policies? any[]
+---@field cwd? string
+
+--- Read all bytes of `p`, returning `content` on success or `nil, err, kind` on failure.
+--- Failure kinds (`mare.FsErrorKind`): `"denied"` (explicit `opts.policies` refusal), `"too_large"` (exceeded `max_bytes`), `"not_found"`, `"already_exists"` (`create_new` conflict), `"not_text"` (invalid UTF-8 in `read_window`), `"io_failed"` (`EACCES`, `ELOOP`, `ENOTDIR`, non-regular file).
+--- Active tool execution context policy refusals and malformed arguments raise a Lua error.
+---@async
 ---@param p string
----@param opts? {max_bytes?:integer, no_follow?:boolean, policies?:any[], cwd?:string} Reject oversized files before reading and bound concurrent growth
----@return string|nil content, string|nil err
+---@param opts? mare.FsReadOpts Reject oversized files before reading and bound concurrent growth
+---@return string|nil content, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.read(p, opts) end
---- Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err`.
+--- Read a 1-based line slice of `p`, returning `{lines, total, size, hash, truncated, truncated_lines}` or `nil, err, kind`.
+--- Active tool execution context policy refusals and malformed arguments raise a Lua error.
+---@async
 ---@param p string
----@param opts? {offset?: integer, limit?: integer}
----@return {lines: string[], total: integer, size: integer, hash: string}|nil window, string|nil err
+---@param opts? {offset?: integer, limit?: integer, max_bytes?: integer, max_output_bytes?: integer, max_line_bytes?: integer, policies?: any[], cwd?: string}
+---@return mare.FsReadWindow|nil window, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.read_window(p, opts) end
+--- Write `data` to `p`, returning `true` on success or `nil, err, kind` on failure.
+--- Active tool execution context policy refusals and malformed arguments raise a Lua error.
+---@async
 ---@param p string
 ---@param data string
 --- `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory.
 --- `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`:
 --- fail if the path exists (with atomic: hard-linked into place, never clobbers).
 ---@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, sync_boundary?: string, root?: string, policies?: any[], cwd?: string, capture_snapshot?: boolean}
----@return boolean|nil ok, string|nil err
+---@return boolean|nil ok, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.write(p, data, opts) end
 --- Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet.
 ---@param p string
 ---@return string
 function mare.fs.realpath(p) end
 ---Resolve the logical and physical forms of a path, failing if its identity is ambiguous.
+---`case_insensitive` reports best-effort directory/filesystem ASCII case-insensitivity (defaulting to `true` when indeterminate on Windows, and `false` on Unix).
 ---@param path string
 ---@param base? string
----@return {logical: string, physical: string, identity: string}
+---@return {logical: string, physical: string, identity: string, case_insensitive: boolean}
 function mare.fs.resolve_path(path, base) end
 ---Current project resource root, or the session working directory when no root is present.
 ---@return string
 function mare.fs.project_root() end
----@class mare.PathGlob
+---@class (exact) mare.PathGlob
 ---@field matches fun(self: mare.PathGlob, path: string, conservative?: boolean): boolean
 ---@field overlaps fun(self: mare.PathGlob, directory: string): boolean
 ---@field covers_recursive fun(self: mare.PathGlob, directory: string, conservative?: boolean): boolean
@@ -80,10 +118,13 @@ function mare.fs.git_dir(p) end
 ---@param p? string
 ---@return string|nil branch
 function mare.fs.git_branch(p) end
----@overload fun(p: string): {kind: "file"|"dir"|"other", size: integer, mtime: number, ctime: integer, mode?: integer, nlink?: integer}|nil
+--- Inspect `p` metadata. When `strict` is false/omitted, unreadable or policy-denied targets
+--- return `nil` (active tool execution context denials still raise unless `strict = true`).
+--- When `strict` is true, failures return `nil, err, kind`. Malformed arguments raise a Lua error.
+---@overload fun(p: string): mare.FsStat|nil, string|nil, mare.FsErrorKind|nil
 ---@param p string
 ---@param opts? {policies?: any[], cwd?: string, strict?: boolean}
----@return {kind: "file"|"dir"|"other", size: integer, mtime: number, ctime: integer, mode?: integer, nlink?: integer}|nil info, string|nil err `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
+---@return mare.FsStat|nil info, string|nil err, mare.FsErrorKind|nil kind `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
 function mare.fs.stat(p, opts) end
 --- Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists.
 ---@param p string
@@ -100,17 +141,22 @@ function mare.fs.mkdir(p) end
 ---@param p string
 ---@param recursive? boolean
 function mare.fs.remove(p, recursive) end
+---@async
 ---@param a string
 ---@param b string
 function mare.fs.rename(a, b) end
----@class mare.FsListEntries
+---@class (exact) mare.FsListEntries
 ---@field [integer] {name: string, kind: "file"|"dir"|"other"}
 ---@field truncated? boolean
 
----@overload fun(p: string): {name: string, kind: "file"|"dir"|"other"}[]
+--- List directory entries sorted by name. When `strict` is false/omitted, errors or policy-filtered
+--- entries yield an empty/partial list. When `strict` is true, failures return `nil, err, kind`.
+--- Active tool execution context policy refusals (`physical` path check) and malformed arguments raise a Lua error.
+---@async
+---@overload fun(p: string): mare.FsListEntries|nil, string|nil, mare.FsErrorKind|nil
 ---@param p string
----@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer, filter_denied?: boolean} When `strict` is true, return `nil, err` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
----@return mare.FsListEntries|nil entries, string|nil err
+---@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer, filter_denied?: boolean} When `strict` is true, return `nil, err, kind` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
+---@return mare.FsListEntries|nil entries, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.list(p, opts) end
 ---@async
 ---@param dir? string
@@ -138,7 +184,7 @@ function mare.fs.index(dir, opts) end
 ---@async
 ---@param path string
 ---@param on_change fun(ev: { changed_paths: string[], truncated: boolean })
----@return { truncated: boolean, stop: fun() }
+---@return mare.FsWatchHandle
 function mare.fs.watch(path, on_change) end
 
 ---@class mare.FileLockGuard
@@ -147,10 +193,15 @@ function FileLockGuard:release() end
 --- Cross-process locks (e.g. credential refreshes shared by sub-agents).
 ---@class mare.lock
 mare.lock = {}
+---@class (exact) mare.LockOpts
+---@field timeout_ms? number
+---@field cancel? mare.Token
+---@field root? string
+
 --- Exclusive lock on `path` (created if missing); `cancel` / `timeout_ms` only end the wait.
 ---@async
 ---@param path string
----@param opts? {timeout_ms?: number, cancel?: mare.Token, root?: string}
+---@param opts? mare.LockOpts
 ---@return mare.FileLockGuard
 function mare.lock.file(path, opts) end
 --- Exclusive cross-runtime lock keyed by an opaque string in a per-user, profile-independent lock directory.
@@ -170,16 +221,19 @@ function mare.snapshot.configure(opts) end
 function mare.snapshot.begin_turn(id) end
 --- Record that the active turn ran a shell command (whose file changes cannot be snapshotted).
 function mare.snapshot.mark_shell() end
----@return {turn: string, shell?: boolean, files: {path: string, before?: string|false, after?: string|false, missing?: boolean}[]}[]|nil
+---@return {turn: string, shell?: boolean, files: {path: string, before?: string|false, after?: string|false, missing?: boolean, deleted?: boolean, unavailable?: boolean}[]}[]|nil
 function mare.snapshot.turns() end
 ---@param hash string a backup's hash
 ---@return string|nil content nil when trimmed
 function mare.snapshot.content(hash) end
 --- Restore files touched in `turn` or later to their content before it. Files changed outside
 --- mare since are `conflicts` (left alone unless `force`); links now are `refused`; trimmed
---- backups are `missing`.
+--- backups are `missing`; files whose changes interleave with another turn are `interleaved`
+--- and are never restored (even with `force`).
+---@class (exact) mare.SnapshotRestoreOpts
+---@field force? boolean
 ---@async
 ---@param turn string
----@param opts? {force?: boolean}
----@return {restored: string[], conflicts: string[], missing: string[], refused: string[], failed: {path: string, error: string}[]}
+---@param opts? mare.SnapshotRestoreOpts
+---@return {restored: string[], conflicts: string[], missing: string[], refused: string[], interleaved: string[], failed: {path: string, error: string}[]}
 function mare.snapshot.restore(turn, opts) end

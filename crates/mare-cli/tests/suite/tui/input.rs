@@ -35,7 +35,7 @@ async fn capture_shell_spill_refs(host: &mare_host::Host) {
     .await;
 }
 
-/// Codex textarea.rs:3560-3573: shifted delete keys retain normal character deletion.
+/// Shifted delete keys retain normal character deletion.
 #[tokio::test]
 async fn web_command_completion_still_executes_on_first_enter() {
     local(async {
@@ -179,7 +179,8 @@ async fn bracketed_and_large_pastes_land_in_the_input_box() {
     .await
 }
 
-/// Up/Down: a multi-line draft is never replaced by history; a recalled entry keeps browsing.
+/// Up/Down: moves through multiline drafts, enters history at the top-start boundary while
+/// saving the draft, and restores that draft on Down past the newest entry.
 #[tokio::test]
 async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
     local(async {
@@ -188,11 +189,55 @@ async fn history_needs_an_empty_input_or_the_untouched_recalled_entry() {
         t.idle().await;
         t.submit("second prompt").await;
         t.idle().await;
-        // a draft: Up stays in it
+        // single-line draft: first Up moves to col 0 (stays in draft), second Up enters history
+        // while preserving the draft, and Down restores it.
         t.vt.type_str("my draft");
         t.key(KeyCode::Up, Modifiers::NONE);
-        t.key(KeyCode::Up, Modifiers::NONE);
         assert_eq!(t.vt.editor_text(), "my draft");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Up, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "first prompt");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Down, Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(), "my draft");
+
+        // multiline draft: Up navigates between lines before reaching (0, 0) and entering history.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "");
+        t.vt.type_str("line one");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("line two");
+        t.key(KeyCode::Up, Modifiers::NONE); // (0, 8)
+        assert_eq!(t.vt.editor_text(), "line one\nline two");
+        t.key(KeyCode::Up, Modifiers::NONE); // (0, 0)
+        assert_eq!(t.vt.editor_text(), "line one\nline two");
+        t.key(KeyCode::Up, Modifiers::NONE); // history
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Down, Modifiers::NONE); // restore multiline draft
+        assert_eq!(t.vt.editor_text(), "line one\nline two");
+
+        // wrapped single-line draft (width 70): Up moves to wrapped top visual row, then (0, 0),
+        // then enters history while preserving the wrapped draft, and Down restores it.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "");
+        let wrapped = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+        assert!(wrapped.len() > 70);
+        t.vt.type_str(wrapped);
+        t.key(KeyCode::Up, Modifiers::NONE); // visual row 0, non-zero col (stays in wrapped draft)
+        assert_eq!(t.vt.editor_text(), wrapped);
+        t.key(KeyCode::Up, Modifiers::NONE); // (0, 0) (stays in wrapped draft)
+        assert_eq!(t.vt.editor_text(), wrapped);
+        t.key(KeyCode::Up, Modifiers::NONE); // history
+        assert_eq!(t.vt.editor_text(), "second prompt");
+        t.key(KeyCode::Down, Modifiers::NONE); // restore wrapped draft
+        assert_eq!(t.vt.editor_text(), wrapped);
+
         // empty input: Up recalls, and the next Up keeps going back
         t.key(KeyCode::End, Modifiers::NONE);
         t.key(KeyCode::Char('u'), Modifiers::CONTROL);
@@ -386,6 +431,128 @@ async fn select_mode_copy_does_not_block_event_loop() {
     .await
 }
 
+/// Issue #255: `terminal.clipboard` configures `UiShared::clipboard_backend` at startup and
+/// updates live via `mare.o.terminal.clipboard`.
+#[tokio::test]
+async fn terminal_clipboard_option_syncs_and_hot_reloads_ui_preference() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({ "terminal": { "clipboard": "terminal" } }), 80, 20).await;
+        expose(&t.vt.host);
+        assert_eq!(
+            t.vt.ui().clipboard_backend(),
+            mare_shared::ui::ClipboardBackend::Terminal,
+            "startup terminal.clipboard = \"terminal\" must sync to UiShared"
+        );
+
+        exec(&t.vt.host, r#"mare.o.terminal.clipboard = "auto""#).await;
+        assert_eq!(
+            t.vt.ui().clipboard_backend(),
+            mare_shared::ui::ClipboardBackend::Auto,
+            "runtime write to mare.o.terminal.clipboard = \"auto\" must update UiShared synchronously"
+        );
+
+        exec(&t.vt.host, r#"mare.o.terminal.clipboard = "terminal""#).await;
+        assert_eq!(
+            t.vt.ui().clipboard_backend(),
+            mare_shared::ui::ClipboardBackend::Terminal,
+            "runtime write to mare.o.terminal.clipboard = \"terminal\" must update UiShared synchronously"
+        );
+        t.vt.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #255: config reload syncs `terminal.clipboard` atomically at config commit (before
+/// plugin reload runs) and never overwrites a newer runtime `mare.o.terminal.clipboard` write.
+#[tokio::test]
+async fn terminal_clipboard_reload_syncs_before_plugin_apply_and_preserves_mid_reload_writes() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/clip_probe.lua"),
+            r#"return {
+                name = "clip_probe",
+                config_schema = { seq = { type = "integer", default = 1 } },
+                apply = function(_, opts)
+                    if mare._on_reload_apply then
+                        mare._on_reload_apply(opts and opts.seq or 0)
+                    end
+                end,
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', terminal = { clipboard = 'auto' } }\nmare.plugin('clip_probe', { seq = 1 })\n",
+        )
+        .unwrap();
+
+        let h = env.host().user_config(true).no_session().build().await;
+        expose(&h);
+        let ui_for_lua = h.ui.clone();
+        let read_ui_fn = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, ()| {
+            Ok(ui_for_lua.clipboard_backend() == mare_shared::ui::ClipboardBackend::Terminal)
+        })
+        .unwrap();
+        h.lua()
+            .globals()
+            .get::<mlua::Table>("mare")
+            .unwrap()
+            .set("_read_ui_clip", read_ui_fn)
+            .unwrap();
+        assert_eq!(h.ui.clipboard_backend(), mare_shared::ui::ClipboardBackend::Auto);
+
+        // 1) Reload to `terminal`: reloaded plugin `apply` immediately sees `Terminal` mid-reload.
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', terminal = { clipboard = 'terminal' } }\nmare.plugin('clip_probe', { seq = 2 })\n",
+        )
+        .unwrap();
+        exec(
+            &h,
+            "MID_RELOAD_TERM = nil; mare._on_reload_apply = function() MID_RELOAD_TERM = mare._read_ui_clip() end",
+        )
+        .await;
+        let report1 = h.reload_config().await.unwrap();
+        assert_eq!(report1["reloaded"], serde_json::json!(["clip_probe"]), "{report1}");
+        let mid_term: bool = eval(&h, "return MID_RELOAD_TERM").await;
+        assert!(mid_term, "reloaded plugin apply must observe new terminal.clipboard mid-reload");
+        assert_eq!(h.ui.clipboard_backend(), mare_shared::ui::ClipboardBackend::Terminal);
+
+        // 2) Reload from `auto` to `terminal` while plugin `apply` writes `mare.o.terminal.clipboard = 'auto'`:
+        //    `finish_reevaluate` must preserve the mid-reload runtime write instead of clobbering it.
+        exec(&h, "mare.o.terminal.clipboard = 'auto'").await;
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', terminal = { clipboard = 'terminal' } }\nmare.plugin('clip_probe', { seq = 3 })\n",
+        )
+        .unwrap();
+        exec(
+            &h,
+            r#"
+            MID_RELOAD_WAS_TERM = nil
+            mare._on_reload_apply = function()
+                MID_RELOAD_WAS_TERM = mare._read_ui_clip()
+                mare.o.terminal.clipboard = "auto"
+            end
+            "#,
+        )
+        .await;
+        let report2 = h.reload_config().await.unwrap();
+        assert_eq!(report2["reloaded"], serde_json::json!(["clip_probe"]), "{report2}");
+        let mid_was_term: bool = eval(&h, "return MID_RELOAD_WAS_TERM").await;
+        assert!(mid_was_term, "config commit must set Terminal before async plugin reload");
+        assert_eq!(
+            h.ui.clipboard_backend(),
+            mare_shared::ui::ClipboardBackend::Auto,
+            "finish_reevaluate must not overwrite mid-reload runtime mare.o.terminal.clipboard write"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Paste-burst detection (on by default on Windows, whose console may not bracket pastes) with
 /// keys arriving at paste speed: the Enters inside the burst are newlines, not submits; an Enter
 /// typed after a pause submits the whole text.
@@ -395,17 +562,57 @@ async fn an_unbracketed_paste_keeps_its_newlines() {
         let mut t = Term::new(json!([{ "text": "got it" }]), 80, 20).await;
         t.vt.set_paste_burst(true);
         t.ended = t.vt.turns_ended();
+        exec(
+            &t.vt.host,
+            r#"
+            PASTE_SUPER_HITS = 0
+            mare.keymap.set("global", "<D-k>", function()
+                PASTE_SUPER_HITS = PASTE_SUPER_HITS + 1
+            end, { desc = "paste burst super test", when = "!paste_burst" })
+            "#,
+        )
+        .await;
         // one key event after another, as fast as a terminal delivers a paste
         t.vt.type_str("first line\nsecond line\nthird");
         t.step().await;
         assert_eq!(t.vt.editor_text(), "first line\nsecond line\nthird", "a pasted Enter submitted");
         assert!(!t.vt.busy());
+        t.vt.key(KeyEvent::new(KeyCode::Char('k'), Modifiers::SUPER));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return PASTE_SUPER_HITS").await, 1);
+        assert_eq!(t.vt.editor_text(), "first line\nsecond line\nthird", "Super shortcut must not enter paste text");
         // a person's Enter, after the burst window (120 ms) closed
         tokio::time::sleep(Duration::from_millis(250)).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
         t.until("the answer", |s| s.contains("got it")).await;
         assert!(t.history().contains("third"), "{}", t.history());
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_altgr_paste_burst_char_keeps_enter_as_newline() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 20).await;
+        t.vt.set_paste_burst(true);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        tokio::time::pause();
+        t.vt.type_str("first");
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "first@\n", "AltGr is text inside an unbracketed paste burst");
+        assert_eq!(t.vt.turns_ended(), 0, "Enter inside the burst must not submit");
+        exec(&t.vt.host, r#"ALTGR_BURST_HITS = 0; mare.keymap.set("global", "<C-M-@>", function() ALTGR_BURST_HITS = ALTGR_BURST_HITS + 1 end, { desc = "AltGr shortcut", when = "!paste_burst" })"#).await;
+        t.vt.type_str("second");
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_BURST_HITS").await, 1);
+        assert_eq!(t.vt.editor_text(), "first@\nsecond");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        assert!(t.vt.editor_text().is_empty(), "shortcut cleared burst before Enter");
     })
     .await
 }
@@ -634,7 +841,7 @@ async fn shell_mode_evicted_wrapped_output_separates_folded_rows_and_omitted_lin
             nodes.len() == 1 && shell_body_text(&nodes[0].0).contains("wrapped-100")
         }).await;
         let theme = mare_shared::style::Theme::default();
-        let width = 40;
+        let width = 50;
         let render = |node: &Node| mare_tui::render::render_node(node, width, &theme, 0);
         let nodes = t.vt.tool_block_nodes();
         let before = find_clip(&nodes[0].0).unwrap();
@@ -1581,6 +1788,197 @@ async fn clipped_zero_height_completion_does_not_swallow_enter() {
     .await
 }
 
+/// Issue #486: a completion popup clipped to zero visible rows by terminal height must not
+/// capture Up, Down, or Tab (each key verified independently from a fresh `(true, false)` state).
+#[tokio::test]
+async fn clipped_zero_height_completion_does_not_capture_up_down_or_tab_repro_486() {
+    async fn setup_clipped_completion(cursor_on_third_line: bool) -> Term {
+        let mut t = Term::with(json!([]), json!({"plugins": {"file-ref": {"enabled": false}}}), 80, 6).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.completion.register({
+                name = "clipped-nav",
+                triggers = { "@" },
+                min_prefix = 1,
+                complete = function(ev)
+                    if ev.token == "@s" then
+                        return {
+                            { label = "@src/one.rs", insert = "@src/one.rs " },
+                            { label = "@src/two.rs", insert = "@src/two.rs " },
+                        }
+                    end
+                    return {}
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("line 1");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("line 2");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        if cursor_on_third_line {
+            t.key(KeyCode::Enter, Modifiers::SHIFT);
+            t.vt.type_str("line 4");
+            t.key(KeyCode::Up, Modifiers::NONE);
+        } else {
+            t.vt.type_str("line 3");
+            t.key(KeyCode::Enter, Modifiers::SHIFT);
+        }
+        t.vt.type_str("@s");
+        t.until_vt("clipped completion computed", |t| {
+            t.vt.completion_reply_seen("@src/one.rs") && t.vt.completion_popup_state() == (true, false)
+        })
+        .await;
+        t
+    }
+
+    local(async {
+        // 1. Tab independently from fresh `(popup_open, rendered_visible) == (true, false)`.
+        {
+            let mut t = setup_clipped_completion(false).await;
+            t.key(KeyCode::Tab, Modifiers::NONE);
+            t.step().await;
+            assert_eq!(
+                t.vt.editor_text(),
+                "line 1\nline 2\nline 3\n@s",
+                "Tab must not accept an invisible 0-row clipped completion popup"
+            );
+        }
+
+        // 2. Up independently from fresh `(popup_open, rendered_visible) == (true, false)`.
+        {
+            let mut t = setup_clipped_completion(false).await;
+            t.key(KeyCode::Up, Modifiers::NONE);
+            t.step().await;
+            t.vt.type_str("X");
+            t.step().await;
+            assert_eq!(
+                t.vt.editor_text(),
+                "line 1\nline 2\nliXne 3\n@s",
+                "Up must move cursor to previous editor line when completion popup is clipped to 0 rows"
+            );
+        }
+
+        // 3. Down independently from fresh `(popup_open, rendered_visible) == (true, false)`
+        //    with `@s` on line 3 above `line 4`.
+        {
+            let mut t = setup_clipped_completion(true).await;
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+            t.vt.type_str("Y");
+            t.step().await;
+            assert_eq!(
+                t.vt.editor_text(),
+                "line 1\nline 2\n@s\nliYne 4",
+                "Down must move cursor to next editor line when completion popup is clipped to 0 rows"
+            );
+        }
+    })
+    .await
+}
+
+/// Issue #486 scope check: restricting `is_rendered_visible()` to Up/Down/Tab leaves `Esc`
+/// during queue-edit and `COMPLETION_OPEN` predicates (like `<S-Tab>`) governed by `is_open()`.
+#[tokio::test]
+async fn queue_edit_esc_and_shift_tab_respect_open_completion_when_clipped_repro_486() {
+    local(async {
+        let slow = "z".repeat(4000);
+        let mut t = Term::with(
+            json!([{ "text": slow, "delay_ms": 20 }]),
+            json!({"plugins": {"file-ref": {"enabled": false}}}),
+            80,
+            6,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "P", t.vt.host.service_table("permissions").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.completion.register({
+                name = "clipped-nav",
+                triggers = { "@" },
+                min_prefix = 1,
+                complete = function(ev)
+                    if ev.token == "@s" then
+                        return {
+                            { label = "@src/one.rs", insert = "@src/one.rs " },
+                            { label = "@src/two.rs", insert = "@src/two.rs " },
+                        }
+                    end
+                    return {}
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        t.submit("go slowly").await;
+        t.until_vt("turn running", |t| t.vt.busy()).await;
+        t.vt.type_str("first");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("first queued", |t| t.vt.queued_count() == 1).await;
+
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.until_vt("first selected", |t| t.vt.queue_mode() == mare_tui::queue_keys::SELECTING).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("first loaded into queue edit", |t| {
+            t.vt.queue_mode() == mare_tui::queue_keys::EDITING && t.vt.editor_text() == "first"
+        })
+        .await;
+
+        for n in 2..=3 {
+            t.key(KeyCode::Enter, Modifiers::SHIFT);
+            t.vt.type_str(&format!("line {n}"));
+        }
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.vt.type_str("@s");
+        t.until_vt("clipped completion computed during queue edit", |t| {
+            t.vt.completion_reply_seen("@src/one.rs") && t.vt.completion_popup_state() == (true, false)
+        })
+        .await;
+
+        let preset_before: String = eval(&t.vt.host, "return P:preset()").await;
+        t.key(KeyCode::BackTab, Modifiers::SHIFT);
+        t.step().await;
+        let preset_after: String = eval(&t.vt.host, "return P:preset()").await;
+        assert!(
+            !t.vt.has_modal(),
+            "COMPLETION_OPEN must prevent `<S-Tab>` from opening the permission picker while popup is open"
+        );
+        assert_eq!(
+            preset_after, preset_before,
+            "COMPLETION_OPEN must still suppress `<S-Tab>` permission cycling while popup is open"
+        );
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.completion_popup_state(),
+            (false, false),
+            "Esc during queue-edit must close the open completion popup first"
+        );
+        assert_eq!(
+            t.vt.editor_text(),
+            "first\nline 2\nline 3\n@s",
+            "Esc with open clipped completion must not emit queue-cancel or discard the edited draft"
+        );
+        assert_eq!(
+            t.vt.queue_mode(),
+            mare_tui::queue_keys::EDITING,
+            "queue editing must remain active after Esc closes completion"
+        );
+    })
+    .await
+}
+
 #[tokio::test]
 async fn visible_completion_with_changed_cursor_does_not_submit() {
     local(async {
@@ -2060,6 +2458,1344 @@ async fn ordinary_paste_waits_for_earlier_clipboard_paste_on_same_target() {
         t.vt.send_clipboard_text_for(first, "A");
         t.vt.drain_pending();
         assert_eq!(t.vt.editor_text(), "AB", "pastes into the same draft must keep their start order");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn composed_characters_and_super_shortcuts_reach_editor_and_filters() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        exec(
+            &t.vt.host,
+            r#"
+            GLOBAL_SUPER_K = 0
+            GLOBAL_Q_HITS = 0
+            mare.keymap.set("global", "<D-k>", function()
+                GLOBAL_SUPER_K = GLOBAL_SUPER_K + 1
+            end, { desc = "test global super+k" })
+            mare.keymap.set("global", "q", function()
+                GLOBAL_Q_HITS = GLOBAL_Q_HITS + 1
+            end, { desc = "unmodified q stays text" })
+            "#,
+        )
+        .await;
+
+        // Terminal-composed Option characters arrive as ordinary text. Windows AltGr is the
+        // exception: the platform reports Ctrl+Alt+Char for its composed character.
+        t.vt.type_str("hiq");
+        if cfg!(windows) {
+            t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        } else {
+            t.vt.key(KeyEvent::new(KeyCode::Char('['), Modifiers::CONTROL | Modifiers::ALT));
+            t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::ALT));
+            t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::NONE));
+        }
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::NONE));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.vt.key(KeyEvent::new(KeyCode::Char('k'), Modifiers::SUPER));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "hiq@ø", "editor must accept composed characters and reject Super shortcuts");
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_Q_HITS").await, 0, "global must not steal unmodified text");
+        let super_hits: i64 = eval(&t.vt.host, "return GLOBAL_SUPER_K").await;
+        assert_eq!(super_hits, 1, "global Super+k binding must fire when editor is focused");
+
+        // Modal Select uses the same rule for search filters.
+        exec(
+            &t.vt.host,
+            r#"
+            PICKED_360 = nil
+            PICKED_FILTER_360 = nil
+            mare.task.spawn(function()
+                local index, _, _, filter = mare.ui.select({
+                    title = "Pick Composed",
+                    items = { { label = "plain-one" }, { label = "tag@ø-match" } },
+                })
+                PICKED_360 = index
+                PICKED_FILTER_360 = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("Pick Composed")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::CONTROL));
+        if cfg!(windows) {
+            t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        } else {
+            t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::NONE));
+        }
+        t.vt.key(KeyEvent::new(KeyCode::Char('ø'), Modifiers::NONE));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.until("composed text filters select", |s| s.contains("tag@ø-match") && !s.contains("plain-one")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select picked composed match", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<i64>>(&t.vt.host, "return PICKED_360"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        let picked: i64 = eval(&t.vt.host, "return PICKED_360").await;
+        assert_eq!(picked, 2, "Select filter must match composed @ø without stray '['");
+        let filter: String = eval(&t.vt.host, "return PICKED_FILTER_360").await;
+        assert_eq!(filter, "@ø", "Select must preserve the exact composed filter and ignore unbound Super chords");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_altgr_bindings_precede_editor_and_global_text_fallbacks() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            ALTGR_EDITOR_HITS = 0
+            ALTGR_GLOBAL_HITS = 0
+            ALTGR_EDITOR_BINDING = mare.keymap.set("editor", "<C-M-@>", function()
+                ALTGR_EDITOR_HITS = ALTGR_EDITOR_HITS + 1
+            end, { desc = "editor AltGr binding" })
+            mare.keymap.set("global", "<C-M-@>", function()
+                ALTGR_GLOBAL_HITS = ALTGR_GLOBAL_HITS + 1
+            end, { desc = "global AltGr binding" })
+            "#,
+        )
+        .await;
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_EDITOR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_GLOBAL_HITS").await, 0);
+        assert_eq!(t.vt.editor_text(), "", "editor binding must precede AltGr insertion and global bindings");
+
+        exec(&t.vt.host, "mare.keymap.remove(ALTGR_EDITOR_BINDING)").await;
+        t.step().await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_GLOBAL_HITS").await, 1);
+        assert_eq!(t.vt.editor_text(), "", "matched global binding must not insert AltGr text");
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "€", "unbound AltGr input must remain text");
+        exec(&t.vt.host, r#"mare.keymap.context("editor.altgr-normal", { parent = "editor", swallow_printable = true, active = true })"#).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_GLOBAL_HITS").await, 2);
+        assert_eq!(t.vt.editor_text(), "€", "only the unbound AltGr text is swallowed");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_altgr_global_bindings_precede_transcript_and_select_search_text() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "needle in transcript history" }]), 80, 24).await;
+        t.submit("make history").await;
+        t.idle().await;
+        exec(
+            &t.vt.host,
+            r#"
+            GLOBAL_ALTGR_HITS = 0
+            TRANSCRIPT_ALTGR_HITS = 0
+            SELECT_ALTGR_HITS = 0
+            TRANSCRIPT_ALTGR_BINDING = mare.keymap.set("transcript.search", "<C-M-@>", function()
+                TRANSCRIPT_ALTGR_HITS = TRANSCRIPT_ALTGR_HITS + 1
+            end, { desc = "transcript AltGr binding" })
+            SELECT_ALTGR_BINDING = mare.keymap.set("select.search", "<C-M-@>", function()
+                SELECT_ALTGR_HITS = SELECT_ALTGR_HITS + 1
+            end, { desc = "select AltGr binding" })
+            mare.keymap.set("global", "<C-M-@>", function()
+                GLOBAL_ALTGR_HITS = GLOBAL_ALTGR_HITS + 1
+            end, { desc = "global AltGr search shortcut" })
+            "#,
+        )
+        .await;
+
+        t.ctrl('t');
+        t.until("transcript open", |s| s.contains("Transcript (expanded)")).await;
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return TRANSCRIPT_ALTGR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 0);
+        assert!(!t.screen().contains("/ @"), "transcript binding must precede search text:\n{}", t.screen());
+
+        exec(&t.vt.host, "mare.keymap.remove(TRANSCRIPT_ALTGR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
+        assert!(!t.screen().contains("/ @"), "global binding must precede transcript search text:\n{}", t.screen());
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.until("unbound transcript AltGr text", |s| s.contains("/€")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.ctrl('c');
+        t.until("transcript closed", |s| !s.contains("Transcript (expanded)")).await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            PICKED_ALTGR_FILTER = nil
+            mare.task.spawn(function()
+                local _, _, _, filter = mare.ui.select({
+                    title = "Select AltGr",
+                    items = { { label = "plain-one" }, { label = "tagq@€-match" } },
+                    filter = "q",
+                })
+                PICKED_ALTGR_FILTER = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("Select AltGr")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return SELECT_ALTGR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
+
+        exec(&t.vt.host, "mare.keymap.remove(SELECT_ALTGR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return GLOBAL_ALTGR_HITS").await, 1);
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.until("unbound composed text filters select", |s| {
+            s.contains("/ q@€") && s.contains("tagq@€-match") && !s.contains("plain-one")
+        })
+        .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select result has returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return PICKED_ALTGR_FILTER"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        let filter: String = eval(&t.vt.host, "return PICKED_ALTGR_FILTER").await;
+        assert_eq!(filter, "q@€", "Select must preserve unbound AltGr text and ignore unbound Super chords");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_altgr_help_binding_precedes_filter_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            HELP_ALTGR_HITS = 0
+            HELP_GLOBAL_ALTGR_HITS = 0
+            HELP_ALTGR_BINDING = mare.keymap.set("help", "<C-M-@>", function()
+                HELP_ALTGR_HITS = HELP_ALTGR_HITS + 1
+            end, { desc = "help AltGr binding" })
+            mare.keymap.set("global", "<C-M-@>", function()
+                HELP_GLOBAL_ALTGR_HITS = HELP_GLOBAL_ALTGR_HITS + 1
+            end, { desc = "global AltGr shortcut" })
+            "#,
+        )
+        .await;
+
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal opens", |s| s.contains("─ Keys ─")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return HELP_ALTGR_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return HELP_GLOBAL_ALTGR_HITS").await, 0);
+        assert!(!t.screen().contains("/ @"), "matched Help binding must not enter the filter:\n{}", t.screen());
+
+        exec(&t.vt.host, "mare.keymap.remove(HELP_ALTGR_BINDING)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return HELP_GLOBAL_ALTGR_HITS").await, 0);
+        assert!(t.screen().contains("/ @"), "global binding must remain outside Help:\n{}", t.screen());
+
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::CONTROL | Modifiers::ALT));
+        t.until("unbound AltGr text enters Help filter", |s| s.contains("/ @€")).await;
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn altgr_select_shortcut_precedes_paste_burst_filter_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.set_paste_burst(true);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            ALTGR_SELECT_HITS = 0
+            ALTGR_SELECT_RESULT = nil
+            ALTGR_SELECT_FILTER = nil
+            mare.keymap.set("select.search", "<C-M-@>", function()
+                ALTGR_SELECT_HITS = ALTGR_SELECT_HITS + 1
+            end, { desc = "AltGr select shortcut", when = "!paste_burst" })
+            mare.task.spawn(function()
+                local index, _, _, filter = mare.ui.select({
+                    title = "AltGr Select Burst",
+                    items = { { label = "alpha" }, { label = "beta" } },
+                    filter = "a",
+                })
+                ALTGR_SELECT_RESULT = index
+                ALTGR_SELECT_FILTER = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("AltGr Select Burst")).await;
+        tokio::time::pause();
+
+        t.vt.type_str("lpha");
+        t.step().await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_SELECT_HITS").await, 1);
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select result returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<i64>>(&t.vt.host, "return ALTGR_SELECT_RESULT"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        assert_eq!(eval::<Option<i64>>(&t.vt.host, "return ALTGR_SELECT_RESULT").await, Some(1));
+        assert_eq!(eval::<String>(&t.vt.host, "return ALTGR_SELECT_FILTER").await, "alpha");
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn altgr_help_shortcut_precedes_paste_burst_filter_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.set_paste_burst(true);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            ALTGR_HELP_HITS = 0
+            mare.keymap.set("help", "<C-M-@>", function()
+                ALTGR_HELP_HITS = ALTGR_HELP_HITS + 1
+            end, { desc = "AltGr help shortcut", when = "!paste_burst" })
+            "#,
+        )
+        .await;
+
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal opens", |s| s.contains("─ Keys ─")).await;
+        tokio::time::pause();
+        t.vt.type_str("can");
+        t.step().await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_HELP_HITS").await, 1);
+        assert!(t.screen().contains("/ can"), "unmodified paste text should remain in Help's filter:\n{}", t.screen());
+        assert!(!t.screen().contains("/ can@"), "matched shortcut must not enter Help's filter:\n{}", t.screen());
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn altgr_input_shortcut_precedes_paste_burst_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.vt.set_paste_burst(true);
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            ALTGR_INPUT_HITS = 0
+            ALTGR_INPUT_RESULT = nil
+            mare.keymap.set("input", "<C-M-@>", function()
+                ALTGR_INPUT_HITS = ALTGR_INPUT_HITS + 1
+            end, { desc = "AltGr input shortcut", when = "!paste_burst" })
+            mare.task.spawn(function()
+                ALTGR_INPUT_RESULT = mare.ui.input({ title = "AltGr Input Burst" })
+            end)
+            "#,
+        )
+        .await;
+        t.until("input modal opens", |s| s.contains("AltGr Input Burst")).await;
+        tokio::time::pause();
+
+        t.vt.type_str("seed");
+        t.step().await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('@'), Modifiers::CONTROL | Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return ALTGR_INPUT_HITS").await, 1);
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("input result returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return ALTGR_INPUT_RESULT"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return ALTGR_INPUT_RESULT").await.as_deref(), Some("seed"));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn modal_search_modified_text_dispatches_text_and_ignores_unbound_super() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        exec(
+            &t.vt.host,
+            r#"
+            MODAL_TEXT_HITS = 0
+            MODAL_SEL_SEARCH_HITS = 0
+            MODAL_HELP_HITS = 0
+            MODAL_GLOBAL_HITS = 0
+            B_GLOBAL = mare.keymap.set("global", "<M-€>", function()
+                MODAL_GLOBAL_HITS = MODAL_GLOBAL_HITS + 1
+            end, { desc = "global modified text" })
+            B_TEXT = mare.keymap.set("text", "<M-€>", function()
+                MODAL_TEXT_HITS = MODAL_TEXT_HITS + 1
+            end, { desc = "text modified text" })
+            B_SEL = mare.keymap.set("select.search", "<M-€>", function()
+                MODAL_SEL_SEARCH_HITS = MODAL_SEL_SEARCH_HITS + 1
+            end, { desc = "select.search modified text" })
+            B_HELP = mare.keymap.set("help", "<M-€>", function()
+                MODAL_HELP_HITS = MODAL_HELP_HITS + 1
+            end, { desc = "help modified text" })
+            PICKED_MOD_FILTER = nil
+            mare.task.spawn(function()
+                local _, _, _, filter = mare.ui.select({
+                    title = "Select Modified",
+                    items = { { label = "plain-one" }, { label = "tagq€-match" } },
+                    filter = "q",
+                })
+                PICKED_MOD_FILTER = filter
+            end)
+            "#,
+        )
+        .await;
+        t.until("select modal opens", |s| s.contains("Select Modified")).await;
+
+        // 1) select.search precedes text and text insertion.
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_SEL_SEARCH_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_TEXT_HITS").await, 0);
+
+        // 2) After removing select.search binding, text precedes text insertion.
+        exec(&t.vt.host, "mare.keymap.remove(B_SEL)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_TEXT_HITS").await, 1);
+
+        // 3) Unbound modified text inserts `€`; Super+z runs `text.undo`, re-inserting `€` + unbound
+        //    Super+x preserves the filter (`"q€"`), and global never steals modal text.
+        exec(&t.vt.host, "mare.keymap.remove(B_TEXT)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.until("Select inserted modified €", |s| s.contains("/ q€") && s.contains("tagq€-match")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.until("Super+z undid € via text.undo", |s| s.contains("/ q▏") && !s.contains("/ q€")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.until("unbound Super+x preserved q€ filter", |s| {
+            s.contains("/ q€") && s.contains("tagq€-match") && !s.contains("plain-one")
+        })
+        .await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_GLOBAL_HITS").await, 0);
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("select returned", |t| {
+            futures_util::FutureExt::now_or_never(eval::<Option<String>>(&t.vt.host, "return PICKED_MOD_FILTER"))
+                .flatten()
+                .is_some()
+        })
+        .await;
+        assert_eq!(eval::<String>(&t.vt.host, "return PICKED_MOD_FILTER").await, "q€");
+
+        // 4) Help modal: text -> help -> modified text insertion + Super+z undo + unbound Super+x.
+        exec(
+            &t.vt.host,
+            r#"
+            MODAL_TEXT_HITS = 0
+            B_TEXT = mare.keymap.set("text", "<M-€>", function()
+                MODAL_TEXT_HITS = MODAL_TEXT_HITS + 1
+            end, { desc = "text modified text" })
+            "#,
+        )
+        .await;
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        t.until("help modal opens", |s| s.contains("─ Keys ─")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_TEXT_HITS").await, 1);
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_HELP_HITS").await, 0);
+
+        exec(&t.vt.host, "mare.keymap.remove(B_TEXT)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_HELP_HITS").await, 1);
+
+        exec(&t.vt.host, "mare.keymap.remove(B_HELP)").await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.until("Help inserted modified €", |s| s.contains("/ €")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('z'), Modifiers::SUPER));
+        t.until("Help Super+z undid €", |s| s.contains("/ ▏") && !s.contains("/ €")).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('€'), Modifiers::ALT));
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::SUPER));
+        t.until("Help preserved € across unbound Super+x", |s| s.contains("/ €")).await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return MODAL_GLOBAL_HITS").await, 0);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_245_alt_enter_while_working_inserts_newline_without_queuing_draft() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "x".repeat(400), "delay_ms": 40 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        // Start a slow turn so `working` context is active.
+        t.vt.type_str("start slow turn");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+
+        // While working, compose a draft and press Alt+Enter (what Apple Terminal sends for Shift+Enter as ESC+CR).
+        t.vt.type_str("draft line 1");
+        t.key(KeyCode::Enter, Modifiers::ALT);
+        t.step().await;
+        let draft = t.vt.editor_text();
+        let queued: i64 = eval(&t.vt.host, "return QUEUED_FOLLOWUPS").await;
+        assert_eq!(queued, 0, "legacy Alt+Enter must not queue a follow-up");
+        assert_eq!(
+            draft, "draft line 1\n",
+            "Alt+Enter while working queued draft (queued={queued}) instead of inserting a newline; editor={draft:?}"
+        );
+    })
+    .await
+}
+
+/// With Kitty keyboard support, Alt+Enter keeps its original follow-up behavior while working.
+#[tokio::test]
+async fn kitty_keyboard_alt_enter_queues_follow_up_while_working() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "x".repeat(400), "delay_ms": 40 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+        if let Some(obj) = t.vt.ui().caps.write().unwrap().as_object_mut() {
+            obj.insert("kitty_keyboard".into(), json!(true));
+        }
+
+        t.vt.type_str("start slow turn");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+        t.vt.type_str("follow up item");
+        t.key(KeyCode::Enter, Modifiers::ALT);
+        t.until("follow-up queued", |s| s.contains("↳ follow up item")).await;
+        assert_eq!(
+            eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await,
+            1,
+            "Kitty Alt+Enter must queue exactly one follow-up"
+        );
+    })
+    .await
+}
+
+/// With Kitty keyboard support, Shift+Enter stays a newline while working and does not queue.
+#[tokio::test]
+async fn kitty_keyboard_shift_enter_inserts_newline_while_working() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "x".repeat(400), "delay_ms": 40 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+        if let Some(obj) = t.vt.ui().caps.write().unwrap().as_object_mut() {
+            obj.insert("kitty_keyboard".into(), json!(true));
+        }
+
+        t.vt.type_str("start slow turn");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+        t.vt.type_str("draft line 1");
+        t.key(KeyCode::Enter, Modifiers::SHIFT);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "draft line 1\n");
+        assert_eq!(
+            eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await,
+            0,
+            "Kitty Shift+Enter must not queue a follow-up"
+        );
+    })
+    .await
+}
+
+/// Legacy terminals use Ctrl+Q as their working-state follow-up key.
+#[tokio::test]
+async fn legacy_ctrl_q_queues_follow_up_while_working() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "x".repeat(400), "delay_ms": 40 }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("start slow turn");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+        t.vt.type_str("follow up item");
+        t.ctrl('q');
+        t.until("follow-up queued", |s| s.contains("↳ follow up item")).await;
+        assert_eq!(
+            eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await,
+            1,
+            "legacy Ctrl+Q must queue exactly one follow-up"
+        );
+    })
+    .await
+}
+
+/// Windows' default keymap restricts Ctrl+Q follow-up to active (`working`) turns:
+/// pressing Ctrl+Q on an idle draft keeps the draft untouched, while pressing it during an
+/// active turn queues a follow-up.
+#[tokio::test]
+async fn windows_ctrl_q_followup_only_fires_while_working() {
+    local(async {
+        let mut t = Term::build(
+            json!([
+                { "text": "x".repeat(400), "delay_ms": 40 },
+                { "text": "follow up reply" }
+            ]),
+            json!({}),
+            json!({}),
+            80,
+            24,
+            |env| {
+                let cfg = env.home.path().join("config");
+                std::fs::create_dir_all(&cfg).unwrap();
+                std::fs::write(cfg.join("init.lua"), "mare.os = 'windows'\n").unwrap();
+            },
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            QUEUED_FOLLOWUPS = 0
+            C.cordis:on("queue/changed", function(ev)
+                if type(ev) == "table" and type(ev.items) == "table" then
+                    local n = 0
+                    for _, item in ipairs(ev.items) do
+                        if type(item) == "table" and item.lane == "follow_up" then
+                            n = n + 1
+                        end
+                    end
+                    QUEUED_FOLLOWUPS = n
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        // 1. Idle: Ctrl+Q must NOT clear or submit the draft.
+        t.vt.type_str("windows idle draft");
+        t.ctrl('q');
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "windows idle draft");
+        assert_eq!(t.vt.turns_ended(), 0);
+        assert_eq!(eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await, 0);
+
+        // 2. Busy: Ctrl+Q queues a follow-up.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("turn working", |t| t.vt.busy()).await;
+        t.vt.type_str("windows busy followup");
+        t.ctrl('q');
+        t.until("follow-up queued", |s| s.contains("↳ windows busy followup")).await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return QUEUED_FOLLOWUPS").await, 1);
+        t.until("follow-up reply rendered", |s| s.contains("follow up reply")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_285_unbracketed_paste_burst_keeps_tab_and_suppresses_enter() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "SUBMITTED_AFTER_PAUSE" }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.set_paste_burst(true);
+        tokio::time::pause();
+
+        for ch in ['a', 'b', 'c', 'd'] {
+            t.vt.key(KeyEvent::new(KeyCode::Char(ch), Modifiers::NONE));
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+        t.vt.key(KeyEvent::new(KeyCode::Tab, Modifiers::NONE));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('x'), Modifiers::NONE));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        t.vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        t.vt.key(KeyEvent::new(KeyCode::Char('y'), Modifiers::NONE));
+        t.step().await;
+
+        assert_eq!(
+            t.vt.editor_text(),
+            "abcd    x\ny",
+            "Tab inside an unbracketed paste burst must insert a tab and preserve burst newline handling"
+        );
+        assert_eq!(t.vt.turns_ended(), 0, "Enter inside burst after Tab must not submit");
+
+        // After the burst window expires, Enter submits the full draft.
+        tokio::time::advance(Duration::from_millis(250)).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("submitted after paste burst", |s| s.contains("SUBMITTED_AFTER_PAUSE")).await;
+        assert!(t.history().contains("abcd    x"), "{}", t.history());
+        assert!(t.history().contains("y"), "{}", t.history());
+
+        // An ordinary typed Tab (after typing slowly / outside burst) still invokes completion.
+        for ch in ['/', 'h', 'e', 'l'] {
+            t.vt.key(KeyEvent::new(KeyCode::Char(ch), Modifiers::NONE));
+            t.step().await;
+            tokio::time::advance(Duration::from_millis(100)).await;
+        }
+        t.until("slash completion popup open", |s| s.contains("/help")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert!(
+            t.vt.editor_text().starts_with("/help "),
+            "ordinary typed Tab must still invoke completion, got {:?}",
+            t.vt.editor_text()
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_239_tui_prompt_history_bounds_startup_and_pages_older() {
+    local(async {
+        let mut t = Term::build(json!([{ "text": "ok" }]), json!({}), json!({}), 80, 24, |env| {
+            let state = env.home.path().join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            use std::fmt::Write as _;
+            let mut raw = String::new();
+            for i in 1..=5000 {
+                let _ = writeln!(raw, "\"prompt-{i:04}\"");
+            }
+            std::fs::write(state.join("history.jsonl"), raw).unwrap();
+        })
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "prompt-5000");
+
+        // Walk past the initial 256-entry startup page to verify on-demand paging reaches earlier entries.
+        for _ in 0..260 {
+            t.key(KeyCode::Up, Modifiers::NONE);
+        }
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "prompt-4740");
+
+        // Clear with End + Ctrl+U (without recording the recalled prompt) and submit a fresh prompt,
+        // which compacts the oversized history file.
+        t.key(KeyCode::End, Modifiers::NONE);
+        t.ctrl('u');
+        t.step().await;
+        t.submit("prompt-5001").await;
+        t.idle().await;
+
+        let path = t._env.home.path().join("state/history.jsonl");
+        let after = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = after.lines().collect();
+        assert!(lines.len() <= 2000, "history.jsonl should compact to <= 2000 lines, got {}", lines.len());
+        assert_eq!(serde_json::from_str::<String>(lines.last().unwrap()).unwrap(), "prompt-5001");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_256_clear_transcript_ends_live_text_selection() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        t.vt.action("select-mode");
+        t.step().await;
+        assert!(t.vt.selecting(), "select-mode must activate selection");
+
+        let screen = t.screen();
+        let (row, line) = screen.lines().enumerate().find(|(_, l)| l.contains("Ask mare")).expect("input box");
+        let col = line.find("Ask mare").map(|b| line[..b].chars().count()).unwrap() as u16;
+        t.vt.mouse(mare_tui::tty::MouseEventKind::Down(mare_tui::tty::MouseButton::Left), col, row as u16);
+        t.vt.mouse(mare_tui::tty::MouseEventKind::Drag(mare_tui::tty::MouseButton::Left), col + 7, row as u16);
+        t.step().await;
+        assert!(t.vt.selecting(), "active drag keeps select mode enabled");
+
+        let _ = t.vt.output();
+        exec(&t.vt.host, "mare.ui.clear()").await;
+        t.vt.frame().await;
+        let clear_bytes = t.vt.output();
+        t.parser.process(&clear_bytes);
+        let clear_out = String::from_utf8_lossy(&clear_bytes);
+
+        assert!(!t.vt.selecting(), "mare.ui.clear() must exit live select mode");
+        assert!(
+            clear_out.contains("\x1b[?1002l"),
+            "mare.ui.clear() must disable mouse reporting when ending selection: {clear_out:?}"
+        );
+
+        // A mouse release after clearing/switching sessions must never copy stale text.
+        t.vt.mouse(mare_tui::tty::MouseEventKind::Up(mare_tui::tty::MouseButton::Left), col + 7, row as u16);
+        let release_out = String::from_utf8_lossy(&t.vt.output()).into_owned();
+        t.step().await;
+        assert!(
+            !release_out.contains("\x1b]52;") && !t.screen().contains("Selection sent"),
+            "mouse release after clear must not copy stale selection: release={release_out:?}\n{}",
+            t.screen()
+        );
+    })
+    .await
+}
+
+/// Issue #769: when an open argument completion popup highlights an item whose `insert` already
+/// equals the buffer token verbatim, pressing Enter submits the command directly rather than
+/// performing a no-op replacement that forces a second Enter.
+#[tokio::test]
+async fn slash_exact_argument_completion_submits_on_first_enter() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            ARG_SUBMITTED = {}
+            C.cordis:on("input/submit", function(ev)
+                ARG_SUBMITTED[#ARG_SUBMITTED + 1] = ev.text
+                ev.handled = true
+            end)
+            C.cordis:on("input/complete", function(ev)
+                if string.find(ev.text, "/effort ", 1, true) == 1 then
+                    return {
+                        { label = "medium", insert = "medium" },
+                        { label = "low", insert = "low" },
+                    }
+                end
+                if string.find(ev.text, "/mode ", 1, true) == 1 then
+                    return {
+                        { label = "fast-extra", insert = "fast-extra" },
+                        { label = "fast", insert = "fast" },
+                    }
+                end
+                if string.find(ev.text, "/spaced ", 1, true) == 1 then
+                    return {
+                        { label = "alpha", insert = "alpha " },
+                    }
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        // 1. Highlighted item 0 equals typed argument `medium` verbatim -> single Enter submits.
+        t.vt.type_str("/effort medium");
+        t.until("effort argument completion opens", |s| s.contains("Completions") && s.contains("medium")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("verbatim effort command submits on first Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED")).unwrap_or(0) >= 1
+        })
+        .await;
+        assert_eq!(eval::<String>(&t.vt.host, "return ARG_SUBMITTED[1]").await, "/effort medium");
+        assert_eq!(t.vt.editor_text(), "");
+
+        // 2. When item 0 (`fast-extra`) differs from `fast`, Enter completes `fast-extra` instead of submitting.
+        t.vt.type_str("/mode fast");
+        t.until("mode completion opens", |s| s.contains("fast-extra")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "/mode fast-extra");
+        assert_eq!(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED").await, 1);
+
+        // Moving highlight to item 1 (`fast`) makes it an exact verbatim match -> Enter submits.
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.step().await;
+        t.vt.type_str("/mode fast");
+        t.until("mode completion reopens", |s| s.contains("fast-extra")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("selected exact match submits on Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED")).unwrap_or(0) >= 2
+        })
+        .await;
+        assert_eq!(eval::<String>(&t.vt.host, "return ARG_SUBMITTED[2]").await, "/mode fast");
+
+        // 3. Candidate appending a trailing space (`insert = "alpha "`) is not verbatim identical -> accepts.
+        t.vt.type_str("/spaced alpha");
+        t.until("spaced completion opens", |s| s.contains("alpha")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "/spaced alpha ");
+        assert_eq!(eval::<i64>(&t.vt.host, "return #ARG_SUBMITTED").await, 2);
+    })
+    .await
+}
+
+/// Issue #769: bare optional-arg commands like `/config` execute cleanly on a single Enter
+/// without appending a redundant trailing space, while required-arg commands still complete
+/// to `"/cmd "` for typing their required argument.
+#[tokio::test]
+async fn slash_optional_arg_commands_execute_on_single_enter_without_trailing_space() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 80, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        global(&t.vt.host, "COMMANDS", t.vt.host.service_table("commands").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            OPT_RUNS = 0
+            REQ_RUNS = 0
+            COMMANDS:register("optcmd", {
+                description = "Optional-arg command without explicit auto_execute",
+                args = "[filter]",
+                run = function()
+                    OPT_RUNS = OPT_RUNS + 1
+                end,
+            })
+            COMMANDS:register("reqcmd", {
+                description = "Required-arg command",
+                args = "<name>",
+                run = function()
+                    REQ_RUNS = REQ_RUNS + 1
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        // Builtin `/config [filter]` executes immediately on single Enter.
+        t.vt.type_str("/config");
+        t.until("config completion popup opens", |s| s.contains("/config") && s.contains("[filter]")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Configuration selector opens on first Enter", |s| s.contains("Configuration")).await;
+        assert_eq!(t.vt.editor_text(), "", "/config must clear editor instead of appending trailing space");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Configuration selector closes", |s| !s.contains("Configuration")).await;
+
+        // Any optional `[...]` command without explicit `auto_execute = false` defaults to auto-execute.
+        t.vt.type_str("/optcmd");
+        t.until("optcmd completion opens", |s| s.contains("/optcmd") && s.contains("[filter]")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until_vt("optcmd executes on single Enter", |t| {
+            futures_util::FutureExt::now_or_never(eval::<i64>(&t.vt.host, "return OPT_RUNS")).unwrap_or(0) == 1
+        })
+        .await;
+        assert_eq!(t.vt.editor_text(), "");
+
+        // Required `<name>` command still waits for argument input rather than auto-executing.
+        t.vt.type_str("/reqcmd");
+        t.until("reqcmd completion opens", |s| s.contains("/reqcmd") && s.contains("<name>")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return REQ_RUNS").await, 0);
+        assert_eq!(t.vt.editor_text(), "/reqcmd ");
+    })
+    .await
+}
+
+/// Issue #769 / #775: replacing an already-visible completion popup with a new non-empty reply
+/// clears `rendered_visible` until the replacement list is actually painted, so Enter before
+/// paint cannot accept the unseen replacement item.
+#[tokio::test]
+async fn completion_replacement_reply_clears_rendered_visible_before_next_render() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({"plugins": {"file-ref": {"enabled": false}}}), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            REPL_SUBMITTED = {}
+            C.cordis:on("input/submit", function(ev)
+                REPL_SUBMITTED[#REPL_SUBMITTED + 1] = ev.text
+                ev.handled = true
+            end)
+            mare.ui.completion.register({
+                name = "repl-test",
+                triggers = { "@" },
+                min_prefix = 1,
+                complete = function(ev)
+                    if ev.token == "@a" then
+                        return { { label = "@alpha", insert = "@alpha " } }
+                    end
+                    if ev.token == "@ab" then
+                        return { { label = "@beta-unrendered", insert = "@beta " } }
+                    end
+                    return {}
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        // First render paints `@alpha`.
+        t.vt.type_str("@a");
+        t.until("initial popup rendered", |s| s.contains("@alpha")).await;
+        assert_eq!(t.vt.completion_popup_state(), (true, true));
+
+        // Typing `b` sends a replacement reply `@beta-unrendered`; drain app messages WITHOUT rendering.
+        t.vt.type_str("b");
+        for _ in 0..200 {
+            t.vt.drain_pending();
+            if t.vt.completion_reply_seen("@beta-unrendered") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(t.vt.completion_reply_seen("@beta-unrendered"), "replacement reply should arrive");
+        assert_eq!(
+            t.vt.completion_popup_state(),
+            (true, false),
+            "replacement reply must clear rendered_visible until the next paint"
+        );
+
+        // Pressing Enter before the replacement popup is painted must NOT accept unseen `@beta`.
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(eval::<i64>(&t.vt.host, "return #REPL_SUBMITTED").await, 1);
+        assert_eq!(eval::<String>(&t.vt.host, "return REPL_SUBMITTED[1]").await, "@ab");
+        assert_eq!(t.vt.editor_text(), "");
+    })
+    .await
+}
+
+/// Issue #796 + #784 attachment chip: `@` completion quotes paths containing `"` with `'...'`
+/// (and escapes `\"` when both `"` and `'` appear), attaches the file contents cleanly, and renders
+/// unescaped attachment chips without raw `<file path="...">` / `&quot;` model-facing wrappers.
+#[cfg(unix)]
+#[tokio::test]
+async fn at_completion_handles_paths_with_double_and_both_quotes_and_renders_clean_chip() {
+    local(async {
+        let script = json!([{ "text": "attached ok" }]);
+        let mut t = Term::build(script, json!({ "reduce_motion": true }), json!({}), 110, 26, |env| {
+            let emoji_dir = env.cwd.join("emoji 🚀 dir");
+            std::fs::create_dir_all(&emoji_dir).unwrap();
+            std::fs::write(emoji_dir.join("a \"dq\" (x).ts"), "export const FROM_DQ = 1;\n").unwrap();
+            std::fs::write(env.cwd.join("mix 'sq' \"dq\".ts"), "export const FROM_MIX = 2;\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            CAPTURED_USER_BLOCKS = {}
+            C.cordis:on("llm/request-before", function(ev)
+                for _, m in ipairs((ev.request and ev.request.messages) or {}) do
+                    if m.role == "user" then
+                        local parts = {}
+                        for _, b in ipairs(m.content or {}) do
+                            if b.type == "text" then parts[#parts + 1] = b.text end
+                        end
+                        CAPTURED_USER_BLOCKS[#CAPTURED_USER_BLOCKS + 1] = table.concat(parts, "\n\n")
+                    end
+                end
+            end)
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("check @emoji");
+        t.until("emoji dir completion popup opens", |s| s.contains("emoji 🚀 dir/")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @\"emoji 🚀 dir/\"",
+            "accepting directory quotes path and leaves cursor inside quotes"
+        );
+        t.vt.type_str("a");
+        t.until("dq file inside dir switches completion to single quotes", |s| {
+            s.contains("emoji 🚀 dir/a \"dq\" (x).ts")
+        })
+        .await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @'emoji 🚀 dir/a \"dq\" (x).ts' ",
+            "path containing double quote must complete using single quotes without leaving stray quote"
+        );
+
+        t.vt.type_str("and @mix");
+        t.until("mixed-quote completion popup escapes inner double quote", |s| s.contains("mix 'sq'")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            "check @'emoji 🚀 dir/a \"dq\" (x).ts' and @\"mix 'sq' \\\"dq\\\".ts\" ",
+            "path containing both quote chars must complete using escaped double quotes"
+        );
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("reply finished", |s| s.contains("attached ok")).await;
+        t.idle().await;
+
+        let req_text: String = eval(
+            &t.vt.host,
+            r#"
+            local out = {}
+            for _, m in ipairs(C.cordis:get('agent'):messages()) do
+                if m.role == "user" then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == "text" then out[#out + 1] = b.text end
+                    end
+                end
+            end
+            return table.concat(out, "\n\n")
+            "#,
+        )
+        .await;
+        assert!(req_text.contains("export const FROM_DQ = 1;"), "emoji dq file missing in model request:\n{req_text}");
+        assert!(
+            req_text.contains("export const FROM_MIX = 2;"),
+            "mixed quote file missing in model request:\n{req_text}"
+        );
+        assert!(!req_text.contains("not attached"), "unexpected missing attachment:\n{req_text}");
+
+        let hist = t.history();
+        assert!(hist.contains("emoji 🚀 dir/a \"dq\" (x).ts"), "unescaped dq chip missing:\n{hist}");
+        assert!(!hist.contains("<file path="), "raw <file path=...> wrapper leaked:\n{hist}");
+        assert!(!hist.contains("&quot;"), "XML entity escape leaked in transcript:\n{hist}");
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn at_completion_and_refs_of_roundtrip_whitespace_and_trailing_backslash() {
+    local(async {
+        let script = json!([{ "text": "backslash ok" }]);
+        let mut t = Term::build(script, json!({ "reduce_motion": true }), json!({}), 110, 26, |env| {
+            let dir_space = env.cwd.join("dir name");
+            std::fs::create_dir_all(&dir_space).unwrap();
+            std::fs::write(dir_space.join(r"foo\"), "FROM_SPACE_TRAILING_BS\n").unwrap();
+
+            let dir_dq = env.cwd.join(r#"quoted "dq""#);
+            std::fs::create_dir_all(&dir_dq).unwrap();
+            std::fs::write(dir_dq.join(r"bar\"), "FROM_DQ_TRAILING_BS\n").unwrap();
+
+            let dir_mix = env.cwd.join(r#"mix 'sq' "dq""#);
+            std::fs::create_dir_all(&dir_mix).unwrap();
+            std::fs::write(dir_mix.join(r"baz\"), "FROM_MIX_TRAILING_BS\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        // `mare.fs.index` normalizes `\` to `/` for Windows paths; preserve the Unix trailing
+        // backslashes from disk in the index list so `file-ref` completion sees them directly.
+        exec(
+            &t.vt.host,
+            r#"
+            local orig_index = mare.fs.index
+            mare.fs.index = function(dir, opts)
+                local real = orig_index(dir, opts)
+                return {
+                    refresh = function(_, o) return real:refresh(o) end,
+                    files = function()
+                        return {
+                            "dir name/",
+                            "dir name/foo\\",
+                            'quoted "dq"/',
+                            'quoted "dq"/bar\\',
+                            'mix \'sq\' "dq"/',
+                            'mix \'sq\' "dq"/baz\\',
+                        }
+                    end,
+                }
+            end
+            "#,
+        )
+        .await;
+
+        t.vt.type_str("check @dir");
+        t.until("space dir completion", |s| s.contains("dir name/")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/""#,
+            "accepting space dir leaves cursor before closing quote"
+        );
+        t.vt.type_str("foo");
+        t.until("space + trailing backslash completion", |s| s.contains(r"dir name/foo\")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" "#,
+            "double-quoted completion must escape trailing backslash"
+        );
+
+        t.vt.type_str("and @quoted");
+        t.until("dq dir completion", |s| s.contains(r#"quoted "dq"/"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/'"#,
+            "accepting dq dir switches to single quotes and leaves cursor before closing quote"
+        );
+        t.vt.type_str("bar");
+        t.until("dq + trailing backslash completion", |s| s.contains(r#"quoted "dq"/bar\"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' "#,
+            "single-quoted completion must escape trailing backslash"
+        );
+
+        t.vt.type_str("and @mix");
+        t.until("mix dir completion", |s| s.contains(r#"mix 'sq' \"dq\"/"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' and @"mix 'sq' \"dq\"/""#,
+            "mixed-quote dir completion must leave cursor before closing quote"
+        );
+        t.vt.type_str("baz");
+        t.until("mix + trailing backslash completion", |s| s.contains(r#"mix 'sq' \"dq\"/baz\\"#)).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(
+            t.vt.editor_text(),
+            r#"check @"dir name/foo\\" and @'quoted "dq"/bar\\' and @"mix 'sq' \"dq\"/baz\\" "#,
+            "mixed-quote completion must escape trailing backslash"
+        );
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("reply finished", |s| s.contains("backslash ok")).await;
+        t.idle().await;
+
+        let req_text: String = eval(
+            &t.vt.host,
+            r#"
+            local out = {}
+            for _, m in ipairs(C.cordis:get('agent'):messages()) do
+                if m.role == "user" then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == "text" then out[#out + 1] = b.text end
+                    end
+                end
+            end
+            return table.concat(out, "\n\n")
+            "#,
+        )
+        .await;
+        assert!(req_text.contains("FROM_SPACE_TRAILING_BS"), "space+bs file missing:\n{req_text}");
+        assert!(req_text.contains("FROM_DQ_TRAILING_BS"), "dq+bs file missing:\n{req_text}");
+        assert!(req_text.contains("FROM_MIX_TRAILING_BS"), "mix+bs file missing:\n{req_text}");
+        assert!(!req_text.contains("not attached"), "unexpected missing attachment:\n{req_text}");
+
+        let hist = t.history();
+        assert!(hist.contains(r"dir name/foo\"), "unescaped space+bs chip missing:\n{hist}");
+        assert!(hist.contains(r#"quoted "dq"/bar\"#), "unescaped dq+bs chip missing:\n{hist}");
+        assert!(hist.contains(r#"mix 'sq' "dq"/baz\"#), "unescaped mix+bs chip missing:\n{hist}");
     })
     .await
 }

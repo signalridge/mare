@@ -2,12 +2,12 @@
 -- LuaLS definitions: native `mare.approvals` primitives and approval data types (entry: types/mare.lua).
 
 ---@alias mare.ApprovalPolicy "ask"|"never"|"untrusted"|{mode: "granular",categories: table<string,boolean>}
----@class mare.ApprovalBinding
+---@class (exact) mare.ApprovalBinding
 ---@field owner string service incarnation
 ---@field turn string current agent turn or manual invocation
 ---@field request string unique approval request nonce
 ---@field snapshot string exact proposed action
----@class mare.HumanApprovalReceipt
+---@class (exact) mare.HumanApprovalReceipt
 ---@field token string native-issued, single use evidence; never place in events or persistence
 ---@field binding mare.ApprovalBinding
 ---@field decision string native signed affirmative decision
@@ -29,17 +29,17 @@ function mare.approvals.check_human(token, binding, arguments, decision) end
 ---@return boolean
 ---@return userdata? projection_authorization opaque, one-shot; keep private to the execution context
 function mare.approvals.consume_human(token, binding, arguments, revision, decision) end
----@class mare.ApprovalSnapshotLease
+---@class (exact) mare.ApprovalSnapshotLease
 local ApprovalSnapshotLease = {}
 function ApprovalSnapshotLease:release() end
 ---@param binding mare.ApprovalBinding
 ---@param action table
 ---@return mare.ApprovalSnapshotLease lease opaque native lease; call :release() or bind <close>
 function mare.approvals.register_snapshot(binding, action) end
----@class mare.ApprovalAuditCall
+---@class (exact) mare.ApprovalAuditCall
 ---@field tool_call_id string
 ---@field name string
----@class mare.ApprovalAudit
+---@class (exact) mare.ApprovalAudit
 ---@field call mare.ApprovalAuditCall identity only, never execution arguments or schema
 ---@field decision string
 ---@field source string fixed audit provenance
@@ -51,7 +51,7 @@ function mare.approvals.register_snapshot(binding, action) end
 ---@param result table
 ---@return mare.ApprovalAudit
 function mare.approvals.public_result(result) end
----@class mare.ApprovalResult
+---@class (exact) mare.ApprovalResult
 ---@field decision "allow"|"allow_session"|"allow_amend"|"deny"|"abort"|"unavailable"
 ---@field reason? string
 ---@field source? string display provenance; never an authorization credential

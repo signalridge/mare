@@ -46,7 +46,7 @@ pub fn error_metatable(lua: &Lua) -> mlua::Result<Table> {
     let meta = lua.create_table()?;
     meta.set(
         "__tostring",
-        lua.create_function(|lua, error: Table| {
+        crate::lua::reg::internal_sync_fn(lua, |lua, error: Table| {
             let text = format!("{}: {}", error.get::<String>("code")?, error.get::<String>("message")?);
             remember(lua, &text, error)?;
             Ok(text)
@@ -101,6 +101,23 @@ pub fn recall_code_message(lua: &Lua, error: &mlua::Error) -> Option<String> {
         return None;
     };
     Some(format!("{code}: {message}"))
+}
+
+/// Whether `code` belongs to the shared core or `<service>.<name>` error vocabulary.
+pub fn is_valid_error_code(code: &str) -> bool {
+    crate::errors::is_core(code) || crate::errors::is_domain_code(code)
+}
+
+/// Extract and validate the stable vocabulary error code from a `mare.Error` table.
+pub fn recall_table_error_code(table: &Table) -> Option<String> {
+    let code = table.get::<String>("code").ok()?;
+    is_valid_error_code(&code).then_some(code)
+}
+
+/// Recall only the stable vocabulary error code of a structured `mare.Error`.
+pub fn recall_error_code(lua: &Lua, error: &mlua::Error) -> Option<String> {
+    let table = recall_mlua_error(lua, error).or_else(|| recall_error(lua, &error.to_string()))?;
+    recall_table_error_code(&table)
 }
 
 /// Wrap a Rust callback returning `(ok, value_or_error)` so failures raise `error(value, 0)` on

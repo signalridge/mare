@@ -8,6 +8,7 @@ local errors = require("cordis.error")
 local trace = require("cordis.trace")
 local Map = require("cordis.ordered").Map
 local DisposableList = require("cordis.list")
+local injectIndex = require("cordis.inject_index")
 
 local M = {}
 
@@ -45,7 +46,7 @@ end
 ---in declaration order (a plain-table dict is ordered by key).
 function Inject.resolve(inject, result)
   result = result or proto.create(nil)
-  if not inject or inject == symbols.null then
+  if not inject or rawequal(inject, symbols.null) then
     return result
   end
   if isSequence(inject) then
@@ -179,6 +180,26 @@ RegistryService.__get.size = function(self)
   return self._internal:size()
 end
 
+local protoState = proto._state
+local TRACEABLE_HANDLER = trace._TRACEABLE_HANDLER
+local getmetatable = getmetatable
+local rawget = rawget
+
+local function unwrapRegistry(self)
+  local s = protoState[self]
+  if s and rawequal(s.handler, TRACEABLE_HANDLER) then
+    local raw = s.target
+    if rawequal(getmetatable(raw), RegistryService) then
+      local tc = s.context
+      local ctx = tc and tc.tracker and tc.tracker.property == "ctx" and tc.useSite or self.ctx
+      return raw, ctx
+    end
+  elseif rawequal(getmetatable(self), RegistryService) then
+    return self, rawget(self, "ctx")
+  end
+  return self, self.ctx
+end
+
 function RegistryService:resolve(component)
   -- component.apply may throw
   local ok, result = pcall(function()
@@ -197,19 +218,36 @@ function RegistryService:resolve(component)
   end
 end
 
+local function resolveWith(self, raw, component)
+  if rawequal(getmetatable(raw), RegistryService) and rawget(raw, "resolve") == nil then
+    return RegistryService.resolve(self, component)
+  end
+  return self:resolve(component)
+end
+
+local function forwardWith(self, raw, component)
+  if rawequal(getmetatable(raw), RegistryService) and rawget(raw, "_forward") == nil then
+    return RegistryService._forward(self, component)
+  end
+  return self:_forward(component)
+end
+
 function RegistryService:_forward(component)
-  local key = self:resolve(component)
+  local raw = unwrapRegistry(self)
+  local key = resolveWith(self, raw, component)
+  local aliases = raw._aliases
   while key do
-    local nxt = self._aliases[key]
+    local nxt = aliases[key]
     if not nxt then
       return key, component
     end
     component = nxt
-    key = self:resolve(nxt)
+    key = resolveWith(self, raw, nxt)
   end
 end
 
 function RegistryService:_create(callback, component)
+  local raw = unwrapRegistry(self)
   local name = proto.get(component, "name", component)
   if name == "apply" or type(name) ~= "string" then
     name = nil
@@ -220,72 +258,137 @@ function RegistryService:_create(callback, component)
     fibers = DisposableList.new(),
     Config = proto.get(component, "Config", component),
   }
-  self._internal:set(callback, runtime)
+  raw._internal:set(callback, runtime)
   return runtime
 end
 
 function RegistryService:get(component)
-  local key = self:_forward(component)
-  return key and self._internal:get(key)
+  local raw = unwrapRegistry(self)
+  local key = forwardWith(self, raw, component)
+  return key and raw._internal:get(key)
 end
 
 function RegistryService:has(component)
-  local key = self:_forward(component)
-  return key ~= nil and self._internal:has(key)
+  local raw = unwrapRegistry(self)
+  local key = forwardWith(self, raw, component)
+  return key ~= nil and raw._internal:has(key)
 end
 
 function RegistryService:_unregister(runtime)
-  self._internal:delete(runtime.callback)
+  local raw = unwrapRegistry(self)
+  raw._internal:delete(runtime.callback)
 end
 
 function RegistryService:replace(oldComponent, newComponent)
-  local oldKey = self:_forward(oldComponent)
+  local raw = unwrapRegistry(self)
+  local oldKey = forwardWith(self, raw, oldComponent)
   if not oldKey then
     error(invalid(oldComponent), 2)
   end
-  local key = self:resolve(newComponent)
+  local key = resolveWith(self, raw, newComponent)
   if not key then
     error(invalid(newComponent), 2)
   end
 
-  -- `next` is an implementation of its own again
-  self._aliases[key] = nil
-  local runtime = self._internal:get(oldKey)
-  local target = self._internal:get(key)
-  if oldKey ~= key then
-    self._internal:delete(oldKey)
-    self._aliases[oldKey] = newComponent
+  local runtime = raw._internal:get(oldKey)
+  local fibers = runtime and runtime.fibers:values() or {}
+  if #fibers == 0 then
+    -- `next` is an implementation of its own again
+    raw._aliases[key] = nil
+    if not rawequal(oldKey, key) then
+      raw._internal:delete(oldKey)
+      raw._aliases[oldKey] = newComponent
+    end
+    return fibers
   end
 
-  local fibers = runtime and runtime.fibers:values() or {}
+  local inject = Inject.resolve(proto.get(newComponent, "inject", newComponent))
+  -- Re-resolve after user-code `inject` getter in case it mutated the registry.
+  oldKey = forwardWith(self, raw, oldComponent)
+  if not oldKey then
+    error(invalid(oldComponent), 2)
+  end
+  key = resolveWith(self, raw, newComponent)
+  if not key then
+    error(invalid(newComponent), 2)
+  end
+  runtime = raw._internal:get(oldKey)
+  fibers = runtime and runtime.fibers:values() or {}
+  local target = raw._internal:get(key)
+
+  local targetName, targetConfig
+  if #fibers > 0 and not target then
+    targetName = proto.get(newComponent, "name", newComponent)
+    if targetName == "apply" or type(targetName) ~= "string" then
+      targetName = nil
+    end
+    targetConfig = proto.get(newComponent, "Config", newComponent)
+    -- Re-resolve after user-code `name` / `Config` getters before mutating registry state.
+    oldKey = forwardWith(self, raw, oldComponent)
+    if not oldKey then
+      error(invalid(oldComponent), 2)
+    end
+    key = resolveWith(self, raw, newComponent)
+    if not key then
+      error(invalid(newComponent), 2)
+    end
+    runtime = raw._internal:get(oldKey)
+    fibers = runtime and runtime.fibers:values() or {}
+    target = raw._internal:get(key)
+  end
+
+  -- `next` is an implementation of its own again
+  raw._aliases[key] = nil
+  if not rawequal(oldKey, key) then
+    raw._internal:delete(oldKey)
+    raw._aliases[oldKey] = newComponent
+  end
+
   if #fibers == 0 then
     return fibers
   end
-  target = target or self:_create(key, newComponent)
+  if not target then
+    target = {
+      name = targetName,
+      callback = key,
+      fibers = DisposableList.new(),
+      Config = targetConfig,
+    }
+    raw._internal:set(key, target)
+  end
 
-  for _, fiber in ipairs(fibers) do
-    fiber:_replace(target, Inject.resolve(proto.get(newComponent, "inject", newComponent)))
+  local expectedSeq = {}
+  for i, fiber in ipairs(fibers) do
+    if fiber.uid ~= nil and fiber.runtime ~= target then
+      fiber._remove()
+      fiber._remove = target.fibers:push(fiber)
+      fiber.runtime = target
+      injectIndex.set(fiber, fiber.inject)
+    end
+    expectedSeq[i] = fiber._replaceSeq
+  end
+
+  local errs
+  for i, fiber in ipairs(fibers) do
+    if fiber.uid ~= nil and fiber.runtime == target and fiber._replaceSeq == expectedSeq[i] then
+      local ok, err = pcall(fiber._replace, fiber, target, inject)
+      if not ok then
+        errs = errs or {}
+        errs[#errs + 1] = err == nil and symbols.null or err
+      end
+    end
+  end
+  if errs then
+    if #errs == 1 then
+      if rawequal(errs[1], symbols.null) then
+        error(nil, 0)
+      end
+      error(errs[1], 0)
+    else
+      error(errors.AggregateError.new(errs, "one or more observers failed"), 0)
+    end
   end
   return fibers
-end
-
-local protoState = proto._state
-local getmetatable = getmetatable
-local rawget = rawget
-
-local function unwrapRegistry(self)
-  local s = protoState[self]
-  if s and s.handler then
-    local raw = s.target
-    if getmetatable(raw) == RegistryService then
-      local tc = s.context
-      local ctx = tc and tc.tracker and tc.tracker.property == "ctx" and tc.useSite or self.ctx
-      return raw, ctx
-    end
-  elseif getmetatable(self) == RegistryService then
-    return self, rawget(self, "ctx")
-  end
-  return self, self.ctx
 end
 
 function RegistryService:keys()
@@ -309,7 +412,12 @@ function RegistryService:forEach(callback)
 end
 
 function RegistryService:inject(inject, callback)
-  return self:use({ inject = inject, apply = callback })
+  local raw = unwrapRegistry(self)
+  local opts = { inject = inject, apply = callback }
+  if rawequal(getmetatable(raw), RegistryService) and rawget(raw, "use") == nil then
+    return RegistryService.use(self, opts)
+  end
+  return self:use(opts)
 end
 
 local function normalizeUseOptions(options)
@@ -327,22 +435,41 @@ end
 
 ---@deprecated Use `registry:use()` instead.
 function RegistryService:plugin(component, config, options)
-  return self:use(component, config, normalizeUseOptions(options))
+  local raw = unwrapRegistry(self)
+  local opts = normalizeUseOptions(options)
+  if rawequal(getmetatable(raw), RegistryService) and rawget(raw, "use") == nil then
+    return RegistryService.use(self, component, config, opts)
+  end
+  return self:use(component, config, opts)
 end
 
 function RegistryService:use(component, config, options)
   local opts = normalizeUseOptions(options)
   local raw, ctx = unwrapRegistry(self)
   -- check if it's a valid component
-  local callback, target = raw:_forward(component)
+  local callback, target = forwardWith(self, raw, component)
   if not callback then
     error(invalid(component), 2)
   end
   ctx.fiber:assertActive()
 
-  local runtime = raw._internal:get(callback) or raw:_create(callback, target)
+  local runtime = raw._internal:get(callback)
+  local created = false
+  if not runtime then
+    runtime = raw:_create(callback, target)
+    created = true
+  end
   local Fiber = require("cordis.fiber").Fiber
-  return Fiber.new(ctx, config, Inject.resolve(proto.get(target, "inject", target)), runtime, opts)
+  local ok, result = pcall(function()
+    return Fiber.new(ctx, config, Inject.resolve(proto.get(target, "inject", target)), runtime, opts)
+  end)
+  if not ok then
+    if created and runtime.fibers:length() == 0 and rawequal(raw._internal:get(callback), runtime) then
+      raw:_unregister(runtime)
+    end
+    error(result, 0)
+  end
+  return result
 end
 
 return M

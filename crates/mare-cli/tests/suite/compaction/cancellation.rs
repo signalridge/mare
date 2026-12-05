@@ -2,7 +2,7 @@ use super::*;
 use crate::common::rpc::RpcClient;
 use std::collections::BTreeMap;
 
-/// reference implementation: cancellation releases admission; the RPC cases also
+/// Cancellation releases admission; the RPC cases also
 /// prove that a cancelled side request cannot block a subsequent session switch.
 #[test]
 fn rpc_cancelled_summary_allows_immediate_retry_and_session_create() {

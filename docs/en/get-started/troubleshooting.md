@@ -86,6 +86,7 @@ The first-run flow starts by itself in the interactive UI whenever no provider h
 
 - Run `/terminal-setup` to check whether `Shift+Enter` and `Alt+Enter` reach mare and to see how to fix them. Without `Shift+Enter`, type `\` and press Enter for a newline.
 - Inside tmux, `Shift+Enter` arrives as Enter unless `set -g extended-keys on` is in `tmux.conf`, and copying only reaches the system clipboard with `set -g set-clipboard on`. `mare doctor` checks both.
+- Desktop notifications inside tmux require `set -g allow-passthrough on` (or `all`) in `tmux.conf`, or setting `bell = true` / `protocol = "bel"` (or `cmd`) on the `notify` plugin; see [Notifications inside `tmux`](../configure/hooks.md#notifications-inside-tmux).
 - `TERM=dumb` selects a plain line-by-line mode with no cursor movement.
 - `mare doctor` lists key bindings that terminals or the OS commonly intercept (`key conflicts`) with a fix. Rebind with `mare.keymap.set`; see [Key maps](../configure/keymaps.md).
 - The screen is garbled after a program wrote to the terminal directly: press `Ctrl+L` to redraw. Output written to mare's stdout and stderr, including by child processes, is captured above the input box; only programs that open the terminal device themselves can disturb the screen.
@@ -103,21 +104,27 @@ The first-run flow starts by itself in the interactive UI whenever no provider h
 
 | What | Where |
 | --- | --- |
-| Log | `~/.local/state/mare/log/mare.log`, rotated at 10 MB with 5 old files kept, redacted, mode `0600` |
+| Log | `~/.local/state/mare/log/mare.log`, rotated at 10 MiB with 5 old files kept (`mare.log.1`–`mare.log.5`), redacted, mode `0600` (`0700` dir) |
+| MCP log | `~/.local/state/mare/mcp.log`, rotated at 5 MiB to `mcp.log.1`, redacted, mode `0600` |
 | Crash reports | `~/.local/state/mare/crashes/<time>/report.txt`, written only when a panic ends mare |
 | Sessions | `~/.local/state/mare/sessions/` |
 | Runtime choices (model, effort) | `~/.local/state/mare/state.json` |
 | Trust decisions | `~/.local/state/mare/trust.json` |
 | Credentials | `~/.config/mare/auth.json` |
 
-The default log level is `info`. Raise it for one run with the `MARE_LOG` environment variable, which takes a `tracing` filter:
+The default log level is `info`, and the log file is opened lazily on the first emitted entry (default runs without warnings or errors perform no log I/O). Raise it for one run with the `MARE_LOG` environment variable, which takes a `tracing` filter:
 
 ```sh
 MARE_LOG=debug mare
+MARE_LOG=info,mare::dispatch=debug,mare::rpc=debug,mare::exec=debug,mare::plugin_lifecycle=debug mare
 MARE_LOG=info,mare_binding=trace mare
 ```
 
-Inside a session, `/debug` shows the most recent log lines and the latest crash report. Directories move with `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `MARE_HOME`.
+With `debug` enabled, mare records metadata-only diagnostics (event/method/tool/plugin names, `session_id`, `session_epoch`, `seq`, `turn_id`, phases, outcomes, stable error codes, durations, and counts) rather than raw prompts, responses, arguments, or payloads.
+
+Inside a session, `/debug` shows the most recent 100 lines of `mare.log` and the latest crash report. Directories move with `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `MARE_HOME`.
+
+**Redaction and sharing excerpts:** `mare.log` and `mcp.log` pass writes through pattern-based credential redaction (Bearer tokens, common API-key prefixes, URL query parameters, and key/value secret patterns), and crash reports are redacted as well. Automated redaction cannot guarantee that every custom secret, internal hostname, username, or file path in warnings or plugin messages is stripped. Always review and trim any `mare.log`, `mcp.log`, or `/debug` excerpt manually before attaching it to a GitHub issue.
 
 ## Sandbox and permissions
 

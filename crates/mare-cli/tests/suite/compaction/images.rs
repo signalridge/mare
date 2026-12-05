@@ -266,7 +266,7 @@ async fn image_offload_failures_stop_before_summary_and_leave_context_intact() {
     .await
 }
 
-/// One estimator (pi compaction.ts:276-288, Codex truncate.rs:71-74): an image is a constant, not
+/// Image token estimator: an image is a constant, not
 /// its base64; text is bytes / 4 (CJK isn't undercounted); /context's total equals measure().
 #[tokio::test]
 async fn the_estimate_counts_images_as_a_constant_cjk_by_bytes_and_matches_the_context_breakdown() {

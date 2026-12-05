@@ -35,6 +35,12 @@ return function(D)
 	local function is_env_name(s)
 		return type(s) == "string" and string.match(s, "^[A-Z][A-Z0-9_]*$") ~= nil
 	end
+	local function nonempty_key(v)
+		return type(v) == "string" and v ~= ""
+	end
+	local function has_stored_credential(a)
+		return type(a) == "table" and (nonempty_key(a.key) or not not (a.access or a.refresh))
+	end
 
 	--- api_key(provider, default_env_names) -> key | nil
 	--- order: init.lua api_key (ENV_NAME | {cmd = {...}} | literal) → auth.json
@@ -90,19 +96,19 @@ return function(D)
 			end
 		elseif is_env_name(k) then
 			local v = mare.env(k)
-			if v and v ~= "" then
+			if nonempty_key(v) then
 				return v
 			end
-		elseif type(k) == "string" and k ~= "" then
+		elseif nonempty_key(k) then
 			return k
 		end
 		local a = llm.auth_get(llm, nil, name)
-		if a and a.key then
+		if type(a) == "table" and nonempty_key(a.key) then
 			return a.key
 		end
 		for _, e in ipairs(envs or {}) do
 			local v = mare.env(e)
-			if v and v ~= "" then
+			if nonempty_key(v) then
 				return v
 			end
 		end
@@ -117,18 +123,18 @@ return function(D)
 		if type(k) == "table" and k.cmd then
 			return "init.lua command (" .. tostring(k.cmd[1] or "?") .. ")"
 		elseif is_env_name(k) then
-			if (mare.env(k) or "") ~= "" then
+			if nonempty_key(mare.env(k)) then
 				return "env " .. k .. " (init.lua)"
 			end
-		elseif type(k) == "string" and k ~= "" then
+		elseif nonempty_key(k) then
 			return "init.lua literal"
 		end
 		local a = llm.auth_get(llm, nil, name)
-		if a and (a.key or a.access or a.refresh) then
-			return a.key and "auth.json" or "auth.json (OAuth)"
+		if has_stored_credential(a) then
+			return nonempty_key(a.key) and "auth.json" or "auth.json (OAuth)"
 		end
 		for _, e in ipairs(envs or {}) do
-			if (mare.env(e) or "") ~= "" then
+			if nonempty_key(mare.env(e)) then
 				return "env " .. e
 			end
 		end
@@ -145,25 +151,59 @@ return function(D)
 				names[#names + 1] = n
 			end
 		end
+		local claimed_auth = {}
+		for n, p in pairs(providers) do
+			if not p.no_key then
+				add(n)
+				if not known_envs[n] and type(p.is_configured) == "function" then
+					pcall(p.is_configured)
+				end
+			end
+			if type(p.oauth_key) == "string" and p.oauth_key ~= "" then
+				claimed_auth[p.oauth_key] = true
+			end
+			if type(p.auth_keys) == "table" then
+				for _, k in ipairs(p.auth_keys) do
+					claimed_auth[k] = true
+				end
+			end
+		end
 		for n in pairs(known_envs) do
 			add(n)
 		end
+		for n in pairs(mare.config.providers or {}) do
+			add(n)
+		end
+		local auth_tbl, rerr = read_auth()
+		if type(auth_tbl) == "table" then
+			for k, v in pairs(auth_tbl) do
+				if k ~= "version" and type(v) == "table" and not claimed_auth[k] then
+					add(k)
+				end
+			end
+		end
 		table.sort(names)
 		local parts, configured = {}, {}
-		local corrupt
+		local corrupt = rerr
 		for _, n in ipairs(names) do
-			local okc, src = pcall(llm.api_key_source, llm, nil, n, known_envs[n])
+			local okc, src = pcall(function()
+				if type(llm.credential_sources) == "function" then
+					local list = llm.credential_sources(llm, nil, n)
+					return type(list) == "table" and list[1] and list[1].source or nil
+				end
+				return llm.api_key_source(llm, nil, n, known_envs[n])
+			end)
 			if not okc then
 				corrupt = corrupt or tostring(src)
 				src = nil
 			end
 			if src then
 				configured[#configured + 1] = n
+				parts[#parts + 1] = n .. ": " .. src
+			elseif known_envs[n] or (mare.config.providers and mare.config.providers[n]) then
+				parts[#parts + 1] = n .. ": none"
 			end
-			parts[#parts + 1] = n .. ": " .. (src or "none")
 		end
-		local _, rerr = read_auth()
-		corrupt = corrupt or rerr
 		local detail = #configured > 0 and table.concat(parts, "; ")
 			or "none — run /login or set a provider's API key variable"
 		if corrupt then
@@ -212,7 +252,8 @@ return function(D)
 				table.insert(checks, {
 					name = "reach " .. n,
 					ok = ok,
-					detail = ok and ("%s reachable (HTTP %s)"):format(url, tostring(r.status)) or tostring(r),
+					detail = ok and ("%s reachable (HTTP %s)"):format(url, tostring(r.status))
+						or require("mare_lib").clean_error(r),
 				})
 			end
 		end
@@ -226,17 +267,17 @@ return function(D)
 			return not (key_cache[name] and key_cache[name].key == false)
 		end
 		if is_env_name(k) then
-			if (mare.env(k) or "") ~= "" then
+			if nonempty_key(mare.env(k)) then
 				return true
 			end
-		elseif type(k) == "string" and k ~= "" then
+		elseif nonempty_key(k) then
 			return true
 		end
-		if llm.auth_get(llm, nil, name) ~= nil then
+		if has_stored_credential(llm.auth_get(llm, nil, name)) then
 			return true
 		end
 		for _, e in ipairs(envs or {}) do
-			if (mare.env(e) or "") ~= "" then -- an empty variable is unset, as api_key reads it
+			if nonempty_key(mare.env(e)) then -- an empty variable is unset, as api_key reads it
 				return true
 			end
 		end
@@ -246,7 +287,7 @@ return function(D)
 	--- has_auth(key) -> whether auth.json holds a credential under `key`; never the value, so
 	--- readiness and status checks need no access to secrets
 	function llm.has_auth(_, _, name)
-		return llm.auth_get(llm, nil, name) ~= nil
+		return has_stored_credential(llm.auth_get(llm, nil, name))
 	end
 
 	--- a value from init.lua that may name an environment variable or a command (headers,
@@ -355,6 +396,8 @@ return function(D)
 		apply_config_headers = apply_config_headers,
 		key_cache = key_cache,
 		is_env_name = is_env_name,
+		nonempty_key = nonempty_key,
+		has_stored_credential = has_stored_credential,
 		known_envs = known_envs,
 		has_cmd_auth = has_cmd_auth,
 	}

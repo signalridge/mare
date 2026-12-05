@@ -16,9 +16,13 @@ pub(super) fn origin_of(child_id: u64, subagent_id: &str, spec: &serde_json::Val
         Some(if line.chars().count() > 80 { format!("{}…", line.chars().take(79).collect::<String>()) } else { line })
     });
     let mut o = serde_json::json!({ "agent_id": format!("agent-{child_id}"), "subagent_id": subagent_id });
-    for (k, v) in
-        [("label", s("label").or_else(|| s("name"))), ("task", task), ("run_id", s("run_id")), ("phase", s("phase"))]
-    {
+    for (k, v) in [
+        ("name", s("name")),
+        ("label", s("label").or_else(|| s("name"))),
+        ("task", task),
+        ("run_id", s("run_id")),
+        ("phase", s("phase")),
+    ] {
         if let Some(v) = v {
             o[k] = v.into();
         }
@@ -47,11 +51,13 @@ pub(super) fn bridge_approvals(
     if shares_rules {
         crate::approvals::shared_rule::install(lua, tx.clone())?;
     }
-    let f = lua.create_async_function(move |lua, args: MultiValue| {
+    let kernel = host.kernel.clone();
+    let f = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: MultiValue| {
         let tx = tx.clone();
         let origin = origin.clone();
         let permission_grants = permission_grants.clone();
         let child_approvals = child_approvals.clone();
+        let kernel = kernel.clone();
         async move {
             let deny_reason = |reason: String| async {
                 let t = lua.create_table()?;
@@ -61,7 +67,7 @@ pub(super) fn bridge_approvals(
             };
             let event_name = "tool/approval";
             let args = mare_kernel::strip_event_envelope(args);
-            let projected = match mare_kernel::project_event_args(&lua, event_name, args) {
+            let projected = match mare_kernel::project_event_args_on(&kernel, event_name, args) {
                 Ok(projected) => projected,
                 Err(e) => {
                     return deny_reason(format!("approval argument conversion failed: {e}")).await;

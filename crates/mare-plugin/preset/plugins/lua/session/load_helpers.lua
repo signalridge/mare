@@ -8,6 +8,28 @@ local function one_line_err(err)
 end
 M.one_line_err = one_line_err
 
+--- True when `v` is a native userdata (not a Lua test-double proxy table), avoiding
+--- inline `type(v) == "userdata"` checks that narrow typed contracts to `userdata` in LuaLS.
+---@param v any
+---@return boolean
+function M.is_userdata(v)
+	return type(v) == "userdata"
+end
+
+--- Choose `async_fn` when `file` is a native userdata, `async_fn` is callable, and the
+--- current coroutine can yield; otherwise fall back to `sync_fn`.
+---@generic F
+---@param file any
+---@param async_fn F|nil
+---@param sync_fn F
+---@return F
+function M.session_io_fn(file, async_fn, sync_fn)
+	if M.is_userdata(file) and type(async_fn) == "function" and coroutine.isyieldable() then
+		return async_fn
+	end
+	return sync_fn
+end
+
 --- Prompt or fail when opening a locked or corrupt session file that could not be opened directly.
 function M.resolve_unopened_mode(D, path, known, f)
 	local msg = one_line_err(f)
@@ -37,6 +59,7 @@ function M.resolve_unopened_mode(D, path, known, f)
 				)
 		)
 	end
+	---@type mare.SelectItem[]
 	local items = {}
 	local fork_available = locked and not corrupt
 	local snapshot_error
@@ -125,6 +148,7 @@ function M.resolve_resume_cwd(cfg, tail, path, opened, f, reuse, lease, snap, re
 		local exists = st and st.kind == "dir"
 		local mode = cfg.resume_cwd
 		if mode == "ask" and mare.ui.connected() then
+			---@type mare.SelectItem[]
 			local items = {}
 			if exists then
 				items[#items + 1] = { label = "Use the session's directory", detail = rec }
@@ -446,7 +470,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 			end
 		end, true)
 		attempt(function()
-			changed(made_fork and "fork" or "resume")
+			changed(made_fork and "fork" or "resume", opts.from_reload == true)
 		end)
 		attempt(function()
 			local ag = ctx.agent
@@ -461,6 +485,7 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 				usage_stale = compacted == true or opts.usage_stale == true,
 				restore_permission_ceiling = opts.restore_ceiling and opts.restore_ceiling.permission or nil,
 				restore_sandbox_ceiling = opts.restore_ceiling and opts.restore_ceiling.sandbox or nil,
+				from_reload = opts.from_reload or nil,
 			})
 		end)
 		attempt(function()

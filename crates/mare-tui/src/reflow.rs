@@ -116,7 +116,7 @@ impl ReflowState {
             self.rebuilt_width = Some(width);
             return;
         }
-        if self.rebuilt_width != Some(width) {
+        if self.rebuilt_width != Some(width) || self.rebuild_at.is_some() {
             self.schedule(RebuildTrigger::Resize, now);
         }
         // a height-only change or a return to the rebuilt width still gets a repaint
@@ -254,6 +254,28 @@ mod tests {
         state.force_invalidated(now + DEBOUNCE * 2);
         state.resized(50, now + DEBOUNCE * 2);
         assert_eq!(state.take_due(now + DEBOUNCE * 3, 50), Some(Due::Rebuild));
+        assert_eq!(state.last_rebuild_trigger(), RebuildTrigger::Force);
+    }
+
+    #[test]
+    fn requeued_force_survives_intervening_width_and_return_resizes() {
+        let t0 = Instant::now();
+        let mut state = ReflowState::default();
+        state.initial(100);
+
+        // A Force rebuild ran at 100 cols, then its pending replay was invalidated by 100 -> 80.
+        state.force_invalidated(t0);
+        assert_eq!(state.take_due(t0 + DEBOUNCE, 100), Some(Due::Rebuild));
+        assert_eq!(state.last_rebuild_trigger(), RebuildTrigger::Force);
+
+        let t1 = t0 + DEBOUNCE + Duration::from_millis(5);
+        state.requeue(state.last_rebuild_trigger(), t1);
+        state.resized(80, t1);
+        // Even if the user drags back to 100 before debounce expires, Force and debounce survive.
+        let t2 = t1 + Duration::from_millis(20);
+        state.resized(100, t2);
+        assert_eq!(state.take_due(t1 + DEBOUNCE, 100), None, "debounced from final resize t2");
+        assert_eq!(state.take_due(t2 + DEBOUNCE, 100), Some(Due::Rebuild));
         assert_eq!(state.last_rebuild_trigger(), RebuildTrigger::Force);
     }
 }

@@ -388,3 +388,82 @@ async fn oauth_initial_login_preserves_scope_only_challenge_and_initial_scope_se
         login3.url
     );
 }
+
+#[tokio::test]
+async fn oauth_discovery_handles_multi_challenge_and_repeated_www_authenticate_headers() {
+    let scope_of = |auth_url: &str| {
+        url::Url::parse(auth_url).unwrap().query_pairs().find(|(k, _)| k == "scope").map(|(_, v)| v.into_owned())
+    };
+
+    // 1. Multiple challenges in a single WWW-Authenticate header: Basic carries a decoy scope,
+    //    Bearer carries the same-origin resource_metadata and real scope.
+    let multi_srv = Fixture::start("127.0.0.1", |port| {
+        let origin = format!("http://127.0.0.1:{port}");
+        vec![
+            (
+                "/mcp".into(),
+                unauthorized(format!(
+                    r#"Basic realm="internal", scope="basic-wrong", Bearer realm="mcp", resource_metadata="{origin}/prm", scope="mcp:read""#
+                )),
+            ),
+            (
+                "/prm".into(),
+                ok_json(format!(
+                    r#"{{"resource":"{origin}/mcp","authorization_servers":["{origin}/as"],"scopes_supported":["mcp:read","mcp:write"]}}"#
+                )),
+            ),
+            (
+                "/.well-known/oauth-authorization-server/as".into(),
+                ok_json(as_metadata(&format!("{origin}/as"), &format!(r#"{S256},"scopes_supported":["mcp:read","mcp:write"]"#))),
+            ),
+        ]
+    })
+    .await;
+    let login_multi =
+        begin(format!("http://127.0.0.1:{}/mcp", multi_srv.port), "multi".into(), preregistered()).await.unwrap();
+    assert!(
+        login_multi.url.starts_with(&format!("http://127.0.0.1:{}/as/authorize", multi_srv.port)),
+        "{}",
+        login_multi.url
+    );
+    assert_eq!(scope_of(&login_multi.url).as_deref(), Some("mcp:read"), "{}", login_multi.url);
+
+    // 2. Repeated WWW-Authenticate headers: first is Basic with decoy scope, second is Digest + Bearer.
+    let repeated_srv = Fixture::start("127.0.0.1", |port| {
+        let origin = format!("http://127.0.0.1:{port}");
+        vec![
+            (
+                "/mcp".into(),
+                Answer {
+                    status: "401 Unauthorized",
+                    headers: vec![
+                        r#"WWW-Authenticate: Basic realm="internal", scope="basic-wrong""#.into(),
+                        format!(
+                            r#"WWW-Authenticate: Digest realm="legacy", Bearer realm="mcp", resource_metadata="{origin}/prm", scope="mcp:read""#
+                        ),
+                    ],
+                    body: String::new(),
+                },
+            ),
+            (
+                "/prm".into(),
+                ok_json(format!(
+                    r#"{{"resource":"{origin}/mcp","authorization_servers":["{origin}/as"],"scopes_supported":["mcp:read","mcp:write"]}}"#
+                )),
+            ),
+            (
+                "/.well-known/oauth-authorization-server/as".into(),
+                ok_json(as_metadata(&format!("{origin}/as"), &format!(r#"{S256},"scopes_supported":["mcp:read","mcp:write"]"#))),
+            ),
+        ]
+    })
+    .await;
+    let login_rep =
+        begin(format!("http://127.0.0.1:{}/mcp", repeated_srv.port), "rep".into(), preregistered()).await.unwrap();
+    assert!(
+        login_rep.url.starts_with(&format!("http://127.0.0.1:{}/as/authorize", repeated_srv.port)),
+        "{}",
+        login_rep.url
+    );
+    assert_eq!(scope_of(&login_rep.url).as_deref(), Some("mcp:read"), "{}", login_rep.url);
+}

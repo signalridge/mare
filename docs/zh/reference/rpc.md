@@ -4,7 +4,7 @@
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
-协议版本: **3.1**
+协议版本: **3.2**
 
 ## 方法（客户端 → mare）
 
@@ -27,7 +27,7 @@
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
-| `removed` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | 是 |  |
+| `removed` | `object[]` | 是 |  |
 | `turn_id` | `string` |  |  |
 
 #### `agent.continue`
@@ -107,7 +107,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | 是 |  |
+| `data` | `object[]` | 是 |  |
 
 #### `agent.prompt`
 
@@ -137,6 +137,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `expected_turn_id` | `string` |  |  |
 | `input` | `string \| object[]` | 是 |  |
 | `request_id` | `string` |  |  |
@@ -148,6 +149,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `duplicate` | `boolean` |  |  |
 | `input_id` | `string` | 是 |  |
 
@@ -165,6 +167,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `client_id` | `string` |  | Optional client-assigned correlation ID preserved from submission. |
 | `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped (preserved on cancel). |
 | `images` | `{ data?: string, mime: string, path?: string, size?: integer }[]` | 是 | Queued image attachments. |
 | `input_context` | `any` |  | Opaque caller-supplied JSON metadata preserved with the queued input. |
@@ -416,7 +419,7 @@ Parameters for `baseline.read`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `input` | `{ content?: object[] }` |  |  |
+| `input` | `mare.CommandInput` |  |  |
 | `line` | `string` | 是 |  |
 | `session_id` | `string` |  |  |
 
@@ -822,9 +825,11 @@ Return redacted config metadata, provenance, and redacted warnings.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
+| `correlation_id` | `string` |  |  |
 | `effort` | `string` | 是 |  |
 | `save` | `boolean` |  |  |
 | `scope_name` | `string` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
 | `expected_epoch` | `string` |  |  |
@@ -835,8 +840,10 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `correlation_id` | `string` |  |  |
 | `ref` | `string` | 是 |  |
 | `save` | `boolean` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | 是 |  |
 | `expected_epoch` | `string` |  |  |
@@ -1061,6 +1068,8 @@ Read effective option values (matching `mare.o.<name>`). Sensitive fields (`conf
 
 结果: `EmptyResult`
 
+错误: `options.reload_failed`
+
 ### peer
 
 #### `peer.info`
@@ -1274,7 +1283,11 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 #### `services.list`
 
-无参数。
+`services.list` parameters.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 结果: `ServicesListResult`
 
@@ -1331,9 +1344,15 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `expected_epoch` | `string` |  |  |
+| `if_unused` | `boolean` |  |  |
 | `session_id` | `string` | 是 |  |
 
-结果: `object`
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `closed` | `boolean` |  |  |
+| `reason` | `"in_use"` |  |  |
 
 #### `session.create`
 
@@ -1851,12 +1870,15 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `cwd` | `string` | 是 |  |
+| `last_action` | `string` |  |  |
 | `message` | `string` | 是 |  |
 | `model` | `string` |  |  |
 | `pid` | `integer` | 是 |  |
 | `seq` | `integer` | 是 |  |
 | `session` | `{ path?: string, resume?: string[], session_id?: string }` | 是 |  |
 | `state` | `"idle" \| "working" \| "blocked"` | 是 |  |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
 
 ### subagent
 
@@ -1894,6 +1916,33 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
 | `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
+
+#### `subagent.get_transcript`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `subagent_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `active_items` | `object[]` |  |  |
+| `active_turn` | `object` |  |  |
+| `error` | `{ code: string, data?: any, message: string }` |  |  |
+| `has_session_file` | `boolean` | 是 | Whether this child persists a JSONL transcript file on disk. |
+| `live` | `boolean` | 是 | True while the child host is actively running and attached. |
+| `messages` | `object[]` |  |  |
+| `queue` | `object` |  |  |
+| `seq` | `integer` |  |  |
+| `session_epoch` | `string` |  |  |
+| `state` | `string` |  |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
+| `status_info` | `object` |  |  |
+| `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
 
 #### `subagent.list`
 
@@ -1982,6 +2031,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
 | `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
 
 #### `subagent.steer`
 
@@ -2009,6 +2059,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `error_kind` | `string` |  |  |
+| `final_status` | `object` |  |  |
 | `messages` | `object[]` |  |  |
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
 | `stop_reason` | `string` |  |  |
@@ -2017,6 +2068,60 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `timed_out` | `boolean` | 是 |  |
 | `truncated` | `boolean` |  |  |
 | `usage` | `object` |  |  |
+
+### tasks
+
+#### `tasks.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `task_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `description` | `string` |  |  |
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `kind` | `"subagent" \| "workflow"` | 是 |  |
+| `label` | `string` | 是 |  |
+| `last_action` | `string` |  |  |
+| `meta` | `object` |  |  |
+| `metrics` | `object` |  |  |
+| `parent_id` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
+| `started_at_ms` | `integer` | 是 |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
+| `subagent_id` | `string` |  |  |
+| `summary` | `string` |  |  |
+| `task_id` | `string` | 是 | Unique task identifier in this session. |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
+| `type` | `string` |  |  |
+| `waiting` | `boolean` |  |  |
+| `waiting_reason` | `string` |  |  |
+
+#### `tasks.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `include_finished` | `boolean` |  |  |
+| `kind` | `"subagent" \| "workflow"` |  |  |
+| `parent_id` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `object[]` | 是 |  |
 
 ### terminal
 
@@ -2402,6 +2507,39 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 结果: `object`
 
+#### `ui.claim_draft`
+
+Transition an `Offered` draft to `Claimed` within the live `(session_id, session_epoch)`. Unclaimed offers expire as soon as `input/submit` dispatch completes or cancels; mismatched `expected_epoch` raises `stale_session`.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `draft_id` | `string` | 是 | Opaque draft offer identifier emitted on `input/submit` when a shared draft was consumed. |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `claimed` | `boolean` | 是 | True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch. |
+
+#### `ui.close_overlay`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+结果: `UiCloseOverlayResult`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `closed` | `boolean` | 是 |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
 #### `ui.delete_keymap`
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -2589,6 +2727,8 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 #### `ui.send_editor`
 
+Submit the current editor buffer (or override text). Consuming a shared RPC draft emits `draft_id` on `input/submit`; unclaimed offers expire when `input/submit` dispatch returns or is cancelled.
+
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `attachments` | `object[]` |  |  |
@@ -2642,6 +2782,23 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `registration_id` | `string` | 是 |  |
+
+#### `ui.settle_draft`
+
+Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicate calls or expired/unclaimed/mismatched-session drafts return `{ settled = false }`; `action = "restore"` fails with `busy` while an external editor lock (`ui.set_external_editor`) is held without consuming the claim, and local non-RPC `restore_local_draft` restores consumed local drafts on failure/`not_sent`.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `action` | `"restore" \| "discard"` | 是 | `"restore"` prepends the saved draft back into the editor (fails with `busy` keeping the claim intact if an external editor lock is held); `"discard"` releases the claim. |
+| `draft_id` | `string` | 是 | Claimed draft identifier returned on `input/submit` and claimed via `ui.claim_draft`. |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `settled` | `boolean` | 是 | True when a `Claimed` draft was settled; false on duplicate settlement, unclaimed/expired offers, or session/epoch mismatch. |
 
 #### `ui.transform_markdown`
 
@@ -2807,7 +2964,64 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `data` | `{ asset_id: string, dir: string, fallback?: string, index?: string, plugin?: string, prefix: string }[]` | 是 |  |
+| `data` | `mare.WebAssetInfo[]` | 是 |  |
+
+`data[]` (`mare.WebAssetInfo`):
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `asset_epoch` | `string` | 是 |  |
+| `asset_id` | `string` | 是 |  |
+| `branch` | `string` |  |  |
+| `commit` | `string` |  |  |
+| `content_hash` | `string` |  |  |
+| `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | 是 |  |
+| `dir` | `string` | 是 | Safe logical/relative asset directory label (physical host path is not exposed). |
+| `dirty` | `boolean` |  |  |
+| `dist_digest` | `string` |  |  |
+| `fallback` | `string` |  |  |
+| `index` | `string` |  |  |
+| `local` | `boolean` |  |  |
+| `locked_commit` | `string` |  |  |
+| `plugin` | `string` |  |  |
+| `prefix` | `string` | 是 |  |
+| `provenance_status` | `"release_verified" \| "commit_pin" \| "local_dev" \| "unverified" \| "mismatch"` | 是 |  |
+| `release_tag` | `string` |  |  |
+| `source_commit` | `string` |  |  |
+
+#### `webserver.list_panels`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | `mare.WebPanelInfo[]` | 是 |  |
+
+`data[]` (`mare.WebPanelInfo`):
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `asset_epoch` | `string` |  |  |
+| `dist_digest` | `string` |  |  |
+| `entry` | `string` | 是 |  |
+| `entry_url` | `string` | 是 |  |
+| `icon` | `string` |  |  |
+| `methods` | `string[]` | 是 |  |
+| `order` | `integer` | 是 |  |
+| `panel_id` | `string` | 是 |  |
+| `plugin` | `string` | 是 |  |
+| `provenance` | `mare.WebProvenanceInfo` |  |  |
+| `ready` | `boolean` | 是 |  |
+| `requires_remote_admin` | `boolean` | 是 |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | 是 |  |
+| `scope` | `"session" \| "host"` | 是 |  |
+| `slot` | `string` | 是 |  |
+| `title` | `string` | 是 |  |
+| `unavailable_reason` | `string` |  |  |
 
 #### `webserver.list_routes`
 
@@ -2827,6 +3041,26 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `fallback` | `string` |  |  |
 | `index` | `string` |  |  |
 | `prefix` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
+#### `webserver.register_panel`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `entry` | `string` | 是 |  |
+| `icon` | `string` |  |  |
+| `order` | `integer` |  |  |
+| `panel_id` | `string` | 是 |  |
+| `requires_remote_admin` | `boolean` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
+| `scope` | `"session" \| "host"` |  |  |
+| `slot` | `string` | 是 |  |
+| `title` | `string` | 是 |  |
 
 结果:
 
@@ -3025,6 +3259,17 @@ An event stream is incomplete and this connection will close.
 | `node` | `any` |  |  |
 | `open` | `boolean` | 是 |  |
 | `context` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+### `ui.responder_changed`
+
+`ui.responder_changed` notification (mare → host): emitted when an attached UI
+connection loses responder status on a session (for example, superseded by another tab).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+| `responder` | `boolean` | 是 |  |
 
 ### `ui.set_editor`
 
@@ -3078,6 +3323,30 @@ An event stream is incomplete and this connection will close.
 | `items` | `UiSelectItem[]` |  |  |
 | `tabs` | `UiSelectTab[]` |  |  |
 
+### `webserver/assets-changed`
+
+Server notification emitted when mounted static web assets change.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | 是 |  |
+| `asset_epoch` | `string \| null` |  |  |
+| `plugin` | `string \| null` |  |  |
+| `prefix` | `string \| null` |  |  |
+| `dist_digest` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+
+### `webserver/panels-changed`
+
+Server notification emitted when the set or availability of web panels changes.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | 是 |  |
+| `session_id` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+| `asset_epoch` | `string \| null` |  |  |
+
 ## 通知（客户端 → mare）
 
 ### `$/cancel_request`
@@ -3125,6 +3394,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `proposed_amendment` | `any` |  | a rule the policy proposes for `allow_amend` (opaque to core) |
 | `requested_permissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
+| `origin` | `ApprovalOrigin \| null` |  | Subagent origin metadata when the request originated from a delegated child subagent. |
 
 结果: `ApprovalRequestResult`
 
@@ -3314,3 +3584,4 @@ checked against its result schema.
 | `baseline.stale` | `-32000` | the baseline handle is unknown, expired, superseded, completed, or from another session epoch |
 | `baseline.unknown_part` | `-32000` | the requested baseline part is not valid for this baseline |
 | `baseline.item_too_large` | `-32000` | a single baseline item exceeds the page byte budget |
+| `options.reload_failed` | `-32000` | the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true \| string[], plugins: string[], rolled_back?: string[], unconfirmed?: string[] } (committed is true for pure-plugin batches or the sorted committed key list for mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive option values are never included) |

@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// Multiple selected values can be combined with a custom answer (reference implementation
-/// `interaction/tool-ask-user/tests/tool-ask-user.spec.ts:364`).
+/// Multiple selected values can be combined with a custom answer.
 #[tokio::test]
 async fn multi_question_confirms_choices_and_custom_answer() {
     local(async {

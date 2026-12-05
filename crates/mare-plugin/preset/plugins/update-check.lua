@@ -61,7 +61,7 @@ return {
 			end
 			-- Keep the ordinary startup interval anchored to the actual attempt. A server backoff
 			-- must not move that timestamp into the future and suppress the startup throttle.
-			pcall(mare.state.update, function(s)
+			pcall((coroutine.isyieldable() and mare.state.update_async) or mare.state.update, function(s)
 				s.update_check_at = now
 				s.update_check_retry_after = retry_until
 			end)
@@ -121,7 +121,8 @@ return {
 			if mare.mode ~= "tui" or mare.debug_build or not enabled() then
 				return
 			end
-			local state = mare.state.read() or {}
+			local read_fn = (coroutine.isyieldable() and mare.state.read_async) or mare.state.read
+			local state = read_fn() or {}
 			local now = os.time()
 			local last = tonumber(state.update_check_at) or 0
 			local age = now - last
@@ -228,7 +229,7 @@ return {
 
 				if #parts > 0 and mare.ui.connected() then
 					mare.ui.notify(table.concat(parts, " · "), "info")
-					pcall(mare.state.set, "update_notices", {
+					pcall((coroutine.isyieldable() and mare.state.set_async) or mare.state.set, "update_notices", {
 						self_version = next_self,
 						plugins = next_plugins,
 					})
@@ -252,7 +253,7 @@ return {
 						end
 					end
 					if changed then
-						pcall(mare.state.set, "update_notices", {
+						pcall((coroutine.isyieldable() and mare.state.set_async) or mare.state.set, "update_notices", {
 							self_version = next_self,
 							plugins = next_plugins,
 						})

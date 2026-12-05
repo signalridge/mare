@@ -8,7 +8,7 @@ use mlua::{Function, Lua, Table};
 
 /// Build the async Lua function passed into `preset/test.lua` for `mare.test.host(opts?)`.
 pub(crate) fn build_factory(lua: &Lua) -> mlua::Result<Function> {
-    lua.create_async_function(|lua, opts: Option<Table>| async move {
+    mare_shared::lua::reg::async_fn(lua, "mare.test.host", |lua, opts: Option<Table>| async move {
         let outer = lua
             .app_data_ref::<Weak<KernelInner>>()
             .and_then(|weak| Kernel::from_weak(&weak))
@@ -16,7 +16,7 @@ pub(crate) fn build_factory(lua: &Lua) -> mlua::Result<Function> {
 
         let test_kernel = outer.new_isolated_from()?;
         let tk_weak = test_kernel.weak();
-        let load_builtin = lua.create_function(move |_, name: String| {
+        let load_builtin = mare_shared::lua::reg::internal_sync_fn(&lua, move |_, name: String| {
             let k = Kernel::from_weak(&tk_weak).ok_or_else(|| mlua::Error::runtime("test host is disposed"))?;
             let src = crate::loader::builtin_sources()
                 .into_iter()

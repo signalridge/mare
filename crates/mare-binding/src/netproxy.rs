@@ -161,6 +161,22 @@ async fn connect_target(
     connect_via_http_proxy_pinned(&proxy, auth.as_deref(), addrs).await
 }
 
+const MAX_CONCURRENT_CLIENTS: usize = 256;
+const MAX_DENIED_RECORDS: usize = 256;
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(Clone, Copy)]
+struct ProxyLimits {
+    max_clients: usize,
+    handshake_timeout: std::time::Duration,
+}
+
+impl Default for ProxyLimits {
+    fn default() -> Self {
+        Self { max_clients: MAX_CONCURRENT_CLIENTS, handshake_timeout: HANDSHAKE_TIMEOUT }
+    }
+}
+
 /// A running proxy; stops when the last handle drops.
 pub struct ProxyHandle {
     port: u16,
@@ -179,7 +195,17 @@ impl ProxyHandle {
         self.port
     }
 
-    /// Hosts refused so far, with reasons (first refusal first).
+    /// Whether at least one host refusal has been recorded.
+    pub fn has_denied(&self) -> bool {
+        !self.denied.lock().unwrap().is_empty()
+    }
+
+    /// The earliest refused host and reason without cloning the entire denial log.
+    pub fn first_denied(&self) -> Option<(String, String)> {
+        self.denied.lock().unwrap().first().cloned()
+    }
+
+    /// Hosts refused so far, with reasons (first refusal first, capped at `MAX_DENIED_RECORDS`).
     pub fn denied(&self) -> Vec<(String, String)> {
         self.denied.lock().unwrap().clone()
     }
@@ -236,6 +262,16 @@ impl ProxyHandle {
         upstream: Option<Upstream>,
         approver: Option<NetApprover>,
     ) -> std::io::Result<Self> {
+        Self::start_with_limits(policy, range, upstream, approver, ProxyLimits::default())
+    }
+
+    fn start_with_limits(
+        policy: NetPolicy,
+        range: Option<(u16, u16)>,
+        upstream: Option<Upstream>,
+        approver: Option<NetApprover>,
+        limits: ProxyLimits,
+    ) -> std::io::Result<Self> {
         let std_listener = match range {
             None => std::net::TcpListener::bind(("127.0.0.1", 0))?,
             Some((lo, hi)) => {
@@ -253,6 +289,7 @@ impl ProxyHandle {
         let denied = Arc::new(Mutex::new(vec![]));
         let policy = Arc::new(policy);
         let d2 = denied.clone();
+        let slots = Arc::new(tokio::sync::Semaphore::new(limits.max_clients));
         let task = tokio::spawn(async move {
             // The proxy owns its client tasks too: dropping the handle closes their sockets and
             // releases pending approvals, instead of leaving detached connections alive.
@@ -261,8 +298,17 @@ impl ProxyHandle {
                 tokio::select! {
                     accepted = listener.accept() => {
                         let Ok((sock, _)) = accepted else { break };
+                        while clients.try_join_next().is_some() {}
+                        let Ok(permit) = slots.clone().try_acquire_owned() else {
+                            drop(sock);
+                            continue;
+                        };
                         let (p, d, u, a) = (policy.clone(), d2.clone(), upstream.clone(), approver.clone());
-                        clients.spawn(async move { let _ = serve(sock, p, d, u, a).await; });
+                        let timeout = limits.handshake_timeout;
+                        clients.spawn(async move {
+                            let _permit = permit;
+                            let _ = serve(sock, p, d, u, a, timeout).await;
+                        });
                     }
                     _ = clients.join_next(), if !clients.is_empty() => {}
                 }
@@ -281,21 +327,28 @@ async fn serve(
     denied: Denied,
     up: Option<Upstream>,
     approver: Option<NetApprover>,
+    handshake_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
     let mut first = [0u8; 1];
-    if sock.peek(&mut first).await? == 0 {
+    let n = tokio::time::timeout(handshake_timeout, sock.peek(&mut first))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy initial peek timed out"))??;
+    if n == 0 {
         return Ok(());
     }
     if first[0] == 0x05 {
-        socks5(sock, &policy, &denied, up.as_ref(), approver.as_ref()).await
+        socks5(sock, &policy, &denied, up.as_ref(), approver.as_ref(), handshake_timeout).await
     } else {
-        http(sock, &policy, &denied, up.as_ref(), approver.as_ref()).await
+        http(sock, &policy, &denied, up.as_ref(), approver.as_ref(), handshake_timeout).await
     }
 }
 
 fn record(denied: &Denied, host: &str, reason: &str) {
     tracing::info!(host, reason, "sandbox proxy denied");
-    denied.lock().unwrap().push((normalize_host(host), reason.to_string()));
+    let mut guard = denied.lock().unwrap();
+    if guard.len() < MAX_DENIED_RECORDS {
+        guard.push((normalize_host(host), reason.to_string()));
+    }
 }
 
 /// Write a short plain-text response and close (every proxy-generated response closes).
@@ -324,40 +377,54 @@ async fn socks5(
     denied: &Denied,
     upstream: Option<&Upstream>,
     approver: Option<&NetApprover>,
+    handshake_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
-    // greeting: VER NMETHODS METHODS… → no auth
-    let mut hdr = [0u8; 2];
-    sock.read_exact(&mut hdr).await?;
-    let mut methods = vec![0u8; hdr[1] as usize];
-    sock.read_exact(&mut methods).await?;
-    sock.write_all(&[5, 0]).await?;
-    // request: VER CMD RSV ATYP ADDR PORT
-    let mut req = [0u8; 4];
-    sock.read_exact(&mut req).await?;
-    let host = match req[3] {
-        1 => {
-            let mut a = [0u8; 4];
-            sock.read_exact(&mut a).await?;
-            Ipv4Addr::from(a).to_string()
-        }
-        3 => {
-            let mut n = [0u8; 1];
-            sock.read_exact(&mut n).await?;
-            let mut d = vec![0u8; n[0] as usize];
-            sock.read_exact(&mut d).await?;
-            String::from_utf8_lossy(&d).into_owned()
-        }
-        4 => {
-            let mut a = [0u8; 16];
-            sock.read_exact(&mut a).await?;
-            Ipv6Addr::from(a).to_string()
-        }
-        _ => return sock.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await,
+    enum SocksParse {
+        Host(u8, String, u16),
+        InvalidAtyp,
+    }
+    let parsed = tokio::time::timeout(handshake_timeout, async {
+        // greeting: VER NMETHODS METHODS… → no auth
+        let mut hdr = [0u8; 2];
+        sock.read_exact(&mut hdr).await?;
+        let mut methods = vec![0u8; hdr[1] as usize];
+        sock.read_exact(&mut methods).await?;
+        sock.write_all(&[5, 0]).await?;
+        // request: VER CMD RSV ATYP ADDR PORT
+        let mut req = [0u8; 4];
+        sock.read_exact(&mut req).await?;
+        let host = match req[3] {
+            1 => {
+                let mut a = [0u8; 4];
+                sock.read_exact(&mut a).await?;
+                Ipv4Addr::from(a).to_string()
+            }
+            3 => {
+                let mut n = [0u8; 1];
+                sock.read_exact(&mut n).await?;
+                let mut d = vec![0u8; n[0] as usize];
+                sock.read_exact(&mut d).await?;
+                String::from_utf8_lossy(&d).into_owned()
+            }
+            4 => {
+                let mut a = [0u8; 16];
+                sock.read_exact(&mut a).await?;
+                Ipv6Addr::from(a).to_string()
+            }
+            _ => return Ok(SocksParse::InvalidAtyp),
+        };
+        let mut p = [0u8; 2];
+        sock.read_exact(&mut p).await?;
+        Ok::<_, std::io::Error>(SocksParse::Host(req[1], host, u16::from_be_bytes(p)))
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "SOCKS5 handshake timed out"))??;
+
+    let (cmd, host, port) = match parsed {
+        SocksParse::InvalidAtyp => return sock.write_all(&[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]).await,
+        SocksParse::Host(cmd, host, port) => (cmd, host, port),
     };
-    let mut p = [0u8; 2];
-    sock.read_exact(&mut p).await?;
-    let port = u16::from_be_bytes(p);
-    if req[1] != 1 {
+    if cmd != 1 {
         // only CONNECT
         return sock.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     }
@@ -389,7 +456,7 @@ mod tests {
 
     fn fwd(head: &str) -> (String, u16, String, Body) {
         match parse_request(head.as_bytes()) {
-            Ok(Request::Forward { host, port, head, body }) => (host, port, head, body),
+            Ok(Request::Forward { host, port, head, body }) => (host, port, String::from_utf8(head).unwrap(), body),
             r => panic!("{r:?}"),
         }
     }
@@ -1029,6 +1096,93 @@ mod tests {
 
         http_task.abort();
         https_task.abort();
+        drop(proxy);
+        crate::netauth::set_resolver_override(None);
+    }
+
+    #[tokio::test]
+    async fn proxy_bounds_concurrency_handshake_timeouts_and_denied_log() {
+        let _guard = crate::netauth::RESOLVER_TEST_LOCK.lock().await;
+        crate::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "allowed.test".to_string(),
+            vec!["127.0.0.1".parse().unwrap()],
+        )])));
+
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let target_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = target.accept().await {
+                let mut r = BufReader::new(&mut sock);
+                let mut line = String::new();
+                while r.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+            }
+        });
+
+        let lua = mlua::Lua::new();
+        let t: mlua::Table = lua.load(r#"return { allow = { "allowed.test" }, allow_local = true }"#).eval().unwrap();
+        let policy = NetPolicy::from_lua(&t).unwrap();
+        let proxy = ProxyHandle::start_with_limits(
+            policy,
+            None,
+            None,
+            None,
+            ProxyLimits { max_clients: 2, handshake_timeout: std::time::Duration::from_millis(80) },
+        )
+        .unwrap();
+
+        // 1. Occupy both concurrent slots with idle slowloris clients (never send a byte).
+        let mut idle1 = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        let idle2 = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // 2. Excess connection beyond max_clients is immediately closed without stalling.
+        let mut excess = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        let mut buf = [0u8; 8];
+        let excess_res =
+            tokio::time::timeout(std::time::Duration::from_millis(200), excess.read(&mut buf)).await.unwrap();
+        assert!(matches!(excess_res, Ok(0) | Err(_)), "excess connection must close cleanly: {excess_res:?}");
+
+        // 3. Initial peek timeout closes idle slowloris slots and frees permits.
+        let idle_res = tokio::time::timeout(std::time::Duration::from_millis(300), idle1.read(&mut buf)).await.unwrap();
+        assert!(matches!(idle_res, Ok(0) | Err(_)), "idle slowloris slot must time out: {idle_res:?}");
+        drop((idle1, idle2));
+
+        // 4. Slow HTTP header client also hits handshake_timeout, not lingering forever.
+        let mut partial_http = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        partial_http.write_all(b"CONNECT allowed.test:443 HTTP/1.1\r\n").await.unwrap();
+        let hdr_res =
+            tokio::time::timeout(std::time::Duration::from_millis(300), partial_http.read(&mut buf)).await.unwrap();
+        assert!(matches!(hdr_res, Ok(0) | Err(_)), "partial HTTP header must time out: {hdr_res:?}");
+
+        // 5. After timeouts release slots, a real request succeeds and denials cap at MAX_DENIED_RECORDS.
+        let mut ok_sock = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        ok_sock
+            .write_all(
+                format!("GET http://allowed.test:{target_port}/ HTTP/1.1\r\nHost: allowed.test:{target_port}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut ok_resp = String::new();
+        ok_sock.read_to_string(&mut ok_resp).await.unwrap();
+        assert!(ok_resp.ends_with("ok"), "{ok_resp:?}");
+
+        assert!(!proxy.has_denied());
+        assert_eq!(proxy.first_denied(), None);
+        for i in 0..(MAX_DENIED_RECORDS + 10) {
+            record(&proxy.denied, &format!("host{i}.invalid"), "blocked");
+        }
+        assert!(proxy.has_denied());
+        assert_eq!(proxy.first_denied(), Some(("host0.invalid".to_string(), "blocked".to_string())));
+        assert_eq!(proxy.denied().len(), MAX_DENIED_RECORDS);
+
+        target_task.abort();
         drop(proxy);
         crate::netauth::set_resolver_override(None);
     }

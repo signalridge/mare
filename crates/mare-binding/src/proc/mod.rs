@@ -21,10 +21,10 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::ossandbox::Prepared;
 use super::platform::{self, ProcessBackend, Signal};
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 
 pub use build::{LingeringProcess, RawProcess, spawn_confined};
-pub(crate) use build::{SpawnOpts, build, parse_opts};
+pub(crate) use build::{SpawnOpts, build, parse_opts, run_sandboxed_output_sync};
 pub use manager::{MAX_PROCS_PER_OWNER, active_lingering_tree_count, active_proc_count, last_spawned_pid};
 
 /// Grace between the polite stop and SIGKILL / ending the job.
@@ -41,49 +41,66 @@ pub(crate) const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 /// resource.
 pub(crate) async fn stop_tree(
     child: &mut Child,
-    pid: Option<u32>,
+    tree_id: Option<&super::trees::TreeIdentity>,
     grace: Duration,
 ) -> (Option<std::process::ExitStatus>, bool) {
-    platform::signal_tree(pid, Signal::Term);
+    super::trees::signal_tree_identity(tree_id, Signal::Term);
     let mut status = tokio::time::timeout(grace, child.wait()).await.ok().and_then(Result::ok);
     // the leader may exit on SIGTERM while others in its group ignore it
-    if status.is_none() || platform::tree_alive(pid) {
-        platform::signal_tree(pid, Signal::Kill);
+    if status.is_none() || super::trees::tree_alive_identity(tree_id) {
+        super::trees::signal_tree_identity(tree_id, Signal::Kill);
     }
     if status.is_none() {
         status = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await.ok().and_then(Result::ok);
     }
     let deadline = tokio::time::Instant::now() + REAP_TIMEOUT;
-    while platform::tree_alive(pid) && tokio::time::Instant::now() < deadline {
+    while super::trees::tree_alive_identity(tree_id) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let confirmed = status.is_some() && !platform::tree_alive(pid);
+    let confirmed = status.is_some() && !super::trees::tree_alive_identity(tree_id);
     (status, confirmed)
+}
+
+/// A child whose protection monitor could not attach must not outlive an error return.
+pub(crate) fn attach_monitor_with(
+    monitor: Option<super::ossandbox::ProtectionMonitor>,
+    pid: Option<u32>,
+    tree_id: Option<&super::trees::TreeIdentity>,
+    kill_and_reap: impl FnOnce(),
+) -> mlua::Result<Option<super::ossandbox::ProtectionMonitor>> {
+    let Some(monitor) = monitor else { return Ok(None) };
+    if let Err(e) = monitor.attach(pid) {
+        super::trees::signal_tree_identity(tree_id, Signal::Kill);
+        kill_and_reap();
+        let deadline = std::time::Instant::now() + REAP_TIMEOUT;
+        while super::ossandbox::failed_spawn_tree_alive_identity(tree_id) && std::time::Instant::now() < deadline {
+            super::trees::signal_tree_identity(tree_id, Signal::Kill);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        monitor.after_kill();
+        super::trees::unregister_if_unowned(tree_id);
+        return Err(rt_err(e));
+    }
+    Ok(Some(monitor))
 }
 
 /// A child whose protection monitor could not attach must not outlive an error return.
 pub(crate) fn attach_monitor(
     monitor: Option<super::ossandbox::ProtectionMonitor>,
     child: &mut Child,
+    tree_id: Option<&super::trees::TreeIdentity>,
 ) -> mlua::Result<Option<super::ossandbox::ProtectionMonitor>> {
-    let Some(monitor) = monitor else { return Ok(None) };
     let pid = child.id();
-    if let Err(e) = monitor.attach(pid) {
-        platform::signal_tree(pid, Signal::Kill);
+    attach_monitor_with(monitor, pid, tree_id, || {
         let _ = child.start_kill();
-        loop {
+        let deadline = std::time::Instant::now() + REAP_TIMEOUT;
+        while std::time::Instant::now() < deadline {
             match child.try_wait() {
                 Ok(Some(_)) => break,
                 _ => std::thread::sleep(Duration::from_millis(10)),
             }
         }
-        while super::ossandbox::failed_spawn_tree_alive(pid) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        monitor.after_kill();
-        return Err(rt_err(e));
-    }
-    Ok(Some(monitor))
+    })
 }
 
 pub struct Process {
@@ -108,27 +125,29 @@ pub(crate) fn status_table(lua: &Lua, st: std::process::ExitStatus) -> mlua::Res
 
 impl UserData for Process {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("pid", |_, this, ()| Ok(this.pid));
+        reg::sync_method(m, "mare.Process", "pid", |_, this, ()| Ok(this.pid));
         // sandbox() -> what is enforced on this platform (nil when unsandboxed)
-        m.add_method("sandbox", |lua, this, ()| this.sandbox.as_ref().map(|p| p.report(lua)).transpose());
+        reg::sync_method(m, "mare.Process", "sandbox", |lua, this, ()| {
+            this.sandbox.as_ref().map(|p| p.report(lua)).transpose()
+        });
         // sandbox_denied(output?) -> {sandbox_denied, path, host} | nil — only real sandbox refusals
-        m.add_method("sandbox_denied", |lua, this, output: Option<String>| {
+        reg::sync_method(m, "mare.Process", "sandbox_denied", |lua, this, output: Option<String>| {
             let Some(p) = &this.sandbox else { return Ok(None) };
             p.classify(output.as_deref().unwrap_or("")).map(|d| d.to_lua(lua)).transpose()
         });
-        m.add_async_method("write", |_, this, data: mlua::LuaString| async move {
+        reg::async_method(m, "mare.Process", "write", |_, this, data: mlua::LuaString| async move {
             let mut g = this.stdin.lock().await;
             let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
             w.write_all(&data.as_bytes()).await.map_err(rt_err)?;
             w.flush().await.map_err(rt_err)?;
             Ok(())
         });
-        m.add_async_method("close_stdin", |_, this, ()| async move {
+        reg::async_method(m, "mare.Process", "close_stdin", |_, this, ()| async move {
             this.stdin.lock().await.take();
             Ok(())
         });
         // read_line() -> string (without newline) | nil at EOF
-        m.add_async_method("read_line", |_, this, ()| async move {
+        reg::async_method(m, "mare.Process", "read_line", |_, this, ()| async move {
             let mut g = this.stdout.lock().await;
             let Some(r) = g.as_mut() else { return Ok(None) };
             let mut buf = String::new();
@@ -145,7 +164,7 @@ impl UserData for Process {
             Ok(Some(buf))
         });
         // read() -> next chunk | nil at EOF
-        m.add_async_method("read", |lua, this, ()| async move {
+        reg::async_method(m, "mare.Process", "read", |lua, this, ()| async move {
             let mut g = this.stdout.lock().await;
             let Some(r) = g.as_mut() else { return Ok(Value::Nil) };
             let mut buf = vec![0u8; 16384];
@@ -155,7 +174,7 @@ impl UserData for Process {
             }
             Ok(Value::String(lua.create_string(&buf[..n])?))
         });
-        m.add_async_method("read_stderr_line", |_, this, ()| async move {
+        reg::async_method(m, "mare.Process", "read_stderr_line", |_, this, ()| async move {
             let mut g = this.stderr.lock().await;
             let Some(r) = g.as_mut() else { return Ok(None) };
             let mut buf = String::new();
@@ -165,12 +184,14 @@ impl UserData for Process {
             }
             Ok(Some(buf.trim_end_matches(['\n', '\r']).to_string()))
         });
-        m.add_async_method("wait", |lua, this, ()| async move {
+        reg::async_method(m, "mare.Process", "wait", |lua, this, ()| async move {
             let st = this.child.lock().await.wait().await.map_err(rt_err)?;
+            // Check liveness immediately after reaping so an empty tree is sealed against PID reuse.
+            let _ = this._tree.is_alive();
             status_table(&lua, st)
         });
-        m.add_method("kill", |_, this, sig: Option<String>| {
-            platform::signal_tree(this.pid, Signal::parse(sig.as_deref().unwrap_or("TERM")));
+        reg::sync_method(m, "mare.Process", "kill", |_, this, sig: Option<String>| {
+            this._tree.signal(Signal::parse(sig.as_deref().unwrap_or("TERM")));
             Ok(())
         });
     }
@@ -252,9 +273,12 @@ fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // sandbox-checked like `mare.fs`: inside a tool call that check would refuse this
     // housekeeping, record it as a denial and turn it into a bogus "request write access to the
     // spill dir" hint. Any other path is refused.
-    t.set(
+    reg::set_sync_fn(
+        lua,
+        t,
+        "mare.proc",
         "spill_write",
-        lua.create_function(|lua, (prefix, path, data, append): (String, String, mlua::LuaString, Option<bool>)| {
+        |lua, (prefix, path, data, append): (String, String, mlua::LuaString, Option<bool>)| {
             let p = checked_spill_path(lua, &path, Some(&prefix), None)?;
             if let Some(d) = p.parent() {
                 mare_shared::private::create_dir_all(d).map_err(rt_err)?;
@@ -268,59 +292,50 @@ fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             };
             std::io::Write::write_all(&mut mare_shared::private::open(&mut o, &p).map_err(rt_err)?, &data.as_bytes())
                 .map_err(rt_err)
-        })?,
+        },
     )?;
-    t.set(
-        "spill_remove",
-        lua.create_function(|lua, (prefix, path): (String, String)| {
-            let p = checked_spill_path(lua, &path, Some(&prefix), None)?;
-            let _ = std::fs::remove_file(p);
-            Ok(())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.proc", "spill_remove", |lua, (prefix, path): (String, String)| {
+        let p = checked_spill_path(lua, &path, Some(&prefix), None)?;
+        let _ = std::fs::remove_file(p);
+        Ok(())
+    })?;
     Ok(())
 }
 
 fn register_env(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // env{env_include?, env_exclude?} -> the scrubbed parent environment every child starts from
     // — for spawners outside mare.proc/job/pty (MCP servers, sub-agents)
-    t.set(
-        "env",
-        lua.create_function(|lua, opts: Option<Table>| {
-            let policy = match &opts {
-                Some(o) => super::subenv::policy_from(o)?,
-                None => Default::default(),
-            };
-            let out = lua.create_table()?;
-            for (k, v) in super::subenv::scrubbed_parent_env(&policy) {
-                out.set(k.to_string_lossy().to_string(), v.to_string_lossy().to_string())?;
-            }
-            Ok(out)
-        })?,
-    )
+    reg::set_sync_fn(lua, t, "mare.proc", "env", |lua, opts: Option<Table>| {
+        let policy = match &opts {
+            Some(o) => super::subenv::policy_from(o)?,
+            None => Default::default(),
+        };
+        let out = lua.create_table()?;
+        for (k, v) in super::subenv::scrubbed_parent_env(&policy) {
+            out.set(k.to_string_lossy().to_string(), v.to_string_lossy().to_string())?;
+        }
+        Ok(out)
+    })
 }
 
 fn register_spawn(lua: &Lua, t: &Table, cwd: String) -> mlua::Result<()> {
-    t.set(
-        "spawn",
-        lua.create_function(move |lua, opts: Table| {
-            let o = parse_opts(&opts)?;
-            let mut cmd = build(lua, &o, &cwd)?;
-            let sandbox = o.prepared.take();
-            let (mut child, monitor) = build::spawn_monitored(&mut cmd, sandbox.as_ref(), &format!("spawn {}", o.cmd))?;
-            let tree = super::trees::Tree::new(child.id(), Some(super::trees::Owner::of(lua)));
-            let _ = attach_monitor(monitor, &mut child)?;
-            Ok(Process {
-                sandbox,
-                pid: child.id(),
-                _tree: tree,
-                stdin: AsyncMutex::new(child.stdin.take()),
-                stdout: AsyncMutex::new(child.stdout.take().map(BufReader::new)),
-                stderr: AsyncMutex::new(child.stderr.take().map(BufReader::new)),
-                child: AsyncMutex::new(child),
-            })
-        })?,
-    )
+    reg::set_sync_fn(lua, t, "mare.proc", "spawn", move |lua, opts: Table| {
+        let o = parse_opts(&opts)?;
+        let mut cmd = build(lua, &o, &cwd)?;
+        let sandbox = o.prepared.take();
+        let (mut child, monitor) = build::spawn_monitored(&mut cmd, sandbox.as_ref(), &format!("spawn {}", o.cmd))?;
+        let tree = super::trees::Tree::new(child.id(), Some(super::trees::Owner::of(lua)));
+        let _ = attach_monitor(monitor, &mut child, tree.identity())?;
+        Ok(Process {
+            sandbox,
+            pid: child.id(),
+            _tree: tree,
+            stdin: AsyncMutex::new(child.stdin.take()),
+            stdout: AsyncMutex::new(child.stdout.take().map(BufReader::new)),
+            stderr: AsyncMutex::new(child.stderr.take().map(BufReader::new)),
+            child: AsyncMutex::new(child),
+        })
+    })
 }
 
 /// `mare.proc.which(name)`: the absolute path of an executable, or nil; no process is started
@@ -674,41 +689,36 @@ fn open_url(url: &str) -> std::io::Result<()> {
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
     // alive(pid, expected_start_time?) -> whether the process (and optionally its start time) exists
-    t.set(
-        "alive",
-        lua.create_function(|_, (pid, expected_start): (u32, Option<u64>)| {
-            Ok(super::peers::alive_with_start_time(pid, expected_start))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.proc", "alive", |_, (pid, expected_start): (u32, Option<u64>)| {
+        Ok(super::peers::alive_with_start_time(pid, expected_start))
+    })?;
     // start_time(pid?) -> process start time token (for PID-reuse-safe liveness checks)
-    t.set(
-        "start_time",
-        lua.create_function(|_, pid: Option<u32>| Ok(super::peers::start_time(pid.unwrap_or_else(std::process::id))))?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.proc", "start_time", |_, pid: Option<u32>| {
+        Ok(super::peers::start_time(pid.unwrap_or_else(std::process::id)))
+    })?;
     register_spill_ops(lua, &t)?;
     register_env(lua, &t)?;
     register_spawn(lua, &t, cwd.clone())?;
     run::register_run(lua, &t, cwd.clone())?;
-    t.set(
-        "open",
-        lua.create_function(|lua, url: String| {
-            crate::exec_ctx::refuse_unconfinable(lua, "mare.proc.open")?;
-            open_url(&url).map_err(rt_err)?;
-            Ok(())
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.proc", "open", |lua, url: String| {
+        crate::exec_ctx::refuse_unconfinable(lua, "mare.proc.open")?;
+        open_url(&url).map_err(rt_err)?;
+        Ok(())
+    })?;
     let which_cwd = cwd.clone();
-    t.set(
-        "which",
-        lua.create_function(move |_, name: String| {
-            Ok(which_path(&name, std::env::var_os("PATH"), std::path::Path::new(&which_cwd)))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, &t, "mare.proc", "which", move |_, name: String| {
+        Ok(which_path(&name, std::env::var_os("PATH"), std::path::Path::new(&which_cwd)))
+    })?;
     manager::install(lua, &t, cwd.clone())?;
     super::ossandbox::install(lua, &t, cwd)?;
     super::shell::install(lua, &t)?;
     mare.set("proc", t)?;
     Ok(())
+}
+
+pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
+    reg::register_userdata::<Process>(lua)?;
+    reg::register_userdata::<manager::ProcManager>(lua)
 }
 
 #[cfg(test)]
@@ -1174,5 +1184,88 @@ mod which_tests {
             let output = child.output().unwrap();
             assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_wait_seals_identity_and_kill_ignores_mismatched_pid() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::process::CommandExt;
+
+        let lua = crate::proc::Lua::new();
+        let mare = lua.create_table().unwrap();
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        crate::trees::Owner::of(&lua);
+        crate::proc::install(&lua, &mare, cwd).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+
+        let exited: bool = lua
+            .load(
+                r#"
+            p = mare.proc.spawn { cmd = 'sh', args = { '-c', 'exit 0' } }
+            local st = p:wait()
+            return st.success == true
+        "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert!(exited);
+
+        let p_ud = lua.globals().get::<mlua::AnyUserData>("p").unwrap();
+        // Check sealed state right after wait() succeeds before calling kill() or is_alive(),
+        // proving wait() itself sealed the identity.
+        assert!(
+            p_ud.borrow::<crate::proc::Process>()
+                .unwrap()
+                ._tree
+                .identity()
+                .is_some_and(crate::trees::TreeIdentity::is_confirmed_dead_for_test),
+            "p:wait() itself must seal TreeIdentity before p:kill() is called"
+        );
+        assert!(
+            !p_ud.borrow::<crate::proc::Process>().unwrap()._tree.is_alive(),
+            "empty reaped process tree must be dead immediately after wait()"
+        );
+        // Verify p:kill('KILL') is safe on the reaped Process before swapping in a recycled PID.
+        lua.load("p:kill('KILL')").exec().unwrap();
+
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "echo READY; while IFS= read -r line; do echo \"ACK:$line\"; done"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .process_group(0);
+        let mut unrelated = cmd.spawn().unwrap();
+        let pid = unrelated.id();
+        let mut stdin = unrelated.stdin.take().unwrap();
+        let mut stdout = BufReader::new(unrelated.stdout.take().unwrap());
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim_end(), "READY");
+
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut guard = KillOnDrop(unrelated);
+
+        let actual_start = crate::peers::start_time(pid).expect("responsive child start_time");
+        let stale = crate::trees::TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
+        {
+            let mut proc_ref = p_ud.borrow_mut::<crate::proc::Process>().unwrap();
+            proc_ref.pid = Some(pid);
+            proc_ref._tree = crate::trees::Tree::from_identity(Some(stale), None);
+        }
+        lua.load("p:kill('KILL')").exec().unwrap();
+        assert!(guard.0.try_wait().unwrap().is_none(), "Process::kill terminated unrelated process");
+        writeln!(stdin, "PING").unwrap();
+        stdin.flush().unwrap();
+        let mut ack = String::new();
+        stdout.read_line(&mut ack).unwrap();
+        assert_eq!(ack.trim_end(), "ACK:PING", "Process::kill must not signal recycled PID");
     }
 }

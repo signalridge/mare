@@ -126,7 +126,7 @@ fn ensure_lazy_registry(
         mt.raw_set("_view", config_view.cloned())?;
         mt.raw_set(
             "__index",
-            lua.create_function(move |lua, (tbl, key): (mlua::Table, mlua::Value)| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (tbl, key): (mlua::Table, mlua::Value)| {
                 let mlua::Value::String(k) = key else { return Ok(mlua::Value::Nil) };
                 let Ok(name) = k.to_str() else { return Ok(mlua::Value::Nil) };
                 let entry = reg_idx.borrow_mut().schemas_defaults.remove(name.as_ref());
@@ -138,7 +138,7 @@ fn ensure_lazy_registry(
         )?;
         mt.raw_set(
             "__pairs",
-            lua.create_function(move |lua, tbl: mlua::Table| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, tbl: mlua::Table| {
                 let pending: Vec<(String, LazyBuiltinEntry)> =
                     reg_pairs.borrow_mut().schemas_defaults.drain().collect();
                 if !pending.is_empty() {
@@ -161,7 +161,7 @@ fn ensure_lazy_registry(
         let mt = lua.create_table()?;
         mt.raw_set(
             "__index",
-            lua.create_function(move |lua, (tbl, key): (mlua::Table, mlua::Value)| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (tbl, key): (mlua::Table, mlua::Value)| {
                 let mlua::Value::String(k) = key else { return Ok(mlua::Value::Nil) };
                 let Ok(name) = k.to_str() else { return Ok(mlua::Value::Nil) };
                 let tags = reg_idx.borrow_mut().slots.remove(name.as_ref());
@@ -173,7 +173,7 @@ fn ensure_lazy_registry(
         )?;
         mt.raw_set(
             "__pairs",
-            lua.create_function(move |lua, tbl: mlua::Table| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |lua, tbl: mlua::Table| {
                 let pending: Vec<(String, Vec<String>)> = reg_pairs.borrow_mut().slots.drain().collect();
                 for (name, tags) in pending {
                     tbl.raw_set(name, slot_entry(lua, "builtin", &tags)?)?;
@@ -202,7 +202,9 @@ pub fn install_plugin_config_apis(
     let t_discover = std::time::Instant::now();
     let mut scope_cfg = Value::Object(Map::new());
     mare_plugin_manager::set_project_scope(&mut scope_cfg, cwd, project_trusted);
-    let sources = crate::loader::discover(&scope_cfg, cwd, project_trusted, no_user);
+    let sources = crate::pkg_binding::with_lua_integrity(lua, || {
+        crate::loader::discover(&scope_cfg, cwd, project_trusted, no_user)
+    });
     mare_shared::profile::record("config: discover plugin APIs", t_discover.elapsed());
     let t_definitions = std::time::Instant::now();
     let apis = declare_plugins(lua, sources, config_view)?;
@@ -425,32 +427,73 @@ pub fn finalize_packages(lua: &mlua::Lua) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct DeferPackageOptsFlag(bool);
+
+/// Hold `unknown plugin` warnings for enabled, not-yet-installed packages until
+/// [`revalidate_package_opts`] runs after package installation completes.
+pub struct DeferPackageOptsGuard(mlua::WeakLua, bool);
+
+impl DeferPackageOptsGuard {
+    pub fn enter(lua: &mlua::Lua) -> Self {
+        let prev = lua.app_data_ref::<DeferPackageOptsFlag>().is_some_and(|f| f.0);
+        lua.set_app_data(DeferPackageOptsFlag(true));
+        Self(lua.weak(), prev)
+    }
+}
+
+impl Drop for DeferPackageOptsGuard {
+    fn drop(&mut self) {
+        if let Some(lua) = self.0.try_upgrade() {
+            lua.set_app_data(DeferPackageOptsFlag(self.1));
+        }
+    }
+}
+
 /// Put the enabled packages' `opts` under `plugins` in `config`, the final configuration (config
 /// files, state, environment and command line merged), as its lowest layer: a value any of those
 /// set wins. The packages are located with this same configuration (`plugins.url_format`, …), as the
 /// runtime locates them, so the plugins they ship declare their defaults and `config_schema` first
 /// and each package's opts are checked against them like every other entry point.
 pub fn merge_package_opts(lua: &mlua::Lua, config: &mut Value, config_view: Option<&mlua::Table>) -> Result<()> {
-    let sources = crate::loader::package_sources(config);
+    let sources = crate::pkg_binding::with_lua_integrity(lua, || crate::loader::package_sources(config));
     if !sources.is_empty() {
         declare_plugins(lua, sources, config_view)?;
     }
-    if let Some(check) = mare_shared::lua::core::config::opt_check_config_fn(lua) {
-        let arg = match config.get("plugins").filter(|v| v.is_object()) {
-            Some(v) => mare_shared::lua::config_to_lua(lua, v)?,
-            None => mlua::Value::Nil,
-        };
-        if let mlua::Value::Table(checked) = check.call::<mlua::Value>((arg, mlua::Value::Nil, true))?
+    let no_user_plugins = lua
+        .globals()
+        .get::<mlua::Table>("mare")
+        .ok()
+        .and_then(|m| m.get::<bool>("no_user_plugins").ok())
+        .unwrap_or(false);
+    let defer_install = !no_user_plugins
+        && lua.app_data_ref::<DeferPackageOptsFlag>().is_some_and(|f| f.0)
+        && crate::pkg_binding::with_lua_integrity(lua, || !mare_plugin_manager::unavailable(config).is_empty());
+    let arg = match config.get("plugins").filter(|v| v.is_object()) {
+        Some(v) => mare_shared::lua::config_to_lua(lua, v)?,
+        None => mlua::Value::Nil,
+    };
+    let layer = if let Some(merge) = mare_shared::lua::core::config::opt_merge_package_opts_fn(lua) {
+        let (layer_val, checked_val): (mlua::Value, mlua::Value) = merge.call((arg, defer_install))?;
+        if let mlua::Value::Table(checked) = checked_val
             && let Some(root) = config.as_object_mut()
         {
             let json = mare_shared::lua::config_to_json(lua, mlua::Value::Table(checked))?;
             root.insert("plugins".to_string(), json);
         }
-    }
-    let Some(merge) = mare_shared::lua::core::config::opt_merge_package_opts_fn(lua) else { return Ok(()) };
-    let layer = match merge.call::<mlua::Value>(())? {
-        mlua::Value::Table(t) => mare_shared::lua::config_to_json(lua, mlua::Value::Table(t))?,
-        _ => return Ok(()),
+        match layer_val {
+            mlua::Value::Table(t) => mare_shared::lua::config_to_json(lua, mlua::Value::Table(t))?,
+            _ => return Ok(()),
+        }
+    } else {
+        if let Some(check) = mare_shared::lua::core::config::opt_check_config_fn(lua)
+            && let mlua::Value::Table(checked) = check.call::<mlua::Value>((arg, mlua::Value::Nil, true))?
+            && let Some(root) = config.as_object_mut()
+        {
+            let json = mare_shared::lua::config_to_json(lua, mlua::Value::Table(checked))?;
+            root.insert("plugins".to_string(), json);
+        }
+        return Ok(());
     };
     let Value::Object(layer) = layer else { return Ok(()) };
     let Some(root) = config.as_object_mut() else { return Ok(()) };
@@ -463,6 +506,45 @@ pub fn merge_package_opts(lua: &mlua::Lua, config: &mut Value, config_view: Opti
         plugins.insert(name, base);
     }
     Ok(())
+}
+
+/// Re-declare installed package plugins after `install_packages` completes and revalidate any
+/// deferred or held package plugin options, updating both `config["plugins"]` and `mare.config.plugins`.
+pub fn revalidate_package_opts(lua: &mlua::Lua, config: &mut Value, config_view: Option<&mlua::Table>) -> Result<bool> {
+    let st = mare_shared::lua::core::config::state(lua)?;
+    let has_held = st
+        .raw_get::<Option<mlua::Function>>("has_held_package_validation")?
+        .map(|f| f.call::<bool>(()))
+        .transpose()?
+        .unwrap_or(false);
+    if !has_held {
+        return Ok(false);
+    }
+    let sources = crate::pkg_binding::with_lua_integrity(lua, || crate::loader::package_sources(config));
+    if !sources.is_empty() {
+        declare_plugins(lua, sources, config_view)?;
+    }
+    let Some(revalidate) = st.raw_get::<Option<mlua::Function>>("revalidate_held_opts")? else {
+        return Ok(false);
+    };
+    let arg = match config.get(mare_shared::PLUGINS_KEY).filter(|v| v.is_object()) {
+        Some(v) => mare_shared::lua::config_to_lua(lua, v)?,
+        None => mlua::Value::Nil,
+    };
+    let mlua::Value::Table(updated) = revalidate.call::<mlua::Value>(arg)? else {
+        return Ok(false);
+    };
+    let json = mare_shared::lua::config_to_json(lua, mlua::Value::Table(updated))?;
+    if let Some(root) = config.as_object_mut() {
+        root.insert(mare_shared::PLUGINS_KEY.to_string(), json.clone());
+    }
+    if let Ok(mare) = lua.globals().get::<mlua::Table>("mare")
+        && let Ok(mlua::Value::Table(mare_cfg)) = mare.get::<mlua::Value>("config")
+    {
+        let lua_plugins = mare_shared::lua::config_to_lua(lua, &json)?;
+        mare_cfg.raw_set(mare_shared::PLUGINS_KEY, lua_plugins)?;
+    }
+    Ok(true)
 }
 
 /// The config modules (`<config>/lua/…`, `.mare/lua/…`) the last config evaluation in this VM
@@ -526,7 +608,7 @@ async fn run_init_layers(
         Ok(None)
     }
     fn resolver(lua: &mlua::Lua, root: Option<PathBuf>) -> mlua::Result<mlua::Function> {
-        lua.create_function(move |_, name: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
             let Some(ref root) = root else {
                 return Ok(None);
             };
@@ -534,7 +616,7 @@ async fn run_init_layers(
         })
     }
     fn loader_fn(lua: &mlua::Lua, root: Option<PathBuf>, used: Used) -> mlua::Result<mlua::Function> {
-        lua.create_function(move |lua, (name, env): (String, mlua::Table)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, (name, env): (String, mlua::Table)| {
             let Some(ref root) = root else {
                 return Ok((None::<mlua::Function>, Some(format!("config module not found: {name}"))));
             };

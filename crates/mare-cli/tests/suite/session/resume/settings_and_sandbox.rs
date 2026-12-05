@@ -758,31 +758,36 @@ async fn session_add_workspace_dirs_and_set_sandbox_mode_rollback_on_persist_fai
             r#"
             FAIL_PERSIST = false
             local orig_open = mare.store.open
-            mare.store.open = function(path, opts)
-                local f = orig_open(path, opts)
-                if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
-                    return setmetatable({}, {
-                        __index = function(_, k)
-                            if k == "append_batch" then
-                                return function(_, entries, append_opts)
-                                    if FAIL_PERSIST then
-                                        return nil, "injected append_batch disk failure"
+            local orig_open_async = mare.store.open_async
+            local function wrap_open(open_fn)
+                return function(path, opts)
+                    local f = open_fn(path, opts)
+                    if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
+                        return setmetatable({}, {
+                            __index = function(_, k)
+                                if k == "append_batch" then
+                                    return function(_, entries, append_opts)
+                                        if FAIL_PERSIST then
+                                            return nil, "injected append_batch disk failure"
+                                        end
+                                        return f:append_batch(entries, append_opts)
                                     end
-                                    return f:append_batch(entries, append_opts)
                                 end
-                            end
-                            local v = f[k]
-                            if type(v) == "function" then
-                                return function(_, ...)
-                                    return v(f, ...)
+                                local v = f[k]
+                                if type(v) == "function" then
+                                    return function(_, ...)
+                                        return v(f, ...)
+                                    end
                                 end
-                            end
-                            return v
-                        end,
-                    })
+                                return v
+                            end,
+                        })
+                    end
+                    return f
                 end
-                return f
             end
+            mare.store.open = wrap_open(orig_open)
+            mare.store.open_async = wrap_open(orig_open_async)
         "#,
         )
         .await;

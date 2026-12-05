@@ -20,6 +20,12 @@ function M.create(ctx, cfg, S)
 	--- what every request carries besides the messages: the system prompt and the tool
 	--- declarations. Tool
 	--- declarations can change in place, so count the actual definitions on every measurement.
+	local function overhead_cache_key(model, tools_svc)
+		local ref = type(model) == "table" and model.ref or ""
+		local rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
+		return ("%s|%s|%s"):format(tostring(ref), tostring(rev), tostring(S.overhead_epoch or 0))
+	end
+
 	function m.overhead(model)
 		if S.prepared and (not model or model.ref == S.prepared.model.ref) then
 			return S.prepared.overhead, S.prepared.breakdown
@@ -29,8 +35,9 @@ function M.create(ctx, cfg, S)
 		end
 		model = S.target_model or model
 		local system, defs = "", {}
-		if S.svc.context then
-			local sp, err = S.svc.context:system_prompt(model)
+		local context_svc = S.svc.context or ctx:get("context")
+		if context_svc then
+			local sp, err = context_svc:system_prompt(model)
 			if sp == nil and err ~= nil then
 				error(err)
 			end
@@ -39,8 +46,9 @@ function M.create(ctx, cfg, S)
 			end
 			system = sp
 		end
-		if S.svc.tools then
-			local d, err = S.svc.tools:definitions(model)
+		local tools_svc = S.svc.tools or ctx:get("tools")
+		if tools_svc then
+			local d, err = tools_svc:definitions(model)
 			if d == nil and err ~= nil then
 				error(err)
 			end
@@ -50,25 +58,101 @@ function M.create(ctx, cfg, S)
 			defs = d
 		end
 		local breakdown = { system = tokens(system), tools = #defs > 0 and tokens(defs) or 0 }
-		return breakdown.system + breakdown.tools, breakdown
+		local total = breakdown.system + breakdown.tools
+		S.overhead_cache = {
+			key = overhead_cache_key(model, tools_svc),
+			overhead = total,
+			breakdown = breakdown,
+		}
+		return total, breakdown
 	end
 
-	--- usage = the larger of the provider-reported usage (only while it belongs to the current
-	--- context version) and the local estimate: messages plus system prompt and
-	--- tool declarations — after a compaction the provider's number is void, and the estimate
-	--- alone must not leave those out
-	function m.measure(msgs)
+	function m.overhead_cached(model)
+		if S.prepared and (not model or model.ref == S.prepared.model.ref) then
+			return S.prepared.overhead, S.prepared.breakdown
+		end
+		if not model then
+			model = ctx.llm:current()
+		end
+		model = S.target_model or model
+		local tools_svc = S.svc.tools or ctx:get("tools")
+		local key = overhead_cache_key(model, tools_svc)
+		local cached = S.overhead_cache
+		if cached and cached.key == key then
+			return cached.overhead, cached.breakdown
+		end
+		return m.overhead(model)
+	end
+
+	--- Single source of truth for context token counting and basis provenance:
+	--- returns `(tokens, is_measured, conservative_est)` where `tokens` trusts valid
+	--- provider usage for the active model and unchanged context up to `S.usage_msg_count`,
+	--- adds estimates for any trailing unmeasured messages, and falls back to `est` when
+	--- usage is absent, stale, or invalidated.
+	function m.measure_with_basis(msgs, opts)
 		local ag = ctx.agent
-		local used = estimate(msgs or (S.transaction and S.transaction.messages) or ag:messages()) + m.overhead()
+		local model = (S.prepared and S.prepared.model) or S.target_model or ctx.llm:current()
+		local active_ref = type(model) == "table" and model.ref or nil
+		local tools_svc = S.svc.tools or ctx:get("tools")
+		local tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
+		local cur_msgs = msgs or (S.transaction and S.transaction.messages) or ag:messages()
+		local measured = (S.svc.usage and not S.transaction) and (S.svc.usage:context_tokens() or 0) or 0
+		local usage_valid = not S.transaction
+			and measured > 0
+			and S.usage_version == S.version
+			and not S.context_estimated
+			and (S.usage_model == active_ref)
+			and (not S.prepared or S.prepared.model.ref == active_ref)
+			and (S.usage_overhead_epoch == nil or S.usage_overhead_epoch == (S.overhead_epoch or 0))
+			and (S.usage_tools_rev == nil or S.usage_tools_rev == tools_rev)
+
+		local function compute_est()
+			local msg_tokens = #cur_msgs > 0 and estimate(cur_msgs) or 0
+			local oh = (opts and opts.cached_overhead) and m.overhead_cached(model) or m.overhead(model)
+			return msg_tokens + oh
+		end
+
+		if usage_valid then
+			if S.usage_msg_count ~= nil and #cur_msgs < S.usage_msg_count then
+				local est = compute_est()
+				return est, false, est
+			end
+			if S.usage_msg_count == nil or #cur_msgs == S.usage_msg_count then
+				if opts and opts.include_estimate then
+					return measured, true, compute_est()
+				end
+				return measured, true, nil
+			end
+			local trailing = {}
+			for idx = S.usage_msg_count + 1, #cur_msgs do
+				trailing[#trailing + 1] = cur_msgs[idx]
+			end
+			local trailing_est = #trailing > 0 and estimate(trailing) or 0
+			local total = measured + trailing_est
+			if opts and opts.include_estimate then
+				return total, false, compute_est()
+			end
+			return total, false, nil
+		end
+		local est = compute_est()
+		-- External/mocked usage with no recorded provider turn cannot be marked measured.
 		if
 			not S.transaction
-			and S.svc.usage
-			and S.usage_version == S.version
-			and (not S.prepared or S.usage_model == S.prepared.model.ref)
+			and measured > 0
+			and S.usage_version == -1
+			and not S.context_estimated
+			and S.usage_model == nil
 		then
-			used = math.max(used, S.svc.usage:context_tokens() or 0)
+			return math.max(measured, est), false, est
 		end
-		return used
+		return est, false, est
+	end
+
+	--- Conservative context estimate (at least the local estimate including system prompt and
+	--- tool declarations) used for compaction budgets and callers expecting `>= est`.
+	function m.measure(msgs)
+		local used, _, est = m.measure_with_basis(msgs, { include_estimate = true })
+		return math.max(used, est)
 	end
 
 	--- The exact cost of the complete request, including messages and hook additions.
@@ -100,6 +184,11 @@ function M.create(ctx, cfg, S)
 
 	function m.changed(new, prepared_overhead, notify)
 		S.version = S.version + 1 -- older usage is void until a request reports on this context
+		S.context_estimated = true
+		S.usage_model = nil
+		S.usage_overhead_epoch = nil
+		S.usage_tools_rev = nil
+		S.usage_msg_count = nil
 		if S.prepared then
 			S.prepared.history = mare_lib.copy_deep(new)
 		end

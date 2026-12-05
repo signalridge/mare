@@ -1,7 +1,7 @@
 use super::*;
 
-/// `session.resume` aligns with TUI `resolve_resume` (`session/browser.lua:98-160`, Codex
-/// `main.rs:366-390`): resolves by exact id, unique id prefix, or case-insensitive session name,
+/// `session.resume` aligns with TUI `resolve_resume` (`session/browser.lua:98-160`):
+/// resolves by exact id, unique id prefix, or case-insensitive session name,
 /// rejects ambiguous matches, and does not match arbitrary path substrings.
 #[test]
 fn rpc_session_resume_resolves_by_id_prefix_and_name_without_path_substring() {
@@ -111,6 +111,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
       append_compaction = function() return true end,
       append_prune = function() return true end,
       set_sandbox_mode = function(_, spec) return mare.proc.sandbox.set_current(spec) end,
+      identity = function() return cur.id .. ":" .. cur.id .. "-epoch-0" end,
       info = function() return { session_id = cur.id, session_epoch = cur.id .. "-epoch-0", path = cur.path, count = 0 } end,
       available = function() return true end,
       switching = function() return false end,

@@ -3,7 +3,7 @@
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, cfg, S, disabled, session = D.ctx, D.cfg, D.S, D.disabled, D.session
-	local same_state = require("mare_lib.same_state")
+	local same_state = require("mare_lib").same_state
 	local close_file, reset, changed, add = D.store.close_file, D.store.reset, D.store.changed, D.store.add
 	-- Capture the host binding before plugins can replace the public Lua table field. The opaque
 	-- PolicyUd snapshot bypasses Lua-table parsing when restoring the session baseline.
@@ -67,6 +67,7 @@ return function(D)
 	-- Sandbox level per session: a switch is written to the session log, applies
 	-- from the next call and comes back on resume; a session without one uses the policy that
 	-- was current before any session switched (the permissions plugin's default).
+	---@type mare.SandboxSpec?
 	local sandbox_base -- false = unconfined; nil = not captured yet
 	local sandbox_base_snapshot
 	local function capture_sandbox_base()
@@ -220,8 +221,10 @@ return function(D)
 		if sb_ceiling == nil and mare.args and type(mare.args.restore_sandbox_ceiling) == "table" then
 			sb_ceiling = mare.args.restore_sandbox_ceiling
 		end
+		---@type mare.SandboxSpec?
 		local target = preview and preview.sandbox or sandbox_base or nil
 		if type(sb_ceiling) == "table" then
+			---@cast sb_ceiling mare.SandboxSpec
 			if
 				target == nil
 				or target == false
@@ -234,6 +237,7 @@ return function(D)
 			end
 		end
 		if target ~= nil or sandbox_base ~= nil or type(sb_ceiling) == "table" then
+			---@cast target mare.SandboxSpec?
 			local ok_sb, err_sb = pcall(mare.proc.sandbox.check_set, target or nil)
 			if not ok_sb and tostring(err_sb):find("PTY_POLICY_BUSY", 1, true) then
 				require("mare_lib").fail("busy", tostring(err_sb))
@@ -247,10 +251,12 @@ return function(D)
 		if sb_ceiling == nil and mare.args and type(mare.args.restore_sandbox_ceiling) == "table" then
 			sb_ceiling = mare.args.restore_sandbox_ceiling
 		end
+		---@param spec mare.SandboxSpec?
 		local function cap_sandbox_spec(spec)
 			if type(sb_ceiling) ~= "table" then
 				return spec
 			end
+			---@cast sb_ceiling mare.SandboxSpec
 			if spec == nil or spec == false or (type(spec) == "table" and spec.level == "danger-full-access") then
 				return sb_ceiling
 			end
@@ -276,7 +282,9 @@ return function(D)
 					pre_drop[path] = true
 				end
 			end
-			sandbox_apply(cap_sandbox_spec(settings.sandbox), pre_drop, true)
+			---@type mare.SandboxSpec?
+			local saved_sb = settings.sandbox
+			sandbox_apply(cap_sandbox_spec(saved_sb), pre_drop, true)
 		end
 		local kept_dirs, dropped_roots, seen_dirs, canon_to_raw = {}, {}, {}, {}
 		if type(settings.workspace_dirs) == "table" then
@@ -360,7 +368,9 @@ return function(D)
 		if settings.sandbox or sandbox_base ~= nil or type(sb_ceiling) == "table" then
 			local target_sb
 			if settings.sandbox ~= nil then
-				target_sb = cap_sandbox_spec(settings.sandbox)
+				---@type mare.SandboxSpec?
+				local saved_sb = settings.sandbox
+				target_sb = cap_sandbox_spec(saved_sb)
 			elseif type(sb_ceiling) == "table" then
 				target_sb = cap_sandbox_spec(sandbox_base)
 			end
@@ -487,8 +497,10 @@ return function(D)
 			opened, f = true, S.file
 		else
 			-- `existing`: a missing path never creates a new headerless session.
-			opened, f = pcall(mare.store.open, path, { existing = true, defer_activation = true })
+			local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
+			opened, f = pcall(open_fn, path, { existing = true, defer_activation = true })
 			if opened then
+				path = f:path()
 				lease.target = f
 				lease.discard_target = true
 			end
@@ -529,6 +541,13 @@ return function(D)
 				snapshot.id = snapshot_tail.header.session_id
 				snapshot.parent_session_id = snapshot_tail.header.parent_session_id
 				snapshot.created_at_ms = snapshot_tail.header.created_at_ms
+			end
+			if
+				snapshot_tail.header
+				and type(snapshot_tail.header.cwd) == "string"
+				and snapshot_tail.header.cwd ~= ""
+			then
+				snapshot.recorded_cwd = snapshot_tail.header.cwd
 			end
 			return snapshot, history
 		end
@@ -571,7 +590,9 @@ return function(D)
 		-- Verify nothing mutated the outgoing session during target preparation before
 		-- cancelling background subagents, then drain and capture the post-drain revision.
 		D.store.verify_revision(lease, revision)
-		D.store.drain_subagents()
+		if not from_reload then
+			D.store.drain_subagents()
+		end
 		if S.file and S.file:matches_path(S.path) then
 			S.file:flush()
 		end
@@ -621,6 +642,7 @@ return function(D)
 			precomputed_settings = precomputed_settings,
 			usage_stale = usage_stale,
 			restore_ceiling = restore_ceiling,
+			from_reload = from_reload,
 		})
 	end
 	function session.switching(_, _)
@@ -648,8 +670,8 @@ return function(D)
 			if not mare.contracts.allows_session_path(caller) then
 				lib.fail("denied", "restricted callers cannot address sessions by file path")
 			end
-			local resolved = mare.fs.resolve(sel_path)
-			if not mare.fs.exists(resolved) then
+			local resolved = mare.store.resolve_path(mare.fs.resolve(sel_path))
+			if not resolved then
 				lib.fail("unknown_session", ("session file not found: %s"):format(sel_path))
 			end
 			return resolved
@@ -658,23 +680,63 @@ return function(D)
 			lib.fail("invalid_arguments", "session_id must be a non-empty string")
 		end
 		---@cast sel_id string
-		local path_like = sel_id:find("[/\\]") or sel_id:find("%.jsonl$")
+		local path_like = sel_id:find("[/\\]") or sel_id:find("%.jsonl$") or sel_id:find("%.jsonl%.gz$")
 		if path_like then
 			if not mare.contracts.allows_session_path(caller) then
 				lib.fail("denied", "restricted callers cannot address sessions by file path")
 			end
-			local resolved = mare.fs.resolve(sel_id)
-			if mare.fs.exists(resolved) then
+			local resolved = mare.store.resolve_path(mare.fs.resolve(sel_id))
+			if resolved then
 				return resolved
 			end
 		end
 		local can_list = mare.contracts.permitted("session", "list", caller)
+		local function collect_list_pages(base_opts)
+			local last_err
+			for attempt = 1, 2 do
+				local collected, cursor, seen_cursors, stale = {}, nil, {}, false
+				while true do
+					local q = {}
+					for k, v in pairs(base_opts) do
+						q[k] = v
+					end
+					q.limit = 200
+					if cursor ~= nil then
+						q.cursor = cursor
+					end
+					local ok, res = pcall(self.list, self, caller, q)
+					if not ok then
+						local is_stale = (type(res) == "table" and res.code == "stale_session")
+							or tostring(res):find("stale_session", 1, true) ~= nil
+						if attempt < 2 and is_stale then
+							last_err = res
+							stale = true
+							break
+						end
+						error(res, 0)
+					end
+					for _, r in ipairs(type(res) == "table" and type(res.data) == "table" and res.data or {}) do
+						collected[#collected + 1] = r
+					end
+					local next_cur = type(res) == "table" and res.next_cursor or nil
+					if type(next_cur) ~= "string" or next_cur == "" or seen_cursors[next_cur] then
+						return collected
+					end
+					seen_cursors[next_cur] = true
+					cursor = next_cur
+				end
+				if not stale then
+					return collected
+				end
+			end
+			error(last_err or "session view changed; restart pagination", 0)
+		end
 		local list_opts_active = cross_project and { all = true } or {}
 		local list_opts_archived = cross_project and { all = true, archived = true } or { archived = true }
-		local active_res = self:list(caller, list_opts_active)
-		local archived_res = self:list(caller, list_opts_archived)
+		local active_rows = collect_list_pages(list_opts_active)
+		local archived_rows = collect_list_pages(list_opts_archived)
 		local rows, seen_rows = {}, {}
-		for _, batch in ipairs({ active_res and active_res.data or {}, archived_res and archived_res.data or {} }) do
+		for _, batch in ipairs({ active_rows, archived_rows }) do
 			for _, r in ipairs(batch) do
 				if type(r) == "table" and type(r.path) == "string" and r.path ~= "" and not seen_rows[r.path] then
 					seen_rows[r.path] = true
@@ -775,6 +837,7 @@ return function(D)
 		-- without entering post-publish `critical = true` and poisoning the VM.
 		capture_sandbox_base()
 		if sandbox_base ~= nil then
+			---@cast sandbox_base mare.SandboxSpec?
 			local ok_sb, err_sb = pcall(mare.proc.sandbox.check_set, sandbox_base or nil)
 			if not ok_sb and tostring(err_sb):find("PTY_POLICY_BUSY", 1, true) then
 				require("mare_lib").fail("busy", tostring(err_sb))
@@ -859,8 +922,8 @@ return function(D)
 				if type(opts.path) ~= "string" or opts.path == "" then
 					lib.fail("invalid_arguments", "path must be a non-empty string")
 				end
-				local resolved = mare.fs.resolve(opts.path)
-				if not mare.fs.exists(resolved) then
+				local resolved = mare.store.resolve_path(mare.fs.resolve(opts.path))
+				if not resolved then
 					lib.fail("unknown_session", ("session file not found: %s"):format(opts.path))
 				end
 				path = resolved
@@ -887,6 +950,7 @@ return function(D)
 	--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
 	--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
 	--- call, restored on resume. Errors on an invalid spec (e.g. a bad extra root) or persist failure.
+	---@param spec mare.SandboxSpec?
 	function session.set_sandbox_mode(_, _, spec)
 		capture_sandbox_base()
 		if mare.exec.current() then
@@ -923,7 +987,8 @@ return function(D)
 				end
 				applied_pol = pol_or_err
 				S.sandbox_mode = applied_pol or { level = "danger-full-access" }
-			end
+			end,
+			{ persist_if_open = true, sync_if_open = true }
 		)
 		if not ok then
 			error("session write failed: " .. tostring(err), 0)
@@ -1031,7 +1096,9 @@ return function(D)
 				end
 			end
 			local cur_pol = mare.proc.sandbox.current()
-			local candidate_spec, candidate_pol
+			---@type mare.SandboxSpec?
+			local candidate_spec
+			local candidate_pol
 			if cur_pol and cur_pol.level == "workspace-write" then
 				candidate_spec = build_extended_sandbox_spec(cur_pol, added)
 				local snap_pol = mare.proc.sandbox.snapshot_policy(candidate_spec)
@@ -1092,7 +1159,9 @@ return function(D)
 				mare.g["session.workspace_dirs"] = table.copy(next_extra)
 			end, {
 				persist = S.file ~= nil,
+				persist_if_open = true,
 				sync = S.file ~= nil,
+				sync_if_open = true,
 				allow_readonly = true,
 			})
 			if not ok then
@@ -1107,6 +1176,7 @@ return function(D)
 	end
 	-- Optional internal hook for the permissions plugin: set the host's configured baseline before
 	-- applying its initial preset, even when the session service was loaded first with no policy.
+	---@param spec mare.SandboxSpec?
 	function session.set_default_sandbox_mode(_, _, spec)
 		local policy, snapshot, omitted = mare.proc.sandbox.snapshot_policy(spec)
 		sandbox_base = policy or false
@@ -1124,7 +1194,11 @@ return function(D)
 			end
 			local ok, err = add(
 				{ type = "model", model = ev.model.ref, effort = effort, at_entry_id = S.leaf or false },
-				S.file ~= nil
+				S.file ~= nil,
+				nil,
+				nil,
+				nil,
+				{ persist_if_open = true }
 			)
 			if not ok then
 				-- not fatal (the next resume picks the default model), but never silent

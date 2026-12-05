@@ -27,7 +27,7 @@ function Buffer:len() end
 function mare.stream.buffer() end
 
 ---@alias mare.CoalescedDeltaKind "text_delta"|"reasoning_delta"|"tool_call_delta"
----@class mare.CoalescedDelta
+---@class (exact) mare.CoalescedDelta
 ---@field type mare.CoalescedDeltaKind
 ---@field id? string
 ---@field delta string exact concatenated bytes

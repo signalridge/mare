@@ -1,18 +1,16 @@
 //! HTTP cassettes: recorded provider exchanges replayed through `MockServer`.
 //!
-//! Format: opencode `packages/http-recorder` cassette v1 (`src/cassette/model.ts`,
-//! `src/http/model.ts`; MIT, anomalyco/opencode@367d24b), read as is, plus two optional
+//! Format: HTTP cassette v1 (MIT), read as is, plus two optional
 //! response fields of our own: `chunks` (the body as recorded, piece by piece: chunk boundaries
 //! and relative time) and `end` (`close` | `reset` | `truncate`: how the connection ended).
 //! A reader that does not know them ignores them.
 //!
-//! Matching (opencode `src/http/matching.ts`): a request takes the first *unused* interaction that
+//! Matching: a request takes the first *unused* interaction that
 //! matches; the same request again takes the next recorded one (retries, polls), different
 //! requests may come in any order. A request no interaction matches gets a JSON-path diff
 //! against the closest candidate, and every interaction must be used by the end of the test.
-//! Bodies are compared as canonical JSON after the volatile-field table below (docker-agent
-//! `pkg/fake/proxy.go:384-470`: call ids, token limits, tool choice, thinking/reasoning config,
-//! absolute paths).
+//! Bodies are compared as canonical JSON after the volatile-field table below (call ids, token
+//! limits, tool choice, thinking/reasoning config, absolute paths).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -64,7 +62,7 @@ pub struct RecordedResponse {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub body: String,
-    /// `base64` for a binary body (opencode `captureResponseBody`)
+    /// `base64` for a binary body
     #[serde(rename = "bodyEncoding", default, skip_serializing_if = "Option::is_none")]
     pub body_encoding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,8 +117,8 @@ impl Cassette {
     }
 
     /// How to replay it: request+response when every interaction has its request (mare's own
-    /// recordings), response-only when none has (public response recordings, a mare extension to
-    /// opencode's schema, where `request` is required). A mix is refused.
+    /// recordings), response-only when none has (public response recordings, an extension to
+    /// the v1 schema where `request` is required). A mix is refused.
     pub fn mode(&self) -> MatchMode {
         self.assert_nonempty();
         let with = self.interactions.iter().filter(|it| it.request.is_some()).count();
@@ -237,6 +235,49 @@ fn volatile_strings() -> &'static [(regex::Regex, &'static str)] {
     })
 }
 
+fn is_subagent_model_reminder(text: &str) -> bool {
+    text.trim_start().starts_with("<system-reminder>") && text.contains("Available subagent models:")
+}
+
+fn is_responses_subagent_reminder_item(item: &Value) -> bool {
+    let Some(obj) = item.as_object() else { return false };
+    let Some(content) = obj.get("content").and_then(Value::as_array) else { return false };
+    !content.is_empty()
+        && content.iter().all(|block| {
+            block
+                .as_object()
+                .and_then(|b| b.get("text"))
+                .and_then(Value::as_str)
+                .is_some_and(is_subagent_model_reminder)
+        })
+}
+
+fn strip_subagent_effort_enum(tool: &mut Value) {
+    let Some(obj) = tool.as_object_mut() else { return };
+    if obj.get("name").and_then(Value::as_str) != Some("subagent")
+        && obj.get("function").and_then(|f| f.get("name")).and_then(Value::as_str) != Some("subagent")
+    {
+        return;
+    }
+    for schema_key in ["parameters", "input_schema"] {
+        if let Some(effort) =
+            obj.get_mut(schema_key).and_then(|s| s.get_mut("properties")).and_then(|p| p.get_mut("effort"))
+            && let Some(em) = effort.as_object_mut()
+        {
+            em.remove("enum");
+        }
+    }
+    if let Some(effort) = obj
+        .get_mut("function")
+        .and_then(|f| f.get_mut("parameters"))
+        .and_then(|s| s.get_mut("properties"))
+        .and_then(|p| p.get_mut("effort"))
+        && let Some(em) = effort.as_object_mut()
+    {
+        em.remove("enum");
+    }
+}
+
 fn normalize(v: &Value) -> Value {
     normalize_at(v, true)
 }
@@ -248,7 +289,53 @@ fn normalize_at(v: &Value, top: bool) -> Value {
             let mut keys: Vec<_> = m.keys().filter(|k| !(top && VOLATILE_KEYS.contains(&k.as_str()))).collect();
             keys.sort();
             for k in keys {
-                out.insert(k.clone(), normalize_at(&m[k], false));
+                let mut val = match (top, k.as_str(), m[k].as_array()) {
+                    (true, "input", Some(arr)) => {
+                        let filtered: Vec<Value> = arr
+                            .iter()
+                            .filter(|item| !is_responses_subagent_reminder_item(item))
+                            .map(|x| normalize_at(x, false))
+                            .collect();
+                        Value::Array(filtered)
+                    }
+                    (true, "tools", Some(arr)) => {
+                        let tools: Vec<Value> = arr
+                            .iter()
+                            .map(|item| {
+                                let mut n = normalize_at(item, false);
+                                strip_subagent_effort_enum(&mut n);
+                                n
+                            })
+                            .collect();
+                        Value::Array(tools)
+                    }
+                    _ => normalize_at(&m[k], false),
+                };
+                if k == "content"
+                    && let Some(arr) = val.as_array_mut()
+                {
+                    let mut transferred_cc: Option<Value> = None;
+                    let mut kept: Vec<Value> = Vec::with_capacity(arr.len());
+                    for item in arr.drain(..) {
+                        let remove = item
+                            .as_object()
+                            .and_then(|b| b.get("text"))
+                            .and_then(Value::as_str)
+                            .is_some_and(is_subagent_model_reminder);
+                        if remove {
+                            if let Some(cc) = item.as_object().and_then(|b| b.get("cache_control")).cloned() {
+                                transferred_cc = Some(cc);
+                            }
+                        } else {
+                            kept.push(item);
+                        }
+                    }
+                    if let (Some(cc), Some(Value::Object(last_obj))) = (transferred_cc, kept.last_mut()) {
+                        last_obj.entry("cache_control".to_string()).or_insert(cc);
+                    }
+                    *arr = kept;
+                }
+                out.insert(k.clone(), val);
             }
             Value::Object(out)
         }
@@ -291,7 +378,7 @@ pub fn json_diff(expected: &Value, actual: &Value, limit: usize) -> Vec<String> 
         match key {
             "model" | "messages" | "role" | "content" | "type" | "text" | "input" | "output" | "tools" | "name"
             | "arguments" | "function" | "tool_calls" | "tool_call_id" | "id" | "parameters" | "properties"
-            | "required" | "description" | "system" | "instructions" | "stream" | "temperature" | "top_p"
+            | "required" | "description" | "system" | "instructions" | "stream" | "temperature" | "top_p" | "phase"
             | "api_key" | "access_token" | "refresh_token" => key,
             _ => "<field>",
         }

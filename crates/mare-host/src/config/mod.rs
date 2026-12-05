@@ -5,7 +5,7 @@ pub(crate) mod eval;
 pub mod options;
 mod reevaluate;
 mod runtime;
-mod txn;
+pub(crate) mod txn;
 
 /// Commit effective host config to both the kernel snapshot and workspace snapshot together.
 pub(crate) fn commit_kernel_config(

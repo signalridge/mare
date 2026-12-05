@@ -61,6 +61,14 @@ local RETRY_WORDS = {
 	"connection lost",
 	"connection closed",
 	"other side closed",
+	"socket hang up",
+	"socket connection was closed",
+	"reset before headers",
+	"upstream connect",
+	"stream disconnected before completion",
+	"ended the response before it was complete",
+	"connection to the provider was reset",
+	"reported a failure while generating the response",
 	"try your request again",
 	"fetch failed",
 	-- Chinese transient rate limits
@@ -76,7 +84,17 @@ local RETRY_WORDS = {
 	"超出rpm",
 	"超出qps",
 }
--- status codes as whole words only
+-- bare POSIX/Node socket error codes as whole words only (never inside longer identifiers)
+local RETRY_SOCKET_CODES = {
+	"econnreset",
+	"econnaborted",
+	"econnrefused",
+	"etimedout",
+	"epipe",
+	"enotfound",
+	"eai_again",
+}
+-- status codes as whole words only (never inside hyphenated/underscored identifiers)
 local RETRY_STATUS_WORDS = { "408", "409", "429", "500", "502", "503", "504", "520", "524", "529" }
 
 local FATAL_KINDS = {
@@ -180,6 +198,14 @@ end
 
 local function has_word(m, w)
 	return m:find("%f[%w]" .. w .. "%f[%W]") ~= nil
+end
+
+local function has_ident_word(m, w)
+	return m:find("%f[%w_]" .. w .. "%f[^%w_]") ~= nil
+end
+
+local function has_status_word(m, code)
+	return m:find("%f[%w_%-]" .. code .. "%f[^%w_%-]") ~= nil
 end
 
 local function is_stream_stalled(m)
@@ -405,6 +431,321 @@ local function matches_limit_word(msg, code_str, type_str)
 	return false
 end
 
+local CLAUSE_PREFIX_GUARD_PATS = {
+	"%f[%w]not%f[%W]",
+	"n't%f[%W]",
+	"%f[%w]never%f[%W]",
+	"%f[%w]if%f[%W]",
+	"%f[%w]unless%f[%W]",
+	"%f[%w]whether%f[%W]",
+	"%f[%w]until%f[%W]",
+	"%f[%w]will%f[%W]",
+	"%f[%w]would%f[%W]",
+	"%f[%w]may%f[%W]",
+	"%f[%w]might%f[%W]",
+	"%f[%w]could%f[%W]",
+	"%f[%w]almost%f[%W]",
+	"%f[%w]nearly%f[%W]",
+	"%f[%w]expected%f[%W]",
+	"%f[%w]possibly%f[%W]",
+	"%f[%w]probably%f[%W]",
+	"%f[%w]perhaps%f[%W]",
+	"%f[%w]maybe%f[%W]",
+}
+
+local CLAUSE_SUFFIX_GUARD_PATS = {
+	"%?",
+	"%f[%w]if%f[%W]",
+	"%f[%w]only%s+if%f[%W]",
+	"%f[%w]unless%f[%W]",
+	"%f[%w]whether%f[%W]",
+}
+
+local SUBSCRIPTION_403_PATS = {
+	"you'?ve%s+reached%s+your%s+[%w_%-%s]*usage%s+limit%f[%W]",
+	"you%s+have%s+reached%s+your%s+[%w_%-%s]*usage%s+limit%f[%W]",
+	"reached%s+your%s+%d+[%s%-]*hours?%s+usage%s+limit%f[%W]",
+	"reached%s+your%s+usage%s+limit%s+for%s+this%s+billing%s+cycle%f[%W]",
+}
+for _, v in ipairs({ "", "is%s+", "has%s+been%s+", "was%s+" }) do
+	for _, st in ipairs({ "reached", "exceeded", "exhausted", "depleted" }) do
+		SUBSCRIPTION_403_PATS[#SUBSCRIPTION_403_PATS + 1] = "usage%s+limit%s+for%s+this%s+billing%s+cycle%s+"
+			.. v
+			.. st
+			.. "%f[%W]"
+		SUBSCRIPTION_403_PATS[#SUBSCRIPTION_403_PATS + 1] = "usage%s+limit%s+"
+			.. v
+			.. st
+			.. "%s+for%s+this%s+billing%s+cycle%f[%W]"
+		for _, w in ipairs({ "%d+[%s%-]*hours?", "hourly", "daily", "weekly", "monthly", "billing[%s_%-]+cycle" }) do
+			SUBSCRIPTION_403_PATS[#SUBSCRIPTION_403_PATS + 1] = "%f[%w]"
+				.. w
+				.. "%s+usage%s+limit%s+"
+				.. v
+				.. st
+				.. "%f[%W]"
+		end
+	end
+end
+
+local STRUCTURED_LIMIT_SUBJECT_WORDS = {
+	"usage",
+	"limit",
+	"limits",
+	"quota",
+	"allowance",
+	"cap",
+	"cycle",
+	"reached",
+	"exceeded",
+	"exhausted",
+	"depleted",
+}
+
+local function has_structured_limit_subject(text)
+	for _, w in ipairs(STRUCTURED_LIMIT_SUBJECT_WORDS) do
+		if text:find("%f[%w]" .. w .. "%f[%W]") ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+local function matches_any_pat(text, pats)
+	for _, pat in ipairs(pats) do
+		if text:find(pat) ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+local function strip_advisory_if_tail(text)
+	for _, pat in ipairs({
+		",%s*please%s+[%a%s]*%f[%w]if%f[%W].*$",
+		"^%s*please%s+[%a%s]*%f[%w]if%f[%W].*$",
+		",%s*check%s+if%f[%W].*$",
+		"^%s*check%s+if%f[%W].*$",
+		",%s*see%s+if%f[%W].*$",
+		"^%s*see%s+if%f[%W].*$",
+		",%s*verify%s+if%f[%W].*$",
+		"^%s*verify%s+if%f[%W].*$",
+		",%s*confirm%s+if%f[%W].*$",
+		"^%s*confirm%s+if%f[%W].*$",
+		",%s*let%s+us%s+know%s+if%f[%W].*$",
+		"^%s*let%s+us%s+know%s+if%f[%W].*$",
+		",%s*contact%s+.-%f[%w]if%f[%W].*$",
+		",%s*reach%s+out%s+.-%f[%w]if%f[%W].*$",
+	}) do
+		local s = text:find(pat)
+		if s and text:sub(s):find("%f[%w]only%s+if%f[%W]") == nil then
+			return text:sub(1, s - 1)
+		end
+	end
+	return text
+end
+
+local function narrow_causal_clause(text)
+	local cut_start, cut_end = 0, 0
+	for _, conj in ipairs({ "because", "since" }) do
+		local pat = "%f[%w]" .. conj .. "%f[%W]"
+		local pos = 1
+		while true do
+			local cs, ce = text:find(pat, pos)
+			if not cs then
+				break
+			end
+			if ce > cut_end then
+				cut_start, cut_end = cs, ce
+			end
+			pos = ce + 1
+		end
+	end
+	if cut_end == 0 then
+		return text
+	end
+	local before_causal = text:sub(1, cut_start - 1)
+	if
+		before_causal:find("%?") ~= nil
+		or before_causal:find("%f[%w]if%f[%W]") ~= nil
+		or before_causal:find("%f[%w]unless%f[%W]") ~= nil
+		or before_causal:find("%f[%w]whether%f[%W]") ~= nil
+		or (has_structured_limit_subject(before_causal) and matches_any_pat(before_causal, CLAUSE_PREFIX_GUARD_PATS))
+	then
+		return text
+	end
+	return text:sub(cut_end + 1)
+end
+
+local function has_clause_guard(outer, s, e)
+	local c_start = 1
+	for i = s - 1, 1, -1 do
+		if outer:sub(i, i):match("[.;!\n]") then
+			c_start = i + 1
+			break
+		end
+	end
+	local c_end = #outer
+	for i = e + 1, #outer do
+		if outer:sub(i, i):match("[.;!\n]") then
+			c_end = i - 1
+			break
+		end
+	end
+	local prefix = narrow_causal_clause(outer:sub(c_start, s - 1)) .. outer:sub(s, e)
+	local suffix = strip_advisory_if_tail(outer:sub(e + 1, c_end))
+	return matches_any_pat(prefix, CLAUSE_PREFIX_GUARD_PATS) or matches_any_pat(suffix, CLAUSE_SUFFIX_GUARD_PATS)
+end
+
+local function split_causal_parts(clause)
+	local parts = {}
+	local start_pos = 1
+	local pos = 1
+	while pos <= #clause do
+		local best_s, best_e
+		for _, conj in ipairs({ "because", "since" }) do
+			local cs, ce = clause:find("%f[%w]" .. conj .. "%f[%W]", pos)
+			if cs and (not best_s or cs < best_s) then
+				best_s, best_e = cs, ce
+			end
+		end
+		if not best_s then
+			break
+		end
+		parts[#parts + 1] = clause:sub(start_pos, best_s - 1)
+		start_pos = best_e + 1
+		pos = best_e + 1
+	end
+	parts[#parts + 1] = clause:sub(start_pos)
+	return parts
+end
+
+local function has_structured_403_guard(outer)
+	for clause in outer:gmatch("[^.;!\n]+") do
+		local clean = strip_advisory_if_tail(clause)
+		if
+			clean:find("%?") ~= nil
+			or clean:find("%f[%w]if%f[%W]") ~= nil
+			or clean:find("%f[%w]unless%f[%W]") ~= nil
+			or clean:find("%f[%w]whether%f[%W]") ~= nil
+		then
+			return true
+		end
+		for _, sub in ipairs(split_causal_parts(clean)) do
+			if has_structured_limit_subject(sub) and matches_any_pat(sub, CLAUSE_PREFIX_GUARD_PATS) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function is_403_short_window(m)
+	local s = m:gsub("resets?%s+in%s+%d+[%s%-]*%a+", " ")
+		:gsub("resets?%s+after%s+%d+[%s%-]*%a+", " ")
+		:gsub("try%s+again%s+in%s+%d+[%s%-]*%a+", " ")
+		:gsub("try%s+again%s+after%s+%d+[%s%-]*%a+", " ")
+		:gsub("retry%s+in%s+%d+[%s%-]*%a+", " ")
+		:gsub("retry%s+after%s+%d+[%s%-]*%a+", " ")
+		:gsub("wait%s+for%s+%d+[%s%-]*%a+", " ")
+		:gsub("wait%s+%d+[%s%-]*%a+", " ")
+	if
+		s:find("per[%s_%-]*minute") ~= nil
+		or s:find("per[%s_%-]*second") ~= nil
+		or s:find("每分钟", 1, true) ~= nil
+		or s:find("每秒", 1, true) ~= nil
+		or s:find("allocated quota exceeded", 1, true) ~= nil
+		or s:find("%f[%w]%d+%-?minute%f[%W]") ~= nil
+		or s:find("%f[%w]%d+%-?second%f[%W]") ~= nil
+	then
+		return true
+	end
+	for _, unit in ipairs({ "minutes?", "seconds?", "mins?", "secs?" }) do
+		for _, noun in ipairs({ "limit", "quota", "cap", "window" }) do
+			if s:find("%f[%w]%d+[%s%-]*" .. unit .. "%s+[%w_%-%s]*" .. noun .. "s?%f[%W]") ~= nil then
+				return true
+			end
+			for _, prep in ipairs({ "for", "of", "every", "per" }) do
+				if s:find("%f[%w]" .. noun .. "s?%s+" .. prep .. "%s+%d*[%s%-]*" .. unit .. "%f[%W]") ~= nil then
+					return true
+				end
+			end
+		end
+	end
+	for _, w in ipairs({ "rpm", "tpm", "rps", "tps" }) do
+		if has_word(s, w) then
+			return true
+		end
+	end
+	return false
+end
+
+local PAREN_PRESERVE_PATS = {
+	"%?",
+	"%f[%w]not%f[%W]",
+	"n't%f[%W]",
+	"%f[%w]never%f[%W]",
+	"%f[%w]if%f[%W]",
+	"%f[%w]unless%f[%W]",
+	"%f[%w]whether%f[%W]",
+	"%f[%w]only%f[%W]",
+	"%f[%w]until%f[%W]",
+	"%f[%w]possibly%f[%W]",
+	"%f[%w]probably%f[%W]",
+	"%f[%w]perhaps%f[%W]",
+	"%f[%w]maybe%f[%W]",
+	"%f[%w]might%f[%W]",
+	"%f[%w]could%f[%W]",
+	"%f[%w]almost%f[%W]",
+	"%f[%w]nearly%f[%W]",
+	"%f[%w]expected%f[%W]",
+}
+
+local function sanitize_403_parens(m)
+	return (
+		m:gsub("（", "(")
+			:gsub("）", ")")
+			:gsub("%b()", function(p)
+				if
+					is_403_short_window(p)
+					or matches_any_pat(p, PAREN_PRESERVE_PATS)
+					or (p:find("%f[%w]may%f[%W]") ~= nil and p:find("may%s+include%f[%W]") == nil)
+				then
+					return " " .. p:sub(2, -2) .. " "
+				end
+				return " "
+			end)
+			:gsub("%s+", " ")
+	)
+end
+
+local function is_403_subscription_quota(msg, code_str, type_str)
+	local m = string.lower(tostring(msg or ""))
+	local outer = sanitize_403_parens(m)
+	if is_403_short_window(outer) then
+		return false
+	end
+	local code_l = string.lower(tostring(code_str or ""))
+	local type_l = string.lower(tostring(type_str or ""))
+	if (code_l == "usage_limit_reached" or type_l == "usage_limit_reached") and not has_structured_403_guard(outer) then
+		return true
+	end
+	for _, pat in ipairs(SUBSCRIPTION_403_PATS) do
+		local pos = 1
+		while true do
+			local s, e = outer:find(pat, pos)
+			if not s then
+				break
+			end
+			if not has_clause_guard(outer, s, e) then
+				return true
+			end
+			pos = e + 1
+		end
+	end
+	return false
+end
+
 local NON_OVERFLOW_CODES = {
 	rate_limit_exceeded = true,
 	rate_limit = true,
@@ -412,6 +753,10 @@ local NON_OVERFLOW_CODES = {
 	exceeded_current_quota_error = true,
 	usage_limit_reached = true,
 }
+
+-- Generic local-server overflow phrasing: `context (window|length|size).*(exceeded|overflow|too small)`
+local CONTEXT_SUBJECTS = { "context window", "context length", "context size" }
+local CONTEXT_OVERFLOW_STATES = { "exceeded", "overflow", "too small" }
 
 local QUOTA_CODES = {
 	insufficient_quota = true,
@@ -441,6 +786,16 @@ local function is_overflow(msg, opts)
 			return true
 		end
 	end
+	for _, subj in ipairs(CONTEXT_SUBJECTS) do
+		local _, subj_end = m:find(subj, 1, true)
+		if subj_end then
+			for _, state in ipairs(CONTEXT_OVERFLOW_STATES) do
+				if m:find(state, subj_end + 1, true) then
+					return true
+				end
+			end
+		end
+	end
 	if opts.extra and opts.extra(msg, opts.code) then
 		return true
 	end
@@ -457,7 +812,8 @@ local function classify(err, cancelled)
 	if t.aborted or t.kind == "aborted" then
 		return "aborted", false
 	end
-	local m = string.lower(tostring(t.message or ""))
+	local raw_msg = tostring(t.message or ""):gsub("%s*%[request%-id:%s*[^%]]+%]", "")
+	local m = string.lower(raw_msg)
 	if t.kind == "context_overflow" then
 		return "context_overflow", false
 	end
@@ -514,11 +870,17 @@ local function classify(err, cancelled)
 			return "quota", false
 		end
 	end
+	if t.status == 403 and is_403_subscription_quota(raw_msg, t.code, t.type) then
+		return "quota", false
+	end
 	if RETRY_KINDS[t.kind or ""] then
 		return t.kind, true
 	end
 	-- core primitives prefix their errors (mare.http): sending / reading / unparseable streams
 	if m:find("malformed_response:", 1, true) then
+		return "malformed_response", false
+	end
+	if t.json_truncated and not (type(t.status) == "number" and t.status >= 400 and t.status <= 599) then
 		return "malformed_response", false
 	end
 	if m:find("transport:", 1, true) then
@@ -566,8 +928,16 @@ local function classify(err, cancelled)
 				true
 		end
 	end
+	for _, sock in ipairs(RETRY_SOCKET_CODES) do
+		if has_ident_word(m, sock) then
+			return "transport", true
+		end
+	end
+	if m:match("^%s*terminated%s*$") or m:match("^[^:\n]+:%s*terminated%s*$") then
+		return "transport", true
+	end
 	for _, code in ipairs(RETRY_STATUS_WORDS) do
-		if has_word(m, code) then
+		if has_status_word(m, code) then
 			return status_kind(tonumber(code)) or "server", true
 		end
 	end
@@ -658,7 +1028,7 @@ local function apply_code_entry(entry, err, allow_weak_invalid)
 end
 
 -- Detect vendor 400 effort refusals and extract the vendor's "Supported values are …" clause
--- (adapted from magpie internal/gateway/effort_accounts.go, MIT). No automatic learning.
+-- (MIT License, Copyright (c) 2026 yetone). No automatic learning.
 local EFFORT_DENIED_PATTERNS = {
 	"not supported",
 	"unsupported",
@@ -875,11 +1245,14 @@ local function classify_raw(raw, opts, providers)
 		return err, "aborted", false
 	end
 
-	-- 2. Provider `errors.map(raw)`: text mapping, per-request retry override, extra hints.
+	-- 2. Provider or wire `errors.map(raw, api_err, body)`: structured classification, retry override, delay, hints.
 	local mapped_kind, mapped_retryable
-	if prov_errors and type(prov_errors.map) == "function" then
+	local map_fn = (prov_errors and type(prov_errors.map) == "function" and prov_errors.map)
+		or (wire_errors and type(wire_errors.map) == "function" and wire_errors.map)
+		or nil
+	if map_fn then
 		local prev_kind, prev_sr = err.kind, err.should_retry
-		local mapped = prov_errors.map(err)
+		local mapped = map_fn(err, opts.api_err, opts.body)
 		if type(mapped) == "table" then
 			if mapped.message ~= nil then
 				err.message = mapped.message
@@ -898,6 +1271,11 @@ local function classify_raw(raw, opts, providers)
 			if mapped.retryable ~= nil then
 				mapped_retryable = mapped.retryable
 				err.should_retry = mapped.retryable
+			end
+			if type(mapped.retry_after_ms) == "number" and mapped.retry_after_ms >= 0 then
+				if err.retry_after_ms == nil or mapped.retry_after_ms > err.retry_after_ms then
+					err.retry_after_ms = mapped.retry_after_ms
+				end
 			end
 			if mapped.reply_left ~= nil then
 				err.reply_left = mapped.reply_left
@@ -1006,7 +1384,10 @@ local function classify_raw(raw, opts, providers)
 			not mapped_kind
 			and err.kind == nil
 			and (matched_code == nil or matched_code == "invalid")
-			and matches_limit_word(msg_text, code_str, type_str)
+			and (
+				matches_limit_word(msg_text, code_str, type_str)
+				or (status == 403 and is_403_subscription_quota(msg_text, code_str, type_str))
+			)
 		then
 			err.kind = "quota"
 		elseif not mapped_kind and err.kind == nil and matched_code == "invalid" then
@@ -1037,14 +1418,8 @@ local function classify_raw(raw, opts, providers)
 	if not err.kind and err.status and err.status >= 400 and err.status < 500 and not status_kind(err.status) then
 		err.kind = "invalid"
 	end
-
-	local effort_hint = effort_refusal_hint(err)
-	if effort_hint then
-		err.message = append_hint(err.message, effort_hint)
-	end
-
-	if err.request_id and not tostring(err.message or ""):find(err.request_id, 1, true) then
-		err.message = ("%s [request-id: %s]"):format(tostring(err.message or ""), err.request_id)
+	if not err.kind and err.json_truncated and not status_kind(err.status) and not has_http_error_status then
+		err.kind = "malformed_response"
 	end
 
 	local kind, retryable
@@ -1053,6 +1428,17 @@ local function classify_raw(raw, opts, providers)
 		retryable = mapped_retryable
 	else
 		kind, retryable = classify(err, opts.cancelled)
+	end
+
+	-- Display formatting runs after classification so diagnostic decorations (effort hints,
+	-- request IDs whose digits can look like HTTP status codes) never affect retry decisions.
+	local effort_hint = effort_refusal_hint(err)
+	if effort_hint then
+		err.message = append_hint(err.message, effort_hint)
+	end
+
+	if err.request_id and not tostring(err.message or ""):find(err.request_id, 1, true) then
+		err.message = ("%s [request-id: %s]"):format(tostring(err.message or ""), err.request_id)
 	end
 	local raw_code = err.raw_code
 	if raw_code == nil then
@@ -1079,6 +1465,8 @@ local function classify_raw(raw, opts, providers)
 		request_id = err.request_id,
 		source = err.source,
 		image_unsupported = err.image_unsupported or nil,
+		body_truncated = err.body_truncated or nil,
+		json_truncated = err.json_truncated or nil,
 	}
 	err.raw_code = raw_code
 	err.raw_type = raw_type

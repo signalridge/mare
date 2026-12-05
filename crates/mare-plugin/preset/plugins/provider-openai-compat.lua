@@ -322,18 +322,25 @@ return {
 		local ensure_wire = lib.lazy(function()
 			return require("provider-openai-compat.wire")
 		end)
-		local wire_errors = setmetatable({}, {
-			__index = function(_, k)
-				local w = ensure_wire()
-				if k == "codes" then
-					return w.COMPAT_CODES
-				elseif k == "overflow" then
-					return w.OVERFLOW
-				elseif k == "image_limit" then
-					return w.IMAGE_LIMIT
-				end
+		---@type table<string, string|{kind?: string, retryable?: boolean, hint?: string, generic?: boolean}>
+		local wire_error_codes = {}
+		---@type mare.WireErrors
+		local wire_errors = {
+			codes = setmetatable(wire_error_codes, {
+				__index = function(_, k)
+					return ensure_wire().COMPAT_CODES[k]
+				end,
+				__pairs = function(_)
+					return pairs(ensure_wire().COMPAT_CODES)
+				end,
+			}),
+			overflow = function(msg)
+				return ensure_wire().OVERFLOW(msg)
 			end,
-		})
+			image_limit = function(msg, code)
+				return ensure_wire().IMAGE_LIMIT(msg, code)
+			end,
+		}
 		local endpoint_factory =
 			require("provider-openai-compat.endpoint")({ llm = llm, cfg = cfg, wire = ensure_wire })
 
@@ -363,6 +370,7 @@ return {
 					mark("tool_update")
 				end
 			end,
+			---@param req mare.LlmRequest
 			encode = function(req, ep)
 				local wire = ensure_wire()
 				local prov_name = ep.provider or ep.name or "openai-compat"

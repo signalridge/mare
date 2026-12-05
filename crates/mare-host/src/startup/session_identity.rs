@@ -264,105 +264,116 @@ impl Drop for SessionSwitchHandle {
 
 impl UserData for SessionSwitchHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method_mut("commit", |lua, this, (session_id, opts): (String, Option<Table>)| {
-            if session_id.is_empty() {
-                return Err(coded_err("invalid_arguments", "session_id must be a non-empty string"));
-            }
-            let force_epoch = opts.and_then(|t| t.get::<Option<bool>>("force_epoch").ok().flatten()).unwrap_or(false);
-            let (identity, host_slot, kernel_weak, prev_reserved) = {
-                let inner = this.inner.borrow();
-                if inner.closed {
-                    return Err(coded_err("invalid_arguments", "session switch handle is already closed"));
+        mare_shared::lua::reg::sync_method_mut(
+            methods,
+            "mare.host.SessionSwitchHandle",
+            "commit",
+            |lua, this, (session_id, opts): (String, Option<Table>)| {
+                if session_id.is_empty() {
+                    return Err(coded_err("invalid_arguments", "session_id must be a non-empty string"));
                 }
-                (
-                    Rc::clone(&inner.identity),
-                    Rc::clone(&inner.host_slot),
-                    inner.kernel_weak.clone(),
-                    inner.reserved_id.clone(),
+                let force_epoch =
+                    opts.and_then(|t| t.get::<Option<bool>>("force_epoch").ok().flatten()).unwrap_or(false);
+                let (identity, host_slot, kernel_weak, prev_reserved) = {
+                    let inner = this.inner.borrow();
+                    if inner.closed {
+                        return Err(coded_err("invalid_arguments", "session switch handle is already closed"));
+                    }
+                    (
+                        Rc::clone(&inner.identity),
+                        Rc::clone(&inner.host_slot),
+                        inner.kernel_weak.clone(),
+                        inner.reserved_id.clone(),
+                    )
+                };
+                identity.purge_cancelled_switch();
+                if this.inner.borrow().closed {
+                    return Err(coded_err("cancelled", "session switch handle was cancelled"));
+                }
+                if identity.bound_session_calls() > 0 {
+                    return Err(coded_err(
+                        "busy",
+                        "cannot commit session switch while a call bound to this session is running; retry",
+                    ));
+                }
+                let Some(kernel) = mare_kernel::Kernel::from_weak(&kernel_weak) else {
+                    this.abort();
+                    return Err(coded_err("unavailable", "host is shutting down"));
+                };
+                let host = host_slot.get().and_then(Weak::upgrade);
+                if host_slot.get().is_some() && host.is_none() {
+                    this.abort();
+                    return Err(coded_err("unavailable", "host is shutting down"));
+                }
+                let epoch = write_session_identity_with_force(
+                    &kernel,
+                    &identity,
+                    host.as_ref(),
+                    Some(session_id.clone()),
+                    true,
+                    force_epoch,
                 )
-            };
-            identity.purge_cancelled_switch();
-            if this.inner.borrow().closed {
-                return Err(coded_err("cancelled", "session switch handle was cancelled"));
-            }
-            if identity.bound_session_calls() > 0 {
-                return Err(coded_err(
-                    "busy",
-                    "cannot commit session switch while a call bound to this session is running; retry",
-                ));
-            }
-            let Some(kernel) = mare_kernel::Kernel::from_weak(&kernel_weak) else {
-                this.abort();
-                return Err(coded_err("unavailable", "host is shutting down"));
-            };
-            let host = host_slot.get().and_then(Weak::upgrade);
-            if host_slot.get().is_some() && host.is_none() {
-                this.abort();
-                return Err(coded_err("unavailable", "host is shutting down"));
-            }
-            let epoch = write_session_identity_with_force(
-                &kernel,
-                &identity,
-                host.as_ref(),
-                Some(session_id.clone()),
-                true,
-                force_epoch,
-            )
-            .map_err(map_session_err)?;
-            // Committing host session identity crosses the durable commit boundary: automatically
-            // mark any active session export call committed so custom providers do not need to
-            // call `kernel:mark_call_committed()` manually.
-            mare_kernel::mark_service_call_committed(kernel.id());
-            if let Some(prev) = prev_reserved
-                && prev != session_id
-                && let Some(ref host) = host
-                && let Some(set) = identity.runtime_set()
-            {
-                set.release(host, &prev);
-            }
-            {
-                let mut inner = this.inner.borrow_mut();
-                inner.closed = true;
-                inner.reserved_id = None;
-            }
-            if let Some(handle) = this.watcher.take() {
-                handle.abort();
-            }
-            clear_active_if_same(&identity, &this.inner);
-            let out = lua.create_table()?;
-            out.set("session_epoch", epoch)?;
-            Ok(out)
-        });
-        methods.add_method_mut("adopt", |_, this, bind_current: Option<bool>| {
-            let (identity, running_coro) = {
-                let inner = this.inner.borrow();
-                if inner.closed {
-                    return Err(coded_err("invalid_arguments", "session switch handle is already closed"));
+                .map_err(map_session_err)?;
+                // Committing host session identity crosses the durable commit boundary: automatically
+                // mark any active session export call committed so custom providers do not need to
+                // call `kernel:mark_call_committed()` manually.
+                mare_kernel::mark_service_call_committed(kernel.id());
+                if let Some(prev) = prev_reserved
+                    && prev != session_id
+                    && let Some(ref host) = host
+                    && let Some(set) = identity.runtime_set()
+                {
+                    set.release(host, &prev);
                 }
-                (Rc::clone(&inner.identity), inner.running_coro.clone())
-            };
-            identity.purge_cancelled_switch();
-            if this.inner.borrow().closed {
-                return Err(coded_err("cancelled", "session switch handle was cancelled"));
-            }
-            let new_thread = if bind_current == Some(false) {
-                None
-            } else {
-                mare_kernel::active_caller_thread().or(running_coro.call(())?)
-            };
-            let mut slot = identity.active_switch.borrow_mut();
-            if let Some(active) = slot.as_mut()
-                && Rc::ptr_eq(&active.inner, &this.inner)
-            {
-                active.origin_thread = new_thread;
-            }
-            Ok(())
-        });
-        methods.add_method_mut("abort", |_, this, ()| {
+                {
+                    let mut inner = this.inner.borrow_mut();
+                    inner.closed = true;
+                    inner.reserved_id = None;
+                }
+                if let Some(handle) = this.watcher.take() {
+                    handle.abort();
+                }
+                clear_active_if_same(&identity, &this.inner);
+                let out = lua.create_table()?;
+                out.set("session_epoch", epoch)?;
+                Ok(out)
+            },
+        );
+        mare_shared::lua::reg::sync_method_mut(
+            methods,
+            "mare.host.SessionSwitchHandle",
+            "adopt",
+            |_, this, bind_current: Option<bool>| {
+                let (identity, running_coro) = {
+                    let inner = this.inner.borrow();
+                    if inner.closed {
+                        return Err(coded_err("invalid_arguments", "session switch handle is already closed"));
+                    }
+                    (Rc::clone(&inner.identity), inner.running_coro.clone())
+                };
+                identity.purge_cancelled_switch();
+                if this.inner.borrow().closed {
+                    return Err(coded_err("cancelled", "session switch handle was cancelled"));
+                }
+                let new_thread = if bind_current == Some(false) {
+                    None
+                } else {
+                    mare_kernel::active_caller_thread().or(running_coro.call(())?)
+                };
+                let mut slot = identity.active_switch.borrow_mut();
+                if let Some(active) = slot.as_mut()
+                    && Rc::ptr_eq(&active.inner, &this.inner)
+                {
+                    active.origin_thread = new_thread;
+                }
+                Ok(())
+            },
+        );
+        mare_shared::lua::reg::sync_method_mut(methods, "mare.host.SessionSwitchHandle", "abort", |_, this, ()| {
             this.abort();
             Ok(())
         });
-        methods.add_meta_method_mut(MetaMethod::Close, |_, this, _: Value| {
+        mare_shared::lua::reg::meta_method_mut(methods, MetaMethod::Close, |_, this, _: Value| {
             this.abort();
             Ok(())
         });
@@ -380,7 +391,7 @@ pub(crate) fn register_identity_methods(
     let on_builtins_identity = Rc::clone(&identity);
     lua.set_named_registry_value(
         "mare.after_builtins_started",
-        lua.create_function(move |_, ()| {
+        mare_shared::lua::reg::internal_sync_fn(&lua, move |_, ()| {
             let Some(kernel) = mare_kernel::Kernel::from_weak(&on_builtins_kernel) else {
                 return Ok(());
             };
@@ -407,7 +418,7 @@ pub(crate) fn register_identity_methods(
     let after_reload_host = Rc::clone(&host_slot);
     lua.set_named_registry_value(
         "mare.after_kernel_reload",
-        lua.create_async_function(move |_, ()| {
+        mare_shared::lua::reg::internal_async_fn(&lua, move |_, ()| {
             let host_slot = Rc::clone(&after_reload_host);
             async move {
                 if let Some(host) = host_slot.get().and_then(Weak::upgrade)
@@ -428,144 +439,161 @@ pub(crate) fn register_identity_methods(
     let k_weak = kernel.weak();
     let begin_identity = Rc::clone(&identity);
     let begin_host_slot = Rc::clone(&host_slot);
+    mare_shared::lua::reg::register_userdata::<SessionSwitchHandle>(&lua)?;
     kernel.register_host_method_async(
         mare_shared::KERNEL_SERVICE_NAME,
         "begin_session_switch",
-        lua.create_async_function(move |lua, opts: Option<Table>| {
-            let identity = Rc::clone(&begin_identity);
-            let host_slot = Rc::clone(&begin_host_slot);
-            let k_weak = k_weak.clone();
-            let running_coro = running_coro.clone();
-            async move {
-                let origin_thread: Option<mlua::Thread> =
-                    mare_kernel::active_caller_thread().or(running_coro.call(())?);
-                let target_id = match opts {
-                    None => None,
-                    Some(tbl) => match tbl.get::<Option<String>>("session_id")? {
-                        Some(s) if s.is_empty() => {
-                            return Err(coded_err("invalid_arguments", "session_id must be a non-empty string"));
-                        }
-                        other => other,
-                    },
-                };
-                let Some(kernel) = mare_kernel::Kernel::from_weak(&k_weak) else {
-                    return Err(coded_err("unavailable", "host is shutting down"));
-                };
-                let host = host_slot.get().and_then(Weak::upgrade);
-                if host_slot.get().is_some() && host.is_none() {
-                    return Err(coded_err("unavailable", "host is shutting down"));
-                }
-                identity.purge_cancelled_switch();
-                if identity.bound_session_calls() > 0 {
-                    return Err(coded_err(
-                        "busy",
-                        "cannot switch sessions while a call bound to this session is running; retry",
-                    ));
-                }
-                if identity.active_switch.borrow().is_some() {
-                    return Err(coded_err("busy", "cannot switch sessions while another switch is in progress; retry"));
-                }
-                let owner_token = match mare_kernel::active_owner_id() {
-                    Some(id) => match kernel.owner_cancel(id) {
-                        Some(tok) if !tok.is_cancelled() => Some(tok),
-                        _ => return Err(coded_err("cancelled", "caller context was disposed")),
-                    },
-                    None => None,
-                };
-                let mut reserved_id = None;
-                if let (Some(sid), Some(host)) = (&target_id, &host)
-                    && let Some(set) = identity.runtime_set()
-                {
-                    set.reserve(host, sid).map_err(map_session_err)?;
-                    reserved_id = Some(sid.clone());
-                }
-                let inner = Rc::new(RefCell::new(SwitchInner {
-                    closed: false,
-                    reserved_id,
-                    identity: Rc::clone(&identity),
-                    host_slot: Rc::clone(&host_slot),
-                    kernel_weak: k_weak,
-                    running_coro,
-                }));
-                *identity.active_switch.borrow_mut() =
-                    Some(ActiveSwitch { inner: Rc::clone(&inner), owner_token: owner_token.clone(), origin_thread });
+        mare_shared::lua::reg::service_async_fn(
+            &lua,
+            mare_shared::KERNEL_SERVICE_NAME,
+            "begin_session_switch",
+            move |lua, opts: Option<Table>| {
+                let identity = Rc::clone(&begin_identity);
+                let host_slot = Rc::clone(&begin_host_slot);
+                let k_weak = k_weak.clone();
+                let running_coro = running_coro.clone();
+                async move {
+                    let origin_thread: Option<mlua::Thread> =
+                        mare_kernel::active_caller_thread().or(running_coro.call(())?);
+                    let target_id = match opts {
+                        None => None,
+                        Some(tbl) => match tbl.get::<Option<String>>("session_id")? {
+                            Some(s) if s.is_empty() => {
+                                return Err(coded_err("invalid_arguments", "session_id must be a non-empty string"));
+                            }
+                            other => other,
+                        },
+                    };
+                    let Some(kernel) = mare_kernel::Kernel::from_weak(&k_weak) else {
+                        return Err(coded_err("unavailable", "host is shutting down"));
+                    };
+                    let host = host_slot.get().and_then(Weak::upgrade);
+                    if host_slot.get().is_some() && host.is_none() {
+                        return Err(coded_err("unavailable", "host is shutting down"));
+                    }
+                    identity.purge_cancelled_switch();
+                    if identity.bound_session_calls() > 0 {
+                        return Err(coded_err(
+                            "busy",
+                            "cannot switch sessions while a call bound to this session is running; retry",
+                        ));
+                    }
+                    if identity.active_switch.borrow().is_some() {
+                        return Err(coded_err(
+                            "busy",
+                            "cannot switch sessions while another switch is in progress; retry",
+                        ));
+                    }
+                    let owner_token = match mare_kernel::active_owner_id() {
+                        Some(id) => match kernel.owner_cancel(id) {
+                            Some(tok) if !tok.is_cancelled() => Some(tok),
+                            _ => return Err(coded_err("cancelled", "caller context was disposed")),
+                        },
+                        None => None,
+                    };
+                    let mut reserved_id = None;
+                    if let (Some(sid), Some(host)) = (&target_id, &host)
+                        && let Some(set) = identity.runtime_set()
+                    {
+                        set.reserve(host, sid).map_err(map_session_err)?;
+                        reserved_id = Some(sid.clone());
+                    }
+                    let inner = Rc::new(RefCell::new(SwitchInner {
+                        closed: false,
+                        reserved_id,
+                        identity: Rc::clone(&identity),
+                        host_slot: Rc::clone(&host_slot),
+                        kernel_weak: k_weak,
+                        running_coro,
+                    }));
+                    *identity.active_switch.borrow_mut() = Some(ActiveSwitch {
+                        inner: Rc::clone(&inner),
+                        owner_token: owner_token.clone(),
+                        origin_thread,
+                    });
 
-                // Guard releases reservation + lock if trust revocation fails or this future is dropped.
-                struct PendingGuard(Option<Rc<RefCell<SwitchInner>>>);
-                impl Drop for PendingGuard {
-                    fn drop(&mut self) {
-                        if let Some(inner) = self.0.take() {
-                            abort_switch_inner(&inner);
+                    // Guard releases reservation + lock if trust revocation fails or this future is dropped.
+                    struct PendingGuard(Option<Rc<RefCell<SwitchInner>>>);
+                    impl Drop for PendingGuard {
+                        fn drop(&mut self) {
+                            if let Some(inner) = self.0.take() {
+                                abort_switch_inner(&inner);
+                            }
                         }
                     }
-                }
-                let mut pending = PendingGuard(Some(Rc::clone(&inner)));
+                    let mut pending = PendingGuard(Some(Rc::clone(&inner)));
 
-                if let Some(ref host) = host {
-                    if host.reload_active.get() || kernel.is_reloading() {
-                        if host.workspace.is_session_only() {
-                            host.pending_session_trust_revoke.set(true);
+                    if let Some(ref host) = host {
+                        if host.reload_active.get() || kernel.is_reloading() {
+                            if host.workspace.is_session_only() {
+                                host.pending_session_trust_revoke.set(true);
+                            }
+                        } else if host.workspace.is_session_only() || host.pending_session_trust_revoke.get() {
+                            host.revoke_session_only_trust().await.map_err(|e| {
+                                mlua::Error::runtime(format!("revoking session-only trust failed: {e:#}"))
+                            })?;
                         }
-                    } else if host.workspace.is_session_only() || host.pending_session_trust_revoke.get() {
-                        host.revoke_session_only_trust()
-                            .await
-                            .map_err(|e| mlua::Error::runtime(format!("revoking session-only trust failed: {e:#}")))?;
                     }
-                }
 
-                // Re-check owner cancellation after await.
-                if owner_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
-                    return Err(coded_err("cancelled", "caller context was disposed"));
-                }
+                    // Re-check owner cancellation after await.
+                    if owner_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                        return Err(coded_err("cancelled", "caller context was disposed"));
+                    }
 
-                pending.0 = None;
-                let watcher = owner_token.map(|tok| {
-                    let inner_watch = Rc::clone(&inner);
-                    mare_shared::txn_scope::spawn_local(async move {
-                        tok.cancelled().await;
-                        abort_switch_inner(&inner_watch);
-                    })
-                    .abort_handle()
-                });
-                lua.create_userdata(SessionSwitchHandle { inner, watcher })
-            }
-        })?,
+                    pending.0 = None;
+                    let watcher = owner_token.map(|tok| {
+                        let inner_watch = Rc::clone(&inner);
+                        mare_shared::txn_scope::spawn_local(async move {
+                            tok.cancelled().await;
+                            abort_switch_inner(&inner_watch);
+                        })
+                        .abort_handle()
+                    });
+                    lua.create_userdata(SessionSwitchHandle { inner, watcher })
+                }
+            },
+        )?,
     )?;
     let list_identity = Rc::clone(&identity);
     let list_kernel = kernel.weak();
     kernel.register_host_method(
         mare_shared::KERNEL_SERVICE_NAME,
         "list_sessions",
-        lua.create_function(move |lua, ()| {
-            let mut entries = if let Some(set) = list_identity.runtime_set() {
-                set.list()
-            } else if let Some(kernel) = mare_kernel::Kernel::from_weak(&list_kernel) {
-                match kernel.event_log().session_identity() {
-                    (Some(sid), epoch) if !sid.is_empty() => {
-                        vec![LoadedSessionEntry { session_id: sid, session_epoch: Some(epoch) }]
+        mare_shared::lua::reg::service_sync_fn(
+            &lua,
+            mare_shared::KERNEL_SERVICE_NAME,
+            "list_sessions",
+            move |lua, ()| {
+                let mut entries = if let Some(set) = list_identity.runtime_set() {
+                    set.list()
+                } else if let Some(kernel) = mare_kernel::Kernel::from_weak(&list_kernel) {
+                    match kernel.event_log().session_identity() {
+                        (Some(sid), epoch) if !sid.is_empty() => {
+                            vec![LoadedSessionEntry { session_id: sid, session_epoch: Some(epoch) }]
+                        }
+                        _ => Vec::new(),
                     }
-                    _ => Vec::new(),
+                } else {
+                    Vec::new()
+                };
+                entries.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+                let tbl = lua.create_table_with_capacity(entries.len(), 0)?;
+                for (i, entry) in entries.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("session_id", entry.session_id)?;
+                    if let Some(epoch) = entry.session_epoch {
+                        row.set("session_epoch", epoch)?;
+                    }
+                    tbl.set(i + 1, row)?;
                 }
-            } else {
-                Vec::new()
-            };
-            entries.sort_by(|a, b| a.session_id.cmp(&b.session_id));
-            let tbl = lua.create_table_with_capacity(entries.len(), 0)?;
-            for (i, entry) in entries.into_iter().enumerate() {
-                let row = lua.create_table()?;
-                row.set("session_id", entry.session_id)?;
-                if let Some(epoch) = entry.session_epoch {
-                    row.set("session_epoch", epoch)?;
-                }
-                tbl.set(i + 1, row)?;
-            }
-            Ok(tbl)
-        })?,
+                Ok(tbl)
+            },
+        )?,
     )?;
     kernel.register_host_method(
         mare_shared::KERNEL_SERVICE_NAME,
         "get_caller",
-        lua.create_function(|_, ()| {
+        mare_shared::lua::reg::service_sync_fn(&lua, mare_shared::KERNEL_SERVICE_NAME, "get_caller", |_, ()| {
             Ok(mare_shared::txn_scope::current_caller_owner().unwrap_or_else(|| "host".to_string()))
         })?,
     )?;
@@ -573,14 +601,19 @@ pub(crate) fn register_identity_methods(
     kernel.register_host_method(
         mare_shared::KERNEL_SERVICE_NAME,
         "session_capacity",
-        lua.create_function(move |_, ()| {
-            let is_multi = cap_host_slot
-                .get()
-                .and_then(Weak::upgrade)
-                .and_then(|host| host.orchestrator())
-                .is_some_and(|orch| orch.is_multi());
-            Ok(if is_multi { "multi" } else { "single" })
-        })?,
+        mare_shared::lua::reg::service_sync_fn(
+            &lua,
+            mare_shared::KERNEL_SERVICE_NAME,
+            "session_capacity",
+            move |_, ()| {
+                let is_multi = cap_host_slot
+                    .get()
+                    .and_then(Weak::upgrade)
+                    .and_then(|host| host.orchestrator())
+                    .is_some_and(|orch| orch.is_multi());
+                Ok(if is_multi { "multi" } else { "single" })
+            },
+        )?,
     )?;
     Ok(())
 }

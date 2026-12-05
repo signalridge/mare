@@ -86,16 +86,27 @@ pub use netns::{NETNS_ARG, NetnsBridge, probe as net_proxy_probe};
 pub use netns_inner::netns_main;
 pub(crate) use policy::root_protected_subpaths;
 pub(crate) use prepared::ProtectionMonitor;
-/// Whether a failed spawn still has a live process in its original group. On Linux procfs lets
-/// us exclude zombies; when inspection is unavailable retain the conservative platform check.
-pub(crate) fn failed_spawn_tree_alive(pid: Option<u32>) -> bool {
+/// Whether a failed spawn still has a live process in its verified original tree. On Linux
+/// procfs lets us exclude zombies; recycled/unknown identities always return `false`.
+pub(crate) fn failed_spawn_tree_alive_identity(id: Option<&crate::trees::TreeIdentity>) -> bool {
+    let Some(id) = id else { return false };
+    #[cfg(unix)]
+    match id.identity_status() {
+        crate::trees::IdentityStatus::RecycledOrDead | crate::trees::IdentityStatus::Unknown => return false,
+        crate::trees::IdentityStatus::RootPresent | crate::trees::IdentityStatus::RootGone => {}
+    }
     #[cfg(target_os = "linux")]
-    if let Some(pid) = pid
-        && let Ok(live) = bwrap_guard::group_has_live_processes(pid)
-    {
+    if let Ok(live) = bwrap_guard::group_has_live_processes(id.pid()) {
+        #[cfg(unix)]
+        if matches!(
+            id.identity_status(),
+            crate::trees::IdentityStatus::RecycledOrDead | crate::trees::IdentityStatus::Unknown
+        ) {
+            return false;
+        }
         return live;
     }
-    crate::platform::tree_alive(pid)
+    id.tree_alive()
 }
 
 #[cfg(unix)]
@@ -122,6 +133,17 @@ pub const SANDBOX_UNAVAILABLE: &str = "SANDBOX_UNAVAILABLE";
 pub const SANDBOX_INVALID_ROOT: &str = "SANDBOX_INVALID_ROOT";
 /// Error code prefix when the backend lacks a capability the call requires.
 pub const SANDBOX_INSUFFICIENT: &str = "SANDBOX_INSUFFICIENT";
+
+/// Map native lowercase `SANDBOX_*` error codes into the shared `sandbox.<reason>` diagnostic
+/// vocabulary without introducing open-ended prefix exceptions.
+pub fn normalize_diagnostic_error_code(code: &str) -> Option<String> {
+    [SANDBOX_UNAVAILABLE, SANDBOX_INVALID_ROOT, SANDBOX_INSUFFICIENT, SANDBOX_MSYS_UNSUPPORTED].into_iter().find_map(
+        |prefix| {
+            let lower = prefix.to_ascii_lowercase();
+            (code == lower).then(|| format!("sandbox.{}", lower.strip_prefix("sandbox_").unwrap_or(&lower)))
+        },
+    )
+}
 
 #[derive(Clone, Debug)]
 pub enum Network {
@@ -163,6 +185,27 @@ pub struct Policy {
     pub accept_partial: Vec<Cap>,
     /// Protected paths from the policy's project resource root (`.mare/` and existing `.mcp.json`).
     pub project_protected: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PolicyReadSig {
+    restrict_read: bool,
+    reads_pinned: bool,
+    readable: Vec<PathBuf>,
+    writable: Vec<PathBuf>,
+    deny_read: Vec<DenyReadPath>,
+}
+
+impl Policy {
+    pub(crate) fn read_sig(&self) -> PolicyReadSig {
+        PolicyReadSig {
+            restrict_read: self.restrict_read,
+            reads_pinned: self.reads_pinned,
+            readable: self.readable.clone(),
+            writable: self.writable.clone(),
+            deny_read: self.deny_read.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -775,6 +775,653 @@ async fn subagent_edits_appear_in_diff_and_rewind_restores_disk() {
     .await
 }
 
+/// A user plugin providing `write_gate`, which parks a subagent until the test creates the gate
+/// file, so the test controls when that subagent writes.
+fn install_write_gate_plugin(env: &TestEnv) {
+    let plugins = env.config_dir().join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("write-gate.lua"),
+        r#"
+        return {
+          name = "write-gate",
+          inject = { "tools" },
+          apply = function(ctx)
+            ctx.tools:register("write_gate", {
+              description = "wait until the gate file exists",
+              side_effect = "read",
+              parameters = { type = "object", properties = { gate = { type = "string" } }, required = { "gate" } },
+              execute = function(args)
+                for _ = 1, 6000 do
+                  if mare.fs.exists(args.gate) then return { content = "released" } end
+                  mare.task.sleep(5)
+                end
+                return { content = "gate timeout", is_error = true }
+              end,
+            })
+            -- the same path apply_patch's Delete File uses
+            ctx.tools:register("delete_file", {
+              description = "remove a file through mare.fs.remove",
+              side_effect = "write",
+              parameters = { type = "object", properties = { path = { type = "string" } }, required = { "path" } },
+              execute = function(args)
+                local ok, err = mare.fs.remove(args.path)
+                if not ok then return { content = tostring(err), is_error = true } end
+                return { content = "removed" }
+              end,
+            })
+            ctx.tools:register("create_file", {
+              description = "write a file through mare.fs.write",
+              side_effect = "write",
+              parameters = {
+                type = "object",
+                properties = { path = { type = "string" }, content = { type = "string" } },
+                required = { "path", "content" },
+              },
+              execute = function(args)
+                local ok, err = mare.fs.write(args.path, args.content)
+                if not ok then return { content = tostring(err), is_error = true } end
+                return { content = "written" }
+              end,
+            })
+          end,
+        }
+        "#,
+    )
+    .unwrap();
+}
+
+/// A background subagent's writes belong to the parent turn that started it, however far the
+/// parent has advanced since: `/diff` lists them under that turn and `/rewind` of it undoes them,
+/// while later turns stay empty.
+#[tokio::test]
+async fn background_subagent_writes_stay_in_the_turn_that_started_it() {
+    local(async {
+        let env = TestEnv::new().await;
+        let a = env.cwd.join("a.txt");
+        let b = env.cwd.join("b.txt");
+        let gate = env.cwd.join("child-gate");
+        std::fs::write(&a, "a-v1\n").unwrap();
+        std::fs::write(&b, "b-v1\n").unwrap();
+        // the child parks on `write_gate` until the test creates the gate file, so the parent's
+        // later turn is guaranteed to start before the child writes
+        install_write_gate_plugin(&env);
+
+        let child_script = json!([
+            { "tool_calls": [{ "name": "write_gate", "arguments": { "gate": gate } }] },
+            { "tool_calls": [
+                { "name": "read", "arguments": { "path": "a.txt" } },
+                { "name": "read", "arguments": { "path": "b.txt" } }
+            ] },
+            { "tool_calls": [
+                { "name": "write", "arguments": { "path": "a.txt", "content": "a-v2\n" } },
+                { "name": "write", "arguments": { "path": "b.txt", "content": "b-v2\n" } }
+            ] },
+            { "text": "child done" }
+        ]);
+        let parent_script = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": {
+                "prompt": "wait, then write a.txt and b.txt", "name": "bg-writer", "wait": false } }] },
+            { "text": "parent turn 1 done" },
+            { "text": "parent turn 2 done" }
+        ]);
+        let h =
+            env.host().builtins(&["changes", "subagent", "agents"]).user_plugins().faux(parent_script).build().await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+        global(&h, "CHILD_SCRIPT", child_script.to_string());
+        exec(
+            &h,
+            r#"
+            local spawn = mare.subagent.start
+            mare.subagent.start = function(opts)
+                opts.config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } }
+                return spawn(opts)
+            end
+            "#,
+        )
+        .await;
+
+        let first = h.prompt("start the background writer", json!({})).await.unwrap();
+        assert_eq!(first["text"], "parent turn 1 done", "{first}");
+        let second = h.prompt("advance the parent turn", json!({})).await.unwrap();
+        assert_eq!(second["text"], "parent turn 2 done", "{second}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a-v1\n", "the child must not have written before the gate");
+
+        let id: String = eval(
+            &h,
+            r#"
+            local id
+            for _, info in ipairs(mare.subagent.list()) do
+                if info.status == "running" then id = info.subagent_id end
+            end
+            assert(id, "the background subagent is not running")
+            return id
+            "#,
+        )
+        .await;
+        std::fs::write(&gate, "go").unwrap();
+        let (status, messages): (String, String) = eval(
+            &h,
+            &format!(
+                r#"
+                local res = mare.subagent.wait({id:?}, {{ timeout_ms = 30000 }})
+                return res.status, mare.json.encode(res.messages or {{}})
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(status, "completed", "background subagent {id} did not complete: {messages}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a-v2\n", "child messages: {messages}");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b-v2\n", "child messages: {messages}");
+
+        // both writes are in the first (originating) turn, not the parent's later turn
+        let (turns, first_files, later_files, diffs, diff_turn_is_first, diff_files, raw_json): (
+            usize,
+            usize,
+            usize,
+            usize,
+            bool,
+            usize,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local raw = mare.snapshot.turns()
+            assert(#raw == 2, "expected 2 parent turns, got " .. #raw)
+            local diffs = CH:diffs()
+            return #raw, #raw[1].files, #raw[2].files, #diffs,
+                diffs[1].turn == raw[1].turn, #diffs[1].files, mare.json.encode(raw)
+            "#,
+        )
+        .await;
+        assert_eq!(turns, 2);
+        assert_eq!(first_files, 2, "both subagent writes must belong to the originating turn: {raw_json}");
+        assert_eq!(later_files, 0, "the parent's later turn must not receive the subagent's writes");
+        assert_eq!(
+            (diffs, diff_turn_is_first, diff_files),
+            (1, true, 2),
+            "/diff must list the writes under the originating turn"
+        );
+
+        let (restored, rewind): (usize, String) = eval(
+            &h,
+            r#"local t = mare.snapshot.turns()[1].turn
+               local r = CH:rewind(t, {})
+               return #r.restored, mare.json.encode(r) .. " turn=" .. tostring(t)"#,
+        )
+        .await;
+        assert_eq!(restored, 2, "{rewind}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a-v1\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b-v1\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Reverse write order: turn 1 writes A -> B, turn 2 writes B -> C, then the background
+/// subagent started in turn 1 writes C -> D. `/diff` must show each turn's own result (turn 1:
+/// A -> D, turn 2: B -> C) even though C was never a later turn's baseline, and rewinding only
+/// turn 2 must report the interleaved earlier-turn write instead of calling it an outside edit
+/// or overwriting it. Rewinding turn 1 covers both turns and restores A.
+#[tokio::test]
+async fn cross_turn_subagent_write_diffs_and_rewinds_in_operation_order() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("f.txt");
+        let gate = env.cwd.join("child-gate");
+        std::fs::write(&f, "A\n").unwrap();
+        install_write_gate_plugin(&env);
+
+        let child_script = json!([
+            { "tool_calls": [{ "name": "write_gate", "arguments": { "gate": gate } }] },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "D\n" } }] },
+            { "text": "child done" }
+        ]);
+        let parent_script = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": {
+                "prompt": "wait, then change f.txt", "name": "bg-writer", "wait": false } }] },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "B\n" } }] },
+            { "text": "parent turn 1 done" },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "C\n" } }] },
+            { "text": "parent turn 2 done" }
+        ]);
+        let h =
+            env.host().builtins(&["changes", "subagent", "agents"]).user_plugins().faux(parent_script).build().await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+        global(&h, "CHILD_SCRIPT", child_script.to_string());
+        exec(
+            &h,
+            r#"
+            local spawn = mare.subagent.start
+            mare.subagent.start = function(opts)
+                opts.config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } }
+                return spawn(opts)
+            end
+            "#,
+        )
+        .await;
+
+        let first = h.prompt("start the background writer", json!({})).await.unwrap();
+        assert_eq!(first["text"], "parent turn 1 done", "{first}");
+        let second = h.prompt("change f.txt in the parent", json!({})).await.unwrap();
+        assert_eq!(second["text"], "parent turn 2 done", "{second}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "C\n", "the parent's turns must have written C");
+
+        let id: String = eval(
+            &h,
+            r#"
+            local id
+            for _, info in ipairs(mare.subagent.list()) do
+                if info.status == "running" then id = info.subagent_id end
+            end
+            assert(id, "the background subagent is not running")
+            return id
+            "#,
+        )
+        .await;
+        std::fs::write(&gate, "go").unwrap();
+        let (status, messages): (String, String) = eval(
+            &h,
+            &format!(
+                r#"
+                local res = mare.subagent.wait({id:?}, {{ timeout_ms = 30000 }})
+                return res.status, mare.json.encode(res.messages or {{}})
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(status, "completed", "background subagent {id} did not complete: {messages}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "D\n", "child messages: {messages}");
+
+        // each turn's diff is its own recorded result, including turn 2's C that no later
+        // turn backed up as a baseline
+        let (diffs, first_old, first_new, second_old, second_new): (usize, String, String, String, String) = eval(
+            &h,
+            r#"
+            local list = CH:diffs()
+            assert(#list == 2, "expected 2 turns with changes, got " .. #list)
+            return #list, list[1].files[1].old, list[1].files[1].new,
+                list[2].files[1].old, list[2].files[1].new
+            "#,
+        )
+        .await;
+        assert_eq!(diffs, 2);
+        assert_eq!(
+            (first_old.as_str(), first_new.as_str()),
+            ("A\n", "D\n"),
+            "turn 1's diff must end with the subagent's own result"
+        );
+        assert_eq!(
+            (second_old.as_str(), second_new.as_str()),
+            ("B\n", "C\n"),
+            "turn 2's diff must be its own B -> C change, not C -> D or B -> D"
+        );
+
+        // rewinding only turn 2 cannot undo the earlier turn's write that happened afterwards:
+        // report it as interleaved, never as an outside edit and never overwrite it (even forced)
+        for force in ["", "force = true"] {
+            let (restored, conflicts, interleaved, kept): (usize, usize, usize, String) = eval(
+                &h,
+                &format!(
+                    r#"local t = mare.snapshot.turns()[2].turn
+                       local r = CH:rewind(t, {{ {force} }})
+                       return #r.restored, #r.conflicts, #r.interleaved, mare.fs.read({:?}) or """#,
+                    f
+                ),
+            )
+            .await;
+            assert_eq!(conflicts, 0, "force={force}: not an outside edit");
+            assert_eq!(interleaved, 1, "force={force}: the interleaved write must be reported");
+            assert_eq!(restored, 0, "force={force}: it must not be restored");
+            assert_eq!(kept, "D\n", "force={force}: the subagent's write must stay");
+        }
+
+        // rewinding turn 1 covers both turns and restores the original A
+        let (restored, conflicts, interleaved, body): (usize, usize, usize, String) = eval(
+            &h,
+            r#"local r = CH:rewind(mare.snapshot.turns()[1].turn, {})
+               return #r.restored, #r.conflicts, #r.interleaved, mare.fs.read(mare.snapshot.turns()[1].files[1].path) or """#,
+        )
+        .await;
+        assert_eq!((restored, conflicts, interleaved), (1, 0, 0));
+        assert_eq!(body, "A\n");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "A\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A subagent delete after a later parent write is a completed write of the originating turn:
+/// `/diff` shows the deletion there and rewinding only the later turn reports it as interleaved
+/// (not an outside edit) and leaves the file deleted, even when forced.
+#[tokio::test]
+async fn cross_turn_subagent_delete_is_interleaved_and_diffed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("f.txt");
+        let gate = env.cwd.join("child-gate");
+        std::fs::write(&f, "A\n").unwrap();
+        install_write_gate_plugin(&env);
+
+        let child_script = json!([
+            { "tool_calls": [{ "name": "write_gate", "arguments": { "gate": gate } }] },
+            { "tool_calls": [{ "name": "delete_file", "arguments": { "path": "f.txt" } }] },
+            { "text": "child done" }
+        ]);
+        let parent_script = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": {
+                "prompt": "wait, then delete f.txt", "name": "bg-deleter", "wait": false } }] },
+            { "text": "parent turn 1 done" },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "B\n" } }] },
+            { "text": "parent turn 2 done" }
+        ]);
+        let h =
+            env.host().builtins(&["changes", "subagent", "agents"]).user_plugins().faux(parent_script).build().await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+        global(&h, "CHILD_SCRIPT", child_script.to_string());
+        exec(
+            &h,
+            r#"
+            local spawn = mare.subagent.start
+            mare.subagent.start = function(opts)
+                opts.config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } }
+                return spawn(opts)
+            end
+            "#,
+        )
+        .await;
+
+        let first = h.prompt("start the background deleter", json!({})).await.unwrap();
+        assert_eq!(first["text"], "parent turn 1 done", "{first}");
+        let second = h.prompt("change f.txt in the parent", json!({})).await.unwrap();
+        assert_eq!(second["text"], "parent turn 2 done", "{second}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "B\n");
+
+        let id: String = eval(
+            &h,
+            r#"
+            local id
+            for _, info in ipairs(mare.subagent.list()) do
+                if info.status == "running" then id = info.subagent_id end
+            end
+            assert(id, "the background subagent is not running")
+            return id
+            "#,
+        )
+        .await;
+        std::fs::write(&gate, "go").unwrap();
+        let (status, messages): (String, String) = eval(
+            &h,
+            &format!(
+                r#"
+                local res = mare.subagent.wait({id:?}, {{ timeout_ms = 30000 }})
+                return res.status, mare.json.encode(res.messages or {{}})
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(status, "completed", "background subagent {id} did not complete: {messages}");
+        assert!(!f.exists(), "the subagent must have deleted the file: {messages}");
+
+        // turn 1 shows the deletion, turn 2 its own write
+        let (diffs, first_old, first_new, second_old, second_new): (usize, String, String, String, String) = eval(
+            &h,
+            r#"
+            local list = CH:diffs()
+            assert(#list == 2, "expected 2 turns with changes, got " .. #list)
+            return #list, list[1].files[1].old, list[1].files[1].new,
+                list[2].files[1].old, list[2].files[1].new
+            "#,
+        )
+        .await;
+        assert_eq!(diffs, 2);
+        assert_eq!((first_old.as_str(), first_new.as_str()), ("B\n", ""), "turn 1 must show the deletion");
+        assert_eq!((second_old.as_str(), second_new.as_str()), ("A\n", "B\n"), "turn 2 must show its own write");
+
+        for force in ["", "force = true"] {
+            let (restored, conflicts, interleaved, kept): (usize, usize, usize, bool) = eval(
+                &h,
+                &format!(
+                    r#"local r = CH:rewind(mare.snapshot.turns()[2].turn, {{ {force} }})
+                       return #r.restored, #r.conflicts, #r.interleaved, mare.fs.exists({:?})"#,
+                    f
+                ),
+            )
+            .await;
+            assert_eq!(conflicts, 0, "force={force}: a delete is not an outside edit");
+            assert_eq!(interleaved, 1, "force={force}: the interleaved delete must be reported");
+            assert_eq!(restored, 0, "force={force}: it must not be restored");
+            assert!(!kept, "force={force}: the subagent's delete must stay");
+        }
+        let (restored, body): (usize, String) = eval(
+            &h,
+            &format!(
+                r#"local r = CH:rewind(mare.snapshot.turns()[1].turn, {{}})
+                   return #r.restored, mare.fs.read({:?}) or """#,
+                f
+            ),
+        )
+        .await;
+        assert_eq!(restored, 1);
+        assert_eq!(body, "A\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The reverse: a later turn deletes, then the earlier-turn subagent recreates. Rewinding the
+/// later turn cannot remove a file it did not write; the recreation is reported as interleaved.
+#[tokio::test]
+async fn cross_turn_subagent_recreate_after_later_delete_is_interleaved() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("f.txt");
+        let gate = env.cwd.join("child-gate");
+        std::fs::write(&f, "A\n").unwrap();
+        install_write_gate_plugin(&env);
+
+        let child_script = json!([
+            { "tool_calls": [{ "name": "write_gate", "arguments": { "gate": gate } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "C\n" } }] },
+            { "text": "child done" }
+        ]);
+        let parent_script = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": {
+                "prompt": "wait, then recreate f.txt", "name": "bg-writer", "wait": false } }] },
+            { "text": "parent turn 1 done" },
+            { "tool_calls": [{ "name": "delete_file", "arguments": { "path": "f.txt" } }] },
+            { "text": "parent turn 2 done" }
+        ]);
+        let h =
+            env.host().builtins(&["changes", "subagent", "agents"]).user_plugins().faux(parent_script).build().await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+        global(&h, "CHILD_SCRIPT", child_script.to_string());
+        exec(
+            &h,
+            r#"
+            local spawn = mare.subagent.start
+            mare.subagent.start = function(opts)
+                opts.config = { plugins = { ["provider-faux"] = { script_json = CHILD_SCRIPT } } }
+                return spawn(opts)
+            end
+            "#,
+        )
+        .await;
+
+        let first = h.prompt("start the background writer", json!({})).await.unwrap();
+        assert_eq!(first["text"], "parent turn 1 done", "{first}");
+        let second = h.prompt("delete f.txt in the parent", json!({})).await.unwrap();
+        assert_eq!(second["text"], "parent turn 2 done", "{second}");
+        assert!(!f.exists(), "the parent's later turn must have deleted the file");
+
+        let id: String = eval(
+            &h,
+            r#"
+            local id
+            for _, info in ipairs(mare.subagent.list()) do
+                if info.status == "running" then id = info.subagent_id end
+            end
+            assert(id, "the background subagent is not running")
+            return id
+            "#,
+        )
+        .await;
+        std::fs::write(&gate, "go").unwrap();
+        let (status, messages): (String, String) = eval(
+            &h,
+            &format!(
+                r#"
+                local res = mare.subagent.wait({id:?}, {{ timeout_ms = 30000 }})
+                return res.status, mare.json.encode(res.messages or {{}})
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(status, "completed", "background subagent {id} did not complete: {messages}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "C\n", "child messages: {messages}");
+
+        let (diffs, first_old, first_new, second_old, second_new): (usize, String, String, String, String) = eval(
+            &h,
+            r#"
+            local list = CH:diffs()
+            assert(#list == 2, "expected 2 turns with changes, got " .. #list)
+            return #list, list[1].files[1].old, list[1].files[1].new,
+                list[2].files[1].old, list[2].files[1].new
+            "#,
+        )
+        .await;
+        assert_eq!(diffs, 2);
+        assert_eq!((first_old.as_str(), first_new.as_str()), ("", "C\n"), "turn 1 must show the recreation");
+        assert_eq!((second_old.as_str(), second_new.as_str()), ("A\n", ""), "turn 2 must show the deletion");
+
+        for force in ["", "force = true"] {
+            let (restored, conflicts, interleaved, kept): (usize, usize, usize, String) = eval(
+                &h,
+                &format!(
+                    r#"local r = CH:rewind(mare.snapshot.turns()[2].turn, {{ {force} }})
+                       return #r.restored, #r.conflicts, #r.interleaved, mare.fs.read({:?}) or """#,
+                    f
+                ),
+            )
+            .await;
+            assert_eq!(conflicts, 0, "force={force}: not an outside edit");
+            assert_eq!(interleaved, 1, "force={force}: the recreated file must be reported");
+            assert_eq!(restored, 0, "force={force}: it must not be removed");
+            assert_eq!(kept, "C\n", "force={force}: the subagent's file must stay");
+        }
+        let (restored, body): (usize, String) = eval(
+            &h,
+            &format!(
+                r#"local r = CH:rewind(mare.snapshot.turns()[1].turn, {{}})
+                   return #r.restored, mare.fs.read({:?}) or """#,
+                f
+            ),
+        )
+        .await;
+        assert_eq!(restored, 1);
+        assert_eq!(body, "A\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A delete followed by a recreate in the same turn ends as content: `/diff` must show A -> B,
+/// not A -> empty, and neither `deleted` nor `unavailable` may survive the later record.
+#[tokio::test]
+async fn same_turn_delete_then_recreate_diffs_the_final_content() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("f.txt");
+        std::fs::write(&f, "A\n").unwrap();
+        install_write_gate_plugin(&env);
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "delete_file", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "create_file", "arguments": { "path": "f.txt", "content": "B\n" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().builtins(&["changes", "subagent", "agents"]).user_plugins().faux(script).build().await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+
+        let res = h.prompt("delete then recreate f.txt", json!({})).await.unwrap();
+        assert_eq!(res["text"], "done", "{res}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "B\n");
+
+        let (turns, old, new, deleted, unavailable): (usize, String, String, bool, bool) = eval(
+            &h,
+            r#"
+            local list = CH:diffs()
+            assert(#list == 1, "expected 1 turn with changes, got " .. #list)
+            local d = mare.snapshot.turns()[1].files[1]
+            return #list, list[1].files[1].old, list[1].files[1].new,
+                d.deleted == true, d.unavailable == true
+            "#,
+        )
+        .await;
+        assert_eq!(turns, 1);
+        assert_eq!((old.as_str(), new.as_str()), ("A\n", "B\n"), "the final content must be shown, not the delete");
+        assert!(!deleted, "the recreated file must not stay marked deleted");
+        assert!(!unavailable, "the recreated file must not stay marked unavailable");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// When the cap trims an old turn's baseline, `/diff` marks that turn's change unavailable
+/// instead of showing its deleted backup as an empty file (a whole-file addition).
+#[tokio::test]
+async fn trimmed_diff_baseline_is_marked_unavailable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("f.txt");
+        std::fs::write(&f, "a".repeat(1000)).unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "b".repeat(1000) } }] },
+            { "text": "turn 1 done" },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "f.txt" } }] },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "f.txt", "content": "c".repeat(1000) } }] },
+            { "text": "turn 2 done" }
+        ]);
+        let h = env
+            .host()
+            .builtins(&["changes", "commands"])
+            .config(json!({ "plugins": { "changes": { "cap_bytes": 2500 } } }))
+            .faux(script)
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "CH", h.service_table("changes").unwrap());
+
+        assert_eq!(h.prompt("write b", json!({})).await.unwrap()["text"], "turn 1 done");
+        assert_eq!(h.prompt("write c", json!({})).await.unwrap()["text"], "turn 2 done");
+
+        let (turns, first_unavailable, second_unavailable): (usize, bool, bool) = eval(
+            &h,
+            r#"
+            local list = CH:diffs()
+            assert(#list == 2, "expected 2 turns with changes, got " .. #list)
+            return #list, list[1].files[1].unavailable == true, list[2].files[1].unavailable == true
+            "#,
+        )
+        .await;
+        assert_eq!(turns, 2);
+        assert!(first_unavailable, "the trimmed baseline must be reported, not shown as an empty file");
+        assert!(!second_unavailable, "the newest turn's baseline is still backed up");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn subagent_shell_command_marks_parent_turn_and_persists_across_reopen() {

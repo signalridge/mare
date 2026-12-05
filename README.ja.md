@@ -31,7 +31,7 @@ mare の中心は、プロセスを制限し、セッションを確実に保存
 - **組み込みとユーザープラグイン**: 組み込みプラグインも自作プラグインと同じ公開 Cordis サービス・イベント API で動作します。`mare runtime` で組み込みソースを確認し、置き換えるには優先度の高いソースに同名定義を置いて `override = true` を設定し、`/reload` を実行します。
 - **Rust による安全境界**: OS サンドボックス (Linux の bubblewrap / Landlock、macOS の Seatbelt、Windows の制限付きトークンと任意の強化層)、プロジェクト信頼、クラッシュ耐性のある JSONL セッション、編集前スナップショット (`/rewind`)、Lua ウォッチドッグを Rust 側で担保します。
 - **Lua による設定**: `~/.config/mare/init.lua` と信頼済みプロジェクトの `.mare/init.lua` をサポート。`mare init` が LuaLS 型定義を設定し、`mare.plugins.add` と `mare-lock.json` でパッケージを管理し、`mare --clean` で素の起動もできます。
-- **1 つのセッションモデルを複数フロントエンドで**: 通常スクロールバックを保つメイン画面 TUI、スクリプト・CI 向けの `-p` / `--json`、双方向 mare RPC プロトコル 3.0 (`--rpc`)、認証付き `--web` HTTP/WebSocket RPC、エディター向け ACP (`mare acp`)。
+- **1 つのセッションモデルを複数フロントエンドで**: 通常スクロールバックを保つメイン画面 TUI、スクリプト・CI 向けの `-p` / `--json`、双方向 mare RPC プロトコル 3.2 (`--rpc`)、認証付き `--web` HTTP/WebSocket RPC、エディター向け ACP (`mare acp`)。
 
 ## クイックスタート
 

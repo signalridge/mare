@@ -45,8 +45,10 @@ hyper-util = { workspace = true, features = ["client-proxy", "tokio"] }
 http-body-util.workspace = true
 http.workspace = true
 httparse.workspace = true
-memchr.workspace = true # SSE line scanning (crate::sse); already built via regex
+memchr.workspace = true # SSE line/cap scanning (crate::sse) & read scanning
 bytes.workspace = true
+sse-stream.workspace = true
+tempfile.workspace = true
 url.workspace = true
 # Responses WebSocket transport; TLS through the same
 # rustls + platform verifier reqwest uses
@@ -55,7 +57,7 @@ rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier.workspace = true
 libc.workspace = true
 sha2.workspace = true
-hex = "0.4.3"
+hex.workspace = true
 subtle.workspace = true
 base64.workspace = true
 flate2.workspace = true
@@ -116,12 +118,18 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-tempfile.workspace = true
+[target.'cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple"), not(target_arch = "wasm32")))'.dependencies]
+rustls-native-certs.workspace = true
+x509-parser.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSString", "NSURL"] }
 
 [dev-dependencies]
 mare-shared = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
+mare-store = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 rcgen = "0.14"

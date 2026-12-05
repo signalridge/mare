@@ -87,7 +87,10 @@ return function(_ctx)
 	local okc, c = pcall(ui.caps)
 	c = okc and type(c) == "table" and c or {}
 	local function row(k, v, style)
-		return ui.Line({ ui.Span(("%-18s"):format(k)):hl("MareMuted"), ui.Span(tostring(v)):hl(style or "MareText") })
+		return ui.Paragraph(
+			ui.Line({ ui.Span(("%-18s"):format(k)):hl("MareMuted"), ui.Span(tostring(v)):hl(style or "MareText") }),
+			{ ui.Span(string.rep(" ", 18)) }
+		)
 	end
 	local term = (c.term_program and c.term_program ~= "" and c.term_program) or c.term or "unknown"
 	local lines = {
@@ -110,21 +113,23 @@ return function(_ctx)
 			"No specific guide for this terminal. A new line always works with Ctrl+J or \\ then Enter.",
 		})
 	do
-		lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span(l) }), 2)
+		lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span(l) }), { ui.Span("  ") })
 	end
-	if c.multiplexer == "tmux" then
+	local has_tmux = c.multiplexer == "tmux"
+		or (c.multiplexer ~= "" and ((os.getenv("TMUX") or "") ~= "" or (os.getenv("TMUX_PANE") or "") ~= ""))
+	if has_tmux then
 		lines[#lines + 1] = ui.Gap()
 		lines[#lines + 1] = ui.Line({ ui.Span("tmux"):hl("MareHeading") })
 		for _, l in ipairs({
 			"~/.tmux.conf: `set -s extended-keys on` and `set -as terminal-features 'xterm*:extkeys'`",
 			"Ctrl+B is tmux's prefix: press it twice to send it to mare.",
 		}) do
-			lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span(l) }), 2)
+			lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span(l) }), { ui.Span("  ") })
 		end
 	end
 	lines[#lines + 1] = ui.Gap()
-	lines[#lines + 1] = ui.Line({
+	lines[#lines + 1] = ui.Paragraph(ui.Line({
 		ui.Span("Nothing was changed. Conflicting bindings: /doctor · all keys: /hotkeys"):hl("MareHint"),
-	})
+	}))
 	ui.overlay("Terminal setup", ui.Lines(lines))
 end

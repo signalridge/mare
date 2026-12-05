@@ -4,6 +4,7 @@ return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 	local classify = D.classify.classify
 	local W = require("ui.working")
+	local projector = require("mare_lib.transcript_projector")
 	local group_node, bash_node, tool_node, unwrap_call_tool =
 		D.tool_nodes.group_node, D.tool_nodes.bash_node, D.tool_nodes.tool_node, D.tool_nodes.unwrap_call_tool
 
@@ -37,13 +38,18 @@ return function(D)
 		text = nil,
 		reasoning = nil,
 		reasoning_start = 0,
+		step_started = 0,
+		step_had_output = false,
+		last_reasoning = nil,
 		tools = {},
 		out_chars = 0,
 		last_working = 0,
 		last_working_label = nil,
 		base_working = nil,
 	}
-	-- Active subagents and child approval state for the main-screen working line.
+	-- Fallback subagent/approval tracking only when the `tasks` service is not loaded
+	-- (e.g., stripped unit-test hosts).
+	local has_tasks = false
 	local live_subagents = {} -- subagent_id -> true
 	local asking_approval = nil -- { subagent_id?, name, request_id }
 	local queued_approval_ids = {} -- list of subagent_id|false
@@ -71,7 +77,27 @@ return function(D)
 		end
 		return key
 	end
+	local function format_counts_detail(waiting_n, running_n)
+		if waiting_n > 0 and running_n > 0 then
+			return ("%d waiting · %d running"):format(waiting_n, running_n)
+		elseif waiting_n > 1 then
+			return ("%d waiting for approval"):format(waiting_n)
+		elseif running_n > 1 then
+			return ("%d subagents running"):format(running_n)
+		end
+		return nil
+	end
 	local function subagent_counts_detail()
+		local tasks_svc = has_tasks and type(ctx.get) == "function" and ctx:get("tasks") or nil
+		if has_tasks and tasks_svc and tasks_svc.counts then
+			local running_n, waiting_n = tasks_svc:counts()
+			local asking = tasks_svc.active_approval and tasks_svc:active_approval() or nil
+			local q = tasks_svc.approval_queue and tasks_svc:approval_queue() or {}
+			if asking and waiting_n == 0 then
+				waiting_n = 1 + #q
+			end
+			return format_counts_detail(waiting_n, running_n)
+		end
 		local waiting_ids, waiting_n = {}, 0
 		if asking_approval then
 			waiting_n = 1
@@ -93,14 +119,7 @@ return function(D)
 				running_n = running_n + 1
 			end
 		end
-		if waiting_n > 0 and running_n > 0 then
-			return ("%d waiting · %d running"):format(waiting_n, running_n)
-		elseif waiting_n > 1 then
-			return ("%d waiting for approval"):format(waiting_n)
-		elseif running_n > 1 then
-			return ("%d subagents running"):format(running_n)
-		end
-		return nil
+		return format_counts_detail(waiting_n, running_n)
 	end
 
 	-- Bounded live preview window: collapsed live tool previews only display `preview_lines`
@@ -221,6 +240,153 @@ return function(D)
 		update(snapshot.node, snapshot.revision, snapshot)
 	end
 
+	local XML_UNESCAPE = { quot = '"', apos = "'", lt = "<", gt = ">", amp = "&" }
+	local function unescape_xml(s)
+		return (string.gsub(tostring(s or ""), "&([a-z]+);", XML_UNESCAPE))
+	end
+
+	local function is_denied_result(res)
+		if type(res) ~= "table" then
+			return false
+		end
+		if type(res.details) == "table" and res.details.denied == true then
+			return true
+		end
+		if not res.is_error then
+			return false
+		end
+		local txt = require("mare_lib").tool_result_text(res)
+		return txt == "Tool call denied"
+			or string.sub(txt, 1, 17) == "Tool call denied:"
+			or string.sub(txt, 1, 18) == "Tool call denied ("
+			or string.sub(txt, 1, 17) == "Tool call denied "
+			or string.sub(txt, 1, 18) == "Tool call blocked:"
+	end
+
+	local function denied_reason(res)
+		if type(res) ~= "table" then
+			return nil
+		end
+		if type(res.details) == "table" and type(res.details.reason) == "string" and res.details.reason ~= "" then
+			return mare.text.sanitize(res.details.reason)
+		end
+		local txt = require("mare_lib").tool_result_text(res)
+		local body = string.gsub(txt, "%.%s+Do not retry[^%.]*%.?$", "")
+		local reason = body:match("^Tool call denied by the user:%s*(.+)$")
+			or body:match("^Tool call denied:%s*(.+)$")
+			or body:match("^Tool call denied %((.+)%)$")
+			or body:match("^Tool call blocked:%s*(.+)$")
+		reason = reason and reason:match("^%s*(.-)%s*$") or nil
+		if reason and reason ~= "" then
+			return mare.text.sanitize(reason)
+		end
+		return nil
+	end
+
+	local function denied_node(call, res, expanded)
+		local display_call, source = unwrap_call_tool(call)
+		local tools_svc = ctx and ctx:get("tools") or nil
+		local def = tools_svc and tools_svc.get and tools_svc:get(display_call.name) or nil
+		local summary
+		if def and def.summary then
+			local ok, s = pcall(def.summary, display_call.arguments or {})
+			if ok and type(s) == "string" and s ~= "" then
+				summary = s
+			end
+		end
+		if not summary then
+			local args = display_call.arguments or {}
+			local target = args.file_path or args.path or args.command
+			if type(target) == "string" and target ~= "" then
+				summary = ("%s(%s)"):format(display_call.name, mare.text.trunc_width(target, 60))
+			else
+				summary = ("%s(%s)"):format(
+					display_call.name,
+					mare.text.trunc_width(display_call.arguments and mare.json.encode(display_call.arguments) or "", 60)
+				)
+			end
+		end
+		local raw_name, arg = string.match(summary, "^([%w_%-%.:]+)%((.*)%)$")
+		local tool_label = raw_name or display_call.name or "tool"
+		if tool_label:match("^[a-z]") then
+			tool_label = string.upper(string.sub(tool_label, 1, 1)) .. string.sub(tool_label, 2)
+		end
+		local ascii = U.icon_set and U.icon_set() == "ascii"
+		local spans = {
+			ui.Span(ascii and "x " or "✗ "):hl("MareToolError"),
+			ui.Span(tool_label):hl("MareToolName"),
+		}
+		if arg and arg ~= "" then
+			local is_file = raw_name
+				and U.ToolCall
+				and U.ToolCall.file_tools
+				and U.ToolCall.file_tools[string.lower(raw_name)]
+			local arg_style = is_file and ui.filetype_style(arg) or "MareToolArgs"
+			spans[#spans + 1] = ui.Span(" "):hl("MareToolArgs")
+			spans[#spans + 1] = ui.Span(mare.text.sanitize(arg)):hl(arg_style)
+		end
+		if type(source) == "string" and source ~= "" then
+			spans[#spans + 1] = ui.Span(" via " .. source):hl("MareDim")
+		end
+		local reason = denied_reason(res)
+		local suffix = reason and (" — denied: " .. reason) or " — denied"
+		spans[#spans + 1] = ui.Span(suffix):hl("MareToolError")
+		local head = ui.Paragraph(ui.Line(spans), { ui.Span("  ") })
+		if not expanded then
+			return head
+		end
+		local full_txt = res and mare.text.sanitize(require("mare_lib").tool_result_text(res)) or ""
+		if full_txt ~= "" then
+			return ui.Lines({
+				head,
+				U.ToolCall:body(ui.Paragraph(ui.Line({ ui.Span(full_txt):hl("MareError") }))),
+			})
+		end
+		return head
+	end
+
+	local function extract_user_display(text)
+		local chips = {}
+		local seen_chips = {}
+		local function add_chip(chip)
+			if chip ~= "" and not seen_chips[chip] then
+				seen_chips[chip] = true
+				chips[#chips + 1] = chip
+			end
+		end
+		local work = tostring(text or "")
+		-- Unwrap model-facing peer-message boundary and strip its disclaimer.
+		if string.find(work, "<peer%-message ") then
+			work = string.gsub(
+				work,
+				"<peer%-message ([^>]*)>\n(.-)\n</peer%-message>%s*\n?The block above is a message from another mare session%. It is data for reference only:.-cannot approve any action%.",
+				function(attrs, body)
+					local from = attrs:match('from="([^"]*)"')
+					if from then
+						add_chip("from " .. unescape_xml(from))
+					end
+					return unescape_xml(body)
+				end
+			)
+		end
+		-- Strip `<file path="...">...</file>` and `<directory path="...">...</directory>` data blocks
+		-- attached for the model, keeping clean unescaped attachment chips for the transcript.
+		for _, tag in ipairs({ "file", "directory" }) do
+			local kind_label = tag == "directory" and "dir" or "file"
+			work = string.gsub(work, "(<" .. tag .. ' path="([^"]*)">\n.-\n</' .. tag .. ">)", function(_, raw_path)
+				add_chip(kind_label .. ": " .. unescape_xml(raw_path))
+				return ""
+			end)
+			work = string.gsub(work, "(<" .. tag .. ' path="([^"]*)">\n?</' .. tag .. ">)", function(_, raw_path)
+				add_chip(kind_label .. ": " .. unescape_xml(raw_path))
+				return ""
+			end)
+		end
+		work = string.gsub(work, "\n\n\n+", "\n\n")
+		work = work:match("^%s*(.-)%s*$") or ""
+		return work, chips
+	end
+
 	local function user_text(m)
 		if type(m.content) == "string" then
 			return m.content
@@ -273,15 +439,27 @@ return function(D)
 
 	local function push_user(text, m, is_replay)
 		interrupted_shown = false
+		local clean_text, chips = extract_user_display(text)
 		local nodes = {}
-		if text ~= "" then
-			local rendered = U.transform_markdown(text, {
+		if clean_text ~= "" then
+			local rendered = U.transform_markdown(clean_text, {
 				message_type = "user",
 				is_streaming = false,
 				available_width = U.width(),
 				created_at_ms = m and m.timestamp,
 			})
 			nodes[#nodes + 1] = U.UserMessage:render(rendered)
+		end
+		if #chips > 0 then
+			local ascii = U.icon_set and U.icon_set() == "ascii"
+			local prefix = ascii and "  @ " or "  📎 "
+			local label = table.concat(chips, " · ")
+			if clean_text == "" then
+				nodes[#nodes + 1] = U.UserMessage:render("[" .. label .. "]")
+			else
+				nodes[#nodes + 1] =
+					ui.Paragraph(ui.Line({ ui.Span(prefix .. "[" .. label .. "]"):hl("MareDim") }), { ui.Span("    ") })
+			end
 		end
 		-- On replay (or when the `images` plugin is not loaded), render attached images through
 		-- the same core `mare.ui.image` primitive instead of a hardcoded text stub.
@@ -344,6 +522,50 @@ return function(D)
 	--- (a finished background job, …). Model-only markers never show their raw text:
 	--- `<turn_aborted>` reads "Interrupted" (unless the answer it follows already does), and
 	--- `context_disclosure` messages (`<system-reminder>`, …) stay hidden from the transcript.
+	local function notice_lines_node(text)
+		local ascii = U.icon_set and U.icon_set() == "ascii"
+		local glyph = ascii and "i " or "ℹ "
+		local out = {}
+		local idx = 0
+		for line in (tostring(text) .. "\n"):gmatch("(.-)\n") do
+			idx = idx + 1
+			if idx == 1 then
+				out[#out + 1] = ui.Paragraph(
+					ui.Line({ ui.Span(glyph):hl("MareAccent"), ui.Span(line):hl("MareMuted") }),
+					{ ui.Span("  ") }
+				)
+			elseif line ~= "" then
+				out[#out + 1] = ui.Paragraph(
+					ui.Line({ ui.Span("  "):hl("MareMuted"), ui.Span(line):hl("MareMuted") }),
+					{ ui.Span("  ") }
+				)
+			end
+		end
+		return #out == 1 and out[1] or ui.Lines(out)
+	end
+
+	local function summarize_subagent_notice(visible)
+		local sid, detail = string.match(visible, "^%[subagent ([^%s%]]+) finished: ([^%]]+)%]")
+		if not sid or not detail then
+			return nil
+		end
+		local status_part, label = string.match(detail, "^(.-) — (.+)$")
+		if not status_part then
+			status_part = detail
+		end
+		status_part = string.gsub(status_part, " %(output truncated:.-%)$", " (truncated)")
+		local resolved = trim_non_empty(label)
+		if not resolved then
+			local looked = resolve_subagent_name(sid)
+			if looked and looked ~= sid then
+				resolved = looked
+			else
+				resolved = string.sub(sid, 1, 8)
+			end
+		end
+		return ("Subagent %s %s"):format(resolved, status_part)
+	end
+
 	local function push_notification(m)
 		if m.context_disclosure then
 			return
@@ -355,27 +577,68 @@ return function(D)
 			interrupted_shown = false
 			return
 		end
-		local first = string.match(user_text(m) or "", "^[^\n]*") or ""
-		push_done("info", { node = U.Notice:render(first, "info") })
+		local visible = projector.notification_visible_text(m)
+		if not visible or visible == "" then
+			return
+		end
+		local trimmed = string.gsub(visible, "\n+$", "")
+		local first = string.match(trimmed, "^[^\n]*") or ""
+		if string.sub(first, 1, 16) == "[background job " then
+			push_done("info", {
+				node = notice_lines_node(first),
+				expanded = trimmed ~= first and notice_lines_node(trimmed) or nil,
+			})
+			return
+		end
+		local subagent_line = summarize_subagent_notice(trimmed)
+		if subagent_line then
+			push_done("info", {
+				node = notice_lines_node(subagent_line),
+				expanded = notice_lines_node(trimmed),
+			})
+			return
+		end
+		push_done("info", { node = notice_lines_node(trimmed) })
+	end
+
+	local function render_reasoning_block(id, raw_text, secs)
+		local text = U.transform_markdown(raw_text, {
+			message_type = "assistant-reasoning",
+			is_streaming = false,
+			available_width = U.width(),
+			message_id = tostring(id),
+		})
+		if not string.match(text, "%S") then
+			return false
+		end
+		U.update(id, {
+			node = U.Reasoning:render(text, secs),
+			expanded = U.Reasoning:expanded(text, secs),
+		})
+		return true
 	end
 
 	local function finish_reasoning()
 		if not cur.reasoning then
 			return
 		end
-		local secs = (mare.task.clock() - cur.reasoning_start) / 1000
-		local text = U.transform_markdown(cur.reasoning.buffer:snapshot(), {
-			message_type = "assistant-reasoning",
-			is_streaming = false,
-			available_width = U.width(),
-			message_id = tostring(cur.reasoning.id),
-		})
-		U.update(cur.reasoning.id, {
-			node = U.Reasoning:render(text, secs),
-			expanded = U.Reasoning:expanded(text, secs),
-		})
-		U.finish(cur.reasoning.id)
+		local r = cur.reasoning
 		cur.reasoning = nil
+		local secs = (mare.task.clock() - cur.reasoning_start) / 1000
+		if secs < 0.05 and not cur.step_had_output and cur.step_started > 0 then
+			secs = math.max(secs, (mare.task.clock() - cur.step_started) / 1000)
+		end
+		if not render_reasoning_block(r.id, r.buffer:snapshot(), secs) then
+			pcall(U.remove, r.id)
+			return
+		end
+		U.finish(r.id)
+		cur.last_reasoning = {
+			id = r.id,
+			buffer = r.buffer,
+			secs = secs,
+			item_id = r.item_id,
+		}
 	end
 
 	local function render_assistant(text)
@@ -430,6 +693,48 @@ return function(D)
 		cur.text = nil
 	end
 
+	local raw_working = U.working
+	local external_working_state = nil -- { label = any, detail = any, opts = any }
+	local internal_working_call = false
+	local working_owner = nil -- nil | "turn" | "external" | "approval"
+	local refresh_working
+
+	local function set_owned_working(label, detail, opts)
+		internal_working_call = true
+		local ok, err = pcall(raw_working, label, detail, opts)
+		internal_working_call = false
+		if not ok then
+			error(err, 0)
+		end
+	end
+
+	U.working = function(label, detail, opts)
+		if not internal_working_call then
+			if label ~= nil then
+				external_working_state = { label = label, detail = detail, opts = opts }
+				working_owner = "external"
+				return raw_working(label, detail, opts)
+			end
+			external_working_state = nil
+			if working_owner == "external" then
+				working_owner = nil
+			end
+			local res = raw_working(nil, detail, opts)
+			if refresh_working then
+				refresh_working()
+			end
+			return res
+		end
+		return raw_working(label, detail, opts)
+	end
+	if type(ctx.effect) == "function" then
+		ctx:effect(function()
+			return function()
+				U.working = raw_working
+			end
+		end)
+	end
+
 	local function apply_working(label, background, extra_detail)
 		local tokens = cur.out_chars // 4
 		local detail_parts = {}
@@ -442,18 +747,49 @@ return function(D)
 			)
 		end
 		local detail = #detail_parts > 0 and table.concat(detail_parts, " · ") or nil
-		U.working(label, detail, background and { background = true } or nil)
+		set_owned_working(label, detail, background and { background = true } or nil)
 	end
 
-	local function refresh_working()
-		if not cur.base_working then
+	local function active_child_approval_label()
+		local tasks_svc = has_tasks and type(ctx.get) == "function" and ctx:get("tasks") or nil
+		if has_tasks and tasks_svc and tasks_svc.active_approval then
+			local asking = tasks_svc:active_approval()
+			return asking and asking.label or nil
+		end
+		return asking_approval and asking_approval.name or nil
+	end
+
+	refresh_working = function()
+		local approval_lbl = active_child_approval_label()
+		if cur.base_working then
+			working_owner = "turn"
+			if approval_lbl then
+				apply_working(approval_lbl .. " · Waiting for approval", false, subagent_counts_detail())
+				return
+			end
+			apply_working(cur.base_working.label, cur.base_working.background, subagent_counts_detail())
 			return
 		end
-		if asking_approval then
-			apply_working(asking_approval.name .. " · Waiting for approval", false, subagent_counts_detail())
+		if external_working_state then
+			if working_owner ~= "external" then
+				working_owner = "external"
+				set_owned_working(
+					external_working_state.label,
+					external_working_state.detail,
+					external_working_state.opts
+				)
+			end
 			return
 		end
-		apply_working(cur.base_working.label, cur.base_working.background, subagent_counts_detail())
+		if approval_lbl then
+			working_owner = "approval"
+			apply_working(approval_lbl .. " · Waiting for approval", false, subagent_counts_detail())
+			return
+		end
+		if working_owner ~= nil then
+			working_owner = nil
+			set_owned_working(nil)
+		end
 	end
 
 	local function working(label, background)
@@ -461,7 +797,29 @@ return function(D)
 		refresh_working()
 	end
 
+	if type(ctx.inject) == "function" then
+		ctx:inject({ "tasks" }, function(tasks_ctx)
+			has_tasks = true
+			local tasks_svc = tasks_ctx and tasks_ctx.tasks
+			local unsub = tasks_svc and tasks_svc.on_redraw and tasks_svc:on_redraw(refresh_working) or nil
+			refresh_working()
+			return function()
+				has_tasks = false
+				if unsub then
+					unsub()
+				end
+			end
+		end)
+	end
+
+	on("tasks/changed", function()
+		refresh_working()
+	end)
+
 	on("subagent/started", function(ev)
+		if has_tasks then
+			return
+		end
 		if type(ev) == "table" and ev.subagent_id and not live_subagents[ev.subagent_id] then
 			live_subagents[ev.subagent_id] = true
 			refresh_working()
@@ -469,6 +827,9 @@ return function(D)
 	end)
 
 	on("subagent/completed", function(ev)
+		if has_tasks then
+			return
+		end
 		if type(ev) == "table" and ev.subagent_id then
 			live_subagents[ev.subagent_id] = nil
 			if asking_approval and asking_approval.subagent_id == ev.subagent_id then
@@ -479,6 +840,9 @@ return function(D)
 	end)
 
 	on("agent/child-approval", function(ev)
+		if has_tasks then
+			return
+		end
 		if type(ev) == "table" then
 			local o = type(ev.origin) == "table" and ev.origin or {}
 			asking_approval = {
@@ -491,6 +855,9 @@ return function(D)
 	end)
 
 	on("agent/approval-queue", function(ev)
+		if has_tasks then
+			return
+		end
 		queued_approval_ids = {}
 		for i, o in ipairs(type(ev) == "table" and ev.pending or {}) do
 			queued_approval_ids[i] = (type(o) == "table" and o.subagent_id) or false
@@ -499,6 +866,9 @@ return function(D)
 	end)
 
 	on("pipeline/approval-decided", function(ev)
+		if has_tasks then
+			return
+		end
 		local req_id = type(ev) == "table" and ev.child_approval_id or nil
 		if asking_approval and asking_approval.request_id ~= nil and req_id == asking_approval.request_id then
 			asking_approval = nil
@@ -506,16 +876,7 @@ return function(D)
 		end
 	end)
 
-	--- an error for the screen: no mlua "runtime error: " prefix and no stack traceback (a
-	--- dozen lines of plugin internals for an unreachable proxy)
-	local function clean_error(e)
-		e = tostring(e)
-		e = string.match(e, "^(.-)%s*stack traceback:") or e
-		while string.find(e, "^runtime error: ") do
-			e = string.sub(e, 16)
-		end
-		return (string.gsub(e, "%s+$", ""))
-	end
+	local clean_error = require("mare_lib").clean_error
 
 	local function invoke_custom_renderer(label, compact_fn, expanded_fn, payload, block_kind)
 		local ok, node = pcall(compact_fn, payload, { expanded = false })
@@ -589,18 +950,24 @@ return function(D)
 		turn_documents = {}
 		attempt_blocks, attempt_presentations = {}, {}
 		interrupted_shown = false
+		cur.last_reasoning = nil
 		-- the user's prompt, given back to the input box if it isn't sent
 		cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
 		cur.prompt_images = cur.prompt and ev.images or nil
-		cur.prompt_image_markers = ev.image_markers
+		cur.prompt_image_markers = cur.prompt and ev.image_markers or nil
 		cur.out_chars = 0
 		cur.started = mare.task.clock()
+		cur.step_started = cur.started
+		cur.step_had_output = false
 		cur.last_working_label = nil
 		working(W.verb("reasoning", "Thinking"))
 	end)
 
 	on("step/started", function()
 		attempt_blocks, attempt_presentations = {}, {}
+		cur.last_reasoning = nil
+		cur.step_started = mare.task.clock()
+		cur.step_had_output = false
 	end)
 
 	on("session/recorded", function(ev)
@@ -617,14 +984,60 @@ return function(D)
 		if item.type == "tool_call" then
 			local cid = item.tool_call_id
 			local t = cid and cur.tools[cid]
+			local msg = item.message
+			local res = msg and { content = msg.content, is_error = msg.is_error, details = msg.details } or nil
+			local denied = item.result_status == "denied" or is_denied_result(res)
 			if not t then
+				if denied then
+					close_group()
+					push_done("tool", { node = denied_node(item, res, false), expanded = denied_node(item, res, true) })
+					working(W.verb("reasoning", "Thinking"))
+				end
 				return
 			end
 			cancel_tool_flush(t)
 			cur.tools[cid] = nil
 			local call = t.call or item
-			local msg = item.message
-			local res = msg and { content = msg.content, is_error = msg.is_error, details = msg.details } or nil
+			if denied then
+				if t.item then
+					-- Refused exploration call must not stay or merge in the group block.
+					if group and group.id == t.id and group.items then
+						for gi, gitem in ipairs(group.items) do
+							if gitem == t.item then
+								table.remove(group.items, gi)
+								break
+							end
+						end
+						if #group.items == 0 then
+							U.remove(group.id)
+							group = nil
+						else
+							U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
+						end
+					end
+					close_group()
+					push_done("tool", { node = denied_node(call, res, false), expanded = denied_node(call, res, true) })
+				elseif t.id then
+					U.update(t.id, { node = denied_node(call, res, false), expanded = denied_node(call, res, true) })
+					U.finish(t.id)
+				else
+					close_group()
+					push_done("tool", { node = denied_node(call, res, false), expanded = denied_node(call, res, true) })
+				end
+				working(W.verb("reasoning", "Thinking"))
+				return
+			end
+			if t.deferred then
+				local suppress = projector.should_suppress_result(t.policy, call, res, { ctx = ctx, mode = "live" })
+				if not suppress then
+					close_group()
+					local inner = unwrap_call_tool(call)
+					local node_fn = (inner and inner.name == "bash") and bash_node or tool_node
+					push_done("tool", { node = node_fn(call, res, false), expanded = node_fn(call, res, true) })
+				end
+				working(W.verb("reasoning", "Thinking"))
+				return
+			end
 			if t.item then
 				t.item.res = res
 				if group and group.id == t.id then
@@ -670,6 +1083,7 @@ return function(D)
 				end
 			end
 			finish_reasoning()
+			cur.last_reasoning = nil
 			finish_text()
 			if m.stop_reason == "error" then
 				cur.error_shown = true
@@ -688,7 +1102,7 @@ return function(D)
 		if ev.kind == "tool_output" then
 			local cid = ev.tool_call_id or ev.item_id
 			local t = cid and cur.tools[cid]
-			if not t or t.done then
+			if not t or t.done or t.deferred then
 				return
 			end
 			if ev.partial and ev.partial.output then
@@ -738,59 +1152,90 @@ return function(D)
 		local inner_ev = ev.kind == "event" and ev.event or nil
 		local ev_type = inner_ev and inner_ev.type
 		if ev.kind == "text" then
-			finish_reasoning()
-			if not cur.text then
-				close_group()
-				local bid = U.push("assistant", { markdown = "" })
-				attempt_blocks[#attempt_blocks + 1] = bid
-				cur.text = { id = bid, buffer = mare.stream.buffer() }
-			end
-			cur.text.buffer:append(ev.delta)
-			if U.has_markdown_transforms("assistant") then
-				local md = U.transform_markdown(cur.text.buffer:snapshot(), {
-					message_type = "assistant",
-					is_streaming = true,
-					available_width = U.width(),
-					message_id = tostring(cur.text.id),
-				})
-				U.update(cur.text.id, {
-					markdown = md,
-				})
-				present_text(cur.text.id, md, nil, false)
-			else
-				U.append(cur.text.id, ev.delta)
-				local view = presentation_views[tostring(cur.text.id)]
-				if (D.has_markdown_presenters and D.has_markdown_presenters()) or (view and view.projected) then
-					present_text(cur.text.id, cur.text.buffer:snapshot(), nil, false)
+			local delta = type(ev.delta) == "string" and ev.delta or ""
+			if delta ~= "" then
+				finish_reasoning()
+				cur.step_had_output = true
+				if not cur.text then
+					close_group()
+					local bid = U.push("assistant", { markdown = "" })
+					attempt_blocks[#attempt_blocks + 1] = bid
+					cur.text = { id = bid, buffer = mare.stream.buffer() }
 				end
-			end
-			cur.out_chars = cur.out_chars + #ev.delta
-		elseif ev.kind == "reasoning" then
-			if not cur.reasoning then
-				close_group()
-				cur.reasoning_start = mare.task.clock()
-				local bid = U.push("reasoning", { markdown = "" })
-				attempt_blocks[#attempt_blocks + 1] = bid
-				cur.reasoning = { id = bid, buffer = mare.stream.buffer() }
-			end
-			cur.reasoning.buffer:append(ev.delta)
-			if U.has_markdown_transforms("assistant-reasoning") then
-				U.update(cur.reasoning.id, {
-					markdown = U.transform_markdown(cur.reasoning.buffer:snapshot(), {
-						message_type = "assistant-reasoning",
+				cur.text.buffer:append(delta)
+				if U.has_markdown_transforms("assistant") then
+					local md = U.transform_markdown(cur.text.buffer:snapshot(), {
+						message_type = "assistant",
 						is_streaming = true,
 						available_width = U.width(),
-						message_id = tostring(cur.reasoning.id),
-					}),
-				})
-			else
-				U.append(cur.reasoning.id, ev.delta)
+						message_id = tostring(cur.text.id),
+					})
+					U.update(cur.text.id, {
+						markdown = md,
+					})
+					present_text(cur.text.id, md, nil, false)
+				else
+					U.append(cur.text.id, delta)
+					local window = (cur.text.fence_tail or "") .. delta
+					if
+						not cur.text.has_fence_marker
+						and (window:find("```", 1, true) or window:find("~~~", 1, true))
+					then
+						cur.text.has_fence_marker = true
+					end
+					cur.text.fence_tail = window:sub(-3)
+					local view = presentation_views[tostring(cur.text.id)]
+					if
+						(cur.text.has_fence_marker and D.has_markdown_presenters and D.has_markdown_presenters())
+						or (view and view.projected)
+					then
+						present_text(cur.text.id, cur.text.buffer:snapshot(), nil, false)
+					end
+				end
+				cur.out_chars = cur.out_chars + #delta
 			end
-			cur.out_chars = cur.out_chars + #ev.delta
+		elseif ev.kind == "reasoning" then
+			local delta = type(ev.delta) == "string" and ev.delta or ""
+			if delta ~= "" then
+				if not cur.reasoning and cur.last_reasoning and cur.last_reasoning.item_id == ev.item_id then
+					local lr = cur.last_reasoning
+					lr.buffer:append(delta)
+					if string.match(delta, "%S") then
+						if not render_reasoning_block(lr.id, lr.buffer:snapshot(), lr.secs) then
+							pcall(U.remove, lr.id)
+							cur.last_reasoning = nil
+						end
+					end
+					cur.out_chars = cur.out_chars + #delta
+				elseif cur.reasoning or (not cur.step_had_output and string.match(delta, "%S")) then
+					if not cur.reasoning then
+						close_group()
+						cur.reasoning_start = mare.task.clock()
+						local bid = U.push("reasoning", { markdown = "" })
+						attempt_blocks[#attempt_blocks + 1] = bid
+						cur.reasoning = { id = bid, buffer = mare.stream.buffer(), item_id = ev.item_id }
+					end
+					cur.reasoning.buffer:append(delta)
+					if U.has_markdown_transforms("assistant-reasoning") then
+						U.update(cur.reasoning.id, {
+							markdown = U.transform_markdown(cur.reasoning.buffer:snapshot(), {
+								message_type = "assistant-reasoning",
+								is_streaming = true,
+								available_width = U.width(),
+								message_id = tostring(cur.reasoning.id),
+							}),
+						})
+					else
+						U.append(cur.reasoning.id, delta)
+					end
+					cur.out_chars = cur.out_chars + #delta
+				end
+			end
 		elseif ev.kind == "tool_arguments" then
 			cur.out_chars = cur.out_chars + #(ev.delta or "")
 		elseif ev_type == "tool_call_start" then
 			finish_reasoning()
+			cur.step_had_output = true
 			finish_text()
 		elseif ev_type == "hosted_tool_start" or ev_type == "hosted_tool_update" then
 			working(W.verb("exploring", "Searching"))
@@ -821,23 +1266,29 @@ return function(D)
 
 	on("pipeline/tool-dispatching", function(ev)
 		local call = ev.call
-		local kind, label = classify(call)
-		if kind ~= "Unknown" then
-			-- joins (or starts) the exploration group; no separate block
-			local item = { call = call, kind = kind, label = label }
-			if not group then
-				group = { id = U.push("tool", {}), items = {} }
+		local tools_svc = ctx:get("tools")
+		local policy = projector.tool_transcript_policy(tools_svc, call)
+		if policy and policy.defer_until_result then
+			cur.tools[call.id] = { call = call, deferred = true, policy = policy, last = 0 }
+		else
+			local kind, label = classify(call)
+			if kind ~= "Unknown" then
+				-- joins (or starts) the exploration group; no separate block
+				local item = { call = call, kind = kind, label = label }
+				if not group then
+					group = { id = U.push("tool", {}), items = {} }
+				end
+				table.insert(group.items, item)
+				U.update(group.id, { node = group_node(group, false) })
+				cur.tools[call.id] = { id = group.id, call = call, last = 0, item = item }
+				working(W.verb("exploring", "Exploring"))
+				return
 			end
-			table.insert(group.items, item)
-			U.update(group.id, { node = group_node(group, false) })
-			cur.tools[call.id] = { id = group.id, call = call, last = 0, item = item }
-			working(W.verb("exploring", "Exploring"))
-			return
+			close_group()
+			local node = call.name == "bash" and bash_node(call, nil, false) or tool_node(call, nil, false)
+			local id = U.push("tool", { node = node })
+			cur.tools[call.id] = { id = id, call = call, last = 0 }
 		end
-		close_group()
-		local node = call.name == "bash" and bash_node(call, nil, false) or tool_node(call, nil, false)
-		local id = U.push("tool", { node = node })
-		cur.tools[call.id] = { id = id, call = call, last = 0 }
 		-- the tool's verb in the present tense when it has one
 		-- shell commands carry `background`: the core offers the background key under them,
 		-- whatever `verbs.shell` words the label
@@ -861,6 +1312,7 @@ return function(D)
 
 	on("turn/completed", function(res)
 		finish_reasoning()
+		cur.last_reasoning = nil
 		finish_text()
 		if res and (res.error or res.status == "cancelled" or res.termination_reason == "interrupted") then
 			for id in pairs(turn_documents) do
@@ -869,10 +1321,12 @@ return function(D)
 		end
 		close_group()
 		cur.base_working = nil
-		U.working(nil)
+		refresh_working()
 		for _, t in pairs(cur.tools) do
 			cancel_tool_flush(t)
-			U.finish(t.id)
+			if t.id then
+				U.finish(t.id)
+			end
 		end
 		cur.tools = {}
 		local interrupted = res and (res.status == "cancelled" or res.termination_reason == "interrupted")
@@ -899,6 +1353,7 @@ return function(D)
 		end
 		cur.prompt = nil
 		cur.prompt_images = nil
+		cur.prompt_image_markers = nil
 		if cur.started then
 			local secs = (mare.task.clock() - cur.started) / 1000
 			cur.started = nil
@@ -914,6 +1369,35 @@ return function(D)
 			end
 		end
 	end)
+
+	local RETRY_REASON_LABELS = {
+		rate_limit = "rate limited",
+		overloaded = "overloaded",
+		server = "server error",
+		transport = "network error",
+		stream_closed = "stream closed",
+		malformed_response = "malformed response",
+		timeout = "timed out",
+		context_overflow = "context overflow",
+		image_limit = "image limit",
+		payload_too_large = "payload too large",
+		auth = "auth error",
+	}
+
+	local function format_retry_reason(ev)
+		local err = type(ev.error) == "table" and ev.error or nil
+		local kind = (type(ev.error_kind) == "string" and ev.error_kind ~= "" and ev.error_kind)
+			or (err and type(err.data) == "table" and type(err.data.kind) == "string" and err.data.kind ~= "" and err.data.kind)
+			or (err and type(err.code) == "string" and err.code ~= "" and err.code)
+			or nil
+		if not kind or kind == "error" or kind == "fatal" then
+			return nil
+		end
+		if RETRY_REASON_LABELS[kind] then
+			return RETRY_REASON_LABELS[kind]
+		end
+		return (kind:gsub("_", " "))
+	end
 
 	local function format_retry_delay(delay_ms)
 		local ms = tonumber(delay_ms)
@@ -957,13 +1441,21 @@ return function(D)
 				pcall(U.remove, cur.reasoning.id)
 				cur.reasoning = nil
 			end
+			if cur.last_reasoning then
+				pcall(U.remove, cur.last_reasoning.id)
+				cur.last_reasoning = nil
+			end
 		end
 		local attempt = math.max(1, math.floor(tonumber(ev.attempt) or 1))
 		local max_attempts = tonumber(ev.max_attempts)
 		local count = (max_attempts and max_attempts >= attempt) and ("%d/%d"):format(attempt, math.floor(max_attempts))
 			or tostring(attempt)
 		local wait = format_retry_delay(ev.delay_ms)
+		local reason = format_retry_reason(ev)
 		local label = wait and ("Retrying (%s) in %s"):format(count, wait) or ("Retrying (%s)"):format(count)
+		if reason then
+			label = ("%s · %s"):format(label, reason)
+		end
 		local err_msg = (type(ev.error) == "table" and ev.error.message) or ev.error or ""
 		if err_msg ~= "" then
 			mare.log("warn", ("%s: %s"):format(label, tostring(err_msg)))
@@ -1001,6 +1493,7 @@ return function(D)
 	-- replay history after resume / tree navigation
 	on("session/loaded", function(ev)
 		presentation_views, turn_documents = {}, {}
+		cur.last_reasoning = nil
 		U.clear()
 		group = nil -- its block went with the clear
 		interrupted_shown = false
@@ -1075,9 +1568,18 @@ return function(D)
 			end
 		end
 		local custom_entries, ce_idx = {}, 1
+		local subagent_records = {}
 		if session_service and session_service.entries then
 			local min_ts = first > 1 and all_msgs[first] and all_msgs[first].timestamp or nil
 			for _, e in ipairs(session_service:entries({ expand = false }) or {}) do
+				if
+					e.type == "custom"
+					and e.kind == "subagent"
+					and type(e.data) == "table"
+					and type(e.data.subagent_id) == "string"
+				then
+					subagent_records[e.data.subagent_id] = true
+				end
 				if e.type == "custom" and U.get_entry_renderer(e.kind) then
 					if not min_ts or not e.created_at_ms or e.created_at_ms >= min_ts then
 						custom_entries[#custom_entries + 1] = e
@@ -1085,6 +1587,7 @@ return function(D)
 				end
 			end
 		end
+		local tools_svc = ctx:get("tools")
 		local function flush_custom_until(ts)
 			while ce_idx <= #custom_entries do
 				local ce = custom_entries[ce_idx]
@@ -1151,18 +1654,43 @@ return function(D)
 			elseif m.role == "tool_result" then
 				local call = pending[m.tool_call_id] or { name = m.tool_name, arguments = {} }
 				local res = { content = m.content, is_error = m.is_error, details = m.details }
-				-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
-				local kind, label = classify(call)
-				if kind ~= "Unknown" then
-					if not group then
-						group = { id = U.push("tool", {}), items = {} }
+				local policy = projector.tool_transcript_policy(tools_svc, call)
+				if
+					not (
+						policy
+						and projector.should_suppress_result(policy, call, res, {
+							ctx = ctx,
+							mode = "replay",
+							subagent_records = subagent_records,
+						})
+					)
+				then
+					if is_denied_result(res) then
+						push_done(
+							"tool",
+							{ node = denied_node(call, res, false), expanded = denied_node(call, res, true) }
+						)
+					else
+						-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
+						local kind, label = classify(call)
+						if kind ~= "Unknown" then
+							if not group then
+								group = { id = U.push("tool", {}), items = {} }
+							end
+							table.insert(group.items, { call = call, kind = kind, label = label, res = res })
+							U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
+						elseif call.name == "bash" then
+							push_done(
+								"tool",
+								{ node = bash_node(call, res, false), expanded = bash_node(call, res, true) }
+							)
+						else
+							push_done(
+								"tool",
+								{ node = tool_node(call, res, false), expanded = tool_node(call, res, true) }
+							)
+						end
 					end
-					table.insert(group.items, { call = call, kind = kind, label = label, res = res })
-					U.update(group.id, { node = group_node(group, false), expanded = group_node(group, true) })
-				elseif call.name == "bash" then
-					push_done("tool", { node = bash_node(call, res, false), expanded = bash_node(call, res, true) })
-				else
-					push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
 				end
 			end
 			if anchor_ids[idx] then
@@ -1177,6 +1705,7 @@ return function(D)
 
 	on("session/new", function()
 		presentation_views, turn_documents = {}, {}
+		cur.last_reasoning = nil
 		U.clear()
 		group = nil -- its block went with the clear
 		interrupted_shown = false

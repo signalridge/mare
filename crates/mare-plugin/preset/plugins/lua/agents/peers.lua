@@ -26,8 +26,11 @@ return function(svc)
 	end
 
 	--- the tab's items and their actions
+	---@return mare.SelectItem[], table
 	function M.items(list)
-		local items, map = {}, {}
+		---@type mare.SelectItem[]
+		local items = {}
+		local map = {}
 		local name_w = 0
 		for _, p in ipairs(list) do
 			name_w = math.min(24, math.max(name_w, mare.text.width(p.name)))

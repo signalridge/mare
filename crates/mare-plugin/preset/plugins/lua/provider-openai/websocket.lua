@@ -3,6 +3,7 @@
 return function(D)
 	local ctx, cfg, M = D.ctx, D.cfg, D.M
 	local llm = D.auth.llm
+	local lib = require("mare_lib")
 
 	-- Responses over WebSocket (
 	-- core/src/client.rs): `response.create` frames, the same JSON events as SSE, one
@@ -131,6 +132,9 @@ return function(D)
 		for dial in pairs(pending_dials) do
 			if dial.key == key then
 				dial.cancelled = true
+				if dial.cancel then
+					dial.cancel:cancel()
+				end
 			end
 		end
 		return next_gen
@@ -287,7 +291,8 @@ return function(D)
 		if disposed then
 			return nil, { aborted = true, message = "openai websocket pool disposed" }
 		end
-		local cancel = ev.cancel ---@type mare.Token|nil
+		---@type mare.Token|nil
+		local cancel = ev.cancel
 		if cancel and cancel:is_cancelled() then
 			return nil, { aborted = true, message = "request cancelled" }
 		end
@@ -329,8 +334,44 @@ return function(D)
 			entry.busy = true
 			active_entries[entry] = true
 			setup_entry = entry
+			-- Run a bounded Ping/Pong liveness check on idle pooled connections before sending
+			-- `response.create` so a half-open socket is evicted promptly instead of stalling for
+			-- the full stream idle deadline.
+			local idle_for = mare.task.clock() - (entry.last_activity_ms or 0)
+			local hc_idle_ms = M.WS_HEALTHCHECK_IDLE_MS or 15000
+			if idle_for >= hc_idle_ms then
+				local hc_timeout_ms = M.WS_HEALTHCHECK_TIMEOUT_MS or 1500
+				local stream_idle = ev.idle_timeout_ms or cfg.stream_idle_timeout_ms
+				if type(stream_idle) == "number" and stream_idle > 0 and stream_idle < hc_timeout_ms then
+					hc_timeout_ms = stream_idle
+				end
+				local pok, alive, why = pcall(entry.conn.ping, entry.conn, {
+					timeout_ms = hc_timeout_ms,
+					cancel = cancel,
+				})
+				local retired_now = disposed
+					or entry.retired
+					or current_gen(key) ~= gen_at_start
+					or (cancel and cancel:is_cancelled())
+				if retired_now then
+					setup_entry = nil
+					evict_conn(key, entry, true)
+					return nil, { aborted = true, message = "websocket scope retired during healthcheck" }
+				end
+				if not pok or not alive then
+					setup_entry = nil
+					evict_conn(key, entry, true)
+					entry = nil
+					mare.log(
+						"debug",
+						"openai websocket idle liveness check failed, reconnecting: " .. tostring(pok and why or alive)
+					)
+				else
+					entry.last_activity_ms = mare.task.clock()
+				end
+			end
 			-- a connection the server dropped between turns: reconnect once (unless retired)
-			if not pcall(entry.conn.send, entry.conn, text) then
+			if entry and not pcall(entry.conn.send, entry.conn, text, { cancel = cancel }) then
 				local retired_now = disposed
 					or entry.retired
 					or current_gen(key) ~= gen_at_start
@@ -344,16 +385,36 @@ return function(D)
 			end
 		end
 		if not entry or overflow then
+			---@type mare.Token
+			local dial_cancel = mare.task.token()
+			local cancel_watcher
+			if cancel then
+				if cancel:is_cancelled() then
+					dial_cancel:cancel()
+				else
+					cancel_watcher = mare.task.spawn(function()
+						cancel:wait()
+						dial_cancel:cancel()
+					end)
+				end
+			end
 			local dial = {
 				key = key,
 				gen = gen_at_start,
 				session_id = tostring(ev.session_id or ""),
 				provider = prov_name,
 				cancelled = false,
+				cancel = dial_cancel,
 			}
 			pending_dials[dial] = true
-			local _dial_guard <close> = require("mare_lib").guard(function()
+			local _dial_guard <close> = lib.guard(function()
 				pending_dials[dial] = nil
+				if cancel_watcher then
+					cancel_watcher:abort()
+				end
+				if dial.cancel then
+					dial.cancel:cancel()
+				end
 				prune_gen(key)
 			end)
 			local ok, c = pcall(mare.http.websocket, {
@@ -362,10 +423,10 @@ return function(D)
 				timeout_ms = ev.connect_timeout_ms
 					or (type(wire) == "table" and wire.connect_timeout_ms)
 					or cfg.websocket_connect_timeout_ms,
+				cancel = dial_cancel,
 			})
 			pending_dials[dial] = nil
-			_dial_guard:disarm()
-			local cancelled_now = (cancel and cancel:is_cancelled()) or false
+			local cancelled_now = (cancel and cancel:is_cancelled()) or dial_cancel:is_cancelled()
 			if not ok then
 				local retired = disposed or dial.cancelled or current_gen(key) ~= gen_at_start or cancelled_now
 				prune_gen(key)
@@ -388,18 +449,20 @@ return function(D)
 				gen = gen_at_start,
 				busy = true,
 				pooled = can_pool,
+				last_activity_ms = mare.task.clock(),
 			}
 			active_entries[entry] = true
 			setup_entry = entry
 			if can_pool then
 				ws_conns[key] = entry
 			end
-			local sok, serr = pcall(c.send, c, text)
+			local sok, serr = pcall(c.send, c, text, { cancel = dial_cancel })
 			if not sok then
 				local retired_now = disposed
 					or dial.cancelled
 					or entry.retired
 					or current_gen(key) ~= gen_at_start
+					or dial_cancel:is_cancelled()
 					or (cancel and cancel:is_cancelled())
 				setup_entry = nil
 				evict_conn(key, entry, true)
@@ -408,6 +471,10 @@ return function(D)
 				end
 				return nil, tostring(serr)
 			end
+			if cancel_watcher then
+				cancel_watcher:abort()
+			end
+			_dial_guard:disarm()
 		end
 		setup_entry = nil
 		_setup_guard:disarm()
@@ -460,6 +527,7 @@ return function(D)
 				mare.log("debug", "openai websocket closed: " .. tostring(why))
 				return nil
 			end
+			entry.last_activity_ms = mare.task.clock()
 			local j = mare.json.decode(msg)
 			if type(j) == "table" then
 				-- An error event ends the stream; invalidate and close the cached connection even
@@ -495,7 +563,11 @@ return function(D)
 					end
 				end
 			end
-			return { event = "message", data = msg }
+			local ev_out = { event = "message", data = msg }
+			if type(j) == "table" then
+				lib.cache_event_decoded(ev_out, msg, j)
+			end
+			return ev_out
 		end
 		return resp
 	end

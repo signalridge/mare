@@ -25,12 +25,12 @@ impl Renderer<'_> {
         }
         if mins.iter().sum::<usize>() + gaps > avail {
             // too narrow for columns: each row as "key: value" lines, then the source
-            if avail >= 16 && t.header_rows > 0 {
+            if avail >= 16 && t.header_rows > 0 && t.rows.len() > t.header_rows {
                 return self.render_table_kv(&t);
             }
             let st = self.st("md.html");
             for l in t.source.trim_end().lines() {
-                for w in wrap_line(&Line::styled(l, st), avail) {
+                for w in wrap_line(&Line::styled(expand_tabs(l), st), avail) {
                     self.emit(w, true);
                 }
             }

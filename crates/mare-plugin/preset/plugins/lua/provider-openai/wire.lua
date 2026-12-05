@@ -4,6 +4,7 @@
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply.
 local M = {}
 local WIRE = "openai-responses"
+local lib = require("mare_lib")
 local native_of = require("mare_lib.native_of")
 
 --- Convert provider usage to mare's uncached input and separate cache counts.
@@ -112,13 +113,38 @@ local function remote_items_valid(remote, model_id, provider)
 	local enc_bytes = 0
 	for _, item in ipairs(remote.items) do
 		if type(item) == "table" and item.type == "compaction" then
+			if type(item.encrypted_content) ~= "string" or not item.encrypted_content:find("%S") then
+				return false
+			end
 			has_compaction = true
-			if type(item.encrypted_content) == "string" then
-				enc_bytes = enc_bytes + #item.encrypted_content
+			enc_bytes = enc_bytes + #item.encrypted_content
+		end
+	end
+	return has_compaction and enc_bytes > 0 and enc_bytes <= 9500000
+end
+
+local function is_empty_assistant_message(it)
+	if it.type ~= "message" or it.role ~= "assistant" then
+		return false
+	end
+	local content = it.content
+	if type(content) == "string" then
+		return not lib.has_non_whitespace(content)
+	end
+	if type(content) ~= "table" then
+		return true
+	end
+	for _, part in ipairs(content) do
+		if type(part) == "table" then
+			if part.type == "output_text" and lib.has_non_whitespace(part.text) then
+				return false
+			end
+			if part.type == "refusal" and lib.has_non_whitespace(part.refusal) then
+				return false
 			end
 		end
 	end
-	return has_compaction and enc_bytes <= 9500000
+	return true
 end
 
 function M.convert_messages(messages, model_id, provider, opts)
@@ -238,12 +264,11 @@ function M.convert_messages(messages, model_id, provider, opts)
 		elseif m.role == "assistant" then
 			local same_provider = (m.provider_id == nil or m.provider_id == (provider or "openai"))
 				and (model_id == nil or m.model_id == nil or m.model_id == model_id)
-			local turn_items, has_reasoning, has_call = {}, false, false
+			local turn_items, has_call = {}, false
 			for _, b in ipairs(m.content) do
 				local nr = same_provider and native_of(b, WIRE) or nil
 				if b.type == "reasoning" then
 					if nr and type(nr.item) == "table" then
-						has_reasoning = true
 						local r_item = table.copy(nr.item)
 						if healer_mod then
 							r_item = healer_mod.clean_responses_item(heal_pattern, r_item)
@@ -255,11 +280,15 @@ function M.convert_messages(messages, model_id, provider, opts)
 					if not healer_mod or text_val ~= "" then
 						local annotations = (nr and type(nr.annotations) == "table") and table.copy(nr.annotations)
 							or mare.json.array()
-						turn_items[#turn_items + 1] = {
+						local msg_item = {
 							type = "message",
 							role = "assistant",
 							content = { { type = "output_text", text = text_val, annotations = annotations } },
 						}
+						if nr and type(nr.phase) == "string" and nr.phase ~= "" then
+							msg_item.phase = nr.phase
+						end
+						turn_items[#turn_items + 1] = msg_item
 					end
 				elseif b.type == "tool_call" then
 					if b.hosted then
@@ -321,14 +350,45 @@ function M.convert_messages(messages, model_id, provider, opts)
 					end
 				end
 			end
-			if placeholder_reasoning and not has_reasoning and (has_call or opts.has_tools) then
+			-- Omit whitespace-only assistant messages and orphaned reasoning items (a reasoning-only
+			-- turn, empty/whitespace-only reply, or trailing reasoning with no following meaningful
+			-- output item in this turn).
+			local kept_turn_items, pending_reasoning = {}, {}
+			local has_reasoning, removed_empty_message = false, false
+			for _, it in ipairs(turn_items) do
+				if it.type == "reasoning" then
+					if removed_empty_message then
+						pending_reasoning = {}
+					end
+					removed_empty_message = false
+					pending_reasoning[#pending_reasoning + 1] = it
+				elseif is_empty_assistant_message(it) then
+					removed_empty_message = true
+				else
+					if #pending_reasoning > 0 then
+						has_reasoning = true
+						for _, r in ipairs(pending_reasoning) do
+							kept_turn_items[#kept_turn_items + 1] = r
+						end
+						pending_reasoning = {}
+					end
+					removed_empty_message = false
+					kept_turn_items[#kept_turn_items + 1] = it
+				end
+			end
+			if
+				#kept_turn_items > 0
+				and placeholder_reasoning
+				and not has_reasoning
+				and (has_call or opts.has_tools)
+			then
 				input[#input + 1] = {
 					type = "reasoning",
 					summary = mare.json.array(),
 					content = { { type = "reasoning_text", text = " " } },
 				}
 			end
-			for _, it in ipairs(turn_items) do
+			for _, it in ipairs(kept_turn_items) do
 				input[#input + 1] = it
 			end
 		elseif m.role == "tool_result" then
@@ -404,7 +464,21 @@ function M.normalize(items)
 			end
 		end
 	end
-	local out = {}
+	local out, pending_reasoning = {}, {}
+	local removed_empty_message = false
+	local function is_client_boundary(it)
+		local t = it.type
+		if OUTPUT_TYPES[t] or t == "compaction" or t == "compaction_summary" or t == "context_compaction" then
+			return true
+		end
+		return it.role == "user" or it.role == "developer" or it.role == "system"
+	end
+	local function flush_reasoning()
+		for _, r in ipairs(pending_reasoning) do
+			out[#out + 1] = r
+		end
+		pending_reasoning = {}
+	end
 	for _, it in ipairs(items) do
 		if it.id ~= nil then
 			local keep = false
@@ -419,7 +493,17 @@ function M.normalize(items)
 				it.id = nil
 			end
 		end
-		if OUTPUT_TYPES[it.type] and it.execution ~= "server" then
+		if it.type == "reasoning" then
+			if removed_empty_message then
+				pending_reasoning = {}
+			end
+			removed_empty_message = false
+			pending_reasoning[#pending_reasoning + 1] = it
+		elseif is_empty_assistant_message(it) then
+			removed_empty_message = true
+		elseif OUTPUT_TYPES[it.type] and it.execution ~= "server" then
+			pending_reasoning = {}
+			removed_empty_message = false
 			local cid = type(it.call_id) == "string" and it.call_id ~= "" and it.call_id or nil
 			local kind = cid and calls[cid] or nil
 			if kind == "tool_search_call" then
@@ -444,6 +528,12 @@ function M.normalize(items)
 				out[#out + 1] = it
 			end -- orphan output: dropped
 		else
+			if is_client_boundary(it) then
+				pending_reasoning = {}
+			else
+				flush_reasoning()
+			end
+			removed_empty_message = false
 			out[#out + 1] = it
 			local cid = type(it.call_id) == "string" and it.call_id ~= "" and it.call_id or nil
 			if cid and CALL_TYPES[it.type] and it.execution ~= "server" and not outputs[cid] then
@@ -605,7 +695,7 @@ function M.convert_tools(tools, lookup, opts)
 	return out, explicit_ws, by_name, has_client_tool_search
 end
 
---- Codex codex-api/src/rate_limits.rs: x-codex-{primary,secondary}-{used-percent,window-minutes,
+--- Rate-limit header parser: x-codex-{primary,secondary}-{used-percent,window-minutes,
 --- reset-at}, credits, limit-name, rate-limit-reached-type.
 function M.parse_rate_limits(h)
 	local function num(k)
@@ -640,6 +730,10 @@ end
 M.ERRORS = require("provider-openai.errors")
 
 local TEXT_PART_SEP = "\n\n"
+
+local function char_len(s)
+	return utf8.len(s) or #s
+end
 
 local function count_leading_newlines(s)
 	local i = 1
@@ -699,6 +793,10 @@ function M.new_parser(sink, on_error, opts)
 		stop = "stop",
 		text_idx = {},
 		reasoning_text = {},
+		reasoning_part_sep = {},
+		reasoning_items_done = {},
+		message_phases = {},
+		refused = false,
 		error = nil,
 	}
 	local function tool_search_block_id(item, output_index)
@@ -760,8 +858,7 @@ function M.new_parser(sink, on_error, opts)
 	end
 
 	-- Keep the reasoning text the user already saw streamed: a done item may carry no
-	-- summary and no content, and the block must fall back to these deltas (OMP
-	-- `finalizeReasoningThinking`, pi `slot.block.thinking`). The text accumulates in the
+	-- summary and no content, and the block must fall back to these deltas. The text accumulates in the
 	-- shared lazy byte buffer, one record per item, like the Anthropic parser's blocks.
 	local function append_reasoning_text(item_id, output_index, delta)
 		if type(delta) ~= "string" or delta == "" then
@@ -787,9 +884,6 @@ function M.new_parser(sink, on_error, opts)
 	local function emit_text_delta(d)
 		local delta = d.delta
 		if type(delta) ~= "string" or delta == "" then
-			if delta ~= nil then
-				sink({ type = "text_delta", delta = delta })
-			end
 			return
 		end
 		local item_key = canonical_item_key(d.item_id, d.output_index)
@@ -937,7 +1031,7 @@ function M.new_parser(sink, on_error, opts)
 		if not data:match("%S") then
 			return false
 		end
-		local d = mare.json.decode(data)
+		local d = stream.consume_event_data(ev, data)
 		if type(d) ~= "table" then
 			-- typed stream: an unparseable event is a protocol error, not retried
 			error({ message = "OpenAI: malformed stream event", kind = "malformed_response" })
@@ -945,11 +1039,14 @@ function M.new_parser(sink, on_error, opts)
 		local t = d.type or ev.event
 		if t == "response.output_item.added" then
 			local item = d.item or {}
-			canonical_item_key(item.id, d.output_index)
+			local item_key = canonical_item_key(item.id, d.output_index)
 			if item.type == "message" then
 				flush_boundary_sep()
 				has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
 					false, false, false, nil, 0
+				if type(item.phase) == "string" and item.phase ~= "" then
+					P.message_phases[item_key] = item.phase
+				end
 			elseif item.type == "function_call" or item.type == "custom_tool_call" then
 				local item_id = non_empty_string(item.id)
 				local call_id = non_empty_string(item.call_id)
@@ -1058,13 +1155,29 @@ function M.new_parser(sink, on_error, opts)
 				need_part_sep = true
 			end
 		elseif t == "response.reasoning_summary_text.delta" or t == "response.reasoning_text.delta" then
-			append_reasoning_text(d.item_id, d.output_index, d.delta)
-			sink({ type = "reasoning_delta", delta = d.delta })
+			local delta = d.delta
+			if type(delta) == "string" and delta ~= "" then
+				local key = canonical_item_key(d.item_id, d.output_index)
+				if not P.reasoning_items_done[key] then
+					if P.reasoning_part_sep[key] then
+						P.reasoning_part_sep[key] = false
+						append_reasoning_text(d.item_id, d.output_index, "\n\n")
+						sink({ type = "reasoning_delta", delta = "\n\n" })
+					end
+					append_reasoning_text(d.item_id, d.output_index, delta)
+					sink({ type = "reasoning_delta", delta = delta })
+				end
+			end
 		elseif t == "response.reasoning_summary_part.done" then
-			append_reasoning_text(d.item_id, d.output_index, "\n\n")
-			sink({ type = "reasoning_delta", delta = "\n\n" })
+			local key = canonical_item_key(d.item_id, d.output_index)
+			if not P.reasoning_items_done[key] and P.reasoning_text[key] ~= nil then
+				P.reasoning_part_sep[key] = true
+			end
 		elseif t == "response.refusal.delta" then
+			P.refused = true
 			emit_text_delta(d)
+		elseif t == "response.refusal.done" then
+			P.refused = true
 		elseif t == "response.function_call_arguments.delta" or t == "response.custom_tool_call_input.delta" then
 			local item_id = non_empty_string(d.item_id)
 			if not is_completed_tool(item_id, nil, d.output_index) then
@@ -1086,6 +1199,9 @@ function M.new_parser(sink, on_error, opts)
 		elseif t == "response.output_item.done" then
 			local item = d.item or {}
 			if item.type == "reasoning" then
+				local key = canonical_item_key(item.id, d.output_index)
+				P.reasoning_items_done[key] = true
+				P.reasoning_part_sep[key] = nil
 				local parts = {}
 				for _, s in ipairs(item.summary or {}) do
 					if type(s) == "table" and type(s.text) == "string" and s.text ~= "" then
@@ -1118,7 +1234,11 @@ function M.new_parser(sink, on_error, opts)
 				flush_boundary_sep()
 				has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
 					false, false, false, nil, 0
+				local item_key = canonical_item_key(item.id, d.output_index)
+				local phase = (type(item.phase) == "string" and item.phase ~= "") and item.phase
+					or P.message_phases[item_key]
 				local parts, citations, annotations, offset, part_trailing_nl = {}, {}, {}, 0, 0
+				local has_refusal = false
 				for _, c in ipairs(item.content or {}) do
 					if c.type == "output_text" then
 						local t = c.text or ""
@@ -1148,17 +1268,29 @@ function M.new_parser(sink, on_error, opts)
 								end
 							end
 						end
-						offset = offset + #t
+						offset = offset + char_len(t)
 					elseif c.type == "refusal" then
+						has_refusal = true
+						P.refused = true
 						local r = c.refusal or ""
 						local sep_len, next_trailing_nl = append_non_empty_part(parts, r, part_trailing_nl)
-						offset = offset + sep_len + #r
+						offset = offset + sep_len + char_len(r)
 						part_trailing_nl = next_trailing_nl
 					end
 				end
 				local block = { type = "text", text = table.concat(parts) }
+				local wire_native = {}
 				if #annotations > 0 then
-					block.native = { [WIRE] = { annotations = annotations } }
+					wire_native.annotations = annotations
+				end
+				if type(phase) == "string" and phase ~= "" then
+					wire_native.phase = phase
+				end
+				if has_refusal then
+					wire_native.refusal = true
+				end
+				if next(wire_native) ~= nil then
+					block.native = { [WIRE] = wire_native }
 				end
 				if #citations > 0 then
 					block.citations = citations
@@ -1381,13 +1513,17 @@ function M.new_parser(sink, on_error, opts)
 				has_tool = true
 			end
 		end
-		return {
+		local msg = {
 			role = "assistant",
 			content = P.content,
 			usage = P.usage or {},
 			-- an incomplete response stays "length" even with tool calls: they never run
 			stop_reason = (P.stop ~= "length" and has_tool) and "tool_use" or P.stop,
 		}
+		if P.refused then
+			msg.native = { [WIRE] = { refusal = true } }
+		end
+		return msg
 	end
 
 	return P

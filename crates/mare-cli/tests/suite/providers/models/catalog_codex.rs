@@ -88,6 +88,349 @@ return m.default_effort == nil
     })
     .await
 }
+
+/// A models.dev refresh rebuilds static seed metadata from the raw provider seed instead of
+/// carrying the bundled snapshot's derived fields into the refreshed provider catalog.
+#[tokio::test]
+async fn models_dev_refresh_rebuilds_static_seed_from_raw_metadata() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MOONSHOT_API_KEY", "test-kimi");
+        let server = MockServer::start().await;
+        server.route(
+            "/kimi/models",
+            vec![Resp::status(200, r#"{"data":[{"id":"kimi-k3"}]}"#)],
+        );
+        server.route(
+            "/models.dev.json",
+            vec![Resp::status(
+                200,
+                r#"{"moonshotai":{"models":{"kimi-k3":{
+                    "name":"Refreshed Kimi K3",
+                    "limit":{"context":333333,"output":76543},
+                    "cost":{"input":0.123,"output":0.456},
+                    "reasoning":true
+                }}}}"#,
+            )],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": { "kimi": { "base_url": format!("{}/kimi", server.base) } },
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0, "models_dev_url": format!("{}/models.dev.json", server.base) }
+                }
+            }),
+        )
+        .await;
+        let (initial_name, initial_context, refreshed_name, refreshed_context, refreshed_input_cost): (
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+local before = assert(LLM:resolve("kimi/kimi-k3"))
+mare.fs.write(mare.paths.auth, mare.json.encode({ version = 1, kimi = { key = "test-kimi" } }), { mode = 384 })
+LLM:refresh_catalog({ name = "kimi", force = true })
+local after = assert(LLM:resolve("kimi/kimi-k3"))
+return before.name, tostring(before.context_window), after.name, tostring(after.context_window), tostring(after.cost and after.cost.input)
+"#,
+        )
+        .await;
+        assert_ne!(initial_name, "Refreshed Kimi K3", "fixture must start from bundled models.dev metadata");
+        assert_ne!(initial_context, "333333", "fixture must start from bundled models.dev limits");
+        assert_eq!(refreshed_name, "Refreshed Kimi K3");
+        assert_eq!(refreshed_context, "333333");
+        assert_eq!(refreshed_input_cost, "0.123");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A stale disk models.dev cache that lacks a seed must not erase the bundled metadata for it.
+#[tokio::test]
+async fn stale_disk_models_dev_missing_seed_keeps_bundled_metadata() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let cache_dir = env.home.path().join("state/models-cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            cache_dir.join("models.dev.json"),
+            json!({
+                "fetched_at": 9999999999_i64,
+                "providers": {
+                    "openai": {
+                        "gpt-6.2-sol": {
+                            "name": "Disk Sol",
+                            "reasoning": true,
+                            "limit": { "input": 111111, "output": 22222 },
+                            "cost": { "input": 0.1, "output": 0.2 }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let (disk_sol_name, astra_name, astra_context, astra_output, astra_input_cost): (
+            String,
+            String,
+            i64,
+            i64,
+            f64,
+        ) = eval(
+            &h,
+            r#"
+local sol = assert(LLM:resolve("openai/gpt-6.2-sol"))
+local astra = assert(LLM:resolve("openai/gpt-6.2-astra"))
+return sol.name, astra.name, astra.context_window, astra.max_output, astra.cost.input
+"#,
+        )
+        .await;
+
+        assert_eq!(disk_sol_name, "Disk Sol", "the fixture must be loaded as the active disk cache");
+        assert_eq!(astra_name, "GPT-6.2 Astra", "a disk cache miss must retain bundled name metadata");
+        assert_eq!(astra_context, 922_000, "a disk cache miss must retain bundled context metadata");
+        assert_eq!(astra_output, 128_000, "a disk cache miss must retain bundled output metadata");
+        assert_eq!(astra_input_cost, 8.0, "a disk cache miss must retain bundled price metadata");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A failed models.dev refresh must treat its disk fallback as cached data, even when the vendor
+/// model list itself refreshes successfully.
+#[tokio::test]
+async fn models_dev_refresh_failure_keeps_bundled_seed_after_vendor_refresh() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let fetched_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 60;
+        let cache_dir = env.home.path().join("state/models-cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            cache_dir.join("models.dev.json"),
+            json!({
+                "fetched_at": fetched_at,
+                "providers": {
+                    "openai": {
+                        "gpt-6.2-sol": {
+                            "name": "Disk Sol",
+                            "reasoning": true,
+                            "limit": { "input": 111111, "output": 22222 },
+                            "cost": { "input": 0.1, "output": 0.2 }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        server.route(
+            "/openai/models",
+            vec![Resp::status(200, r#"{"object":"list","data":[{"id":"gpt-6.2-sol"},{"id":"gpt-6.2-astra"}]}"#,); 8],
+        );
+        server.route("/models.dev.json", vec![Resp::status(503, "models.dev unavailable"); 8]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": {
+                        "catalog_refresh_ms": 0,
+                        "models_dev_url": format!("{}/models.dev.json", server.base)
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let (disk_sol_name, vendor_refresh_succeeded, astra_name, astra_context, astra_output, astra_input_cost): (
+            String,
+            bool,
+            String,
+            i64,
+            i64,
+            f64,
+        ) = eval(
+            &h,
+            r#"
+local refresh = LLM:refresh_catalog({ name = "openai", force = true })
+local sol = assert(LLM:resolve("openai/gpt-6.2-sol"))
+local astra = assert(LLM:resolve("openai/gpt-6.2-astra"))
+return sol.name, type(refresh.openai) == "number", astra.name, astra.context_window, astra.max_output, astra.cost.input
+"#,
+        )
+        .await;
+
+        assert!(server.count("/openai/models") > 0, "vendor model listing must succeed");
+        assert!(server.count("/models.dev.json") > 0, "models.dev refresh must be attempted");
+        assert_eq!(disk_sol_name, "Disk Sol", "the failed refresh must use the disk cache as fallback");
+        assert!(vendor_refresh_succeeded, "the vendor's successful model listing must be applied");
+        assert_eq!(astra_name, "GPT-6.2 Astra", "a failed refresh must not rebuild from its disk fallback");
+        assert_eq!(astra_context, 922_000, "bundled context metadata must survive the failed refresh");
+        assert_eq!(astra_output, 128_000, "bundled output metadata must survive the failed refresh");
+        assert_eq!(astra_input_cost, 8.0, "bundled price metadata must survive the failed refresh");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Kimi removes the unencoded `off` option and clamps a legacy remembered `off` to low in a real
+/// request; DeepSeek retains its wire-supported option.
+#[tokio::test]
+async fn kimi_removes_unencoded_off_effort_from_parameter_options() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("KIMI_API_KEY", "test-kimi");
+        let server = MockServer::start().await;
+        server
+            .route("/kimi-code/chat/completions", vec![Resp::sse(compat_events(&[compat_text("ok"), compat_stop()]))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "deepseek": { "base_url": format!("{}/compat", server.base), "list_models": false },
+                    "kimi-code": { "base_url": format!("{}/kimi-code", server.base), "list_models": false }
+                }
+            }),
+        )
+        .await;
+        let (kimi_efforts, user_kimi_efforts, deepseek_efforts): (String, String, String) = eval(
+            &h,
+            r#"
+local kimi = assert(LLM:resolve("kimi-code/k3-256k"))
+local deepseek = assert(LLM:resolve("deepseek/deepseek-flash"))
+local function effort_options(model)
+    for _, param in ipairs(LLM:param_list(model)) do
+        if param.id == "effort" then
+            return table.concat(param.list or {}, ",")
+        end
+    end
+    return ""
+end
+local kimi_efforts = effort_options(kimi)
+assert(LLM:clamp_effort(kimi, "off") == "low", "removed off must retain its lowest rank")
+local explicit = table.copy(kimi)
+explicit.params = { effort = { options = { "off" } } }
+assert(effort_options(explicit) == "off,low,high,max", "explicit model rules must override the provider removal")
+
+-- Simulate state remembered by the older release, then select the model and encode a real request.
+LLM:remember_param("kimi-code/k3-256k", "effort", "off")
+LLM:set_model("kimi-code/k3-256k", { save = false })
+assert(LLM:effort() == "low", "remembered off must clamp to Kimi's lowest offered effort")
+local streamed = LLM:stream({
+    model = assert(LLM:current()),
+    system = "test system",
+    messages = { { role = "user", content = { { type = "text", text = "send request" } } } },
+}, function() end)
+assert(not streamed.error, tostring(streamed.error))
+
+mare.config.param_rules = {
+    { rule = { match = "kimi-code/k3-256k", define = { effort = { options = { "off" } } } }, source = { layer = "user" } },
+}
+return kimi_efforts, effort_options(kimi), effort_options(deepseek)
+"#,
+        )
+        .await;
+        assert_eq!(kimi_efforts, "low,high,max", "Kimi must retain its real encoded efforts");
+        assert!(
+            !kimi_efforts.split(',').any(|effort| effort == "off"),
+            "Kimi's OpenAI-compatible wire emits no disable flag: {kimi_efforts}"
+        );
+        assert_eq!(user_kimi_efforts, "off,low,high,max", "user parameter rules must override the provider removal");
+        assert!(
+            deepseek_efforts.split(',').any(|effort| effort == "off"),
+            "DeepSeek's wire sends thinking.type=disabled: {deepseek_efforts}"
+        );
+        let kimi_request = server
+            .requests()
+            .into_iter()
+            .find(|request| request.path == "/kimi-code/chat/completions")
+            .expect("Kimi generation request reached the mock server")
+            .json();
+        assert_eq!(kimi_request["model"], "k3-256k");
+        assert_eq!(
+            kimi_request["reasoning_effort"], "low",
+            "a remembered legacy off must be encoded as Kimi's lowest supported effort: {kimi_request}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// OpenAI's Responses wire encodes models.dev's `none` effort as `reasoning.effort="none"`.
+#[tokio::test]
+async fn openai_models_dev_off_effort_sends_responses_none() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai/models", vec![Resp::status(200, r#"{"object":"list","data":[{"id":"gpt-5.2"}]}"#)]);
+        server.route("/openai/responses", vec![Resp::sse(responses_text("ok"))]);
+        server.route(
+            "/models.dev.json",
+            vec![Resp::status(
+                200,
+                r#"{"openai":{"models":{"gpt-5.2":{
+                    "name":"GPT-5.2",
+                    "reasoning":true,
+                    "reasoning_options":[{"type":"effort","values":["none","low","medium","high"]}],
+                    "limit":{"context":400000,"output":128000}
+                }}}}"#,
+            )],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0, "models_dev_url": format!("{}/models.dev.json", server.base) }
+                }
+            }),
+        )
+        .await;
+        let efforts: String = eval(
+            &h,
+            r#"
+LLM:refresh_catalog({ name = "openai", force = true })
+local model = assert(LLM:resolve("openai/gpt-5.2"))
+local efforts = ""
+for _, param in ipairs(LLM:param_list(model)) do
+    if param.id == "effort" then
+        efforts = table.concat(param.list or {}, ",")
+    end
+end
+local msg = LLM:stream({
+    model = model,
+    effort = "off",
+    no_fallback = true,
+    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+}, function() end)
+assert(msg and not msg.error, tostring(msg and msg.error))
+return efforts
+"#,
+        )
+        .await;
+        assert!(efforts.split(',').any(|effort| effort == "off"), "models.dev `none` maps to off: {efforts}");
+        let request = server
+            .requests()
+            .into_iter()
+            .find(|request| request.path.starts_with("/openai/responses"))
+            .expect("OpenAI Responses request");
+        assert_eq!(request.json()["reasoning"]["effort"], "none");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Self-authored: missing `supported_reasoning_levels` is treated as unknown (`nil`, enrichable by
 /// models.dev and preserving static capabilities), whereas `[]` is unsupported (`false`).
 #[tokio::test]
@@ -534,8 +877,7 @@ return mt.reasoning == true, mt.reasoning_summary == false,
     })
     .await
 }
-/// Ref: reference implementation/Codex/Kimi Code 三家均无同类测试.
-/// Self-authored: Google `supportedGenerationMethods` must validate on the
+/// Google `supportedGenerationMethods` must validate on the
 /// lossless JSON shape so `{}` (empty object) and `[null]` are rejected as invalid responses
 /// rather than treated as empty arrays, preserving both in-memory and disk caches.
 #[tokio::test]
@@ -704,4 +1046,37 @@ return tostring(terra_src.name),
         h.shutdown().await;
     })
     .await
+}
+
+#[tokio::test]
+async fn custom_static_model_inherits_provider_defaults_without_models_dev() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": { "llm": { "models_dev": false } },
+                "providers": { "gateway": {
+                    "wire": "openai-chat", "base_url": format!("{}/compat", server.base),
+                    "no_key": true, "list_models": false, "default_context": 64000,
+                    "default_max_output": 8192, "default_reasoning": true,
+                    "models": [{ "model_id": "local-model" }]
+                } }
+            }),
+        )
+        .await;
+        let defaults: (String, i64, i64, bool) = eval(
+            &h,
+            r#"
+local m = assert(LLM:resolve("gateway/local-model"))
+return m.name, m.context_window, m.max_output, m.reasoning
+"#,
+        )
+        .await;
+        assert_eq!(defaults, ("local-model".into(), 64000, 8192, true));
+        h.shutdown().await;
+    })
+    .await;
 }

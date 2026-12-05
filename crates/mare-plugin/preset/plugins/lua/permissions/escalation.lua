@@ -177,6 +177,7 @@ return function(D)
 		return out
 	end
 	--- does the base policy already allow everything `inc` asks for?
+	---@param base mare.SandboxSpec|false
 	local function base_covers(base, inc)
 		if base == false then
 			return true

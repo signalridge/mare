@@ -56,6 +56,8 @@ return function(D)
 		return nil
 	end
 	--- bash without the jobs plugin: run to completion (or timeout) with mare.proc.run
+	---@param a table
+	---@param t { cancel?: mare.Token, update?: fun(partial: table) }
 	local function bash_direct(a, t, command_of)
 		local terr = validate_timeout(a)
 		if terr then
@@ -69,7 +71,7 @@ return function(D)
 		end
 		local tail = "" -- last few KB only, for the live view (full output comes from proc.run)
 		local last = 0
-		local prog, args, input = (command_of or function(c)
+		local prog, args, input, senv = (command_of or function(c)
 			return tools.shell_command(tools, ctx, c)
 		end)(a.command)
 		-- the complete output streams to a spill file while the command runs (the in-memory
@@ -87,7 +89,7 @@ return function(D)
 			timeout_ms = timeout_ms,
 			cancel = t.cancel,
 			cwd = a._cwd,
-			env = tools.process_env(tools, ctx),
+			env = tools.process_env(tools, ctx, senv),
 			env_include = tools.env_policy(tools, ctx).env_include,
 			env_exclude = tools.env_policy(tools, ctx).env_exclude,
 			on_output = function(chunk)
@@ -149,6 +151,8 @@ return function(D)
 			out = out,
 			binary = binary,
 			dropped = r.dropped,
+			spill_incomplete = r.spill_incomplete,
+			spill_unfinished = r.spill_unfinished,
 			code = r.code,
 			notes = notes,
 			failed = r.timed_out or r.cancelled,
@@ -167,7 +171,7 @@ return function(D)
 		if terr then
 			return { content = terr, is_error = true }
 		end
-		local prog, args, input = (command_of or function(c)
+		local prog, args, input, senv = (command_of or function(c)
 			return tools.shell_command(tools, ctx, c)
 		end)(a.command)
 		local spill = new_spill()
@@ -184,7 +188,7 @@ return function(D)
 			input = input,
 			tty = a.tty == true,
 			cwd = a._cwd,
-			env = tools.process_env(tools, ctx),
+			env = tools.process_env(tools, ctx, senv),
 			env_include = tools.env_policy(tools, ctx).env_include,
 			env_exclude = tools.env_policy(tools, ctx).env_exclude,
 			spill = spill,
@@ -251,6 +255,9 @@ return function(D)
 				out = out,
 				binary = binary,
 				dropped = r.dropped,
+				-- J:cancel stops asynchronously so the spill writer has not completed its final flush yet.
+				spill_incomplete = r.spill_incomplete or st.spill_incomplete,
+				spill_unfinished = true,
 				notes = { "[command aborted]" },
 				failed = true,
 				job_id = job.job_id,
@@ -311,6 +318,7 @@ return function(D)
 			out = out,
 			binary = binary,
 			dropped = r.dropped,
+			spill_incomplete = r.spill_incomplete or st.spill_incomplete,
 			code = st.code,
 			notes = notes,
 			failed = job.kill_reason ~= nil or (st.code == nil and st.signal ~= nil),
@@ -501,10 +509,32 @@ return function(D)
 			return runner(with_workdir(a, t and t.cwd), t)
 		end
 		-- a flood already streamed to its own spill file (the complete output)
-		local spill = r.spill or new_spill()
-		local _, nlines = string.gsub(r.out or "", "\n", "")
-		if not r.spill and (#(r.out or "") > MAX_BYTES or nlines > MAX_LINES) then
-			pcall(mare.proc.spill_write, SPILL, spill, r.out)
+		local spill = nil
+		local spill_suppressed = r.spill_suppressed == true
+		local spill_incomplete = r.spill_incomplete == true
+		if spill_suppressed then
+			spill = nil
+		elseif r.spill then
+			spill = r.spill
+		else
+			local raw_out = r.out or ""
+			local _, nlines = string.gsub(raw_out, "\n", "")
+			local line_count = raw_out == "" and 0 or (raw_out:sub(-1) == "\n" and nlines or (nlines + 1))
+			if #raw_out > MAX_BYTES or line_count > MAX_LINES then
+				local ok_p, projected = D.bash_output.project_text(raw_out)
+				if not ok_p then
+					spill_suppressed = true
+				else
+					local candidate = new_spill()
+					local ok_w, wrote = pcall(mare.proc.spill_write, SPILL, candidate, projected)
+					if ok_w and wrote ~= false then
+						spill = candidate
+					else
+						D.bash_output.remove_spill(candidate)
+						spill_incomplete = true
+					end
+				end
+			end
 		end
 		local notes = r.notes or {}
 		if r.code then
@@ -515,6 +545,8 @@ return function(D)
 			out = out,
 			binary = binary,
 			dropped = r.dropped,
+			spill_suppressed = spill_suppressed,
+			spill_incomplete = spill_incomplete,
 			code = nil, -- the trailer above reports it
 			exit_code = r.code, -- for the MSYS check only
 			program = r.program,

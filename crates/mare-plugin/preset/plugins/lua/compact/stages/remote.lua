@@ -112,15 +112,21 @@ return function(D)
 		if type(res.items) ~= "table" or #res.items == 0 then
 			return false, "the provider's compacted history has no items"
 		end
-		local has_compaction = false
+		local has_compaction, valid_compaction = false, true
 		for _, item in ipairs(res.items) do
 			if type(item) == "table" and item.type == "compaction" then
 				has_compaction = true
-				break
+				if type(item.encrypted_content) ~= "string" or not item.encrypted_content:find("%S") then
+					valid_compaction = false
+					break
+				end
 			end
 		end
 		if not has_compaction then
 			return false, "the provider's compacted history is missing a compaction item"
+		end
+		if not valid_compaction then
+			return false, "the provider's compacted history is missing valid encrypted_content"
 		end
 		local size = tokens(res.items)
 		local tokens_before = estimate(msgs)
@@ -137,10 +143,12 @@ return function(D)
 		end
 		local files = track_files(msgs, prev_details)
 		local text = REMOTE_PLACEHOLDER .. recovery_footer(msgs[1], msgs[#msgs])
-		local new, cerr = commit(text, {}, tokens_before, files, {
+		local total_before, total_after, token_basis = D.commit.record_counts(st, tokens_before, size, model)
+		local new, cerr = commit(text, {}, total_before, files, {
 			method = "remote",
 			range = { msgs[1], msgs[#msgs] },
-			tokens_after = size,
+			tokens_after = total_after,
+			token_basis = token_basis,
 			remote = { provider_id = res.provider_id, model_id = res.model_id, items = res.items },
 		})
 		if not new then

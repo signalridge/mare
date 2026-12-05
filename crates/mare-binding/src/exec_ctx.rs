@@ -10,17 +10,18 @@
 //! Every refusal is appended to `ctx.denials` — reliable evidence the permissions layer can
 //! build targeted hints on.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mlua::{Lua, Table, Value};
 
 use crate::ossandbox::{Policy, PolicyUd};
 use mare_shared::exec_ctx;
-use mare_shared::lua::rt_err;
+use mare_shared::lua::{reg, rt_err};
 
 const FROZEN_KEY: &str = "__mare_frozen_policy";
 const SOURCE_KEY: &str = "__mare_denial_sink";
 const PARENT_KEY: &str = "__mare_parent_context";
+const HOST_QUERY_KEY: &str = "__mare_host_query";
 
 #[derive(Clone)]
 struct FrozenPolicy {
@@ -55,6 +56,16 @@ pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
         return Ok(frozen.policy.map(|policy| Active { ctx, policy, cwd: frozen.cwd }));
     }
     resolve(lua, ctx)
+}
+
+/// Effective sandbox policy for a tool/`mare.exec.run` registration ceiling, omitting transient
+/// host-query RPC wrappers (`run_host_query`) whose effective policy follows the session sandbox.
+pub(crate) fn registration_ceiling(lua: &Lua) -> mlua::Result<Option<Policy>> {
+    let Some(ctx) = exec_ctx::current(lua) else { return Ok(None) };
+    if ctx.raw_get::<Option<bool>>(HOST_QUERY_KEY)? == Some(true) {
+        return Ok(None);
+    }
+    Ok(active(lua)?.map(|a| a.policy))
 }
 
 fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
@@ -155,7 +166,9 @@ fn freeze_host_query(lua: &Lua, cwd: &std::path::Path) -> mlua::Result<Table> {
     crate::exec_gate::check_unpoisoned(lua)?;
     let ctx = lua.create_table()?;
     ctx.set("cwd", cwd.to_string_lossy().as_ref())?;
-    freeze(lua, ctx)
+    let frozen = freeze(lua, ctx)?;
+    frozen.raw_set(HOST_QUERY_KEY, true)?;
+    Ok(frozen)
 }
 
 /// Resolve the frozen `(cwd, Option<Active>)` for a host-side query running without a tool
@@ -338,7 +351,7 @@ fn public_current(lua: &Lua) -> mlua::Result<Option<Table>> {
     mt.set("__index", data)?;
     mt.set(
         "__newindex",
-        lua.create_function(|_, _: mlua::MultiValue| -> mlua::Result<()> {
+        reg::internal_sync_fn(lua, |_, _: mlua::MultiValue| -> mlua::Result<()> {
             Err(rt_err("execution context is read-only"))
         })?,
     )?;
@@ -433,6 +446,44 @@ pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result
             Err(denied_err(lua, msg))
         }
     }
+}
+
+/// Resolve `target` under the active read policy (`exec_ctx`) without collapsing genuine OS
+/// filesystem errors (`EACCES`, `ELOOP`, `ENOTDIR`, `ENOENT`) on policy-allowed paths into a
+/// sandbox denial. Policy denials record evidence on `ctx.denials` and raise `"denied"`.
+pub fn resolve_and_check_read_with(
+    lua: &Lua,
+    a: &Active,
+    target: &Path,
+) -> mlua::Result<Result<mare_shared::paths::ResolvedPath, std::io::Error>> {
+    match a.policy.resolve_and_check_read(target, &a.cwd) {
+        Ok(resolved) => Ok(Ok(resolved)),
+        Err(crate::ossandbox::access::ReadCheckError::Denied { denial: d, .. }) => {
+            record(lua, a, &d, "read");
+            let what = d.path.clone().or(d.host.clone()).unwrap_or_default();
+            let msg = format!("sandbox: read {what} denied {}", a.policy.denied_marker());
+            Err(denied_err(lua, msg))
+        }
+        Err(crate::ossandbox::access::ReadCheckError::Io(err)) => Ok(Err(err)),
+    }
+}
+
+/// Thread-current counterpart to [`resolve_and_check_read_with`].
+pub fn resolve_and_check_read(
+    lua: &Lua,
+    target: &Path,
+) -> mlua::Result<Result<mare_shared::paths::ResolvedPath, std::io::Error>> {
+    match active(lua)? {
+        Some(a) => resolve_and_check_read_with(lua, &a, target),
+        None => Ok(mare_shared::paths::resolve_path(target)),
+    }
+}
+
+/// Record a sandbox denial observed after execution (for example from a confined child process
+/// stderr classification) and return the corresponding `"denied"` error.
+pub(crate) fn deny_observed(lua: &Lua, a: &Active, d: &crate::ossandbox::Denial, op: &str) -> mlua::Error {
+    record(lua, a, d, op);
+    denied_err(lua, a.policy.denial_marker(d))
 }
 
 /// Record a network refusal decided outside [`crate::ossandbox::Policy::check`] (the shared
@@ -543,10 +594,66 @@ return function(ctx, f, ...)
 end
 "#;
 
+fn safe_meta_field(ctx: &Table, key: &str) -> String {
+    ctx.get::<Option<String>>(key)
+        .ok()
+        .flatten()
+        .filter(|s| mare_shared::diagnostics::is_safe_metadata_id(s))
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+struct ExecMeta {
+    tool: String,
+    tool_call_id: String,
+    session_id: String,
+    session_epoch: String,
+    execution_id: String,
+}
+
+impl ExecMeta {
+    fn from_table(ctx: &Table) -> Self {
+        let session_epoch = safe_meta_field(ctx, "session_epoch");
+        let session_epoch =
+            if session_epoch == "-" { safe_meta_field(ctx, "session_generation") } else { session_epoch };
+        Self {
+            tool: safe_meta_field(ctx, "tool"),
+            tool_call_id: safe_meta_field(ctx, "tool_call_id"),
+            session_id: safe_meta_field(ctx, "session_id"),
+            session_epoch,
+            execution_id: safe_meta_field(ctx, "execution_id"),
+        }
+    }
+}
+
+fn safe_exec_error_code(code: Option<&str>) -> std::borrow::Cow<'_, str> {
+    let Some(raw) = code else {
+        return std::borrow::Cow::Borrowed("-");
+    };
+    let normalized = crate::ossandbox::normalize_diagnostic_error_code(raw);
+    let candidate = normalized.as_deref().unwrap_or(raw);
+    if candidate.len() <= 128 && mare_shared::lua_error::is_valid_error_code(candidate) {
+        match normalized {
+            Some(owned) => std::borrow::Cow::Owned(owned),
+            None => std::borrow::Cow::Borrowed(raw),
+        }
+    } else {
+        std::borrow::Cow::Borrowed("-")
+    }
+}
+
+fn safe_exec_outcome(outcome: Option<&str>) -> &str {
+    match outcome {
+        Some("ok" | "error" | "refused" | "cancelled" | "timeout") => outcome.unwrap(),
+        _ => "error",
+    }
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     exec_ctx::install_enforcer(lua, std::rc::Rc::new(BindingEnforcer));
     let t = lua.create_table()?;
-    let run = lua.create_async_function(|lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
+    let run = reg::async_fn(lua, "mare.exec.run", |lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
+        let meta = ExecMeta::from_table(&ctx);
+        let started = std::time::Instant::now();
         // Nested runs narrow the outer policy, and all runs honor the session barrier.
         let unpoisoned = crate::exec_gate::check_unpoisoned(&lua);
         let ctx = match exec_ctx::current(&lua) {
@@ -554,59 +661,177 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             None => admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
         };
         async move {
-            unpoisoned?;
-            let ctx = ctx?;
+            if let Err(err) = unpoisoned {
+                tracing::debug!(
+                    target: "mare::exec",
+                    phase = "finish",
+                    tool = %meta.tool,
+                    tool_call_id = %meta.tool_call_id,
+                    session_id = %meta.session_id,
+                    session_epoch = %meta.session_epoch,
+                    execution_id = %meta.execution_id,
+                    outcome = "refused",
+                    error_code = "session_poisoned",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "exec context rejected"
+                );
+                return Err(err);
+            }
+            let ctx = match ctx {
+                Ok(c) => c,
+                Err(err) => {
+                    let code = mare_shared::lua_error::recall_error_code(&lua, &err);
+                    tracing::debug!(
+                        target: "mare::exec",
+                        phase = "finish",
+                        tool = %meta.tool,
+                        tool_call_id = %meta.tool_call_id,
+                        session_id = %meta.session_id,
+                        session_epoch = %meta.session_epoch,
+                        execution_id = %meta.execution_id,
+                        outcome = "refused",
+                        error_code = code.as_deref().unwrap_or("exec_admit_failed"),
+                        duration_ms = started.elapsed().as_millis() as u64,
+                        "exec context admission failed"
+                    );
+                    return Err(err);
+                }
+            };
+            tracing::debug!(
+                target: "mare::exec",
+                phase = "start",
+                tool = %meta.tool,
+                tool_call_id = %meta.tool_call_id,
+                session_id = %meta.session_id,
+                session_epoch = %meta.session_epoch,
+                execution_id = %meta.execution_id,
+                "exec context started"
+            );
             match exec_ctx::scoped_call(&lua, Some(ctx), f, args)?.await {
                 Ok(mut values) => {
+                    tracing::debug!(
+                        target: "mare::exec",
+                        phase = "finish",
+                        tool = %meta.tool,
+                        tool_call_id = %meta.tool_call_id,
+                        session_id = %meta.session_id,
+                        session_epoch = %meta.session_epoch,
+                        execution_id = %meta.execution_id,
+                        outcome = "ok",
+                        duration_ms = started.elapsed().as_millis() as u64,
+                        "exec context finished"
+                    );
                     values.push_front(mlua::Value::Boolean(true));
                     Ok(values)
                 }
                 Err(error) => match mare_shared::lua_error::recall_mlua_error(&lua, &error) {
                     Some(value) => {
+                        let code = mare_shared::lua_error::recall_table_error_code(&value);
+                        tracing::debug!(
+                            target: "mare::exec",
+                            phase = "finish",
+                            tool = %meta.tool,
+                            tool_call_id = %meta.tool_call_id,
+                            session_id = %meta.session_id,
+                            session_epoch = %meta.session_epoch,
+                            execution_id = %meta.execution_id,
+                            outcome = "error",
+                            error_code = code.as_deref().unwrap_or("tool_error"),
+                            duration_ms = started.elapsed().as_millis() as u64,
+                            "exec context failed"
+                        );
                         Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Boolean(false), mlua::Value::Table(value)]))
                     }
-                    None => Err(error),
+                    None => {
+                        let code = mare_shared::lua_error::recall_error_code(&lua, &error);
+                        tracing::debug!(
+                            target: "mare::exec",
+                            phase = "finish",
+                            tool = %meta.tool,
+                            tool_call_id = %meta.tool_call_id,
+                            session_id = %meta.session_id,
+                            session_epoch = %meta.session_epoch,
+                            execution_id = %meta.execution_id,
+                            outcome = "error",
+                            error_code = code.as_deref().unwrap_or("exec_error"),
+                            duration_ms = started.elapsed().as_millis() as u64,
+                            "exec context failed"
+                        );
+                        Err(error)
+                    }
                 },
             }
         }
     })?;
     // A mare.Error the function raised reaches the caller as that value.
     t.set("run", lua.load(RUN).set_name("=mare.exec.run").call::<mlua::Function>(run)?)?;
-    t.set("current", lua.create_function(|lua, ()| public_current(lua))?)?;
+    reg::set_sync_fn(lua, &t, "mare.exec", "record", |_, info: Table| {
+        if !tracing::enabled!(target: "mare::exec", tracing::Level::DEBUG) {
+            return Ok(());
+        }
+        let meta = ExecMeta::from_table(&info);
+        let phase = info.get::<Option<String>>("phase").ok().flatten();
+        if phase.as_deref() == Some("start") {
+            tracing::debug!(
+                target: "mare::exec",
+                phase = "start",
+                tool = %meta.tool,
+                tool_call_id = %meta.tool_call_id,
+                session_id = %meta.session_id,
+                session_epoch = %meta.session_epoch,
+                execution_id = %meta.execution_id,
+                "tool execution started"
+            );
+        } else {
+            let outcome = info.get::<Option<String>>("outcome").ok().flatten();
+            let outcome = safe_exec_outcome(outcome.as_deref());
+            let raw_code = info.get::<Option<String>>("error_code").ok().flatten();
+            let error_code = safe_exec_error_code(raw_code.as_deref());
+            let duration_ms = info.get::<Option<u64>>("duration_ms").ok().flatten().unwrap_or(0);
+            tracing::debug!(
+                target: "mare::exec",
+                phase = "finish",
+                tool = %meta.tool,
+                tool_call_id = %meta.tool_call_id,
+                session_id = %meta.session_id,
+                session_epoch = %meta.session_epoch,
+                execution_id = %meta.execution_id,
+                outcome = %outcome,
+                error_code = %error_code,
+                duration_ms = duration_ms,
+                "tool execution finished"
+            );
+        }
+        Ok(())
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.exec", "current", |lua, ()| public_current(lua))?;
     // mare.shared(name): one table per name for the life of the VM, the same for every plugin
     // and across plugin reloads and provider replacement (state a contract's providers share,
     // such as the session holds)
-    mare.set(
-        "shared",
-        lua.create_function(|lua, name: String| {
-            let key = format!("mare.shared.{name}");
-            if let Ok(table) = lua.named_registry_value::<Table>(&key) {
-                return Ok(table);
-            }
-            let table = lua.create_table()?;
-            lua.set_named_registry_value(&key, &table)?;
-            Ok(table)
-        })?,
-    )?;
+    reg::set_sync_fn(lua, mare, "mare", "shared", |lua, name: String| {
+        let key = format!("mare.shared.{name}");
+        if let Ok(table) = lua.named_registry_value::<Table>(&key) {
+            return Ok(table);
+        }
+        let table = lua.create_table()?;
+        lua.set_named_registry_value(&key, &table)?;
+        Ok(table)
+    })?;
     // mare.error(code, message, data?): a mare.Error value, raised with error(value, 0); here
     // because mare.exec.run is the bridge that has to recall it
-    mare.set(
-        "error",
-        lua.create_function(|lua, (code, message, data): (String, String, mlua::Value)| {
-            mare_shared::lua_error::error_value(lua, &code, &message, data)
-        })?,
-    )?;
-    t.set("check", lua.create_function(|lua, (op, target): (String, String)| check(lua, &op, &target))?)?;
+    reg::set_sync_fn(lua, mare, "mare", "error", |lua, (code, message, data): (String, String, mlua::Value)| {
+        mare_shared::lua_error::error_value(lua, &code, &message, data)
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.exec", "check", |lua, (op, target): (String, String)| check(lua, &op, &target))?;
     // Lua's native file APIs resolve relative names against the process cwd, not the
     // tool's frozen cwd. Check the same path that the native API will open.
     let check_path =
-        lua.create_function(|lua, (op, target): (String, String)| check_process_path(lua, &op, &target))?;
-    let reject_nul = lua.create_function(|_, target: String| reject_nul_path(&target))?;
-    t.set("refuse_unconfinable", lua.create_function(|lua, what: String| refuse_unconfinable(lua, &what))?)?;
-    t.set(
-        "check_mutation",
-        lua.create_function(|lua, operation: String| mare_shared::exec_ctx::check_mutation(lua, &operation))?,
-    )?;
+        reg::internal_sync_fn(lua, |lua, (op, target): (String, String)| check_process_path(lua, &op, &target))?;
+    let reject_nul = reg::internal_sync_fn(lua, |_, target: String| reject_nul_path(&target))?;
+    reg::set_sync_fn(lua, &t, "mare.exec", "refuse_unconfinable", |lua, what: String| refuse_unconfinable(lua, &what))?;
+    reg::set_sync_fn(lua, &t, "mare.exec", "check_mutation", |lua, operation: String| {
+        mare_shared::exec_ctx::check_mutation(lua, &operation)
+    })?;
     mare.set("exec", t.clone())?;
     exec_ctx::install_coroutine_inheritance(lua)?;
     lua.load(
@@ -649,14 +874,13 @@ mod tests {
     use mlua::{Function, Lua, MultiValue};
 
     fn nested_pending(lua: &Lua) -> Function {
-        let close = lua
-            .create_function(|lua, ()| {
-                let ctx = mare_shared::exec_ctx::current(lua);
-                lua.globals().set("CLOSED_CONTEXT", ctx.is_some())?;
-                lua.globals().set("CLOSED_LIFETIME", ctx.and_then(|ctx| ctx.get::<String>("lifetime").ok()))?;
-                lua.globals().set("CLOSED", true)
-            })
-            .unwrap();
+        let close = mare_shared::lua::reg::test_sync_fn(lua, |lua, ()| {
+            let ctx = mare_shared::exec_ctx::current(lua);
+            lua.globals().set("CLOSED_CONTEXT", ctx.is_some())?;
+            lua.globals().set("CLOSED_LIFETIME", ctx.and_then(|ctx| ctx.get::<String>("lifetime").ok()))?;
+            lua.globals().set("CLOSED", true)
+        })
+        .unwrap();
         mare_shared::lua::test_support::nested_pending(lua, close)
     }
 

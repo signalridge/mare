@@ -137,7 +137,10 @@ validate_working = function(v, path, say)
 			say(("option `%s.still`: expected string, got %s"):format(gt_path, luatype(gt.still)))
 			ok = false
 		end
-		if gt.ms ~= nil and (type(gt.ms) ~= "number" or gt.ms ~= gt.ms or gt.ms <= 0) then
+		if
+			gt.ms ~= nil
+			and (type(gt.ms) ~= "number" or gt.ms ~= gt.ms or gt.ms == math.huge or gt.ms == -math.huge or gt.ms <= 0)
+		then
 			say(("option `%s.ms`: expected positive number, got %s"):format(gt_path, tostring(gt.ms)))
 			ok = false
 		end
@@ -211,7 +214,7 @@ mare.options = mare.options
 		providers = {
 			type = "table",
 			luals_type = "table<string, mare.ProviderOpts>",
-			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields",
+			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields",
 		},
 		cache_retention = {
 			type = "string",
@@ -236,6 +239,8 @@ mare.options = mare.options
 			luals_type = "mare.WebserverOpts",
 			default = {
 				enabled = false,
+				auto_install = true,
+				ui_package = "signalridge/mare-web",
 				host = "127.0.0.1",
 				port = 0,
 				trusted_hosts = {},
@@ -249,7 +254,7 @@ mare.options = mare.options
 				ws_pong_timeout_ms = 10000,
 				accept_partial = {},
 			},
-			desc = "Host HTTP/WebSocket RPC listener: { enabled, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }",
+			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }",
 		},
 		border = {
 			type = "string",
@@ -348,6 +353,7 @@ mare.options = mare.options
 			luals_type = "mare.TerminalOpts",
 			default = {
 				ambiwidth = "single",
+				clipboard = "auto",
 				color = "auto",
 				probe = {
 					enabled = true,
@@ -364,6 +370,13 @@ mare.options = mare.options
 					default = "single",
 					apply = "live",
 					desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)",
+				},
+				clipboard = {
+					type = "enum",
+					choices = { "auto", "terminal" },
+					default = "auto",
+					apply = "live",
+					desc = 'clipboard backend preference: "auto" (SSH -> terminal, local -> native/WSL then terminal) | "terminal" (always copy via tmux / OSC 52, skipping native clipboard tools)',
 				},
 				color = {
 					type = "string",
@@ -409,7 +422,7 @@ mare.options = mare.options
 					desc = "scrollback resize reflow behavior and row cap",
 				},
 			},
-			desc = "terminal capability, probing, reflow, and ambiwidth configuration (`terminal.{ambiwidth,color,probe.{enabled,background},reflow.{mode,max_rows}}`)",
+			desc = "terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`)",
 		},
 		ui = {
 			type = "table",
@@ -578,50 +591,52 @@ mare.options = mare.options
 		watchdog_ms = {
 			invocation_only = true,
 			invocation_note = "the watchdog starts before init.lua",
-			type = "number",
-			luals_type = "integer",
+			type = "integer",
+			min = 0,
 			default = 10000,
 			desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)",
 		},
 		lua_memory_mb = {
 			invocation_only = true,
 			invocation_note = "the VM memory limit is applied before init.lua",
-			type = "number",
-			luals_type = "integer",
+			type = "integer",
+			min = 0,
 			default = 512,
 			desc = "Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect)",
 		},
 		policy_timeout_ms = {
-			type = "number",
-			luals_type = "integer",
+			type = "integer",
+			min = 0,
 			default = 30000,
 			desc = "default timeout for policy/rewrite listeners without explicit timeout_ms (ms)",
 		},
 		shutdown_grace_ms = {
-			type = "number",
-			luals_type = "integer",
+			type = "integer",
+			min = 0,
 			default = 4000,
 			desc = "grace period (ms) for cooperative tasks during host shutdown before process-tree termination",
 		},
 		stall_ms = {
-			type = "number",
-			luals_type = "integer",
+			type = "integer",
+			min = 0,
 			default = 10000,
 			desc = "a plugin still loading, unloading or waiting for a service after this many ms is reported (/plugins tree, `mare plugin tree --json`, the log, a notice); never aborted; 0 turns it off",
 		},
 		slow_callback_ms = {
 			type = "number",
+			min = 0,
 			default = 1000,
 			desc = "Lua callback busy-time threshold in ms for slow-callback warnings (default 1000 ms; /profile aggregates callbacks over 2 ms)",
 		},
 		slow_callback_record_ms = {
 			type = "number",
+			min = 0,
 			default = 1000,
 			desc = "Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile",
 		},
 		slow_callback_table_rows = {
-			type = "number",
-			luals_type = "integer",
+			type = "integer",
+			min = 0,
 			default = 100,
 			desc = "maximum number of (plugin, event) rows shown in the /profile callback timing table",
 		},
@@ -919,6 +934,19 @@ local function merge(dst, src)
 end
 state.merge = merge
 
+local function merge_plugin_opts(dst, src, name)
+	local schema = (name and state.plugin_schemas[name]) or {}
+	merge(dst, src)
+	for k, v in pairs(src) do
+		local entry = schema[k]
+		if entry and (entry.type == "union" or entry.type == "list") then
+			-- a union or a list is one value: replaced, never merged into the old one
+			dst[k] = deepcopy(v)
+		end
+	end
+end
+state.merge_plugin_opts = merge_plugin_opts
+
 -- the sources at `key` and below it
 local function clear_sources(key)
 	for k in pairs(state.sources) do
@@ -951,7 +979,10 @@ local validators = validate_factory(mare, {
 	where = where,
 	in_config_scope = in_config_scope,
 	merge = merge,
+	merge_plugin_opts = merge_plugin_opts,
 	deepcopy = deepcopy,
+	record_leaves = record_leaves,
+	current_layer = current_layer,
 	validate_ui_config = validate_ui_config,
 	validate_working = validate_working,
 	validate_update_check = validate_update_check,
@@ -982,6 +1013,20 @@ local function sources_at(path)
 		end
 	end
 	return out
+end
+
+local function bump_write_seq(key)
+	state.write_seq = state.write_seq or {}
+	state.write_seq[key] = (state.write_seq[key] or 0) + 1
+end
+
+local function bump_manager_write_seqs()
+	local mgr_defaults = mare.options and mare.options.plugins and mare.options.plugins.default
+	if type(mgr_defaults) == "table" then
+		for mk in pairs(mgr_defaults) do
+			bump_write_seq("plugins." .. tostring(mk))
+		end
+	end
 end
 
 --- mare.config_clear(path): clear one layer's override (`nil` cannot say
@@ -1021,6 +1066,10 @@ function mare.config_clear(path)
 		return -- nothing was written at runtime
 	end
 	state.runtime_base[path] = nil
+	bump_write_seq(path)
+	if path == "plugins" then
+		bump_manager_write_seqs()
+	end
 	if base.existed then
 		C[path] = deepcopy(base.value)
 	else
@@ -1058,17 +1107,17 @@ function mare.plugin(name, t)
 		end
 		return
 	end
-	check_plugin(name, t)
+	if not check_plugin(name, t) and t ~= nil and type(t) ~= "table" then
+		return
+	end
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
 	local own = C.plugins[name]
-	merge(own, t or {})
+	merge_plugin_opts(own, t or {}, name)
 	local schema = state.plugin_schemas[name] or {}
 	for k, v in pairs(t or {}) do
 		local entry = schema[k]
 		if entry and (entry.type == "union" or entry.type == "list") then
-			-- a union or a list is one value: replaced, never merged into the old one
-			own[k] = deepcopy(v)
 			clear_sources("plugins." .. name .. "." .. k)
 		end
 		record_leaves("plugins." .. name .. "." .. k, v, nil, at)
@@ -1149,40 +1198,37 @@ option_proxy = function(name, path)
 			if name == "plugins" and #path == 0 and k == "preset" and runtime_write() then
 				error("`plugins.preset` cannot be modified at runtime", 0)
 			end
-			if name == "ui" then
-				local cand = type(C[name]) == "table" and deepcopy(C[name]) or {}
-				local p = { table.unpack(path) }
-				p[#p + 1] = k
-				key_set(cand, p, v)
-				if runtime_write() then
-					validate_runtime_table({ ui = cand })
-				else
-					local checked = { ui = deepcopy(cand) }
-					check_options(checked)
-					if
-						cand.working_interval_ms ~= nil
-						and (type(checked.ui) ~= "table" or checked.ui.working_interval_ms == nil)
-					then
-						return
-					end
-					if cand.working ~= nil and (type(checked.ui) ~= "table" or checked.ui.working == nil) then
-						return
-					end
-					local ok_ui = pcall(validate_ui_config, cand)
-					if not ok_ui then
-						validate_ui_config(cand)
-					end
-				end
-			elseif
-				mare.options[name]
-				and (mare.options[name].type == "object" or mare.options[name].type == "table")
-				and runtime_write()
+			local sanitized = v
+			if
+				name == "ui"
+				or (mare.options[name] and (mare.options[name].type == "object" or mare.options[name].type == "table"))
 			then
 				local cand = type(C[name]) == "table" and deepcopy(C[name]) or {}
 				local p = { table.unpack(path) }
 				p[#p + 1] = k
 				key_set(cand, p, v)
-				validate_runtime_table({ [name] = cand })
+				if runtime_write() then
+					validate_runtime_table({ [name] = cand })
+				else
+					local checked = { [name] = deepcopy(cand) }
+					check_options(checked)
+					local validated_leaf
+					if type(checked[name]) == "table" then
+						validated_leaf = key_get(checked[name], p)
+					end
+					if v ~= nil and validated_leaf == nil then
+						return
+					end
+					if type(v) == "table" and type(validated_leaf) == "table" then
+						sanitized = validated_leaf
+					end
+					if name == "ui" then
+						local ok_ui = pcall(validate_ui_config, cand)
+						if not ok_ui then
+							validate_ui_config(cand)
+						end
+					end
+				end
 			end
 			if runtime_write() then
 				remember_base(name)
@@ -1197,12 +1243,25 @@ option_proxy = function(name, path)
 				end
 				t = t[seg]
 			end
-			t[k] = v
+			t[k] = sanitized
 			local key = name
 			for _, seg in ipairs(path) do
 				key = key .. "." .. tostring(seg)
 			end
-			record(key .. "." .. tostring(k), state.layer_runtime or nil, where())
+			local full_key = key .. "." .. tostring(k)
+			record(full_key, state.layer_runtime or nil, where())
+			bump_write_seq(full_key)
+			bump_write_seq(name)
+			if
+				name == "plugins"
+				and #path >= 1
+				and mare.options
+				and mare.options.plugins
+				and type(mare.options.plugins.default) == "table"
+				and mare.options.plugins.default[path[1]] ~= nil
+			then
+				bump_write_seq("plugins." .. tostring(path[1]))
+			end
 			if state.option_changed then
 				state.option_changed(name, C[name])
 			end
@@ -1238,21 +1297,27 @@ mare.o = setmetatable({}, {
 	end,
 	__newindex = function(_, name, value)
 		guard_option_write()
+		local sanitized = value
 		if not runtime_write() then
-			local t = { [name] = value }
+			local t = { [name] = deepcopy(value) }
 			check_options(t)
 			if value ~= nil and t[name] == nil then
 				return -- invalid: reported, the default stays
 			end
+			sanitized = t[name]
 		else
 			-- a runtime write commits only a valid candidate; the old value stays otherwise
 			validate_runtime_table({ [name] = value })
 			remember_base(name)
 		end
-		C[name] = value
+		C[name] = sanitized
 		record(name, state.layer_runtime or nil, where())
+		bump_write_seq(name)
+		if name == "plugins" then
+			bump_manager_write_seqs()
+		end
 		if state.option_changed then
-			state.option_changed(name, value)
+			state.option_changed(name, sanitized)
 		end
 	end,
 })

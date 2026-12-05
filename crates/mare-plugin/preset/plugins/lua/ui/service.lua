@@ -5,21 +5,48 @@ return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 
 	local widgets = {} -- id -> def
+	local slot_limits = {} -- slot -> integer|nil (from ui/layout-changed)
 
 	local service = {}
+	local run_handlers
 
 	--- rows currently available to the widget area (re-evaluated on every draw / resize)
-	local function widget_max_height()
+	local function widget_max_height(slot)
 		local h = U.height()
-		return math.max(1, math.floor(h * cfg.widget_area_ratio) - cfg.widget_reserved_rows)
+		local limit = math.max(1, math.floor(h * cfg.widget_area_ratio) - cfg.widget_reserved_rows)
+		local slot_max = slot_limits[slot]
+		if slot_max == nil then
+			local layout = mare.o and mare.o.ui and mare.o.ui.layout
+			local reg = type(layout) == "table" and type(layout.regions) == "table" and layout.regions[slot] or nil
+			slot_max = type(reg) == "table" and tonumber(reg.max_height) or nil
+		end
+		if slot_max and slot_max > 0 then
+			limit = math.min(limit, slot_max)
+		end
+		return limit
 	end
+
+	ctx:on("ui/layout-changed", function(ev)
+		local regs = type(ev) == "table" and type(ev.regions) == "table" and ev.regions or nil
+		if regs then
+			for slot, reg in pairs(regs) do
+				local mh = type(reg) == "table" and tonumber(reg.max_height) or nil
+				slot_limits[slot] = (mh and mh > 0) and mh or nil
+			end
+			for _, def in pairs(widgets) do
+				if type(def.draw) == "function" then
+					def.draw()
+				end
+			end
+		end
+	end)
 
 	--- widget(id, {slot="above-editor"|"below-editor", order=,
 	---              render=function(width, max_height) -> node})
 	function service.widget(_, caller, id, def)
 		widgets[id] = def
 		def.draw = function()
-			local ok, node = pcall(def.render, U.width(), widget_max_height())
+			local ok, node = pcall(def.render, U.width(), widget_max_height(def.slot))
 			if ok then
 				U.set_widget(id, def.slot, node, def.order)
 			else
@@ -164,6 +191,7 @@ return function(D)
 		if not ok then
 			lib.fail("invalid_arguments", tostring(handle))
 		end
+		---@cast handle mare.KeymapHandle
 		local norm_key = handle.key or norm
 		ctx.bus:emit("ui/keymap-changed", {
 			context = context,
@@ -213,37 +241,103 @@ return function(D)
 		return res.value
 	end
 
+	D.handling_send_editor = D.handling_send_editor or setmetatable({}, { __mode = "k" })
+
 	local function submit_editor_internal(text, opts, allow_empty_from_keymap)
 		local lib = require("mare_lib")
 		opts = type(opts) == "table" and opts or {}
-		local mode = opts.mode or "prompt"
-		if mode ~= "prompt" and mode ~= "steer" and mode ~= "follow_up" then
-			lib.fail("invalid_arguments", ("unknown editor submit mode `%s`"):format(tostring(mode)))
+		local explicit_mode = opts.mode
+		if
+			explicit_mode ~= nil
+			and explicit_mode ~= "prompt"
+			and explicit_mode ~= "steer"
+			and explicit_mode ~= "follow_up"
+		then
+			lib.fail("invalid_arguments", ("unknown editor submit mode `%s`"):format(tostring(explicit_mode)))
 		end
 		if U.frontend and U.frontend.send_editor then
-			local raw = U.frontend.send_editor(text, mode, opts.attachments, allow_empty_from_keymap == true)
+			local raw = U.frontend.send_editor(text, explicit_mode, opts.attachments, allow_empty_from_keymap == true)
 			return unwrap_shell(lib, raw, allow_empty_from_keymap == true)
 		end
+		local mode = explicit_mode or "prompt"
 		local ed = type(U.get_editor) == "function" and U.get_editor() or ""
+		local live_atts, live_markers
+		if type(text) ~= "string" and type(U.editor_state) == "function" then
+			local st = U.editor_state()
+			if type(st) == "table" and st.text == ed then
+				live_atts = type(st.images) == "table" and st.images or nil
+				live_markers = type(st.image_markers) == "table" and #st.image_markers > 0 and st.image_markers or nil
+			end
+		end
 		local submitted = type(text) == "string" and text or ed
-		local atts = type(opts.attachments) == "table" and opts.attachments or {}
+		local atts = type(opts.attachments) == "table" and opts.attachments or live_atts or {}
+		local markers = type(opts.attachments) ~= "table" and live_markers or nil
 		if not submitted:match("%S") and #atts == 0 then
 			if allow_empty_from_keymap then
 				return { revision = 0, handled = false }, "editor buffer is empty"
 			end
 			lib.fail("invalid_arguments", "submitted editor text must not be empty")
 		end
+		local consumed_draft = false
 		if type(text) ~= "string" and type(U.set_editor) == "function" then
 			U.set_editor("")
+			consumed_draft = true
 		end
-		local ev = { text = submitted, mode = mode, handled = false }
-		ctx.bus:emit("input/submit", ev)
+		local function restore_local_draft()
+			if consumed_draft and mare.mode ~= "rpc" and type(U.set_editor) == "function" then
+				U.set_editor(submitted, {
+					prepend = true,
+					images = #atts > 0 and atts or nil,
+					image_markers = markers,
+				})
+			end
+		end
+		local ev = {
+			text = submitted,
+			mode = explicit_mode,
+			images = #atts > 0 and atts or nil,
+			image_markers = markers,
+			draft_consumed = consumed_draft,
+			handled = false,
+		}
+		D.handling_send_editor[ev] = true
+		local emit_completed = false
+		local _send_guard <close> = lib.guard(function()
+			D.handling_send_editor[ev] = nil
+			if not emit_completed and not ev.handled then
+				restore_local_draft()
+			end
+		end)
+		local emit_ok, emit_err = pcall(ctx.bus.emit, ctx.bus, "input/submit", ev)
+		emit_completed = true
+		D.handling_send_editor[ev] = nil
+		if not emit_ok then
+			restore_local_draft()
+			error(emit_err)
+		end
 		local handled = ev.handled == true
 		local res
-		if not handled then
+		if handled then
+			res = ev.result
+		else
 			local ag = ctx:get("agent")
-			if ag and ag[mode] then
-				res = ag[mode](ag, submitted, { source = "rpc", attachments = #atts > 0 and atts or nil })
+			local service_method = (mode == "follow_up") and "prompt" or mode
+			local send_opts = {
+				source = (mare.mode == "rpc" and "rpc") or (not consumed_draft and "ui") or nil,
+				images = #atts > 0 and atts or nil,
+				image_markers = markers,
+				when_busy = (mode == "follow_up") and "queue" or nil,
+			}
+			if ag and ag[service_method] then
+				local ok, out = pcall(ag[service_method], ag, submitted, send_opts)
+				if not ok then
+					restore_local_draft()
+					error(out)
+				end
+				res = out
+				if type(res) == "table" and res.error then
+					restore_local_draft()
+				end
 			end
 		end
 		return { revision = 0, handled = handled, result = type(res) == "table" and res or nil }
@@ -255,9 +349,22 @@ return function(D)
 		local target_ctx = context or "editor"
 		local function run_core(act)
 			if act == "interrupt" then
-				local ag = ctx:get("agent")
-				if ag and ag.abort then
-					pcall(ag.abort, ag)
+				local sh = U.frontend
+				local ed_empty = (sh and sh.editor_is_empty and sh.editor_is_empty())
+					or (not sh and type(U.editor_state) == "function" and U.editor_state().empty)
+					or false
+				local handled
+				if sh and sh.interrupt then
+					handled = sh.interrupt(ed_empty) == true
+				else
+					local ev = { editor_empty = ed_empty, handled = false }
+					handled = run_handlers("interrupt", ev)
+				end
+				if not handled then
+					local ag = ctx:get("agent")
+					if ag and ag.abort then
+						pcall(ag.abort, ag)
+					end
 				end
 				return true, nil
 			elseif act == "editor.submit" then
@@ -384,6 +491,47 @@ return function(D)
 		lib.fail("unavailable", "external editor control is only available on an RPC host")
 	end
 
+	--- claim_draft(draft_id) -> { claimed: boolean }
+	function service.claim_draft(_, _, draft_id)
+		local lib = require("mare_lib")
+		if type(draft_id) ~= "string" or draft_id == "" then
+			lib.fail("invalid_arguments", "draft id must be a non-empty string")
+		end
+		local claimed = false
+		if U.frontend and U.frontend.claim_draft then
+			local raw = U.frontend.claim_draft(draft_id)
+			if type(raw) == "table" then
+				local val = unwrap_shell(lib, raw, false)
+				claimed = type(val) == "table" and val.claimed == true
+			else
+				claimed = raw == true
+			end
+		end
+		return { claimed = claimed }
+	end
+
+	--- settle_draft(draft_id, action) -> { settled: boolean }
+	function service.settle_draft(_, _, draft_id, action)
+		local lib = require("mare_lib")
+		if type(draft_id) ~= "string" or draft_id == "" then
+			lib.fail("invalid_arguments", "draft id must be a non-empty string")
+		end
+		if action ~= "restore" and action ~= "discard" then
+			lib.fail("invalid_arguments", "draft settle action must be `restore` or `discard`")
+		end
+		local settled = false
+		if U.frontend and U.frontend.settle_draft then
+			local raw = U.frontend.settle_draft(draft_id, action)
+			if type(raw) == "table" then
+				local val = unwrap_shell(lib, raw, false)
+				settled = type(val) == "table" and val.settled == true
+			else
+				settled = raw == true
+			end
+		end
+		return { settled = settled }
+	end
+
 	--- get_select_preview(select_id, index, tab?) -> { preview? }
 	function service.get_select_preview(_, caller, select_id, index, tab)
 		local lib = require("mare_lib")
@@ -409,16 +557,19 @@ return function(D)
 
 	--- action(name, fn, opts) — a plugin-scoped named action (mare.keymap.action), gone when
 	--- the plugin is disposed; any default `opts.keys` bound by the plugin are removed with it.
+	---@param opts? {desc?: string, contexts?: mare.KeyContext[], priority?: number, keys?: table<mare.KeyContext, string|{key: string, when?: string|string[], priority?: number}|(string|{key: string, when?: string|string[], priority?: number}|{[1]: string, [2]?: string|string[]})[]>}
 	function service.action(_, caller, name, fn, opts)
 		local lib = require("mare_lib")
 		local owner, layer = caller_source(lib, caller)
-		local act_opts = {}
-		if type(opts) == "table" then
-			act_opts = table.copy(opts)
-		end
-		act_opts.owner = owner
-		act_opts.layer = layer
-		local h = mare.keymap.action(name, fn, act_opts)
+		local o = type(opts) == "table" and opts or {}
+		local h = mare.keymap.action(name, fn, {
+			desc = o.desc,
+			contexts = o.contexts,
+			priority = o.priority,
+			owner = owner,
+			layer = layer,
+			keys = o.keys,
+		})
 		caller:effect(function()
 			return h.remove
 		end, "ui action " .. tostring(name))
@@ -427,6 +578,7 @@ return function(D)
 
 	--- context(name, opts) — a plugin-scoped keymap subcontext (mare.keymap.context), gone
 	--- along with its descendants and bindings when the plugin is disposed
+	---@param opts {parent: mare.KeyContext, swallow_printable?: boolean, active?: boolean}
 	function service.context(_, caller, name, opts)
 		local h = mare.keymap.context(name, opts)
 		caller:effect(function()
@@ -546,7 +698,9 @@ return function(D)
 		"editor_config",
 		"transcript",
 		"transcript_title",
+		"transcript_id",
 		"transcript_close",
+		"transcript_clear_draft",
 		"flag",
 		"set_queued",
 		"set_queue_mode",
@@ -580,16 +734,12 @@ return function(D)
 			if
 				not sess
 				or not require("mare_lib").callable(sess.add_record)
-				or not require("mare_lib").callable(sess.info)
+				or not require("mare_lib").callable(sess.identity)
 			then
 				return nil, "ui.card: session service unavailable for persistent card"
 			end
-			local owner = sess:info()
-			if
-				type(owner) ~= "table"
-				or type(owner.session_id) ~= "string"
-				or type(owner.session_epoch) ~= "string"
-			then
+			local owner = sess:identity()
+			if type(owner) ~= "string" or owner == "" then
 				return nil, "ui.card: active session owner unavailable"
 			end
 			if after_entry_id == nil and sess.leaf then
@@ -605,18 +755,13 @@ return function(D)
 			}, {
 				persist = true,
 				sync = true,
-				session_id = owner.session_id,
-				session_epoch = owner.session_epoch,
+				owner = owner,
 			})
 			if not ok then
 				return nil, (type(err) == "table" and err.message) or err or "ui.card: failed to persist card"
 			end
-			local after = sess:info()
-			if
-				type(after) ~= "table"
-				or after.session_id ~= owner.session_id
-				or after.session_epoch ~= owner.session_epoch
-			then
+			local after = sess:identity()
+			if after ~= owner then
 				return nil, "ui.card: session owner changed before card publication"
 			end
 		end
@@ -657,7 +802,7 @@ return function(D)
 		return remove
 	end
 	--- whether the registered handlers of `kind` handled `ev` (a failing handler is logged and skipped)
-	local function run_handlers(kind, ev)
+	run_handlers = function(kind, ev)
 		local traverse = kind == "interrupt" and chains[kind].all or chains[kind].first
 		return traverse(function(h)
 			local ok, result = pcall(h.fn, ev)

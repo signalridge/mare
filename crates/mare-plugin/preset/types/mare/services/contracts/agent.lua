@@ -53,6 +53,7 @@ local queue_item = object({
 		description = "Optional ordered content blocks with image bytes stripped (preserved on cancel).",
 	},
 	images = { type = "array", items = queue_image, description = "Queued image attachments." },
+	client_id = { type = "string", description = "Optional client-assigned correlation ID preserved from submission." },
 	input_context = { description = "Opaque caller-supplied JSON metadata preserved with the queued input." },
 }, { "input_id", "lane", "text", "images" })
 
@@ -175,6 +176,7 @@ return {
 					input = content_input,
 					expected_turn_id = string,
 					request_id = string,
+					client_id = string,
 					source = string,
 				}, { "input" }),
 				lua = {
@@ -189,6 +191,7 @@ return {
 				order = { "input", "..." },
 				result = object({
 					input_id = string,
+					client_id = string,
 					duplicate = boolean,
 				}, { "input_id" }),
 				errors = { "no_active_turn", "turn_mismatch" },
@@ -478,7 +481,7 @@ return {
 			notify = {
 				doc = "Queue a notification message for the model (joins the next step while busy, or wakes a new turn when `wake = true`).",
 				lua_unchecked = true,
-				params = object({ text = string, wake = boolean }, { "text" }),
+				params = object({ text = string, wake = boolean, display = boolean }, { "text" }),
 				order = { "text", "..." },
 				result = object({}),
 			},
@@ -615,11 +618,12 @@ return {
 				}, { "owner" }, true),
 				order = { "owner", "..." },
 				result = object({
-					status = { type = "string", enum = { "started", "stale", "busy", "empty", "rejected" } },
+					status = { type = "string", enum = { "started", "empty" } },
 					turn_id = string,
 					input_id = string,
 					error = string,
 				}, { "status" }, true),
+				errors = { "rejected" },
 			},
 		},
 		events = {
@@ -727,6 +731,7 @@ return {
 				doc = "Policy admission gate checked before accepting direct or queued input into a turn.",
 				mode = "policy",
 				expose = "lua",
+				projection = { token_fields = { "cancel" } },
 				data = object({
 					input_id = { type = "string", description = "Stable input identifier." },
 					attempt_id = { type = "string", description = "Unique attempt identifier for this admission vote." },
@@ -757,6 +762,7 @@ return {
 				mode = "bail",
 				expose = "process",
 				scope = "turn",
+				projection = { token_fields = { "cancel" } },
 				data = object({
 					message = { type = "object", additionalProperties = true },
 					turn = integer,

@@ -1,7 +1,7 @@
 //! The `context` plugin's inputs: skills per the Agent Skills spec with a real
-//! YAML parser and lenient validation (pi skills.ts:310-330), prompt templates sharing that
-//! parser, AGENTS.md budget / BOM / blank / duplicate / read-error handling (Codex
-//! agents_md_tests.rs, reference implementation), and `@file` references (file-ref).
+//! YAML parser and lenient validation, prompt templates sharing that
+//! parser, AGENTS.md budget / BOM / blank / duplicate / read-error handling,
+//! and `@file` references (file-ref).
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -199,7 +199,7 @@ mare.plugin("onboarding", {{ plugins = false }})
     assert!(reordered_prompt.contains("later duplicate skill") && !reordered_prompt.contains("cached first skill"));
 }
 
-/// reference implementation: additions, edits, and
+/// Skill additions, edits, and
 /// deletions invalidate the observed catalog. Also exercise disk-cache corruption across hosts.
 #[tokio::test]
 async fn skills_cache_tracks_changes_on_the_first_request_and_recovers_corruption() {
@@ -314,7 +314,7 @@ async fn skills_cache_tracks_changes_on_the_first_request_and_recovers_corruptio
     .await;
 }
 
-/// reference implementation: incomplete scans remain uncached and retry.
+/// Incomplete scans remain uncached and retry.
 #[cfg(unix)]
 #[tokio::test]
 async fn skills_unreadable_file_is_not_cached_and_recovers() {
@@ -1011,7 +1011,7 @@ async fn prompt_templates_read_yaml_frontmatter_and_show_the_argument_hint() {
     .await
 }
 
-/// Codex agents_md_tests.rs / reference implementation: the budget keeps the file nearest the cwd
+/// The AGENTS.md budget keeps the file nearest the cwd
 /// and cuts the farthest without splitting a character; BOMs go; blank files are skipped (the
 /// next name is used); one file reached twice (symlink or same content) counts once; an
 /// unreadable file falls back to the next name; invalid UTF-8 is replaced; a 0 budget is off.
@@ -1786,4 +1786,418 @@ async fn skills_only_project_uses_git_project_boundary_ignoring_custom_root_mark
         );
     })
     .await
+}
+
+#[tokio::test]
+async fn repro_322_unresolved_bare_mention_keeps_prompt_clean() {
+    local(async {
+        let env = TestEnv::new().await;
+        write(&env.cwd.join("real.txt"), "REAL-CONTENT");
+        write(&env.cwd.join("Makefile"), "all:\n\techo hi\n");
+        let h = env.host().builtins(&["file-ref"]).faux(json!([{ "text": "ok" }])).no_session().build().await;
+        expose(&h);
+        h.prompt(
+            "ping @here and @alice and @samebare then @\"samebare\" about @real.txt @Makefile @missing.txt @./relmissing and @sub/missing",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        let msgs: String = eval(&h, "return mare.json.encode(A:list_messages().data[1].content)").await;
+        assert!(!msgs.contains("[@here not attached"), "unresolved bare @here leaked attachment error: {msgs}");
+        assert!(!msgs.contains("[@alice not attached"), "unresolved bare @alice leaked attachment error: {msgs}");
+        assert!(msgs.contains("[@samebare not attached: no such file"), "explicit @\"samebare\" after bare @samebare must still warn: {msgs}");
+        assert!(msgs.contains(r#"<file path=\"real.txt\">\nREAL-CONTENT"#), "real file missing: {msgs}");
+        assert!(msgs.contains(r#"<file path=\"Makefile\">\nall:"#), "existing bare file must still attach: {msgs}");
+        assert!(
+            msgs.contains("[@missing.txt not attached: no such file"),
+            "explicit missing ref must still warn: {msgs}"
+        );
+        assert!(
+            msgs.contains("[@./relmissing not attached: no such file"),
+            "explicit dot-relative ref must still warn: {msgs}"
+        );
+        assert!(
+            msgs.contains("[@sub/missing not attached: no such file"),
+            "explicit slash ref must still warn: {msgs}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_266_skills_prompt_reflects_turn_tool_availability() {
+    local(async {
+        let env = TestEnv::new().await;
+        let root = env.home.path().join("skills");
+        write(&root.join("alpha/SKILL.md"), "---\nname: alpha\ndescription: alpha skill\n---\nbody\n");
+
+        // 1. `read` excluded (`tools_enabled = ["bash"]`): prompt must guide using `bash`, never `read`.
+        let cfg_bash = json!({
+            "tools_enabled": ["bash"],
+            "plugins": { "context": { "skill_dirs": [root] } }
+        });
+        let h_bash = context_host(&env, cfg_bash).await;
+        let prompt_bash: String = eval(
+            &h_bash,
+            r#"
+            local T = C.cordis:get("tools")
+            local M = C.cordis:get("llm"):current()
+            for _, d in ipairs(T:definitions(M)) do
+                assert(d.name ~= "read", "read must not be in tools:definitions()")
+            end
+            return X:system_prompt(M)
+            "#,
+        )
+        .await;
+        h_bash.shutdown().await;
+        assert!(
+            !prompt_bash.contains("Use the read tool to load a skill's file"),
+            "skills prompt must not instruct using disabled `read` tool:\n{prompt_bash}"
+        );
+        assert!(
+            prompt_bash.contains("Use bash to load a skill's file when the task matches its description."),
+            "skills prompt should fall back to `bash` when `read` is excluded:\n{prompt_bash}"
+        );
+        assert!(prompt_bash.contains("<available_skills>"), "{prompt_bash}");
+
+        // 2. Neither `read` nor `bash` enabled (`tools_enabled = []`): generic instruction.
+        let cfg_none = json!({
+            "tools_enabled": [],
+            "plugins": { "context": { "skill_dirs": [root] } }
+        });
+        let h_none = context_host(&env, cfg_none).await;
+        let prompt_none: String = eval(&h_none, "return X:system_prompt(C.cordis:get('llm'):current())").await;
+        h_none.shutdown().await;
+        assert!(
+            !prompt_none.contains("Use the read tool") && !prompt_none.contains("Use bash"),
+            "skills prompt must omit unavailable tool names when neither read nor bash is enabled:\n{prompt_none}"
+        );
+        assert!(
+            prompt_none.contains("Load a skill's file when the task matches its description."),
+            "skills prompt should use tool-agnostic loading instruction:\n{prompt_none}"
+        );
+
+        // 3. Real model requests: per-turn `tools` restriction, session `llm:constrain_tools`,
+        //    and default turn restore, verifying both transmitted `req.system` and `req.tools`
+        //    (and that `constrain_tools` runs strictly once per request).
+        let capture_path = env.home.path().join("repro-266-requests.json");
+        let plugins_dir = env.home.path().join("config/plugins");
+        let provider_plugin_dir = plugins_dir.join("record-266");
+        std::fs::create_dir_all(&provider_plugin_dir).unwrap();
+        std::fs::write(
+            provider_plugin_dir.join("init.lua"),
+            format!(
+                r#"local recorded = {{}}
+return {{
+    name = "record-266",
+    inject = {{ "llm" }},
+    apply = function(ctx)
+        ctx.llm:register_provider({{
+            provider = "rec266",
+            no_key = true,
+            models = {{ {{ model_id = "echo", name = "Rec Echo" }} }},
+            stream = function(req)
+                local names = {{}}
+                for _, t in ipairs(req.tools or {{}}) do
+                    names[#names + 1] = t.name
+                end
+                recorded[#recorded + 1] = {{ system = req.system, tools = names }}
+                mare.fs.write({capture_path:?}, mare.json.encode(recorded))
+                return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "ok" }} }} }}
+            end,
+        }})
+    end,
+}}"#
+            ),
+        )
+        .unwrap();
+
+        let h_req = env
+            .host()
+            .builtins(&["file-ref"])
+            .faux(json!([]))
+            .config(json!({
+                "plugins": { "context": { "skill_dirs": [root] } }
+            }))
+            .no_session()
+            .user_plugins()
+            .build()
+            .await;
+        expose(&h_req);
+        wait_until(15, "record-266 provider ready", || {
+            let h = h_req.clone();
+            async move {
+                eval::<bool>(
+                    &h,
+                    r#"
+                    for _, p in ipairs(C.cordis:get("llm"):providers()) do
+                        if p.name == "rec266" then return true end
+                    end
+                    return false
+                    "#,
+                )
+                .await
+            }
+        })
+        .await;
+
+        let (constrain_calls, build_calls, constrain_calls_5): (i64, i64, i64) = eval(
+            &h_req,
+            r#"
+            local L = C.cordis:get("llm")
+            assert(L:set_model("rec266/echo", { save = false }))
+
+            -- Turn 1: per-turn override restricts tools to `bash` while global `read` stays enabled.
+            local r1 = A:wait(A:prompt("turn1", { tools = { "bash" } }).turn_id)
+            assert(r1 and r1.text == "ok", mare.json.encode(r1))
+
+            -- Turn 2: per-turn override disables all tools.
+            local r2 = A:wait(A:prompt("turn2", { tools = {} }).turn_id)
+            assert(r2 and r2.text == "ok", mare.json.encode(r2))
+
+            -- Turn 3: default tools (global `read` enabled again).
+            local r3 = A:wait(A:prompt("turn3").turn_id)
+            assert(r3 and r3.text == "ok", mare.json.encode(r3))
+
+            -- Turn 4: session-level `llm:constrain_tools` excludes `read`, keeping `bash` only.
+            local calls = 0
+            local off = L:constrain_tools(function()
+                calls = calls + 1
+                return { "bash" }
+            end)
+            local r4 = A:wait(A:prompt("turn4").turn_id)
+            off()
+            assert(r4 and r4.text == "ok", mare.json.encode(r4))
+
+            -- Turn 5: `request/build` appends custom instructions while `llm:constrain_tools` narrows to `bash`.
+            local builds, c5 = 0, 0
+            local off_build = C.cordis:on("request/build", function(req, next)
+                builds = builds + 1
+                req.system = req.system .. "\nextra instructions"
+                return next()
+            end)
+            local off5 = L:constrain_tools(function()
+                c5 = c5 + 1
+                return { "bash" }
+            end)
+            local r5 = A:wait(A:prompt("turn5").turn_id)
+            off5()
+            off_build()
+            assert(r5 and r5.text == "ok", mare.json.encode(r5))
+            return calls, builds, c5
+            "#,
+        )
+        .await;
+        h_req.shutdown().await;
+
+        assert_eq!(constrain_calls, 1, "llm:constrain_tools callback must run strictly once per request");
+        assert_eq!(build_calls, 1, "request/build hook must run strictly once per request");
+        assert_eq!(constrain_calls_5, 1, "llm:constrain_tools callback must run strictly once on turn 5");
+        let captured: Value = serde_json::from_str(&std::fs::read_to_string(&capture_path).unwrap()).unwrap();
+        let reqs = captured.as_array().expect("recorded requests array");
+        assert_eq!(reqs.len(), 5, "expected 5 recorded provider requests: {captured}");
+
+        let tool_names_at = |idx: usize| -> Vec<String> {
+            match &reqs[idx]["tools"] {
+                Value::Array(arr) => arr.iter().map(|v| v.as_str().unwrap().to_string()).collect(),
+                Value::Object(map) if map.is_empty() => Vec::new(),
+                other => panic!("unexpected reqs[{idx}].tools: {other}"),
+            }
+        };
+        let sys_at = |idx: usize| -> &str { reqs[idx]["system"].as_str().unwrap() };
+
+        // Turn 1: per-turn `tools = ["bash"]`
+        assert_eq!(tool_names_at(0), vec!["bash".to_string()]);
+        assert!(!sys_at(0).contains("Use the read tool to load a skill's file"), "{}", sys_at(0));
+        assert!(
+            sys_at(0).contains("Use bash to load a skill's file when the task matches its description."),
+            "{}",
+            sys_at(0)
+        );
+
+        // Turn 2: per-turn `tools = []`
+        assert!(tool_names_at(1).is_empty(), "{:?}", tool_names_at(1));
+        assert!(
+            !sys_at(1).contains("Use the read tool to load a skill's file")
+                && !sys_at(1).contains("Use bash to load a skill's file"),
+            "{}",
+            sys_at(1)
+        );
+        assert!(sys_at(1).contains("Load a skill's file when the task matches its description."), "{}", sys_at(1));
+
+        // Turn 3: default turn restores `read`
+        assert!(tool_names_at(2).iter().any(|n| n == "read"), "{:?}", tool_names_at(2));
+        assert!(
+            sys_at(2).contains("Use the read tool to load a skill's file when the task matches its description."),
+            "{}",
+            sys_at(2)
+        );
+
+        // Turn 4: session `llm:constrain_tools` narrows to `bash`
+        assert_eq!(tool_names_at(3), vec!["bash".to_string()]);
+        assert!(!sys_at(3).contains("Use the read tool to load a skill's file"), "{}", sys_at(3));
+        assert!(
+            sys_at(3).contains("Use bash to load a skill's file when the task matches its description."),
+            "{}",
+            sys_at(3)
+        );
+
+        // Turn 5: `request/build` appends `\nextra instructions` while `llm:constrain_tools` narrows to `bash`
+        assert_eq!(tool_names_at(4), vec!["bash".to_string()]);
+        assert!(!sys_at(4).contains("Use the read tool to load a skill's file"), "{}", sys_at(4));
+        assert!(
+            sys_at(4).contains("Use bash to load a skill's file when the task matches its description."),
+            "{}",
+            sys_at(4)
+        );
+        assert!(
+            sys_at(4).ends_with("\nextra instructions"),
+            "transmitted system prompt must preserve request/build additions:\n{}",
+            sys_at(4)
+        );
+    })
+    .await;
+}
+
+/// #689: Prompt template expansion must be single-pass so placeholder tokens inside user
+/// arguments or default values stay literal instead of being recursively substituted.
+#[tokio::test]
+async fn prompt_template_expansion_preserves_literal_placeholder_syntax_in_arguments() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = context_host(&env, json!({})).await;
+        let (single, sliced, arg_all, with_default): (String, String, String, String) = eval(
+            &h,
+            r#"
+            local single = X:expand_template("first=$1 second=$2", '"$2" literal')
+            local sliced = X:expand_template("slice=${@:1:1} rest=${@:2}", '"$2" "$ARGUMENTS" tail')
+            local arg_all = X:expand_template("all=$ARGUMENTS", '"$1" "$@" "${@:1}"')
+            local with_default = X:expand_template("def=${1:-$2} next=$2", '"" real_two')
+            return single, sliced, arg_all, with_default
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert_eq!(single, "first=$2 second=literal");
+        assert_eq!(sliced, "slice=$2 rest=$ARGUMENTS tail");
+        assert_eq!(arg_all, "all=$1 $@ ${@:1}");
+        assert_eq!(with_default, "def=$2 next=real_two");
+    })
+    .await;
+}
+
+/// #697: Subdirectory instruction discovery must work when the workspace is a filesystem root
+/// or a resolved path alias (e.g., symlinked workspace root accessed via physical path),
+/// while still blocking symlink escapes outside the project root.
+#[tokio::test]
+async fn subdir_instructions_work_for_filesystem_roots_and_path_aliases() {
+    local(async {
+        let env = TestEnv::new().await;
+        let real_ws = env.work.path().join("real-ws");
+        let sub = real_ws.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("AGENTS.md"), "SUBDIR_ALIAS_RULE").unwrap();
+        std::fs::write(sub.join("note.txt"), "hello\n").unwrap();
+
+        let outside = env.work.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("AGENTS.md"), "OUTSIDE_SECRET_RULE").unwrap();
+        std::fs::write(outside.join("out.txt"), "outside\n").unwrap();
+
+        #[cfg(unix)]
+        let ws_path = {
+            let link_ws = env.work.path().join("link-ws");
+            std::os::unix::fs::symlink(&real_ws, &link_ws).unwrap();
+            std::os::unix::fs::symlink(&outside, real_ws.join("escape")).unwrap();
+            link_ws
+        };
+        #[cfg(not(unix))]
+        let ws_path = real_ws.clone();
+
+        let mut b = env.host().builtins(&["file-ref"]).faux(json!([])).no_session();
+        b.opts.cwd = ws_path.clone();
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "X", h.service_table("context").unwrap());
+
+        // 1. Reading via the physical alias (`real_ws/sub/note.txt`) when `mare.cwd` is `link_ws`
+        // must still discover `sub/AGENTS.md`.
+        let phys_note = dunce::canonicalize(sub.join("note.txt")).unwrap();
+        let (alias_content, escape_content, root_case_ok): (String, String, bool) = eval(
+            &h,
+            &format!(
+                r#"
+                local r1 = T:execute({{ id = "r1", name = "read", arguments = {{ path = {phys:?} }} }}, {{}})
+                assert(r1 and not r1.is_error)
+
+                local r_esc = T:execute({{ id = "r_esc", name = "read", arguments = {{ path = "escape/out.txt" }} }}, {{}})
+                local esc_txt = r_esc and tostring(r_esc.content) or ""
+
+                -- 2. Verify filesystem-root workspace (`mare.cwd == "/"`) path containment and walk.
+                local root_cwd = mare.os == "windows" and "C:\\" or "/"
+                local root_file = mare.os == "windows" and "C:\\sub\\note.txt" or "/sub/note.txt"
+                local orig_cwd = mare.cwd
+                local orig_resolve = mare.fs.resolve
+                local orig_resolve_path = mare.fs.resolve_path
+                local orig_read = mare.fs.read
+                local orig_stat = mare.fs.stat
+                local orig_realpath = mare.fs.realpath
+                local orig_exists = mare.fs.exists
+                mare.cwd = root_cwd
+                mare.fs.resolve = function(p) return p end
+                mare.fs.resolve_path = function(p)
+                    local norm = mare.os == "windows" and p:gsub("\\", "/") or p
+                    return {{ logical = norm, physical = norm, identity = "id:" .. norm }}
+                end
+                mare.fs.realpath = function(p) return p end
+                mare.fs.exists = function(p)
+                    return p == (mare.os == "windows" and "C:\\/sub/AGENTS.md" or "/sub/AGENTS.md")
+                        or p == "/sub/AGENTS.md"
+                        or p == "C:\\sub\\AGENTS.md"
+                end
+                mare.fs.stat = function(p)
+                    if p == "/sub/AGENTS.md" or p == "C:\\sub\\AGENTS.md" or p == "C:\\/sub/AGENTS.md" then
+                        return {{ kind = "file", size = 10, mtime = 1 }}
+                    end
+                    return nil
+                end
+                mare.fs.read = function(p)
+                    if p == "/sub/AGENTS.md" or p == "C:\\sub\\AGENTS.md" or p == "C:\\/sub/AGENTS.md" then
+                        return "ROOT_SUBDIR_RULE"
+                    end
+                    return nil
+                end
+                local root_res = C.cordis:get("bus"):waterfall("tool/after", {{
+                    result = {{ content = "file body" }},
+                    call = {{ id = "r_root", name = "read", arguments = {{ path = root_file }} }},
+                    operation = {{}},
+                }})
+                mare.cwd = orig_cwd
+                mare.fs.resolve = orig_resolve
+                mare.fs.resolve_path = orig_resolve_path
+                mare.fs.read = orig_read
+                mare.fs.stat = orig_stat
+                mare.fs.realpath = orig_realpath
+                mare.fs.exists = orig_exists
+                local root_txt = type(root_res.result.content) == "string" and root_res.result.content or ""
+                return tostring(r1.content), esc_txt, root_txt:find("ROOT_SUBDIR_RULE", 1, true) ~= nil
+                "#,
+                phys = phys_note.to_string_lossy().as_ref(),
+            ),
+        )
+        .await;
+        h.shutdown().await;
+        assert!(
+            alias_content.contains("SUBDIR_ALIAS_RULE"),
+            "reading via physical path alias must discover subdir AGENTS.md: {alias_content}"
+        );
+        assert!(
+            !escape_content.contains("OUTSIDE_SECRET_RULE"),
+            "symlink escaping workspace must not load external AGENTS.md: {escape_content}"
+        );
+        assert!(root_case_ok, "filesystem root workspace must discover /sub/AGENTS.md");
+    })
+    .await;
 }

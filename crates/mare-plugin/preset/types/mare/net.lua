@@ -11,8 +11,9 @@ local Response = {}
 ---@return string|nil
 function Response:read() end
 ---@async
----@return string
-function Response:text() end
+---@param opts? {max_bytes?: integer}
+---@return string text, boolean? truncated
+function Response:text(opts) end
 ---@async
 ---@return any
 function Response:json() end
@@ -24,6 +25,10 @@ function Response:next_event() end
 --- window. Call after `next_event()` returns real progress, not a keepalive/ping or an empty delta.
 --- In automatic mode, each dispatched SSE data event counts as progress without calling this method.
 function Response:mark_progress() end
+--- Return all values for header `name` (case-insensitive) in wire order.
+---@param name string
+---@return string[]
+function Response:header_values(name) end
 ---@async
 function Response:close() end
 
@@ -83,7 +88,7 @@ function UnixServer:close() end
 function mare.net.unix.listen(path, handler, opts) end
 
 -- Peer sessions: sessions serving RPC on <state>/peers/<pid>.sock register here.
----@class mare.PeerEntry
+---@class (exact) mare.PeerEntry
 ---@field name string "<cwd basename>-<short id>" unless `peer = { name = ... }`
 ---@field pid integer
 ---@field cwd string
@@ -137,7 +142,7 @@ mare.http = {}
 --- event's lines together, exceed this many bytes (default 16 MiB each). `redirect`:
 --- `"follow"` (default), `"manual"` (return 3xx without following), or `"same-origin"`.
 --- `max_redirects`: maximum redirects allowed (default 10).
----@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, first_event_timeout_ms?: number, manual_progress?: boolean, progress_idle_cap_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number, redirect?: "follow"|"manual"|"same-origin", max_redirects?: integer}
+---@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, first_event_timeout_ms?: number, manual_progress?: boolean, progress_idle_cap_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number, redirect?: "follow"|"manual"|"same-origin", max_redirects?: integer, block_private?: boolean}
 ---@return mare.Response
 function mare.http.request(opts) end
 --- `retry-after-ms`, or `Retry-After` in seconds or as an HTTP date, in milliseconds.
@@ -158,13 +163,13 @@ function mare.http.url_encode(s) end
 ---@return string
 function mare.http.build_url(base, query) end
 
----@class mare.PeerClientError
+---@class (exact) mare.PeerClientError
 ---@field code string invalid_target, ambiguous_target, self, target_changed, stale, permission_denied, unavailable, protocol_error, capacity, cancelled, timeout, closed, invalid_message, remote_error, or outcome_unknown
 ---@field message string
----@class mare.PeerWaitOptions
+---@class (exact) mare.PeerWaitOptions
 ---@field timeout_ms? integer|false Default 5000; false disables the response/wait deadline; maximum 3600000. Connect/write transport stays bounded to 5000 when false.
 ---@field cancel? mare.Token Cancels only this local wait; accepted messages cannot be retracted.
----@class mare.PeerMessageReceipt
+---@class (exact) mare.PeerMessageReceipt
 ---@field message_id string Peer message identity.
 ---@field status "held"|"handled"|"delivered"|"rejected"
 ---@field reason? string Receiving decision/admission failure, not permission evidence.
@@ -216,19 +221,26 @@ function mare.peers.connect(target, opts) end
 local WebSocket = {}
 ---@async
 ---@param text string
-function WebSocket:send(text) end
+---@param opts? {timeout_ms?: number, cancel?: mare.Token}
+function WebSocket:send(text, opts) end
+--- Receive the next text frame; unexpected binary frames close the connection and raise `malformed_response:`.
 ---@async
 ---@param opts? {idle_ms?: number, cancel?: mare.Token}
 ---@return string|nil text, string|nil reason
 function WebSocket:recv(opts) end
 ---@async
-function WebSocket:close() end
+---@param opts? {timeout_ms?: number, cancel?: mare.Token}
+---@return boolean alive, string|nil reason
+function WebSocket:ping(opts) end
+---@async
+---@param opts? {timeout_ms?: number}
+function WebSocket:close(opts) end
 ---@async
 ---@return boolean
 function WebSocket:is_closed() end
 
 ---@async
----@param opts {url: string, headers?: table<string,string>, timeout_ms?: number}
+---@param opts {url: string, headers?: table<string,string>, timeout_ms?: number, cancel?: mare.Token}
 ---@return mare.WebSocket
 function mare.http.websocket(opts) end
 
@@ -272,13 +284,13 @@ function HttpRequest:json() end
 ---@return mare.ServerWs|nil ws, string|nil err
 function HttpRequest:upgrade() end
 
----@class mare.SseEvent
+---@class (exact) mare.SseEvent
 ---@field data? string
 ---@field event? string
 ---@field id? string
 ---@field retry? integer
 
----@class mare.HttpResponse
+---@class (exact) mare.HttpResponse
 ---@field status? integer
 ---@field headers? table<string, string>
 ---@field body? string | (async fun(): string|mare.SseEvent|nil)

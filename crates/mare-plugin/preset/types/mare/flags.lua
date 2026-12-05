@@ -1,12 +1,12 @@
 ---@meta
 -- LuaLS definitions: CLI extension flags (entry: types/mare.lua)
 
----@class mare.FlagOpts
+---@class (exact) mare.FlagOpts
 ---@field type "boolean"|"string"
 ---@field description? string
 ---@field default? boolean|string
 
----@class mare.FlagInfo
+---@class (exact) mare.FlagInfo
 ---@field name string
 ---@field type "boolean"|"string"
 ---@field description? string

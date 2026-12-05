@@ -533,8 +533,8 @@ async fn resumed_session_preset_is_capped_by_untrusted_project_ceiling() {
     .await
 }
 
-/// Codex `tui/src/app/tests/session_lifecycle_requests.rs:6057-6064`: a trust downgrade must
-/// notify the user and remain enforced across subsequent session lifecycle operations.
+/// A trust downgrade must notify the user and remain enforced across subsequent session
+/// lifecycle operations.
 #[tokio::test]
 async fn quiet_ro_trust_downgrade_survives_fork_and_reload() {
     local(async {
@@ -585,15 +585,13 @@ async fn quiet_ro_trust_downgrade_survives_fork_and_reload() {
 
         let (reload_tx, reload_rx) = tokio::sync::oneshot::channel();
         let reload_tx = std::rc::Rc::new(std::cell::RefCell::new(Some(reload_tx)));
-        let on_reload = h
-            .lua()
-            .create_function(move |_, _: mlua::Table| {
-                if let Some(tx) = reload_tx.borrow_mut().take() {
-                    let _ = tx.send(());
-                }
-                Ok(())
-            })
-            .unwrap();
+        let on_reload = mare_shared::lua::reg::test_sync_fn(h.lua(), move |_, _: mlua::Table| {
+            if let Some(tx) = reload_tx.borrow_mut().take() {
+                let _ = tx.send(());
+            }
+            Ok(())
+        })
+        .unwrap();
         let (ctx, owner) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
         h.kernel.host_on(&ctx, owner, "reload/completed", on_reload, mare_kernel::HostOn::default()).unwrap();
         exec(&h, r#"N = {}; C.cordis:get("commands"):run("/reload")"#).await;
@@ -662,7 +660,7 @@ async fn unrecognized_preset_or_untrusted_preset_errors_in_safe_state() {
 
 /// An invalid permission configuration keeps the safe state when a session saved with
 /// `full-access` is resumed at startup or loaded at runtime: the saved preset must not reopen
-/// tool execution (CFG-SEC terra sec-0210 #1).
+/// tool execution (CFG-SEC).
 #[tokio::test]
 async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
     local(async {
@@ -717,9 +715,8 @@ async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
     .await
 }
 
-/// An untrusted project's `.mare/init.lua` cannot widen permissions (permissions corpus;
-/// Codex core/src/exec_policy_tests.rs:569 ignores_rules_from_untrusted_project_layers, :2422;
-/// core/tests/suite/worktree_trust.rs:20): its full-access preset, its allow rule for `curl` and
+/// An untrusted project's `.mare/init.lua` cannot widen permissions (ignores rules from
+/// untrusted project layers): its full-access preset, its allow rule for `curl` and
 /// its approval policy `never` take no effect until the project is trusted (positive control:
 /// the same file in a trusted project does take effect).
 #[tokio::test]
@@ -770,8 +767,8 @@ async fn an_untrusted_project_init_lua_cannot_widen_permissions() {
 
 /// A targeted reload of `permissions` keeps the preset the session recorded. Its restore runs in
 /// `apply` before the session follower is filled; it reads the active session, and applies the
-/// sandbox through that same instance, instead of falling back to the configured preset (reference implementation
-/// sandbox-policy policy.spec.ts:115: a session's own read-only wins over the default). The
+/// sandbox through that same instance, instead of falling back to the configured preset (a
+/// session's own read-only wins over the default). The
 /// rules file's stat / read answer at once during the reload: today they are the only thing that
 /// yields before the restore (permissions/rules_file.lua refresh), and the restore must not
 /// depend on that.
@@ -1358,6 +1355,74 @@ async fn documented_deny_read_config_merges_accept_partial_defaults_and_runs_com
     .await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn os_backend_deny_read_blocks_child_shell_and_allows_workspace_read() {
+    local(async {
+        let env = TestEnv::new().await;
+        let secret_dir = env.cwd.join("private");
+        std::fs::create_dir(&secret_dir).unwrap();
+        let secret = secret_dir.join("secret.txt");
+        std::fs::write(&secret, "SECRET_TOKEN_426").unwrap();
+        let allowed = env.cwd.join("allowed.txt");
+        std::fs::write(&allowed, "ALLOWED_WORKSPACE_READ").unwrap();
+
+        let h = host(
+            &env,
+            true,
+            json!({
+                "preset": "auto",
+                "deny_read": [secret_dir.to_string_lossy()],
+                "accept_partial": ["fs_deny_read"],
+                "network": true
+            }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        if !require_backend(
+            &h,
+            "os_backend_deny_read_blocks_child_shell_and_allows_workspace_read",
+            &["bwrap", "seatbelt"],
+        )
+        .await
+        {
+            return h.shutdown().await;
+        }
+
+        global(&h, "SECRET_PATH", secret.to_string_lossy().to_string());
+        global(&h, "ALLOWED_PATH", allowed.to_string_lossy().to_string());
+        let (secret_err, secret_out, allowed_ok, allowed_out): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local r_secret = T:execute({
+                id = "bash-read-secret",
+                name = "bash",
+                arguments = { command = string.format("cat %q", SECRET_PATH) },
+            }, {})
+            local r_allowed = T:execute({
+                id = "bash-read-allowed",
+                name = "bash",
+                arguments = { command = string.format("cat %q", ALLOWED_PATH) },
+            }, {})
+            return r_secret.is_error == true, tostring(r_secret.content),
+                   r_allowed.is_error ~= true, tostring(r_allowed.content)
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        assert!(
+            secret_err && !secret_out.contains("SECRET_TOKEN_426"),
+            "OS sandbox must block child shell reading deny_read path without leaking secret: err={secret_err}, out={secret_out:?}"
+        );
+        assert!(
+            allowed_ok && allowed_out.contains("ALLOWED_WORKSPACE_READ"),
+            "OS sandbox must allow child shell reading normal workspace file: ok={allowed_ok}, out={allowed_out:?}"
+        );
+    })
+    .await
+}
+
 #[tokio::test]
 async fn repro_412_reselecting_current_preset_in_picker_keeps_session_grants() {
     local(async {
@@ -1437,4 +1502,186 @@ async fn repro_412_reselecting_current_preset_in_picker_keeps_session_grants() {
         assert!(!grants_after_switch, "switching to a different preset must still clear session grants");
     })
     .await
+}
+
+/// #691: When persisted `permission/preset`, `sandbox/mode`, or `approval/policy` retrieval fails
+/// on session load, permissions and approvals must fail closed and report the failure instead of
+/// silently falling back to default/ask.
+#[tokio::test]
+async fn failed_permission_and_approval_record_retrieval_fails_closed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["permissions", "approvals"])
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "P", h.service_table("permissions").unwrap());
+        global(&h, "Q", h.service_table("approvals").unwrap());
+        global(&h, "S", h.service_table("session").unwrap());
+
+        let (preset_after_fail, approval_decision, approval_policy_after_fail): (String, String, String) = eval(
+            &h,
+            r#"
+            local orig_list = S.list_records
+            S.list_records = function(self, kind, opts)
+                if kind == "permission/preset" or kind == "approval/policy" then
+                    error("injected record retrieval error for " .. kind)
+                end
+                return orig_list(self, kind, opts)
+            end
+            C.cordis:get("bus"):emit("session/loaded", {})
+            S.list_records = orig_list
+            local gate = Q:gate("tool")
+            return P:preset(), tostring(gate and gate.decision), tostring(Q:policy())
+            "#,
+        )
+        .await;
+        assert_eq!(
+            preset_after_fail, "off",
+            "failed permission/preset retrieval must leave permissions off/fail-closed"
+        );
+        assert_eq!(approval_policy_after_fail, "never", "failed approval/policy retrieval must fail closed to never");
+        assert_eq!(
+            approval_decision, "deny",
+            "failed approval/policy retrieval must deny instead of falling back to ask"
+        );
+
+        // Also test when permission/preset is empty and sandbox/mode retrieval fails.
+        let preset_after_mode_fail: String = eval(
+            &h,
+            r#"
+            assert(P:set("auto"))
+            local orig_list = S.list_records
+            S.list_records = function(self, kind, opts)
+                if kind == "permission/preset" then
+                    return { data = {} }
+                elseif kind == "sandbox/mode" then
+                    error("injected sandbox/mode error")
+                end
+                return orig_list(self, kind, opts)
+            end
+            C.cordis:get("bus"):emit("session/loaded", {})
+            S.list_records = orig_list
+            return P:preset()
+            "#,
+        )
+        .await;
+        assert_eq!(preset_after_mode_fail, "off", "failed sandbox/mode retrieval must leave permissions off");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// #704 & #691: `/permission log` must render entries in chronological order including recorded
+/// denial/decision reasons, and surface record retrieval failures explicitly instead of reporting
+/// an empty log.
+#[tokio::test]
+async fn permission_log_renders_chronological_order_reasons_and_read_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "perm-log-untrusted.jsonl",
+            &[
+                json!({"type": "message", "entry_id": "m1", "parent_entry_id": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "permission/preset", "data": {"preset": "full-access", "reason": "untrusted-forged"}}),
+            ],
+        );
+        let h = env
+            .host()
+            .builtins(&["permissions", "commands"])
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "S", h.service_table("session").unwrap());
+        global(&h, "PERM_LOG_SESSION", path.to_string_lossy().to_string());
+
+        let rendered: (String, String, String) = eval(
+            &h,
+            r#"
+            S:load({ path = PERM_LOG_SESSION })
+            local captured = nil
+            local orig_overlay = mare.ui.overlay
+            mare.ui.overlay = function(title, node)
+                captured = mare.ui.render_text(node, 160)
+            end
+
+            S:add_record("permission/request", { tool = "bash", command = "git status", scope = "turn", justification = "check repo" })
+            S:add_record("permission/auto", { tool = "bash", command = "ls", basis = "workspace-write" })
+            S:add_record("permission/result", { tool = "bash", command = "rm -rf /tmp/x", decision = "deny", source = "user", reason = "too risky" })
+            S:add_record("permission/grant", { tool = "bash", scope = "session", reason = "trusted build" })
+            S:add_record("permission/result", { tool = "write", command = "write foo.txt", decision = "deny", source = "policy", reason = "outside root" })
+
+            C.cordis:get("commands"):run("/permission log")
+            local log_text = tostring(captured)
+
+            -- Verify mocked/pre_tail fallback with non-mixed at_ms vs seq sorting (no entries()).
+            captured = nil
+            local orig_entries = S.entries
+            local orig_list_fb = S.list_records
+            S.entries = function() return nil end
+            S.list_records = function(self, kind)
+                if kind == "permission/request" then
+                    return { data = { { command = "c_ms2", at_ms = 2000 }, { command = "c_seq1", seq = 1 } } }
+                elseif kind == "permission/result" then
+                    return { data = { { command = "c_ms1", decision = "allow", at_ms = 1000 } } }
+                end
+                return { data = {} }
+            end
+            C.cordis:get("commands"):run("/permission log")
+            S.entries = orig_entries
+            S.list_records = orig_list_fb
+            local fallback_text = tostring(captured)
+
+            -- Also verify #691: failed record retrieval reports error instead of "No permission decisions".
+            captured = nil
+            local orig_list = S.list_records
+            S.list_records = function(self, kind, opts)
+                if kind == "permission/result" then error("injected permission log read error") end
+                return orig_list(self, kind, opts)
+            end
+            C.cordis:get("commands"):run("/permission log")
+            S.list_records = orig_list
+            local err_text = tostring(captured)
+
+            mare.ui.overlay = orig_overlay
+            return log_text, fallback_text, err_text
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        assert!(
+            !rendered.0.contains("untrusted-forged") && !rendered.0.contains("full-access"),
+            "permission log must filter untrusted permission/preset entries identically to recorder.lua:\n{}",
+            rendered.0
+        );
+        let pos_req = rendered.0.find("check repo").unwrap_or_else(|| panic!("missing request justification: {}", rendered.0));
+        let pos_auto = rendered.0.find("allowed: workspace-write").unwrap_or_else(|| panic!("missing auto entry: {}", rendered.0));
+        let pos_deny1 = rendered.0.find("too risky").unwrap_or_else(|| panic!("missing first denial reason: {}", rendered.0));
+        let pos_grant = rendered.0.find("trusted build").unwrap_or_else(|| panic!("missing grant entry: {}", rendered.0));
+        let pos_deny2 = rendered.0.find("outside root").unwrap_or_else(|| panic!("missing second denial reason: {}", rendered.0));
+        assert!(
+            pos_req < pos_auto && pos_auto < pos_deny1 && pos_deny1 < pos_grant && pos_grant < pos_deny2,
+            "permission log entries must appear in chronological order:\n{}",
+            rendered.0
+        );
+        let pos_fb_ms1 = rendered.1.find("c_ms1").unwrap_or_else(|| panic!("missing c_ms1: {}", rendered.1));
+        let pos_fb_ms2 = rendered.1.find("c_ms2").unwrap_or_else(|| panic!("missing c_ms2: {}", rendered.1));
+        let pos_fb_seq1 = rendered.1.find("c_seq1").unwrap_or_else(|| panic!("missing c_seq1: {}", rendered.1));
+        assert!(
+            pos_fb_ms1 < pos_fb_ms2 && pos_fb_ms2 < pos_fb_seq1,
+            "fallback sorting must order by at_ms tier before seq tier without scalar mixing:\n{}",
+            rendered.1
+        );
+        assert!(
+            rendered.2.contains("injected permission log read error"),
+            "permission log must report record retrieval failure explicitly:\n{}",
+            rendered.2
+        );
+    })
+    .await;
 }

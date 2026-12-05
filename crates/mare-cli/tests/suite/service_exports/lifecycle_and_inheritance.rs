@@ -427,13 +427,11 @@ async fn a_cancelled_registration_export_releases_its_disposer_at_once() {
         let (_, owner_id) = json_caller_as_owner(&host);
         let cancel = tokio_util::sync::CancellationToken::new();
         let fire = cancel.clone();
-        let fire_fn = host
-            .lua()
-            .create_function(move |_, ()| {
-                fire.cancel();
-                Ok(())
-            })
-            .unwrap();
+        let fire_fn = mare_shared::lua::reg::test_sync_fn(host.lua(), move |_, ()| {
+            fire.cancel();
+            Ok(())
+        })
+        .unwrap();
         global(&host, "FIRE_CANCEL", fire_fn);
         exec(
             &host,

@@ -4,7 +4,7 @@ Every method, notification and callback of `mare --rpc`, taken from `mare rpc sc
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **3.1**
+Protocol version: **3.2**
 
 ## Methods (client → mare)
 
@@ -27,7 +27,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `duplicate` | `boolean` |  |  |
-| `removed` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | yes |  |
+| `removed` | `object[]` | yes |  |
 | `turn_id` | `string` |  |  |
 
 #### `agent.continue`
@@ -107,7 +107,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `{ content?: object[], images: { data?: string, mime: string, path?: string, size?: integer }[], input_context?: any, input_id: string, lane: "steer" \| "follow_up", text: string }[]` | yes |  |
+| `data` | `object[]` | yes |  |
 
 #### `agent.prompt`
 
@@ -137,6 +137,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `expected_turn_id` | `string` |  |  |
 | `input` | `string \| object[]` | yes |  |
 | `request_id` | `string` |  |  |
@@ -148,6 +149,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `client_id` | `string` |  |  |
 | `duplicate` | `boolean` |  |  |
 | `input_id` | `string` | yes |  |
 
@@ -165,6 +167,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `client_id` | `string` |  | Optional client-assigned correlation ID preserved from submission. |
 | `content` | `object[]` |  | Optional ordered content blocks with image bytes stripped (preserved on cancel). |
 | `images` | `{ data?: string, mime: string, path?: string, size?: integer }[]` | yes | Queued image attachments. |
 | `input_context` | `any` |  | Opaque caller-supplied JSON metadata preserved with the queued input. |
@@ -416,7 +419,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `input` | `{ content?: object[] }` |  |  |
+| `input` | `mare.CommandInput` |  |  |
 | `line` | `string` | yes |  |
 | `session_id` | `string` |  |  |
 
@@ -822,9 +825,11 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `also_global` | `boolean` |  |  |
+| `correlation_id` | `string` |  |  |
 | `effort` | `string` | yes |  |
 | `save` | `boolean` |  |  |
 | `scope_name` | `string` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
@@ -835,8 +840,10 @@ Result: `object`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `correlation_id` | `string` |  |  |
 | `ref` | `string` | yes |  |
 | `save` | `boolean` |  |  |
+| `source` | `string` |  |  |
 | `target` | `"session" \| "global"` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
@@ -1061,6 +1068,8 @@ Result: `object`
 
 Result: `EmptyResult`
 
+Errors: `options.reload_failed`
+
 ### peer
 
 #### `peer.info`
@@ -1274,7 +1283,11 @@ Result: `ReleaseResult`
 
 #### `services.list`
 
-No parameters.
+`services.list` parameters.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string \| null` |  |  |
 
 Result: `ServicesListResult`
 
@@ -1331,9 +1344,15 @@ Result: `object`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `expected_epoch` | `string` |  |  |
+| `if_unused` | `boolean` |  |  |
 | `session_id` | `string` | yes |  |
 
-Result: `object`
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `closed` | `boolean` |  |  |
+| `reason` | `"in_use"` |  |  |
 
 #### `session.create`
 
@@ -1851,12 +1870,15 @@ Result: `mare.Status`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `cwd` | `string` | yes |  |
+| `last_action` | `string` |  |  |
 | `message` | `string` | yes |  |
 | `model` | `string` |  |  |
 | `pid` | `integer` | yes |  |
 | `seq` | `integer` | yes |  |
 | `session` | `{ path?: string, resume?: string[], session_id?: string }` | yes |  |
 | `state` | `"idle" \| "working" \| "blocked"` | yes |  |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
 
 ### subagent
 
@@ -1894,6 +1916,33 @@ Result:
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
 | `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
+
+#### `subagent.get_transcript`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `subagent_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `active_items` | `object[]` |  |  |
+| `active_turn` | `object` |  |  |
+| `error` | `{ code: string, data?: any, message: string }` |  |  |
+| `has_session_file` | `boolean` | yes | Whether this child persists a JSONL transcript file on disk. |
+| `live` | `boolean` | yes | True while the child host is actively running and attached. |
+| `messages` | `object[]` |  |  |
+| `queue` | `object` |  |  |
+| `seq` | `integer` |  |  |
+| `session_epoch` | `string` |  |  |
+| `state` | `string` |  |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
+| `status_info` | `object` |  |  |
+| `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
 
 #### `subagent.list`
 
@@ -1982,6 +2031,7 @@ Result:
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
 | `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
 | `task` | `string` |  |  |
+| `type` | `string` |  |  |
 
 #### `subagent.steer`
 
@@ -2009,6 +2059,7 @@ Result:
 |---|---|---|---|
 | `error` | `{ code: string, data?: any, message: string }` |  |  |
 | `error_kind` | `string` |  |  |
+| `final_status` | `object` |  |  |
 | `messages` | `object[]` |  |  |
 | `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
 | `stop_reason` | `string` |  |  |
@@ -2017,6 +2068,60 @@ Result:
 | `timed_out` | `boolean` | yes |  |
 | `truncated` | `boolean` |  |  |
 | `usage` | `object` |  |  |
+
+### tasks
+
+#### `tasks.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `task_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `description` | `string` |  |  |
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `string` |  |  |
+| `kind` | `"subagent" \| "workflow"` | yes |  |
+| `label` | `string` | yes |  |
+| `last_action` | `string` |  |  |
+| `meta` | `object` |  |  |
+| `metrics` | `object` |  |  |
+| `parent_id` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `session_id` | `string` |  |  |
+| `started_at_ms` | `integer` | yes |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
+| `subagent_id` | `string` |  |  |
+| `summary` | `string` |  |  |
+| `task_id` | `string` | yes | Unique task identifier in this session. |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
+| `type` | `string` |  |  |
+| `waiting` | `boolean` |  |  |
+| `waiting_reason` | `string` |  |  |
+
+#### `tasks.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `include_finished` | `boolean` |  |  |
+| `kind` | `"subagent" \| "workflow"` |  |  |
+| `parent_id` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `object[]` | yes |  |
 
 ### terminal
 
@@ -2402,6 +2507,39 @@ Result:
 
 Result: `object`
 
+#### `ui.claim_draft`
+
+Transition an `Offered` draft to `Claimed` within the live `(session_id, session_epoch)`. Unclaimed offers expire as soon as `input/submit` dispatch completes or cancels; mismatched `expected_epoch` raises `stale_session`.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `draft_id` | `string` | yes | Opaque draft offer identifier emitted on `input/submit` when a shared draft was consumed. |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `claimed` | `boolean` | yes | True when this call claimed an `Offered` draft in the active session and epoch; false if already claimed, expired, unknown, or from another session/epoch. |
+
+#### `ui.close_overlay`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+Result: `UiCloseOverlayResult`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `closed` | `boolean` | yes |  |
+| `title` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
 #### `ui.delete_keymap`
 
 | Field | Type | Required | Description |
@@ -2589,6 +2727,8 @@ Result: `mare.MarkdownSnapshot`
 
 #### `ui.send_editor`
 
+Submit the current editor buffer (or override text). Consuming a shared RPC draft emits `draft_id` on `input/submit`; unclaimed offers expire when `input/submit` dispatch returns or is cancelled.
+
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `attachments` | `object[]` |  |  |
@@ -2642,6 +2782,23 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `registration_id` | `string` | yes |  |
+
+#### `ui.settle_draft`
+
+Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicate calls or expired/unclaimed/mismatched-session drafts return `{ settled = false }`; `action = "restore"` fails with `busy` while an external editor lock (`ui.set_external_editor`) is held without consuming the claim, and local non-RPC `restore_local_draft` restores consumed local drafts on failure/`not_sent`.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `action` | `"restore" \| "discard"` | yes | `"restore"` prepends the saved draft back into the editor (fails with `busy` keeping the claim intact if an external editor lock is held); `"discard"` releases the claim. |
+| `draft_id` | `string` | yes | Claimed draft identifier returned on `input/submit` and claimed via `ui.claim_draft`. |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settled` | `boolean` | yes | True when a `Claimed` draft was settled; false on duplicate settlement, unclaimed/expired offers, or session/epoch mismatch. |
 
 #### `ui.transform_markdown`
 
@@ -2807,7 +2964,64 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `data` | `{ asset_id: string, dir: string, fallback?: string, index?: string, plugin?: string, prefix: string }[]` | yes |  |
+| `data` | `mare.WebAssetInfo[]` | yes |  |
+
+`data[]` (`mare.WebAssetInfo`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `asset_epoch` | `string` | yes |  |
+| `asset_id` | `string` | yes |  |
+| `branch` | `string` |  |  |
+| `commit` | `string` |  |  |
+| `content_hash` | `string` |  |  |
+| `content_hash_status` | `"matched" \| "mismatch" \| "skipped" \| "absent"` | yes |  |
+| `dir` | `string` | yes | Safe logical/relative asset directory label (physical host path is not exposed). |
+| `dirty` | `boolean` |  |  |
+| `dist_digest` | `string` |  |  |
+| `fallback` | `string` |  |  |
+| `index` | `string` |  |  |
+| `local` | `boolean` |  |  |
+| `locked_commit` | `string` |  |  |
+| `plugin` | `string` |  |  |
+| `prefix` | `string` | yes |  |
+| `provenance_status` | `"release_verified" \| "commit_pin" \| "local_dev" \| "unverified" \| "mismatch"` | yes |  |
+| `release_tag` | `string` |  |  |
+| `source_commit` | `string` |  |  |
+
+#### `webserver.list_panels`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `data` | `mare.WebPanelInfo[]` | yes |  |
+
+`data[]` (`mare.WebPanelInfo`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `asset_epoch` | `string` |  |  |
+| `dist_digest` | `string` |  |  |
+| `entry` | `string` | yes |  |
+| `entry_url` | `string` | yes |  |
+| `icon` | `string` |  |  |
+| `methods` | `string[]` | yes |  |
+| `order` | `integer` | yes |  |
+| `panel_id` | `string` | yes |  |
+| `plugin` | `string` | yes |  |
+| `provenance` | `mare.WebProvenanceInfo` |  |  |
+| `ready` | `boolean` | yes |  |
+| `requires_remote_admin` | `boolean` | yes |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | yes |  |
+| `scope` | `"session" \| "host"` | yes |  |
+| `slot` | `string` | yes |  |
+| `title` | `string` | yes |  |
+| `unavailable_reason` | `string` |  |  |
 
 #### `webserver.list_routes`
 
@@ -2827,6 +3041,26 @@ Result:
 | `fallback` | `string` |  |  |
 | `index` | `string` |  |  |
 | `prefix` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
+#### `webserver.register_panel`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `entry` | `string` | yes |  |
+| `icon` | `string` |  |  |
+| `order` | `integer` |  |  |
+| `panel_id` | `string` | yes |  |
+| `requires_remote_admin` | `boolean` |  |  |
+| `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
+| `scope` | `"session" \| "host"` |  |  |
+| `slot` | `string` | yes |  |
+| `title` | `string` | yes |  |
 
 Result:
 
@@ -3025,6 +3259,17 @@ An event stream is incomplete and this connection will close.
 | `node` | `any` |  |  |
 | `open` | `boolean` | yes |  |
 | `context` | `string \| null` |  |  |
+| `opening_id` | `string \| null` |  |  |
+
+### `ui.responder_changed`
+
+`ui.responder_changed` notification (mare → host): emitted when an attached UI
+connection loses responder status on a session (for example, superseded by another tab).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+| `responder` | `boolean` | yes |  |
 
 ### `ui.set_editor`
 
@@ -3078,6 +3323,30 @@ An event stream is incomplete and this connection will close.
 | `items` | `UiSelectItem[]` |  |  |
 | `tabs` | `UiSelectTab[]` |  |  |
 
+### `webserver/assets-changed`
+
+Server notification emitted when mounted static web assets change.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | yes |  |
+| `asset_epoch` | `string \| null` |  |  |
+| `plugin` | `string \| null` |  |  |
+| `prefix` | `string \| null` |  |  |
+| `dist_digest` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+
+### `webserver/panels-changed`
+
+Server notification emitted when the set or availability of web panels changes.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | `integer ≥ 0` | yes |  |
+| `session_id` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+| `asset_epoch` | `string \| null` |  |  |
+
 ## Notifications (client → mare)
 
 ### `$/cancel_request`
@@ -3125,6 +3394,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 | `proposed_amendment` | `any` |  | a rule the policy proposes for `allow_amend` (opaque to core) |
 | `requested_permissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
 | `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
+| `origin` | `ApprovalOrigin \| null` |  | Subagent origin metadata when the request originated from a delegated child subagent. |
 
 Result: `ApprovalRequestResult`
 
@@ -3314,3 +3584,4 @@ An error's `data.code` says what failed and `data.data` carries its additional d
 | `baseline.stale` | `-32000` | the baseline handle is unknown, expired, superseded, completed, or from another session epoch |
 | `baseline.unknown_part` | `-32000` | the requested baseline part is not valid for this baseline |
 | `baseline.item_too_large` | `-32000` | a single baseline item exceeds the page byte budget |
+| `options.reload_failed` | `-32000` | the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true \| string[], plugins: string[], rolled_back?: string[], unconfirmed?: string[] } (committed is true for pure-plugin batches or the sorted committed key list for mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive option values are never included) |

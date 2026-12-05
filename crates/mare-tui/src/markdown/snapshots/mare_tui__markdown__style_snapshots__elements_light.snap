@@ -1,6 +1,6 @@
 ---
-source: crates/mare-tui/src/markdown.rs
-expression: "describe(&render_markdown(ELEMENTS, 60, &flavor(false)))"
+source: crates/mare-tui/src/markdown/style_snapshots.rs
+expression: "describe(&render_markdown(ELEMENTS, 60, &flavor(dark)))"
 ---
 |Heading one|
   ⟶ "Heading one"=#5558d6,b
@@ -109,8 +109,10 @@ expression: "describe(&render_markdown(ELEMENTS, 60, &flavor(false)))"
 ||
 |▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄|
   ⟶ "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"=#e5e7eb
-| fn main() {                                           rust |
-  ⟶ " "=bg#e5e7eb "fn"=#a71d5d,bg#e5e7eb,b " "=#323232,bg#e5e7eb "main"=#795da3,bg#e5e7eb,b "() {"=#323232,bg#e5e7eb " "=bg#e5e7eb "                                          "=bg#e5e7eb "rust "=#656879,bg#e5e7eb fill=#e5e7eb
+|                                                       rust |
+  ⟶ "                                                       "=bg#e5e7eb "rust "=#656879,bg#e5e7eb fill=#e5e7eb
+| fn main() { |
+  ⟶ " "=bg#e5e7eb "fn"=#a71d5d,bg#e5e7eb,b " "=#323232,bg#e5e7eb "main"=#795da3,bg#e5e7eb,b "() {"=#323232,bg#e5e7eb " "=bg#e5e7eb fill=#e5e7eb
 |     println!("hi"); |
   ⟶ " "=bg#e5e7eb "    println!("=#323232,bg#e5e7eb "\"hi\""=#183691,bg#e5e7eb ");"=#323232,bg#e5e7eb " "=bg#e5e7eb fill=#e5e7eb
 | } |

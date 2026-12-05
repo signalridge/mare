@@ -262,14 +262,18 @@ fn parse_chunk(
 // Seeking
 // ---------------------------------------------------------------------------
 
-fn normalise(s: &str) -> String {
-    s.trim().chars().map(crate::norm_char).collect()
+fn normalise_eq(a: &str, b: &str) -> bool {
+    a.trim().chars().map(crate::norm_char).eq(b.trim().chars().map(crate::norm_char))
 }
 
 /// Find `pattern` in `lines` at or after `start`, with decreasing strictness:
 /// exact, trailing-whitespace-insensitive, trim-insensitive, then unicode-punctuation-normalized.
 /// With `eof`, match only at the end of the file.
 pub fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bool) -> Option<usize> {
+    seek_sequence_impl(lines, pattern, start, eof)
+}
+
+fn seek_sequence_impl<S: AsRef<str>>(lines: &[S], pattern: &[String], start: usize, eof: bool) -> Option<usize> {
     if pattern.is_empty() {
         return Some(start);
     }
@@ -280,12 +284,10 @@ pub fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bo
     let search_start = if eof { last } else { start };
     type Eq = dyn Fn(&str, &str) -> bool;
     let passes: [&Eq; 4] =
-        [&|a, b| a == b, &|a, b| a.trim_end() == b.trim_end(), &|a, b| a.trim() == b.trim(), &|a, b| {
-            normalise(a) == normalise(b)
-        }];
+        [&|a, b| a == b, &|a, b| a.trim_end() == b.trim_end(), &|a, b| a.trim() == b.trim(), &normalise_eq];
     for eq in passes {
         for i in search_start..=last {
-            if pattern.iter().enumerate().all(|(k, p)| eq(&lines[i + k], p)) {
+            if pattern.iter().enumerate().all(|(k, p)| eq(lines[i + k].as_ref(), p)) {
                 return Some(i);
             }
         }
@@ -302,8 +304,262 @@ fn resolve(cwd: &Path, p: &Path) -> PathBuf {
     if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
 }
 
-fn compute_replacements(
-    original: &[String],
+/// Normalize path components using the deepest existing canonical directory ancestor for any
+/// existing prefix and lexical normalization for missing tail components, without following a
+/// final leaf symlink.
+fn normalize_entry_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let Some(name) = abs.file_name().map(std::ffi::OsStr::to_os_string) else {
+        return dunce::canonicalize(&abs).unwrap_or(abs);
+    };
+    let parent = abs.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    if let Ok(canon_parent) = dunce::canonicalize(parent) {
+        return canon_parent.join(name);
+    }
+    let mut base = PathBuf::new();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = Some(parent);
+    while let Some(p) = cur {
+        if let Ok(canon) = dunce::canonicalize(p) {
+            base = canon;
+            break;
+        }
+        if let Some(seg) = p.file_name() {
+            tail.push(seg.to_os_string());
+        } else {
+            base = p.to_path_buf();
+            break;
+        }
+        cur = p.parent();
+    }
+    for seg in tail.into_iter().rev() {
+        match seg.to_str() {
+            Some(".") => {}
+            Some("..") => {
+                base.pop();
+            }
+            _ => base.push(seg),
+        }
+    }
+    // Re-apply lexical normalization on the full parent if needed.
+    let mut out = PathBuf::new();
+    for comp in base.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.join(name)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EntryId(u64, u64);
+
+fn real_entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::symlink_metadata(path) {
+            Ok(m) => Ok(Some(EntryId(m.dev(), m.ino()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            GetFileInformationByHandle,
+        };
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Some(EntryId(
+            info.dwVolumeSerialNumber as u64,
+            ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+        )))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
+    #[cfg(test)]
+    if let Some(id) = test_hooks::entry_id_override(path)? {
+        return Ok(id);
+    }
+    real_entry_id(path)
+}
+
+fn dir_entry_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+    #[cfg(test)]
+    if let Some(names) = test_hooks::read_dir_override(dir)? {
+        return Ok(names);
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        out.push(entry?.file_name());
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MoveKind {
+    SameEntry,
+    CaseOnlyRename { real_dir: PathBuf },
+    DistinctEntries,
+}
+
+fn canonical_dir(dir: &Path) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(dir)
+}
+
+fn classify_move(src: &Path, dest: &Path) -> Result<MoveKind, PatchError> {
+    let map_err = |what: &str, path: &Path, source: std::io::Error| PatchError::Io {
+        context: format!("failed to {what} {}", path.display()),
+        source,
+    };
+    let Some(src_id) = entry_id(src).map_err(|e| map_err("inspect", src, e))? else {
+        return Ok(MoveKind::DistinctEntries);
+    };
+    let Some(dest_id) = entry_id(dest).map_err(|e| map_err("inspect", dest, e))? else {
+        return Ok(MoveKind::DistinctEntries);
+    };
+    if src_id != dest_id {
+        return Ok(MoveKind::DistinctEntries);
+    }
+    let src_parent = src.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let dest_parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let real_src_dir = canonical_dir(src_parent).map_err(|e| map_err("canonicalize parent directory", src, e))?;
+    let real_dest_dir = canonical_dir(dest_parent).map_err(|e| map_err("canonicalize parent directory", dest, e))?;
+    if real_src_dir != real_dest_dir {
+        let src_dir_id = entry_id(&real_src_dir).map_err(|e| map_err("inspect", &real_src_dir, e))?;
+        let dest_dir_id = entry_id(&real_dest_dir).map_err(|e| map_err("inspect", &real_dest_dir, e))?;
+        match (src_dir_id, dest_dir_id) {
+            (Some(a), Some(b)) if a == b => {}
+            _ => return Ok(MoveKind::DistinctEntries),
+        }
+    }
+    let Some(src_name) = src.file_name() else {
+        return Err(PatchError::Apply(format!("cannot inspect move source name {}", src.display())));
+    };
+    let Some(dest_name) = dest.file_name() else {
+        return Err(PatchError::Apply(format!("cannot inspect move destination name {}", dest.display())));
+    };
+    if src_name == dest_name {
+        return Ok(MoveKind::SameEntry);
+    }
+    let names = dir_entry_names(&real_src_dir).map_err(|source| PatchError::Io {
+        context: format!("cannot verify directory entries for {} -> {}", src.display(), dest.display()),
+        source,
+    })?;
+    let src_exact = names.iter().any(|n| n.as_os_str() == src_name);
+    let dest_exact = names.iter().any(|n| n.as_os_str() == dest_name);
+    if src_exact && dest_exact {
+        return Ok(MoveKind::DistinctEntries);
+    }
+    // Disambiguate which member(s) in `real_src_dir` share `src_id` (case-aliased hardlinks vs single entry).
+    let mut same_id: Vec<std::ffi::OsString> = Vec::new();
+    for n in &names {
+        let entry_path = real_src_dir.join(n);
+        if entry_id(&entry_path).map_err(|e| map_err("inspect", &entry_path, e))? == Some(src_id) {
+            same_id.push(n.clone());
+        }
+    }
+    if same_id.len() == 1 {
+        let only = &same_id[0];
+        return if only.as_os_str() == dest_name {
+            Ok(MoveKind::SameEntry)
+        } else {
+            Ok(MoveKind::CaseOnlyRename { real_dir: real_src_dir })
+        };
+    }
+    if same_id.len() >= 2 {
+        let resolve_member = |target: &std::ffi::OsStr| -> Option<usize> {
+            if let Some(pos) = same_id.iter().position(|n| n.as_os_str() == target) {
+                return Some(pos);
+            }
+            let target_lower = target.to_string_lossy().to_lowercase();
+            let mut matches = same_id
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.to_string_lossy().to_lowercase() == target_lower)
+                .map(|(idx, _)| idx);
+            match (matches.next(), matches.next()) {
+                (Some(idx), None) => Some(idx),
+                _ => None,
+            }
+        };
+        if let (Some(si), Some(di)) = (resolve_member(src_name), resolve_member(dest_name)) {
+            if si != di {
+                return Ok(MoveKind::DistinctEntries);
+            }
+            return if same_id[si].as_os_str() == dest_name {
+                Ok(MoveKind::SameEntry)
+            } else {
+                Ok(MoveKind::CaseOnlyRename { real_dir: real_src_dir })
+            };
+        }
+    }
+    Err(PatchError::Apply(format!(
+        "cannot tell whether {} and {} refer to the same directory entry",
+        src.display(),
+        dest.display()
+    )))
+}
+
+fn view_key(path: &Path) -> PathBuf {
+    let norm = normalize_entry_path(path);
+    let (Some(parent), Some(name)) = (norm.parent(), norm.file_name()) else {
+        return norm;
+    };
+    let Ok(Some(id)) = entry_id(&norm) else {
+        return norm;
+    };
+    let Ok(names) = dir_entry_names(parent) else {
+        return norm;
+    };
+    if names.iter().any(|n| n.as_os_str() == name) {
+        return norm;
+    }
+    // Case-alias lookup: if a unique entry in `parent` shares `id`, map to its stored spelling.
+    let mut matched = names.into_iter().filter(|n| entry_id(&parent.join(n)).ok().flatten() == Some(id));
+    if let (Some(stored), None) = (matched.next(), matched.next()) {
+        return parent.join(stored);
+    }
+    norm
+}
+
+fn compute_replacements<S: AsRef<str>>(
+    original: &[S],
     path: &Path,
     chunks: &[UpdateChunk],
 ) -> Result<Vec<(usize, usize, Vec<String>)>, PatchError> {
@@ -311,7 +567,7 @@ fn compute_replacements(
     let mut line_index = 0;
     for chunk in chunks {
         if let Some(ctx) = &chunk.context {
-            match seek_sequence(original, std::slice::from_ref(ctx), line_index, false) {
+            match seek_sequence_impl(original, std::slice::from_ref(ctx), line_index, false) {
                 Some(idx) => line_index = idx + 1,
                 None => {
                     return Err(PatchError::Apply(format!("failed to find context '{ctx}' in {}", path.display())));
@@ -320,19 +576,23 @@ fn compute_replacements(
         }
         if chunk.old_lines.is_empty() {
             // pure addition: at the end, or just before a trailing empty line
-            let at = if original.last().is_some_and(String::is_empty) { original.len() - 1 } else { original.len() };
+            let at = if original.last().is_some_and(|s| s.as_ref().is_empty()) {
+                original.len() - 1
+            } else {
+                original.len()
+            };
             reps.push((at, 0, chunk.new_lines.clone()));
             continue;
         }
         let mut pattern: &[String] = &chunk.old_lines;
         let mut new_slice: &[String] = &chunk.new_lines;
-        let mut found = seek_sequence(original, pattern, line_index, chunk.is_end_of_file);
+        let mut found = seek_sequence_impl(original, pattern, line_index, chunk.is_end_of_file);
         if found.is_none() && pattern.last().is_some_and(String::is_empty) {
             pattern = &pattern[..pattern.len() - 1];
             if new_slice.last().is_some_and(String::is_empty) {
                 new_slice = &new_slice[..new_slice.len() - 1];
             }
-            found = seek_sequence(original, pattern, line_index, chunk.is_end_of_file);
+            found = seek_sequence_impl(original, pattern, line_index, chunk.is_end_of_file);
         }
         match found {
             Some(idx) => {
@@ -353,6 +613,7 @@ fn compute_replacements(
 }
 
 fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<String, PatchError> {
+    use std::borrow::Cow;
     // a UTF-8 BOM is not part of the first line: match without it, put it back
     let (bom, original) = match original.strip_prefix('\u{feff}') {
         Some(rest) => ("\u{feff}", rest),
@@ -361,21 +622,21 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
     // every line keeps its own ending (mixed LF/CRLF files stay mixed);
     // new lines take the ending of the line they replace (or the line before an insertion)
     let def: &'static str = crate::line_ending_at(original, 0);
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<Cow<'_, str>> = Vec::new();
     let mut ends: Vec<&'static str> = Vec::new();
     for seg in original.split_inclusive('\n') {
         match seg.strip_suffix("\r\n") {
             Some(body) => {
-                lines.push(body.to_string());
+                lines.push(Cow::Borrowed(body));
                 ends.push("\r\n");
             }
             None => match seg.strip_suffix('\n') {
                 Some(body) => {
-                    lines.push(body.to_string());
+                    lines.push(Cow::Borrowed(body));
                     ends.push("\n");
                 }
                 None => {
-                    lines.push(seg.to_string());
+                    lines.push(Cow::Borrowed(seg));
                     ends.push("");
                 }
             },
@@ -389,8 +650,9 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
         // slices keep their own endings; the changed middle takes the ending of its first old line
         // (or of the line before an insertion)
         let old = &lines[*start..end];
-        let pre = old.iter().zip(new.iter()).take_while(|(a, b)| a == b).count();
-        let post = old[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let pre = old.iter().zip(new.iter()).take_while(|(a, b)| a.as_ref() == b.as_str()).count();
+        let post =
+            old[pre..].iter().rev().zip(new[pre..].iter().rev()).take_while(|(a, b)| a.as_ref() == b.as_str()).count();
         let mid_end = if *start + pre < end {
             pick(ends[*start + pre])
         } else if *start + pre > 0 {
@@ -401,9 +663,9 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
         let new_ends: Vec<&'static str> = (0..new.len())
             .map(|k| {
                 if k < pre {
-                    pick(ends[*start + k])
+                    ends[*start + k]
                 } else if k >= new.len() - post {
-                    pick(ends[end - (new.len() - k)])
+                    ends[end - (new.len() - k)]
                 } else {
                     mid_end
                 }
@@ -413,14 +675,26 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
         if *old_len == 0 && *start > 0 && *start == lines.len() && ends[*start - 1].is_empty() {
             ends[*start - 1] = def;
         }
-        lines.splice(*start..end, new.iter().cloned());
+        lines.splice(*start..end, new.iter().map(|s| Cow::Owned(s.clone())));
         ends.splice(*start..end, new_ends);
+        // Any non-final line touched by the hunk that became internal needs a separator.
+        let last_idx = ends.len().saturating_sub(1);
+        let fix_start = start.saturating_sub(1);
+        let fix_end = (*start + new.len()).min(last_idx);
+        for e in ends.get_mut(fix_start..fix_end).into_iter().flatten() {
+            if e.is_empty() {
+                *e = def;
+            }
+        }
     }
     let mut s = String::from(bom);
-    for (l, e) in lines.iter().zip(&ends) {
+    for (i, (l, e)) in lines.iter().zip(&ends).enumerate() {
         s.push_str(l);
-        // the file always ends with a line break
-        s.push_str(if e.is_empty() { def } else { e });
+        if i + 1 < lines.len() && e.is_empty() {
+            s.push_str(def);
+        } else {
+            s.push_str(e);
+        }
     }
     Ok(s)
 }
@@ -428,31 +702,40 @@ fn derive_update(original: &str, path: &Path, chunks: &[UpdateChunk]) -> Result<
 /// Default maximum file size read by `apply_patch` (matches `tools.edit_max_bytes`, 10 MiB).
 pub const DEFAULT_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
-fn read(path: &Path, what: &str) -> Result<String, PatchError> {
+/// Read a regular UTF-8 file up to `max_bytes`, returning `Ok(None)` when absent (`NotFound`).
+pub fn read_file_bounded(path: &Path, what: &str, max_bytes: u64) -> Result<Option<String>, PatchError> {
     use std::io::Read;
     let map_io = |source: std::io::Error| PatchError::Io {
         context: format!("failed to read file to {what} {}", path.display()),
         source,
     };
-    let meta = std::fs::metadata(path).map_err(map_io)?;
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(map_io(e)),
+    };
     if !meta.is_file() {
         return Err(PatchError::Io {
             context: format!("cannot {what} {}: not a regular file", path.display()),
             source: std::io::Error::other("not a regular file"),
         });
     }
-    if meta.len() > DEFAULT_FILE_MAX_BYTES {
+    if meta.len() > max_bytes {
         return Err(PatchError::Io {
             context: format!(
                 "cannot {what} {}: {} bytes exceeds {}-byte limit (too_large)",
                 path.display(),
                 meta.len(),
-                DEFAULT_FILE_MAX_BYTES
+                max_bytes
             ),
             source: std::io::Error::other("file too large"),
         });
     }
-    let file = std::fs::File::open(path).map_err(map_io)?;
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(map_io(e)),
+    };
     let fmeta = file.metadata().map_err(map_io)?;
     if !fmeta.is_file() {
         return Err(PatchError::Io {
@@ -460,19 +743,15 @@ fn read(path: &Path, what: &str) -> Result<String, PatchError> {
             source: std::io::Error::other("not a regular file"),
         });
     }
-    let mut buf = Vec::with_capacity(fmeta.len().min(DEFAULT_FILE_MAX_BYTES) as usize);
-    file.take(DEFAULT_FILE_MAX_BYTES + 1).read_to_end(&mut buf).map_err(map_io)?;
-    if buf.len() as u64 > DEFAULT_FILE_MAX_BYTES {
+    let mut buf = Vec::with_capacity(fmeta.len().min(max_bytes) as usize);
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut buf).map_err(map_io)?;
+    if buf.len() as u64 > max_bytes {
         return Err(PatchError::Io {
-            context: format!(
-                "cannot {what} {}: content exceeds {}-byte limit (too_large)",
-                path.display(),
-                DEFAULT_FILE_MAX_BYTES
-            ),
+            context: format!("cannot {what} {}: content exceeds {}-byte limit (too_large)", path.display(), max_bytes),
             source: std::io::Error::other("file too large"),
         });
     }
-    String::from_utf8(buf).map_err(|_| PatchError::Io {
+    String::from_utf8(buf).map(Some).map_err(|_| PatchError::Io {
         // a non-UTF-8 text file is a typed refusal, not an I/O mystery
         context: format!("cannot {what} {}: invalid UTF-8 text (not_text)", path.display()),
         source: std::io::Error::from(std::io::ErrorKind::InvalidData),
@@ -484,64 +763,88 @@ fn read(path: &Path, what: &str) -> Result<String, PatchError> {
 /// Hunks apply in order against an in-memory view of the files,
 /// so a later hunk sees the effect of an earlier one on the same path.
 pub fn compute_changes(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError> {
+    compute_changes_with_max_bytes(text, cwd, DEFAULT_FILE_MAX_BYTES)
+}
+
+/// Dry-run with an explicit per-file maximum read size (`max_bytes`).
+pub fn compute_changes_with_max_bytes(text: &str, cwd: &Path, max_bytes: u64) -> Result<Vec<FileChange>, PatchError> {
+    compute_changes_with_reader(text, cwd, |path, what| read_file_bounded(path, what, max_bytes))
+}
+
+fn read_existing<F>(
+    view: &std::collections::HashMap<PathBuf, Option<String>>,
+    abs: &Path,
+    abs_key: &Path,
+    what: &str,
+    read_file: &mut F,
+) -> Result<String, PatchError>
+where
+    F: FnMut(&Path, &str) -> Result<Option<String>, PatchError>,
+{
+    let not_found = || PatchError::Io {
+        context: format!("failed to read file to {what} {}", abs.display()),
+        source: std::io::Error::from(std::io::ErrorKind::NotFound),
+    };
+    match view.get(abs_key) {
+        Some(Some(s)) => Ok(s.clone()),
+        Some(None) => Err(not_found()),
+        None => read_file(abs, what)?.ok_or_else(not_found),
+    }
+}
+
+/// Dry-run with a caller-supplied file reader callback so policy resolution, symlink checks, and
+/// bounded reads execute through a single unified read entrypoint.
+///
+/// `read_file(abs_path, what)` returns `Ok(Some(text))` for an existing readable file, `Ok(None)`
+/// when the file does not exist (`NotFound`), or `Err(PatchError)` to abort planning.
+pub fn compute_changes_with_reader<F>(text: &str, cwd: &Path, mut read_file: F) -> Result<Vec<FileChange>, PatchError>
+where
+    F: FnMut(&Path, &str) -> Result<Option<String>, PatchError>,
+{
     let hunks = parse_patch(text)?;
     if hunks.is_empty() {
         return Err(PatchError::Invalid("patch contains no file operations".into()));
     }
-    // path -> current contents (None = deleted by an earlier hunk)
+    // normalized entry key -> current contents (None = deleted by an earlier hunk)
     let mut view: std::collections::HashMap<PathBuf, Option<String>> = std::collections::HashMap::new();
-    let current =
-        |view: &std::collections::HashMap<PathBuf, Option<String>>, abs: &Path, what: &str| match view.get(abs) {
-            Some(Some(s)) => Ok(s.clone()),
-            Some(None) => Err(PatchError::Io {
-                context: format!("failed to read file to {what} {}", abs.display()),
-                source: std::io::Error::from(std::io::ErrorKind::NotFound),
-            }),
-            None => read(abs, what),
-        };
     let mut out = Vec::new();
     for h in hunks {
         match h {
             Hunk::Add { path, contents } => {
                 let abs = resolve(cwd, &path);
-                let old = match view.get(&abs) {
+                let key = view_key(&abs);
+                let old = match view.get(&key) {
                     Some(v) => v.clone(),
-                    None => match std::fs::metadata(&abs) {
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                        _ => read(&abs, "overwrite").ok(),
-                    },
+                    None => read_file(&abs, "overwrite")?,
                 };
-                if let Err(e) = std::fs::metadata(&abs) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        return Err(PatchError::Io {
-                            context: format!("failed to inspect file to overwrite {}", abs.display()),
-                            source: e,
-                        });
-                    }
-                } else if old.is_none() {
-                    read(&abs, "overwrite")?;
-                }
-                view.insert(abs.clone(), Some(contents.clone()));
+                view.insert(key, Some(contents.clone()));
                 out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Add, old, new: Some(contents) });
             }
             Hunk::Delete { path } => {
                 let abs = resolve(cwd, &path);
-                let old = current(&view, &abs, "delete")?;
-                view.insert(abs.clone(), None);
+                let key = view_key(&abs);
+                let old = read_existing(&view, &abs, &key, "delete", &mut read_file)?;
+                view.insert(key, None);
                 out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Delete, old: Some(old), new: None });
             }
             Hunk::Update { path, move_to, chunks } => {
                 let abs = resolve(cwd, &path);
-                let old = current(&view, &abs, "update")?;
+                let abs_key = view_key(&abs);
+                let old = read_existing(&view, &abs, &abs_key, "update", &mut read_file)?;
                 let new = derive_update(&old, &path, &chunks)?;
                 let dest = move_to.map(|m| resolve(cwd, &m));
                 match &dest {
-                    Some(d) if d != &abs => {
-                        view.insert(abs.clone(), None);
-                        view.insert(d.clone(), Some(new.clone()));
+                    Some(d) => {
+                        let dest_key = view_key(d);
+                        if dest_key != abs_key {
+                            view.insert(abs_key, None);
+                            view.insert(dest_key, Some(new.clone()));
+                        } else {
+                            view.insert(abs_key, Some(new.clone()));
+                        }
                     }
-                    _ => {
-                        view.insert(abs.clone(), Some(new.clone()));
+                    None => {
+                        view.insert(abs_key, Some(new.clone()));
                     }
                 }
                 out.push(FileChange {
@@ -570,10 +873,84 @@ fn write(path: &Path, data: &str) -> Result<(), PatchError> {
         .map_err(|source| PatchError::Io { context: format!("failed to write {}", path.display()), source })
 }
 
+fn rename_entry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if let Some(res) = test_hooks::rename_override(from, to) {
+        return res;
+    }
+    std::fs::rename(from, to)
+}
+
+fn entry_exists(path: &Path) -> bool {
+    entry_id(path).ok().flatten().is_some()
+}
+
+fn commit_case_only_rename(src: &Path, dest: &Path, real_dir: &Path) -> Result<(), PatchError> {
+    let src_name =
+        src.file_name().ok_or_else(|| PatchError::Apply(format!("invalid move source {}", src.display())))?;
+    let dest_name =
+        dest.file_name().ok_or_else(|| PatchError::Apply(format!("invalid move destination {}", dest.display())))?;
+    // Operate inside `real_dir` so aliased/bind-mounted parent paths never cross mount boundaries.
+    let src_in_dir = real_dir.join(src_name);
+    let dest_in_dir = real_dir.join(dest_name);
+    let io_err = |context: String, source: std::io::Error| PatchError::Io { context, source };
+    rename_entry(&src_in_dir, &dest_in_dir).map_err(|source| {
+        io_err(format!("failed to rename {} to {}", src_in_dir.display(), dest_in_dir.display()), source)
+    })?;
+
+    let check_listed = || -> Result<bool, PatchError> {
+        let names = dir_entry_names(real_dir)
+            .map_err(|source| io_err(format!("cannot verify renamed directory entry {}", dest.display()), source))?;
+        Ok(names.iter().any(|n| n.as_os_str() == dest_name))
+    };
+    if check_listed()? {
+        return Ok(());
+    }
+
+    // On POSIX case-insensitive directories (e.g. ext4 casefold), `rename(a, A)` onto the same
+    // directory entry can succeed as a no-op keeping the old spelling. Hop through a free sibling
+    // name in `real_dir`, restoring `src` if the second rename fails.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut tmp = None;
+    for _ in 0..8 {
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = real_dir.join(format!(".mare-case-{}-{n}", std::process::id()));
+        if !entry_exists(&candidate) {
+            tmp = Some(candidate);
+            break;
+        }
+    }
+    let tmp = tmp.ok_or_else(|| {
+        PatchError::Apply(format!(
+            "failed to allocate temporary name to rename {} to {}",
+            src.display(),
+            dest.display()
+        ))
+    })?;
+
+    rename_entry(&src_in_dir, &tmp)
+        .map_err(|source| io_err(format!("failed to rename {} to {}", src_in_dir.display(), tmp.display()), source))?;
+    if let Err(source) = rename_entry(&tmp, &dest_in_dir) {
+        let _ = rename_entry(&tmp, &src_in_dir);
+        return Err(io_err(format!("failed to rename {} to {}", tmp.display(), dest_in_dir.display()), source));
+    }
+    if !check_listed()? {
+        return Err(PatchError::Apply(format!(
+            "directory entry spelling did not update to {} after rename",
+            dest.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Compute all changes first (so a failing hunk writes nothing), then write them.
 pub fn apply_patch(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError> {
-    let changes = compute_changes(text, cwd)?;
-    for c in &changes {
+    apply_patch_with_max_bytes(text, cwd, DEFAULT_FILE_MAX_BYTES)
+}
+
+/// Apply an already-computed patch plan without re-parsing or re-planning from disk.
+pub fn apply_changes(changes: &[FileChange]) -> Result<(), PatchError> {
+    for c in changes {
         match c.kind {
             ChangeKind::Add => write(&c.path, c.new.as_deref().unwrap_or_default())?,
             ChangeKind::Delete => std::fs::remove_file(&c.path).map_err(|source| PatchError::Io {
@@ -583,12 +960,21 @@ pub fn apply_patch(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError
             ChangeKind::Update => {
                 let data = c.new.as_deref().unwrap_or_default();
                 if let Some(dest) = &c.move_to {
-                    write(dest, data)?;
-                    if dest != &c.path {
-                        std::fs::remove_file(&c.path).map_err(|source| PatchError::Io {
-                            context: format!("failed to remove original {}", c.path.display()),
-                            source,
-                        })?;
+                    match classify_move(&c.path, dest)? {
+                        MoveKind::SameEntry => {
+                            write(dest, data)?;
+                        }
+                        MoveKind::CaseOnlyRename { real_dir } => {
+                            write(&c.path, data)?;
+                            commit_case_only_rename(&c.path, dest, &real_dir)?;
+                        }
+                        MoveKind::DistinctEntries => {
+                            write(dest, data)?;
+                            std::fs::remove_file(&c.path).map_err(|source| PatchError::Io {
+                                context: format!("failed to remove original {}", c.path.display()),
+                                source,
+                            })?;
+                        }
                     }
                 } else {
                     write(&c.path, data)?;
@@ -596,6 +982,13 @@ pub fn apply_patch(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError
             }
         }
     }
+    Ok(())
+}
+
+/// Compute and apply all changes with an explicit per-file maximum read size (`max_bytes`).
+pub fn apply_patch_with_max_bytes(text: &str, cwd: &Path, max_bytes: u64) -> Result<Vec<FileChange>, PatchError> {
+    let changes = compute_changes_with_max_bytes(text, cwd, max_bytes)?;
+    apply_changes(&changes)?;
     Ok(changes)
 }
 
@@ -611,6 +1004,74 @@ pub fn summarize(changes: &[FileChange]) -> String {
         let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{tag} {}\n", p.display()));
     }
     out
+}
+
+#[cfg(test)]
+mod test_hooks {
+    use std::cell::RefCell;
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    type EntryIdFn = Box<dyn Fn(&Path) -> std::io::Result<Option<super::EntryId>>>;
+    type ReadDirFn = Box<dyn Fn(&Path) -> std::io::Result<Option<Vec<OsString>>>>;
+    type RenameFn = Box<dyn Fn(&Path, &Path) -> Option<std::io::Result<()>>>;
+
+    #[derive(Default)]
+    pub(super) struct Hooks {
+        pub(super) entry_id: Option<EntryIdFn>,
+        pub(super) read_dir: Option<ReadDirFn>,
+        pub(super) rename: Option<RenameFn>,
+    }
+
+    thread_local! {
+        static HOOKS: RefCell<Hooks> = RefCell::new(Hooks::default());
+    }
+
+    pub(super) struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            HOOKS.with(|h| *h.borrow_mut() = Hooks::default());
+        }
+    }
+
+    pub(super) fn install(hooks: Hooks) -> Reset {
+        HOOKS.with(|h| *h.borrow_mut() = hooks);
+        Reset
+    }
+
+    pub(super) fn entry_id_override(path: &Path) -> std::io::Result<Option<Option<super::EntryId>>> {
+        HOOKS.with(|h| {
+            let b = h.borrow();
+            match &b.entry_id {
+                Some(f) => f(path).map(Some),
+                None => Ok(None),
+            }
+        })
+    }
+
+    pub(super) fn read_dir_override(dir: &Path) -> std::io::Result<Option<Vec<OsString>>> {
+        HOOKS.with(|h| {
+            let b = h.borrow();
+            match &b.read_dir {
+                Some(f) => f(dir),
+                None => Ok(None),
+            }
+        })
+    }
+
+    pub(super) fn rename_override(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
+        HOOKS.with(|h| h.borrow().rename.as_ref().and_then(|f| f(from, to)))
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn same_dir(a: &Path, b: &Path) -> bool {
+        dunce::canonicalize(a).ok() == dunce::canonicalize(b).ok()
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn normalize(p: &Path) -> PathBuf {
+        super::normalize_entry_path(p)
+    }
 }
 
 #[cfg(test)]
@@ -896,5 +1357,325 @@ mod tests {
         let tail_patch = wrap("*** Update File: tail.txt\n@@\n-second\n+SECOND\n ");
         apply_patch(&tail_patch, dir.path()).unwrap();
         assert_eq!(fs::read_to_string(dir.path().join("tail.txt")).unwrap(), "first\nSECOND\n");
+    }
+
+    #[test]
+    fn compute_changes_with_max_bytes_enforces_limit_per_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "alpha-01234567890123456789\n").unwrap(); // 27 bytes
+        fs::write(dir.path().join("b.txt"), "bravo-01234567890123456789\n").unwrap(); // 27 bytes
+        fs::write(dir.path().join("big.txt"), "0123456789".repeat(6) + "\n").unwrap(); // 61 bytes
+
+        // Sum is 54 bytes (> 40), but each file is 27 bytes (<= 40), so dry-run succeeds.
+        let both = wrap(
+            "*** Update File: a.txt\n@@\n-alpha-01234567890123456789\n+ALPHA\n*** Update File: b.txt\n@@\n-bravo-01234567890123456789\n+BRAVO",
+        );
+        let changes = compute_changes_with_max_bytes(&both, dir.path(), 40).unwrap();
+        assert_eq!(changes.len(), 2);
+
+        // Single file > 40 bytes fails with too_large without mutating disk.
+        let too_big = wrap("*** Update File: big.txt\n@@\n-0123456789\n+X");
+        let err = compute_changes_with_max_bytes(&too_big, dir.path(), 40).unwrap_err().to_string();
+        assert!(err.contains("(too_large)"), "{err}");
+    }
+
+    #[test]
+    fn preserves_unterminated_eof_when_other_lines_are_edited_lf_and_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("lf.txt"), "a\nb").unwrap();
+        fs::write(dir.path().join("crlf.txt"), "a\r\nb").unwrap();
+        fs::write(dir.path().join("three.txt"), "a\nb\nc").unwrap();
+
+        let p = wrap(
+            "*** Update File: lf.txt\n@@\n-a\n+A\n b\n\
+             *** Update File: crlf.txt\n@@\n-a\n+A\n b\n\
+             *** Update File: three.txt\n@@\n-a\n+A",
+        );
+        apply_patch(&p, dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("lf.txt")).unwrap(), "A\nb");
+        assert_eq!(fs::read_to_string(dir.path().join("crlf.txt")).unwrap(), "A\r\nb");
+        assert_eq!(fs::read_to_string(dir.path().join("three.txt")).unwrap(), "A\nb\nc");
+    }
+
+    #[test]
+    fn equivalent_path_move_preserves_file_and_chains_hunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join("a.txt"), "one\ntwo\n").unwrap();
+
+        let p = wrap(
+            "*** Update File: a.txt\n*** Move to: ./a.txt\n@@\n-one\n+ONE\n\
+             *** Update File: sub/../a.txt\n@@\n-two\n+TWO",
+        );
+        apply_patch(&p, d).unwrap();
+        assert_eq!(fs::read_to_string(d.join("a.txt")).unwrap(), "ONE\nTWO\n");
+
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(d.join("real_dir")).unwrap();
+            fs::write(d.join("real_dir/b.txt"), "before\n").unwrap();
+            std::os::unix::fs::symlink(d.join("real_dir"), d.join("dir_link")).unwrap();
+            let sym_p = wrap("*** Update File: dir_link/b.txt\n*** Move to: real_dir/b.txt\n@@\n-before\n+after");
+            apply_patch(&sym_p, d).unwrap();
+            assert_eq!(fs::read_to_string(d.join("real_dir/b.txt")).unwrap(), "after\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn distinct_hardlink_and_symlink_moves_remove_only_source_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+
+        // Hardlinks share an inode, so `remove_file` on `hl1.txt` unlinks only `hl1.txt`.
+        fs::write(d.join("hl1.txt"), "before\n").unwrap();
+        fs::hard_link(d.join("hl1.txt"), d.join("hl2.txt")).unwrap();
+        let hl_p = wrap("*** Update File: hl1.txt\n*** Move to: hl2.txt\n@@\n-before\n+after");
+        apply_patch(&hl_p, d).unwrap();
+        assert!(!d.join("hl1.txt").exists(), "hardlink source entry must be removed");
+        assert_eq!(fs::read_to_string(d.join("hl2.txt")).unwrap(), "after\n");
+
+        // Symlink source pointing to target must remove the symlink and update target.
+        fs::write(d.join("target.txt"), "before\n").unwrap();
+        std::os::unix::fs::symlink("target.txt", d.join("link.txt")).unwrap();
+        let sym_p = wrap("*** Update File: link.txt\n*** Move to: target.txt\n@@\n-before\n+after");
+        apply_patch(&sym_p, d).unwrap();
+        assert!(fs::symlink_metadata(d.join("link.txt")).is_err(), "symlink source must be removed");
+        assert_eq!(fs::read_to_string(d.join("target.txt")).unwrap(), "after\n");
+    }
+
+    #[test]
+    fn case_only_rename_emulated_handles_posix_noop_two_step_and_rollback() {
+        use std::cell::Cell;
+        use std::ffi::OsString;
+        use std::rc::Rc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let d = dunce::canonicalize(dir.path()).unwrap();
+        let src = d.join("Readme.txt");
+        let dst = d.join("README.txt");
+
+        // Case 1: POSIX casefold no-op on first rename(Readme.txt -> README.txt), followed by
+        // two-step temp-name hop succeeding.
+        fs::write(&src, "before\n").unwrap();
+        assert!(real_entry_id(&src).unwrap().is_some());
+        let r_flag = Rc::new(Cell::new(false));
+        let r_flag_id = r_flag.clone();
+        let r_flag_rd = r_flag.clone();
+        let r_flag_rn = r_flag.clone();
+        let d_id = d.clone();
+        let d_rd = d.clone();
+        let src_rn = src.clone();
+        let dst_rn = dst.clone();
+        let _reset = test_hooks::install(test_hooks::Hooks {
+            entry_id: Some(Box::new(move |p| {
+                let target = if p.file_name().is_some_and(|n| n == "README.txt") && !r_flag_id.get() {
+                    d_id.join("Readme.txt")
+                } else {
+                    p.to_path_buf()
+                };
+                real_entry_id(&target)
+            })),
+            read_dir: Some(Box::new(move |dir_p| {
+                if dir_p != d_rd {
+                    return Ok(None);
+                }
+                let mut names = Vec::new();
+                for e in std::fs::read_dir(dir_p)? {
+                    let n = e?.file_name();
+                    if n == "Readme.txt" && r_flag_rd.get() {
+                        names.push(OsString::from("README.txt"));
+                    } else {
+                        names.push(n);
+                    }
+                }
+                Ok(Some(names))
+            })),
+            rename: Some(Box::new(move |from, to| {
+                if from == src_rn && to == dst_rn {
+                    // Simulate POSIX casefold no-op: return Ok(()) without changing spelling.
+                    return Some(Ok(()));
+                }
+                if to == dst_rn && from != src_rn {
+                    // Second hop from temp file -> README.txt updates spelling.
+                    let res = std::fs::rename(from, to);
+                    if res.is_ok() {
+                        r_flag_rn.set(true);
+                    }
+                    return Some(res);
+                }
+                None
+            })),
+        });
+        let patch = wrap("*** Update File: Readme.txt\n*** Move to: README.txt\n@@\n-before\n+after");
+        apply_patch(&patch, &d).unwrap();
+        assert!(r_flag.get(), "POSIX casefold no-op must complete via two-step hop");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "after\n");
+        drop(_reset);
+
+        // Case 2: Second-hop rename failure rolls temp file back to source spelling.
+        let dir2 = tempfile::tempdir().unwrap();
+        let d2 = dunce::canonicalize(dir2.path()).unwrap();
+        let src2 = d2.join("Readme.txt");
+        let dst2 = d2.join("README.txt");
+        fs::write(&src2, "before\n").unwrap();
+        let d2_id = d2.clone();
+        let d2_rd = d2.clone();
+        let src2_rn = src2.clone();
+        let dst2_rn = dst2.clone();
+        let _reset2 = test_hooks::install(test_hooks::Hooks {
+            entry_id: Some(Box::new(move |p| {
+                let target = if p.file_name().is_some_and(|n| n == "README.txt") {
+                    d2_id.join("Readme.txt")
+                } else {
+                    p.to_path_buf()
+                };
+                real_entry_id(&target)
+            })),
+            read_dir: Some(Box::new(move |dir_p| {
+                if dir_p != d2_rd {
+                    return Ok(None);
+                }
+                let mut names = Vec::new();
+                for e in std::fs::read_dir(dir_p)? {
+                    names.push(e?.file_name());
+                }
+                Ok(Some(names))
+            })),
+            rename: Some(Box::new(move |from, to| {
+                if from == src2_rn && to == dst2_rn {
+                    return Some(Ok(()));
+                }
+                if to == dst2_rn && from != src2_rn {
+                    return Some(Err(std::io::Error::other("injected second rename failure")));
+                }
+                None
+            })),
+        });
+        let err = apply_patch(&patch, &d2).unwrap_err().to_string();
+        assert!(err.contains("injected second rename failure"), "{err}");
+        assert_eq!(fs::read_to_string(&src2).unwrap(), "after\n", "source must be restored on rollback");
+        drop(_reset2);
+
+        // Case 3: Unreadable directory when entry IDs match refuses instead of deleting.
+        let dir3 = tempfile::tempdir().unwrap();
+        let d3 = dunce::canonicalize(dir3.path()).unwrap();
+        let src3 = d3.join("Readme.txt");
+        fs::write(&src3, "before\n").unwrap();
+        let d3_id = d3.clone();
+        let d3_rd = d3.clone();
+        let _reset3 = test_hooks::install(test_hooks::Hooks {
+            entry_id: Some(Box::new(move |p| {
+                let target = if p.file_name().is_some_and(|n| n == "README.txt") {
+                    d3_id.join("Readme.txt")
+                } else {
+                    p.to_path_buf()
+                };
+                real_entry_id(&target)
+            })),
+            read_dir: Some(Box::new(move |dir_p| {
+                if dir_p == d3_rd {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
+                Ok(None)
+            })),
+            rename: None,
+        });
+        let err3 = apply_patch(&patch, &d3).unwrap_err().to_string();
+        assert!(err3.contains("cannot verify directory entries"), "{err3}");
+        assert_eq!(fs::read_to_string(&src3).unwrap(), "before\n");
+    }
+
+    #[test]
+    fn case_aliased_hardlink_moves_classify_as_distinct_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dunce::canonicalize(dir.path()).unwrap();
+        let foo = d.join("Foo.txt");
+        let bar = d.join("Bar.txt");
+        fs::write(&foo, "shared\n").unwrap();
+        fs::hard_link(&foo, &bar).unwrap();
+        assert!(real_entry_id(&foo).unwrap().is_some());
+
+        let d_id = d.clone();
+        let _reset = test_hooks::install(test_hooks::Hooks {
+            entry_id: Some(Box::new(move |p| {
+                // Emulate case-insensitive lookup inside `d`: `foo.txt` -> `Foo.txt`, `bar.txt` -> `Bar.txt`.
+                let target = if p.parent() == Some(d_id.as_path()) {
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if name.eq_ignore_ascii_case("foo.txt") {
+                        d_id.join("Foo.txt")
+                    } else if name.eq_ignore_ascii_case("bar.txt") {
+                        d_id.join("Bar.txt")
+                    } else {
+                        p.to_path_buf()
+                    }
+                } else {
+                    p.to_path_buf()
+                };
+                real_entry_id(&target)
+            })),
+            read_dir: None,
+            rename: None,
+        });
+
+        // Both `foo.txt -> Bar.txt` (!src_exact && dest_exact) and `Foo.txt -> bar.txt`
+        // (src_exact && !dest_exact) refer to two distinct hardlink entries sharing `src_id`.
+        assert_eq!(classify_move(&d.join("foo.txt"), &bar).unwrap(), MoveKind::DistinctEntries);
+        assert_eq!(classify_move(&foo, &d.join("bar.txt")).unwrap(), MoveKind::DistinctEntries);
+        // Renaming a single case-aliased hardlink (`foo.txt -> FOO.TXT`) while `Bar.txt` exists
+        // must still classify as `CaseOnlyRename` targeting that unique member.
+        assert_eq!(
+            classify_move(&d.join("foo.txt"), &d.join("FOO.TXT")).unwrap(),
+            MoveKind::CaseOnlyRename { real_dir: d.clone() }
+        );
+    }
+
+    #[test]
+    fn bind_mounted_parent_case_only_rename_preserves_file_and_avoids_exdev() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let mount_a = root.join("mount_a");
+        let mount_b = root.join("mount_b");
+        fs::create_dir_all(&mount_a).unwrap();
+        fs::create_dir_all(&mount_b).unwrap();
+        let src = mount_a.join("Readme.txt");
+        let dest = mount_b.join("README.txt");
+        fs::write(&src, "hello\n").unwrap();
+
+        let ma = mount_a.clone();
+        let mb = mount_b.clone();
+        let ma_rn = mount_a.clone();
+        let mb_rn = mount_b.clone();
+        let dir_id = EntryId(99, 1000);
+        let file_id = EntryId(99, 2000);
+        let _reset = test_hooks::install(test_hooks::Hooks {
+            entry_id: Some(Box::new(move |p| {
+                if p == ma || p == mb {
+                    return Ok(Some(dir_id));
+                }
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if (p.parent() == Some(ma.as_path()) || p.parent() == Some(mb.as_path()))
+                    && (name == "Readme.txt" || name == "README.txt")
+                {
+                    return Ok(Some(file_id));
+                }
+                Ok(None)
+            })),
+            read_dir: None,
+            rename: Some(Box::new(move |from, to| {
+                // Reject any cross-mount rename (`mount_a/...` -> `mount_b/...`) with EXDEV-style error.
+                if from.parent() == Some(ma_rn.as_path()) && to.parent() == Some(mb_rn.as_path()) {
+                    return Some(Err(std::io::Error::other("injected EXDEV cross-mount rename")));
+                }
+                None
+            })),
+        });
+
+        assert_eq!(classify_move(&src, &dest).unwrap(), MoveKind::CaseOnlyRename { real_dir: mount_a.clone() });
+        let patch = "*** Begin Patch\n*** Update File: mount_a/Readme.txt\n*** Move to: mount_b/README.txt\n@@\n-hello\n+updated\n*** End Patch\n";
+        let changes = apply_patch(patch, &root).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(fs::read_to_string(mount_a.join("README.txt")).unwrap(), "updated\n");
     }
 }

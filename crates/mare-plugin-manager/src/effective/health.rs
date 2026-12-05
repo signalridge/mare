@@ -67,7 +67,7 @@ pub(crate) fn checkout_matches_lock(o: &PkgOptions, spec: &PackageSpec, lock: &L
     let Some(entry) = lock.packages.get(&spec.name).filter(|entry| entry.url == lock_url) else { return false };
     crate::lock::is_valid_commit_sha(&entry.commit)
         && entry.rev == spec.target.descriptor()
-        && crate::repo::checkout::head(o, &dir).as_deref() == Some(entry.commit.as_str())
+        && crate::repo::checkout::cached_head(o, &dir).as_deref() == Some(entry.commit.as_str())
         && !matches!(verify_hash(o, &dir, entry), HashCheck::Mismatch(_))
 }
 
@@ -104,29 +104,31 @@ fn subplugins(dir: &Path, only: Option<&[String]>) -> (Vec<String>, Vec<Manifest
 
 /// Installed, loadable packages in load order — used by the plugin loader.
 pub fn installed(cfg: &serde_json::Value) -> Vec<InstalledPackage> {
-    let specs = specs(cfg);
-    let lock = read_lock(cfg).ok();
-    let user_lock = read_lock(&serde_json::json!({})).ok();
-    let options = PkgOptions::from_config(cfg);
-    specs
-        .into_iter()
-        .filter_map(|s| {
-            let dir = s.root();
-            if !dir.exists()
-                || subdir_escapes_checkout(&s, &dir)
-                || blocked(&dir).is_some()
-                || (s.dir.is_none()
-                    && !(if s.project_lock { &lock } else { &user_lock })
-                        .as_ref()
-                        .is_some_and(|lock| checkout_matches_lock(&options, &s, lock)))
-            {
-                return None;
-            }
-            let (allowed, diagnostics) = subplugins(&dir, s.only.as_deref());
-            let only = if diagnostics.is_empty() { s.only } else { Some(allowed) };
-            Some(InstalledPackage { name: s.name, scope: s.scope, dir, only })
-        })
-        .collect()
+    crate::repo::hash::ensure_integrity_cache(|| {
+        let specs = specs(cfg);
+        let lock = read_lock(cfg).ok();
+        let user_lock = read_lock(&serde_json::json!({})).ok();
+        let options = PkgOptions::from_config(cfg);
+        specs
+            .into_iter()
+            .filter_map(|s| {
+                let dir = s.root();
+                if !dir.exists()
+                    || subdir_escapes_checkout(&s, &dir)
+                    || blocked(&dir).is_some()
+                    || (s.dir.is_none()
+                        && !(if s.project_lock { &lock } else { &user_lock })
+                            .as_ref()
+                            .is_some_and(|lock| checkout_matches_lock(&options, &s, lock)))
+                {
+                    return None;
+                }
+                let (allowed, diagnostics) = subplugins(&dir, s.only.as_deref());
+                let only = if diagnostics.is_empty() { s.only } else { Some(allowed) };
+                Some(InstalledPackage { name: s.name, scope: s.scope, dir, only })
+            })
+            .collect()
+    })
 }
 
 /// Catalog and installed subplugin problems, with their source paths and constraints.
@@ -144,39 +146,41 @@ pub fn diagnostics(cfg: &serde_json::Value) -> Vec<ManifestDiagnostic> {
 /// Startup problems with declared packages (shown as notices): missing after install, kept
 /// from loading by their manifest, an unreadable plugins.json, conflicting extras.
 pub fn problems(cfg: &serde_json::Value) -> Vec<String> {
-    let mut out = vec![];
-    if let Err(err) = read_lock(cfg) {
-        out.push(format!("package lock: {err:#}"));
-    }
-    if let Err(e) = read_extras(cfg) {
-        out.push(format!("plugins not loaded: {e:#} — fix it or enable plugins again in /plugins"));
-    }
-    out.extend(implicit_extra_specs(cfg).1);
-    let specs = specs(cfg);
-    if let Err(err) = crate::effective::specs::validate_checkout_constraints(&specs) {
-        out.push(format!("packages not loaded: {err:#}"));
-    }
-    for s in specs {
-        let dir = s.root();
-        if !dir.exists() {
-            if s.dir.is_some() {
-                out.push(format!("package {}: local directory {} not found", s.name, dir.display()));
+    crate::repo::hash::ensure_integrity_cache(|| {
+        let mut out = vec![];
+        if let Err(err) = read_lock(cfg) {
+            out.push(format!("package lock: {err:#}"));
+        }
+        if let Err(e) = read_extras(cfg) {
+            out.push(format!("plugins not loaded: {e:#} — fix it or enable plugins again in /plugins"));
+        }
+        out.extend(implicit_extra_specs(cfg).1);
+        let specs = specs(cfg);
+        if let Err(err) = crate::effective::specs::validate_checkout_constraints(&specs) {
+            out.push(format!("packages not loaded: {err:#}"));
+        }
+        for s in specs {
+            let dir = s.root();
+            if !dir.exists() {
+                if s.dir.is_some() {
+                    out.push(format!("package {}: local directory {} not found", s.name, dir.display()));
+                }
+                continue;
             }
-            continue;
+            if subdir_escapes_checkout(&s, &dir) {
+                out.push(format!("package {} not loaded: subdir escapes checkout", s.name));
+                continue;
+            }
+            if let Some(why) = blocked(&dir) {
+                out.push(format!("package {} not loaded: {why}", s.name));
+            }
         }
-        if subdir_escapes_checkout(&s, &dir) {
-            out.push(format!("package {} not loaded: subdir escapes checkout", s.name));
-            continue;
+        for diagnostic in diagnostics(cfg) {
+            out.push(format!("plugin {} not loaded ({}): {}", diagnostic.plugin, diagnostic.path, diagnostic.message));
         }
-        if let Some(why) = blocked(&dir) {
-            out.push(format!("package {} not loaded: {why}", s.name));
-        }
-    }
-    for diagnostic in diagnostics(cfg) {
-        out.push(format!("plugin {} not loaded ({}): {}", diagnostic.plugin, diagnostic.path, diagnostic.message));
-    }
-    out.extend(hash_problems(cfg));
-    out
+        out.extend(hash_problems(cfg));
+        out
+    })
 }
 
 /// Startup check of the lock's content hashes: a checkout at its locked commit,
@@ -192,7 +196,7 @@ fn hash_problems(cfg: &serde_json::Value) -> Vec<String> {
         let lock_url = source::strip_url_credentials(&s.url);
         let Some(e) = lock.packages.get(&s.name).filter(|e| e.url == lock_url && e.hash.is_some()) else { continue };
         let dir = checkout_dir(&s.url);
-        if mare_shared::git::git_dir(&dir).is_none() || !seen.insert(dir.clone()) {
+        if mare_shared::git::git_dir(&dir).is_none() || !seen.insert(crate::lock::checkout_identity_key(&dir)) {
             continue;
         }
         if let HashCheck::Mismatch(msg) = verify_hash(&o, &dir, e) {
@@ -205,17 +209,21 @@ fn hash_problems(cfg: &serde_json::Value) -> Vec<String> {
 /// Whether startup would need to install any enabled remote package. This performs only local
 /// filesystem checks; callers can use it to show the first frame before starting network work.
 pub fn needs_install(cfg: &serde_json::Value) -> bool {
-    let all = specs(cfg);
-    let Ok(lock) = read_lock(cfg) else { return true };
-    let Ok(user_lock) = read_lock(&serde_json::json!({})) else { return true };
-    let options = PkgOptions::from_config(cfg);
-    all.into_iter().any(|s| {
-        s.dir.is_none() && !checkout_matches_lock(&options, &s, if s.project_lock { &lock } else { &user_lock })
+    crate::repo::hash::ensure_integrity_cache(|| {
+        let all = specs(cfg);
+        let Ok(lock) = read_lock(cfg) else { return true };
+        let Ok(user_lock) = read_lock(&serde_json::json!({})) else { return true };
+        let options = PkgOptions::from_config(cfg);
+        all.into_iter().any(|s| {
+            s.dir.is_none() && !checkout_matches_lock(&options, &s, if s.project_lock { &lock } else { &user_lock })
+        })
     })
 }
 
 /// Enabled packages which cannot currently be loaded, including missing or incompatible ones.
 pub fn unavailable(cfg: &serde_json::Value) -> Vec<String> {
-    let present: std::collections::HashSet<_> = installed(cfg).into_iter().map(|p| p.name).collect();
-    specs(cfg).into_iter().filter(|s| !present.contains(&s.name)).map(|s| s.name).collect()
+    crate::repo::hash::ensure_integrity_cache(|| {
+        let present: std::collections::HashSet<_> = installed(cfg).into_iter().map(|p| p.name).collect();
+        specs(cfg).into_iter().filter(|s| !present.contains(&s.name)).map(|s| s.name).collect()
+    })
 }

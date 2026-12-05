@@ -36,6 +36,7 @@ return {
 					listed = "boolean",
 					max_output_default = "boolean",
 					effort_map = "table<string, any>",
+					max_request_body_bytes = "integer",
 					unavailable = "string|boolean",
 				},
 			},
@@ -101,10 +102,13 @@ return {
 				expose = "both",
 				access = "peer",
 				scope = "session",
-				params = object(
-					{ ref = string, target = { type = "string", enum = { "session", "global" } }, save = boolean },
-					{ "ref" }
-				),
+				params = object({
+					ref = string,
+					target = { type = "string", enum = { "session", "global" } },
+					save = boolean,
+					source = string,
+					correlation_id = string,
+				}, { "ref" }),
 				lua = {
 					source_unknown = "boolean",
 				},
@@ -125,6 +129,8 @@ return {
 					scope_name = string,
 					also_global = boolean,
 					save = boolean,
+					source = string,
+					correlation_id = string,
 				}, { "effort" }),
 				order = { "effort", "..." },
 				result = object({}),
@@ -224,6 +230,7 @@ return {
 							input = { type = "array", items = string },
 							params = { type = "object", additionalProperties = true },
 							effort_map = { type = "object", additionalProperties = true },
+							max_request_body_bytes = { type = "integer", minimum = 1 },
 							unavailable = { oneOf = { string, boolean } },
 						}, { "model_id" }),
 					},
@@ -367,6 +374,8 @@ return {
 					drop_fields = "string[]",
 					transport = "string",
 					cache_retention = "string",
+					max_request_body_bytes = "integer",
+					models = '({cache_retention?: "none"|"short"|"long", context_window?: number, context_window_measured?: boolean, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: string, effort_map?: table<string, any>, efforts?: string[], hidden?: boolean, input?: string[], max_output?: number, max_output_default?: boolean, max_request_body_bytes?: integer, model_id: string, name?: string, params?: table<string, any>, protocol?: string, reasoning?: boolean, route?: string, tool_update?: "addition_only"|false, truncation?: table<string, any>, unavailable?: string|boolean, [string]: any})[]',
 				},
 			},
 			register_providers = {
@@ -535,6 +544,7 @@ return {
 				params = object({
 					model = string,
 					effort = string,
+					target_model = string,
 				}),
 				order = { "..." },
 				result = object({}),
@@ -549,11 +559,15 @@ return {
 				lua_result = "mare.Model|nil",
 			},
 			reset_session_effort = {
-				doc = "Fallback to the default effort when a session effort cannot be restored.",
+				doc = "Fallback to the default effort when a session effort cannot be restored (optionally scoped to a specific model while keeping scoped effort overrides).",
 				lua_unchecked = true,
-				params = object({}),
-				order = {},
+				params = object({
+					model = string,
+					keep_scopes = boolean,
+				}),
+				order = { "..." },
 				result = { type = { "string", "object", "null" } },
+				errors = { "unknown_model" },
 			},
 			effort = {
 				doc = "Return the effective effort clamped to the current model (including active_scope override if set).",
@@ -589,7 +603,7 @@ return {
 				params = object({
 					layer = { type = "string", enum = { "provider", "user" } },
 				}),
-				lua = { rule = "mare.ParamRule|{when?: (fun(model: mare.Model): boolean), where?: string}" },
+				lua = { rule = "mare.LlmParamRule" },
 				order = { "rule", "layer" },
 				result = object({}),
 			},
@@ -607,6 +621,8 @@ return {
 				params = object({
 					request = { type = "object", additionalProperties = true },
 					only = { type = "object", additionalProperties = boolean },
+					ignore_scope = boolean,
+					remembered_only = boolean,
 				}, nil, true),
 				lua = { model = "mare.Model?" },
 				order = { "model", "..." },
@@ -642,6 +658,9 @@ return {
 					name = string,
 					value = {},
 					save = boolean,
+					checked = boolean,
+					source = string,
+					correlation_id = string,
 				}, { "name" }, true),
 				order = { "name", "value", "..." },
 				result = {},
@@ -717,10 +736,16 @@ return {
 				result = { type = { "string", "null" } },
 			},
 			remember_param = {
-				doc = "Persist a parameter value for model `ref` in `state.json` `model_params`.",
+				doc = "Persist a parameter value for model `ref` in `state.json` `model_params` and in-memory remembered state.",
 				lua_unchecked = true,
-				params = object({ ref = string, name = string, value = {} }, { "ref", "name" }),
-				order = { "ref", "name", "value" },
+				params = object({
+					ref = string,
+					name = string,
+					value = {},
+					strict = boolean,
+					memory_only = boolean,
+				}, { "ref", "name" }),
+				order = { "ref", "name", "value", "..." },
 				result = object({}),
 			},
 			note_param = {
@@ -764,8 +789,9 @@ return {
 				lua = {
 					req = "mare.LlmRequest",
 					sink = "fun(ev: mare.StreamEvent)?",
+					control = "mare.LlmStreamControl?",
 				},
-				order = { "req", "sink" },
+				order = { "req", "sink", "control" },
 				result = { type = "object", additionalProperties = true },
 				lua_result = "mare.Message",
 			},
@@ -1088,6 +1114,8 @@ return {
 				params = object({
 					scope = { type = { "string", "null" } },
 					checked = boolean,
+					source = string,
+					correlation_id = string,
 				}, nil, true),
 				order = { "scope", "..." },
 				result = object({}),
@@ -1099,6 +1127,8 @@ return {
 					scope = string,
 					save = boolean,
 					checked = boolean,
+					source = string,
+					correlation_id = string,
 				}, { "scope" }, true),
 				lua = { model = "(mare.Model|string)?" },
 				order = { "scope", "model", "..." },
@@ -1241,17 +1271,54 @@ return {
 				}, { "provider", "removed" }),
 			},
 			["model-changed"] = {
-				doc = "In-process model or effort selection changed (carries runtime model object).",
+				doc = "In-process model or effort selection changed (carries runtime model object and explicit scope/change provenance).",
 				mode = "emit",
 				expose = "process",
 				retain = "last",
+				projection = { codec = "llm/model_field" },
 				data = object({
 					model = model,
-					effort = string,
-					global_effort = string,
-					scope = string,
-					scoped_only = boolean,
-					params_only = boolean,
+					effort = {
+						type = "string",
+						description = "Effective effort for the active model and active scope after the change.",
+					},
+					global_effort = {
+						type = "string",
+						description = "Effective unscoped/global effort for the active model after the change.",
+					},
+					scope = {
+						type = "string",
+						description = "Currently active effort scope after the change (nil when none).",
+					},
+					scoped_only = {
+						type = "boolean",
+						description = "True when neither the model nor global effort changed (scoped effort write or active-scope switch).",
+					},
+					params_only = {
+						type = "boolean",
+						description = "True when the model did not change (effort or effort-scope change only).",
+					},
+					change_kind = {
+						type = "string",
+						enum = { "model", "restore", "reset", "effort", "active_scope", "clear_scope" },
+						description = "Kind of change that emitted the event (`model`, `restore`, `reset`, `effort`, `active_scope`, or `clear_scope`).",
+					},
+					target_scope = {
+						type = "string",
+						description = "Scope name targeted by `set_effort`, `set_active_scope`, or `clear_scope` (nil for global-only writes, model changes, or clearing active scope to nil).",
+					},
+					also_global = {
+						type = "boolean",
+						description = "True when a scoped `set_effort` call also wrote the global effort (`also_global = true`).",
+					},
+					source = {
+						type = "string",
+						description = "Optional caller-supplied source identifier forwarded from the setter options.",
+					},
+					correlation_id = {
+						type = "string",
+						description = "Optional caller-supplied correlation identifier forwarded from the setter options.",
+					},
 				}, nil, true),
 			},
 			["model-changing"] = {
@@ -1271,6 +1338,7 @@ return {
 				mode = "emit",
 				expose = "process",
 				retain = "last",
+				projection = { codec = "llm/model_field" },
 				data = object({
 					model = model,
 					param = string,

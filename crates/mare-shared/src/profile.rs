@@ -232,54 +232,44 @@ struct CallbackAgg {
     count: u64,
     total_ms: f64,
     max_ms: f64,
-    last_used: u64,
 }
 
 #[derive(Debug)]
 struct CallbackTimingTable {
-    cap: usize,
-    seq: u64,
-    entries: std::collections::HashMap<(String, String), CallbackAgg>,
+    entries: Option<lru::LruCache<(String, String), CallbackAgg>>,
 }
 
 impl CallbackTimingTable {
     fn new(cap: usize) -> Self {
-        Self { cap, seq: 0, entries: std::collections::HashMap::new() }
+        Self { entries: std::num::NonZeroUsize::new(cap).map(lru::LruCache::new) }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.as_ref().map_or(0, lru::LruCache::len)
     }
 
     fn record(&mut self, took: Duration, plugin: impl Into<String>, event: impl Into<String>) {
-        if self.cap == 0 {
+        let Some(entries) = self.entries.as_mut() else {
             return;
-        }
-        self.seq += 1;
-        let seq = self.seq;
+        };
         let ms = took.as_secs_f64() * 1000.0;
-        let key = (plugin.into(), event.into());
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.count += 1;
-            entry.total_ms += ms;
-            if ms > entry.max_ms {
-                entry.max_ms = ms;
-            }
-            entry.last_used = seq;
-            return;
+        let entry = entries.get_or_insert_mut((plugin.into(), event.into()), CallbackAgg::default);
+        entry.count += 1;
+        entry.total_ms += ms;
+        if ms > entry.max_ms {
+            entry.max_ms = ms;
         }
-
-        if self.entries.len() >= self.cap
-            && let Some(victim_key) = self.entries.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
-        {
-            self.entries.remove(&victim_key);
-        }
-
-        self.entries.insert(key, CallbackAgg { count: 1, total_ms: ms, max_ms: ms, last_used: seq });
     }
 
     fn rows(&self, limit: usize) -> Vec<CallbackTiming> {
         if limit == 0 {
             return Vec::new();
         }
-        let mut rows: Vec<CallbackTiming> = self
-            .entries
+        let Some(entries) = self.entries.as_ref() else {
+            return Vec::new();
+        };
+        let mut rows: Vec<CallbackTiming> = entries
             .iter()
             .map(|((plugin, event), agg)| CallbackTiming {
                 plugin: plugin.clone(),
@@ -386,15 +376,16 @@ mod tests {
     fn callback_timing_table_bounds_size_and_evicts_lru() {
         let mut zero_cap = super::CallbackTimingTable::new(0);
         zero_cap.record(std::time::Duration::from_millis(10), "p0", "e0");
-        assert!(zero_cap.entries.is_empty());
+        assert_eq!(zero_cap.len(), 0);
+        assert!(zero_cap.rows(10).is_empty());
 
         let cap = 5;
         let mut asc = super::CallbackTimingTable::new(cap);
         for i in 1..=20u64 {
             asc.record(std::time::Duration::from_millis(i), format!("p{i}"), format!("e{i}"));
-            assert!(asc.entries.len() <= cap);
+            assert!(asc.len() <= cap);
         }
-        assert_eq!(asc.entries.len(), cap);
+        assert_eq!(asc.len(), cap);
         let top_asc: Vec<u64> = asc.rows(cap + 5).into_iter().map(|r| r.total_ms.round() as u64).collect();
         assert_eq!(top_asc, vec![20, 19, 18, 17, 16]);
 
@@ -402,19 +393,21 @@ mod tests {
         let mut desc = super::CallbackTimingTable::new(cap);
         for i in (1..=20u64).rev() {
             desc.record(std::time::Duration::from_millis(i), format!("p{i}"), format!("e{i}"));
-            assert!(desc.entries.len() <= cap);
+            assert!(desc.len() <= cap);
         }
-        assert_eq!(desc.entries.len(), cap);
+        assert_eq!(desc.len(), cap);
         let top_desc: Vec<u64> = desc.rows(cap + 5).into_iter().map(|r| r.total_ms.round() as u64).collect();
         assert_eq!(top_desc, vec![5, 4, 3, 2, 1]);
 
         // Updating an existing key at capacity refreshes its recency and does not evict another entry.
         // Currently in `desc` (oldest -> newest): p5, p4, p3, p2, p1.
         desc.record(std::time::Duration::from_millis(5), "p5", "e5");
-        assert_eq!(desc.entries.len(), cap);
+        assert_eq!(desc.len(), cap);
+        // Reading rows must not disturb LRU order.
+        assert_eq!(desc.rows(cap).len(), cap);
         // Now p4 is the least-recently-used; inserting a new key should evict p4, keeping p5.
         desc.record(std::time::Duration::from_millis(2), "p_new", "e_new");
-        assert_eq!(desc.entries.len(), cap);
+        assert_eq!(desc.len(), cap);
         let after_update: Vec<(String, u64)> =
             desc.rows(cap).into_iter().map(|r| (r.plugin, r.total_ms.round() as u64)).collect();
         assert_eq!(
@@ -430,6 +423,28 @@ mod tests {
     }
 
     #[test]
+    fn callback_timing_table_accumulates_stats_across_hits_and_reinsertion() {
+        let mut table = super::CallbackTimingTable::new(2);
+        table.record(std::time::Duration::from_millis(10), "p1", "e1");
+        table.record(std::time::Duration::from_millis(40), "p1", "e1");
+        table.record(std::time::Duration::from_millis(5), "p1", "e1");
+        table.record(std::time::Duration::from_millis(20), "p2", "e2");
+
+        // Hit p1 again so p2 becomes LRU, then insert p3 to evict p2.
+        table.record(std::time::Duration::from_millis(15), "p1", "e1");
+        table.record(std::time::Duration::from_millis(0), "p3", "e3");
+
+        let rows = table.rows(4);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].plugin.as_str(), rows[0].event.as_str(), rows[0].count), ("p1", "e1", 4));
+        assert!((rows[0].total_ms - 70.0).abs() < 1.0);
+        assert!((rows[0].max_ms - 40.0).abs() < 1.0);
+        assert_eq!((rows[1].plugin.as_str(), rows[1].event.as_str(), rows[1].count), ("p3", "e3", 1));
+        assert_eq!(rows[1].total_ms, 0.0);
+        assert_eq!(rows[1].max_ms, 0.0);
+    }
+
+    #[test]
     fn callback_timing_table_admits_and_tracks_new_high_frequency_key() {
         let cap = 4;
         let mut table = super::CallbackTimingTable::new(cap);
@@ -438,7 +453,7 @@ mod tests {
         for i in 1..=cap {
             table.record(std::time::Duration::from_millis(500), format!("old_p{i}"), "tick");
         }
-        assert_eq!(table.entries.len(), cap);
+        assert_eq!(table.len(), cap);
 
         // A new high-frequency key with small single-call duration (5ms <= 500ms) must enter
         // by evicting the least-recently-used old entry and stay tracked across many calls
@@ -448,7 +463,7 @@ mod tests {
             if n % 5 == 4 {
                 table.record(std::time::Duration::from_millis(10), format!("other_{n}"), "idle");
             }
-            assert!(table.entries.len() <= cap);
+            assert!(table.len() <= cap);
         }
 
         let rows = table.rows(cap);
@@ -471,7 +486,7 @@ mod tests {
                 format!("e{i}"),
             );
             let guard = super::CALLBACK_TIMINGS.lock().unwrap_or_else(|e| e.into_inner());
-            let len = guard.as_ref().map_or(0, |t| t.entries.len());
+            let len = guard.as_ref().map_or(0, super::CallbackTimingTable::len);
             assert!(len <= super::MAX_CALLBACK_TIMING_ENTRIES);
         }
         assert!(super::callback_timings(total_keys).len() <= super::MAX_CALLBACK_TIMING_ENTRIES);

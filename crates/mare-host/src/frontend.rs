@@ -226,6 +226,11 @@ impl Host {
         self.call_agent_routed("steer", Some(text), opts, None).await.map(|_| ())
     }
 
+    /// Queue a steering message with explicit options and return the agent receipt (`{ input_id }`).
+    pub async fn steer_with_receipt(&self, text: &str, opts: serde_json::Value) -> Result<serde_json::Value> {
+        self.call_agent_routed("steer", Some(text), opts, None).await
+    }
+
     /// `steer_with`, abandoned when `cancel` fires.
     pub async fn steer_with_cancel(
         &self,
@@ -453,6 +458,7 @@ impl Host {
             Err(e) => return submit_error(e.to_string()),
         };
         let _ = t.set("text", text);
+        let _ = t.set("handled", false);
         if !images.is_empty()
             && let Ok(v) = mare_shared::lua::json_to_lua(self.lua(), &serde_json::Value::Array(images))
         {
@@ -556,11 +562,11 @@ async fn check_permissions_read(
     info.set("read_only", true).map_err(lua_err)?;
     info.set("unconfined", false).map_err(lua_err)?;
 
-    let verdict = host
-        .kernel
-        .policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)]))
-        .await
-        .map_err(|e| PolicyImageError::InvalidArguments(format!("image path attachment denied: {e}")))?;
+    let verdict = mare_kernel::as_host(
+        host.kernel.policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)])),
+    )
+    .await
+    .map_err(|e| PolicyImageError::InvalidArguments(format!("image path attachment denied: {e}")))?;
     let decision: Option<String> = verdict.get("decision").ok();
     if decision.as_deref() != Some("allow") {
         let reason: Option<String> = verdict.get("reason").ok();

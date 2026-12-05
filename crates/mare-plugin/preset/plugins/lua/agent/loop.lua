@@ -73,7 +73,7 @@ return function(D)
 		if
 			(#calls == 0 or terminate)
 			and not D.inputs.has_pending("steer", skip_parked)
-			and #A.notes == 0
+			and not (A.wake and #A.notes > 0)
 			and not D.inputs.has_pending("follow_up", skip_parked)
 		then
 			-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
@@ -98,7 +98,7 @@ return function(D)
 				cont = cont.message
 			end
 			if type(cont) ~= "string" or cont == "" then
-				if D.inputs.has_pending("steer", skip_parked) or #A.notes > 0 then
+				if D.inputs.has_pending("steer", skip_parked) or (A.wake and #A.notes > 0) then
 					return true, { calls = calls, terminate = terminate }
 				end
 				return false
@@ -122,6 +122,54 @@ return function(D)
 		end
 
 		local tool_cache = { defs = nil, model = nil, gen = nil }
+		local effective_tools = opts and opts.tools or nil
+		local explicit_declarations = mare.mode == "child"
+				and mare.args
+				and type(mare.args.tool_explicit_declarations) == "table"
+				and require("mare_lib").copy_deep(mare.args.tool_explicit_declarations)
+			or nil
+		local loaded_unsub = nil
+		if
+			type(effective_tools) == "table"
+			and mare.subagent
+			and type(mare.subagent.tool_discovered_allowed) == "function"
+		then
+			local copied, seen = {}, {}
+			for i, name in ipairs(effective_tools) do
+				copied[i] = name
+				seen[name] = true
+			end
+			effective_tools = copied
+			loaded_unsub = ctx:on("tools/loaded", function(ev)
+				local added = false
+				for _, name in ipairs(type(ev) == "table" and type(ev.tools) == "table" and ev.tools or {}) do
+					if type(name) == "string" then
+						local td = ctx.tools:get(name)
+						if
+							td
+							and td.exposure == "deferred"
+							and type(td.source) == "string"
+							and mare.subagent.tool_discovered_allowed(name, td.source)
+							and not seen[name]
+						then
+							seen[name] = true
+							effective_tools[#effective_tools + 1] = name
+							added = true
+						end
+					end
+				end
+				if added then
+					ctx.tools:invalidate()
+				end
+			end)
+		end
+		local _loaded_guard <close> = setmetatable({}, {
+			__close = function()
+				if type(loaded_unsub) == "function" then
+					pcall(loaded_unsub)
+				end
+			end,
+		})
 		local lease_state = { used_first = false }
 		local pending_turn_end = nil
 		while not S.run_error do
@@ -149,11 +197,11 @@ return function(D)
 					if not steered then
 						return false, S.run_error
 					end
-					local noted = #A.notes > 0
-					if noted then
+					local wake_notes = A.wake and #A.notes > 0
+					if #A.notes > 0 then
 						preflight.deliver_notes(S, D.inputs.take_notes())
 					end
-					if (#pending.calls == 0 or pending.terminate) and #steered == 0 and not noted then
+					if (#pending.calls == 0 or pending.terminate) and #steered == 0 and not wake_notes then
 						local follow = consume_or_fail(S, "follow_up", opts and opts.skip_parked)
 						if not follow then
 							return false, S.run_error
@@ -240,7 +288,8 @@ return function(D)
 					end
 				end,
 			})
-			local req, decl_holder = request.build_request(S, opts, tool_cache, reservation)
+			local req, decl_holder =
+				request.build_request(S, opts, tool_cache, reservation, effective_tools, explicit_declarations)
 			if not req then
 				emit_step_completed({
 					turn_id = A.turn_id,
@@ -255,7 +304,7 @@ return function(D)
 			local sink, flush, is_message_started, get_id, reset_id =
 				request.create_stream_sink(req.model, reservation.id)
 			active_reset_id = reset_id
-			local msg, rid = request.execute_request(S, req, request_lease, sink, flush, reset_id)
+			local msg, rid = request.execute_request(S, req, request_lease, sink, flush, reset_id, decl_holder)
 			local started = is_message_started()
 			if request.try_recover_response(S, msg, started, get_id(), reset_id) == "retry" then
 				emit_step_completed({

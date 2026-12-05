@@ -88,8 +88,9 @@
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
 -- workspace/changed, editor/changed {text, cursor, selection?, revision}, input/submit, input/follow-up,
 -- input/transform / context/transform / request/build / context/system (waterfall),
--- llm/model-changed {model, effort?, global_effort?, scope?, scoped_only?, params_only?} (process-local;
---   params_only: the same model with a changed effort — recorded for resume, not a model switch),
+-- llm/model-changed {model, effort?, global_effort?, scope?, scoped_only?, params_only?, change_kind?, target_scope?, also_global?, source?, correlation_id?} (process-local;
+--   params_only: the same model with a changed effort or scope — recorded for resume only when not scoped_only;
+--   change_kind: "model"|"restore"|"reset"|"effort"|"active_scope"|"clear_scope"; target_scope + also_global record which scope(s) were written),
 -- model/changed {ref, provider_id, model_id}, llm/retry {attempt, max_attempts?, delay_ms, error, kind?, reset},
 -- usage/changed {input, output, cache_read, cache_write, cache_write_1h?, cost, cost_unknown?, requests, subscription_requests,
 --   side_requests, last_context, last_cache_read, rate_limits?},
@@ -117,7 +118,7 @@
 --   tokens_after},
 --   compact/summary-error (waterfall {error, kind, messages} → return {summary = "..."} to
 --   substitute), compact/approaching {tokens, threshold}, compact/started {reason, messages?},
---   compact/completed {reason, changed, stalled?, pruned_count?, offloaded_count?, summary?, tokens_before, tokens_after, error?, split?, mid_turn?, cancelled?}, ui/resize,
+--   compact/completed {reason, changed, stalled?, pruned_count?, offloaded_count?, summary?, tokens_before, tokens_after, tokens_before_measured?, tokens_after_measured?, error?, split?, mid_turn?, cancelled?}, ui/resize,
 -- trust/resolve (waterfall {cwd, resources = {category = count}, saved = true|false|nil,
 --   default = "ask"|"trust"|"distrust"} → set `decision = true|false` and return the table to
 --   decide this folder's project trust for the session; the first listener that decides owns it
@@ -174,7 +175,7 @@
 --   plugin shows it as a notice; /plugins tree and `mare plugin tree --json` list it too).
 
 --- The unified agent state (status builtin).
----@class mare.Status
+---@class (exact) mare.Status
 ---@field state "idle"|"working"|"blocked"
 ---@field message string what it is doing ("bash: cargo test") or waiting for ("waiting: …")
 ---@field session {path?:string,resume?:string[],session_id?:string} resume = {"mare", "-r", id}
@@ -182,6 +183,9 @@
 ---@field model? string
 ---@field pid integer
 ---@field seq integer strictly increasing
+---@field tool_count? integer
+---@field tokens? integer
+---@field last_action? string
 
 ---@class mare.status
 mare.status = {}

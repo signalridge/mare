@@ -40,6 +40,7 @@ pub(in crate::app) struct CompletionState {
     pending_scope: Option<(usize, usize, bool)>,
     pending_token: Option<String>,
     rendered_visible: bool,
+    rendered_height: usize,
     seq: u64,
     shell_level: u8,
 }
@@ -69,6 +70,7 @@ impl CompletionState {
         self.pending_scope = None;
         self.pending_token = None;
         self.rendered_visible = false;
+        self.rendered_height = 0;
         self.seq += 1;
     }
 
@@ -79,7 +81,10 @@ impl CompletionState {
             self.popup = if items.is_empty() { None } else { Some(Completion { items, selected: 0 }) };
             self.popup_scope = self.popup.as_ref().and(self.pending_scope);
             self.popup_token = if self.popup.is_some() { self.pending_token.clone() } else { None };
-            self.rendered_visible &= self.popup.is_some();
+            // Clear visibility until the replacement items are actually painted on screen so
+            // keystrokes arriving before the next frame cannot accept unseen candidates.
+            self.rendered_visible = false;
+            self.rendered_height = 0;
             self.hint = hint;
         }
     }
@@ -88,9 +93,14 @@ impl CompletionState {
         self.popup.is_some()
     }
 
-    /// Whether the last layout actually displayed the popup.
-    pub(in crate::app) fn set_rendered_visible(&mut self, visible: bool) {
+    /// Whether the last layout actually displayed the popup, and its visible row height.
+    pub(in crate::app) fn set_rendered(&mut self, visible: bool, height: usize) {
         self.rendered_visible = self.popup.is_some() && visible;
+        self.rendered_height = if self.rendered_visible { height.max(1) } else { 0 };
+    }
+
+    pub(in crate::app) fn rendered_height(&self) -> usize {
+        self.rendered_height
     }
 
     pub(in crate::app) fn is_rendered_visible(&self) -> bool {
@@ -139,6 +149,40 @@ impl App {
             return false;
         };
         self.completion_context().is_some_and(|ctx| ctx.scope() == popup_scope && ctx.token == popup_token)
+    }
+
+    /// True when the highlighted popup item is a slash-command argument completion (`input/complete`)
+    /// whose `insert` already equals the current token verbatim, so `accept_completion` would leave
+    /// the buffer unchanged and Enter should submit directly.
+    pub(super) fn completion_exact_argument_match(&self) -> bool {
+        let (Some(popup_scope), Some(popup_token), Some(popup)) =
+            (self.completion.popup_scope, self.completion.popup_token.as_deref(), self.completion.popup.as_ref())
+        else {
+            return false;
+        };
+        let Some(it) = popup.items.get(popup.selected) else {
+            return false;
+        };
+        if it.source_id.is_some() || it.insert.is_empty() {
+            return false;
+        }
+        let Some(ctx) = self.completion_context() else {
+            return false;
+        };
+        if ctx.command.is_none()
+            || ctx.scope() != popup_scope
+            || ctx.token != popup_token
+            || ctx.token != it.insert
+            || it.cursor_offset.is_some_and(|off| off < it.insert.len())
+        {
+            return false;
+        }
+        let ed = self.ed();
+        let (_, col) = ed.cursor();
+        let line = ed.current_line_str();
+        let after = line.get(col..).unwrap_or("");
+        after.chars().next().is_none_or(char::is_whitespace)
+            && it.consume_trailing.as_deref().is_none_or(|t| !after.starts_with(t))
     }
 
     pub(in crate::app) fn request_completion(&mut self, force: bool) {

@@ -118,7 +118,7 @@ async fn remote_compaction_is_used_when_the_provider_has_it() {
         let req = server.requests().into_iter().rev().find(|r| r.path == "/openai/responses").expect("a request");
         assert!(req.body.contains("ENC-COMPACTED"), "{}", req.body);
         assert!(!req.body.contains("first answer"), "compacted turns are not resent");
-        // Codex should_keep_compacted_history_item: developer, reasoning and tool items are dropped
+        // Developer, reasoning, and tool items are dropped from compacted history.
         for stale in ["STALE-INSTRUCTIONS", "STALE-REASONING", "\"c9\""] {
             assert!(!req.body.contains(stale), "{stale} must be filtered out: {}", req.body);
         }
@@ -469,6 +469,531 @@ async fn remote_compaction_only_falls_back_on_allowlisted_error_kinds() {
             assert!(msgs.contains("LOCAL-FALLBACK"), "expected local fallback for remote {status} ({label}): {msgs}");
             h.shutdown().await;
         }
+    })
+    .await
+}
+
+/// Issue #307: `/responses/compact` must have a finite default timeout, bound stalled response
+/// headers so local compaction fallback runs, and preserve explicit overrides and cancellation.
+#[tokio::test]
+async fn remote_compaction_bounds_stalled_headers_and_falls_back_preserving_overrides_and_cancel() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncReadExt;
+
+    local(async {
+        // Local TCP listener that reads the HTTP request and holds the connection open without
+        // ever sending response headers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled_port = listener.local_addr().unwrap().port();
+        let stalled_hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = stalled_hits.clone();
+        let held = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let held_srv = held.clone();
+        let srv_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let held_srv = held_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    held_srv.lock().await.push(sock);
+                });
+            }
+        });
+
+        // Part A: default config (no explicit compact_timeout_ms) must pass a finite timeout_ms.
+        {
+            let mut env = TestEnv::new().await;
+            env.set_var("OPENAI_API_KEY", "test-openai");
+            let server = MockServer::start().await;
+            let h = openai_host(&mut env, &server).await;
+            global(&h, "L", h.service_table("llm").unwrap());
+            let (seen_timeout, seen_header_timeout): (Option<i64>, Option<i64>) = eval(
+                &h,
+                r#"
+                local orig = mare.http.request
+                local got_t, got_h
+                mare.http.request = function(opts)
+                    got_t, got_h = opts.timeout_ms, opts.header_timeout_ms
+                    error("probe_stop")
+                end
+                local ok, err = pcall(function()
+                    L:compact_remote({
+                        model = L:current(),
+                        system = "",
+                        messages = A:list_messages().data,
+                        tools = {},
+                    })
+                end)
+                mare.http.request = orig
+                return got_t, got_h
+                "#,
+            )
+            .await;
+            assert!(
+                seen_timeout.is_some_and(|ms| ms > 0) || seen_header_timeout.is_some_and(|ms| ms > 0),
+                "default /responses/compact must pass a finite timeout_ms or header_timeout_ms, got timeout_ms={seen_timeout:?}, header_timeout_ms={seen_header_timeout:?}"
+            );
+
+            // An explicit longer header_timeout_ms (without explicit timeout_ms or compact_timeout_ms)
+            // must NOT be cut short by the 300000ms default total timeout.
+            let (long_t, long_h): (Option<i64>, Option<i64>) = eval(
+                &h,
+                r#"
+                local orig = mare.http.request
+                local got_t, got_h
+                mare.http.request = function(opts)
+                    got_t, got_h = opts.timeout_ms, opts.header_timeout_ms
+                    error("probe_stop")
+                end
+                pcall(function()
+                    L:compact_remote({
+                        model = L:current(),
+                        system = "",
+                        messages = A:list_messages().data,
+                        tools = {},
+                        header_timeout_ms = 600000,
+                    })
+                end)
+                mare.http.request = orig
+                return got_t, got_h
+                "#,
+            )
+            .await;
+            assert_eq!(long_h, Some(600000), "explicit header_timeout_ms must be preserved");
+            assert!(
+                long_t.is_none() || long_t.is_some_and(|ms| ms >= 600000),
+                "default total timeout must not cut off explicit longer header_timeout_ms=600000: timeout_ms={long_t:?}"
+            );
+            h.shutdown().await;
+        }
+
+        // Part B: stalled response headers hit the bounded timeout and fall back to local summary.
+        {
+            let mut env = TestEnv::new().await;
+            env.set_var("OPENAI_API_KEY", "test-openai");
+            let server = MockServer::start().await;
+            server.route("/openai/responses", vec![Resp::sse(TEXT_SSE), Resp::sse(TEXT_SSE)]);
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .config(json!({ "model": "openai/gpt-6.1-terra", "plugins": {
+                    "provider-openai": {
+                        "base_url": format!("{}/openai", server.base),
+                        "compact_timeout_ms": 120
+                    },
+                    "llm": { "retry_base_ms": 1, "retries": 0 },
+                    "compact": { "keep_recent_tokens": 1 } } }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            exec(&h, compact_history()).await;
+            global(&h, "K", h.service_table("compact").unwrap());
+            global(&h, "STALLED_COMPACT_URL", format!("http://127.0.0.1:{stalled_port}/openai/responses/compact"));
+            exec(
+                &h,
+                r#"
+                C.cordis:on("provider/request", function(w, ev)
+                    if w.compact then w.url = STALLED_COMPACT_URL end
+                    return ev.next()
+                end)
+                "#,
+            )
+            .await;
+            let started = std::time::Instant::now();
+            let (ok, method, msgs): (bool, String, String) = eval(
+                &h,
+                "local r = K:run(); local m = A:list_messages().data; return r.status == 'compacted', tostring(m[1].method), mare.json.encode(m)",
+            )
+            .await;
+            let elapsed = started.elapsed();
+            assert!(ok, "stalled remote compaction must fall back to local summary");
+            assert_ne!(method, "remote");
+            assert!(msgs.contains("LOCAL-FALLBACK"), "{msgs}");
+            assert!(elapsed < std::time::Duration::from_secs(3), "expected bounded timeout, took {elapsed:?}");
+            assert_eq!(stalled_hits.load(Ordering::SeqCst), 1);
+            h.shutdown().await;
+        }
+
+        // Part C: explicit wire.timeout_ms and req.header_timeout_ms overrides + cancellation work.
+        {
+            let mut env = TestEnv::new().await;
+            env.set_var("OPENAI_API_KEY", "test-openai");
+            let server = MockServer::start().await;
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .config(json!({ "model": "openai/gpt-6.1-terra", "plugins": {
+                    "provider-openai": {
+                        "base_url": format!("{}/openai", server.base),
+                        "compact_timeout_ms": 60000
+                    },
+                    "llm": { "retry_base_ms": 1, "retries": 0 },
+                    "compact": { "keep_recent_tokens": 1 } } }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            exec(&h, compact_history()).await;
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "STALLED_COMPACT_URL", format!("http://127.0.0.1:{stalled_port}/openai/responses/compact"));
+            exec(
+                &h,
+                r#"
+                HOOK_TIMEOUT = 90
+                C.cordis:on("provider/request", function(w, ev)
+                    if w.compact then
+                        w.url = STALLED_COMPACT_URL
+                        if HOOK_TIMEOUT then w.timeout_ms = HOOK_TIMEOUT end
+                    end
+                    return ev.next()
+                end)
+                "#,
+            )
+            .await;
+            // Override via wire.timeout_ms beats the 60s config value.
+            let started = std::time::Instant::now();
+            let (is_nil, kind): (bool, String) = eval(
+                &h,
+                r#"
+                local res, _, kind = L:compact_remote({
+                    model = L:current(), system = "", messages = A:list_messages().data, tools = {},
+                })
+                return res == nil, tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(is_nil && kind == "transport", "expected transport timeout, got kind={kind}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+            // Explicit req.header_timeout_ms override also beats the 60s config value.
+            let started = std::time::Instant::now();
+            let (is_nil_hdr, kind_hdr): (bool, String) = eval(
+                &h,
+                r#"
+                HOOK_TIMEOUT = nil
+                local res, _, kind = L:compact_remote({
+                    model = L:current(), system = "", messages = A:list_messages().data, tools = {},
+                    header_timeout_ms = 80,
+                })
+                return res == nil, tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(is_nil_hdr && kind_hdr == "transport", "expected header timeout transport error, got kind={kind_hdr}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+            // Cancellation stops promptly even with a 60s timeout.
+            let started = std::time::Instant::now();
+            let (is_nil, kind): (bool, String) = eval(
+                &h,
+                r#"
+                HOOK_TIMEOUT = nil
+                local tok = mare.task.token()
+                local c = mare.task.spawn(function()
+                    mare.task.sleep(60)
+                    tok:cancel()
+                end)
+                local res, _, kind = L:compact_remote({
+                    model = L:current(), system = "", messages = A:list_messages().data, tools = {}, cancel = tok,
+                })
+                c:wait()
+                return res == nil, tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(is_nil && kind == "cancelled", "expected cancelled, got kind={kind}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            h.shutdown().await;
+        }
+
+        srv_task.abort();
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repro_199_responses_compact_respects_body_limit_and_recheck_on_401_retry() {
+    local(async {
+        // 1. Non-integer float max_request_body_bytes is rejected by provider validation.
+        {
+            let env_bad = TestEnv::new().await;
+            let server_bad = MockServer::start().await;
+            let h_bad = env_bad
+                .host()
+                .builtins(&["compact"])
+                .config(json!({
+                    "providers": {
+                        "gw": {
+                            "wire": "openai-responses",
+                            "base_url": format!("{}/openai", server_bad.base),
+                            "api_key": "test-key",
+                            "max_request_body_bytes": 2048.5,
+                            "models": [{ "model_id": "m1", "context_window": 128000, "max_output": 4096 }]
+                        }
+                    }
+                }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h_bad);
+            let has_float_problem: bool =
+                eval(&h_bad, "local p = C.cordis:get('llm'):provider('gw'); return p == nil").await;
+            assert!(has_float_problem, "fractional max_request_body_bytes must be rejected by provider validation");
+            h_bad.shutdown().await;
+        }
+
+        // 2. Direct /responses/compact preflight rejection sends 0 HTTP requests.
+        {
+            let mut env = TestEnv::new().await;
+            let server = MockServer::start().await;
+            server.route("/openai/responses/compact", vec![Resp::status(500, "unexpected")]);
+            env.set_var("OPENAI_API_KEY", "test-openai");
+            let h = env
+                .host()
+                .builtins(&["compact", "usage"])
+                .config(json!({
+                    "model": "openai/gpt-6.1-terra",
+                    "providers": {
+                        "openai": { "max_request_body_bytes": 256 }
+                    },
+                    "plugins": {
+                        "provider-openai": { "base_url": format!("{}/openai", server.base) },
+                        "llm": { "retry_base_ms": 1, "retries": 0 }
+                    }
+                }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            exec(&h, compact_history()).await;
+            let (is_nil, err_msg, kind): (bool, String, String) = eval(
+                &h,
+                r#"
+                local llm = C.cordis:get("llm")
+                local res, err, kind = llm:compact_remote({
+                    model = llm:current(), system = "", messages = A:list_messages().data, tools = {},
+                })
+                return res == nil, tostring(err), tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(
+                is_nil && kind == "payload_too_large",
+                "expected payload_too_large on /responses/compact, got kind={kind}, err={err_msg}"
+            );
+            assert!(err_msg.contains("256-byte"), "{err_msg}");
+            assert_eq!(server.count("/openai/responses/compact"), 0, "oversized /responses/compact must not send HTTP");
+            h.shutdown().await;
+        }
+
+        // 3. Rebuilt /responses/compact request after 401 refresh re-checks limit before second send.
+        {
+            let env_oauth = TestEnv::new().await;
+            let server_oauth = MockServer::start().await;
+            server_oauth.route(
+                "/openai/codex/responses/compact",
+                vec![
+                    Resp::status(401, r#"{"error":{"message":"expired","code":"invalid_api_key"}}"#),
+                    Resp::status(500, "rebuilt oversized request must not be sent"),
+                ],
+            );
+            server_oauth.route(
+                "/oauth/token",
+                vec![Resp::status(
+                    200,
+                    json!({
+                        "access_token": "new-access-token",
+                        "refresh_token": "refresh-tok-2",
+                        "expires_in": 3600
+                    })
+                    .to_string(),
+                )],
+            );
+            let auth_dir = env_oauth.config_dir();
+            std::fs::create_dir_all(&auth_dir).unwrap();
+            let future_ms = 4_000_000_000_000i64;
+            let auth_path = auth_dir.join("auth.json");
+            std::fs::write(
+                &auth_path,
+                json!({
+                    "version": 1,
+                    "openai-codex": {
+                        "type": "oauth",
+                        "access": "old-access-token",
+                        "refresh": "refresh-tok",
+                        "expires": future_ms,
+                        "account_id": "acct-1"
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let h_oauth = env_oauth
+                .host()
+                .builtins(&["compact", "usage"])
+                .config(json!({
+                    "model": "openai/gpt-6.1-terra",
+                    "providers": {
+                        "openai": { "max_request_body_bytes": 1024 }
+                    },
+                    "plugins": {
+                        "provider-openai": {
+                            "base_url": format!("{}/openai", server_oauth.base),
+                            "codex_base_url": format!("{}/openai", server_oauth.base),
+                            "auth_base_url": server_oauth.base
+                        },
+                        "llm": { "retry_base_ms": 1, "retries": 0 }
+                    }
+                }))
+                .no_session()
+                .build()
+                .await;
+            expose(&h_oauth);
+            exec(
+                &h_oauth,
+                r#"A:set_messages({
+                    { role = "user", content = { { type = "text", text = "hi" } } },
+                    { role = "assistant", content = { { type = "text", text = "ok" } } },
+                })"#,
+            )
+            .await;
+            let (nil2, err2, kind2): (bool, String, String) = eval(
+                &h_oauth,
+                r#"
+                local llm = C.cordis:get("llm")
+                local m = llm:current()
+                local refreshed = false
+                local orig_http = mare.http.request
+                mare.http.request = function(opts)
+                    local resp = orig_http(opts)
+                    if type(opts.url) == "string" and opts.url:find("/oauth/token", 1, true) then
+                        refreshed = true
+                    end
+                    return resp
+                end
+                C.cordis:on("provider/request", function(wire, next)
+                    if refreshed and type(wire) == "table" and type(wire.body) == "table" then
+                        wire.body.instructions = string.rep("x", 1500)
+                    end
+                    return next(wire)
+                end)
+                local res, err, kind = llm:compact_remote({
+                    model = m, system = "", messages = A:list_messages().data, tools = {},
+                })
+                return res == nil, tostring(err), tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(
+                nil2 && kind2 == "payload_too_large",
+                "rebuilt /responses/compact after 401 must re-check body limit: kind={kind2}, err={err2}"
+            );
+            assert_eq!(
+                server_oauth.count("/openai/codex/responses/compact"),
+                1,
+                "must only send first compact attempt before 401 rebuild fails limit"
+            );
+            h_oauth.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// Regression (#685): remote compaction responses whose `compaction` item lacks a non-empty
+/// string `encrypted_content` must be rejected at `requests.lua`, `compact/stages/remote.lua`,
+/// and `provider-openai/wire.lua` replay gating.
+#[tokio::test]
+async fn remote_compaction_rejects_missing_or_empty_encrypted_content() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let missing_enc = json!({ "output": [{ "type": "compaction" }] });
+        let empty_enc = json!({ "output": [{ "type": "compaction", "encrypted_content": "" }] });
+        let ws_enc = json!({ "output": [{ "type": "compaction", "encrypted_content": "   \n" }] });
+        let non_str_enc = json!({ "output": [{ "type": "compaction", "encrypted_content": 123 }] });
+        server.route(
+            "/openai/responses/compact",
+            vec![
+                Resp::status(200, missing_enc.to_string()),
+                Resp::status(200, empty_enc.to_string()),
+                Resp::status(200, ws_enc.to_string()),
+                Resp::status(200, non_str_enc.to_string()),
+            ],
+        );
+        server.route("/openai/responses", vec![Resp::sse(TEXT_SSE), Resp::sse(TEXT_SSE)]);
+        let h = openai_host(&mut env, &server).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+
+        for case in ["missing", "empty", "whitespace", "non_string"] {
+            let (nil_res, kind): (bool, String) = eval(
+                &h,
+                r#"
+                local res, _, kind = L:compact_remote({
+                    model = L:current(), system = "", messages = A:list_messages().data, tools = {},
+                })
+                return res == nil, tostring(kind)
+                "#,
+            )
+            .await;
+            assert!(nil_res && kind == "invalid", "{case} encrypted_content must reject as invalid, got kind={kind}");
+        }
+
+        // Direct stage gate: even if a custom/mock provider returns a compaction item without
+        // valid encrypted_content, `compact/stages/remote.lua` must reject it without committing
+        // remote state (falling back to local when configured).
+        let (stage_ok, stage_err, stage_msgs): (bool, String, String) = eval(
+            &h,
+            r#"
+            L.compact_remote = function()
+                return { provider_id = "openai", model_id = "gpt-6.1-terra", items = {
+                    { type = "compaction", encrypted_content = "" },
+                } }
+            end
+            local ok, err = pcall(K.run, K)
+            return ok and type(err) == "table" and err.status == "compacted", mare.json.encode(err), mare.json.encode(A:list_messages().data)
+            "#,
+        )
+        .await;
+        assert!(stage_ok, "remote rejection falls back to local cleanly: {stage_err} | {stage_msgs}");
+        assert!(
+            stage_msgs.contains("\"method\":\"local\"") && !stage_msgs.contains("\"method\":\"remote\""),
+            "must reject empty encrypted_content without committing remote compaction: {stage_msgs}"
+        );
+
+        // Replay gate (`provider-openai/wire.lua` remote_items_valid): persisted compaction message
+        // with empty encrypted_content must fall back to portable text instead of replaying invalid item.
+        exec(
+            &h,
+            r#"
+            A:set_messages({
+                {
+                    role = "user",
+                    compaction = true,
+                    content = { { type = "text", text = "PORTABLE-EMPTY-CIPHERTEXT" } },
+                    remote = {
+                        provider_id = "openai",
+                        model_id = "gpt-6.1-terra",
+                        items = { { type = "compaction", encrypted_content = "" } },
+                    },
+                },
+            })
+            "#,
+        )
+        .await;
+        h.prompt("next", json!({})).await.unwrap();
+        let req = server.requests().into_iter().rev().find(|r| r.path == "/openai/responses").unwrap();
+        assert!(req.body.contains("PORTABLE-EMPTY-CIPHERTEXT"), "empty encrypted_content must fall back to portable text: {}", req.body);
+        assert!(!req.body.contains("\"type\":\"compaction\""), "must not replay empty compaction item: {}", req.body);
+
+        h.shutdown().await;
     })
     .await
 }

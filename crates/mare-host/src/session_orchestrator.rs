@@ -218,6 +218,10 @@ impl std::fmt::Display for OrchestratorError {
 
 impl std::error::Error for OrchestratorError {}
 
+async fn read_header_async(path: PathBuf) -> Option<J> {
+    tokio::task::spawn_blocking(move || mare_store::read_reopen_header(&path)).await.ok().flatten()
+}
+
 /// Frontend / transport extension hooks for [`SessionOrchestrator`].
 ///
 /// Implemented in `mare-cli` (`rpc/session_ext.rs`) so connection state, capability bindings,
@@ -265,6 +269,12 @@ pub trait OrchestratorExt {
 
     /// Notify frontend/transport that a session was closed.
     fn closed(&self, _session_id: &str) {}
+
+    /// Return `true` when another active transport connection (excluding `caller.conn_id()`)
+    /// holds an attachment, answerer lease, subscription, or pending approval on `session_id`/`host`.
+    fn session_in_use_by_other_conn(&self, _caller: &OrchestratorCaller, _session_id: &str, _host: &Arc<Host>) -> bool {
+        false
+    }
 
     /// Map an active export caller context id on `host` back to its structured transport identity
     /// (`conn_id`, `is_owner`, and structured `receipt_scope`).
@@ -650,13 +660,139 @@ fn detach_runtime_host(runtime: Rc<SessionRuntime>) -> Arc<Host> {
     host
 }
 
-async fn abort_and_shutdown(host: &Host) -> ShutdownReport {
+fn clear_lua_table(tbl: &mlua::Table) {
+    let _ = tbl.clear();
+}
+
+/// Break strong reference cycles between [`mare_kernel::Kernel`] (`Arc<KernelInner>`) and its
+/// owned `mlua::Lua` VM once [`Host::shutdown_report`] has completed and no further Lua code will
+/// execute on this host. Without this, closures captured in `_G.mare`, `package.loaded`,
+/// `mare.core_handle`, and Cordis registry tables retain `Arc<KernelInner>` indefinitely,
+/// keeping the entire per-session Lua VM and plugin graph (~33 MB) allocated after `session.close`.
+pub fn teardown_closed_host_lua(host: &Host) {
+    let lua = host.lua();
+    let globals = lua.globals();
+    if let Ok(Some(package)) = globals.get::<Option<mlua::Table>>("package")
+        && let Ok(Some(loaded)) = package.get::<Option<mlua::Table>>("loaded")
+    {
+        clear_lua_table(&loaded);
+    }
+    if let Ok(Some(mare)) = globals.get::<Option<mlua::Table>>("mare") {
+        for pair in mare.pairs::<mlua::Value, mlua::Value>() {
+            if let Ok((_, mlua::Value::Table(sub))) = pair {
+                clear_lua_table(&sub);
+            }
+        }
+        clear_lua_table(&mare);
+    }
+    // Preserve pure Lua stdlib globals (`error`, `pcall`, `table`, etc.) so any coroutine already
+    // unwinding across a Host close boundary does not hit nil-global crashes (e.g. `boot.lua:70`),
+    // while removing `mare`, `package`, and all plugin/test globals that retain VM state.
+    const STDLIB_GLOBALS: &[&str] = &[
+        "_VERSION",
+        "assert",
+        "collectgarbage",
+        "coroutine",
+        "error",
+        "getmetatable",
+        "ipairs",
+        "math",
+        "next",
+        "pairs",
+        "pcall",
+        "print",
+        "rawequal",
+        "rawget",
+        "rawlen",
+        "rawset",
+        "select",
+        "setmetatable",
+        "string",
+        "table",
+        "tonumber",
+        "tostring",
+        "type",
+        "utf8",
+        "warn",
+        "xpcall",
+    ];
+    let non_stdlib_keys: Vec<mlua::Value> = globals
+        .pairs::<mlua::Value, mlua::Value>()
+        .flatten()
+        .filter_map(|(k, _)| match &k {
+            mlua::Value::String(s) if s.to_str().is_ok_and(|name| STDLIB_GLOBALS.contains(&&*name)) => None,
+            _ => Some(k),
+        })
+        .collect();
+    for k in non_stdlib_keys {
+        let _ = globals.raw_set(k, mlua::Value::Nil);
+    }
+
+    if let Ok(Some(core)) = mare_shared::lua::core::get(lua) {
+        for ns in ["config", "keymap", "ui"] {
+            if let Ok(Some(sub)) = core.raw_get::<Option<mlua::Table>>(ns) {
+                clear_lua_table(&sub);
+            }
+        }
+        clear_lua_table(&core);
+    }
+
+    const NAMED_KEYS: &[&str] = &[
+        "mare.core_handle",
+        "mare.cordis_boot",
+        "mare.subagent_table",
+        "mare.host_methods",
+        "mare.top_level_guard",
+        "mare.purge_cancelled_leases",
+        "mare.after_builtins_started",
+        "mare.after_kernel_reload",
+        "mare.rpc_registration_ctx",
+        "mare.service_export_receiver",
+        "mare.forward_callable",
+        "mare.policy.points",
+        "mare.policy.rewrite_points",
+        "mare.policy.lists",
+        "mare.lua_cov_target",
+        "mare.cov_call_wrapper",
+        "mare.lua_api.manifest",
+        "mare.tool_schema_markers",
+        "mare.config_fns",
+        "mare.rows",
+        "mare.empty_row_config",
+        "mare.service_base",
+        "mare.EventEnvelope.mt",
+        "mare.exec_ctx",
+        "mare.exec_ctx.yield_dispatch",
+        "mare.exec_ctx.await_yield",
+        "mare.completion_callbacks",
+        "mare_test_runner",
+    ];
+    for key in NAMED_KEYS {
+        if let Ok(mlua::Value::Table(tbl)) = lua.named_registry_value::<mlua::Value>(key) {
+            clear_lua_table(&tbl);
+        }
+        let _ = lua.unset_named_registry_value(key);
+    }
+    lua.expire_registry_values();
+    let _ = lua.gc_collect();
+    lua.expire_registry_values();
+    let _ = lua.gc_collect();
+}
+
+async fn abort_and_shutdown_inner(host: &Host, teardown_lua: bool) -> ShutdownReport {
     let abort_timed_out = tokio::time::timeout(host.shutdown_grace(), host.abort()).await.is_err();
     let mut report = host.shutdown_report().await;
     if abort_timed_out && !report.unconfirmed_tasks.contains(&"abort") {
         report.unconfirmed_tasks.push("abort");
     }
+    if teardown_lua {
+        teardown_closed_host_lua(host);
+    }
     report
+}
+
+async fn abort_and_shutdown(host: &Host) -> ShutdownReport {
+    abort_and_shutdown_inner(host, true).await
 }
 
 /// Per-session shutdown result collected by [`SessionOrchestrator::shutdown_all_report`].
@@ -1228,6 +1364,7 @@ impl SessionOrchestrator {
     ) -> Result<Rc<SessionRuntime>, SessionError> {
         if self.shutting_down.get() {
             host.shutdown().await;
+            teardown_closed_host_lua(&host);
             return Err(SessionError::ShuttingDown);
         }
         if expected_session_id.is_some()
@@ -1235,12 +1372,14 @@ impl SessionOrchestrator {
         {
             let code = host_session_info_field(&host, "resume_error_code").await;
             host.shutdown().await;
+            teardown_closed_host_lua(&host);
             return Err(SessionError::ResumeFailed { code, message: err });
         }
         let actual = host_session_id(&host).await;
         let session_id = match (expected_session_id, actual) {
             (Some(expected), Some(actual_id)) if actual_id != expected => {
                 host.shutdown().await;
+                teardown_closed_host_lua(&host);
                 return Err(SessionError::SessionIdMismatch {
                     expected: expected.to_string(),
                     actual: Some(actual_id),
@@ -1248,6 +1387,7 @@ impl SessionOrchestrator {
             }
             (Some(expected), None) => {
                 host.shutdown().await;
+                teardown_closed_host_lua(&host);
                 return Err(SessionError::SessionIdMismatch { expected: expected.to_string(), actual: None });
             }
             (_, Some(id)) => id,
@@ -1258,6 +1398,7 @@ impl SessionOrchestrator {
             }
             (None, None) => {
                 host.shutdown().await;
+                teardown_closed_host_lua(&host);
                 return Err(SessionError::MissingSessionId);
             }
         };
@@ -1532,6 +1673,14 @@ impl SessionOrchestrator {
     /// Close only `session_id` synchronously (waits for `abort` + `shutdown_report`), keeping the
     /// session marked `closing` for the full `.await` duration.
     pub async fn close_session(self: &Rc<Self>, session_id: &str) -> Result<ShutdownReport, SessionError> {
+        self.close_session_inner(session_id, false).await
+    }
+
+    async fn close_session_inner(
+        self: &Rc<Self>,
+        session_id: &str,
+        defer_lua_teardown: bool,
+    ) -> Result<ShutdownReport, SessionError> {
         let runtime = self.remove_for_close(session_id)?;
         let (done_tx, _) = watch::channel(false);
         let latest_report = Rc::new(RefCell::new(None));
@@ -1541,7 +1690,13 @@ impl SessionOrchestrator {
         );
         let _closing_guard = ClosingGuard { orch: Rc::downgrade(self), sid: session_id.to_string(), done: done_tx };
         let host = detach_runtime_host(runtime);
-        let report = abort_and_shutdown(&host).await;
+        let report = abort_and_shutdown_inner(&host, !defer_lua_teardown).await;
+        if defer_lua_teardown {
+            let teardown_host = Arc::clone(&host);
+            tokio::task::spawn_local(async move {
+                teardown_closed_host_lua(&teardown_host);
+            });
+        }
         *latest_report.borrow_mut() = Some(report.clone());
         Ok(report)
     }
@@ -1573,6 +1728,7 @@ impl SessionOrchestrator {
         let handle = tokio::task::spawn_local(async move {
             let _closing_guard = ClosingGuard { orch: weak, sid: sid.clone(), done: guard_done };
             let abort_timed_out = tokio::time::timeout(host.shutdown_grace(), host.abort()).await.is_err();
+            let retry_sid = sid.clone();
             let outcome = close_with_retry(
                 retry_until_confirmed,
                 DEFAULT_CLOSE_MAX_RETRIES,
@@ -1580,7 +1736,7 @@ impl SessionOrchestrator {
                 shutdown_cancel,
                 || {
                     let host = host.clone();
-                    let sid = sid.clone();
+                    let sid = retry_sid.clone();
                     let report_slot = Rc::clone(&report_slot);
                     async move {
                         let mut report = host.shutdown_report().await;
@@ -1602,6 +1758,7 @@ impl SessionOrchestrator {
                 || {},
             )
             .await;
+            teardown_closed_host_lua(&host);
             if retry_until_confirmed && !outcome.confirmed {
                 tracing::warn!(
                     session_id = %sid,
@@ -1643,8 +1800,7 @@ impl SessionOrchestrator {
     }
 
     async fn shutdown_all_report_inner(&self, abort_first: bool) -> ManagerShutdownReport {
-        let in_flight = self.in_flight_shutdown.borrow().clone();
-        if let Some(mut rx) = in_flight {
+        async fn await_report(mut rx: watch::Receiver<Option<ManagerShutdownReport>>) -> ManagerShutdownReport {
             if let Some(report) = rx.borrow_and_update().clone() {
                 return report;
             }
@@ -1653,17 +1809,20 @@ impl SessionOrchestrator {
                     return report;
                 }
             }
-            return ManagerShutdownReport::default();
-        }
-        struct InFlightReset<'a>(&'a RefCell<Option<watch::Receiver<Option<ManagerShutdownReport>>>>);
-        impl Drop for InFlightReset<'_> {
-            fn drop(&mut self) {
-                *self.0.borrow_mut() = None;
+            ManagerShutdownReport {
+                sessions: vec![SessionShutdownEntry {
+                    session_id: String::new(),
+                    report: unconfirmed_shutdown_report("shutdown_aggregator_dropped"),
+                }],
             }
         }
+
+        let in_flight = self.in_flight_shutdown.borrow().clone();
+        if let Some(rx) = in_flight {
+            return await_report(rx).await;
+        }
         let (tx, rx) = watch::channel(None);
-        *self.in_flight_shutdown.borrow_mut() = Some(rx);
-        let _reset_in_flight = InFlightReset(&self.in_flight_shutdown);
+        *self.in_flight_shutdown.borrow_mut() = Some(rx.clone());
 
         self.shutting_down.set(true);
         self.shutdown_cancel.cancel();
@@ -1677,7 +1836,13 @@ impl SessionOrchestrator {
             self.workspaces.detach(&runtime.workspace, &session_id);
             let host = detach_runtime_host(runtime);
             let handle = tokio::task::spawn_local(async move {
-                if abort_first { abort_and_shutdown(&host).await } else { host.shutdown_report().await }
+                if abort_first {
+                    abort_and_shutdown(&host).await
+                } else {
+                    let report = host.shutdown_report().await;
+                    teardown_closed_host_lua(&host);
+                    report
+                }
             });
             tasks.push((session_id, handle));
         }
@@ -1711,22 +1876,57 @@ impl SessionOrchestrator {
             tasks.push((session_id, task));
         }
 
-        let mut sessions = Vec::with_capacity(tasks.len());
-        for (session_id, task) in tasks {
-            let report = match task.await {
-                Ok(report) => report,
-                Err(_) => unconfirmed_shutdown_report("shutdown_task_failed"),
-            };
-            sessions.push(SessionShutdownEntry { session_id, report });
+        struct AggregatorGuard {
+            tx: Option<watch::Sender<Option<ManagerShutdownReport>>>,
+            session_ids: Vec<String>,
+            load_tracker: Rc<LoadTracker>,
+        }
+        impl Drop for AggregatorGuard {
+            fn drop(&mut self) {
+                if let Some(tx) = self.tx.take() {
+                    let mut sessions: Vec<SessionShutdownEntry> = self
+                        .session_ids
+                        .drain(..)
+                        .map(|session_id| SessionShutdownEntry {
+                            session_id,
+                            report: unconfirmed_shutdown_report("shutdown_aggregator_dropped"),
+                        })
+                        .collect();
+                    if sessions.is_empty() && self.load_tracker.count.get() > 0 {
+                        sessions.push(SessionShutdownEntry {
+                            session_id: String::new(),
+                            report: unconfirmed_shutdown_report("shutdown_aggregator_dropped"),
+                        });
+                    }
+                    tx.send_replace(Some(ManagerShutdownReport { sessions }));
+                }
+            }
         }
 
-        while self.load_tracker.count.get() > 0 {
-            self.load_tracker.done.notified().await;
-        }
+        let session_ids = tasks.iter().map(|(id, _)| id.clone()).collect();
+        let load_tracker = Rc::clone(&self.load_tracker);
+        let mut guard = AggregatorGuard { tx: Some(tx), session_ids, load_tracker: Rc::clone(&load_tracker) };
+        tokio::task::spawn_local(async move {
+            let mut sessions = Vec::with_capacity(tasks.len());
+            for (session_id, task) in tasks {
+                let report = match task.await {
+                    Ok(report) => report,
+                    Err(_) => unconfirmed_shutdown_report("shutdown_task_failed"),
+                };
+                sessions.push(SessionShutdownEntry { session_id, report });
+            }
 
-        let report = ManagerShutdownReport { sessions };
-        tx.send_replace(Some(report.clone()));
-        report
+            while load_tracker.count.get() > 0 {
+                load_tracker.done.notified().await;
+            }
+
+            let report = ManagerShutdownReport { sessions };
+            if let Some(tx) = guard.tx.take() {
+                tx.send_replace(Some(report));
+            }
+        });
+
+        await_report(rx).await
     }
 
     /// Cancel and shut down every active session runtime concurrently and await all in-flight closes.
@@ -1932,7 +2132,7 @@ impl SessionOrchestrator {
             let mut sw = serde_json::Map::new();
             sw.insert("kind".into(), J::String("load".into()));
             if by_path {
-                let header = mare_store::read_header(Path::new(&selector));
+                let header = read_header_async(PathBuf::from(&selector)).await;
                 let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
                 self.check_project_scope(caller, "session.load", &anchor.cwd, header_cwd, || {
                     OrchestratorError::invalid_arguments(format!("no session matches `{selector}`"))
@@ -1940,7 +2140,7 @@ impl SessionOrchestrator {
                 sw.insert("path".into(), J::String(selector));
             } else if !caller.allow_path || !caller.unrestricted {
                 let resolved_path = ext.resolve_selector(anchor, caller, &selector, false).await?;
-                let header = mare_store::read_header(Path::new(&resolved_path));
+                let header = read_header_async(PathBuf::from(&resolved_path)).await;
                 let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
                 self.check_project_scope(caller, "session.load", &anchor.cwd, header_cwd, || {
                     OrchestratorError::invalid_arguments(format!("no session matches `{selector}`"))
@@ -1964,11 +2164,11 @@ impl SessionOrchestrator {
             })?;
             let snap = host_call_service_json(&rt.host, SESSION_SERVICE, "get", vec![J::String(rt.session_id.clone())])
                 .await?;
-            ext.opened(caller, &rt, true, subscribe).await;
+            ext.opened(caller, &rt, false, subscribe).await;
             return Ok(snap);
         }
         let resolved_path = ext.resolve_selector(anchor, caller, &selector, false).await?;
-        let header = mare_store::read_header(Path::new(&resolved_path));
+        let header = read_header_async(PathBuf::from(&resolved_path)).await;
         let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
         self.check_project_scope(caller, "session.load", &anchor.cwd, header_cwd, || {
             OrchestratorError::invalid_arguments(format!("no session matches `{selector}`"))
@@ -1982,7 +2182,7 @@ impl SessionOrchestrator {
             })?;
             let snap = host_call_service_json(&rt.host, SESSION_SERVICE, "get", vec![J::String(rt.session_id.clone())])
                 .await?;
-            ext.opened(caller, &rt, true, subscribe).await;
+            ext.opened(caller, &rt, false, subscribe).await;
             return Ok(snap);
         }
 
@@ -2051,7 +2251,7 @@ impl SessionOrchestrator {
                 return Err(err);
             }
         };
-        ext.opened(caller, &rt, true, subscribe).await;
+        ext.opened(caller, &rt, false, subscribe).await;
         Ok(snap)
     }
 
@@ -2119,7 +2319,7 @@ impl SessionOrchestrator {
             }
             if (!caller.allow_path || !caller.unrestricted) && active_id.as_deref() != Some(sid.as_str()) {
                 let resolved_path = self.ext().resolve_selector(anchor, caller, &sid, false).await?;
-                let header = mare_store::read_header(Path::new(&resolved_path));
+                let header = read_header_async(PathBuf::from(&resolved_path)).await;
                 let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
                 self.check_project_scope(caller, "session.fork", &anchor.cwd, header_cwd, || {
                     OrchestratorError::unknown_session(format!("no session matches `{sid}`"))
@@ -2177,7 +2377,7 @@ impl SessionOrchestrator {
             }
             None => {
                 let resolved_path = ext.resolve_selector(anchor, caller, &sid, false).await?;
-                let header = mare_store::read_header(Path::new(&resolved_path));
+                let header = read_header_async(PathBuf::from(&resolved_path)).await;
                 let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
                 self.check_project_scope(caller, "session.fork", &anchor.cwd, header_cwd, || {
                     OrchestratorError::unknown_session(format!("no session matches `{sid}`"))
@@ -2262,8 +2462,13 @@ impl SessionOrchestrator {
         {
             return Err(OrchestratorError::invalid_arguments("expected_epoch must not be empty"));
         }
+        let if_unused = match obj.get("if_unused") {
+            None | Some(J::Null) => false,
+            Some(J::Bool(b)) => *b,
+            Some(_) => return Err(OrchestratorError::invalid_arguments("if_unused must be a boolean")),
+        };
         if !self.is_multi() {
-            if anchor.bound_session_calls() > 0 {
+            if !if_unused && anchor.bound_session_calls() > 0 {
                 return Err(OrchestratorError::coded(
                     "busy",
                     "cannot switch sessions while a call bound to this session is running; retry",
@@ -2288,7 +2493,7 @@ impl SessionOrchestrator {
                             "the session changed since expected_epoch was obtained",
                         ));
                     }
-                    return Ok(json!({}));
+                    return Ok(if if_unused { json!({ "closed": false }) } else { json!({}) });
                 }
                 SingleCloseMatch::CloseActive => {
                     if let Some(ref exp) = expected_epoch {
@@ -2299,6 +2504,19 @@ impl SessionOrchestrator {
                             ));
                         }
                     }
+                    if if_unused {
+                        let in_use =
+                            active_id.as_deref().is_some_and(|aid| self.is_session_in_use(caller, aid, anchor))
+                                || anchor.bound_session_calls() > 0;
+                        if in_use {
+                            return Ok(json!({ "closed": false, "reason": "in_use" }));
+                        }
+                    } else if anchor.bound_session_calls() > 0 {
+                        return Err(OrchestratorError::coded(
+                            "busy",
+                            "cannot switch sessions while a call bound to this session is running; retry",
+                        ));
+                    }
                     let restore_ceiling =
                         (!caller.is_admin).then(|| crate::agent::inheritance::host_permission_ceiling(anchor));
                     let sw = new_session_switch_args(None, None, restore_ceiling);
@@ -2308,7 +2526,7 @@ impl SessionOrchestrator {
                     }
                     mare_kernel::mark_host_service_call_committed(anchor.kernel.id());
                     self.notify_single_opened(caller, anchor, None).await;
-                    return Ok(json!({}));
+                    return Ok(if if_unused { json!({ "closed": true }) } else { json!({}) });
                 }
             }
         }
@@ -2330,45 +2548,108 @@ impl SessionOrchestrator {
                 Err(err) => return Err(OrchestratorError::from_session_error(err)),
             }
         }
-        let closing_self = !mare_kernel::is_direct_host_export_call(anchor.kernel.id())
-            && self.session(&sid).is_ok_and(|rt| Arc::ptr_eq(&rt.host, anchor));
+        let mut target_sid = sid.clone();
+        if if_unused {
+            match self.find_runtime(&sid).await {
+                Ok(rt) => {
+                    target_sid = rt.session_id.clone();
+                    if let Some(ref exp) = expected_epoch {
+                        let (_, cur_epoch) = rt.host.kernel.event_log().session_identity();
+                        if cur_epoch != *exp {
+                            return Err(OrchestratorError::stale_session(
+                                "the session changed since expected_epoch was obtained",
+                            ));
+                        }
+                    }
+                    if self.is_session_in_use(caller, &target_sid, &rt.host) {
+                        return Ok(json!({ "closed": false, "reason": "in_use" }));
+                    }
+                }
+                Err(SessionError::Closing(_)) => {
+                    return Ok(json!({ "closed": false, "reason": "in_use" }));
+                }
+                Err(SessionError::NotLoaded(_)) => {
+                    return self.close_unloaded_check(caller, anchor, &sid, expected_epoch.as_deref(), true).await;
+                }
+                Err(err) => return Err(OrchestratorError::from_session_error(err)),
+            }
+        }
+        let on_anchor_host = self.session(&target_sid).is_ok_and(|rt| Arc::ptr_eq(&rt.host, anchor));
+        let closing_self = !mare_kernel::is_direct_host_export_call(anchor.kernel.id()) && on_anchor_host;
         mare_kernel::mark_host_service_call_committed(anchor.kernel.id());
         let close_result = if closing_self {
             // Avoid self-deadlock or mid-shutdown cancellation when Lua inside this session (either
             // in-process or inside a plugin's own export handler) calls `session:close(self)`:
             // detach the session now and shut down the host asynchronously after returning.
-            self.begin_close(&sid, false, |_| {})
+            self.begin_close(&target_sid, false, |_| {})
         } else {
-            self.close_session(&sid).await.map(|_| ())
+            match self.close_session_inner(&target_sid, on_anchor_host).await {
+                Ok(_) => Ok(()),
+                Err(SessionError::Closing(_)) => {
+                    self.wait_closing(&target_sid).await;
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            }
         };
         if let Err(err) = close_result {
             if matches!(err, SessionError::NotLoaded(_)) {
-                if expected_epoch.is_some() {
-                    return Err(OrchestratorError::stale_session(
-                        "the session changed since expected_epoch was obtained",
-                    ));
-                }
-                let ext = self.ext();
-                let resolved_path = match ext.resolve_selector(anchor, caller, &sid, true).await {
-                    Ok(path) => path,
-                    Err(_) => return Err(OrchestratorError::unknown_session(format!("unknown session: {sid}"))),
-                };
-                let header = mare_store::read_header(Path::new(&resolved_path));
-                let header_sid = header.as_ref().and_then(|v| v.get("session_id")).and_then(J::as_str);
-                if header_sid != Some(sid.as_str()) {
-                    return Err(OrchestratorError::unknown_session(format!("unknown session: {sid}")));
-                }
-                let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
-                self.check_project_scope(caller, "session.close", &anchor.cwd, header_cwd, || {
-                    OrchestratorError::unknown_session(format!("unknown session: {sid}"))
-                })?;
-                return Ok(json!({}));
+                return self
+                    .close_unloaded_check(caller, anchor, &target_sid, expected_epoch.as_deref(), if_unused)
+                    .await;
             }
             return Err(OrchestratorError::from_session_error(err));
         }
-        self.remove_receipts_for_session(&sid);
-        self.ext().closed(&sid);
-        Ok(json!({}))
+        self.remove_receipts_for_session(&target_sid);
+        self.ext().closed(&target_sid);
+        Ok(if if_unused { json!({ "closed": true }) } else { json!({}) })
+    }
+
+    async fn close_unloaded_check(
+        self: &Rc<Self>,
+        caller: &OrchestratorCaller,
+        anchor: &Arc<Host>,
+        sid: &str,
+        expected_epoch: Option<&str>,
+        if_unused: bool,
+    ) -> Result<J, OrchestratorError> {
+        if expected_epoch.is_some() {
+            return Err(OrchestratorError::stale_session("the session changed since expected_epoch was obtained"));
+        }
+        let ext = self.ext();
+        let resolved_path = match ext.resolve_selector(anchor, caller, sid, true).await {
+            Ok(path) => path,
+            Err(_) => return Err(OrchestratorError::unknown_session(format!("unknown session: {sid}"))),
+        };
+        let header = read_header_async(PathBuf::from(&resolved_path)).await;
+        let header_sid = header.as_ref().and_then(|v| v.get("session_id")).and_then(J::as_str);
+        if header_sid != Some(sid) {
+            return Err(OrchestratorError::unknown_session(format!("unknown session: {sid}")));
+        }
+        let header_cwd = header.as_ref().and_then(|v| v.get("cwd")).and_then(J::as_str).map(Path::new);
+        self.check_project_scope(caller, "session.close", &anchor.cwd, header_cwd, || {
+            OrchestratorError::unknown_session(format!("unknown session: {sid}"))
+        })?;
+        Ok(if if_unused { json!({ "closed": false }) } else { json!({}) })
+    }
+
+    fn is_session_in_use(&self, caller: &OrchestratorCaller, session_id: &str, host: &Arc<Host>) -> bool {
+        if self.ext().session_in_use_by_other_conn(caller, session_id, host) {
+            return true;
+        }
+        if host.bound_session_calls() > 0 || host.is_session_switching_or_provider(false) {
+            return true;
+        }
+        if host.inbound_held.count() > 0 {
+            return true;
+        }
+        if host.shell.is_external_editor_running() || host.shell.is_working() {
+            return true;
+        }
+        if host.lua().app_data_ref::<crate::agent_tree::Scope>().is_some_and(|s| s.active_count() > 0) {
+            return true;
+        }
+        is_lua_session_busy(host)
     }
 
     async fn notify_single_opened(
@@ -2451,35 +2732,41 @@ pub(crate) fn register_session_host_methods(
     let lua = kernel.lua().clone();
     for method in ["create", "load", "fork", "close"] {
         let host_slot = Rc::clone(&host_slot);
-        let func = lua.create_async_function(move |lua, raw_args: MultiValue| {
-            let host_slot = Rc::clone(&host_slot);
-            async move {
-                let Some(host) = host_slot.get().and_then(ArcWeak::upgrade) else {
-                    return Err(orchestrator_error_to_lua(OrchestratorError::coded(
-                        "unavailable",
-                        "host is shutting down",
-                    )));
-                };
-                let Some(orch) = host.orchestrator() else {
-                    return Err(orchestrator_error_to_lua(OrchestratorError::coded(
-                        "unavailable",
-                        "session orchestrator is not attached",
-                    )));
-                };
-                let arguments = decode_host_method_args(&lua, method, raw_args).map_err(orchestrator_error_to_lua)?;
-                let caller = caller_from_host_call(&orch, &host);
-                let out = match method {
-                    "create" => orch.create(&caller, &host, &arguments).await,
-                    "load" => orch.load(&caller, &host, &arguments).await,
-                    "fork" => orch.fork(&caller, &host, &arguments).await,
-                    "close" => orch.close(&caller, &host, &arguments).await,
-                    _ => unreachable!(),
+        let func = mare_shared::lua::reg::service_async_fn(
+            &lua,
+            SESSION_SERVICE,
+            method,
+            move |lua, raw_args: MultiValue| {
+                let host_slot = Rc::clone(&host_slot);
+                async move {
+                    let Some(host) = host_slot.get().and_then(ArcWeak::upgrade) else {
+                        return Err(orchestrator_error_to_lua(OrchestratorError::coded(
+                            "unavailable",
+                            "host is shutting down",
+                        )));
+                    };
+                    let Some(orch) = host.orchestrator() else {
+                        return Err(orchestrator_error_to_lua(OrchestratorError::coded(
+                            "unavailable",
+                            "session orchestrator is not attached",
+                        )));
+                    };
+                    let arguments =
+                        decode_host_method_args(&lua, method, raw_args).map_err(orchestrator_error_to_lua)?;
+                    let caller = caller_from_host_call(&orch, &host);
+                    let out = match method {
+                        "create" => orch.create(&caller, &host, &arguments).await,
+                        "load" => orch.load(&caller, &host, &arguments).await,
+                        "fork" => orch.fork(&caller, &host, &arguments).await,
+                        "close" => orch.close(&caller, &host, &arguments).await,
+                        _ => unreachable!(),
+                    }
+                    .map_err(orchestrator_error_to_lua)?;
+                    mare_shared::lua::json_to_lua_lossless(&lua, &out)
+                        .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))
                 }
-                .map_err(orchestrator_error_to_lua)?;
-                mare_shared::lua::json_to_lua_lossless(&lua, &out)
-                    .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))
-            }
-        })?;
+            },
+        )?;
         kernel.register_host_method_async(SESSION_SERVICE, method, func)?;
     }
     Ok(())
@@ -2495,68 +2782,82 @@ pub(crate) fn register_workspace_host_methods(
     let lua = kernel.lua().clone();
 
     let get_slot = Rc::clone(&host_slot);
-    let get_fn = lua.create_function(move |lua, _raw_args: MultiValue| {
-        let Some(host) = get_slot.get().and_then(ArcWeak::upgrade) else {
-            return Err(orchestrator_error_to_lua(OrchestratorError::coded("unavailable", "host is shutting down")));
-        };
-        let dirs =
-            host.workspace_dirs().map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))?;
-        let payload = json!({
-            "root": host.workspace_root().to_string_lossy(),
-            "trusted": host.is_project_trusted(),
-            "dirs": dirs,
-        });
-        mare_shared::lua::json_to_lua_lossless(lua, &payload)
-            .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))
-    })?;
-    kernel.register_host_method(mare_shared::WORKSPACE_SERVICE_NAME, "get", get_fn)?;
-
-    let trust_slot = Rc::clone(&host_slot);
-    let set_trust_fn = lua.create_async_function(move |lua, raw_args: MultiValue| {
-        let trust_slot = Rc::clone(&trust_slot);
-        async move {
-            let Some(host) = trust_slot.get().and_then(ArcWeak::upgrade) else {
+    let get_fn = mare_shared::lua::reg::service_sync_fn(
+        &lua,
+        mare_shared::WORKSPACE_SERVICE_NAME,
+        "get",
+        move |lua, _raw_args: MultiValue| {
+            let Some(host) = get_slot.get().and_then(ArcWeak::upgrade) else {
                 return Err(orchestrator_error_to_lua(OrchestratorError::coded(
                     "unavailable",
                     "host is shutting down",
                 )));
             };
-            let mut it = raw_args.into_iter();
-            let trusted = match it.next() {
-                Some(Value::Boolean(b)) => b,
-                _ => {
-                    return Err(orchestrator_error_to_lua(OrchestratorError::invalid_arguments(
-                        "trusted must be a boolean",
+            let dirs = host
+                .workspace_dirs()
+                .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))?;
+            let payload = json!({
+                "root": host.workspace_root().to_string_lossy(),
+                "trusted": host.is_project_trusted(),
+                "dirs": dirs,
+            });
+            mare_shared::lua::json_to_lua_lossless(lua, &payload)
+                .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))
+        },
+    )?;
+    kernel.register_host_method(mare_shared::WORKSPACE_SERVICE_NAME, "get", get_fn)?;
+
+    let trust_slot = Rc::clone(&host_slot);
+    let set_trust_fn = mare_shared::lua::reg::service_async_fn(
+        &lua,
+        mare_shared::WORKSPACE_SERVICE_NAME,
+        "set_trust",
+        move |lua, raw_args: MultiValue| {
+            let trust_slot = Rc::clone(&trust_slot);
+            async move {
+                let Some(host) = trust_slot.get().and_then(ArcWeak::upgrade) else {
+                    return Err(orchestrator_error_to_lua(OrchestratorError::coded(
+                        "unavailable",
+                        "host is shutting down",
                     )));
+                };
+                let mut it = raw_args.into_iter();
+                let trusted = match it.next() {
+                    Some(Value::Boolean(b)) => b,
+                    _ => {
+                        return Err(orchestrator_error_to_lua(OrchestratorError::invalid_arguments(
+                            "trusted must be a boolean",
+                        )));
+                    }
+                };
+                let persist = match it.next() {
+                    None | Some(Value::Nil) => true,
+                    Some(Value::Boolean(b)) => b,
+                    _ => {
+                        return Err(orchestrator_error_to_lua(OrchestratorError::invalid_arguments(
+                            "save must be a boolean",
+                        )));
+                    }
+                };
+                let ws_id = host.workspace.id().clone();
+                // Mark the host call past its commit boundary before persisting or iterating over
+                // workspace hosts so mid-flight cancellation cannot leave sessions in split trust state.
+                mare_kernel::mark_host_service_call_committed(host.kernel.id());
+                if let Some(orch) = host.orchestrator()
+                    && orch.workspaces().get(&ws_id).is_some()
+                {
+                    orch.set_workspace_trust(&ws_id, trusted, persist)
+                        .await
+                        .map_err(|e| orchestrator_error_to_lua(OrchestratorError::from_session_error(e)))?;
+                } else {
+                    host.set_workspace_trust(trusted, persist)
+                        .await
+                        .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))?;
                 }
-            };
-            let persist = match it.next() {
-                None | Some(Value::Nil) => true,
-                Some(Value::Boolean(b)) => b,
-                _ => {
-                    return Err(orchestrator_error_to_lua(OrchestratorError::invalid_arguments(
-                        "save must be a boolean",
-                    )));
-                }
-            };
-            let ws_id = host.workspace.id().clone();
-            // Mark the host call past its commit boundary before persisting or iterating over
-            // workspace hosts so mid-flight cancellation cannot leave sessions in split trust state.
-            mare_kernel::mark_host_service_call_committed(host.kernel.id());
-            if let Some(orch) = host.orchestrator()
-                && orch.workspaces().get(&ws_id).is_some()
-            {
-                orch.set_workspace_trust(&ws_id, trusted, persist)
-                    .await
-                    .map_err(|e| orchestrator_error_to_lua(OrchestratorError::from_session_error(e)))?;
-            } else {
-                host.set_workspace_trust(trusted, persist)
-                    .await
-                    .map_err(|e| orchestrator_error_to_lua(OrchestratorError::internal(e.to_string())))?;
+                Ok(Value::Table(lua.create_table()?))
             }
-            Ok(Value::Table(lua.create_table()?))
-        }
-    })?;
+        },
+    )?;
     kernel.register_host_method_async(mare_shared::WORKSPACE_SERVICE_NAME, "set_trust", set_trust_fn)?;
     Ok(())
 }
@@ -2726,6 +3027,71 @@ fn parse_request_id(obj: &serde_json::Map<String, J>) -> Result<Option<String>, 
         },
         None => Ok(None),
     }
+}
+
+fn is_lua_session_busy(host: &Host) -> bool {
+    if let Some(status_tbl) = host.service_table("status")
+        && let Ok(get_fn) = status_tbl.get::<mlua::Function>("get")
+    {
+        match get_fn.call::<Value>(status_tbl) {
+            Ok(Value::Table(st)) => {
+                if st.get::<Option<String>>("state").ok().flatten().as_deref() != Some("idle") {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+    if let Some(agent_tbl) = host.service_table(crate::frontend::AGENT_SERVICE)
+        && let Ok(act_fn) = agent_tbl.get::<mlua::Function>("activity")
+    {
+        match act_fn.call::<Value>(agent_tbl) {
+            Ok(Value::Table(act)) => {
+                if act.get::<bool>("busy").unwrap_or(false)
+                    || act.get::<usize>("queued").unwrap_or(0) > 0
+                    || act.get::<Option<mlua::Table>>("running_tools").ok().flatten().is_some_and(|rt| rt.raw_len() > 0)
+                {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+    if let Some(jobs_tbl) = host.service_table("jobs")
+        && let Ok(list_fn) = jobs_tbl.get::<mlua::Function>("list")
+    {
+        match list_fn.call::<Value>(jobs_tbl) {
+            Ok(Value::Table(res)) => {
+                if let Ok(Some(data)) = res.get::<Option<mlua::Table>>("data") {
+                    for entry in data.sequence_values::<Value>() {
+                        let Ok(Value::Table(job)) = entry else { continue };
+                        if job.get::<Option<String>>("status").ok().flatten().as_deref() == Some("running") {
+                            return true;
+                        }
+                    }
+                }
+            }
+            _ => return true,
+        }
+    }
+    if let Some(tasks_tbl) = host.service_table("tasks") {
+        if let Ok(counts_fn) = tasks_tbl.get::<mlua::Function>("counts") {
+            match counts_fn.call::<(usize, usize, Value)>(tasks_tbl.clone()) {
+                Ok((running, waiting, workflow)) => {
+                    if running > 0 || waiting > 0 || !workflow.is_nil() {
+                        return true;
+                    }
+                }
+                Err(_) => return true,
+            }
+        }
+        if let Ok(app_fn) = tasks_tbl.get::<mlua::Function>("active_approval")
+            && !app_fn.call::<Value>(tasks_tbl).is_ok_and(|v| v.is_nil())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn parse_subscribe(obj: &serde_json::Map<String, J>) -> Result<Option<bool>, OrchestratorError> {
@@ -3258,9 +3624,8 @@ mod tests {
             Box::pin(async move {
                 if should_fail {
                     let svc = host.service_table(SESSION_SERVICE).expect("session service table");
-                    let fail_fn = host
-                        .lua()
-                        .create_function(|_, _: MultiValue| -> mlua::Result<Value> {
+                    let fail_fn =
+                        mare_shared::lua::reg::test_sync_fn(host.lua(), |_, _: MultiValue| -> mlua::Result<Value> {
                             Err(mlua::Error::runtime("injected load get failure"))
                         })
                         .unwrap();
@@ -3284,9 +3649,8 @@ mod tests {
                 }
                 if should_fail {
                     let svc = host.service_table(SESSION_SERVICE).expect("session service table");
-                    let fail_fn = host
-                        .lua()
-                        .create_function(|_, _: MultiValue| -> mlua::Result<Value> {
+                    let fail_fn =
+                        mare_shared::lua::reg::test_sync_fn(host.lua(), |_, _: MultiValue| -> mlua::Result<Value> {
                             Err(mlua::Error::runtime("injected create get failure"))
                         })
                         .unwrap();
@@ -3448,6 +3812,7 @@ mod tests {
                 src_opts.args = json!({});
                 let src = orch.create_session(src_opts).await.unwrap();
                 let src_sid = src.session_id.clone();
+                let src_owner = host_call_service_json(&src.host, SESSION_SERVICE, "identity", vec![]).await.unwrap();
                 let _ = host_call_service_json(
                     &src.host,
                     SESSION_SERVICE,
@@ -3455,8 +3820,7 @@ mod tests {
                     vec![json!({
                         "message": { "role": "user", "content": [{ "type": "text", "text": "seed" }] },
                         "durable": true,
-                        "session_id": src_sid,
-                        "session_epoch": src.session_epoch,
+                        "owner": src_owner,
                     })],
                 )
                 .await
@@ -3467,8 +3831,7 @@ mod tests {
                     "record_run_end",
                     vec![json!({
                         "run_id": "run-seed",
-                        "session_id": src_sid,
-                        "session_epoch": src.session_epoch,
+                        "owner": src_owner,
                     })],
                 )
                 .await
@@ -3587,13 +3950,13 @@ mod tests {
 
                 let rt = orch.session(sid).expect("loaded session runtime");
                 let svc = rt.host.service_table(SESSION_SERVICE).expect("session service table");
-                let fail_fn = rt
-                    .host
-                    .lua()
-                    .create_function(|_, _: MultiValue| -> mlua::Result<Value> {
+                let fail_fn = mare_shared::lua::reg::test_sync_fn(
+                    rt.host.lua(),
+                    |_, _: MultiValue| -> mlua::Result<Value> {
                         Err(mlua::Error::runtime("injected reuse get failure"))
-                    })
-                    .unwrap();
+                    },
+                )
+                .unwrap();
                 svc.set("get", fail_fn).unwrap();
 
                 let reuse_by_id = orch
@@ -3750,6 +4113,7 @@ mod tests {
                 src_opts.args = json!({});
                 let src = orch.create_session(src_opts).await.unwrap();
                 let src_sid = src.session_id.clone();
+                let src_owner = host_call_service_json(&src.host, SESSION_SERVICE, "identity", vec![]).await.unwrap();
                 let _ = host_call_service_json(
                     &src.host,
                     SESSION_SERVICE,
@@ -3757,8 +4121,7 @@ mod tests {
                     vec![json!({
                         "message": { "role": "user", "content": [{ "type": "text", "text": "seed" }] },
                         "durable": true,
-                        "session_id": src_sid,
-                        "session_epoch": src.session_epoch,
+                        "owner": src_owner,
                     })],
                 )
                 .await
@@ -3769,8 +4132,7 @@ mod tests {
                     "record_run_end",
                     vec![json!({
                         "run_id": "run-seed",
-                        "session_id": src_sid,
-                        "session_epoch": src.session_epoch,
+                        "owner": src_owner,
                     })],
                 )
                 .await
@@ -3972,6 +4334,177 @@ mod tests {
                 let _ = orch.shutdown_all().await;
                 let _ = std::fs::remove_file(mare_store::lock_path(&path));
                 let _ = std::fs::remove_dir_all(&dir_a);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn close_if_unused_refuses_when_native_agent_scope_is_reserved_without_reporting_plugins() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let dir = std::env::temp_dir().join(format!("mare-orch-scope-reserve-{ts}"));
+                std::fs::create_dir_all(&dir).unwrap();
+
+                let sid = "ffff7777-0000-0000-0000-000000000007";
+                let path = dir.join("scope.jsonl");
+                std::fs::write(
+                    &path,
+                    format!("{}\n", json!({ "type": "session", "version": 3, "session_id": sid, "cwd": dir })),
+                )
+                .unwrap();
+
+                let orch = SessionOrchestrator::new_multi();
+                let ext = Rc::new(StubLifecycleExt::new(dir.clone()));
+                ext.selectors.borrow_mut().insert(sid.to_owned(), path.clone());
+                orch.set_ext(ext);
+
+                let anchor = Host::new(test_opts(dir.clone())).await.unwrap();
+                let owner = OrchestratorCaller::host();
+
+                let snap = orch.load(&owner, &anchor, &json!({ "session_id": sid })).await.unwrap();
+                assert_eq!(snap["session_id"], json!(sid));
+                let rt = orch.session(sid).unwrap();
+                assert!(!is_lua_session_busy(&rt.host), "reporting plugins should be absent/idle in test host");
+
+                let root_scope = rt
+                    .host
+                    .lua()
+                    .app_data_ref::<crate::agent_tree::Scope>()
+                    .expect("host must attach native agent_tree::Scope")
+                    .clone();
+                let session_scope = root_scope.session_scope();
+                let (_child_scope, reservation) = session_scope.reserve().unwrap();
+
+                let held = orch.close(&owner, &anchor, &json!({ "session_id": sid, "if_unused": true })).await.unwrap();
+                assert_eq!(
+                    held,
+                    json!({ "closed": false, "reason": "in_use" }),
+                    "active native child scope reservation must block if_unused close even without reporting plugins"
+                );
+                assert!(orch.session(sid).is_ok(), "runtime must remain intact while reservation is held");
+
+                drop(reservation);
+                let closed =
+                    orch.close(&owner, &anchor, &json!({ "session_id": sid, "if_unused": true })).await.unwrap();
+                assert_eq!(closed, json!({ "closed": true }));
+                assert!(orch.session(sid).is_err(), "idle runtime must close once reservation drops");
+
+                anchor.shutdown().await;
+                let _ = orch.shutdown_all().await;
+                let _ = std::fs::remove_file(mare_store::lock_path(&path));
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn project_scoped_load_accepts_legacy_70kib_header_matching_cwd_and_rejects_outside_cwd() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let dir_in = std::env::temp_dir().join(format!("mare-orch-70k-in-{ts}"));
+                let dir_out = std::env::temp_dir().join(format!("mare-orch-70k-out-{ts}"));
+                std::fs::create_dir_all(&dir_in).unwrap();
+                std::fs::create_dir_all(&dir_out).unwrap();
+
+                let sid_in = "ffff8888-0000-0000-0000-000000000008";
+                let path_in = dir_in.join("legacy-70k-in.jsonl");
+                std::fs::write(
+                    &path_in,
+                    format!(
+                        "{}\n",
+                        json!({
+                            "type": "session",
+                            "version": 3,
+                            "session_id": sid_in,
+                            "cwd": dir_in,
+                            "meta": { "blob": "m".repeat(70 * 1024) },
+                        })
+                    ),
+                )
+                .unwrap();
+
+                let sid_out = "ffff9999-0000-0000-0000-000000000009";
+                let path_out = dir_in.join("legacy-70k-out.jsonl");
+                std::fs::write(
+                    &path_out,
+                    format!(
+                        "{}\n",
+                        json!({
+                            "type": "session",
+                            "version": 3,
+                            "session_id": sid_out,
+                            "cwd": dir_out,
+                            "meta": { "blob": "m".repeat(70 * 1024) },
+                        })
+                    ),
+                )
+                .unwrap();
+
+                let orch = SessionOrchestrator::new_multi();
+                orch.set_project_cwd(&dir_in);
+                let ext = Rc::new(StubLifecycleExt::new(dir_in.clone()));
+                ext.selectors.borrow_mut().insert(sid_in.to_owned(), path_in.clone());
+                ext.selectors.borrow_mut().insert(sid_out.to_owned(), path_out.clone());
+                orch.set_ext(ext);
+
+                let anchor = Host::new(test_opts(dir_in.clone())).await.unwrap();
+                let restricted = OrchestratorCaller {
+                    receipt_scope: "peer:70k".into(),
+                    ctx_id: Some(7),
+                    conn_id: None,
+                    unrestricted: false,
+                    may_list: true,
+                    allow_path: false,
+                    is_admin: false,
+                };
+
+                let denied = orch
+                    .load(&restricted, &anchor, &json!({ "session_id": sid_out }))
+                    .await
+                    .expect_err("project-scoped session.load must reject 70 KiB session whose cwd is outside project");
+                assert_eq!(denied.code, "invalid_arguments", "{denied:?}");
+                assert!(orch.session(sid_out).is_err());
+
+                let loaded = orch
+                    .load(&restricted, &anchor, &json!({ "session_id": sid_in }))
+                    .await
+                    .expect("project-scoped session.load must read 70 KiB legacy header matching project cwd");
+                assert_eq!(loaded["session_id"], json!(sid_in));
+
+                anchor.shutdown().await;
+                let _ = orch.shutdown_all().await;
+                let _ = std::fs::remove_file(mare_store::lock_path(&path_in));
+                let _ = std::fs::remove_file(mare_store::lock_path(&path_out));
+                let _ = std::fs::remove_dir_all(&dir_in);
+                let _ = std::fs::remove_dir_all(&dir_out);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn close_session_drops_host_and_kernel_lua_vm() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let dir = std::env::temp_dir().join(format!("mare-orch-drop-{ts}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let orch = SessionOrchestrator::new_multi();
+                let rt = orch.create_session(test_opts(dir.clone())).await.unwrap();
+                let sid = rt.session_id.clone();
+                let weak_host = Arc::downgrade(&rt.host);
+                let weak_kernel = rt.host.kernel.weak();
+                drop(rt);
+                orch.close_session(&sid).await.unwrap();
+                tokio::task::yield_now().await;
+                assert_eq!(ArcWeak::strong_count(&weak_host), 0, "Host strong ref leaked after close_session");
+                assert_eq!(
+                    ArcWeak::strong_count(&weak_kernel),
+                    0,
+                    "KernelInner/Lua VM strong ref leaked after close_session"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
             })
             .await;
     }

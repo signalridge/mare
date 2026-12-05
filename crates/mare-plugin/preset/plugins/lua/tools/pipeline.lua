@@ -4,6 +4,9 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local protected_call = pcall
 	local projection = require("tools.projection")
+	local result_codes = require("tools.result_codes")
+	local mare_lib = require("mare_lib")
+	local same_state, clean_error = mare_lib.same_state, mare_lib.clean_error
 	projection.observe(ctx)
 	local clone, coded_failure = D.results.clone, D.results.coded_failure
 	local tools, registry = D.registry.tools, D.registry.registry
@@ -11,6 +14,21 @@ return function(D)
 	local guard = require("tools.pipeline_guard")(D, projection)
 	local call_cwd, definition_current, metadata_current, guarded =
 		guard.call_cwd, guard.definition_current, guard.metadata_current, guard.guarded
+
+	local function log_debug_diagnostic(label, tool_name, detail)
+		local diag = ("%s for %s: %s"):format(label, tostring(tool_name), tostring(detail))
+		if type(mare.projection) == "table" and type(mare.projection.project) == "function" then
+			local ok_p, projected = pcall(mare.projection.project, diag, { preserve_invalid = true })
+			if ok_p and type(projected) == "string" then
+				diag = projected
+			else
+				diag = ("%s (diagnostic suppressed: projection failed)"):format(label)
+			end
+		else
+			diag = ("%s (diagnostic suppressed: projection unavailable)"):format(label)
+		end
+		mare.log("debug", diag)
+	end
 
 	--- execute(call, opts) -> result, frozen_call. The built-in tools service's entry: rewrite,
 	--- policy vote, approval, snapshot re-check, persistence hooks and controlled execution all
@@ -21,6 +39,8 @@ return function(D)
 	---   approve(call, info, verdict) -> {decision,...}: replaces the built-in approval UI.
 	--- The tool runs inside a core execution context: every mare.fs / proc / http / net call
 	--- it makes is checked against the sandbox policy.
+	---@param call {id: string, name: string, arguments: table}
+	---@param opts? {approve?: function, cancel?: mare.Token, run_cancel?: mare.Token, on_output?: function, on_prepared?: function, on_settled?: function, on_state?: function, on_update?: function, sandbox?: any, declarations?: table, origin?: string, audience?: string, lifetime?: string}
 	function tools.execute(_, _, call, opts)
 		opts = table.copy(opts or {})
 		local execution_id = mare.crypto.uuid()
@@ -119,7 +139,8 @@ return function(D)
 			if type(refused) == "table" and refused[guard.PROPAGATE] then
 				error(refused.err, 0)
 			end
-			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
+			log_debug_diagnostic("tool guard failed", call and call.name, refused)
+			return { content = "Invalid arguments: " .. clean_error(refused), is_error = true, refused = true }, call
 		end
 		if refused then
 			return refused, frozen or call
@@ -165,7 +186,7 @@ return function(D)
 			return registry[call.name] == def
 				and def.access == approved_access
 				and def.command == approved_command
-				and mare.json.encode_strict(frozen.access) == mare.json.encode_strict(current_access)
+				and same_state(frozen.access, current_access)
 				and frozen.id == approved_id
 				and call.id == approved_id
 				and frozen.name == approved_name
@@ -243,6 +264,7 @@ return function(D)
 		end
 		local permissions = D.svc.permissions
 		local scope_grants = permissions and permissions.grants and permissions:grants() or {}
+		---@type mare.ExecCtx
 		local ectx = {
 			session_id = session.session_id,
 			session_generation = session.session_epoch,
@@ -269,7 +291,7 @@ return function(D)
 		-- the host admits a call only once its `started` record is durable in the session
 		-- journal: whatever on_state claimed, it never ran
 		if opts.on_prepared then
-			opts.on_prepared(mare.json.decode_lossless(mare.json.encode_strict(frozen)), table.copy(info))
+			opts.on_prepared(clone(frozen), table.copy(info))
 		end
 		local program_value
 		local not_durable
@@ -282,6 +304,7 @@ return function(D)
 					return true, { content = "Tool call cancelled", is_error = true, cancelled = true }
 				end
 				if effective_permissions then
+					---@cast effective_permissions mare.PermissionProfile
 					if permissions and permissions.commit_request and permissions:commit_request(frozen) == false then
 						return true, changed_refusal()
 					end
@@ -323,7 +346,11 @@ return function(D)
 				local _output_guard <close> = close_output and setmetatable({}, { __close = close_output }) or nil
 				local success, result = protected_call(execute, restored, tctx)
 				if not success then
-					result = coded_failure(result) or { content = tostring(result), is_error = true }
+					local coded = coded_failure(result)
+					if not coded then
+						log_debug_diagnostic("tool execute failed", call.name, result)
+					end
+					result = coded or { content = clean_error(result), is_error = true }
 				elseif type(result) == "string" then
 					result = { content = result }
 				end
@@ -332,24 +359,30 @@ return function(D)
 				-- completion is still recorded.
 				local projected_ok, projected =
 					pcall(mare.projection.project, result or { content = "" }, { preserve_invalid = true })
+				if not projected_ok then
+					log_debug_diagnostic("tool result projection failed", call.name, projected)
+				end
 				result = projected_ok and projected
 					or {
 						content = "Tool result could not be projected; completed effects were not rolled back: "
-							.. tostring(projected),
+							.. clean_error(projected),
 						is_error = true,
-						error_code = "postprocessing_failed",
+						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
 				if type(result) == "table" and ectx.denials then
-					result.sandbox_denials = mare.json.decode_lossless(mare.json.encode_strict(ectx.denials))
+					result.sandbox_denials = clone(ectx.denials)
 				end
 				local captured
 				if opts.audience == "program" then
 					local pok, value = pcall(D.results.program, result)
+					if not pok then
+						log_debug_diagnostic("tool program result formatting failed", call.name, value)
+					end
 					captured = pok and value
-						or { content = "Invalid tool program value: " .. tostring(value), is_error = true }
+						or { content = "Invalid tool program value: " .. clean_error(value), is_error = true }
 				end
 				if opts.on_settled then
-					opts.on_settled(mare.json.decode_lossless(mare.json.encode_strict(frozen)), table.copy(info))
+					opts.on_settled(clone(frozen), table.copy(info))
 				end
 				local route = route_desc and table.copy(route_desc) or nil
 				if route == nil and llm_svc and model then
@@ -370,11 +403,12 @@ return function(D)
 					route_snapshot = route_snapshot,
 				})
 				if not finished then
+					log_debug_diagnostic("tool postprocessing failed", call.name, display)
 					display = {
 						content = "Tool postprocessing failed; completed effects were not rolled back: "
-							.. tostring(display),
+							.. clean_error(display),
 						is_error = true,
-						error_code = "postprocessing_failed",
+						error_code = result_codes.POSTPROCESSING_FAILED,
 					}
 					canonical = display
 				end
@@ -425,7 +459,7 @@ return function(D)
 				return D.results.report_partial({
 					content = ("Tool timed out after %d ms"):format(timeout),
 					is_error = true,
-					error_code = "tool_timeout",
+					error_code = result_codes.TOOL_TIMEOUT,
 				}, deny_read_partial)
 			end
 			return D.results.report_partial(
@@ -434,7 +468,11 @@ return function(D)
 			)
 		end
 		if not ok then
-			res = coded_failure(res) or { content = tostring(res), is_error = true }
+			local coded = coded_failure(res)
+			if not coded then
+				log_debug_diagnostic("tool run failed", call.name, res)
+			end
+			res = coded or { content = clean_error(res), is_error = true }
 		elseif type(res) == "string" then
 			res = { content = res }
 		end
@@ -442,7 +480,7 @@ return function(D)
 		if timed_out then
 			-- stopped by its own token after the timeout: still a timeout to the caller
 			res.is_error = true
-			res.error_code = "tool_timeout"
+			res.error_code = result_codes.TOOL_TIMEOUT
 		end
 		-- refusals recorded by the core policy layer: reliable evidence for targeted hints
 		if ectx.denials then
@@ -462,6 +500,22 @@ return function(D)
 		return D.results.report_partial(project_result(res), deny_read_partial), frozen, program_out
 	end
 
+	local function clock_ms()
+		if mare.task and mare.task.clock then
+			local ok_clk, now = pcall(mare.task.clock)
+			if ok_clk and type(now) == "number" then
+				return now
+			end
+		end
+		return 0
+	end
+	---@param info mare.ExecRecordInfo
+	local function record_exec_boundary(info)
+		if mare.exec and mare.exec.record then
+			pcall(mare.exec.record, info)
+		end
+	end
+
 	-- One public service boundary covers refusals, errors and results alike. Partial chunks
 	-- are withheld while values are registered: replacements on independent chunks leak splits.
 	local execute_guarded = tools.execute
@@ -474,8 +528,25 @@ return function(D)
 				update(partial)
 			end
 		end
+		local sess = mare.projection.project(D.svc.session and D.svc.session:info() or {})
+		---@type mare.ExecRecordInfo
+		local trace_meta = {
+			phase = "start",
+			tool = type(safe) == "table" and safe.name or nil,
+			tool_call_id = type(safe) == "table" and safe.id or nil,
+			session_id = type(sess) == "table" and sess.session_id or nil,
+			session_epoch = type(sess) == "table" and sess.session_epoch or nil,
+		}
+		local started_ms = clock_ms()
+		record_exec_boundary(trace_meta)
 		local ok, result, frozen, program_out = pcall(execute_guarded, self, caller, safe, options)
+		local elapsed_ms = math.max(0, math.floor(clock_ms() - started_ms))
 		if not ok then
+			trace_meta.phase = "finish"
+			trace_meta.outcome = "error"
+			trace_meta.error_code = result_codes.qualify(result_codes.EXECUTION_ERROR)
+			trace_meta.duration_ms = elapsed_ms
+			record_exec_boundary(trace_meta)
 			error(mare.projection.project(tostring(result)), 0)
 		end
 		local final_result = result
@@ -486,6 +557,31 @@ return function(D)
 			end
 			final_result = out
 		end
+		local outcome = "ok"
+		local err_code
+		if type(final_result) == "table" then
+			local raw_code = final_result.error_code
+			if type(raw_code) == "string" then
+				local ok_code, safe_code = pcall(mare.projection.project, raw_code)
+				if ok_code and type(safe_code) == "string" then
+					err_code = safe_code
+				end
+			end
+			if final_result.refused then
+				outcome = "refused"
+			elseif final_result.cancelled then
+				outcome = "cancelled"
+			elseif err_code == result_codes.TOOL_TIMEOUT then
+				outcome = "timeout"
+			elseif final_result.is_error then
+				outcome = "error"
+			end
+		end
+		trace_meta.phase = "finish"
+		trace_meta.outcome = outcome
+		trace_meta.error_code = result_codes.qualify(err_code)
+		trace_meta.duration_ms = elapsed_ms
+		record_exec_boundary(trace_meta)
 		return final_result,
 			mare.projection.project(frozen or safe),
 			program_out ~= nil and mare.projection.project(program_out) or nil

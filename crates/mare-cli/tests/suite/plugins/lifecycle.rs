@@ -2,7 +2,7 @@ use std::process::Stdio;
 
 use crate::common::*;
 
-/// Codex tui_keymap.rs:814 tests that a shortcut can be customized or disabled.
+/// Verifies that a shortcut can be customized or disabled.
 #[tokio::test]
 async fn agents_open_key_uses_default_keymap_and_can_be_rebound_or_disabled() {
     local(async {
@@ -474,9 +474,9 @@ async fn llm_apply_defers_cold_submodules_until_first_use() {
         assert!(!kind.is_empty());
         assert!(h.kernel.is_module_loaded("llm", "llm.api_errors"));
 
-        let constrained: bool =
-            eval(&h, r#"local r = L:constrain_request({ tools = {} }); return r._tools_constrained == true"#).await;
-        assert!(constrained);
+        let no_private_flag: bool =
+            eval(&h, r#"local r = L:constrain_request({ tools = {} }); return type(r) == "table" and r._tools_constrained == nil"#).await;
+        assert!(no_private_flag);
         assert!(h.kernel.is_module_loaded("llm", "llm.tool_constraints"));
 
         let missing_auth: bool = eval(&h, r#"return L:auth_get("nonexistent-provider") == nil"#).await;
@@ -704,7 +704,17 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
         std::fs::create_dir_all(&cache_dir).unwrap();
         std::fs::write(
             cache_dir.join("anthropic.json"),
-            r#"{"fetched_at":9999999999,"models":[{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5","context_window":333000,"max_output":12345,"reasoning":true},{"id":"cached-barrier-model","name":"Cached Barrier","context_window":333000,"max_output":12345,"reasoning":true}]}"#,
+            scoped_models_cache_for_auth_json(
+                "anthropic",
+                "sk-ant-test",
+                "https://api.anthropic.com/v1/models",
+                serde_json::json!({ "limit": "1000" }),
+                9_999_999_999,
+                serde_json::json!([
+                    {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "context_window": 333000, "max_output": 12345, "reasoning": true},
+                    {"id": "cached-barrier-model", "name": "Cached Barrier", "context_window": 333000, "max_output": 12345, "reasoning": true}
+                ]),
+            ),
         )
         .unwrap();
 
@@ -740,12 +750,14 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
         // Before the request barrier runs, disk-cached model metadata was not read during apply.
         let (ctx_before, cached_listed_before): (i64, bool) = eval(
             &h,
-            r#"local ctx = L:resolve("anthropic/claude-sonnet-4-5").context_window
+            r#"local seed
                local found = false
                for _, m in ipairs(L:models()) do
+                   if m.ref == "anthropic/claude-sonnet-4-5" then seed = m end
                    if m.id == "cached-barrier-model" then found = true end
                end
-               return ctx, found"#,
+               BARRIER_SEED = assert(seed)
+               return seed.context_window, found"#,
         )
         .await;
         assert_eq!(ctx_before, 200000, "catalog cache must stay unread during apply");
@@ -754,8 +766,7 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
         // Request preparation barrier hydrates the selected provider's disk catalog synchronously.
         let (ctx_after, max_out_after, cached_ctx_after): (i64, i64, i64) = eval(
             &h,
-            r#"local m = L:resolve("anthropic/claude-sonnet-4-5")
-               local ev = { model = m }
+            r#"local ev = { model = BARRIER_SEED }
                L:prepare_request(ev)
                local hydrated = ev.model or L:resolve("anthropic/claude-sonnet-4-5")
                local cached = assert(L:resolve("anthropic/cached-barrier-model"))

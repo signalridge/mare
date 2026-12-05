@@ -50,10 +50,25 @@ async fn google_429_and_no_args_tool_call_fixtures() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let err_429 = provider_fixture("google/429-retry-info.json");
+        let bare_quota_429 = r#"{"error":{"code":429,"message":"You exceeded your current quota, please check your plan.","status":"RESOURCE_EXHAUSTED"}}"#;
         let stream_no_args = chunks_to_sse(&provider_fixture("google/stream-no-args-tool-call.chunks.txt"), false);
-        server.route("/google", vec![Resp::status(429, &err_429), Resp::sse(stream_no_args)]);
+        server.route(
+            "/google",
+            vec![Resp::status(429, &err_429), Resp::status(429, bare_quota_429), Resp::sse(stream_no_args)],
+        );
         let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
 
+        // `google/429-retry-info.json` carries a per-minute `QuotaFailure` (`RequestsPerMinutePerProject-FreeTier`)
+        // plus `RetryInfo.retryDelay = "34.4s"`, so per #312 it classifies as a retryable `rate_limit`.
+        let rate_limited = ask(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(rate_limited["stop_reason"], "error", "{rate_limited}");
+        assert_eq!(rate_limited["error_kind"], "rate_limit", "{rate_limited}");
+        assert!(
+            rate_limited["error"].as_str().is_some_and(|e| e.contains("quota")),
+            "expected quota message: {rate_limited}"
+        );
+
+        // Without short-window `QuotaFailure`/`RetryInfo` details, the same exhausted-plan prose remains terminal `quota`.
         let quota = ask(&h, "google/gemini-2.5-pro").await;
         assert_eq!(quota["stop_reason"], "error", "{quota}");
         assert_eq!(quota["error_kind"], "quota", "{quota}");

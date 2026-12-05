@@ -653,6 +653,631 @@ async fn review_runs_a_read_only_session_over_uncommitted_changes_or_a_commit() 
     .await
 }
 
+#[tokio::test]
+async fn review_uncommitted_normalizes_repo_root_skips_nested_repos_and_surfaces_failures() {
+    local(async {
+        // 1. Subdirectory cwd: repo-wide tracked & untracked files use uniform repo-root paths,
+        // external untracked files are included, untracked symlinks (file, broken, large-target,
+        // dir-target) are diffed as symlinks rather than skipped, nested git repos are skipped,
+        // `/review base` & `review.viewer` use repo-root scope, and reviewer gets `cwd = repo_root`.
+        let mut env = TestEnv::new().await;
+        let repo = env.cwd.join("repo");
+        let sub = repo.join("sub");
+        let outside = repo.join("outside");
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("root.txt"), "root-v1\n").unwrap();
+        std::fs::write(sub.join("inside.txt"), "inside-v1\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "init"]);
+        git(&repo, &["branch", "-M", "main"]);
+
+        // Create a feature branch for `/review base main` check later.
+        git(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(outside.join("branch.txt"), "branch-change\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "feat change"]);
+
+        // Create a nested git repository untracked by the outer repo.
+        git(&nested, &["init", "-q"]);
+        std::fs::write(nested.join("inner.txt"), "inner\n").unwrap();
+        git(&nested, &["add", "."]);
+        git(&nested, &["commit", "-qm", "nested"]);
+
+        // Only an untracked file outside `sub/` exists first (plus the nested repo).
+        std::fs::write(outside.join("ext.txt"), "external untracked\n").unwrap();
+
+        // Untracked symlinks (to a normal file, a broken path, a huge target > 1MB, and a dir).
+        #[cfg(unix)]
+        let big_target = env.cwd.join("big-outside-target.txt");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            std::fs::write(&big_target, "x".repeat(2 * 1024 * 1024)).unwrap();
+            symlink("ext.txt", outside.join("file_link")).unwrap();
+            symlink("missing-target", outside.join("broken_link")).unwrap();
+            symlink(&big_target, outside.join("big_target_link")).unwrap();
+            symlink("../outside", sub.join("dir_link")).unwrap();
+        }
+
+        // Launch Mare via a symlink path to the subdirectory.
+        #[cfg(unix)]
+        let launch_cwd = {
+            let link_root = env.cwd.join("repo-symlink");
+            std::os::unix::fs::symlink(&repo, &link_root).unwrap();
+            link_root.join("sub")
+        };
+        #[cfg(not(unix))]
+        let launch_cwd = sub.clone();
+
+        env.cwd = launch_cwd;
+        let h = env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "R", h.service_table("review").unwrap());
+
+        // Spy on `mare.subagent.start` and `mare.fs.stat` to assert reviewer `cwd` equals repo root
+        // for repo-scoped targets (`uncommitted`, `commit`, `base`), remains nil for `custom`,
+        // and `mare.fs.stat` never dereferences symlinks.
+        exec(
+            &h,
+            r#"
+            REVIEW_CWDS = {}
+            STAT_PATHS = {}
+            local orig_start = mare.subagent.start
+            mare.subagent.start = function(opts)
+                REVIEW_CWDS[#REVIEW_CWDS + 1] = opts.cwd or "<nil>"
+                return orig_start(opts)
+            end
+            local orig_stat = mare.fs.stat
+            mare.fs.stat = function(p, ...)
+                STAT_PATHS[#STAT_PATHS + 1] = tostring(p)
+                return orig_stat(p, ...)
+            end
+            "#,
+        )
+        .await;
+
+        let (text, err_opt): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+        let text =
+            text.unwrap_or_else(|| panic!("expected diff including external untracked file, got error: {err_opt:?}"));
+        assert!(
+            text.contains("b/outside/ext.txt") && text.contains("+external untracked"),
+            "external untracked file must be included from subdir cwd: {text}"
+        );
+        assert!(!text.contains("inner.txt"), "nested git repo must be skipped: {text}");
+        #[cfg(unix)]
+        {
+            assert!(text.contains("b/outside/file_link"), "untracked file symlink missing: {text}");
+            assert!(text.contains("b/outside/broken_link"), "untracked broken symlink missing: {text}");
+            assert!(
+                text.contains("b/outside/big_target_link"),
+                "untracked symlink to large file must not be skipped as oversize: {text}"
+            );
+            assert!(
+                text.contains("b/sub/dir_link") && text.contains("+../outside"),
+                "untracked symlink to directory must be diffed as symlink: {text}"
+            );
+            let stat_calls: Vec<String> = eval(&h, "return STAT_PATHS").await;
+            assert!(
+                !stat_calls.iter().any(|p| p.contains("_link")),
+                "mare.fs.stat must never be called on symlinks: {stat_calls:?}"
+            );
+            let _ = std::fs::remove_file(outside.join("file_link"));
+            let _ = std::fs::remove_file(outside.join("broken_link"));
+            let _ = std::fs::remove_file(outside.join("big_target_link"));
+            let _ = std::fs::remove_file(sub.join("dir_link"));
+            let _ = std::fs::remove_file(&big_target);
+        }
+
+        // `/review commit` and `/review base main` work uniformly from subdir cwd.
+        let (commit_text, commit_err): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "commit", sha = "HEAD" }) return t, e"#).await;
+        let commit_text = commit_text.unwrap_or_else(|| panic!("commit review failed: {commit_err:?}"));
+        assert!(commit_text.contains("b/outside/branch.txt"), "commit review must include repo diff: {commit_text}");
+
+        let (base_text, base_err): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "base", branch = "main" }) return t, e"#).await;
+        let base_text = base_text.unwrap_or_else(|| panic!("base review failed: {base_err:?}"));
+        assert!(base_text.contains("b/outside/branch.txt"), "base review must include repo diff: {base_text}");
+
+        // Custom review must NOT override `cwd` to repo root.
+        let (custom_text, custom_err): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "custom", text = "check foo" }) return t, e"#).await;
+        assert!(custom_text.is_some(), "custom review failed: {custom_err:?}");
+
+        let (cwds, expected_root): (Vec<String>, String) = eval(
+            &h,
+            r#"
+            local g = require("review.git")
+            return REVIEW_CWDS, g.repo_root()
+            "#,
+        )
+        .await;
+        assert_eq!(cwds.len(), 4, "{cwds:?}");
+        assert_eq!(cwds[0], expected_root, "uncommitted reviewer must receive repo root cwd: {cwds:?}");
+        assert_eq!(cwds[1], expected_root, "commit reviewer must receive repo root cwd: {cwds:?}");
+        assert_eq!(cwds[2], expected_root, "base reviewer must receive repo root cwd: {cwds:?}");
+        assert_eq!(cwds[3], "<nil>", "custom review must keep current working directory semantics: {cwds:?}");
+
+        // Add both an external tracked change and an untracked file inside `sub/`.
+        std::fs::write(repo.join("root.txt"), "root-v2\n").unwrap();
+        std::fs::write(sub.join("local.txt"), "local untracked\n").unwrap();
+        let (text, err_opt): (Option<String>, Option<String>) =
+            eval(&h, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+        let text =
+            text.unwrap_or_else(|| panic!("expected diff including external untracked file, got error: {err_opt:?}"));
+        assert!(text.contains("b/root.txt") && text.contains("+root-v2"), "tracked diff uses repo-root path: {text}");
+        assert!(
+            text.contains("b/sub/local.txt") && text.contains("+local untracked"),
+            "subdir untracked file must use repo-root-relative path: {text}"
+        );
+        assert!(
+            text.contains("b/outside/ext.txt") && text.contains("+external untracked"),
+            "external untracked file remains included: {text}"
+        );
+        // `review.viewer` uses repo-root scope for `unstaged` even when launched from `sub/`.
+        let viewer_title: String = eval(
+            &h,
+            r#"
+            local viewer = require("review.viewer")
+            local orig_overlay = mare.ui.overlay
+            local orig_m_select = mare.ui.select
+            local orig_g_select = ui and ui.select
+            local shown = ""
+            local function pick_unstaged(opts)
+                for idx, item in ipairs((opts and opts.items) or {}) do
+                    local label = type(item) == "table" and (item.label or item.title or item.text or "") or tostring(item)
+                    if tostring(label):lower():find("unstaged", 1, true) then
+                        return idx
+                    end
+                end
+                return opts and opts.selected or 1
+            end
+            mare.ui.overlay = function(title) shown = tostring(title) end
+            mare.ui.select = pick_unstaged
+            if ui then ui.select = pick_unstaged end
+            local open = viewer.create(C, { scopes = { "unstaged" }, collapse_lines = 400, collapse_bytes = 65536 }, C.cordis:get("changes"))
+            open()
+            mare.ui.overlay = orig_overlay
+            mare.ui.select = orig_m_select
+            if ui then ui.select = orig_g_select end
+            return shown
+            "#,
+        )
+        .await;
+        assert!(
+            viewer_title.contains("unstaged") && viewer_title.contains("1 file"),
+            "review.viewer unstaged must inspect external root.txt from repo root: {viewer_title}"
+        );
+
+        // Deterministic git runner failure & partial-failure diagnostics even when diff is capped
+        // and even when the reviewer returns non-echoing static text:
+        std::fs::write(repo.join("root.txt"), "line_0123456789\n".repeat(6000)).unwrap();
+        let (partial_text, partial_ev_err): (String, Option<String>) = eval(
+            &h,
+            r#"
+            local completed_err = nil
+            local off = C.cordis:on("review/completed", function(ev) completed_err = ev.error end)
+            local orig_run = mare.proc.run
+            local orig_start = mare.subagent.start
+            mare.proc.run = function(opts)
+                if opts.cmd == "git" and opts.args and opts.args[#opts.args] == "outside/ext.txt" then
+                    return { code = 1, stdout = "partial stdout", stderr = "fatal: injected diff failure", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return orig_run(opts)
+            end
+            mare.subagent.start = function(opts)
+                local copy = {}
+                for k, v in pairs(opts) do copy[k] = v end
+                copy.config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"Findings: none"}]' } } }
+                return orig_start(copy)
+            end
+            local t = assert(R:run({ kind = "uncommitted" }))
+            mare.subagent.start = orig_start
+            mare.proc.run = orig_run
+            off()
+            return t, completed_err
+            "#,
+        )
+        .await;
+        assert!(
+            partial_text.contains("Findings: none") && partial_text.contains("injected diff failure"),
+            "non-echoing reviewer output must independently append partial failure warning: {partial_text}"
+        );
+        assert!(
+            partial_ev_err.as_deref().unwrap_or("").contains("injected diff failure"),
+            "review/completed.error must surface partial failure: {partial_ev_err:?}"
+        );
+
+        // Deterministic timeout / cancelled / sandbox_failed / sandbox_denied / code==nil / dropped /
+        // list error / commit & base underlying git error checks in review.git & runner.
+        let runner_errors_ok: bool = eval(
+            &h,
+            r#"
+            local g = require("review.git")
+            local orig_run = mare.proc.run
+            local orig_list = mare.fs.list
+            local real_root = g.repo_root()
+            -- 1. timed_out / cancelled / sandbox_failed / sandbox_denied / non-timeout code==nil.
+            mare.proc.run = function() return { code = nil, stdout = "", stderr = "", timed_out = true, cancelled = false, dropped = 0 } end
+            local d1, e1 = g.run({ "status" })
+            assert(d1 == nil and tostring(e1):find("timed out", 1, true), "timed_out error: " .. tostring(e1))
+
+            mare.proc.run = function() return { code = nil, stdout = "", stderr = "", timed_out = false, cancelled = true, dropped = 0 } end
+            local dc, ec = g.run({ "status" })
+            assert(dc == nil and tostring(ec):find("cancelled", 1, true), "cancelled error: " .. tostring(ec))
+
+            mare.proc.run = function() return { code = nil, stdout = "", stderr = "", timed_out = false, cancelled = false, sandbox_failed = "exec failed", sandbox_marker = "SANDBOX_FAIL: no bwrap", dropped = 0 } end
+            local dsf, esf = g.run({ "status" })
+            assert(dsf == nil and tostring(esf):find("SANDBOX_FAIL", 1, true), "sandbox_failed error: " .. tostring(esf))
+
+            mare.proc.run = function() return { code = nil, stdout = "", stderr = "", timed_out = false, cancelled = false, sandbox_denied = "read", sandbox_marker = "SANDBOX_DENIED: blocked", dropped = 0 } end
+            local dsd, esd = g.run({ "status" })
+            assert(dsd == nil and tostring(esd):find("SANDBOX_DENIED", 1, true), "sandbox_denied error: " .. tostring(esd))
+
+            mare.proc.run = function() return { code = nil, signal = 9, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 } end
+            local dsn, esn = g.run({ "status" })
+            assert(dsn == nil and tostring(esn):find("signal 9", 1, true), "signal nil-code error: " .. tostring(esn))
+
+            -- 2. rev-parse exit 1 without symbolic-ref must NOT fall back to unborn HEAD.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 1, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "symbolic-ref" then
+                    return { code = 1, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return orig_run(opts)
+            end
+            local t2, e2 = R:run({ kind = "uncommitted" })
+            assert(t2 == nil and e2 ~= nil and not tostring(e2):find("no uncommitted changes", 1, true), "detached/empty exit-1 rev-parse without symbolic-ref must fail: " .. tostring(e2))
+
+            -- 3. commit & base preserve underlying rev-parse / merge-base timeout error.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" or opts.args[1] == "merge-base" then
+                    return { code = nil, stdout = "", stderr = "", timed_out = true, cancelled = false, dropped = 0 }
+                end
+                return orig_run(opts)
+            end
+            local tc, ec2 = R:run({ kind = "commit", sha = "HEAD" })
+            assert(tc == nil and tostring(ec2):find("timed out", 1, true), "commit timeout must surface rather than 'no such commit': " .. tostring(ec2))
+            local tb, eb2 = R:run({ kind = "base", branch = "main" })
+            assert(tb == nil and tostring(eb2):find("timed out", 1, true), "base timeout must surface rather than 'no merge base': " .. tostring(eb2))
+
+            -- 4. `dropped > 0` from git capture limit propagates into partial failure warning + review/completed.error.
+            mare.proc.run = function(opts)
+                local res = orig_run(opts)
+                if opts.args[3] == "diff" and opts.args[#opts.args] == "HEAD" then
+                    res.dropped = 1024
+                end
+                return res
+            end
+            local drop_ev_err = nil
+            local off_drop = C.cordis:on("review/completed", function(ev) drop_ev_err = ev.error end)
+            local td = assert(R:run({ kind = "uncommitted" }))
+            off_drop()
+            assert(td:find("dropped", 1, true) or td:find("truncated", 1, true), "dropped git output must warn in final output: " .. td)
+            assert(drop_ev_err and (drop_ev_err:find("dropped", 1, true) or drop_ev_err:find("truncated", 1, true)), "dropped git output must set review/completed.error: " .. tostring(drop_ev_err))
+
+            -- 5. mare.fs.list failure does NOT fall back to dereferencing mare.fs.stat().
+            mare.proc.run = orig_run
+            local stat_on_fail = false
+            local orig_stat2 = mare.fs.stat
+            mare.fs.stat = function(...) stat_on_fail = true; return orig_stat2(...) end
+            mare.fs.list = function() return nil, "injected list failure" end
+            local ev_list_err = nil
+            local off_list = C.cordis:on("review/completed", function(ev) ev_list_err = ev.error end)
+            local tl = assert(R:run({ kind = "uncommitted" }))
+            off_list()
+            mare.fs.list = orig_list
+            mare.fs.stat = orig_stat2
+            assert(not stat_on_fail, "mare.fs.list failure must not fall back to mare.fs.stat")
+            assert(tl:find("injected list failure", 1, true), "list failure must surface: " .. tl)
+            assert(ev_list_err and ev_list_err:find("injected list failure", 1, true), "list failure must set review/completed.error: " .. tostring(ev_list_err))
+
+            -- 6. `kind == "other"` non-regular/Windows-like entries are never silently dropped,
+            -- and `readlink` spawn errors surface in `failed` rather than aborting `/review`.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 0, stdout = "deadbeef\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "ls-files" then
+                    return { code = 0, stdout = "win_sym\0", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.cmd == "readlink" then
+                    return { code = 1, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+            end
+            mare.fs.list = function() return { { name = "win_sym", kind = "other" } } end
+            local tother, eother = R:run({ kind = "uncommitted" })
+            assert(
+                tother == nil and eother ~= nil and not tostring(eother):find("no uncommitted changes", 1, true) and tostring(eother):find("win_sym", 1, true),
+                "kind == other entry must surface failure instead of silent empty diff: t=" .. tostring(tother) .. " e=" .. tostring(eother)
+            )
+
+            -- Simulate Windows `kind == "other"` symlink: fallback diff succeeds when `u ~= ""`
+            -- and fails loudly when `u == ""`.
+            local orig_os = mare.os
+            mare.os = "windows"
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 0, stdout = "deadbeef\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "ls-files" then
+                    return { code = 0, stdout = "win_sym\0", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[3] == "diff" and opts.args[8] == "--no-index" then
+                    return { code = 1, stdout = "diff --git a/win_sym b/win_sym\nnew file mode 120000\n--- /dev/null\n+++ b/win_sym\n@@ -0,0 +1 @@\n+target.txt\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+            end
+            local twin_ok, ewin_ok = R:run({ kind = "uncommitted" })
+            assert(twin_ok and twin_ok:find("b/win_sym", 1, true), "Windows kind == other fallback diff must succeed: " .. tostring(ewin_ok))
+
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 0, stdout = "deadbeef\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "ls-files" then
+                    return { code = 0, stdout = "win_sym\0", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[3] == "diff" and opts.args[8] == "--no-index" then
+                    return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+            end
+            local twin_empty, ewin_empty = R:run({ kind = "uncommitted" })
+            mare.os = orig_os
+            assert(
+                twin_empty == nil and ewin_empty ~= nil and tostring(ewin_empty):find("win_sym", 1, true),
+                "Windows kind == other with empty diff must fail loudly: t=" .. tostring(twin_empty) .. " e=" .. tostring(ewin_empty)
+            )
+
+            -- `readlink` spawn error (e.g. ENOENT) is captured into `failed`/`partial_error` cleanly.
+            -- Simulate POSIX so Windows hosts still exercise `probe_symlink`'s `readlink` branch.
+            mare.os = "linux"
+            mare.fs.list = function()
+                return { { name = "ext.txt", kind = "other" }, { name = "local.txt", kind = "other" } }
+            end
+            mare.proc.run = function(opts)
+                if opts.cmd == "readlink" then
+                    error("spawn ENOENT")
+                end
+                return orig_run(opts)
+            end
+            local ev_rl_err = nil
+            local off_rl = C.cordis:on("review/completed", function(ev) ev_rl_err = ev.error end)
+            local t_rl, e_rl = R:run({ kind = "uncommitted" })
+            off_rl()
+            mare.os = orig_os
+            mare.fs.list = orig_list
+            mare.proc.run = orig_run
+            assert(
+                t_rl ~= nil and e_rl == nil and t_rl:find("Warning: failed to diff untracked files", 1, true) and t_rl:find("spawn ENOENT", 1, true),
+                "readlink spawn error must be captured cleanly into partial warning: t=" .. tostring(t_rl) .. " e=" .. tostring(e_rl)
+            )
+            assert(
+                ev_rl_err and ev_rl_err:find("spawn ENOENT", 1, true),
+                "review/completed.error must surface readlink spawn error: " .. tostring(ev_rl_err)
+            )
+
+            -- 7. `ls-files -z` with `dropped > 0` warns about incomplete untracked enumeration
+            -- without parsing cut omission fragments as filenames.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "ls-files" then
+                    return { code = 0, stdout = "cut_a\n...[100 bytes omitted]...\ncut_b\0", stderr = "", timed_out = false, cancelled = false, dropped = 100 }
+                end
+                return orig_run(opts)
+            end
+            local ev_ls_drop = nil
+            local off_ls_drop = C.cordis:on("review/completed", function(ev) ev_ls_drop = ev.error end)
+            local tls_drop = assert(R:run({ kind = "uncommitted" }))
+            off_ls_drop()
+            mare.proc.run = orig_run
+            assert(
+                not tls_drop:find("cut_a", 1, true) and not tls_drop:find("cut_b", 1, true),
+                "truncated ls-files -z fragments must not be parsed as failed file paths: " .. tls_drop
+            )
+            assert(
+                tls_drop:find("untracked", 1, true) and tls_drop:find("100 bytes dropped", 1, true),
+                "truncated ls-files -z must warn about incomplete untracked enumeration: " .. tls_drop
+            )
+            assert(ev_ls_drop and ev_ls_drop:find("100 bytes dropped", 1, true), "review/completed.error must surface ls-files dropped bytes: " .. tostring(ev_ls_drop))
+
+            -- 8. `symbolic-ref` returning a branch whose ref actually exists in `show-ref --verify --quiet`
+            -- (`code == 0` with empty stdout in real git) must fail rather than misclassifying as unborn HEAD.
+            mare.proc.run = function(opts)
+                if opts.args[1] == "rev-parse" and opts.args[2] == "--show-toplevel" then
+                    return { code = 0, stdout = real_root .. "\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "rev-parse" then
+                    return { code = 1, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "symbolic-ref" then
+                    return { code = 0, stdout = "refs/heads/main\n", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                if opts.args[1] == "show-ref" then
+                    return { code = 0, stdout = "", stderr = "", timed_out = false, cancelled = false, dropped = 0 }
+                end
+                return orig_run(opts)
+            end
+            local tref, eref = R:run({ kind = "uncommitted" })
+            mare.proc.run = orig_run
+            assert(
+                tref == nil and eref ~= nil and not tostring(eref):find("no uncommitted changes", 1, true),
+                "broken existing branch ref must not be misclassified as unborn HEAD: " .. tostring(eref)
+            )
+            return true
+            "#,
+        )
+        .await;
+        assert!(runner_errors_ok);
+
+        // Remove real changes so only the nested git repo remains: must report no uncommitted changes
+        // cleanly without running `git diff --no-index` on the nested repo directory.
+        std::fs::remove_file(outside.join("ext.txt")).unwrap();
+        std::fs::remove_file(sub.join("local.txt")).unwrap();
+        git(&repo, &["checkout", "--", "root.txt"]);
+        let err: String = eval(&h, r#"local _, e = R:run({ kind = "uncommitted" }) return e"#).await;
+        assert!(err.contains("no uncommitted changes"), "nested repo alone must be skipped: {err}");
+
+        h.shutdown().await;
+        drop(env);
+
+        // 2. Linked git worktree (`git worktree add`) started from a subdirectory inside the worktree.
+        let mut wt_env = TestEnv::new().await;
+        let main_repo = wt_env.cwd.join("main-repo");
+        let linked_wt = wt_env.cwd.join("linked-wt");
+        std::fs::create_dir_all(main_repo.join("sub")).unwrap();
+        git(&main_repo, &["init", "-q"]);
+        std::fs::write(main_repo.join("root.txt"), "base\n").unwrap();
+        std::fs::write(main_repo.join("sub/s.txt"), "sub\n").unwrap();
+        git(&main_repo, &["add", "."]);
+        git(&main_repo, &["commit", "-qm", "init"]);
+        git(&main_repo, &["worktree", "add", "-q", "-b", "wt-branch", linked_wt.to_str().unwrap()]);
+        std::fs::write(linked_wt.join("wt-external.txt"), "wt untracked\n").unwrap();
+
+        wt_env.cwd = linked_wt.join("sub");
+        let h_wt = wt_env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h_wt);
+        global(&h_wt, "R", h_wt.service_table("review").unwrap());
+        let (wt_text, wt_err): (Option<String>, Option<String>) =
+            eval(&h_wt, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+        let wt_text = wt_text.unwrap_or_else(|| panic!("worktree review failed: {wt_err:?}"));
+        assert!(
+            wt_text.contains("b/wt-external.txt") && wt_text.contains("+wt untracked"),
+            "linked worktree external untracked file must be included from subdir: {wt_text}"
+        );
+        h_wt.shutdown().await;
+        drop(wt_env);
+
+        // 3. Unborn HEAD repository (no commits yet): staged, unstaged, and untracked changes work.
+        let mut unborn_env = TestEnv::new().await;
+        let u_repo = unborn_env.cwd.join("unborn-repo");
+        std::fs::create_dir_all(u_repo.join("sub")).unwrap();
+        git(&u_repo, &["init", "-q"]);
+        std::fs::write(u_repo.join("staged.txt"), "staged-content\n").unwrap();
+        std::fs::write(u_repo.join("unstaged.txt"), "index-v1\n").unwrap();
+        git(&u_repo, &["add", "staged.txt", "unstaged.txt"]);
+        std::fs::write(u_repo.join("unstaged.txt"), "worktree-v2\n").unwrap();
+        std::fs::write(u_repo.join("untracked.txt"), "unborn-untracked\n").unwrap();
+        // A real untracked file literally named `_err` must diff alongside normal files.
+        std::fs::write(u_repo.join("_err"), "literal _err file\n").unwrap();
+
+        unborn_env.cwd = u_repo.join("sub");
+        let h_u = unborn_env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h_u);
+        global(&h_u, "R", h_u.service_table("review").unwrap());
+        let (u_text, u_err): (Option<String>, Option<String>) =
+            eval(&h_u, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+        let u_text = u_text.unwrap_or_else(|| panic!("unborn HEAD review failed: {u_err:?}"));
+        assert!(
+            u_text.contains("staged.txt")
+                && u_text.contains("+staged-content")
+                && u_text.contains("unstaged.txt")
+                && u_text.contains("+worktree-v2")
+                && u_text.contains("b/_err")
+                && u_text.contains("b/untracked.txt"),
+            "unborn HEAD repo must include staged, unstaged, _err, and untracked changes: {u_text}"
+        );
+        h_u.shutdown().await;
+        drop(unborn_env);
+
+        // 4. Non-git directory must surface real git diagnostic rather than "no uncommitted changes".
+        let non_git_env = TestEnv::new().await;
+        let h2 = non_git_env
+            .host()
+            .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+            .faux(json!([]))
+            .build()
+            .await;
+        expose(&h2);
+        global(&h2, "R", h2.service_table("review").unwrap());
+        let err: String = eval(&h2, r#"local _, e = R:run({ kind = "uncommitted" }) return e"#).await;
+        let err_lower = err.to_lowercase();
+        assert!(
+            !err.contains("no uncommitted changes") && err_lower.contains("not a git repository"),
+            "non-git failure must surface git diagnostic: {err}"
+        );
+        h2.shutdown().await;
+        drop(non_git_env);
+
+        // 5. Symlink whose own target path exceeds `untracked_file_bytes` is skipped cleanly,
+        // distinct from `big_target_link` (a short symlink pointing to a large target file).
+        #[cfg(unix)]
+        {
+            let mut link_limit_env = TestEnv::new().await;
+            let l_repo = link_limit_env.cwd.join("link-limit-repo");
+            std::fs::create_dir_all(&l_repo).unwrap();
+            git(&l_repo, &["init", "-q"]);
+            std::fs::write(l_repo.join("base.txt"), "base\n").unwrap();
+            git(&l_repo, &["add", "."]);
+            git(&l_repo, &["commit", "-qm", "init"]);
+            std::os::unix::fs::symlink("base.txt", l_repo.join("short_link")).unwrap();
+            std::os::unix::fs::symlink("very_long_symlink_target_name", l_repo.join("long_target_link")).unwrap();
+            link_limit_env.cwd = l_repo;
+            let h_lim = link_limit_env
+                .host()
+                .builtins(&["changes", "review", "status", "usage", "compact", "copy", "file-ref"])
+                .faux(json!([]))
+                .config(json!({ "plugins": { "review": { "untracked_file_bytes": 12 } } }))
+                .build()
+                .await;
+            expose(&h_lim);
+            global(&h_lim, "R", h_lim.service_table("review").unwrap());
+            let (lim_text, lim_err): (Option<String>, Option<String>) =
+                eval(&h_lim, r#"local t, e = R:run({ kind = "uncommitted" }) return t, e"#).await;
+            let lim_text = lim_text.unwrap_or_else(|| panic!("link limit review failed: {lim_err:?}"));
+            assert!(
+                lim_text.contains("b/short_link") && !lim_text.contains("b/long_target_link"),
+                "symlink with target > untracked_file_bytes must be skipped while short symlink is diffed: {lim_text}"
+            );
+            assert!(
+                lim_text.contains("long_target_link"),
+                "skipped oversize symlink path must be noted: {lim_text}"
+            );
+            h_lim.shutdown().await;
+        }
+    })
+    .await
+}
+
 /// changes:diffs() gives each turn its own change (before → the next turn's backup), not the
 /// file's state now.
 #[tokio::test]
@@ -802,8 +1427,7 @@ async fn cfg_root_config_command_has_project_tab_and_ignored_markers() {
 /// was submitted with its line — the arguments as the first text block, then the images — as
 /// `run(args, input)`; an alias hands it on. Reference: the plugin repository's `/goal`
 /// (`plugins/goal/lua/goal/input.lua`) and `/plan` (`plugins/plan-mode/init.lua:214`) read
-/// `input.content` this way. reference implementation, Codex and Kimi Code have no test of attachments on a slash
-/// command; the case follows the split's acceptance item.
+/// `input.content` this way.
 #[tokio::test]
 async fn a_command_receives_the_submitted_content() {
     local(async {
@@ -832,10 +1456,7 @@ async fn a_command_receives_the_submitted_content() {
 
 /// commands domain: a command's `complete(prefix)` answers Tab on
 /// its argument — `/model gpt` offers the matching models (the definition existed, nothing called
-/// it). A failing `complete` offers nothing instead of breaking completion. Reference: Codex
-/// `codex-rs/tui/src/bottom_pane/command_popup.rs:375` (completing command names) and
-/// `chat_composer/slash_input.rs:736` (an existing argument tail is kept) — neither completes
-/// arguments; Kimi Code and reference implementation no argument-completion test; the case follows the split.
+/// it). A failing `complete` offers nothing instead of breaking completion.
 #[tokio::test]
 async fn a_command_completes_its_own_arguments() {
     local(async {
@@ -865,10 +1486,7 @@ async fn a_command_completes_its_own_arguments() {
 
 /// commands domain: `running` lets a command run
 /// only during a turn, `tui` only in the terminal UI — refused with the reason otherwise — and
-/// /compact declares `idle` instead of refusing a busy agent in its own body. Reference: Codex
-/// `codex-rs/tui/src/slash_command.rs:180-259` (per-command availability during a task) and its
-/// test `codex-rs/tui/src/bottom_pane/command_popup.rs:337` (an unavailable command is shown only
-/// when searched); reference implementation Kimi Code have no availability-matrix test.
+/// `/compact` declares `idle` instead of refusing a busy agent in its own body.
 #[tokio::test]
 async fn running_and_tui_availability_are_declared_not_hand_written() {
     local(async {
@@ -1523,6 +2141,14 @@ async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
             })
             assert(llm:set_model("capture/m1"))
 
+            local deadline = mare.task.clock() + 5000
+            local function wait_for(cond, msg)
+                while not cond() do
+                    assert(mare.task.clock() < deadline, msg)
+                    mare.task.sleep(10)
+                end
+            end
+
             local img_a = mare.crypto.base64_encode("PNG-SAME")
             local img_b = mare.crypto.base64_encode("PNG-OTHER")
 
@@ -1534,8 +2160,7 @@ async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
                     { mime = "image/png", data = img_a },
                 },
             })
-            while #captured < 1 do mare.task.sleep(10) end
-            while A:activity().busy do mare.task.sleep(10) end
+            wait_for(function() return #captured >= 1 and not A:activity().busy end, "timed out waiting for turn 1")
 
             -- 2. RPC/bridge passes both `ev.content` and `ev.images` for two identical copies: must stay 2 (not 1 or 4).
             C.cordis:emit("input/submit", {
@@ -1550,8 +2175,7 @@ async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
                     { mime = "image/png", data = img_a },
                 },
             })
-            while #captured < 2 do mare.task.sleep(10) end
-            while A:activity().busy do mare.task.sleep(10) end
+            wait_for(function() return #captured >= 2 and not A:activity().busy end, "timed out waiting for turn 2")
 
             -- 3. Mixed: 1 copy in `ev.content`, 2 copies of A + 1 copy of B in `ev.images` -> exact order [A, A, B].
             C.cordis:emit("input/submit", {
@@ -1566,8 +2190,7 @@ async fn slash_skill_preserves_duplicate_pasted_images_to_provider() {
                     { mime = "image/png", data = img_b },
                 },
             })
-            while #captured < 3 do mare.task.sleep(10) end
-            while A:activity().busy do mare.task.sleep(10) end
+            wait_for(function() return #captured >= 3 and not A:activity().busy end, "timed out waiting for turn 3")
             return mare.json.encode({ captured = captured, img_a = img_a, img_b = img_b })
             "#,
         )
@@ -1642,6 +2265,12 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
                 restored_tx:send(true)
             end
 
+            local deadline = mare.task.clock() + 5000
+            local function recv_until(msg)
+                local rem = deadline - mare.task.clock()
+                assert(rem > 0 and mare.task.timeout(rem, function() return restored_rx:recv() end) == true, msg)
+            end
+
             local img_a = { mime = "image/png", data = mare.crypto.base64_encode("PNG-UNADMITTED") }
             local draft1 = "/skill:img-skill keep my draft [Image #1]"
             local markers1 = { { text = "[Image #1]", offset = #"/skill:img-skill keep my draft " } }
@@ -1660,11 +2289,11 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
                 images = { img_a },
                 image_markers = markers1,
             })
-            assert(
-                mare.task.timeout(5000, function() return restored_rx:recv() end) == true,
-                "timed out waiting for unadmitted slash draft restoration (not_sent)"
-            )
-            while A:activity().busy do mare.task.sleep(10) end
+            recv_until("timed out waiting for unadmitted slash draft restoration (not_sent)")
+            while A:activity().busy do
+                assert(mare.task.clock() < deadline, "timed out waiting for agent idle after unadmitted slash")
+                mare.task.sleep(10)
+            end
 
             -- Case 2: Synchronous rejection from agent:prompt (e.g. startup/busy failure).
             local orig_prompt = A.prompt
@@ -1678,10 +2307,7 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
                 images = { img_a },
                 image_markers = markers2,
             })
-            assert(
-                mare.task.timeout(5000, function() return restored_rx:recv() end) == true,
-                "timed out waiting for synchronous slash prompt failure draft restoration"
-            )
+            recv_until("timed out waiting for synchronous slash prompt failure draft restoration")
             A.prompt = orig_prompt
             mare.ui.set_editor = orig_set_editor
             return mare.json.encode({ restored = restored, expected_data = img_a.data })
@@ -1710,6 +2336,332 @@ async fn slash_skill_restores_draft_and_images_when_unadmitted() {
         assert_eq!(r[1]["images"][0]["data"], expected_data, "{out}");
         assert_eq!(r[1]["image_markers"][0]["text"], "[Image #1]", "{out}");
         assert_eq!(r[1]["image_markers"][0]["offset"], 27, "{out}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tui_send_editor_explicit_override_preserves_live_draft_while_empty_arg_restores() {
+    local(async {
+        let env = TestEnv::new().await;
+        let skills_root = env.config_dir().join("skills");
+        std::fs::create_dir_all(skills_root.join("img-skill")).unwrap();
+        std::fs::write(
+            skills_root.join("img-skill/SKILL.md"),
+            "---\nname: img-skill\ndescription: inspect attached image\n---\nInspect attached image.\n",
+        )
+        .unwrap();
+
+        let cfg = json!({
+            "plugins": {
+                "context": {
+                    "skill_dirs": [skills_root]
+                }
+            }
+        });
+        let mut b = env.host().faux(json!([])).config(cfg).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local ui = C.cordis:get("ui")
+            local live_ed = "unrelated live draft"
+            local live_atts = {}
+            local set_calls = 0
+            local observed_ev = nil
+
+            local orig_frontend = mare.ui.frontend
+            local orig_get = mare.ui.get_editor
+            local orig_set = mare.ui.set_editor
+            mare.ui.frontend = nil
+            mare.ui.get_editor = function()
+                return live_ed
+            end
+            mare.ui.set_editor = function(text, opts)
+                set_calls = set_calls + 1
+                if opts and opts.prepend and live_ed ~= "" and text ~= "" then
+                    live_ed = text .. live_ed
+                else
+                    live_ed = text
+                end
+                if opts and opts.images then
+                    live_atts = opts.images
+                elseif text == "" then
+                    live_atts = {}
+                end
+            end
+
+            ui:handler("submit", "observe-tui-fallback", { order = 1 }, function(ev)
+                observed_ev = {
+                    text = ev.text,
+                    draft_consumed = ev.draft_consumed,
+                    draft_id = ev.draft_id,
+                }
+                return false
+            end)
+
+            local saw_not_sent = 0
+            C.cordis:on("turn/completed", function(res)
+                if type(res) == "table" and res.not_sent then
+                    saw_not_sent = saw_not_sent + 1
+                end
+            end)
+            C.cordis:get("policy"):voter("request/ready", function()
+                return { decision = "deny", reason = "model not configured" }
+            end)
+
+            local deadline = mare.task.clock() + 5000
+            local function wait_for(cond, msg)
+                while not cond() do
+                    assert(mare.task.clock() < deadline, msg)
+                    mare.task.sleep(10)
+                end
+            end
+
+            -- 1. Explicit slash override via local `ui:send_editor(text)` must NOT touch or prepend to `live_ed`.
+            ui:send_editor("/skill:img-skill explicit")
+            wait_for(function() return saw_not_sent >= 1 and not A:activity().busy end, "timed out after explicit slash")
+            assert(observed_ev and observed_ev.draft_consumed == false, "explicit send_editor must set draft_consumed=false")
+            local after_explicit_slash = live_ed
+            local after_explicit_slash_calls = set_calls
+
+            -- 2. Explicit slash override with attachments failing synchronously must NOT leak text or images into `live_ed`.
+            local orig_prompt = A.prompt
+            A.prompt = function()
+                return { error = "agent unavailable" }
+            end
+            local img = { mime = "image/png", data = mare.crypto.base64_encode("PNG-OVERRIDE") }
+            ui:send_editor("/skill:img-skill explicit-with-att", { attachments = { img } })
+            mare.task.sleep(50)
+            A.prompt = orig_prompt
+            local after_sync_slash = live_ed
+            local after_sync_slash_atts = #live_atts
+            local after_sync_slash_calls = set_calls
+
+            -- 3. Explicit non-slash override via local `ui:send_editor(text)` must NOT restore onto `live_ed` on `not_sent`.
+            ui:send_editor("explicit non-slash prompt")
+            wait_for(function() return saw_not_sent >= 2 and not A:activity().busy end, "timed out after explicit prompt")
+            local after_explicit_plain = live_ed
+            local after_explicit_plain_calls = set_calls
+
+            -- 4. Consuming live editor via `ui:send_editor()` (`text == nil`) for a slash command restores on `not_sent`.
+            live_ed = "/skill:img-skill from-editor"
+            ui:send_editor()
+            wait_for(
+                function() return saw_not_sent >= 3 and not A:activity().busy and live_ed ~= "" end,
+                "timed out restoring slash draft after ui:send_editor()"
+            )
+            local restored_slash = live_ed
+
+            -- 5. Consuming live editor via `ui:send_editor()` (`text == nil`) for a plain prompt restores on `not_sent`.
+            live_ed = "plain editor prompt"
+            ui:send_editor()
+            wait_for(
+                function() return saw_not_sent >= 4 and not A:activity().busy and live_ed ~= "" end,
+                "timed out restoring plain draft after ui:send_editor()"
+            )
+            local restored_plain = live_ed
+
+            mare.ui.frontend = orig_frontend
+            mare.ui.get_editor = orig_get
+            mare.ui.set_editor = orig_set
+
+            return mare.json.encode({
+                after_explicit_slash = after_explicit_slash,
+                after_explicit_slash_calls = after_explicit_slash_calls,
+                after_sync_slash = after_sync_slash,
+                after_sync_slash_atts = after_sync_slash_atts,
+                after_sync_slash_calls = after_sync_slash_calls,
+                after_explicit_plain = after_explicit_plain,
+                after_explicit_plain_calls = after_explicit_plain_calls,
+                restored_slash = restored_slash,
+                restored_plain = restored_plain,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(out["after_explicit_slash"], "unrelated live draft", "{out}");
+        assert_eq!(out["after_explicit_slash_calls"], 0, "{out}");
+        assert_eq!(out["after_sync_slash"], "unrelated live draft", "{out}");
+        assert_eq!(out["after_sync_slash_atts"], 0, "{out}");
+        assert_eq!(out["after_sync_slash_calls"], 0, "{out}");
+        assert_eq!(out["after_explicit_plain"], "unrelated live draft", "{out}");
+        assert_eq!(out["after_explicit_plain_calls"], 0, "{out}");
+        assert_eq!(out["restored_slash"], "/skill:img-skill from-editor", "{out}");
+        assert_eq!(out["restored_plain"], "plain editor prompt", "{out}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tui_send_editor_dispatches_input_submit_with_handled_cooperation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([{ "text": "done" }])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local ui = C.cordis:get("ui")
+            local prompt_calls = 0
+            local orig_prompt = A.prompt
+            A.prompt = function(self, text, opts)
+                prompt_calls = prompt_calls + 1
+                return orig_prompt(self, text, opts)
+            end
+
+            local subscriber_events = {}
+            local intercept_next = true
+            local off = C.cordis:on("input/submit", function(ev)
+                subscriber_events[#subscriber_events + 1] = ev.text
+                if intercept_next then
+                    ev.handled = true
+                    ev.result = { intercepted = true }
+                end
+            end)
+
+            -- 1. Formal `input/submit` subscriber sets `ev.handled = true` and suppresses agent fallback.
+            local res1 = ui:send_editor("blocked by subscriber")
+            assert(res1 and res1.handled == true, "send_editor must observe ev.handled = true")
+            assert(type(res1.result) == "table" and res1.result.intercepted == true, "send_editor must return ev.result")
+            assert(prompt_calls == 0, "handled input/submit must not fall back to agent")
+
+            -- 2. Unhandled `ui:send_editor()` notifies formal subscribers and invokes agent fallback at most once
+            --    even when `ui/input.lua` is loaded on a connected TUI host.
+            intercept_next = false
+            local res2 = ui:send_editor("single dispatch")
+            assert(res2 and res2.handled == false, "unhandled send_editor must report handled = false")
+
+            local deadline = mare.task.clock() + 5000
+            while A:activity().busy or #A:list_messages().data < 2 do
+                assert(mare.task.clock() < deadline, "timed out waiting for single-dispatched turn")
+                mare.task.sleep(10)
+            end
+            mare.task.sleep(50)
+
+            off()
+            A.prompt = orig_prompt
+            return mare.json.encode({
+                prompt_calls = prompt_calls,
+                subscriber_events = subscriber_events,
+                msg_count = #A:list_messages().data,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(out["prompt_calls"], 1, "agent must run at most once on ui:send_editor: {out}");
+        assert_eq!(
+            out["subscriber_events"],
+            json!(["blocked by subscriber", "single dispatch"]),
+            "formal input/submit subscriber must observe both dispatches: {out}"
+        );
+        assert_eq!(out["msg_count"], 2, "must not duplicate user/assistant messages: {out}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tui_send_editor_mid_emit_cancel_clears_handling_guard_and_restores_draft() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([{ "text": "after-cancel" }])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local ui = C.cordis:get("ui")
+            local png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+            mare.ui.set_editor("cancel mid-emit")
+
+            -- Intercept `mare.ui.set_editor` to verify restoration arguments too.
+            local restored = {}
+            local orig_set_editor = mare.ui.set_editor
+            mare.ui.set_editor = function(text, opts)
+                if type(opts) == "table" and opts.prepend then
+                    restored[#restored + 1] = { text = text, opts = opts }
+                end
+                return orig_set_editor(text, opts)
+            end
+
+            local weak_ev = setmetatable({}, { __mode = "v" })
+            local entered_tx, entered_rx = mare.task.channel()
+            local gate_tx, gate_rx = mare.task.channel()
+            local block_next = true
+            local off = C.cordis:on("input/submit", function(ev)
+                if block_next then
+                    block_next = false
+                    weak_ev[1] = ev
+                    entered_tx:send(true)
+                    gate_rx:recv()
+                end
+            end)
+
+            local send_task = mare.task.spawn(function()
+                return ui:send_editor(nil, {
+                    attachments = { { type = "image", mime = "image/png", data = png_b64 } },
+                })
+            end)
+            assert(entered_rx:recv(), "send_editor did not enter input/submit")
+            send_task:abort()
+            pcall(send_task.wait, send_task)
+            send_task = nil
+            gate_tx:send(true)
+            mare.task.sleep(20)
+            collectgarbage("collect")
+            collectgarbage("collect")
+            local retained_after_cancel = weak_ev[1] ~= nil
+
+            -- Verify subsequent send_editor still runs cleanly and reaches the agent once.
+            local res2 = ui:send_editor("after mid-emit cancel")
+            assert(res2 and res2.handled == false, "subsequent send_editor must still run")
+            local deadline = mare.task.clock() + 5000
+            while A:activity().busy or #A:list_messages().data < 2 do
+                assert(mare.task.clock() < deadline, "timed out waiting for followup turn")
+                mare.task.sleep(10)
+            end
+
+            off()
+            mare.ui.set_editor = orig_set_editor
+
+            return mare.json.encode({
+                retained_after_cancel = retained_after_cancel,
+                restored_count = #restored,
+                restored_text = restored[1] and restored[1].text or "",
+                restored_images = restored[1] and restored[1].opts and #(restored[1].opts.images or {}) or 0,
+                msg_count = #A:list_messages().data,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(out["retained_after_cancel"], false, "cancelled ev must be collected, not retained: {out}");
+        assert_eq!(out["restored_count"], 1, "{out}");
+        assert_eq!(out["restored_text"], "cancel mid-emit", "{out}");
+        assert_eq!(out["restored_images"], 1, "{out}");
+        assert_eq!(out["msg_count"], 2, "{out}");
     })
     .await
 }
@@ -1766,6 +2718,471 @@ async fn commands_list_available_evaluates_live_busy_state() {
         .await;
         assert!(ok);
         h.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #488: in non-TUI clients (RPC / ACP), overlay/picker slash commands must either return
+/// usable text content or be marked TUI-only (`availability = "tui"`) so clients do not offer them.
+#[tokio::test]
+async fn headless_rpc_commands_return_text_or_are_marked_tui_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("AGENTS.md"), "# Rules\n- prefer tests\n").unwrap();
+        let mut b = env
+            .host()
+            .builtins(&["ui", "copy", "statusline", "usage", "compact", "theme", "theme-default", "lua-console"])
+            .faux(json!([]))
+            .no_session();
+        b.opts.mode = mare_shared::ui::Mode::Rpc;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let raw: String = eval(
+            &h,
+            r#"
+            local function run_text(line)
+                local out = CM:run(line)
+                return type(out) == "table" and type(out.result) == "string" and out.result or ""
+            end
+            local avail = {}
+            for _, d in ipairs(CM:list({ available = true }).data) do
+                avail[#avail + 1] = d.name
+            end
+            local tlist = run_text("/theme")
+            local tset = run_text("/theme dark")
+            local tpref = C.cordis:get("theme"):get().preference
+            return mare.json.encode({
+                help = run_text("/help"),
+                config = run_text("/config"),
+                status = run_text("/status"),
+                memory = run_text("/memory"),
+                memory_add = run_text("/memory add keep it simple"),
+                model = run_text("/model"),
+                effort = run_text("/effort"),
+                debug = run_text("/debug"),
+                doctor = run_text("/doctor"),
+                theme_list = tlist,
+                theme_set = tset,
+                theme_pref = tostring(tpref),
+                avail = avail,
+            })
+            "#,
+        )
+        .await;
+        let res: Value = serde_json::from_str(&raw).unwrap();
+        let field = |k: &str| res[k].as_str().unwrap_or("");
+        let (help, config, status, memory, memory_add, model, effort, debug, doctor, theme_list, theme_set, theme_pref) = (
+            field("help"),
+            field("config"),
+            field("status"),
+            field("memory"),
+            field("memory_add"),
+            field("model"),
+            field("effort"),
+            field("debug"),
+            field("doctor"),
+            field("theme_list"),
+            field("theme_set"),
+            field("theme_pref"),
+        );
+        let avail_names: Vec<String> =
+            res["avail"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+
+        assert!(help.contains("/help") && help.contains("/model"), "/help must return command list text: {help:?}");
+        assert!(!help.contains("/lua"), "headless /help must omit local_only /lua: {help:?}");
+        assert!(!help.contains("/hotkeys"), "headless /help must omit TUI-only /hotkeys: {help:?}");
+        assert!(config.contains("option") && config.contains("source"), "/config must return options text: {config:?}");
+        assert!(
+            status.contains("version") && status.contains("faux/echo"),
+            "/status must return status text: {status:?}"
+        );
+        assert!(memory.contains("AGENTS.md"), "/memory without args must list instruction files: {memory:?}");
+        assert!(memory_add.contains("AGENTS.md"), "/memory add must return confirmation text: {memory_add:?}");
+        assert!(model.contains("faux/echo"), "/model without args must return current/available models: {model:?}");
+        assert!(
+            effort.contains("low") && effort.contains("medium") && effort.contains("high"),
+            "/effort without args must return current effort and available levels: {effort:?}"
+        );
+        assert!(
+            debug.contains("log:") && debug.contains("crash reports"),
+            "/debug must return log/crash text: {debug:?}"
+        );
+        assert!(
+            doctor.contains("version") && doctor.contains("model") && doctor.contains("plugins"),
+            "/doctor must return check report text: {doctor:?}"
+        );
+        assert!(
+            theme_list.contains("Theme:") && theme_list.contains("Available:") && theme_list.contains("auto"),
+            "/theme without args must return current and available themes in headless RPC: {theme_list:?}"
+        );
+        assert_eq!(theme_set, "Theme: dark", "/theme <flavor> must return confirmation text");
+        assert_eq!(theme_pref, "dark", "/theme dark must persist the selected preference");
+
+        let (bad_theme_code, pref_after_bad): (String, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(CM.run, CM, "/theme drak")
+            local code = (not ok and type(err) == "table") and tostring(err.code) or "ok"
+            return code, tostring(C.cordis:get("theme"):get().preference)
+            "#,
+        )
+        .await;
+        assert_eq!(
+            bad_theme_code, "commands.command_failed",
+            "invalid /theme flavor must fail with commands.command_failed over RPC"
+        );
+        assert_eq!(pref_after_bad, "dark", "failed /theme drak must leave active theme preference unchanged");
+
+        for text_cmd in ["help", "config", "status", "memory", "model", "effort", "debug", "doctor", "theme"] {
+            assert!(
+                avail_names.iter().any(|n| n == text_cmd),
+                "text-returning /{text_cmd} must be available in headless RPC: {avail_names:?}"
+            );
+        }
+
+        for tui_only in ["hotkeys", "terminal-setup", "show-reasoning", "commands", "skills", "statusline", "copy"] {
+            assert!(
+                !avail_names.iter().any(|n| n == tui_only),
+                "TUI-only /{tui_only} must not be listed as available in headless RPC mode: {avail_names:?}"
+            );
+            let code: String = eval(
+                &h,
+                &format!(
+                    r#"local ok, err = pcall(CM.run, CM, "/{tui_only}") return not ok and type(err) == "table" and tostring(err.code) or "ok""#
+                ),
+            )
+            .await;
+            assert_eq!(
+                code, "commands.command_unavailable",
+                "TUI-only /{tui_only} must fail with command_unavailable outside TUI"
+            );
+        }
+        assert!(
+            !avail_names.iter().any(|n| n == "notifications"),
+            "TUI-only /notifications must not be listed as available in headless RPC mode: {avail_names:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression: connected TUI `/help` must keep listing `local_only` commands such as `/lua`.
+#[tokio::test]
+async fn tui_help_includes_local_only_commands() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().builtins(&["lua-console"]).faux(json!([])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let help_text: String = eval(
+            &h,
+            r#"
+            local out = CM:run("/help")
+            return type(out) == "table" and type(out.result) == "string" and out.result or ""
+            "#,
+        )
+        .await;
+        let overlay = last_overlay(&h).await;
+        assert!(overlay.contains("/lua"), "TUI /help overlay must include local_only /lua:\n{overlay}");
+        assert!(help_text.contains("/lua"), "TUI /help text must include local_only /lua:\n{help_text}");
+        assert!(overlay.contains("/hotkeys"), "TUI /help overlay must include TUI-only /hotkeys:\n{overlay}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tilde_completion_uses_native_home_when_home_env_unset() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+
+        let got: String = eval(
+            &h,
+            r#"
+            local orig_getenv = os.getenv
+            local orig_list = mare.fs.list
+            local listed = {}
+            os.getenv = function(name)
+                if name == "HOME" then return nil end
+                return orig_getenv(name)
+            end
+            mare.fs.list = function(dir)
+                listed[#listed + 1] = dir
+                if dir == "~/" or dir == "~\\" then
+                    return {
+                        { name = "native-home-file.txt", kind = "file" },
+                        { name = "subdir", kind = "dir" },
+                    }
+                end
+                return orig_list(dir)
+            end
+            local orig_os = mare.os
+            mare.os = "linux"
+            local items = mare.ui.completion.collect({
+                token = "~/",
+                start = 5,
+                line_index = 0,
+                text = "open ~/",
+                force = true,
+            })
+            local bare_items = mare.ui.completion.collect({
+                token = "~",
+                start = 5,
+                line_index = 0,
+                text = "open ~",
+                force = true,
+            })
+            mare.os = "windows"
+            local win_items = mare.ui.completion.collect({
+                token = "~\\",
+                start = 5,
+                line_index = 0,
+                text = "open ~\\",
+                force = true,
+            })
+            local win_bare_items = mare.ui.completion.collect({
+                token = "~",
+                start = 5,
+                line_index = 0,
+                text = "open ~",
+                force = true,
+            })
+            mare.os = orig_os
+            -- Overlapping path completions must not clobber each other across async `mare.fs.list` yields
+            -- or leak `dir` / `base` into `_G`.
+            local enter_tx, enter_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local res_a, res_b
+            mare.fs.list = function(list_arg)
+                if list_arg == "a/" then
+                    enter_tx:send(true)
+                    release_rx:recv()
+                    return { { name = "alpha", kind = "file" } }
+                elseif list_arg == "b/" then
+                    return { { name = "beta", kind = "file" } }
+                end
+                return orig_list(list_arg)
+            end
+            local task_a = mare.task.spawn(function()
+                res_a = mare.ui.completion.collect({
+                    token = "a/al",
+                    start = 5,
+                    line_index = 0,
+                    text = "open a/al",
+                    force = true,
+                })
+            end)
+            enter_rx:recv()
+            res_b = mare.ui.completion.collect({
+                token = "b/be",
+                start = 5,
+                line_index = 0,
+                text = "open b/be",
+                force = true,
+            })
+            release_tx:send(true)
+            task_a:wait()
+
+            os.getenv = orig_getenv
+            mare.fs.list = orig_list
+            return mare.json.encode({
+                listed = listed,
+                items = items,
+                bare_items = bare_items,
+                win_items = win_items,
+                win_bare_items = win_bare_items,
+                res_a = res_a,
+                res_b = res_b,
+                leaked_dir = _G.dir ~= nil,
+                leaked_base = _G.base ~= nil,
+            })
+            "#,
+        )
+        .await;
+        let v: Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(
+            v["listed"],
+            json!(["~/", "~/", "~\\", "~\\"]),
+            "tilde completion must pass raw tilde dir to mare.fs.list instead of rewriting via HOME: {v}"
+        );
+        assert_eq!(v["items"][0]["label"], "~/native-home-file.txt", "{v}");
+        assert_eq!(v["items"][1]["label"], "~/subdir/", "{v}");
+        assert_eq!(v["bare_items"][1]["label"], "~/subdir/", "{v}");
+        assert_eq!(v["win_items"][0]["label"], "~\\native-home-file.txt", "{v}");
+        assert_eq!(v["win_items"][1]["label"], "~\\subdir\\", "{v}");
+        assert_eq!(v["win_bare_items"][1]["label"], "~\\subdir\\", "{v}");
+        assert_eq!(v["res_a"][0]["label"], "a/alpha", "{v}");
+        assert_eq!(v["res_b"][0]["label"], "b/beta", "{v}");
+        assert_eq!(v["leaked_dir"], false, "complete_paths must not pollute _G.dir: {v}");
+        assert_eq!(v["leaked_base"], false, "complete_paths must not pollute _G.base: {v}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn commands_run_validates_closed_command_input_and_preserves_delivery_and_duplicate_images() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local received = {}
+            CM:register("cap-input", {
+                description = "capture CommandInput",
+                run = function(args, input)
+                    received[#received + 1] = { args = args, input = input }
+                end,
+            })
+
+            local bad_extra_ok, bad_extra_err = pcall(CM.run, CM, "/cap-input hi", { extra_private = 1 })
+            assert(not bad_extra_ok, "closed CommandInput must reject undeclared extra fields")
+            local bad_delivery_ok, bad_delivery_err = pcall(CM.run, CM, "/cap-input hi", { delivery = "invalid" })
+            assert(not bad_delivery_ok, "CommandInput must reject invalid delivery values")
+
+            local img1 = { mime = "image/png", data = "AAA=" }
+            local img2 = { mime = "image/jpeg", data = "BBB=" }
+            local img3 = { mime = "image/png", data = "AAA=" }
+            C.cordis:emit("input/submit", {
+                text = "/cap-input dup",
+                content = {
+                    { type = "text", text = "/cap-input dup [Image #1][Image #2][Image #3]" },
+                    { type = "image", mime = "image/png", data = "AAA=" },
+                    { type = "image", mime = "image/jpeg", data = "BBB=" },
+                    { type = "image", mime = "image/png", data = "AAA=" },
+                },
+                images = { img1, img2, img3 },
+                image_markers = {
+                    { text = "[Image #1]", offset = 15 },
+                    { text = "[Image #2]", offset = 25 },
+                    { text = "[Image #3]", offset = 35 },
+                },
+            })
+            C.cordis:emit("input/submit", {
+                text = "/cap-input steered",
+                mode = "steer",
+            })
+
+            return mare.json.encode({
+                extra_code = type(bad_extra_err) == "table" and bad_extra_err.code or tostring(bad_extra_err),
+                delivery_code = type(bad_delivery_err) == "table" and bad_delivery_err.code or tostring(bad_delivery_err),
+                received = received,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(out["extra_code"], "invalid_arguments", "{out}");
+        assert_eq!(out["delivery_code"], "invalid_arguments", "{out}");
+        let rec = out["received"].as_array().unwrap();
+        assert_eq!(rec.len(), 2, "{out}");
+        assert_eq!(rec[0]["input"]["delivery"], "auto", "{out}");
+        assert_eq!(rec[1]["input"]["delivery"], "steer", "{out}");
+        let imgs = rec[0]["input"]["images"].as_array().unwrap();
+        assert_eq!(imgs.len(), 3, "duplicate images must stay intact in order: {out}");
+        assert_eq!(imgs[0]["type"], "image");
+        assert_eq!(imgs[0]["data"], "AAA=");
+        assert_eq!(imgs[1]["type"], "image");
+        assert_eq!(imgs[1]["data"], "BBB=");
+        assert_eq!(imgs[2]["type"], "image");
+        assert_eq!(imgs[2]["data"], "AAA=");
+        let content = rec[0]["input"]["content"].as_array().unwrap();
+        let content_imgs: Vec<&Value> = content.iter().filter(|b| b["type"] == "image").collect();
+        assert_eq!(content_imgs.len(), 3, "matched content images must not be doubled: {out}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn commands_awaiting_async_is_scoped_strictly_to_active_command_coroutine() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local cmd_co, before_yield, after_yield
+
+            CM:register("yield-probe", {
+                description = "inspect commands:awaiting_async across a yield",
+                run = function()
+                    cmd_co = coroutine.running()
+                    before_yield = CM:awaiting_async()
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    after_yield = CM:awaiting_async()
+                    return "done"
+                end,
+            })
+
+            local task = mare.task.spawn(function()
+                return CM:run("/yield-probe")
+            end)
+
+            entered_rx:recv()
+            local other_co = coroutine.running()
+            local other_during_suspend = CM:awaiting_async()
+
+            local spawned_during_suspend
+            local bystander = mare.task.spawn(function()
+                spawned_during_suspend = CM:awaiting_async()
+            end)
+            bystander:wait()
+
+            release_tx:send(true)
+            local run_res = task:wait()
+            local after_complete = CM:awaiting_async()
+
+            return mare.json.encode({
+                same_co_not_nil = cmd_co ~= nil and cmd_co ~= other_co,
+                before_yield = before_yield,
+                after_yield = after_yield,
+                other_during_suspend = other_during_suspend,
+                spawned_during_suspend = spawned_during_suspend,
+                after_complete = after_complete,
+                result = run_res and run_res.result or nil,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let v: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(v["same_co_not_nil"], true, "{v}");
+        assert_eq!(v["before_yield"], true, "awaiting_async must be true before yielding inside CM:run: {v}");
+        assert_eq!(v["after_yield"], true, "awaiting_async must remain true after yielding inside CM:run: {v}");
+        assert_eq!(
+            v["other_during_suspend"], false,
+            "unrelated caller coroutine must observe awaiting_async=false while command is suspended: {v}"
+        );
+        assert_eq!(
+            v["spawned_during_suspend"], false,
+            "spawned concurrent coroutine must observe awaiting_async=false while command is suspended: {v}"
+        );
+        assert_eq!(v["after_complete"], false, "awaiting_async must reset to false after command completion: {v}");
+        assert_eq!(v["result"], "done", "{v}");
     })
     .await
 }

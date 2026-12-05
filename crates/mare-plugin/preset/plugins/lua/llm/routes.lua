@@ -167,7 +167,12 @@ return function(D)
 		local release_hint
 		if type(spec.estimate_hints) == "table" and mare.text and mare.text.register_estimate_hint then
 			local hint_ns = caller_plugin or "host"
-			release_hint = mare.text.register_estimate_hint("wire:" .. hint_ns .. ":" .. name, spec.estimate_hints)
+			local h = spec.estimate_hints
+			release_hint = mare.text.register_estimate_hint("wire:" .. hint_ns .. ":" .. name, {
+				image_types = type(h.image_types) == "table" and h.image_types or nil,
+				image_mime_keys = type(h.image_mime_keys) == "table" and h.image_mime_keys or nil,
+				capped_fields = type(h.capped_fields) == "table" and h.capped_fields or nil,
+			})
 		end
 		local w = {
 			name = name,

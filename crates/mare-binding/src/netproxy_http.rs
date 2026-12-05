@@ -15,7 +15,7 @@ pub(super) enum Request {
     /// `CONNECT host:port`: a tunnel to the checked target
     Connect { host: String, port: u16 },
     /// a plain-HTTP request, rewritten for the origin server: the head to send and its body framing
-    Forward { host: String, port: u16, head: String, body: Body },
+    Forward { host: String, port: u16, head: Vec<u8>, body: Body },
 }
 
 /// Why a request head is refused: `Bad` (400, malformed or ambiguous) or `Mismatch` (403: the
@@ -141,18 +141,18 @@ pub(super) fn parse_request(head: &[u8]) -> Result<Request, Refusal> {
         let h = if host.contains(':') { format!("[{host}]") } else { host.clone() };
         if port == 80 { h } else { format!("{h}:{port}") }
     };
-    let mut out = format!("{method} {path} HTTP/1.{version}\r\nHost: {authority}\r\n");
+    let mut out = format!("{method} {path} HTTP/1.{version}\r\nHost: {authority}\r\n").into_bytes();
     for h in req.headers.iter() {
         let k = h.name.to_ascii_lowercase();
         if DROPPED.contains(&k.as_str()) || listed.contains(&k) {
             continue;
         }
-        out.push_str(h.name);
-        out.push_str(": ");
-        out.push_str(&String::from_utf8_lossy(h.value));
-        out.push_str("\r\n");
+        out.extend_from_slice(h.name.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(h.value);
+        out.extend_from_slice(b"\r\n");
     }
-    out.push_str("Connection: close\r\n\r\n");
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
     Ok(Request::Forward { host, port, head: out, body })
 }
 
@@ -260,26 +260,34 @@ pub(super) async fn http(
     denied: &Denied,
     upstream: Option<&Upstream>,
     approver: Option<&NetApprover>,
+    handshake_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
     const MAX_HEAD_BYTES: usize = 64 * 1024;
     let mut r = BufReader::new(sock);
     let mut head = Vec::new();
-    loop {
-        let remaining = MAX_HEAD_BYTES.saturating_sub(head.len());
-        if remaining == 0 {
-            return respond(r.get_mut(), "431 Request Header Fields Too Large", "", "request head too large\n").await;
-        }
-        let n = match read_line_bounded(&mut r, &mut head, remaining).await {
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                return respond(r.get_mut(), "431 Request Header Fields Too Large", "", "request head too large\n")
-                    .await;
+    let head_read = async {
+        loop {
+            let remaining = MAX_HEAD_BYTES.saturating_sub(head.len());
+            if remaining == 0 {
+                return Ok(Some(("431 Request Header Fields Too Large", "request head too large\n")));
             }
-            Err(e) => return Err(e),
-        };
-        if n == 0 || head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n") {
-            break;
+            let n = match read_line_bounded(&mut r, &mut head, remaining).await {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    return Ok(Some(("431 Request Header Fields Too Large", "request head too large\n")));
+                }
+                Err(e) => return Err(e),
+            };
+            if n == 0 || head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n") {
+                return Ok(None);
+            }
         }
+    };
+    match tokio::time::timeout(handshake_timeout, head_read).await {
+        Ok(Ok(Some((status, body)))) => return respond(r.get_mut(), status, "", body).await,
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy header read timed out")),
     }
     let req = match parse_request(&head) {
         Ok(req) => req,
@@ -318,7 +326,7 @@ pub(super) async fn http(
             tokio::io::copy_bidirectional(&mut client, &mut up).await?;
         }
         Request::Forward { head, body, .. } => {
-            up.write_all(head.as_bytes()).await?;
+            up.write_all(&head).await?;
             let buffered = r.buffer().to_vec();
             let (cr, mut cw) = r.into_inner().into_split();
             let mut cr = BufReader::new(std::io::Cursor::new(buffered).chain(cr));
@@ -427,5 +435,19 @@ mod tests {
         let mut no_nl = BufReader::new(&b"0123456789"[..]);
         let err = read_line_bounded(&mut no_nl, &mut out, 4).await.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn parse_request_preserves_non_utf8_header_bytes() {
+        let mut raw = b"GET http://127.0.0.1:8080/x HTTP/1.1\r\nX-Raw: ".to_vec();
+        raw.extend_from_slice(&[0xff, 0xfe, 0x80]);
+        raw.extend_from_slice(b"\r\n\r\n");
+        let req = parse_request(&raw).unwrap();
+        let Request::Forward { head, .. } = req else { panic!("expected Forward") };
+        let head_bytes: &[u8] = head.as_ref();
+        assert!(
+            head_bytes.windows(10).any(|w| w == b"X-Raw: \xff\xfe\x80"),
+            "non-UTF-8 header bytes must be preserved verbatim, got: {head_bytes:?}"
+        );
     }
 }

@@ -2,7 +2,7 @@
 return function(D)
 	local ctx, llm = D.ctx, D.llm
 	local lib = require("mare_lib")
-	local same = require("mare_lib.same_state")
+	local same = require("mare_lib").same_state
 	local AUTH_VERSION = 1
 
 	--- auth.json helpers shared by providers.
@@ -99,11 +99,25 @@ return function(D)
 		end
 		return t[key]
 	end
+	--- Resolve the credential target consistently with `mare.fs.write` before deriving the lock
+	--- path so aliases of the same supported auth file share one lock, including first creation.
+	local function auth_lock_path()
+		local ok, resolved = pcall(mare.fs.realpath, mare.paths.auth)
+		if ok and type(resolved) == "string" and resolved ~= "" then
+			return resolved .. ".lock"
+		end
+		return mare.paths.auth .. ".lock"
+	end
+	---@param opts? mare.LockOpts
+	local function lock_auth(opts)
+		return mare.lock.file(auth_lock_path(), opts)
+	end
 	--- set (value = nil removes) one entry. The read-modify-write holds the cross-process
 	--- auth lock unless the caller already holds it (`opts.locked`,
 	--- e.g. an OAuth refresh); a corrupt file is never overwritten.
 	-- Compare the persisted credential record, including its current token generation.
 	-- Never compare only account_id: a new login to the same account must also win.
+	---@param opts? {locked?: boolean, cancel?: mare.Token, expected?: any}
 	function llm.auth_set(_, _, key, value, opts)
 		if key == "version" then
 			error("auth.json: 'version' is reserved for the file format", 0)
@@ -112,8 +126,7 @@ return function(D)
 		if cancel and cancel:is_cancelled() then
 			error({ code = "cancelled", message = "login cancelled" }, 0)
 		end
-		local guard = not (opts and opts.locked)
-			and mare.lock.file(mare.paths.auth .. ".lock", { timeout_ms = 30000, cancel = cancel })
+		local guard = not (opts and opts.locked) and lock_auth({ timeout_ms = 30000, cancel = cancel })
 		local ok, err = pcall(function()
 			local t, rerr = read_auth(true)
 			if not t then
@@ -147,5 +160,5 @@ return function(D)
 		return err
 	end
 
-	return { read_auth = read_auth, check_mode = check_auth_mode, same = same }
+	return { read_auth = read_auth, check_mode = check_auth_mode, same = same, lock_auth = lock_auth }
 end

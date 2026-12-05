@@ -34,14 +34,18 @@ local function provider_cfg(name)
 	return require("llm.directory").effective_config(name)
 end
 
+---@alias llm.ReadinessEnv { active: (fun(): boolean), current: (fun(): mare.Model?), selected_model?: (fun(): string?), unresolved_model?: (fun(): any), resolve?: (fun(ref: string): mare.Model?), ensure_loaded?: (fun(prov?: string): boolean), provider: (fun(name: string): table?), provider_failure?: (fun(name: string): string?), how_to_login: (fun(name: string): string), [string]: any }
+
 --- M.new(env) -> {prepare = fn(event), ready = fn(req) -> vote | nil}
 --- env: {active = fn() -> bool, current = fn() -> model | nil, provider = fn(name) -> p | nil,
 ---       provider_failure = fn(name) -> reason | nil, how_to_login = fn(name) -> string}
+---@param env llm.ReadinessEnv
 function M.new(env)
 	-- per-model provider preparation failures: ref -> reason
 	local refused = {}
 	local R = {}
 
+	---@param event? { model?: mare.Model|string, cancel?: mare.Token }
 	function R.prepare(event)
 		if not env.active() then
 			return
@@ -52,7 +56,7 @@ function M.new(env)
 		local is_primary = type(event) ~= "table"
 			or event.model == nil
 			or event.model == cur
-			or (cur ~= nil and event.model.ref == cur.ref)
+			or (type(event.model) == "table" and cur ~= nil and event.model.ref == cur.ref)
 		if is_primary and env.ensure_loaded and type(sel) == "string" and sel ~= "" then
 			local prov = string.match(sel, "^([^/]+)/")
 			if env.ensure_loaded(prov and env.provider(prov) and prov or nil) then

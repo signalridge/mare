@@ -20,7 +20,7 @@ mod server_process;
 /// A stdio MCP server driven by a JSON config (`mare-test-mcp scripted <config>`,
 /// `tests/fake_mcp/scripted.rs`); every message it receives is appended to `log` as `<method>`
 /// (`notify <method> <requestId>` for notifications), and it writes `start` on each launch.
-/// Options: `tools` (names), `pages` (always another cursor), `list_delay` (seconds before
+/// Options: `tools` (names), `pages` (true for endless cursors, or page count), `list_delay` (seconds before
 /// answering tools/list), `list_gate` (a file: tools/list is answered once it exists), `stderr` (lines printed at start), `env_dump` (file to write its
 /// environment to), `input_schema` (schema used for listed tools), `grandchild` (file for the pid of a child it starts with its stdio). Tools:
 /// `echo`, `crash` (exits), `slow` (answers after 10 min: never, within a test), `change` (switches to `changed_tools` and sends three list_changed), `big` (a 60 KB text,

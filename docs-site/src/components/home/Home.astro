@@ -18,8 +18,11 @@ interface Props {
 const { lang } = Astro.props;
 const t = COPY[lang];
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const origin = Astro.site?.origin ?? '';
+const siteRoot = origin ? `${origin}${base}` : 'https://signalridge.github.io/mare';
 const site = Astro.site ? new URL(`${base}/${lang}/`, Astro.site).href : undefined;
-const docs = (path: string) => `${base}/${path}`;
+const ogImage = Astro.site ? new URL(`${base}/og/${lang}.png`, Astro.site).href : `${base}/og/${lang}.png`;
+const docs = (path: string) => `${base}/${path.replace(/^\/+/, '')}`;
 const REPO = 'https://github.com/signalridge/mare';
 const RELEASES = `${REPO}/releases/latest`;
 const hasArchVideo = ARCHITECTURE_VIDEO_URL.trim().length > 0;
@@ -92,7 +95,7 @@ const INTEGRATE_SAMPLE = `<span class="c"># one-shot, for scripts</span>
 
 const STARTUP_COMMANDS = ['mare --profile-startup', 'mare --startuptime startup.log', 'mare --clean'];
 
-const INSTALL_SH = 'curl -fsSL https://signalridge.github.io/mare/install.sh | sh';
+const INSTALL_SH = `curl -fsSL ${siteRoot}/install.sh | sh`;
 const BREW = ['brew tap signalridge/tap', 'brew trust signalridge/tap', 'brew install signalridge/tap/mare'];
 const NUR = ['nix profile install github:signalridge/nur-packages#mare'];
 
@@ -120,7 +123,7 @@ const OSES = [
 		id: 'windows',
 		label: 'Windows',
 		methods: [
-			{ name: t.install.script, lines: ['irm https://signalridge.github.io/mare/install.ps1 | iex'] },
+			{ name: t.install.script, lines: [`irm ${siteRoot}/install.ps1 | iex`] },
 			{
 				name: 'Scoop',
 				lines: [
@@ -167,17 +170,23 @@ const ICONS: Record<string, string> = {
 		<title>{t.title}</title>
 		<meta name="description" content={t.description} />
 		{site && <link rel="canonical" href={site} />}
-		{LANGS.map((l) => <link rel="alternate" hreflang={HTML_LANG[l]} href={`${Astro.site?.origin ?? ''}${base}/${l}/`} />)}
+		{LANGS.map((l) => <link rel="alternate" hreflang={HTML_LANG[l]} href={`${origin}${base}/${l}/`} />)}
+		<link rel="alternate" hreflang="x-default" href={`${origin}${base}/en/`} />
+		<meta name="color-scheme" content="dark light" />
 		<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
 		<meta name="theme-color" content="#0e0f17" media="(prefers-color-scheme: dark)" />
 		<meta property="og:title" content={t.title} />
 		<meta property="og:description" content={t.description} />
 		<meta property="og:type" content="website" />
 		{site && <meta property="og:url" content={site} />}
+		<meta property="og:image" content={ogImage} />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:image" content={ogImage} />
 		<link rel="icon" href={`${base}/mark.svg`} type="image/svg+xml" />
 		<link rel="preload" href={`${base}/fonts/inter-latin-wght-normal.woff2`} as="font" type="font/woff2" crossorigin="anonymous" />
 		<link rel="preload" href={`${base}/fonts/space-grotesk-600-latin.woff2`} as="font" type="font/woff2" crossorigin="anonymous" />
-		<link rel="preload" href={`${base}/fonts/jetbrains-mono-latin-wght-normal.woff2`} as="font" type="font/woff2" crossorigin="anonymous" />
 		<style is:inline set:html={fontCss} />
 		<style is:inline>
 			html{background:#0e0f17;color:#f3f4fb}
@@ -187,10 +196,11 @@ const ICONS: Record<string, string> = {
 			.play svg,.tabs svg{width:16px;height:16px}
 			.targets svg{width:22px;height:22px}
 			#theme svg,.play .i-pause{display:none}
-			.brand img{display:block;height:22px;width:auto}
-			.brand .wordmark-light{display:none}
-			html[data-theme='light'] .brand .wordmark-dark{display:none}
-			html[data-theme='light'] .brand .wordmark-light{display:block}
+			.brand .wordmark{display:block;height:22px;width:auto}
+			.brand .wordmark-echo{fill:#ffa38f}
+			.brand .wordmark-fg{fill:#a0a4ff}
+			html[data-theme='light'] .brand .wordmark-echo{fill:#d8604c}
+			html[data-theme='light'] .brand .wordmark-fg{fill:#5558d6}
 		</style>
 		<script is:inline>
 			(function () {
@@ -213,8 +223,10 @@ const ICONS: Record<string, string> = {
 		<header class="nav" id="site-nav">
 			<div class="wide nav-row">
 				<a class="brand" href={`${base}/${lang}/`} aria-label="mare">
-					<img class="wordmark-dark" src={`${base}/assets/brand/mare-wordmark-nav-dark.svg`} alt="mare" width="101" height="22" decoding="sync" />
-					<img class="wordmark-light" src={`${base}/assets/brand/mare-wordmark-nav-light.svg`} alt="mare" width="101" height="22" decoding="sync" />
+					<svg class="wordmark" xmlns="http://www.w3.org/2000/svg" width="101" height="22" viewBox="0 0 184 40" shape-rendering="crispEdges" aria-hidden="true">
+						<path class="wordmark-echo" d="M8 8h8v4h-8zM36 8h8v4h-8zM52 8h4v4h-4zM64 8h20v4h-20zM96 8h4v4h-4zM116 8h12v4h-12zM136 8h4v4h-4zM148 8h20v4h-20zM176 8h4v4h-4zM8 12h4v4h-4zM28 12h12v4h-12zM52 12h4v4h-4zM96 12h4v4h-4zM112 12h8v4h-8zM132 12h8v4h-8zM148 12h4v4h-4zM176 12h4v4h-4zM8 16h4v4h-4zM28 16h4v4h-4zM52 16h4v4h-4zM96 16h4v4h-4zM112 16h4v4h-4zM176 16h4v4h-4zM8 20h4v4h-4zM28 20h4v4h-4zM52 20h4v4h-4zM68 20h16v4h-16zM96 20h4v4h-4zM112 20h4v4h-4zM176 20h4v4h-4zM8 24h4v4h-4zM28 24h4v4h-4zM52 24h4v4h-4zM68 24h4v4h-4zM96 24h4v4h-4zM112 24h4v4h-4zM148 24h32v4h-32zM8 28h4v4h-4zM28 28h4v4h-4zM52 28h4v4h-4zM96 28h4v4h-4zM112 28h4v4h-4zM148 28h4v4h-4zM8 32h4v4h-4zM28 32h4v4h-4zM52 32h4v4h-4zM84 32h4v4h-4zM112 32h4v4h-4zM176 32h4v4h-4zM8 36h4v4h-4zM28 36h4v4h-4zM52 36h4v4h-4zM68 36h20v4h-20zM100 36h4v4h-4zM112 36h4v4h-4zM172 36h8v4h-8z" />
+						<path class="wordmark-fg" d="M4 0h16v4h-16zM32 0h16v4h-16zM64 0h28v4h-28zM104 0h8v4h-8zM116 0h16v4h-16zM144 0h28v4h-28zM0 4h24v4h-24zM28 4h24v4h-24zM60 4h36v4h-36zM104 4h32v4h-32zM140 4h36v4h-36zM0 8h8v4h-8zM16 8h20v4h-20zM44 8h8v4h-8zM84 8h12v4h-12zM104 8h12v4h-12zM128 8h8v4h-8zM140 8h8v4h-8zM168 8h8v4h-8zM0 12h8v4h-8zM20 12h8v4h-8zM44 12h8v4h-8zM64 12h32v4h-32zM104 12h8v4h-8zM140 12h8v4h-8zM168 12h8v4h-8zM0 16h8v4h-8zM20 16h8v4h-8zM44 16h8v4h-8zM60 16h36v4h-36zM104 16h8v4h-8zM140 16h36v4h-36zM0 20h8v4h-8zM20 20h8v4h-8zM44 20h8v4h-8zM60 20h8v4h-8zM84 20h12v4h-12zM104 20h8v4h-8zM140 20h36v4h-36zM0 24h8v4h-8zM20 24h8v4h-8zM44 24h8v4h-8zM60 24h8v4h-8zM84 24h12v4h-12zM104 24h8v4h-8zM140 24h8v4h-8zM0 28h8v4h-8zM20 28h8v4h-8zM44 28h8v4h-8zM60 28h36v4h-36zM104 28h8v4h-8zM140 28h8v4h-8zM168 28h8v4h-8zM0 32h8v4h-8zM20 32h8v4h-8zM44 32h8v4h-8zM64 32h20v4h-20zM88 32h12v4h-12zM104 32h8v4h-8zM140 32h36v4h-36zM0 36h8v4h-8zM20 36h8v4h-8zM44 36h8v4h-8zM92 36h8v4h-8zM104 36h8v4h-8zM144 36h28v4h-28z" />
+					</svg>
 				</a>
 				<nav aria-label={t.nav.aria}>
 					<ul>
@@ -258,7 +270,8 @@ const ICONS: Record<string, string> = {
 		</header>
 
 		<main id="main">
-			<section class="hero">
+			<section class="hero" id="hero-section">
+				<canvas class="hero-canvas" id="hero-canvas" aria-hidden="true"></canvas>
 				<div class="wrap hero-inner">
 					<h1>
 						<span>{t.hero.title[0]}</span>{' '}
@@ -339,8 +352,9 @@ const ICONS: Record<string, string> = {
 									</button>
 								</div>
 							) : (
-								<div class="arch-diagram">
+								<div class="arch-diagram" id="arch-diagram">
 									<div class="arch-diagram-scroll" set:html={ARCH_DIAGRAM_SVG} />
+									<canvas class="arch-canvas" id="arch-canvas" aria-hidden="true"></canvas>
 								</div>
 							)
 						}
@@ -428,6 +442,7 @@ const ICONS: Record<string, string> = {
 												type="button"
 												role="radio"
 												aria-checked={preset.id === 'auto' ? 'true' : 'false'}
+												tabindex={preset.id === 'auto' ? 0 : -1}
 												data-flag={preset.flag}
 												data-summary={preset.summary}
 											>
@@ -436,7 +451,7 @@ const ICONS: Record<string, string> = {
 										))
 									}
 								</div>
-								<div class="interactive-readout">
+								<div class="interactive-readout" role="status" aria-live="polite" aria-atomic="true">
 									<code data-preset-flag>{t.sandboxPresets[1].flag}</code>
 									<p data-preset-summary>{t.sandboxPresets[1].summary}</p>
 								</div>
@@ -462,6 +477,7 @@ const ICONS: Record<string, string> = {
 												type="button"
 												role="radio"
 												aria-checked={level === 'high' ? 'true' : 'false'}
+												tabindex={level === 'high' ? 0 : -1}
 												data-level={level}
 											>
 												{level}
@@ -469,7 +485,7 @@ const ICONS: Record<string, string> = {
 										))
 									}
 								</div>
-								<div class="interactive-readout">
+								<div class="interactive-readout" role="status" aria-live="polite" aria-atomic="true">
 									<code data-effort-cmd>/effort high  ·  mare --effort high</code>
 								</div>
 							</div>
@@ -523,7 +539,8 @@ const ICONS: Record<string, string> = {
 					</div>
 
 					<div class="install-grid reveal">
-						<div class="install-box">
+						<div class="install-box" id="install-card">
+							<canvas class="cta-sheen-canvas" id="cta-sheen-canvas" aria-hidden="true"></canvas>
 							<div class="tabs" role="tablist" aria-label={t.install.tabsAria}>
 								{
 									OSES.map((os, i) => (
@@ -667,22 +684,31 @@ const ICONS: Record<string, string> = {
 				var labels = JSON.parse(themeBtn.dataset.labels);
 				var order = ['auto', 'light', 'dark'];
 				var light = matchMedia('(prefers-color-scheme: light)');
-				function applyTheme(choice) {
+				function applyTheme(choice, instant) {
+					if (instant) {
+						root.classList.add('theme-switching');
+					}
 					root.dataset.themeChoice = choice;
 					root.dataset.theme = choice === 'auto' ? (light.matches ? 'light' : 'dark') : choice;
 					themeBtn.setAttribute('aria-label', labels[order.indexOf(choice)]);
 					themeBtn.title = labels[order.indexOf(choice)];
+					if (instant) {
+						void root.offsetHeight;
+						requestAnimationFrame(function () {
+							root.classList.remove('theme-switching');
+						});
+					}
 				}
-				applyTheme(root.dataset.themeChoice || 'auto');
+				applyTheme(root.dataset.themeChoice || 'auto', false);
 				themeBtn.addEventListener('click', function () {
 					var next = order[(order.indexOf(root.dataset.themeChoice) + 1) % order.length];
 					try {
 						localStorage.setItem('starlight-theme', next === 'auto' ? '' : next);
 					} catch (e) {}
-					applyTheme(next);
+					applyTheme(next, true);
 				});
 				light.addEventListener('change', function () {
-					if (root.dataset.themeChoice === 'auto') applyTheme('auto');
+					if (root.dataset.themeChoice === 'auto') applyTheme('auto', true);
 				});
 
 				// Close the language menu on Escape or outside click.
@@ -757,38 +783,52 @@ const ICONS: Record<string, string> = {
 				}
 				wireVideo('arch-video', 'arch-play');
 
-				// Interactive permission preset switcher.
-				var presetGroup = document.querySelector('[data-preset-group]');
-				if (presetGroup) {
-					var presetFlag = document.querySelector('[data-preset-flag]');
-					var presetSummary = document.querySelector('[data-preset-summary]');
-					var presetBtns = Array.prototype.slice.call(presetGroup.querySelectorAll('[role="radio"]'));
-					presetBtns.forEach(function (btn) {
+				// WAI-ARIA radiogroup helper (click + roving tabindex + arrow keys).
+				function bindRadioGroup(selector, onSelect) {
+					var group = document.querySelector(selector);
+					if (!group) return;
+					var radios = Array.prototype.slice.call(group.querySelectorAll('[role="radio"]'));
+					function activate(btn, moveFocus) {
+						radios.forEach(function (r) {
+							var checked = r === btn;
+							r.setAttribute('aria-checked', checked ? 'true' : 'false');
+							r.tabIndex = checked ? 0 : -1;
+						});
+						if (moveFocus) btn.focus();
+						onSelect(btn);
+					}
+					radios.forEach(function (btn, idx) {
 						btn.addEventListener('click', function () {
-							presetBtns.forEach(function (b) {
-								b.setAttribute('aria-checked', b === btn ? 'true' : 'false');
-							});
-							if (presetFlag) presetFlag.textContent = btn.dataset.flag;
-							if (presetSummary) presetSummary.textContent = btn.dataset.summary;
+							activate(btn, false);
+						});
+						btn.addEventListener('keydown', function (e) {
+							var next = null;
+							if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % radios.length;
+							else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + radios.length) % radios.length;
+							else if (e.key === 'Home') next = 0;
+							else if (e.key === 'End') next = radios.length - 1;
+							if (next !== null) {
+								e.preventDefault();
+								activate(radios[next], true);
+							}
 						});
 					});
 				}
 
+				// Interactive permission preset switcher.
+				var presetFlag = document.querySelector('[data-preset-flag]');
+				var presetSummary = document.querySelector('[data-preset-summary]');
+				bindRadioGroup('[data-preset-group]', function (btn) {
+					if (presetFlag) presetFlag.textContent = btn.dataset.flag;
+					if (presetSummary) presetSummary.textContent = btn.dataset.summary;
+				});
+
 				// Interactive reasoning effort selector.
-				var effortGroup = document.querySelector('[data-effort-group]');
-				if (effortGroup) {
-					var effortCmd = document.querySelector('[data-effort-cmd]');
-					var effortBtns = Array.prototype.slice.call(effortGroup.querySelectorAll('[role="radio"]'));
-					effortBtns.forEach(function (btn) {
-						btn.addEventListener('click', function () {
-							effortBtns.forEach(function (b) {
-								b.setAttribute('aria-checked', b === btn ? 'true' : 'false');
-							});
-							var lvl = btn.dataset.level;
-							if (effortCmd) effortCmd.textContent = '/effort ' + lvl + '  ·  mare --effort ' + lvl;
-						});
-					});
-				}
+				var effortCmd = document.querySelector('[data-effort-cmd]');
+				bindRadioGroup('[data-effort-group]', function (btn) {
+					var lvl = btn.dataset.level;
+					if (effortCmd) effortCmd.textContent = '/effort ' + lvl + '  ·  mare --effort ' + lvl;
+				});
 
 				// Install tabs (WAI-ARIA tabs pattern) with OS detection.
 				var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
@@ -894,63 +934,128 @@ const ICONS: Record<string, string> = {
 		</script>
 
 		<script>
-			import { create } from 'asciinema-player';
-			import 'asciinema-player/dist/bundle/asciinema-player.css';
+			const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-			const mount = document.getElementById('demo-player');
-			const castUrl = mount?.dataset.cast;
-			if (mount && castUrl) {
-				const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-				const narrow = matchMedia('(max-width: 640px)').matches;
-				const src = narrow && mount.dataset.castMobile ? mount.dataset.castMobile : castUrl;
-				const poster = mount.querySelector('.demo-poster');
-				if (poster) poster.remove();
+			function observeLazy(
+				host: HTMLElement | null,
+				load: () => Promise<void>,
+				options: { requireMotion?: boolean; rootMargin?: string } = {},
+			) {
+				if (!host) return;
+				const { requireMotion = false, rootMargin = '120px 0px' } = options;
+				let loaded = false;
+				let visible = false;
 
-				const player = create(src, mount, {
-					cols: narrow ? 72 : 116,
-					rows: 26,
-					fit: 'width',
-					theme: 'catppuccin-mocha',
-					terminalFontFamily: "'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-					terminalLineHeight: 1.33333333,
-					autoPlay: !reduce.matches,
-					loop: true,
-					preload: true,
-					controls: 'auto',
-					idleTimeLimit: 2.0,
-					poster: 'npt:0.35',
-				});
+				const trigger = () => {
+					if (loaded || (requireMotion && reduceQuery.matches)) return;
+					loaded = true;
+					io?.disconnect();
+					reduceQuery.removeEventListener('change', onReduceChange);
+					load().catch(() => {
+						loaded = false;
+					});
+				};
 
-				let userPaused = reduce.matches;
-				let autoPausing = false;
-				player.addEventListener('pause', () => {
-					if (!autoPausing) userPaused = true;
-				});
-				player.addEventListener('play', () => {
-					userPaused = false;
-				});
+				const onReduceChange = () => {
+					if (!reduceQuery.matches && visible) trigger();
+				};
 
-				if ('IntersectionObserver' in window) {
-					new IntersectionObserver(
-						(entries) => {
-							for (const e of entries) {
-								if (e.isIntersecting) {
-									if (!userPaused) {
-										player.play().catch(() => {});
+				const io =
+					'IntersectionObserver' in window
+						? new IntersectionObserver(
+								(entries) => {
+									for (const entry of entries) {
+										if (entry.target === host) {
+											visible = entry.isIntersecting;
+											if (visible) trigger();
+										}
 									}
-								} else {
-									autoPausing = true;
-									Promise.resolve(player.pause())
-										.catch(() => {})
-										.finally(() => {
-											autoPausing = false;
-										});
-								}
-							}
-						},
-						{ threshold: 0.25 },
-					).observe(mount);
+								},
+								{ rootMargin, threshold: 0.01 },
+							)
+						: null;
+
+				if (io) {
+					io.observe(host);
+				} else {
+					visible = true;
+					trigger();
 				}
+
+				if (requireMotion) {
+					reduceQuery.addEventListener('change', onReduceChange);
+				}
+			}
+
+			// Lazy-load Canvas 2D modules only on viewport intersection and when reduced motion is off.
+			const heroHost = document.getElementById('hero-section');
+			const heroCanvas = document.getElementById('hero-canvas') as HTMLCanvasElement | null;
+			if (heroHost && heroCanvas) {
+				observeLazy(
+					heroHost,
+					async () => {
+						const { initHeroField } = await import('./canvas/hero-field');
+						initHeroField(heroHost, heroCanvas);
+					},
+					{ requireMotion: true },
+				);
+			}
+
+			const archHost = document.getElementById('arch-diagram');
+			const archCanvas = document.getElementById('arch-canvas') as HTMLCanvasElement | null;
+			if (archHost && archCanvas) {
+				observeLazy(
+					archHost,
+					async () => {
+						const { initFiberBridge } = await import('./canvas/fiber-bridge');
+						initFiberBridge(archHost, archCanvas);
+					},
+					{ requireMotion: true },
+				);
+			}
+
+			const ctaHost = document.getElementById('install-card');
+			const ctaCanvas = document.getElementById('cta-sheen-canvas') as HTMLCanvasElement | null;
+			if (ctaHost && ctaCanvas) {
+				observeLazy(
+					ctaHost,
+					async () => {
+						const { initCtaSheen } = await import('./canvas/cta-sheen');
+						initCtaSheen(ctaHost, ctaCanvas);
+					},
+					{ requireMotion: true },
+				);
+			}
+
+			// Lazy-load asciinema-player (JS + CSS) on intersection/interaction after first paint.
+			const demoMount = document.getElementById('demo-player');
+			if (demoMount?.dataset.cast) {
+				let playerLoaded = false;
+				const bootDemo = async (autoPlay: boolean) => {
+					if (playerLoaded) return;
+					playerLoaded = true;
+					const { mountDemoPlayer } = await import('./demo-player');
+					mountDemoPlayer(demoMount, autoPlay);
+				};
+
+				const onInteract = () => {
+					bootDemo(true).catch(() => {});
+				};
+				demoMount.addEventListener('pointerdown', onInteract, { once: true, passive: true });
+				demoMount.addEventListener('click', onInteract, { once: true });
+				demoMount.addEventListener('keydown', onInteract, { once: true });
+
+				const armDemoObserver = () => {
+					observeLazy(
+						demoMount,
+						() => bootDemo(!reduceQuery.matches),
+						{ requireMotion: true, rootMargin: '80px 0px' },
+					);
+				};
+
+				requestAnimationFrame(() => {
+					window.setTimeout(armDemoObserver, 0);
+				});
 			}
 		</script>
 	</body>
@@ -1064,6 +1169,15 @@ const ICONS: Record<string, string> = {
 		outline-offset: 3px;
 		border-radius: 6px;
 	}
+	section[id],
+	main[id] {
+		scroll-margin-top: 76px;
+	}
+	.theme-switching *,
+	.theme-switching *::before,
+	.theme-switching *::after {
+		transition: none !important;
+	}
 	.skip {
 		position: absolute;
 		left: 16px;
@@ -1124,6 +1238,47 @@ const ICONS: Record<string, string> = {
 	}
 	.brand:hover {
 		text-decoration: none;
+	}
+	.brand .wordmark {
+		display: block;
+		height: 22px;
+		width: auto;
+	}
+	.brand .wordmark-echo {
+		fill: #ffa38f;
+		transition: transform 280ms var(--ease), opacity 280ms var(--ease);
+		animation: wordmark-echo 5.6s var(--ease) infinite;
+	}
+	.brand .wordmark-fg {
+		fill: #a0a4ff;
+		animation: wordmark-sweep 5.6s var(--ease) infinite;
+	}
+	html[data-theme='light'] .brand .wordmark-echo {
+		fill: #d8604c;
+	}
+	html[data-theme='light'] .brand .wordmark-fg {
+		fill: #5558d6;
+	}
+	.brand:hover .wordmark-echo {
+		transform: translate(1.5px, 1.5px);
+	}
+	@keyframes wordmark-echo {
+		0%, 100% {
+			opacity: 0.9;
+			transform: translate(0, 0);
+		}
+		50% {
+			opacity: 1;
+			transform: translate(1px, 0.5px);
+		}
+	}
+	@keyframes wordmark-sweep {
+		0%, 100% {
+			filter: brightness(1);
+		}
+		50% {
+			filter: brightness(1.09);
+		}
 	}
 	.nav ul {
 		display: flex;
@@ -1223,12 +1378,34 @@ const ICONS: Record<string, string> = {
 	/* Hero: full-bleed Lunar Dusk horizon behind borderless header. */
 	.hero {
 		position: relative;
+		overflow: hidden;
 		text-align: center;
 		padding: 112px 0 64px;
 		background:
 			radial-gradient(62rem 30rem at 50% -8rem, color-mix(in srgb, var(--accent) 20%, transparent), transparent 68%),
 			radial-gradient(38rem 18rem at 76% 4%, color-mix(in srgb, var(--coral) 11%, transparent), transparent 72%),
 			var(--bg);
+	}
+	.hero-canvas,
+	.arch-canvas,
+	.cta-sheen-canvas {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+	}
+	.hero-canvas,
+	.cta-sheen-canvas {
+		z-index: 0;
+	}
+	.arch-canvas {
+		z-index: 2;
+	}
+	.hero-inner,
+	.shot {
+		position: relative;
+		z-index: 1;
 	}
 	.hero-inner {
 		display: flex;
@@ -1290,7 +1467,7 @@ const ICONS: Record<string, string> = {
 		text-decoration: none;
 	}
 	.btn-primary:active {
-		transform: scale(0.98);
+		transform: scale(0.96);
 	}
 	.hero-install {
 		display: inline-flex;
@@ -1388,6 +1565,7 @@ const ICONS: Record<string, string> = {
 	.demo-player {
 		width: 100%;
 		max-width: 100%;
+		aspect-ratio: 1084 / 612;
 		background: #1e1e2e;
 	}
 	.demo-poster {
@@ -1859,17 +2037,23 @@ const ICONS: Record<string, string> = {
 		align-items: start;
 	}
 	.install-box {
+		position: relative;
 		border: 1px solid var(--line);
 		border-radius: 14px;
-		background: var(--surface);
+		background: color-mix(in srgb, var(--surface) 90%, transparent);
 		overflow: hidden;
 		min-width: 0;
+	}
+	.tabs,
+	.panel {
+		position: relative;
+		z-index: 1;
 	}
 	.tabs {
 		display: grid;
 		grid-template-columns: repeat(4, minmax(0, 1fr));
 		border-bottom: 1px solid var(--line);
-		background: var(--code-bg);
+		background: color-mix(in srgb, var(--code-bg) 86%, transparent);
 	}
 	.tabs button {
 		display: flex;
@@ -2158,6 +2342,14 @@ const ICONS: Record<string, string> = {
 		html {
 			scroll-behavior: auto;
 		}
+		.brand .wordmark-echo,
+		.brand .wordmark-fg {
+			animation: none;
+			transition: none;
+		}
+		.brand:hover .wordmark-echo {
+			transform: none;
+		}
 		.js .reveal {
 			opacity: 1;
 			transform: none;
@@ -2165,8 +2357,18 @@ const ICONS: Record<string, string> = {
 		}
 		.btn-primary,
 		.targets a,
-		.more::after {
+		.more::after,
+		.segmented button,
+		.copy,
+		.inline-copy,
+		.icon-btn,
+		.tabs button {
 			transition: none;
+		}
+		.btn-primary:active,
+		.targets a:hover,
+		.more:hover::after {
+			transform: none;
 		}
 	}
 

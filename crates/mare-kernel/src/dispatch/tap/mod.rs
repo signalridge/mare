@@ -83,6 +83,14 @@ pub struct TapEvent {
     pub wire_json: Arc<str>,
 }
 
+/// Wire-only cursor event that avoids parsing `wire_json` back into `serde_json::Value`.
+#[derive(Clone, Debug)]
+pub struct TapWireEvent {
+    pub name: String,
+    pub wire_json: Arc<str>,
+    pub protocol_error: Option<Arc<str>>,
+}
+
 /// Runtime envelope passed as the 2nd argument (`ev`) to bus/policy listeners (`fn(data, ev)`).
 #[derive(Clone, Debug)]
 pub(crate) struct EventEnvelope {
@@ -187,6 +195,14 @@ pub enum CursorRecord {
     Dropped { count: u64, session_id: Option<String>, session_epoch: String },
 }
 
+/// Wire-ready record read from an ordinary event log cursor without decoding payload JSON.
+#[derive(Clone, Debug)]
+pub enum WireCursorRecord {
+    Event { event: TapWireEvent, selected: bool },
+    Lagged { from_seq: u64, to_seq: u64 },
+    Dropped { count: u64, session_id: Option<String>, session_epoch: String },
+}
+
 pub type ReliableFilter = Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
 pub type HeadlessFilter = Arc<dyn Fn(&str) -> Option<HeadlessSelection> + Send + Sync>;
 
@@ -255,6 +271,22 @@ impl EventLog {
 
     pub fn set_limits(&self, limits: EventLogLimits) {
         let mut st = self.lock();
+        if limits.max_event_bytes != st.limits.max_event_bytes {
+            for pending in &mut st.pending_retained {
+                pending.encoded_bytes = 0;
+                pending.projected.invalidate_wire_bounds();
+            }
+            for retained in st.retained.values_mut() {
+                match retained {
+                    log::RetainedPayload::Last(cached) => cached.invalidate_wire_bounds(),
+                    log::RetainedPayload::Keyed(values) => {
+                        for cached in values.values_mut() {
+                            cached.invalidate_wire_bounds();
+                        }
+                    }
+                }
+            }
+        }
         st.limits = limits;
         drop(st);
         self.inner.space_wake.notify_waiters();
@@ -460,7 +492,7 @@ impl Kernel {
                 turn_id: turn_id_from_args(args),
             };
         }
-        let payload = match project_tap_arg(self.lua(), args) {
+        let payload = match project_tap_arg(self, event, args) {
             Ok(payload) => payload,
             Err(err) => {
                 self.0.event_log.record_refusal_drop(event, &identity);

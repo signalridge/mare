@@ -106,6 +106,9 @@ pub struct MethodSpec {
     pub lua_result: Option<Vec<String>>,
     /// Lua returns a disposer; JSON callers get `{registration_id}`.
     pub registration: bool,
+    /// Kernel reserves a registration ID ahead of invocation and injects `{ id = registration_id }`
+    /// as the provider method's trailing `mare.RegistrationContext` argument.
+    pub registration_context: bool,
     pub optional: bool,
     /// Option fields a Lua caller may pass as functions (`login`'s `say`/`ask`/`choose`), each
     /// with its LuaLS function type. They have no wire form: JSON callers never send them, the
@@ -145,6 +148,11 @@ pub struct MethodSpec {
     pub history_result: bool,
     /// Lua-only methods that raise structured tables carrying a string `kind` field pass those tables through to in-process Lua callers instead of settling them into `internal`.
     pub lua_kind_errors: bool,
+    /// Whether the Lua method is async and should be annotated with `---@async`.
+    pub lua_async: bool,
+    /// Lua-only synchronous method whose `mare.Service` wrapper switches owner via
+    /// `prims.owner.enter_sync` on the caller's exact coroutine rather than `prims.owner.enter`.
+    pub lua_sync: bool,
 }
 
 /// A callback a JSON caller can implement: its LuaLS function type, named parameters schema (mapped
@@ -567,6 +575,9 @@ fn parse_method_json_owned(
                 | "lua_unchecked"
                 | "history_result"
                 | "lua_kind_errors"
+                | "async"
+                | "lua_sync"
+                | "registration_context"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -639,6 +650,13 @@ fn parse_method_json_owned(
         Scope::Host,
     )?;
     let registration = bool_attr(service, method, &table, "registration")?;
+    let registration_context = bool_attr(service, method, &table, "registration_context")?;
+    if registration_context && !registration {
+        return Err(error(
+            service,
+            format!("`{method}`: `registration_context = true` requires `registration = true`"),
+        ));
+    }
     let optional = bool_attr(service, method, &table, "optional")?;
     let admin = bool_attr(service, method, &table, "admin")?;
     let confined = bool_attr(service, method, &table, "confined")?;
@@ -674,6 +692,8 @@ fn parse_method_json_owned(
     let lua_unchecked = bool_attr(service, method, &table, "lua_unchecked")?;
     let history_result = bool_attr(service, method, &table, "history_result")?;
     let lua_kind_errors = bool_attr(service, method, &table, "lua_kind_errors")?;
+    let lua_async = bool_attr(service, method, &table, "async")?;
+    let lua_sync = bool_attr(service, method, &table, "lua_sync")?;
     if provider == MethodProvider::Host {
         if registration {
             return Err(error(service, format!("`{method}`: `provider = \"host\"` cannot be a registration")));
@@ -693,6 +713,15 @@ fn parse_method_json_owned(
     }
     if baseline && optional {
         return Err(error(service, format!("`{method}`: `baseline = true` cannot be `optional`")));
+    }
+    if lua_async && baseline {
+        return Err(error(service, format!("`{method}`: `async = true` cannot be `baseline`")));
+    }
+    if lua_sync && expose != Expose::Lua {
+        return Err(error(service, format!("`{method}`: `lua_sync = true` requires `expose = \"lua\"`")));
+    }
+    if lua_sync && lua_async {
+        return Err(error(service, format!("`{method}`: `lua_sync = true` cannot be combined with `async = true`")));
     }
     let remote_flag = expose == Expose::Both;
     if host_local && !(remote_flag && registration && scope == Scope::Host) {
@@ -938,6 +967,7 @@ fn parse_method_json_owned(
         result,
         lua_result,
         registration,
+        registration_context,
         optional,
         callbacks,
         remote_callbacks,
@@ -955,6 +985,8 @@ fn parse_method_json_owned(
         lua_unchecked,
         history_result,
         lua_kind_errors,
+        lua_async,
+        lua_sync,
     })
 }
 
@@ -1637,12 +1669,12 @@ return r[1]
 /// Parameters named by `order` are positional; with `...` the remaining ones form the opts
 /// table. The provider's results are settled by [`SETTLE`].
 pub(crate) const ADAPTER: &str = r#"
-local name, order, rest, nullable, settle = ...
+local name, order, rest, nullable, settle, rpc_reg_slots = ...
 local n, member = #order, {}
 for i = 1, n do member[order[i]] = true end
 -- a mare.Service's method takes its arguments after self; the caller is the ctx the service was
 -- read through (`self.ctx`)
-return function(impl, args)
+return function(impl, args, registration_ctx)
   local values, count = {}, n
   for i = 1, n do values[i] = args[order[i]] end
   if rest then
@@ -1653,6 +1685,17 @@ return function(impl, args)
     count = n + 1
     values[count] = opts
   end
+  local co = registration_ctx ~= nil and coroutine.running() or nil
+  if registration_ctx ~= nil then
+    count = n + (rest and 1 or 0) + 1
+    values[count] = registration_ctx
+    if co ~= nil and rpc_reg_slots ~= nil then
+      rpc_reg_slots[co] = registration_ctx
+    end
+  end
+  local _clear <close> = (co ~= nil and rpc_reg_slots ~= nil) and setmetatable({}, {
+    __close = function() rpc_reg_slots[co] = nil end
+  }) or nil
   while count > 0 and values[count] == nil do count = count - 1 end
   -- a traced method is a callable table
   local f = impl[name]
@@ -1662,8 +1705,8 @@ end
 "#;
 
 pub use super::contract_events::{
-    CORE_ONLY_EVENT_ROOTS, EventRetain, EventScope, EventSpec, is_host_only_contract, is_protocol_reserved_event_root,
-    valid_event_kebab_name,
+    CORE_ONLY_EVENT_ROOTS, EventProjection, EventRetain, EventScope, EventSpec, is_host_only_contract,
+    is_protocol_reserved_event_root, valid_event_kebab_name,
 };
 pub use super::luals::{luals_events, luals_named_type, luals_named_types, luals_schema_type, luals_types};
 
@@ -2142,6 +2185,82 @@ mod tests {
             if exact > 0 {
                 assert!(json_byte_len_exceeds(&sample, exact - 1), "limit {} should fail for {sample}", exact - 1);
             }
+        }
+    }
+
+    #[test]
+    fn registration_context_requires_registration_method() {
+        let lua = Lua::new();
+        let value: Value = lua
+            .load(
+                r#"return {
+                    watcher = {
+                        methods = {
+                            ping = {
+                                doc = "invalid registration_context on non-registration",
+                                expose = "both",
+                                registration = false,
+                                registration_context = true,
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let err = parse_contracts(&lua, value).unwrap_err().to_string();
+        assert!(err.contains("registration_context"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn lua_sync_defaults_false_and_requires_lua_only_non_async() {
+        let lua = Lua::new();
+        let valid: Value = lua
+            .load(
+                r#"return {
+                    sync_svc = {
+                        methods = {
+                            sync_read = {
+                                doc = "sync read on caller coroutine",
+                                expose = "lua",
+                                lua_sync = true,
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                            ordinary = {
+                                doc = "ordinary method",
+                                expose = "lua",
+                                params = { type = "object", properties = {}, additionalProperties = false },
+                                order = {},
+                                result = { type = "boolean" },
+                            },
+                        },
+                    },
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let parsed = parse_contracts(&lua, valid).unwrap();
+        assert!(parsed["sync_svc"].methods["sync_read"].lua_sync);
+        assert!(!parsed["sync_svc"].methods["ordinary"].lua_sync);
+
+        for (label, snippet) in [
+            (
+                "lua_sync with expose = both",
+                r#"return { svc = { methods = { f = { doc = "f", expose = "both", lua_sync = true, result = { type = "boolean" } } } } }"#,
+            ),
+            (
+                "lua_sync with async = true",
+                r#"return { svc = { methods = { f = { doc = "f", expose = "lua", lua_sync = true, async = true, result = { type = "boolean" } } } } }"#,
+            ),
+        ] {
+            let value: Value = lua.load(snippet).eval().unwrap();
+            let err = parse_contracts(&lua, value).expect_err(label).to_string();
+            assert!(err.contains("lua_sync"), "{label}: {err}");
         }
     }
 }

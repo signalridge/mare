@@ -8,6 +8,7 @@ return function(S)
 	-- The token belongs to this provider instance. Snapshot the raw table graph because
 	-- messages() exposes mutable tables, including nested message content.
 	-- Identity and contents are both checked; cycles and shared tables are supported.
+	---@type table<table, { roots: table, graph: mare.TableRevision }>
 	local revisions = setmetatable({}, { __mode = "k" })
 	local function roots()
 		return {
@@ -82,6 +83,7 @@ return function(S)
 		end
 		A.session_id = snapshot.session_id
 		A.session_seq = (A.session_seq or 0) + 1
+		A.entry_call_ids = nil
 		if S.on_session_change then
 			S.on_session_change()
 		end
@@ -100,6 +102,7 @@ return function(S)
 
 	function agent.set_messages(_, _, msgs, opts)
 		A.session_seq = (A.session_seq or 0) + 1
+		A.entry_call_ids = nil
 		A.messages = msgs or {}
 		A.next_turn, A.pending_custom = {}, {}
 		if not (opts and opts.notify == false) then
@@ -251,6 +254,7 @@ return function(S)
 		end
 		return {
 			input_id = tostring(item.input_id or ""),
+			client_id = item.client_id,
 			lane = lane,
 			text = type(safe_text) == "string" and safe_text or "",
 			content = queue_view_content(item.content, include_bytes),

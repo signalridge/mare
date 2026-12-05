@@ -173,19 +173,64 @@ function M.create(ctx, run)
 	run = run or extras.runner(ctx)
 	return function(initial_tab)
 		local selected, initialized = {}, false
+		---@type { catalog: table, installed: table, count: integer, sources: table }?
+		local cached_snapshot = nil
+		---@type mare.SelectItem[]
+		local cached_ui_installed = {}
+		---@type mare.SelectItem[]
+		local cached_ui_sources = {}
+		local function invalidate_snapshot(reset_selected)
+			cached_snapshot = nil
+			cached_ui_installed = {}
+			cached_ui_sources = {}
+			if reset_selected then
+				initialized = false
+			end
+		end
+		---@return mare.SelectItem[]
+		local function ui_select_items(list)
+			---@type mare.SelectItem[]
+			local out = {}
+			for i, entry in ipairs(list) do
+				out[i] = {
+					item_id = entry.item_id,
+					label = entry.label,
+					detail = entry.detail,
+					preview = entry.preview,
+					checked = entry.checked,
+					disabled = entry.disabled,
+					header = entry.header,
+				}
+			end
+			return out
+		end
 		local tab, filter, selected_index = initial_tab or 1, nil, 1
 		while true do
-			local ok, catalog = pcall(mare.plugins.catalog)
-			local catalog_error = not ok and tostring(catalog) or nil
-			if not ok then
-				catalog = {}
-			end
-			if not initialized then
-				for _, e in ipairs(catalog) do
-					selected[extras.id(e)] = e.enabled
+			if not cached_snapshot then
+				local ok, catalog = pcall(mare.plugins.catalog)
+				local catalog_error = not ok and tostring(catalog) or nil
+				if not ok then
+					catalog = {}
 				end
-				initialized = true
+				if not initialized then
+					selected = {}
+					for _, e in ipairs(catalog) do
+						selected[extras.id(e)] = e.enabled
+					end
+					initialized = true
+				end
+				local installed, count = installed_items(catalog)
+				local sources = sources_items(catalog_error)
+				cached_snapshot = {
+					catalog = catalog,
+					installed = installed,
+					count = count,
+					sources = sources,
+				}
+				cached_ui_installed = ui_select_items(installed)
+				cached_ui_sources = ui_select_items(sources)
 			end
+			local catalog = cached_snapshot.catalog
 			local discover = extras.discover_items(catalog, selected)
 			for _, item in ipairs(discover) do
 				if item.plugin then
@@ -196,17 +241,23 @@ function M.create(ctx, run)
 			if #discover == 0 then
 				discover[1] = { label = "Fetch catalogs in Sources", disabled = true }
 			end
-			local installed, count = installed_items(catalog)
-			local sources = sources_items(catalog_error)
+			local installed, count = cached_snapshot.installed, cached_snapshot.count
+			local sources = cached_snapshot.sources
 			local tabs = {
 				{ name = "Discover", items = discover },
 				{ name = "Installed (" .. count .. ")", items = installed },
 				{ name = "Sources", items = sources },
 			}
-			tabs[tab].selected = selected_index
+			---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
+			local ui_tabs = {
+				{ name = tabs[1].name, items = ui_select_items(discover) },
+				{ name = tabs[2].name, items = cached_ui_installed },
+				{ name = tabs[3].name, items = cached_ui_sources },
+			}
+			ui_tabs[tab].selected = selected_index
 			local index, active, key, query = ui.select({
 				title = "Plugins",
-				tabs = tabs,
+				tabs = ui_tabs,
 				tab = tab,
 				filter = filter,
 				keys = { { key = " ", label = "toggle" } },
@@ -266,7 +317,8 @@ function M.create(ctx, run)
 				if not result.ok then
 					extras.show_log("Plugins catalog — failed", result)
 				end
-				initialized, filter = false, nil
+				filter = nil
+				invalidate_snapshot(true)
 			elseif item and item.action == "news" then
 				show_news()
 			elseif item and (item.action == "package" or item.action == "plugin") then
@@ -274,7 +326,7 @@ function M.create(ctx, run)
 				local p = is_plugin and item.plugin or item.pkg
 				local actions = row_actions(p, is_plugin)
 				if #actions > 0 then
-					local choice = ui.select({ title = p.name, items = actions })
+					local choice = ui.select({ title = p.name, items = ui_select_items(actions) })
 					local action = choice and actions[choice] and actions[choice].action
 					if action == "enable" or action == "disable" or action == "remove" then
 						local on = action == "enable"
@@ -289,9 +341,12 @@ function M.create(ctx, run)
 								run("clean")
 							end
 						end
-						initialized = false
+						invalidate_snapshot(true)
 					elseif action then
 						run(action, is_plugin and (action == "restore" and p.source or p.name) or p.name)
+						if action ~= "log" and action ~= "diff" then
+							invalidate_snapshot(true)
+						end
 					end
 				end
 			elseif item and item.action == "clean" then
@@ -314,10 +369,12 @@ function M.create(ctx, run)
 						)
 					then
 						run("clean")
+						invalidate_snapshot(true)
 					end
 				end
 			elseif item and item.action then
 				run(item.action)
+				invalidate_snapshot(true)
 			end
 		end
 	end

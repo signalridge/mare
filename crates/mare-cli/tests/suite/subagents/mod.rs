@@ -86,4 +86,5 @@ mod identity;
 mod lifecycle;
 mod permissions;
 mod rules_and_dialogs;
+mod tasks;
 mod transcripts;

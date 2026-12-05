@@ -663,7 +663,7 @@ mod record_guard_tests {
 
     #[test]
     fn recorded_cassette_guard_refuses_incomplete_inputs_before_replacement() {
-        // reference implementation checks record write-back.
+        // Guard rejects incomplete inputs before replacing recorded cassette files.
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("candidate.json");
         let target = dir.path().join("existing.json");

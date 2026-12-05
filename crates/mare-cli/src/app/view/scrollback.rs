@@ -6,21 +6,114 @@ use crate::app::*;
 /// meanwhile, committed in order).
 pub(in crate::app) struct HeldCommit {
     id: u64,
+    /// Leading external output lines in `lines` (not backed by `self.blocks`).
+    ext_count: usize,
     /// `self.committed` before this batch moved finished blocks into `held`.
     committed_before: usize,
-    /// `(block_idx, partial_before)` when this batch included streaming lines from `block_idx`.
-    partial_before: Option<(usize, usize)>,
+    /// `self.committed` after this batch moved finished blocks into `held`.
+    committed_after: usize,
+    /// `(block_idx, partial_before, partial_after)` when this batch included streaming lines from `block_idx`.
+    partial_slice: Option<(usize, usize, usize)>,
     pub(super) lines: Vec<Line>,
     ready: Option<Vec<Line>>,
 }
 
 impl App {
+    fn spawn_commit_before(&self, id: u64, commit: &[Line]) {
+        let texts: Vec<String> = commit.iter().map(Line::plain).collect();
+        let (h, tx) = (self.host.clone(), self.app_tx.clone());
+        tokio::task::spawn_local(async move {
+            let run = async {
+                let lua = h.lua();
+                let v = mare_shared::lua::json_to_lua(lua, &serde_json::json!({ "lines": texts })).ok()?;
+                let out = h.kernel.waterfall("ui/commit-before", v, mlua::MultiValue::new()).await;
+                let j = mare_shared::lua::lua_to_json(lua, out).ok()?;
+                let lines = j.get("lines")?.as_array()?;
+                Some(lines.iter().map(|l| l.as_str().unwrap_or_default().to_string()).collect::<Vec<_>>())
+            };
+            // a stuck listener can't hold scrollback hostage: originals after 2s
+            let lines = tokio::time::timeout(Duration::from_secs(2), run).await.ok().flatten();
+            let _ = tx.send(AppMsg::CommitReady(id, lines));
+        });
+    }
+
+    fn render_held_batch(
+        &mut self,
+        ext_lines: &[Line],
+        committed_before: usize,
+        committed_after: usize,
+        partial_slice: Option<(usize, usize, usize)>,
+    ) -> Vec<Line> {
+        let theme = self.theme();
+        let w = self.width.max(10);
+        let frame = self.anim_frame();
+        let expand_key = self.editor_action_key("toggle-expand");
+        let mut out = ext_lines.to_vec();
+        let _vp = mare_tui::image::viewport_rows(self.height.saturating_sub(1).max(1));
+        for idx in committed_before..committed_after {
+            let partial = self.blocks[idx].partial;
+            if partial == 0 && (idx > 0 || !out.is_empty()) {
+                out.push(Line::empty());
+            }
+            let lines = self.blocks[idx].render_tail(
+                w,
+                &theme,
+                frame,
+                self.expand_all,
+                self.show_reasoning,
+                self.height,
+                expand_key.as_deref(),
+            );
+            let mut tail: Vec<Line> = lines.into_iter().skip(partial).collect();
+            if partial > 0 {
+                mare_tui::image::strip_clipped_raw_images(&mut tail);
+            }
+            out.extend(tail);
+        }
+        if let Some((idx, partial_before, partial_after)) = partial_slice {
+            if partial_before == 0 && (idx > 0 || !out.is_empty()) {
+                out.push(Line::empty());
+            }
+            let lines = self.blocks[idx].render_from(w, &theme, frame, partial_before, self.show_reasoning);
+            out.extend(lines.into_iter().take(partial_after.saturating_sub(partial_before)));
+        }
+        out
+    }
+
+    /// Re-render pending `held` commits after an expand/reasoning toggle or visible block update so
+    /// neither the live area nor `CommitReady` commits stale pre-toggle output.
+    pub(in crate::app) fn refresh_held_commits(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
+        let hooked = self.host.kernel.listener_count("ui/commit-before") > 0;
+        let prev = std::mem::take(&mut self.held);
+        for mut h in prev {
+            let ext = h.lines[..h.ext_count.min(h.lines.len())].to_vec();
+            let new_lines = self.render_held_batch(&ext, h.committed_before, h.committed_after, h.partial_slice);
+            if new_lines != h.lines {
+                h.lines = new_lines;
+                if hooked {
+                    self.held_seq += 1;
+                    h.id = self.held_seq;
+                    h.ready = None;
+                    self.spawn_commit_before(h.id, &h.lines);
+                } else {
+                    h.ready = Some(h.lines.clone());
+                }
+            }
+            self.held.push_back(h);
+        }
+    }
+
     /// Commits pass `ui/commit-before` listeners (if any) before they reach scrollback.
     pub(super) fn route_commit(
         &mut self,
         commit: Vec<Line>,
+        ext_count: usize,
         committed_before: usize,
-        partial_before: Option<(usize, usize)>,
+        committed_after: usize,
+        partial_slice: Option<(usize, usize, usize)>,
     ) -> Vec<Line> {
         if !commit.is_empty() {
             let hooked = self.host.kernel.listener_count("ui/commit-before") > 0;
@@ -29,23 +122,17 @@ impl App {
                 let id = self.held_seq;
                 let ready = if hooked { None } else { Some(commit.clone()) };
                 if hooked {
-                    let texts: Vec<String> = commit.iter().map(Line::plain).collect();
-                    let (h, tx) = (self.host.clone(), self.app_tx.clone());
-                    tokio::task::spawn_local(async move {
-                        let run = async {
-                            let lua = h.lua();
-                            let v = mare_shared::lua::json_to_lua(lua, &serde_json::json!({ "lines": texts })).ok()?;
-                            let out = h.kernel.waterfall("ui/commit-before", v, mlua::MultiValue::new()).await;
-                            let j = mare_shared::lua::lua_to_json(lua, out).ok()?;
-                            let lines = j.get("lines")?.as_array()?;
-                            Some(lines.iter().map(|l| l.as_str().unwrap_or_default().to_string()).collect::<Vec<_>>())
-                        };
-                        // a stuck listener can't hold scrollback hostage: originals after 2s
-                        let lines = tokio::time::timeout(Duration::from_secs(2), run).await.ok().flatten();
-                        let _ = tx.send(AppMsg::CommitReady(id, lines));
-                    });
+                    self.spawn_commit_before(id, &commit);
                 }
-                self.held.push_back(HeldCommit { id, committed_before, partial_before, lines: commit, ready });
+                self.held.push_back(HeldCommit {
+                    id,
+                    ext_count,
+                    committed_before,
+                    committed_after,
+                    partial_slice,
+                    lines: commit,
+                    ready,
+                });
             } else {
                 self.after_commit(&commit);
                 return commit;
@@ -118,6 +205,9 @@ impl App {
     }
 
     fn rebuild_history_with_mode(&mut self, trigger: mare_tui::reflow::RebuildTrigger) {
+        // Merge any un-flushed staged replay's trigger priority before computing `preserve_scrollback`
+        // so a lower-priority debounced rebuild never downgrades a pending Force replay.
+        let trigger = self.renderer.pending_replay_trigger().map_or(trigger, |staged| staged.max(trigger));
         let force_replay = trigger == mare_tui::reflow::RebuildTrigger::Force;
         if self.transcript.is_open() {
             // Never emit CSI 3J or main-screen history while the alternate-screen overlay is active.
@@ -167,8 +257,13 @@ impl App {
             && self.blocks[self.committed].partial > 0
         {
             let idx = self.committed;
-            let held_partial =
-                self.held.iter().filter_map(|h| h.partial_before).filter(|(bi, _)| *bi == idx).map(|(_, p)| p).min();
+            let held_partial = self
+                .held
+                .iter()
+                .filter_map(|h| h.partial_slice)
+                .filter(|(bi, _, _)| *bi == idx)
+                .map(|(_, p, _)| p)
+                .min();
             let p = held_partial.map_or(self.blocks[idx].partial, |hp| hp.min(self.blocks[idx].partial));
             if p > 0 {
                 let mut r =
@@ -184,6 +279,7 @@ impl App {
         let mut total_rows = tail_partial.as_ref().map_or(0, |(idx, r)| r.len() + usize::from(*idx > 0));
         let mut chunks: Vec<(usize, Vec<Line>)> = Vec::new();
         let mut truncated = false;
+        let _vp = mare_tui::image::viewport_rows(self.height.saturating_sub(1).max(1));
         for idx in (0..replay_committed).rev() {
             if total_rows >= collect_cap {
                 if total_rows >= cap {
@@ -257,14 +353,10 @@ impl App {
                 rows.extend(r);
             }
         }
-        let bytes = if preserve_scrollback {
-            self.renderer.replay_visible_bytes(&rows)
-        } else {
-            self.renderer.replay_bytes(&rows)
-        };
+        mare_tui::image::strip_clipped_raw_images(&mut rows);
+        self.renderer.stage_replay_with_trigger(&rows, preserve_scrollback, trigger);
         self.invalidate_cpr();
         self.sync_position_known();
-        mare_tui::out::write(bytes);
         self.emit("ui/reflow", serde_json::json!({ "rows": rows.len(), "preserved": preserve_scrollback }));
     }
 }

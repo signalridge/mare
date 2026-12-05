@@ -5,13 +5,15 @@ return function(D)
 	local function owner()
 		local session = D.follow.session()
 		local info = session and session:info() or nil
+		local ident = session and session.identity and session:identity() or nil
 		return {
+			owner = ident,
 			session_id = info and info.session_id or A.session_id,
 			session_epoch = info and info.session_epoch or nil,
 		}
 	end
 	local function same_owner(a, b)
-		return a.session_id == b.session_id and a.session_epoch == b.session_epoch
+		return a.owner == b.owner and a.session_id == b.session_id and a.session_epoch == b.session_epoch
 	end
 	local function hold_write()
 		A.persist_inflight = A.persist_inflight + 1
@@ -94,8 +96,7 @@ return function(D)
 		elseif rec.kind == "run-end" then
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
-			p.session_id = record_owner and record_owner.session_id or nil
-			p.session_epoch = record_owner and record_owner.session_epoch or nil
+			p.owner = record_owner and record_owner.owner or nil
 			p.skip_quarantine = skip_q
 			ok, err_val = pcall(session.record_run_end, session, p)
 			r = err_val
@@ -104,8 +105,7 @@ return function(D)
 				entry_id = rec.id,
 				message = rec.msg,
 				durable = durable or nil,
-				session_id = record_owner and record_owner.session_id or nil,
-				session_epoch = record_owner and record_owner.session_epoch or nil,
+				owner = record_owner and record_owner.owner or nil,
 				skip_quarantine = skip_q,
 				skip_initial_model_quarantine = skip_init_q,
 			})
@@ -113,8 +113,7 @@ return function(D)
 		elseif rec.kind == "request" or rec.kind == "request-end" or rec.kind == "request-aborted" then
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
-			p.session_id = record_owner and record_owner.session_id or nil
-			p.session_epoch = record_owner and record_owner.session_epoch or nil
+			p.owner = record_owner and record_owner.owner or nil
 			p.skip_quarantine = skip_q
 			local method_name = rec.kind == "request" and "record_request"
 				or (rec.kind == "request-end" and "record_request_end" or "record_request_aborted")
@@ -123,8 +122,7 @@ return function(D)
 		else
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
-			p.session_id = record_owner and record_owner.session_id or nil
-			p.session_epoch = record_owner and record_owner.session_epoch or nil
+			p.owner = record_owner and record_owner.owner or nil
 			p.skip_quarantine = skip_q
 			ok, err_val = pcall(session.record_tool_state, session, p)
 			r = err_val
@@ -304,21 +302,50 @@ return function(D)
 		return "custom"
 	end
 
+	local function project_message(msg, opts)
+		local proj_opts = { schema = "message" }
+		if type(opts) == "table" then
+			if opts.lossy ~= nil then
+				proj_opts.lossy = opts.lossy
+			end
+			if opts.preserve_invalid ~= nil then
+				proj_opts.preserve_invalid = opts.preserve_invalid
+			end
+		end
+		local out, lossy = mare.projection.project(msg, proj_opts)
+		return out, lossy == true
+	end
+
+	local function project_content(value, opts)
+		if type(value) == "table" then
+			return (project_message(value, opts))
+		elseif type(value) == "string" then
+			return (mare.projection.project(value, opts))
+		end
+		return mare.json.array()
+	end
+
+	local function project_messages(messages, opts)
+		if not messages then
+			return nil
+		end
+		local out = mare.json.array()
+		local any_lossy = false
+		for i, msg in ipairs(messages) do
+			local proj, was_lossy = project_message(msg, opts)
+			if was_lossy then
+				any_lossy = true
+			end
+			out[i] = proj
+		end
+		return out, any_lossy
+	end
+
 	local function project_for_persist(msg)
 		if mare.projection.active() then
-			local msg_turn_id = type(msg) == "table" and msg.turn_id or nil
-			local to_project = msg
-			if msg_turn_id ~= nil then
-				to_project = table.copy(msg)
-				to_project.turn_id = nil
-			end
-			local out, lossy = mare.projection.project(to_project, { lossy = true })
+			local out, lossy = project_message(msg, { lossy = true })
 			if lossy and mare.ui and mare.ui.notify then
 				mare.ui.notify("session entry contained non-UTF-8 bytes; replaced lossily with U+FFFD", "warning")
-			end
-			if msg_turn_id ~= nil and type(out) == "table" then
-				out.turn_id = type(msg_turn_id) == "string" and (mare.projection.project(msg_turn_id, { lossy = true }))
-					or msg_turn_id
 			end
 			return out
 		end
@@ -419,6 +446,9 @@ return function(D)
 		append_with_status = append_with_status,
 		persist_message = persist_message,
 		publish_message = publish_message,
+		project_message = project_message,
+		project_messages = project_messages,
+		project_content = project_content,
 		orphans = orphans,
 	}
 end

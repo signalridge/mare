@@ -4,6 +4,10 @@
 return function(D)
 	local ctx, cfg, S, session = D.ctx, D.cfg, D.S, D.session
 
+	local function needs_hash(s)
+		return s:find("[[mare-value:", 1, true) ~= nil or (mare.projection.project(s)) ~= s
+	end
+
 	-- The host calls this before starting an automatically recorded child. The parent
 	-- header must exist so its auxiliary files remain discoverable and deletable.
 	function session.prepare_children(_, _)
@@ -32,10 +36,15 @@ return function(D)
 		assert(type(spec) == "table" and spec.run_id, "session:child needs run_id")
 		local run_id = tostring(spec.run_id)
 		assert(run_id:match("^[%w_-]+$"), "session:child run_id must be a single safe name")
-		local seq = tonumber(spec.seq) or 0
-		assert(seq >= 0 and seq <= 999999 and seq % 1 == 0, "session:child seq must be a nonnegative integer")
+		local seq_num = tonumber(spec.seq) or 0
+		assert(
+			seq_num >= 0 and seq_num <= 999999 and seq_num % 1 == 0,
+			"session:child seq must be a nonnegative integer"
+		)
+		local seq = math.floor(seq_num)
 		local label = tostring(spec.label or "agent"):gsub("[^%w%-_.]", "-")
 		local original_label = spec.label ~= nil and tostring(spec.label) or nil
+		local raw_label = original_label or "agent"
 		local meta = D.store.copy_from_tool(spec.meta)
 		local owner = { id = S.id, generation = S.generation }
 		local dir = D.child_dir()
@@ -49,26 +58,131 @@ return function(D)
 			if valid and not valid() then
 				return nil, "session writer request was cancelled or its owner changed"
 			end
-			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, run_id, seq, label)
-			local file = mare.store.open(path, { auxiliary = true })
+			local function label_digest()
+				return mare.crypto.sha256(owner.id .. "\0" .. run_id .. "\0" .. tostring(seq) .. "\0" .. raw_label)
+			end
+			local function run_digest(salt)
+				return mare.crypto.sha256(owner.id .. "\0" .. run_id .. (salt or ""))
+			end
+			local projected_run = (mare.projection.project(run_id))
+			local dir_run = needs_hash(run_id) and ("run-" .. run_digest():sub(1, 16)) or run_id
+			local file_label = (needs_hash(raw_label) or needs_hash(label)) and ("lbl-" .. label_digest():sub(1, 16))
+				or label
+			local basename = ("%03d-%s.jsonl"):format(seq, file_label)
+			local function rel_path()
+				return ("agents/%s/%s"):format(dir_run, basename)
+			end
+			if needs_hash(basename) or needs_hash(dir_run .. "/" .. basename) or needs_hash(rel_path()) then
+				file_label = "lbl-" .. label_digest():sub(1, 16)
+				basename = ("%03d-%s.jsonl"):format(seq, file_label)
+				if needs_hash(basename) then
+					basename = "c-" .. label_digest():sub(1, 20) .. ".jsonl"
+				end
+				if needs_hash(rel_path()) and dir_run == run_id then
+					dir_run = "run-" .. run_digest():sub(1, 16)
+				end
+				if needs_hash(rel_path()) then
+					basename = "c-" .. label_digest():sub(1, 20) .. ".jsonl"
+					if needs_hash(dir_run) or needs_hash("agents/" .. dir_run) or needs_hash(rel_path()) then
+						dir_run = "r-" .. run_digest("\0dir"):sub(1, 16)
+					end
+					if needs_hash(rel_path()) then
+						basename = label_digest():sub(1, 24) .. ".jsonl"
+					end
+				end
+			end
+			local rel = rel_path()
+			if needs_hash(rel) then
+				error("PROJECTION_INVALID: child transcript path overlaps registered value", 0)
+			end
+			local projected_cwd = (mare.projection.project(mare.cwd))
+			local projected_label = original_label ~= nil and (mare.projection.project(original_label)) or nil
+			local path = ("%s/%s"):format(dir, rel)
+			local open_fn = coroutine.isyieldable() and mare.store.open_async or mare.store.open
+			local ok_open, file = pcall(open_fn, path, { auxiliary = true, create_new = true })
+			if not ok_open then
+				local msg = tostring(file)
+				if msg:lower():find("already exists", 1, true) then
+					require("mare_lib").fail(
+						"session.already_exists",
+						("sub-session transcript already exists: %s"):format(path)
+					)
+				end
+				error(file, 0)
+			end
+			local load_helpers = require("session.load_helpers")
+			local function cleanup_failed_child()
+				local has_discard = type(file.discard_async) == "function" or type(file.discard) == "function"
+				local close_fn = has_discard and load_helpers.session_io_fn(file, file.discard_async, file.discard)
+					or load_helpers.session_io_fn(file, file.close_async, file.close)
+				if has_discard then
+					local ok_discard, removed = pcall(close_fn, file, { remove_if_empty = true })
+					if not ok_discard or removed == false then
+						return
+					end
+				else
+					pcall(close_fn, file)
+				end
+				local st = mare.fs.stat(path)
+				if
+					st
+					and st.size > 0
+					and coroutine.isyieldable()
+					and mare.store
+					and type(mare.store.delete) == "function"
+				then
+					pcall(mare.store.delete, path)
+				end
+				local run_dir = ("%s/agents/%s"):format(dir, dir_run)
+				if mare.fs.stat(run_dir) ~= nil then
+					if coroutine.isyieldable() and mare.fs and type(mare.fs.remove) == "function" then
+						pcall(mare.fs.remove, run_dir)
+					else
+						pcall(os.remove, run_dir)
+					end
+				end
+			end
 			local id = mare.crypto.uuid()
-			local _, header_lossy = file:append({
+			local lib = require("mare_lib")
+			local header_entry = {
 				type = "session",
 				version = mare.store.format_version,
 				session_id = id,
-				cwd = mare.cwd,
-				created_at_ms = require("mare_lib").to_epoch_ms(mare.task.now()),
+				cwd = projected_cwd,
+				created_at_ms = lib.to_epoch_ms(mare.task.now()),
 				parent_session_id = owner.id,
-				run_id = run_id,
-				label = original_label,
+				run_id = projected_run,
+				label = projected_label,
 				meta = meta,
-			}, { sync = true })
-			D.store.warn_lossy_utf8(header_lossy)
-			local lib = require("mare_lib")
-			file:append(
-				{ type = "state", state = "running", created_at_ms = lib.to_epoch_ms(mare.task.now()) },
-				{ sync = true }
-			)
+			}
+			local running_entry =
+				{ type = "state", state = "running", created_at_ms = lib.to_epoch_ms(mare.task.now()) }
+			local ok_write, write_res, write_extra = pcall(function()
+				if
+					load_helpers.is_userdata(file)
+					and type(file.append_batch_async) == "function"
+					and coroutine.isyieldable()
+				then
+					return file:append_batch_async({ header_entry, running_entry }, { sync = true })
+				elseif load_helpers.is_userdata(file) and type(file.append_batch) == "function" then
+					return file:append_batch({ header_entry, running_entry }, { sync = true })
+				end
+				local ok1, lossy = file:append(header_entry, { sync = true })
+				if ok1 == false then
+					return false, lossy
+				end
+				local ok2, err2 = file:append(running_entry, { sync = true })
+				if ok2 == false then
+					return false, err2
+				end
+				return true, lossy
+			end)
+			if not ok_write or write_res == false then
+				local err_obj = not ok_write and write_res or (write_extra or "failed to write child transcript header")
+				cleanup_failed_child()
+				error(err_obj, 0)
+			end
+			D.store.warn_lossy_utf8(write_extra)
 			local last
 			local seen = {}
 			local h = { path = path, session_id = id }
@@ -82,6 +196,9 @@ return function(D)
 							"child entry id must be a nonempty string"
 						)
 						assert(not seen[entry.entry_id], "duplicate child entry id: " .. entry.entry_id)
+						if needs_hash(entry.entry_id) then
+							error("PROJECTION_INVALID: sensitive or reserved child transcript entry_id", 0)
+						end
 					else
 						local eid
 						repeat
@@ -91,7 +208,16 @@ return function(D)
 					end
 					entry.parent_entry_id = entry.parent_entry_id == nil and last or entry.parent_entry_id
 					entry.created_at_ms = entry.created_at_ms or lib.to_epoch_ms(mare.task.now())
-					local _, lossy = file:append(entry, { sync = sync })
+					local _, lossy
+					if
+						require("session.load_helpers").is_userdata(file)
+						and type(file.append_batch_async) == "function"
+						and coroutine.isyieldable()
+					then
+						_, lossy = file:append_batch_async({ entry }, { sync = sync })
+					else
+						_, lossy = file:append(entry, { sync = sync })
+					end
 					D.store.warn_lossy_utf8(lossy)
 					seen[entry.entry_id] = true
 					last = entry.entry_id
@@ -119,13 +245,23 @@ return function(D)
 					local f = file
 					file = nil
 					if f then
-						pcall(
-							f.append,
-							f,
-							{ type = "state", state = "closed", created_at_ms = lib.to_epoch_ms(mare.task.now()) },
-							{ sync = true }
-						)
-						pcall(f.close, f)
+						local entry = {
+							type = "state",
+							state = "closed",
+							created_at_ms = lib.to_epoch_ms(mare.task.now()),
+						}
+						if require("session.load_helpers").is_userdata(f) and coroutine.isyieldable() then
+							if type(f.append_batch_async) == "function" then
+								pcall(f.append_batch_async, f, { entry }, { sync = true })
+							else
+								pcall(f.append, f, entry, { sync = true })
+							end
+							local close_fn = type(f.close_async) == "function" and f.close_async or f.close
+							pcall(close_fn, f)
+						else
+							pcall(f.append, f, entry, { sync = true })
+							pcall(f.close, f)
+						end
 					end
 				end)
 			end
@@ -175,17 +311,42 @@ return function(D)
 		return handle
 	end
 
+	local function read_child_header(path)
+		if mare.store and type(mare.store.read_header) == "function" then
+			local ok, hdr = pcall(mare.store.read_header, path)
+			if ok and type(hdr) == "table" then
+				return true, hdr
+			end
+		end
+		return false, nil
+	end
+
 	--- children(run_id?) -> { {path, run_id, name} } sub-session files (newest run first)
 	function session.children(_, _, run_id)
 		local out = {}
 		local root = D.child_dir() .. "/agents"
-		local runs = run_id and { { name = run_id, kind = "dir" } } or mare.fs.list(root)
+		local runs = mare.fs.list(root)
 		for _, r in ipairs(runs or {}) do
 			if r.kind == "dir" then
 				for _, f in ipairs(mare.fs.list(root .. "/" .. r.name) or {}) do
-					if f.name:match("%.jsonl$") then
-						out[#out + 1] =
-							{ path = root .. "/" .. r.name .. "/" .. f.name, run_id = r.name, name = f.name }
+					if f.name:match("%.jsonl$") or f.name:match("%.jsonl%.gz$") then
+						local path = root .. "/" .. r.name .. "/" .. f.name
+						local ok_header, header = read_child_header(path)
+						if ok_header and type(header) == "table" then
+							local effective_run_id
+							if header.run_id == nil then
+								effective_run_id = r.name
+							elseif type(header.run_id) == "string" and header.run_id ~= "" then
+								effective_run_id = header.run_id
+							end
+							if effective_run_id and (not run_id or effective_run_id == run_id) then
+								out[#out + 1] = {
+									path = path,
+									run_id = effective_run_id,
+									name = f.name,
+								}
+							end
+						end
 					end
 				end
 			end
@@ -196,63 +357,9 @@ return function(D)
 		return out
 	end
 
-	-- render a session file's entries as one node (messages, tool calls with their results)
+	-- render a session file's entries using the shared transcript projector
 	local function transcript_node(entries)
-		local items, results = {}, {}
-		for _, e in ipairs(entries) do
-			local m = e.type == "message" and e.message
-			if m and m.role == "tool_result" then
-				results[m.tool_call_id or ""] = m
-			end
-		end
-		local function text_of(content)
-			if type(content) == "string" then
-				return content
-			end
-			local parts = {}
-			for _, b in ipairs(content or {}) do
-				if b.type == "text" then
-					parts[#parts + 1] = b.text
-				end
-			end
-			return table.concat(parts, "\n")
-		end
-		for _, e in ipairs(entries) do
-			local m = e.type == "message" and e.message
-			if m and m.role == "user" then
-				items[#items + 1] = ui.UserMessage:render(text_of(m.content))
-				items[#items + 1] = ui.Gap(1)
-			elseif m and m.role == "assistant" then
-				local t = text_of(m.content)
-				if t ~= "" then
-					items[#items + 1] = ui.Markdown(t)
-					items[#items + 1] = ui.Gap(1)
-				end
-				for _, b in ipairs(m.content or {}) do
-					if b.type == "tool_call" then
-						local arg = ""
-						for _, v in pairs(b.arguments or {}) do
-							if type(v) == "string" then
-								arg = v:gsub("\n.*", "…")
-								break
-							end
-						end
-						local r = results[b.id or ""]
-						local state = r == nil and "running" or (r.is_error and "error" or "ok")
-						items[#items + 1] = ui.ToolCall:header(b.name .. (arg ~= "" and (" " .. arg) or ""), state)
-						if r then
-							items[#items + 1] = ui.ToolCall:body(ui.Clip(ui.Paragraph(text_of(r.content)), 6, true))
-						end
-					end
-				end
-			elseif e.type == "compaction" then
-				items[#items + 1] = ui.Notice:render("(earlier conversation compacted)", "info")
-			end
-		end
-		if #items == 0 then
-			items[1] = ui.Line({ ui.Span("(empty)"):hl("MareDim") })
-		end
-		return ui.Lines(items)
+		return require("mare_lib.transcript_projector").project_entries(entries, { expanded = true })
 	end
 
 	local transcript_gen = 0
@@ -273,8 +380,9 @@ return function(D)
 	--- load_transcript(path, title?, opts?): show any session file — including one still being
 	--- written (a running sub-agent) — in the full-screen transcript view, refreshed while open;
 	--- `opts.keys` go to `ui.transcript` (the view's own keys in its header)
+	---@param opts? {keys?: {action: string|string[], label: string}[]}
 	function session.load_transcript(_, _, path, title, opts)
-		title = title or (path:match("([^/]+)%.jsonl$") or path)
+		title = title or (path:match("([^/]+)%.jsonl%.gz$") or path:match("([^/]+)%.jsonl$") or path)
 		cancel_transcript_poller()
 		local gen = transcript_gen
 		local cancel = mare.task.token()

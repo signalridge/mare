@@ -2,14 +2,17 @@
 use super::*;
 
 impl Pty {
-    fn accept_chunk(&self, lua: &Lua, chunk: Option<Vec<u8>>) -> mlua::Result<Option<Vec<u8>>> {
+    pub(super) fn accept_chunk(&self, lua: &Lua, chunk: Option<Vec<u8>>) -> mlua::Result<Option<Vec<u8>>> {
         if let Some(bytes) = &chunk
             && self.view_enabled
         {
             let replies = self.view.lock().unwrap().feed(bytes);
-            for reply in replies {
-                self.lease.check(lua)?;
-                self.write(&reply)?;
+            if !replies.is_empty() && self.lease.check(lua).is_ok() {
+                for reply in replies {
+                    if self.write(&reply).is_err() {
+                        break;
+                    }
+                }
             }
         }
         Ok(chunk)
@@ -23,7 +26,7 @@ impl Pty {
 }
 
 pub(super) fn methods<M: UserDataMethods<Pty>>(m: &mut M) {
-    m.add_method("view", |lua, this, opts: Option<Table>| {
+    reg::sync_method(m, "mare.Pty", "view", |lua, this, opts: Option<Table>| {
         this.lease.check(lua)?;
         if !this.view_enabled {
             return Err(rt_err("PTY_VIEW_DISABLED: spawn with emulate=true"));
@@ -37,7 +40,7 @@ pub(super) fn methods<M: UserDataMethods<Pty>>(m: &mut M) {
             opts.as_ref().map(|o| o.get::<Option<bool>>("screen")).transpose()?.flatten().unwrap_or(true);
         this.view.lock().unwrap().snapshot(lua, max_bytes, include_screen)
     });
-    m.add_method("page", |lua, this, opts: Table| {
+    reg::sync_method(m, "mare.Pty", "page", |lua, this, opts: Table| {
         this.lease.check(lua)?;
         if !this.view_enabled {
             return Err(rt_err("PTY_VIEW_DISABLED: spawn with emulate=true"));
@@ -51,10 +54,10 @@ pub(super) fn methods<M: UserDataMethods<Pty>>(m: &mut M) {
         this.view.lock().unwrap().page(lua, offset, count, max_bytes)
     });
     // Raw bytes are retained for terminal emulators; never display them as trusted UI text.
-    m.add_async_method("read", |lua, this, ()| async move {
+    reg::async_method(m, "mare.Pty", "read", |lua, this, ()| async move {
         this.next(&lua).await?.map(|b| lua.create_string(b)).transpose()
     });
-    m.add_async_method("read_text", |lua, this, ()| async move {
+    reg::async_method(m, "mare.Pty", "read_text", |lua, this, ()| async move {
         loop {
             let gen_before = this.view.lock().unwrap().prompt_generation();
             let next = this.next(&lua).await?;

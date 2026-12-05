@@ -35,8 +35,10 @@ return {
 		local lib = require("mare_lib")
 		-- the optional session and mcp services, read on each call
 		local svc = lib.followers(ctx, { "session", "mcp" })
+		---@alias cells.RunOptions { cell_id?: string, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token, wait_cancel?: (fun(): mare.Token)|mare.Token, timeout_ms?: integer|boolean, state_owner?: string, output_channel?: { close: fun() }, [any]: any }
 		local active = {}
 		local executions = {}
+		---@type table<string, cells.RunOptions>
 		local execution_options = {}
 		local owners = {}
 		local cells
@@ -86,6 +88,7 @@ return {
 			end
 			return result
 		end
+		---@param options? cells.RunOptions
 		local function execute(code, options, tctx)
 			local runtime_options = execution_options[tctx.tool_call_id] or options or {}
 			local owner = runtime_options.owner
@@ -121,6 +124,7 @@ return {
 			args.on_notify = runtime_options.on_notify
 			args.on_yield = runtime_options.on_yield
 			if not args.on_notify then
+				---@type {close: fun()}?
 				local channel = runtime_options.output_channel or options.output_channel
 				if not channel and lib.callable(ctx.tools.output_channel) then
 					channel = ctx.tools:output_channel()
@@ -129,6 +133,7 @@ return {
 					if not channel then
 						error("notify has no active output channel", 0)
 					end
+					---@cast channel {close: fun()}
 					local receipt = ctx.tools:send_output(channel, mare.json.array({ block }), { cancel = token })
 					if receipt.status ~= "accepted" then
 						error("notify rejected: " .. tostring(receipt.error), 0)
@@ -201,6 +206,7 @@ return {
 			end
 			return id, owner
 		end
+		---@param options? cells.RunOptions
 		local function run(_, caller, code, options)
 			options = table.copy(options or {})
 			local caller_id, owner = owned(caller)
@@ -230,7 +236,8 @@ return {
 					execution_options["sandbox/" .. key] = nil
 				end,
 			})
-			local sess_owner = session_info()
+			local sess_owner = svc.session and svc.session.identity and svc.session:identity() or nil
+			---@type {id: string, name: string, arguments: table}
 			local call = {
 				id = "sandbox/" .. key,
 				name = "_sandbox_script",
@@ -257,8 +264,7 @@ return {
 					state = phase,
 					side_effect = info.side_effect,
 					idempotent = info.idempotent,
-					session_id = sess_owner.session_id,
-					session_epoch = sess_owner.session_epoch,
+					owner = sess_owner,
 					durable = true,
 					cancel = token,
 				})
@@ -341,6 +347,7 @@ return {
 			return {}
 		end
 		lib.service(ctx, "cells", {
+			---@param options? table
 			start = function(_, caller, code, options)
 				local caller_id, owner = owned(caller)
 				ensure_not_resetting(owner)
@@ -369,9 +376,11 @@ return {
 				end
 				return cells.start(code, options, caller)
 			end,
+			---@param options? { terminate?: boolean, yield_time_ms?: integer, max_output_tokens?: integer, cancel?: (fun(): mare.Token)|mare.Token }
 			wait = function(_, caller, cell_id, options)
 				return cells.wait(cell_id, options, lib.caller_id(caller) or lib.caller_id(ctx))
 			end,
+			---@param opts? {cursor?: string, limit?: integer}
 			list = function(_, caller, opts)
 				return lib.paginate(cells.list(lib.caller_id(caller) or lib.caller_id(ctx)), opts)
 			end,
@@ -390,6 +399,7 @@ return {
 				end
 				return { running = count, stored_keys = keys, retains_state = pool.retained, store_durable = false }
 			end,
+			---@param opts? {cursor?: string, limit?: integer}
 			list_tools = function(_, _, opts)
 				return lib.paginate(catalog(), opts)
 			end,

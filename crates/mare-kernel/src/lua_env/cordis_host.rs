@@ -78,8 +78,7 @@ impl Scope {
         let scope_id = Kernel::from_weak(&self.kernel).map_or(0, |k| k.resource_scope());
         let call = exec_ctx::scoped_call(lua, self.exec.clone(), f, MultiValue::new())?;
         let scope = self.clone();
-        // Inherit the spawning transaction; inside it restore the registrant's exec context and owner.
-        let task = mare_shared::txn_scope::spawn_local(async move {
+        let slot: SpawnSlot = std::rc::Rc::new(std::cell::RefCell::new(Some(Box::pin(async move {
             let (r, busy) = timed(mare_shared::image_resource::in_scope(
                 scope_id,
                 crate::plugins::prims::in_owner(scope.owner, call),
@@ -90,20 +89,61 @@ impl Scope {
                 // the library wraps user callbacks itself; an error here is the library's own
                 tracing::warn!("cordis host task failed: {e}");
             }
-        });
-        Ok(TaskHandle(task.abort_handle()))
+        }))));
+        // Inherit the spawning transaction; inside it restore the registrant's exec context and owner.
+        let task = mare_shared::txn_scope::spawn_local(SpawnedTaskFuture(slot.clone()));
+        Ok(TaskHandle { abort: task.abort_handle(), slot })
+    }
+}
+
+type SpawnSlot = std::rc::Rc<std::cell::RefCell<Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>>>;
+
+fn take_slot(slot: &SpawnSlot) {
+    if let Ok(mut guard) = slot.try_borrow_mut() {
+        let fut = guard.take();
+        drop(guard);
+        drop(fut);
+    }
+}
+
+struct SpawnedTaskFuture(SpawnSlot);
+
+impl std::future::Future for SpawnedTaskFuture {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let mut guard = self.0.borrow_mut();
+        let Some(fut) = guard.as_mut() else {
+            return std::task::Poll::Ready(());
+        };
+        let res = fut.as_mut().poll(cx);
+        if res.is_ready() {
+            *guard = None;
+        }
+        res
+    }
+}
+
+impl Drop for SpawnedTaskFuture {
+    fn drop(&mut self) {
+        take_slot(&self.0);
     }
 }
 
 /// The handle of a scope task. `cancel` aborts it where it is suspended
-/// (a fiber disposed while its component is still applying, e.g. a cancelled reload).
-pub(crate) struct TaskHandle(tokio::task::AbortHandle);
+/// (a fiber disposed while its component is still applying, e.g. a cancelled reload)
+/// and drops its Lua coroutine synchronously so `<close>` guards run before `cancel` returns.
+pub(crate) struct TaskHandle {
+    abort: tokio::task::AbortHandle,
+    slot: SpawnSlot,
+}
 
 impl UserData for TaskHandle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("cancel", |_, this, ()| {
-            if tokio::task::try_id() != Some(this.0.id()) {
-                this.0.abort();
+        mare_shared::lua::reg::internal_method(m, "cancel", |_, this, ()| {
+            if tokio::task::try_id() != Some(this.abort.id()) {
+                this.abort.abort();
+                take_slot(&this.slot);
             }
             Ok(())
         });
@@ -112,13 +152,13 @@ impl UserData for TaskHandle {
 
 impl UserData for Scope {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("is_current", |lua, this, ()| Ok(this.is_current(lua)));
-        m.add_method("is_root", |_, this, ()| Ok(this.is_root()));
-        m.add_async_method("run", |lua, this, (f, args): (Function, MultiValue)| {
+        mare_shared::lua::reg::internal_method(m, "is_current", |lua, this, ()| Ok(this.is_current(lua)));
+        mare_shared::lua::reg::internal_method(m, "is_root", |_, this, ()| Ok(this.is_root()));
+        mare_shared::lua::reg::internal_async_method(m, "run", |lua, this, (f, args): (Function, MultiValue)| {
             let scope = this.clone();
             async move { scope.run(lua, f, args).await }
         });
-        m.add_method("spawn", |lua, this, f: Function| this.spawn(lua, f, "cordis.spawn"));
+        mare_shared::lua::reg::internal_method(m, "spawn", |lua, this, f: Function| this.spawn(lua, f, "cordis.spawn"));
     }
 }
 
@@ -127,7 +167,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let t = lua.create_table()?;
     t.set(
         "coded_error",
-        lua.create_function(|lua, (code, message): (String, String)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, |lua, (code, message): (String, String)| {
             mare_shared::lua_error::error_value(lua, &code, &message, mlua::Value::Nil)
         })?,
     )?;
@@ -139,7 +179,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let root_scope: std::cell::RefCell<Option<mlua::AnyUserData>> = std::cell::RefCell::new(None);
     t.set(
         "capture",
-        lua.create_function(move |lua, ()| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, ()| {
             let scope = Scope::capture(lua, k.clone());
             if !scope.is_root() {
                 return Ok(mlua::Value::UserData(lua.create_userdata(scope)?));
@@ -158,7 +198,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     t.set("profile_record", crate::plugins::rows::profile_prim(lua)?)?;
     t.set(
         "after_builtins",
-        lua.create_function(|lua, ()| {
+        mare_shared::lua::reg::internal_sync_fn(lua, |lua, ()| {
             if let Ok(cb) = lua.named_registry_value::<mlua::Function>("mare.after_builtins_started") {
                 let _ = cb.call::<()>(());
             }
@@ -181,28 +221,31 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
         "mark_active",
         // and the `cfg` the plugin's fiber received, which runtime config writes update in
         // place (Kernel::plugin_cfg, CFG's `mare._plugin_running`), as the old path's apply did
-        lua.create_function(move |_, (name, owner, cfg): (String, Option<u64>, Option<mlua::Table>)| {
-            if let Some(kernel) = Kernel::from_weak(&k) {
-                let mut st = kernel.st();
-                match (owner, cfg) {
-                    (Some(_), Some(cfg)) => {
-                        st.cfgs.insert(name.clone(), cfg);
-                        drop(st);
-                        kernel.record_row_dep_prints(&name);
-                    }
-                    (Some(_), None) => {
-                        drop(st);
-                        kernel.record_row_dep_prints(&name);
-                    }
-                    (None, _) => {
-                        st.cfgs.remove(&name);
-                        drop(st);
-                        kernel.mark_module_inactive(&name);
+        mare_shared::lua::reg::internal_sync_fn(
+            lua,
+            move |_, (name, owner, cfg): (String, Option<u64>, Option<mlua::Table>)| {
+                if let Some(kernel) = Kernel::from_weak(&k) {
+                    let mut st = kernel.st();
+                    match (owner, cfg) {
+                        (Some(_), Some(cfg)) => {
+                            st.cfgs.insert(name.clone(), cfg);
+                            drop(st);
+                            kernel.record_row_dep_prints(&name);
+                        }
+                        (Some(_), None) => {
+                            drop(st);
+                            kernel.record_row_dep_prints(&name);
+                        }
+                        (None, _) => {
+                            st.cfgs.remove(&name);
+                            drop(st);
+                            kernel.mark_module_inactive(&name);
+                        }
                     }
                 }
-            }
-            Ok(())
-        })?,
+                Ok(())
+            },
+        )?,
     )?;
     t.set(mare_shared::KERNEL_SERVICE_NAME, kernel_prims(lua, kernel.clone())?)?;
     // a plugin's modules leave `package.loaded` when its fiber unloads (the old path's
@@ -210,7 +253,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let k = kernel.clone();
     t.set(
         "unload_modules",
-        lua.create_function(move |_, name: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
             if let Some(kernel) = Kernel::from_weak(&k) {
                 kernel.unload_modules(&name);
             }
@@ -220,14 +263,14 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let k = kernel.clone();
     t.set(
         "module_dependents",
-        lua.create_function(move |_, name: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
             Ok(Kernel::from_weak(&k).map(|kernel| kernel.module_dependents(&name)).unwrap_or_default())
         })?,
     )?;
     let k = kernel.clone();
     t.set(
         "sync_core_modules",
-        lua.create_function(move |_, ()| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
             if let Some(kernel) = Kernel::from_weak(&k) {
                 kernel.sync_core_modules();
             }
@@ -238,7 +281,7 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let k = kernel.clone();
     t.set(
         "handler_failed",
-        lua.create_function(move |_, (plugin, what, err): (String, String, String)| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, (plugin, what, err): (String, String, String)| {
             if let Some(kernel) = Kernel::from_weak(&k) {
                 kernel.handler_failed(&plugin, &what, None, &err);
             }
@@ -251,9 +294,16 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let in_root = root.clone();
     t.set(
         "run_root",
-        lua.create_async_function(move |lua, (f, args): (Function, MultiValue)| in_root.clone().run(lua, f, args))?,
+        mare_shared::lua::reg::internal_async_fn(lua, move |lua, (f, args): (Function, MultiValue)| {
+            in_root.clone().run(lua, f, args)
+        })?,
     )?;
-    t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task").map(|_| ()))?)?;
+    t.set(
+        "spawn_root",
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, f: Function| {
+            root.spawn(lua, f, "cordis.task").map(|_| ())
+        })?,
+    )?;
     Ok(t)
 }
 
@@ -266,7 +316,7 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
     // caller itself
     t.set(
         "reload",
-        lua.create_async_function(move |_, name: Option<String>| {
+        mare_shared::lua::reg::internal_async_fn(lua, move |_, name: Option<String>| {
             let k = k.clone();
             async move {
                 let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
@@ -293,7 +343,7 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
     // definitions alone, no tree read (the tools registry asks once per registration)
     t.set(
         "plugin_row",
-        lua.create_function(move |_, name: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
             Ok(Kernel::from_weak(&k_row)
                 .and_then(|k| k.st().defs.iter().position(|d| d.name == name))
                 .map_or(0, |i| i + 1))
@@ -302,7 +352,7 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
     // plugins() -> { {name, origin, active, overrides?}, ... } in definition order
     t.set(
         mare_shared::PLUGINS_KEY,
-        lua.create_function(move |lua, ()| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, ()| {
             let t = lua.create_table()?;
             let Some(k) = Kernel::from_weak(&k) else { return Ok(t) };
             let overrides = k.plugin_overrides();
@@ -322,13 +372,15 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
     let k = kernel.clone();
     t.set(
         "problems",
-        lua.create_function(move |_, ()| Ok(Kernel::from_weak(&k).map(|k| k.problems()).unwrap_or_default()))?,
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
+            Ok(Kernel::from_weak(&k).map(|k| k.problems()).unwrap_or_default())
+        })?,
     )?;
     // the plugins stuck loading, unloading or waiting past `stall_ms` (plugins/stalls.rs)
     let k = kernel.clone();
     t.set(
         "stalled",
-        lua.create_function(move |lua, ()| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |lua, ()| {
             let out = lua.create_table()?;
             for (i, s) in Kernel::from_weak(&k).map(|k| k.stalled()).unwrap_or_default().into_iter().enumerate() {
                 let row = lua.create_table()?;
@@ -346,7 +398,7 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
     let k = kernel.clone();
     t.set(
         "session_epoch",
-        lua.create_function(move |_, ()| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
             Ok(Kernel::from_weak(&k).map(|k| k.event_log().session_identity().1).unwrap_or_default())
         })?,
     )?;
@@ -354,7 +406,7 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
     // origin(name) -> "builtin" | "user" | ... | nil
     t.set(
         "origin",
-        lua.create_function(move |_, name: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
             Ok(Kernel::from_weak(&k).and_then(|k| k.def(&name)).map(|d| d.source.origin.as_str().to_string()))
         })?,
     )?;
@@ -362,6 +414,12 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
 }
 
 impl Kernel {
+    /// Expose the kernel owner primitive table for runtime parity & suspension tests.
+    #[doc(hidden)]
+    pub fn owners_table_for_parity(&self) -> mlua::Result<Table> {
+        crate::plugins::prims::owner_table(self.lua(), &self.weak())
+    }
+
     /// Boot the cordis host (`lua/mare_kernel/boot.lua`) once per VM and return what it built:
     /// `{ cordis, host, root }`. Runs at kernel start.
     pub fn cordis_boot(&self) -> mlua::Result<Table> {
@@ -397,7 +455,7 @@ impl Kernel {
         let tk_reg = test_kernel.weak();
         helpers.set(
             "register_def",
-            lua.create_function(move |_, table: Table| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |_, table: Table| {
                 let k = Self::from_weak(&tk_reg).ok_or_else(|| mlua::Error::runtime("test host is disposed"))?;
                 k.register_test_def_table(table)
             })?,
@@ -405,7 +463,7 @@ impl Kernel {
         let tk_lookup = test_kernel.weak();
         helpers.set(
             "def_table",
-            lua.create_function(move |_, name: String| {
+            mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
                 let Some(k) = Self::from_weak(&tk_lookup) else { return Ok(Value::Nil) };
                 Ok(k.def(&name).map(|d| Value::Table(d.table)).unwrap_or(Value::Nil))
             })?,
@@ -434,14 +492,13 @@ mod tests {
     use std::task::{Context, Waker};
 
     fn nested_pending(lua: &Lua) -> Function {
-        let close = lua
-            .create_function(|lua, ()| {
-                let ctx = exec_ctx::current(lua);
-                lua.globals().set("CLOSED_TOOL", ctx.and_then(|ctx| ctx.get::<String>("tool").ok()))?;
-                lua.globals().set("CLOSED_OWNER", crate::plugins::prims::current_owner())?;
-                lua.globals().set("CLOSED", true)
-            })
-            .unwrap();
+        let close = mare_shared::lua::reg::test_sync_fn(lua, |lua, ()| {
+            let ctx = exec_ctx::current(lua);
+            lua.globals().set("CLOSED_TOOL", ctx.and_then(|ctx| ctx.get::<String>("tool").ok()))?;
+            lua.globals().set("CLOSED_OWNER", crate::plugins::prims::current_owner())?;
+            lua.globals().set("CLOSED", true)
+        })
+        .unwrap();
         mare_shared::lua::test_support::nested_pending(lua, close)
     }
 
@@ -480,10 +537,27 @@ mod tests {
                 tokio::task::yield_now().await;
                 assert!(lua.globals().get::<bool>("STARTED").unwrap());
                 assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
-                task.0.abort();
-                while !task.0.is_finished() {
+                task.abort.abort();
+                while !task.abort.is_finished() {
                     tokio::task::yield_now().await;
                 }
+                assert_closed(&lua);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_task_handle_closes_nested_scope_synchronously() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let f = nested_pending(&lua);
+                let task = captured_scope(&lua).spawn(&lua, f, "cordis.test").unwrap();
+                tokio::task::yield_now().await;
+                assert!(lua.globals().get::<bool>("STARTED").unwrap());
+                assert!(!lua.globals().get::<bool>("CLOSED").unwrap());
+                let ud = lua.create_userdata(task).unwrap();
+                mlua::ObjectLike::call_method::<()>(&ud, "cancel", ()).unwrap();
                 assert_closed(&lua);
             })
             .await;
@@ -493,13 +567,12 @@ mod tests {
 
     fn lua_with_probe(seen: ProbeLog) -> Lua {
         let lua = Lua::new();
-        let probe = lua
-            .create_function(move |lua, ()| {
-                // (active plugin owner, inside a tool execution context?)
-                seen.borrow_mut().push((crate::plugins::prims::current_owner(), exec_ctx::current(lua).is_some()));
-                Ok(())
-            })
-            .unwrap();
+        let probe = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, ()| {
+            // (active plugin owner, inside a tool execution context?)
+            seen.borrow_mut().push((crate::plugins::prims::current_owner(), exec_ctx::current(lua).is_some()));
+            Ok(())
+        })
+        .unwrap();
         lua.globals().set("probe", probe).unwrap();
         lua.globals().set("prims", prims(&lua, std::sync::Weak::new()).unwrap()).unwrap();
         lua
@@ -630,29 +703,27 @@ mod tests {
                 let seen_owner_probe = seen_owner.clone();
                 let seen_txn_probe = seen_txn.clone();
                 let done_probe = done_tx.clone();
-                let probe = lua
-                    .create_function(move |lua, ()| {
-                        let same_exec = exec_ctx::current(lua).and_then(|t| t.get::<String>("tag").ok()).as_deref()
-                            == Some("registrant");
-                        seen_exec_probe.set(same_exec);
-                        *seen_owner_probe.borrow_mut() = crate::plugins::prims::current_owner();
-                        seen_txn_probe.set(mare_shared::txn_scope::current());
-                        if let Some(tx) = done_probe.borrow_mut().take() {
-                            let _ = tx.send(());
-                        }
-                        Ok(())
-                    })
-                    .unwrap();
+                let probe = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, ()| {
+                    let same_exec = exec_ctx::current(lua).and_then(|t| t.get::<String>("tag").ok()).as_deref()
+                        == Some("registrant");
+                    seen_exec_probe.set(same_exec);
+                    *seen_owner_probe.borrow_mut() = crate::plugins::prims::current_owner();
+                    seen_txn_probe.set(mare_shared::txn_scope::current());
+                    if let Some(tx) = done_probe.borrow_mut().take() {
+                        let _ = tx.send(());
+                    }
+                    Ok(())
+                })
+                .unwrap();
                 lua.globals().set("probe", probe).unwrap();
 
                 let scope_slot = Rc::new(std::cell::RefCell::new(None::<Scope>));
                 let scope_capture = scope_slot.clone();
-                let cap_fn = lua
-                    .create_function(move |lua, ()| {
-                        *scope_capture.borrow_mut() = Some(Scope::capture(lua, std::sync::Weak::new()));
-                        Ok(())
-                    })
-                    .unwrap();
+                let cap_fn = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, ()| {
+                    *scope_capture.borrow_mut() = Some(Scope::capture(lua, std::sync::Weak::new()));
+                    Ok(())
+                })
+                .unwrap();
                 crate::plugins::prims::in_owner(Some(101), exec_ctx::run_in(&lua, reg_ctx, cap_fn, MultiValue::new()))
                     .await
                     .unwrap();
@@ -661,12 +732,11 @@ mod tests {
                 let spawn_fn: Function = lua.load("return function() probe() end").eval().unwrap();
                 let caller_ctx = lua.create_table().unwrap();
                 caller_ctx.set("tag", "caller").unwrap();
-                let trigger = lua
-                    .create_function(move |lua, ()| {
-                        let _handle = captured.spawn(lua, spawn_fn.clone(), "cordis.test")?;
-                        Ok(())
-                    })
-                    .unwrap();
+                let trigger = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, ()| {
+                    let _handle = captured.spawn(lua, spawn_fn.clone(), "cordis.test")?;
+                    Ok(())
+                })
+                .unwrap();
 
                 mare_shared::txn_scope::scope(42, async {
                     crate::plugins::prims::in_owner(

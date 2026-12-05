@@ -47,9 +47,16 @@ return function(D)
 				if ctx_win and ctx_win < 2048 then
 					ctx_win = nil
 				end
+				local mods = type(m.modalities) == "table"
+						and type(m.modalities.output) == "table"
+						and m.modalities.output
+					or (type(m.architecture) == "table" and type(m.architecture.output_modalities) == "table" and m.architecture.output_modalities)
+					or nil
 				out[#out + 1] = {
 					id = m.id,
 					name = type(m.name) == "string" and m.name or nil,
+					type = type(m.type) == "string" and m.type ~= "" and m.type or nil,
+					output = mods,
 					context_window = ctx_win,
 					max_output = tonumber(m.max_output_tokens or m.max_completion_tokens),
 				}
@@ -382,7 +389,7 @@ return function(D)
 		end
 	end
 
-	-- x-codex-turn-state token keyed by the active main turn (Codex core/src/client.rs:388).
+	-- x-codex-turn-state token keyed by the active main turn.
 	-- Auxiliary requests (side, title, branch_summary, etc.) neither send nor capture it, and
 	-- late responses from an earlier turn cannot populate a newer turn's slot.
 	local turn_gen = 0
@@ -805,7 +812,7 @@ return function(D)
 		local function capture_for_req(hdrs)
 			capture_turn_state(hdrs, st.turn_key, st.turn_gen)
 		end
-		-- sticky routing (Codex x-codex-turn-state): replayed on every request of this turn
+		-- sticky routing (`x-codex-turn-state`): replayed on every request of this turn
 		capture_for_req(resp.headers)
 		local limits = M.parse_rate_limits(resp.headers or {})
 		if limits then
@@ -859,6 +866,7 @@ return function(D)
 				custom_tools = eff.custom_tools == true,
 				hosted_tools = hosted,
 				drop_fields = eff.drop_fields,
+				max_request_body_bytes = eff.max_request_body_bytes,
 				transport = eff.transport,
 				endpoint_config = eff,
 			}
@@ -1057,11 +1065,28 @@ return function(D)
 		return "server"
 	end
 
+	local DEFAULT_COMPACT_TIMEOUT_MS = 300000
+
+	---@param req mare.LlmRequest
 	local function compact(req)
-		local pc = llm:provider_config("openai") or {}
 		local ep, wire, model, codex, tkey, tgen = build_compact_wire(req)
+		local req_view = type(req) == "table" and req or {}
+		if req_view.model == nil and model ~= nil then
+			req_view = table.copy(req_view)
+			req_view.model = model
+		end
 		local ok, resp
 		for attempt = 1, 2 do
+			local pc = llm:provider_config("openai") or {}
+			local limit_err = require("mare_lib").check_request_body_limit(req_view, ep, wire, pc)
+			if limit_err then
+				return nil, limit_err.message, "payload_too_large"
+			end
+			local header_timeout_ms = wire.header_timeout_ms or req.header_timeout_ms
+			local timeout_ms = wire.timeout_ms or (req --[[@as table]]).timeout_ms or cfg.compact_timeout_ms
+			if timeout_ms == nil and header_timeout_ms == nil then
+				timeout_ms = DEFAULT_COMPACT_TIMEOUT_MS
+			end
 			ok, resp = pcall(mare.http.request, {
 				method = "POST",
 				url = wire.url,
@@ -1071,9 +1096,9 @@ return function(D)
 				fresh = req.fresh_connection,
 				proxy = wire.proxy or ep.proxy or pc.proxy,
 				connect_timeout_ms = wire.connect_timeout_ms or pc.connect_timeout_ms,
-				timeout_ms = wire.timeout_ms or cfg.compact_timeout_ms,
+				timeout_ms = timeout_ms,
 				idle_timeout_ms = req.idle_timeout_ms or ep.idle_timeout_ms or cfg.stream_idle_timeout_ms,
-				header_timeout_ms = req.header_timeout_ms,
+				header_timeout_ms = header_timeout_ms,
 				redirect = "same-origin",
 			})
 			if not ok then
@@ -1084,6 +1109,9 @@ return function(D)
 				local ok_u, should_retry = pcall(ep.on_unauthorized, { wire = wire })
 				if ok_u and should_retry then
 					ep, wire, model, codex, tkey, tgen = build_compact_wire(req)
+					if type(req) == "table" and req.model == nil and model ~= nil then
+						req_view.model = model
+					end
 				else
 					break
 				end
@@ -1110,21 +1138,24 @@ return function(D)
 			return nil, mare.text.redact(tostring(text)), "transport"
 		end
 		if not resp.ok then
-			local snippet = mare.text.redact(tostring(text):sub(1, 300))
+			local snippet = mare.text.redact(mare.text.cut(tostring(text), 300))
 			return nil, ("OpenAI compact %d: %s"):format(resp.status, snippet), compact_http_kind(resp.status)
 		end
 		local dok, j = pcall(mare.json.decode, text)
 		local items = dok and type(j) == "table" and type(j.output) == "table" and M.keep_compacted_items(j.output)
 			or {}
 		local usage = dok and type(j) == "table" and type(j.usage) == "table" and M.usage(j.usage) or nil
-		local has_compaction = false
+		local has_compaction, valid_compaction = false, true
 		for _, item in ipairs(items) do
 			if type(item) == "table" and item.type == "compaction" then
 				has_compaction = true
-				break
+				if type(item.encrypted_content) ~= "string" or not item.encrypted_content:find("%S") then
+					valid_compaction = false
+					break
+				end
 			end
 		end
-		if #items == 0 or not has_compaction then
+		if #items == 0 or not has_compaction or not valid_compaction then
 			return nil, "OpenAI compact returned no usable history", "invalid", usage, codex or nil
 		end
 		return {
@@ -1246,7 +1277,7 @@ return function(D)
 					retryable = false,
 					hint = "this model is not included in your plan",
 				},
-				cyber_policy = "fatal",
+				cyber_policy = "refusal",
 				invalid_prompt = "fatal",
 				bio_policy = "fatal",
 			},

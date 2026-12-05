@@ -84,6 +84,12 @@ When a subagent requests an approval that leaves its sandbox, the `agent-approva
   - If an already-running unpinned subagent sends a sandbox approval request after the parent has switched to a wider preset (such as `full-access`), the parent evaluates the request against its current preset and auto-allows sandbox access already permitted by that preset (while still prompting for dangerous commands and explicit `prompt` rules, and denying `forbidden` rules, consistent with the main session's `full-access` behavior).
   - Explicitly pinned read-only subagents (`explore`, `plan`, `/review`, or explicit `permission = "read-only"` / `permission_ceiling`) are never widened on continuation or auto-allowed by a looser parent preset.
 
+#### Policy voters and hooks in `init.lua` vs. plugins
+
+Child subagent hosts start with `load_init = false`, so `~/.config/mare/init.lua` and `.mare/init.lua` are not evaluated in child agents. Any `mare.on` listener or `mare.policy.voter` closure installed in `init.lua` applies **only to the parent session** and is absent from child agents' decision buses.
+
+User plugins (`~/.config/mare/plugins/*.lua`), trusted project plugins (`.mare/plugins/*.lua`), and installed plugin packages still load in child hosts (`mare.mode == "child"`). To enforce a policy voter such as `tool/before` across both the parent session and delegated subagents, register `ctx.policy:voter(...)` inside a plugin's `apply(ctx)` (or install a shell-hook package from `mare-plugins`). See [Hooks, status line, and notifications](../configure/hooks.md#scope-in-child-agents-subagent).
+
 ### Inspecting subagents with `/agents`
 
 Run `/agents` (or press `Left` on an empty input) to open the agent list. It shows active subagents, workflow members, background jobs, and (in the Peers tab) other running `mare` sessions on the machine.
@@ -108,7 +114,7 @@ The `conversations` plugin runs ephemeral, parent-isolated side conversations br
 | `/side` or `/btw` | Open an empty side thread widget above the editor |
 | `/side <question>` / `/btw <question>` | Open a side thread and send the question immediately |
 | `/side toggle` | Show or hide the active side thread |
-| `/side back`, `/side close`, or `Esc` | Close and discard the side thread |
+| `/side back`, `/side close`, `Esc`, or `Ctrl+D` (when empty) | Close and discard the side thread |
 
 While a side thread is open, prompts you type in the input go to the side thread rather than the main agent, and the widget header displays the parent agent's live state (`idle`, `working`, or `blocked`). In the input box, only safe inspection commands (`/side`, `/btw`, `/help`, `/status`, `/session`) run inside a side thread, and any tool calls executed by the side loop run under the `ephemeral-read-only` tool execution lifetime. Token usage and cost from side requests are still counted by the `usage` plugin.
 

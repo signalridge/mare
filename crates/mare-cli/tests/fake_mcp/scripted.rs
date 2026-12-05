@@ -89,6 +89,7 @@ pub fn run(cfg_text: &str) {
         std::fs::write(path, Value::Object(env).to_string()).unwrap_or_else(|e| die(&format!("env_dump: {e}")));
     }
     let mut tools = cfg.get("tools").map_or_else(|| vec!["echo".to_string()], names);
+    let mut tools_list_pages = 0u64;
     let mut changed = false;
     let mut human_calls = std::collections::HashMap::<u64, (Value, bool)>::new();
     let mut next_human_id = 10000_u64;
@@ -113,6 +114,11 @@ pub fn run(cfg_text: &str) {
         append(&log, &meth);
         let id = &m["id"];
         let p = &m["params"];
+        if meth == "tools/call"
+            && let Some(path) = cfg.get("tool_call_log").and_then(Value::as_str)
+        {
+            append(path, p["name"].as_str().unwrap_or_else(|| die("tools/call name")));
+        }
         let r = match meth.as_str() {
             "initialize" => {
                 let mut caps =
@@ -133,19 +139,45 @@ pub fn run(cfg_text: &str) {
             }
             "resources/read" => {
                 let uri = p["uri"].as_str().unwrap_or_else(|| die("resources/read uri"));
-                Some(json!({ "contents": [{ "uri": uri, "text": format!("body of {uri}") }] }))
+                if uri == "mem://img_blob_mixed" {
+                    let png_b64 =
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+                    let jpg_b64 = cfg["jpg_b64"].as_str().unwrap_or(png_b64);
+                    Some(json!({
+                        "contents": [
+                            { "uri": "mem://img_blob_mixed#jpg", "blob": jpg_b64, "mimeType": "image/png" },
+                            { "uri": "mem://img_blob_mixed#corrupt", "blob": "AQID", "mimeType": "image/png" },
+                            { "uri": "mem://img_blob_mixed#svg", "blob": "PHN2Zy8+", "mimeType": "image/svg+xml" },
+                            { "uri": "mem://img_blob_mixed#png", "blob": png_b64, "mimeType": "image/png" }
+                        ]
+                    }))
+                } else {
+                    Some(json!({ "contents": [{ "uri": uri, "text": format!("body of {uri}") }] }))
+                }
             }
             "prompts/list" => Some(json!({ "prompts": [
                 { "name": "greet", "description": "say hi", "arguments": [{ "name": "who", "required": true }] },
-                { "name": "img_prompt", "description": "send image", "arguments": [] }
+                { "name": "img_prompt", "description": "send image", "arguments": [] },
+                { "name": "img_prompt_mixed", "description": "send valid, mislabelled, and corrupt images", "arguments": [] }
             ] })),
             "prompts/get" => {
                 if p["name"].as_str() == Some("img_prompt") {
                     Some(json!({
                         "messages": [{
                             "role": "user",
-                            "content": { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" }
+                            "content": { "type": "image", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "mimeType": "image/png" }
                         }]
+                    }))
+                } else if p["name"].as_str() == Some("img_prompt_mixed") {
+                    let png_b64 =
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==";
+                    let jpg_b64 = cfg["jpg_b64"].as_str().unwrap_or(png_b64);
+                    Some(json!({
+                        "messages": [
+                            { "role": "user", "content": { "type": "image", "data": jpg_b64, "mimeType": "image/png" } },
+                            { "role": "user", "content": { "type": "image", "data": "AQID", "mimeType": "image/png" } },
+                            { "role": "user", "content": { "type": "image", "data": png_b64, "mimeType": "image/png" } }
+                        ]
                     }))
                 } else {
                     let who = p["arguments"]["who"].as_str().unwrap_or_else(|| die("prompts/get who"));
@@ -179,7 +211,12 @@ pub fn run(cfg_text: &str) {
                     }
                 }
                 let mut r = json!({ "tools": tools.iter().map(|n| tool(&cfg, n, changed)).collect::<Vec<_>>() });
-                if truthy(cfg.get("pages")) {
+                tools_list_pages += 1;
+                let has_more = match cfg.get("pages") {
+                    Some(Value::Number(n)) => n.as_u64().is_some_and(|limit| tools_list_pages < limit),
+                    other => truthy(other),
+                };
+                if has_more {
                     r["nextCursor"] = json!("more");
                 }
                 Some(r)

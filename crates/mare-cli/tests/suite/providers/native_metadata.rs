@@ -128,16 +128,16 @@ async fn native_bag_roundtrips_wire_metadata_and_strips_across_models() {
         assert_eq!(replay_blocks[1]["type"], "redacted_thinking");
         assert_eq!(replay_blocks[1]["data"], "enc-ant-1");
 
-        // Generic cross-model transform_messages stripped ALL native bags and resolved extension blocks
+        // Generic cross-model transform_messages stripped ALL native bags, dropped incompatible
+        // reasoning, and resolved extension blocks
         let ta = &out["transformed"][0];
         assert!(ta.get("native").is_none(), "message native stripped: {ta}");
         let tb = ta["content"].as_array().unwrap();
-        assert_eq!(tb.len(), 4, "expected reasoning->text, text, tool_call, card->text (redacted+opaque dropped): {tb:?}");
-        assert_eq!(tb[0], json!({ "type": "text", "text": "thought" }));
-        assert_eq!(tb[1], json!({ "type": "text", "text": "answer" }));
-        assert_eq!(tb[2]["type"], "tool_call");
-        assert!(tb[2].get("native").is_none(), "tool_call native stripped: {}", tb[2]);
-        assert_eq!(tb[3], json!({ "type": "text", "text": "fallback text" }));
+        assert_eq!(tb.len(), 3, "expected text, tool_call, card->text (reasoning+redacted+opaque dropped): {tb:?}");
+        assert_eq!(tb[0], json!({ "type": "text", "text": "answer" }));
+        assert_eq!(tb[1]["type"], "tool_call");
+        assert!(tb[1].get("native").is_none(), "tool_call native stripped: {}", tb[1]);
+        assert_eq!(tb[2], json!({ "type": "text", "text": "fallback text" }));
 
         h.shutdown().await;
     })
@@ -496,7 +496,10 @@ async fn anthropic_sealed_empty_and_mixed_reasoning_blocks_roundtrip_without_uns
             r2_blocks.iter().all(|b| b["type"] != "thinking"),
             "foreign unsigned reasoning must not be sent as thinking block: {r2_blocks:?}"
         );
-        assert!(r2_blocks.iter().any(|b| b["type"] == "text" && b["text"] == "foreign chain"));
+        assert!(
+            !r2_blocks.iter().any(|b| b["text"] == "foreign chain"),
+            "foreign reasoning must be dropped rather than converted to assistant text: {r2_blocks:?}"
+        );
         assert!(r2_blocks.iter().any(|b| b["type"] == "text" && b["text"] == "foreign reply"));
 
         h.shutdown().await;
@@ -796,6 +799,75 @@ async fn openai_chat_reasoning_details_and_thought_signature_roundtrip_and_strip
         assert!(kimi_replay.get("reasoning_details").is_none(), "foreign reasoning_details must not leak to Kimi: {kimi_replay}");
         assert!(kimi_replay.get("thought_signature").is_none(), "foreign thought_signature must not leak to Kimi: {kimi_replay}");
         assert!(kimi_replay["tool_calls"][0].get("thought_signature").is_none());
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#700): OpenAI Responses assistant `phase` metadata (`commentary`, `final_answer`)
+/// is preserved via `native["openai-responses"].phase` and replayed on same-model turns while
+/// being stripped on cross-provider/model turns.
+#[tokio::test]
+async fn openai_responses_message_phase_roundtrips_via_native_metadata() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+
+        let sse = [
+            r#"data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_c","type":"message","role":"assistant","phase":"commentary","content":[]}}"#,
+            r#"data: {"type":"response.output_text.delta","item_id":"msg_c","output_index":0,"content_index":0,"delta":"Thinking aloud."}"#,
+            r#"data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_c","type":"message","role":"assistant","content":[{"type":"output_text","text":"Thinking aloud.","annotations":[]}]}}"#,
+            r#"data: {"type":"response.output_item.added","output_index":1,"item":{"id":"msg_f","type":"message","role":"assistant","content":[]}}"#,
+            r#"data: {"type":"response.output_text.delta","item_id":"msg_f","output_index":1,"content_index":0,"delta":"Final answer."}"#,
+            r#"data: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_f","type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Final answer.","annotations":[]}]}}"#,
+            r#"data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":6}}}"#,
+            "",
+        ]
+        .join("\n\n");
+
+        server.route("/openai", vec![Resp::sse(&sse), Resp::sse(fixture("openai-responses.sse")), Resp::sse(fixture("openai-responses.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let msg_json: String = eval(
+            &h,
+            r#"
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local other = assert(LLM:resolve("openai/gpt-6.2-sol"))
+            local m1 = LLM:stream({
+                model = oa, system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            }, function() end)
+            local history = {
+                { role = "user", content = { { type = "text", text = "hi" } } },
+                m1,
+                { role = "user", content = { { type = "text", text = "follow up" } } },
+            }
+            -- Same provider & model -> phase must be replayed on assistant message items.
+            LLM:stream({ model = oa, system = "S", messages = history }, function() end)
+            -- Different model -> native metadata is stripped, phase must not be replayed.
+            LLM:stream({ model = other, system = "S", messages = history }, function() end)
+            return mare.json.encode(m1)
+            "#,
+        )
+        .await;
+        let m1: Value = serde_json::from_str(&msg_json).unwrap();
+        let content = m1["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["native"]["openai-responses"]["phase"], "commentary");
+        assert_eq!(content[1]["native"]["openai-responses"]["phase"], "final_answer");
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 3);
+        let same_input = reqs[1].json()["input"].as_array().unwrap().clone();
+        assert_eq!(same_input[1]["type"], "message");
+        assert_eq!(same_input[1]["phase"], "commentary");
+        assert_eq!(same_input[2]["type"], "message");
+        assert_eq!(same_input[2]["phase"], "final_answer");
+
+        let diff_input = reqs[2].json()["input"].as_array().unwrap().clone();
+        assert!(diff_input[1].get("phase").is_none(), "different model must strip phase: {diff_input:?}");
+        assert!(diff_input[2].get("phase").is_none(), "different model must strip phase: {diff_input:?}");
 
         h.shutdown().await;
     })

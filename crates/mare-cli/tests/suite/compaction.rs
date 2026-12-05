@@ -1,5 +1,4 @@
-//! Compaction (pi incremental summary, reference implementation and threshold,
-//! Codex compact / compact_remote / history protocol units, Kimi overflow limit): staged,
+//! Compaction (incremental summary, threshold, remote compaction, history protocol units, overflow limit): staged,
 //! re-measured after each stage, a summary replaces only when it succeeded, originals stay in the
 //! log, dropped messages are recorded and said.
 

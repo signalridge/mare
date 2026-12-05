@@ -9,6 +9,7 @@ pub mod cancel;
 pub mod carry;
 pub mod config_env;
 pub mod config_schema;
+pub mod diagnostics;
 pub mod env;
 pub mod errors;
 pub mod exec_ctx;
@@ -29,10 +30,13 @@ pub mod schema;
 pub mod schema_redaction;
 pub mod session_barrier;
 pub mod style;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod time;
 pub mod txn_scope;
 pub mod ui;
 pub mod version;
+pub mod web_panel;
 pub mod wire_projection;
 
 pub mod image_resource;

@@ -54,16 +54,20 @@ fn schedule_abort(host: Arc<Host>) -> tokio::sync::oneshot::Receiver<()> {
     rx
 }
 
-/// Unix: is `fd` a pipe/FIFO (`S_ISFIFO`) whose read end has gone away?
+/// Unix: is `fd` a pipe/FIFO (`S_ISFIFO`) or Unix socket (`S_IFSOCK`) whose peer has closed?
 /// `poll` reports `POLLERR | POLLHUP` on both a broken pipe and a closed PTY slave, even though
 /// writing to a closed PTY slave fails with `EIO` rather than `BrokenPipe`. Restricting the
-/// poll-based pre-check to confirmed FIFOs ensures non-pipe outputs (PTYs, regular files,
-/// `/dev/full`) report their actual write error instead of exiting quietly with 141.
+/// poll-based pre-check to confirmed FIFOs and sockets ensures non-pipe outputs (PTYs, regular
+/// files, `/dev/full`) report their actual write error instead of exiting quietly with 141.
 #[cfg(unix)]
-fn fifo_reader_gone_on_fd(fd: libc::c_int) -> bool {
+fn fifo_or_socket_reader_gone_on_fd(fd: libc::c_int) -> bool {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: valid stat pointer for `fd`.
-    if unsafe { libc::fstat(fd, &mut st) } != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFIFO {
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return false;
+    }
+    let kind = st.st_mode & libc::S_IFMT;
+    if kind != libc::S_IFIFO && kind != libc::S_IFSOCK {
         return false;
     }
     let mut p = libc::pollfd { fd, events: 0, revents: 0 };
@@ -74,7 +78,7 @@ fn fifo_reader_gone_on_fd(fd: libc::c_int) -> bool {
 
 #[cfg(unix)]
 fn stdout_reader_gone() -> bool {
-    fifo_reader_gone_on_fd(libc::STDOUT_FILENO)
+    fifo_or_socket_reader_gone_on_fd(crate::protocol_stdout_raw_fd())
 }
 #[cfg(not(unix))]
 fn stdout_reader_gone() -> bool {
@@ -82,7 +86,7 @@ fn stdout_reader_gone() -> bool {
 }
 
 /// Exit code when stdout closed under us (128 + SIGPIPE, what a shell reports for `… | head`).
-pub const STDOUT_CLOSED_CODE: i32 = 141;
+pub use crate::signals::STDOUT_CLOSED_CODE;
 
 /// The `session` record: id and file of the session the run writes (what `mare -r` takes).
 async fn session_record(host: &Host) -> headless::SessionRecord {
@@ -269,44 +273,75 @@ pub async fn run(
     output_schema: Option<serde_json::Value>,
 ) -> Result<i32> {
     let output = crate::headless_output::Output::new(mare_shared::wire_projection::hook(host.lua()))?;
-    let run = run_inner(host.clone(), prompt, json, stream_deltas, output_schema, &output);
-    if let Some(timeout) = timeout {
-        match tokio::time::timeout(timeout, run).await {
-            Ok(result) => result,
-            Err(_) => {
-                crate::signals::begin_forceable_shutdown(Outcome::Timeout.code());
-                output.stderr(
-                    "mare: --timeout reached — cancelling the turn; output may be incomplete if the reader is blocked",
-                );
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), host.abort()).await;
-                crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
-                host.shutdown().await;
-                crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
-                if json {
-                    let err = event_error("timed_out", "timeout; event delivery interrupted", None);
-                    write_line(
-                        &output,
-                        "turn.failed",
-                        serde_json::to_value(headless::TurnFailed { error: err.clone() })?,
-                    )
-                    .await;
-                    write_line(
-                        &output,
-                        "settled",
-                        serde_json::to_value(headless::Settled {
-                            error: Some(err),
-                            exit_code: 4,
-                            reason: "timeout".into(),
-                            ..Default::default()
-                        })?,
-                    )
-                    .await;
-                }
-                Ok(4)
+    run_with_output(host, prompt, json, stream_deltas, timeout, output_schema, &output).await
+}
+
+async fn run_with_output(
+    host: Arc<Host>,
+    prompt: String,
+    json: bool,
+    stream_deltas: bool,
+    timeout: Option<std::time::Duration>,
+    output_schema: Option<serde_json::Value>,
+    output: &crate::headless_output::Output,
+) -> Result<i32> {
+    let deadline = timeout.map(tokio::time::sleep);
+    run_with_deadline(host, prompt, json, stream_deltas, deadline, output_schema, output).await
+}
+
+async fn run_with_deadline<F>(
+    host: Arc<Host>,
+    prompt: String,
+    json: bool,
+    stream_deltas: bool,
+    deadline: Option<F>,
+    output_schema: Option<serde_json::Value>,
+    output: &crate::headless_output::Output,
+) -> Result<i32>
+where
+    F: std::future::Future<Output = ()>,
+{
+    let run = run_inner(host.clone(), prompt, json, stream_deltas, output_schema, output);
+    let Some(deadline) = deadline else {
+        return run.await;
+    };
+    tokio::select! {
+        biased;
+        result = run => result,
+        _ = deadline => {
+            crate::signals::begin_forceable_shutdown(Outcome::Timeout.code());
+            output.stderr(
+                "mare: --timeout reached — cancelling the turn; output may be incomplete if the reader is blocked",
+            );
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), host.abort()).await;
+            crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
+            host.shutdown().await;
+            crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
+            if json && !output.has_error() {
+                let err = event_error("timed_out", "timeout; event delivery interrupted", None);
+                write_line(
+                    output,
+                    "turn.failed",
+                    serde_json::to_value(headless::TurnFailed { error: err.clone() })?,
+                )
+                .await;
+                write_line(
+                    output,
+                    "settled",
+                    serde_json::to_value(headless::Settled {
+                        error: Some(err),
+                        exit_code: 4,
+                        reason: "timeout".into(),
+                        ..Default::default()
+                    })?,
+                )
+                .await;
             }
+            if let Some(code) = settle_stdout_error(output) {
+                return Ok(code);
+            }
+            Ok(4)
         }
-    } else {
-        run.await
     }
 }
 
@@ -317,8 +352,8 @@ struct HeadlessRunState {
     denials: Vec<String>,
     // Only public model-authored calls supply display text. Never retain execution rewrites.
     requested_calls: std::collections::HashMap<String, serde_json::Value>,
-    /// the run's cost so far (the usage plugin's running total): `settled.usage.cost`, like Claude
-    /// Code's `total_cost_usd` — the agent result's usage has tokens only
+    /// the run's cost so far (the usage plugin's running total): `settled.usage.cost` (the agent
+    /// result's usage has tokens only)
     run_cost: Option<serde_json::Value>,
 }
 
@@ -460,6 +495,9 @@ async fn handle_resume_error(host: &Host, json: bool, output: &crate::headless_o
     }
     output.stderr(&format!("mare: {err}"));
     host.shutdown().await;
+    if let Some(code) = settle_stdout_error(output) {
+        return Ok(Some(code));
+    }
     Ok(Some(1))
 }
 
@@ -1005,7 +1043,7 @@ mod tests {
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = mpsc::sync_channel(1);
         let output = crate::headless_output::Output::from_writer(
-            GatedWriter { lines: lines.clone(), entered: Some(entered_tx), release: Some(release_rx) },
+            GatedWriter::new(lines.clone(), Some(entered_tx), Some(release_rx)),
             None,
         )
         .unwrap();
@@ -1068,5 +1106,122 @@ mod tests {
 
         let written = String::from_utf8(lines.lock().unwrap().clone()).unwrap();
         assert!(written.contains("HEADLESS_DRAIN_RECORD"), "selected output record was lost: {written:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_detects_closed_fifo_and_unix_socket_but_not_closed_pty() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::net::UnixStream;
+
+        // 1. Open and closed Unix socket pair.
+        let (sock_r, sock_w) = UnixStream::pair().unwrap();
+        assert!(!super::fifo_or_socket_reader_gone_on_fd(sock_w.as_raw_fd()));
+        drop(sock_r);
+        assert!(super::fifo_or_socket_reader_gone_on_fd(sock_w.as_raw_fd()));
+
+        // 2. Open and closed pipe (FIFO).
+        let mut fds = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let pipe_r = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let pipe_w = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+        assert!(!super::fifo_or_socket_reader_gone_on_fd(pipe_w.as_raw_fd()));
+        drop(pipe_r);
+        assert!(super::fifo_or_socket_reader_gone_on_fd(pipe_w.as_raw_fd()));
+
+        // 3. Closed PTY slave must return false so write() reports EIO instead of BrokenPipe.
+        let (mut master, mut slave) = (-1, -1);
+        assert_eq!(
+            unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) },
+            0
+        );
+        let master_file = unsafe { std::fs::File::from_raw_fd(master) };
+        let slave_file = unsafe { std::fs::File::from_raw_fd(slave) };
+        drop(master_file);
+        assert!(!super::fifo_or_socket_reader_gone_on_fd(slave_file.as_raw_fd()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn timeout_cancelling_in_flight_write_reports_stdout_io_error_and_exits_1() {
+        let _lock = crate::HOST_TEST_LOCK.lock().await;
+        let _shutdown_guard = crate::signals::ShutdownStateGuard::new();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let script = serde_json::json!([{ "text": "delayed", "delay_ms": 5000 }]);
+                let host = mare_host::Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_shared::ui::Mode::Print,
+                    config: serde_json::json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "provider-faux": { "script_json": script.to_string() },
+                        },
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let (entered_tx, entered_rx) = oneshot::channel();
+                let (release_tx, release_rx) = mpsc::sync_channel(1);
+                let (timeout_tx, timeout_rx) = oneshot::channel();
+                let stderr_buf = Arc::new(Mutex::new(Vec::new()));
+                let output = crate::headless_output::Output::from_writer_with_stderr(
+                    GatedWriter::failing(
+                        entered_tx,
+                        release_rx,
+                        std::io::ErrorKind::StorageFull,
+                        "No space left on device",
+                    ),
+                    None,
+                    stderr_buf.clone(),
+                )
+                .unwrap();
+
+                // Release the blocked writer only once `--timeout` enters `host.shutdown()` and
+                // emits `app/shutdown`, proving the writer thread error is preserved across
+                // cancellation of `run_inner`'s `Output::line` future.
+                let release_cb = mare_shared::lua::reg::test_sync_fn(host.lua(), move |_, ()| {
+                    let _ = release_tx.send(());
+                    Ok(())
+                })
+                .unwrap();
+                let mare = host.lua().globals().get::<mlua::Table>("mare").unwrap();
+                let on = mare.get::<mlua::Function>("on").unwrap();
+                on.call::<mlua::Value>(("app/shutdown", release_cb)).unwrap();
+
+                let mut run = Box::pin(super::run_with_deadline(
+                    host,
+                    "hello".into(),
+                    true,
+                    false,
+                    Some(async move {
+                        let _ = timeout_rx.await;
+                    }),
+                    None,
+                    &output,
+                ));
+                tokio::select! {
+                    biased;
+                    res = &mut run => panic!("headless run finished before initial session write entered gate: {res:?}"),
+                    entered = entered_rx => entered.expect("writer gate sender dropped before entering write"),
+                }
+                // Deterministic barrier: the writer thread is now blocked inside writing the
+                // initial `session` record, so firing `--timeout` cancels that in-flight write.
+                timeout_tx.send(()).unwrap();
+                let code = run.await.unwrap();
+                let stderr = String::from_utf8(stderr_buf.lock().unwrap().clone()).unwrap();
+                assert_eq!(code, 1, "stdout I/O error across --timeout must exit 1, not 4; stderr={stderr:?}");
+                assert!(
+                    stderr.contains("failed to write stdout: No space left on device"),
+                    "expected raw stdout I/O diagnostic on stderr, got: {stderr:?}"
+                );
+            })
+            .await;
     }
 }

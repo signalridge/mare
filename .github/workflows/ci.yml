@@ -74,7 +74,11 @@ jobs:
               flags = {k: False for k in GROUPS}
               for path in files:
                   matched = False
-                  if path in (".release-please-manifest.json", ".github/workflows/ci.yml"):
+                  if path in (
+                      ".release-please-manifest.json",
+                      ".github/workflows/ci.yml",
+                      "crates/mare-plugin/preset/NEWS.md",
+                  ):
                       return {k: True for k in GROUPS}
                   if path.endswith((".yml", ".yaml")) or path in (".yamllint.yaml", ".python-version"):
                       flags["yaml"] = True
@@ -130,7 +134,7 @@ jobs:
                       flags["deny"] = True
                       matched = True
                   if (
-                      path.startswith("scripts/")
+                      path.startswith(("scripts/", "evals/"))
                       or path in (
                           "release-please-config.json",
                           ".github/ci-tools.json",
@@ -144,7 +148,8 @@ jobs:
                       flags["scripts"] = True
                       matched = True
                   if (
-                      path.startswith(("docs/", "docs-site/", "evals/", "examples/", ".github/ISSUE_TEMPLATE/"))
+                      path.startswith(("docs/", "docs-site/", "examples/", ".github/ISSUE_TEMPLATE/"))
+                      or path == "evals/README.md"
                       or fnmatch.fnmatch(path, "README*.md")
                       or path in (
                           "CHANGELOG.md",
@@ -254,6 +259,8 @@ jobs:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: needs.changes.outputs.rust == 'true'
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - if: needs.changes.outputs.rust == 'true'
         run: cargo metadata --locked --format-version 1 >/dev/null
       - name: Verify NEWS.md section on release PR
@@ -271,11 +278,17 @@ jobs:
         run: cargo fmt --check
       - if: needs.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: needs.changes.outputs.rust == 'true'
+        run: |
+          python3 scripts/lua_api_wrapper_lint.py --self-test
+          python3 scripts/lua_api_wrapper_lint.py
+      - run: python3 scripts/ci_plan.py --self-test
       - run: python3 scripts/check_release_gate.py --self-test
       - run: python3 scripts/release_manifests.py --self-test
       - run: python3 scripts/check_release_policy.py --self-test
       - run: python3 scripts/check_release_policy.py
       - run: python3 scripts/verify_release_archive.py --self-test
+      - run: python3 -m unittest discover -s evals -p 'test_*.py'
 
   deny:
     name: cargo-deny
@@ -340,26 +353,9 @@ jobs:
             echo "${tools_dir}/bin"
           } >> "$GITHUB_PATH"
       - name: Check Lua public API
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
-          base=""
-          zero_sha="0000000000000000000000000000000000000000"
-          if [ -n "${PR_BASE_SHA:-}" ]; then
-            base=$(git merge-base "$PR_BASE_SHA" HEAD 2>/dev/null || printf '%s' "$PR_BASE_SHA")
-          elif [ -n "${PUSH_BEFORE_SHA:-}" ] && [ "$PUSH_BEFORE_SHA" != "$zero_sha" ]; then
-            base=$(git merge-base "$PUSH_BEFORE_SHA" HEAD 2>/dev/null || printf '%s' "$PUSH_BEFORE_SHA")
-          elif mb=$(git merge-base origin/main HEAD 2>/dev/null || true) \
-            && [ -n "$mb" ] && [ "$mb" != "$(git rev-parse HEAD)" ]; then
-            base="$mb"
-          elif prev=$(git rev-parse --verify HEAD~1 2>/dev/null); then
-            base="$prev"
-          else
-            base=$(git rev-parse HEAD)
-          fi
           python3 scripts/check_lua_public_api.py --self-test
-          python3 scripts/check_lua_public_api.py --base "$base"
+          python3 scripts/check_lua_public_api.py
 
   build-linux-tests:
     name: build tests (ubuntu-latest)
@@ -374,6 +370,8 @@ jobs:
         with:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: nextest
@@ -493,7 +491,9 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.lua == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
+    env:
+      RUST_MIN_STACK: '8388608'
     strategy:
       fail-fast: false
       matrix:
@@ -505,6 +505,8 @@ jobs:
         with:
           python-version-file: .python-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mare-rust-${{ runner.os }}-${{ runner.arch }}-dev
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: nextest
@@ -544,6 +546,26 @@ jobs:
           "MARE_TMPDIR=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - run: cargo build -p mare-cli --bin mare
       - run: python scripts/test_nextest_test_home.py
+      # #259: a long one-shot script reaches Git Bash and PowerShell through the environment, on the
+      # jobs and direct paths; only a real Windows host has the command-line limits it works around
+      - name: Windows long one-shot scripts (Git Bash and PowerShell)
+        if: runner.os == 'Windows'
+        run: >-
+          cargo nextest run -p mare-cli --profile ci --no-capture
+          -E 'test(/long_one_shot_scripts/)'
+      - name: Windows AltGr input regressions
+        if: runner.os == 'Windows'
+        run: >-
+          cargo nextest run -p mare-cli --test all --profile ci --no-capture
+          -E 'test(suite::tui::input::windows_altgr_bindings_precede_editor_and_global_text_fallbacks)
+          | test(suite::tui::input::windows_altgr_global_bindings_precede_transcript_and_select_search_text)
+          | test(suite::tui::input::windows_altgr_help_binding_precedes_filter_text)
+          | test(suite::tui::input::windows_altgr_paste_burst_char_keeps_enter_as_newline)
+          | test(suite::tui::input::altgr_select_shortcut_precedes_paste_burst_filter_text)
+          | test(suite::tui::input::altgr_help_shortcut_precedes_paste_burst_filter_text)
+          | test(suite::tui::input::altgr_input_shortcut_precedes_paste_burst_text)'
+        env:
+          NEXTEST_TEST_THREADS: '3'
       # one process per test (MARE_HOME is process-wide); profile in .config/nextest.toml
       - run: cargo nextest run --workspace --lib --profile ci
         env:
@@ -554,6 +576,10 @@ jobs:
       - name: Windows sandbox (default tier)
         if: runner.os == 'Windows'
         run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::/)'
+      # Issue #244: the real TUI under ConPTY must keep the terminal's CSI-u base layout key.
+      - name: Windows CSI-u base layout input (ConPTY)
+        if: runner.os == 'Windows'
+        run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(issue244)'
       # Probe the actual runner station. Only WinSta0 exercises enhanced confinement;
       # service/SSH stations instead verify the explicit unavailable diagnostic.
       - name: Windows sandbox (enhanced tier or unsupported-station diagnosis)

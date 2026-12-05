@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocol_version": "3.1",
+  "protocol_version": "3.2",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -83,8 +83,17 @@
     "services.list": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
+        "title": "ListParams",
+        "description": "`services.list` parameters.",
         "type": "object",
+        "properties": {
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "additionalProperties": false
       },
       "result": {
@@ -590,6 +599,42 @@
               },
               "version": {
                 "type": "string"
+              },
+              "commit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "locked_commit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dist_digest": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -794,7 +839,10 @@
         "type": "object"
       },
       "access": "primary",
-      "admin": true
+      "admin": true,
+      "errors": [
+        "options.reload_failed"
+      ]
     },
     "config.describe": {
       "params": {
@@ -2112,6 +2160,12 @@
                   "string",
                   "null"
                 ]
+              },
+              "opening_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -2149,6 +2203,64 @@
         },
         "required": [
           "session_id"
+        ]
+      },
+      "access": "primary"
+    },
+    "ui.close_overlay": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiCloseOverlayParams",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opening_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "session_id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiCloseOverlayResult",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opening_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "closed"
         ]
       },
       "access": "primary"
@@ -4582,6 +4694,12 @@
             "string",
             "null"
           ]
+        },
+        "opening_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4701,6 +4819,24 @@
         }
       }
     },
+    "ui.responder_changed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiResponderChangedParams",
+      "description": "`ui.responder_changed` notification (mare → host): emitted when an attached UI\nconnection loses responder status on a session (for example, superseded by another tab).",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "responder": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "responder"
+      ]
+    },
     "ui.markdown_changed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "MarkdownPresentation",
@@ -4816,6 +4952,86 @@
       "required": [
         "watch_id",
         "changed_paths"
+      ]
+    },
+    "webserver/panels-changed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "WebserverPanelsChangedParams",
+      "description": "Server notification emitted when the set or availability of web panels changes.",
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset_epoch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "revision"
+      ]
+    },
+    "webserver/assets-changed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "WebserverAssetsChangedParams",
+      "description": "Server notification emitted when mounted static web assets change.",
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "asset_epoch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plugin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dist_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "revision"
       ]
     }
   },
@@ -5059,6 +5275,17 @@
                 "type": "null"
               }
             ]
+          },
+          "origin": {
+            "description": "Subagent origin metadata when the request originated from a delegated child subagent.",
+            "anyOf": [
+              {
+                "$ref": "#/callbacks/approval.request/params/$defs/ApprovalOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -5121,6 +5348,66 @@
               "turn",
               "session"
             ]
+          },
+          "ApprovalOrigin": {
+            "description": "Subagent attribution attached to an `approval.request` when triggered by a child subagent.",
+            "type": "object",
+            "properties": {
+              "subagent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "agent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "phase": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent_session_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent_session_epoch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           }
         }
       },
@@ -5157,7 +5444,7 @@
         ],
         "$defs": {
           "ApprovalDecision": {
-            "description": "An approval decision (Codex `ReviewDecision`): allow-class decisions run the call;\n`allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;\n`abort` denies and ends the current turn.",
+            "description": "An approval decision: allow-class decisions run the call;\n`allow_session` / `allow_amend` are reported to the permissions plugin to cache / persist;\n`abort` denies and ends the current turn.",
             "type": "string",
             "enum": [
               "allow",
@@ -10231,6 +10518,10 @@
     "baseline.item_too_large": {
       "number": -32000,
       "meaning": "a single baseline item exceeds the page byte budget"
+    },
+    "options.reload_failed": {
+      "number": -32000,
+      "meaning": "the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true | string[], plugins: string[], rolled_back?: string[], unconfirmed?: string[] } (committed is true for pure-plugin batches or the sorted committed key list for mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive option values are never included)"
     }
   }
 }

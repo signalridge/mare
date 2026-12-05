@@ -1,11 +1,12 @@
 -- Helper functions for the /resume session picker (used by session/browser.lua).
 local M = {}
 
+---@type (string|{key: string, label?: string})[]
 local PICK_KEYS = {
 	{ key = "ctrl+d", label = "delete (asks first)" },
 	{ key = "ctrl+r", label = "rename" },
 	{ key = "ctrl+s", label = "sort by created / updated" },
-	{ key = "ctrl+n", label = "named only" },
+	{ key = "ctrl+f", label = "named only" },
 	{ key = "ctrl+a", label = "archived" },
 	{ key = "ctrl+x", label = "archive (asks first)" },
 	{ key = "ctrl+e", label = "expand" },
@@ -37,7 +38,10 @@ local function cycle_look_style(P)
 	P.view.style = order[at % #order + 1]
 end
 
+---@alias session.PickerDeps { PAGE: integer, R: table, view: table, cfg: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, ctx: mare.Ctx, S: table, load_transcript: function, index_rows: function, open_elsewhere: function, list_width: function, project_root: function, short_map: function, crashed_marks: function, short_id: function, picker_rows: function, picker_items: (fun(...: any): (mare.SelectItem[], table)), session_preview: function, scan_crashes: function, pick_archived: function, archive_session: function, delete_session: function, tail_cache: table, rename_session: function, refuse_busy: function, after_pick: function, options_line: function }
+
 --- The rows of both tabs, one page each (`limit`), and how many more the index holds.
+---@param P session.PickerDeps
 function M.read_lists(P, st, opts)
 	local lists, more, unsupported = {}, {}, {}
 	if opts.fixed then
@@ -52,8 +56,12 @@ function M.read_lists(P, st, opts)
 end
 
 --- Build the ui.select spec and row action maps for `lists`; nil when there is nothing to list.
+---@param P session.PickerDeps
+---@return mare.UiSelectOpts|nil, table|nil
 function M.build_spec(P, st, cur, opts, lists, more, unsupported)
-	local tabs, maps, rowsets = {}, {}, {}
+	---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
+	local tabs = {}
+	local maps, rowsets = {}, {}
 	st.open = st.open or P.open_elsewhere()
 	local look = {
 		rows = P.R.look(P.view.style, P.cfg),
@@ -97,6 +105,7 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 			end
 		end
 	end
+	---@type mare.UiSelectOpts
 	local spec = {
 		title = opts.title or "Resume session",
 		title_right = P.options_line(st),
@@ -120,6 +129,10 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 			return P.session_preview(a.session, true, P.short_id(a.session.session_id))
 		end,
 	}
+	if st.preserve_selection then
+		spec.preserve_selection = true
+		st.preserve_selection = false
+	end
 	if #tabs > 1 then
 		spec.tabs, spec.tab = tabs, st.tab
 	else
@@ -130,6 +143,8 @@ end
 
 --- Show ui.select, keeping the handle of the open one (`on_open`) so a refresh can replace its
 --- items in place (`sel:update`).
+---@param P session.PickerDeps
+---@param spec mare.UiSelectOpts
 function M.show_picker(P, st, cur, spec, maps, refresh_open)
 	cur.maps = maps
 	st.in_select, st.gen = true, st.gen + 1
@@ -157,6 +172,7 @@ function M.show_picker(P, st, cur, spec, maps, refresh_open)
 end
 
 --- Replace the open picker's items in place when the index changes underneath it.
+---@param P session.PickerDeps
 function M.refresh_open(P, st, cur, opts)
 	if not (st.in_select and cur.sel) then
 		st.stale = true
@@ -196,7 +212,7 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 		st.limit = st.limit + P.PAGE
 	elseif key == "ctrl+s" then
 		st.sort = st.sort == "updated" and "created" or "updated"
-	elseif key == "ctrl+n" then
+	elseif key == "ctrl+f" then
 		st.named = not st.named
 	elseif key == "ctrl+a" then
 		P.pick_archived(st.tab == 2)
@@ -218,10 +234,14 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 		return true
 	elseif key == "ctrl+x" and a.session then
 		if P.archive_session(a.session) then
+			st.preserve_selection = true
+			st.sel_id = nil
 			remove_fixed(opts, a.session)
 		end
 	elseif key == "ctrl+d" and a.session then
 		if P.delete_session(a.session) then
+			st.preserve_selection = true
+			st.sel_id = nil
 			P.tail_cache[a.session.path] = nil
 			remove_fixed(opts, a.session)
 		end

@@ -31,6 +31,34 @@ pub fn set_shutdown_stage(stage: ShutdownStage) {
     SHUTDOWN_STAGE.store(stage as u8, Ordering::SeqCst);
 }
 
+#[cfg(test)]
+pub(crate) struct ShutdownStateGuard;
+
+#[cfg(test)]
+impl ShutdownStateGuard {
+    pub(crate) fn new() -> Self {
+        reset_shutdown_state();
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for ShutdownStateGuard {
+    fn drop(&mut self) {
+        reset_shutdown_state();
+    }
+}
+
+#[cfg(test)]
+fn reset_shutdown_state() {
+    DRAINING.store(false, Ordering::SeqCst);
+    EXIT_CODE.store(0, Ordering::SeqCst);
+    NATIVE_SIGNALS.store(0, Ordering::SeqCst);
+    FORCE_REQUESTED.store(false, Ordering::SeqCst);
+    SIGNAL_EPOCH.store(0, Ordering::SeqCst);
+    SHUTDOWN_STAGE.store(ShutdownStage::Running as u8, Ordering::SeqCst);
+}
+
 fn skipped_steps_from(stage: u8) -> &'static [&'static str] {
     match stage {
         0 => &["stop_accepting", "cancel_root_and_cooperative_grace", "process_trees", "runtime_drain"],
@@ -344,6 +372,55 @@ impl Interrupts {
     }
 }
 
+/// Exit code used when writing to a closed stdout pipe (`BrokenPipe`).
+pub const STDOUT_CLOSED_CODE: i32 = 141;
+
+/// Sentinel error returned when a CLI stdout write hits `BrokenPipe`.
+#[derive(Debug)]
+pub(crate) struct StdoutBrokenPipe;
+
+impl std::fmt::Display for StdoutBrokenPipe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("broken pipe writing to stdout")
+    }
+}
+
+impl std::error::Error for StdoutBrokenPipe {}
+
+pub(crate) fn is_broken_pipe_err(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.is::<StdoutBrokenPipe>()
+            || cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+    })
+}
+
+fn map_stdout_write_result(res: std::io::Result<()>) -> anyhow::Result<()> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err(StdoutBrokenPipe.into()),
+        Err(e) => Err(anyhow::Error::new(e).context("writing to stdout")),
+    }
+}
+
+fn write_all_and_flush(mut out: impl std::io::Write, bytes: &[u8]) -> anyhow::Result<()> {
+    map_stdout_write_result(out.write_all(bytes).and_then(|()| out.flush()))
+}
+
+pub(crate) fn write_stdout_bytes(bytes: &[u8]) -> anyhow::Result<()> {
+    let mut out = std::io::stdout().lock();
+    write_all_and_flush(&mut out, bytes)
+}
+
+pub(crate) fn write_stdout_str(s: &str) -> anyhow::Result<()> {
+    write_stdout_bytes(s.as_bytes())
+}
+
+pub(crate) fn write_stdout_line(s: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    map_stdout_write_result(writeln!(out, "{s}").and_then(|()| out.flush()))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -417,5 +494,37 @@ mod shutdown_tests {
         assert_eq!(deadline.remaining(start), Duration::from_secs(5));
         assert!(!deadline.expired(start + Duration::from_millis(4_999)));
         assert!(deadline.expired(start + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn write_stdout_distinguishes_broken_pipe_from_other_io_errors() {
+        struct FailingWriter(std::io::ErrorKind);
+        impl std::io::Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(self.0, "simulated write failure"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let pipe_err = write_all_and_flush(FailingWriter(std::io::ErrorKind::BrokenPipe), b"help")
+            .expect_err("BrokenPipe must fail");
+        assert!(is_broken_pipe_err(&pipe_err), "BrokenPipe must satisfy is_broken_pipe_err: {pipe_err:#}");
+
+        let disk_full = write_all_and_flush(FailingWriter(std::io::ErrorKind::StorageFull), b"help")
+            .expect_err("StorageFull must fail");
+        assert!(
+            !is_broken_pipe_err(&disk_full),
+            "StorageFull (ENOSPC) must not be misclassified as BrokenPipe: {disk_full:#}"
+        );
+        assert!(format!("{disk_full:#}").contains("simulated write failure"), "unexpected error: {disk_full:#}");
+
+        #[cfg(unix)]
+        {
+            let enospc = map_stdout_write_result(Err(std::io::Error::from_raw_os_error(libc::ENOSPC)))
+                .expect_err("ENOSPC must fail");
+            assert!(!is_broken_pipe_err(&enospc), "raw ENOSPC must not be misclassified as BrokenPipe: {enospc:#}");
+        }
     }
 }

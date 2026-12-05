@@ -84,6 +84,7 @@ function M.create(ctx, cfg, S, metrics)
 				msg_tokens = metrics.msg_tokens,
 				estimate = metrics.estimate,
 				measure = metrics.measure,
+				measure_with_basis = metrics.measure_with_basis,
 				overhead = metrics.overhead,
 				changed = metrics.changed,
 				notify = metrics.notify,
@@ -135,6 +136,15 @@ function M.create(ctx, cfg, S, metrics)
 	function compact.measure(_, _, opts)
 		if type(opts) == "table" and opts.by_source then
 			return breakdown_mod().breakdown()
+		end
+		if type(opts) == "table" and opts.basis then
+			local used, measured = metrics.measure_with_basis(nil, { cached_overhead = true })
+			return {
+				tokens = used,
+				estimated = not measured,
+				includes_overhead = true,
+				usage_estimated = not measured,
+			}
 		end
 		return metrics.measure()
 	end

@@ -9,17 +9,19 @@ async fn transition_rejects_reserved_internal_record_kinds() {
         let (err1, err2): (String, String) = eval(
             &h,
             r#"
-            local info = C.cordis:get("session"):info()
-            local r1 = C.cordis:get("session"):transition({
+            local sess = C.cordis:get("session")
+            local owner = sess:identity()
+            local ok1, r1 = pcall(sess.transition, sess, {
                 mode = 'new',
                 records = { { kind = 'permission/preset', data = { preset = 'full-access' } } },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
-            local r2 = C.cordis:get("session"):transition({
+            }, { owner = owner })
+            local ok2, r2 = pcall(sess.transition, sess, {
                 mode = 'new',
                 records = { { kind = 'agent/queue', data = { steer = {}, follow_up = {} } } },
-            }, { session_id = info.session_id, session_epoch = info.session_epoch })
-            assert(r1.status == 'rejected' and r2.status == 'rejected')
-            return tostring(r1.error), tostring(r2.error)
+            }, { owner = owner })
+            assert(not ok1 and type(r1) == 'table' and r1.code == 'invalid_arguments', tostring(r1))
+            assert(not ok2 and type(r2) == 'table' and r2.code == 'invalid_arguments', tostring(r2))
+            return tostring(r1.message), tostring(r2.message)
             "#,
         )
         .await;
@@ -807,6 +809,252 @@ async fn session_rewind_restore_files_rejects_mid_turn_tool_item_and_restores_on
         assert!(ok_user);
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "before\n", "turn-boundary rewind must restore note.txt");
         h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn historical_session_get_uses_targeted_lookup_and_header_only_reads() {
+    local(async {
+        let env = TestEnv::new().await;
+        let ws_dir = mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(&env.cwd));
+        mare_store::private_dir(&ws_dir).unwrap();
+        let cwd_str = env.cwd.to_string_lossy().to_string();
+
+        let write_file = |name: &str, lines: Vec<serde_json::Value>| {
+            let p = ws_dir.join(name);
+            let mut f = std::fs::File::create(&p).unwrap();
+            use std::io::Write;
+            for l in lines {
+                writeln!(f, "{l}").unwrap();
+            }
+            p
+        };
+
+        let hist_path = write_file(
+            "2026-01-01T00-00-00_hist0001.jsonl",
+            vec![
+                json!({"type":"session","version":3,"session_id":"hist-unique-0001","name":"Hist One","cwd":cwd_str,"created_at_ms":1000}),
+                json!({"type":"message","entry_id":"m1","created_at_ms":2000,"message":{"role":"user","content":"body 1"}}),
+                json!({"type":"message","entry_id":"m2","created_at_ms":3000,"message":{"role":"assistant","content":[{"type":"text","text":"reply 1"}]}}),
+            ],
+        );
+        write_file(
+            "2026-01-01T00-00-01_ambig001.jsonl",
+            vec![json!({"type":"session","version":3,"session_id":"ambig-prefix-1","cwd":cwd_str,"created_at_ms":1000})],
+        );
+        write_file(
+            "2026-01-01T00-00-02_ambig002.jsonl",
+            vec![json!({"type":"session","version":3,"session_id":"ambig-prefix-2","cwd":cwd_str,"created_at_ms":1000})],
+        );
+
+        let h = env.host().build().await;
+        expose(&h);
+        exec(&h, "mare.store.index_reconcile()").await;
+
+        // Write unindexed direct-path, unsupported v99, and corrupt files AFTER reconcile.
+        let direct_path = write_file(
+            "2026-01-02T00-00-00_direct01.jsonl",
+            vec![
+                json!({"type":"session","version":3,"session_id":"direct-only-01","name":"Direct","cwd":cwd_str,"created_at_ms":4000}),
+                json!({"type":"message","entry_id":"d1","created_at_ms":5000,"message":{"role":"user","content":"direct body"}}),
+            ],
+        );
+        let unsupported_path = write_file(
+            "2026-01-02T00-00-01_future99.jsonl",
+            vec![json!({"type":"session","version":99,"session_id":"future-99","cwd":cwd_str})],
+        );
+        let corrupt_path = ws_dir.join("2026-01-02T00-00-02_corrupt.jsonl");
+        std::fs::write(&corrupt_path, "{broken header\n").unwrap();
+
+        let hist_str = hist_path.to_string_lossy().replace('\\', "/");
+        let direct_str = direct_path.to_string_lossy().replace('\\', "/");
+        let unsup_str = unsupported_path.to_string_lossy().replace('\\', "/");
+        let corrupt_str = corrupt_path.to_string_lossy().replace('\\', "/");
+
+        let report_json: String = eval(
+            &h,
+            &format!(
+                r#"
+                local compaction_calls = 0
+                local full_index_scans = 0
+                local orig_compaction = mare.store.read_from_compaction
+                local orig_index_read = mare.store.index_read
+                mare.store.read_from_compaction = function(path)
+                    compaction_calls = compaction_calls + 1
+                    return orig_compaction(path)
+                end
+                mare.store.index_read = function(opts)
+                    if not opts or (opts.session_id == nil and opts.session_id_prefix == nil and opts.path == nil) then
+                        full_index_scans = full_index_scans + 1
+                    end
+                    return orig_index_read(opts)
+                end
+
+                local by_id = S:get("hist-unique-0001")
+                local by_prefix = S:get("hist-unique")
+                local by_path = S:get({hist_str:?})
+                local by_direct = S:get({direct_str:?})
+                local ok_ambig, err_ambig = pcall(S.get, S, "ambig-prefix")
+                local ok_unsup, err_unsup = pcall(S.get, S, {unsup_str:?})
+                local ok_corrupt, err_corrupt = pcall(S.get, S, {corrupt_str:?})
+
+                mare.store.read_from_compaction = orig_compaction
+                mare.store.index_read = orig_index_read
+
+                return mare.json.encode({{
+                    compaction_calls = compaction_calls,
+                    full_index_scans = full_index_scans,
+                    by_id_name = by_id.name,
+                    by_prefix_id = by_prefix.session_id,
+                    by_path_id = by_path.session_id,
+                    by_direct_id = by_direct.session_id,
+                    ok_ambig = ok_ambig,
+                    ambig_code = type(err_ambig) == "table" and err_ambig.code or nil,
+                    ok_unsup = ok_unsup,
+                    unsup_code = type(err_unsup) == "table" and err_unsup.code or nil,
+                    ok_corrupt = ok_corrupt,
+                    corrupt_code = type(err_corrupt) == "table" and err_corrupt.code or nil,
+                }})
+                "#
+            ),
+        )
+        .await;
+        let report: serde_json::Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(report["by_id_name"], "Hist One", "{report}");
+        assert_eq!(report["by_prefix_id"], "hist-unique-0001", "{report}");
+        assert_eq!(report["by_path_id"], "hist-unique-0001", "{report}");
+        assert_eq!(report["by_direct_id"], "direct-only-01", "{report}");
+        assert_eq!(report["ok_ambig"], false, "{report}");
+        assert_eq!(report["ambig_code"], "invalid_arguments", "{report}");
+        assert_eq!(report["ok_unsup"], false, "{report}");
+        assert_eq!(report["unsup_code"], "unknown_session", "{report}");
+        assert_eq!(report["ok_corrupt"], false, "{report}");
+        assert_eq!(report["corrupt_code"], "unknown_session", "{report}");
+        assert_eq!(report["compaction_calls"], 0, "session.get must not call read_from_compaction: {report}");
+        assert_eq!(report["full_index_scans"], 0, "session.get must not scan entire index: {report}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_items_and_rewind_support_journal_entry_projection_refs_across_vm_restart() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h1 = env.host().build().await;
+        expose(&h1);
+
+        let vm1_raw: String = eval(
+            &h1,
+            r#"
+            _G.ITEM_KEY_SEC = assert(mare.projection.register("SECRET_ITEM_ARG_KEY"))
+            _G.ITEM_USER_SEC = assert(mare.projection.register("user"))
+            _G.ITEM_ASST_SEC = assert(mare.projection.register("assistant"))
+
+            local ok1, err1, u1 = A:append({
+                role = "user",
+                content = { { type = "text", text = "turn one" } },
+            })
+            assert(ok1 and not err1, tostring(err1))
+            local ok2, err2, a1 = A:append({
+                role = "assistant",
+                content = {
+                    {
+                        type = "tool_call",
+                        id = "tc_proj_1",
+                        name = "lookup",
+                        arguments = { [_G.ITEM_KEY_SEC.reference] = "arg-secret-ok" },
+                    },
+                },
+            })
+            assert(ok2 and not err2, tostring(err2))
+            local ok3, err3, tr1 = A:append({
+                role = "tool_result",
+                tool_call_id = "tc_proj_1",
+                tool_name = "lookup",
+                content = { { type = "text", text = "tool result ok" } },
+            })
+            assert(ok3 and not err3, tostring(err3))
+            S:add_record("agent/run-end", {
+                session_id = S:info().session_id,
+                run_id = "r1",
+                leaf_entry_id = tr1,
+            })
+            local ok4, err4, u2 = A:append({
+                role = "user",
+                content = { { type = "text", text = "turn two" } },
+            })
+            assert(ok4 and not err4, tostring(err4))
+
+            local listed = S:list_items({ branch = "current" }).data
+            assert(#listed == 4, "expected 4 items (u1, a1, tc_proj_1, u2), got " .. tostring(#listed))
+            assert(listed[1].type == "user_message")
+            assert(listed[2].type == "assistant_message")
+            assert(listed[3].type == "tool_call" and listed[3].arguments[_G.ITEM_KEY_SEC.reference] == "arg-secret-ok")
+            assert(listed[4].type == "user_message")
+
+            return mare.json.encode({
+                sid = S:info().session_id,
+                path = S:info().path,
+                ref_key = _G.ITEM_KEY_SEC.reference,
+                u2 = u2,
+                a1 = a1,
+                tr1 = tr1,
+                u1 = u1,
+            })
+            "#,
+        )
+        .await;
+        h1.shutdown().await;
+
+        let vm1: serde_json::Value = serde_json::from_str(&vm1_raw).unwrap();
+        let sid = vm1["sid"].as_str().unwrap();
+        let ref_key = vm1["ref_key"].as_str().unwrap();
+        let u2 = vm1["u2"].as_str().unwrap();
+        let a1 = vm1["a1"].as_str().unwrap();
+
+        // Resume in a fresh VM 2 where `ITEM_KEY_SEC` is only known via `record_persisted_keys`,
+        // and verify list_items, fork (resolve_item_entry), and rewind (resolve_item_entry) all
+        // succeed without PROJECTION_INVALID even with "user"/"assistant" registered as secrets.
+        let h2 = env.host().resume().build().await;
+        expose(&h2);
+        let vm2_raw: String = eval(
+            &h2,
+            &format!(
+                r#"
+                _G.VM2_USER_SEC = assert(mare.projection.register("user"))
+                _G.VM2_ASST_SEC = assert(mare.projection.register("assistant"))
+
+                local items = S:list_items({{ branch = "current" }}).data
+                assert(#items == 4, "resumed list_items count mismatch: " .. tostring(#items))
+                assert(items[1].type == "user_message")
+                assert(items[2].type == "assistant_message")
+                assert(items[3].type == "tool_call" and items[3].arguments[{ref_key:?}] == "arg-secret-ok")
+
+                local forked = S:fork({{ session_id = {sid:?}, before_item_id = {u2:?}, name = "forked-before-u2" }})
+                assert(type(forked) == "table" and forked.session_id ~= {sid:?})
+
+                -- Switch back to original session and rewind before turn two (`u2`).
+                S:load({{ session_id = {sid:?} }})
+                local rewound = S:rewind({{ session_id = {sid:?}, before_item_id = {u2:?} }})
+                assert(rewound.leaf_entry_id ~= {u2:?})
+                local after_items = S:list_items({{ branch = "current" }}).data
+                assert(#after_items == 3, "rewind before u2 must leave 3 items, got " .. tostring(#after_items))
+                return mare.json.encode({{
+                    ok = true,
+                    leaf = S:leaf(),
+                    expected_a1 = {a1:?},
+                    count_after = #after_items,
+                }})
+                "#
+            ),
+        )
+        .await;
+        let vm2: serde_json::Value = serde_json::from_str(&vm2_raw).unwrap();
+        assert_eq!(vm2["ok"], true, "{vm2}");
+        assert_eq!(vm2["count_after"], 3, "{vm2}");
+        h2.shutdown().await;
     })
     .await;
 }

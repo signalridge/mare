@@ -2,6 +2,7 @@ mod config;
 pub mod core;
 mod cov;
 mod json;
+pub mod reg;
 mod shape;
 mod tasks;
 
@@ -30,7 +31,7 @@ pub use shape::{
 };
 #[cfg(debug_assertions)]
 pub use tasks::fail_next_task_wrap;
-pub use tasks::{TaskHandle, Token};
+pub use tasks::{TaskHandle, Token, register_userdata as register_task_userdata};
 
 use mlua::{Lua, Table, Value};
 

@@ -263,10 +263,10 @@ return function(ctx, P, L, label_cache_box)
 	S.context = function()
 		local m = ctx.llm:current()
 		local usage_service = ctx:get("usage")
-		local used = usage_service and usage_service:context_tokens() or 0
 		if not (m and m.context_window) or not P.shown("context") then
 			return nil
 		end
+		local used, estimated, compact_service = require("mare_lib").context_display_usage(ctx, usage_service)
 		local frac = used / m.context_window
 		local pct = math.floor(frac * 100 + 0.5)
 		local style = L.model == "dim" and "MareDim" or "MareMuted"
@@ -276,7 +276,7 @@ return function(ctx, P, L, label_cache_box)
 		-- within 10% of the auto-compaction threshold: say so, in the warning colour
 		local soon = false
 		if used > 0 then
-			local limit = require("statusline.compact")(ctx:get("compact"), m)
+			local limit = require("statusline.compact")(compact_service, m)
 			soon = limit and used > limit * 0.9 or false
 		end
 		local warning = style == "MareError" and "MareError" or "MareWarning"
@@ -289,20 +289,21 @@ return function(ctx, P, L, label_cache_box)
 			end
 			return out
 		end
+		local est = estimated and "~" or ""
 		if L.context == "left" then
-			return { full = with(("%d%% context left"):format(math.max(0, 100 - pct))) }
+			return { full = with(("%s%d%% context left"):format(est, math.max(0, 100 - pct))) }
 		elseif L.context == "gauge" then
 			local gw = P.gauge_width or 6
 			return {
 				full = with(
-					("%s %s/%s %d%%"):format(ui.Gauge(frac, gw), P.fmt_k(used), P.fmt_k(m.context_window), pct)
+					("%s %s%s/%s %d%%"):format(ui.Gauge(frac, gw), est, P.fmt_k(used), P.fmt_k(m.context_window), pct)
 				),
-				short = with(("%s %d%%"):format(ui.Gauge(frac, gw), pct)),
+				short = with(("%s %s%d%%"):format(ui.Gauge(frac, gw), est, pct)),
 			}
 		end
 		return {
-			full = with(("context: %d%% (%s/%s)"):format(pct, P.fmt_k(used), P.fmt_k(m.context_window))),
-			short = with(("context: %d%%"):format(pct)),
+			full = with(("context: %s%d%% (%s%s/%s)"):format(est, pct, est, P.fmt_k(used), P.fmt_k(m.context_window))),
+			short = with(("context: %s%d%%"):format(est, pct)),
 		}
 	end
 

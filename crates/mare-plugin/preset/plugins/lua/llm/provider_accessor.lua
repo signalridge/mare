@@ -71,8 +71,6 @@ return function(D)
 		local caller_cancel = type(req) == "table" and req.cancel or nil
 		local call_cancel = caller_cancel and caller_cancel:child() or mare.task.token()
 		owned.cancel = call_cancel
-		owned._usage_owner = usage_owner
-		owned._usage_at = usage_at
 		local side_entry = { owner = usage_owner, token = call_cancel }
 		side_calls[side_entry] = true
 		entry._active_cancels[call_cancel] = true

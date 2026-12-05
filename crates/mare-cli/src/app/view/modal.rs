@@ -2,6 +2,118 @@
 
 use crate::app::*;
 
+/// Extract the first non-empty line from initial or pasted dialog search text so leading
+/// newlines do not drop the query while trailing lines remain ignored in single-line search.
+pub(in crate::app) fn normalize_search_text(s: &str) -> &str {
+    s.split(['\r', '\n']).find(|l| !l.is_empty()).unwrap_or("")
+}
+
+pub(in crate::app) fn search_editor(initial: &str) -> Box<Editor> {
+    let mut ed = Editor::new();
+    let clean = normalize_search_text(initial);
+    if !clean.is_empty() {
+        ed.set_text(clean);
+    }
+    Box::new(ed)
+}
+
+fn render_search_line(
+    prefix: Vec<Span>,
+    cursor: Vec<Span>,
+    filter: &Editor,
+    inner_w: usize,
+    sel_style: Style,
+) -> (Line, usize) {
+    let query = filter.current_line_str();
+    let cursor_byte = filter.cursor().1.min(query.len());
+    let sel_range = filter
+        .selection()
+        .and_then(|((sr, sc), (er, ec))| (sr == 0 && er == 0).then_some((sc.min(query.len()), ec.min(query.len()))));
+
+    let prefix_line = Line::new(prefix);
+    let prefix_w = prefix_line.width();
+    let cursor_line = Line::new(cursor);
+    let cursor_w = cursor_line.width();
+    let avail_w = inner_w.saturating_sub(prefix_w + cursor_w);
+
+    let full = match sel_range {
+        Some((s, e)) if s < e => {
+            mare_shared::style::highlight_byte_ranges(&Line::raw(query), std::slice::from_ref(&(s..e)), sel_style)
+        }
+        _ => Line::raw(query),
+    };
+    let before_w = mare_shared::style::str_width(&query[..cursor_byte]);
+    let full_w = full.width();
+    let scroll_col = if full_w <= avail_w { 0 } else { before_w.saturating_sub(avail_w) };
+
+    let before_line = mare_shared::style::slice_cells(&full, scroll_col, before_w);
+    let rem_w = avail_w.saturating_sub(before_line.width());
+    let after_line = mare_shared::style::slice_cells(&full, before_w, before_w + rem_w);
+    let col = (prefix_w + before_line.width()).min(inner_w);
+
+    let mut out = prefix_line;
+    out.spans.extend(before_line.spans);
+    out.spans.extend(cursor_line.spans);
+    out.spans.extend(after_line.spans);
+    (out, col)
+}
+
+pub(in crate::app) struct ModalInfoCache {
+    width: usize,
+    theme_gen: u64,
+    static_frame: bool,
+    theme: Theme,
+    lines: std::sync::Arc<Vec<Line>>,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct ModalInfoRenderCache {
+    cached: std::cell::RefCell<Option<ModalInfoCache>>,
+    #[cfg(test)]
+    renders: std::cell::Cell<usize>,
+}
+
+impl ModalInfoRenderCache {
+    fn render_or_cached(&self, node: &Node, width: usize, theme: &Theme, frame: usize) -> std::sync::Arc<Vec<Line>> {
+        if node.has_animation() || node.contains_images() {
+            *self.cached.borrow_mut() = None;
+            #[cfg(test)]
+            self.renders.set(self.renders.get() + 1);
+            return std::sync::Arc::new(render_node(node, width, theme, frame));
+        }
+        let tgen = mare_shared::style::theme_gen();
+        let static_frame = frame == mare_tui::render::STATIC_FRAME;
+        if let Some(hit) =
+            self.cached.borrow().as_ref().filter(|c| {
+                c.width == width && c.theme_gen == tgen && c.static_frame == static_frame && c.theme == *theme
+            })
+        {
+            return std::sync::Arc::clone(&hit.lines);
+        }
+        #[cfg(test)]
+        self.renders.set(self.renders.get() + 1);
+        let rendered = std::sync::Arc::new(render_node(node, width, theme, frame));
+        *self.cached.borrow_mut() = Some(ModalInfoCache {
+            width,
+            theme_gen: tgen,
+            static_frame,
+            theme: theme.clone(),
+            lines: std::sync::Arc::clone(&rendered),
+        });
+        rendered
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn is_cached(&self) -> bool {
+        self.cached.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn render_count(&self) -> usize {
+        self.renders.get()
+    }
+}
+
 pub(in crate::app) enum Modal {
     Select {
         title: String,
@@ -10,7 +122,7 @@ pub(in crate::app) enum Modal {
         /// the list's share of a wide popup next to a preview (`mare.ui.select{split=…}`)
         split: mare_shared::ui::SelectSplit,
         items: Vec<SelectItem>,
-        filter: String,
+        filter: Box<Editor>,
         selected: usize,
         multi: bool,
         accept_label: Option<String>,
@@ -52,11 +164,19 @@ pub(in crate::app) enum Modal {
         filter_cache: SelectFilterCache,
         /// Tool-approval modal (`mare.ui.approve`).
         approval: bool,
+        /// Subagent ID owning this approval dialog (if child-originated).
+        approval_subagent_id: Option<String>,
         /// Set to `true` once this modal has been drawn at least once on screen.
         drawn: bool,
     },
     /// `?`: every key of the current context, searchable; Enter runs it (lazygit keybindings menu)
-    Help { items: Vec<SelectItem>, acts: Vec<HelpAct>, filter: String, selected: usize },
+    Help {
+        items: Vec<SelectItem>,
+        acts: Vec<HelpAct>,
+        filter: Box<Editor>,
+        selected: usize,
+        page_height: Option<usize>,
+    },
     Input {
         title: String,
         editor: Editor,
@@ -64,6 +184,7 @@ pub(in crate::app) enum Modal {
         placeholder: String,
         reply: Option<oneshot::Sender<Result<String, Dismissed>>>,
         modal_id: u64,
+        approval_subagent_id: Option<String>,
     },
     Info {
         title: String,
@@ -72,6 +193,7 @@ pub(in crate::app) enum Modal {
         scroll_max: Option<usize>,
         context: Option<String>,
         cursor: Option<(usize, usize)>,
+        render_cache: ModalInfoRenderCache,
     },
 }
 
@@ -80,7 +202,7 @@ impl Modal {
     pub(in crate::app) fn has_animation(&self) -> bool {
         match self {
             Self::Select { items, filter, selected, tab, filter_cache, .. } => filter_cache
-                .get(items, *tab, filter)
+                .get(items, *tab, filter.current_line_str())
                 .get(*selected)
                 .and_then(|&i| items[i].preview.as_ref())
                 .is_some_and(Node::has_animation),
@@ -92,6 +214,15 @@ impl Modal {
     pub(in crate::app) fn modal_id(&self) -> Option<u64> {
         match self {
             Self::Select { modal_id, .. } | Self::Input { modal_id, .. } if *modal_id != 0 => Some(*modal_id),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn approval_subagent_id(&self) -> Option<&str> {
+        match self {
+            Self::Select { approval_subagent_id, .. } | Self::Input { approval_subagent_id, .. } => {
+                approval_subagent_id.as_deref()
+            }
             _ => None,
         }
     }
@@ -122,7 +253,7 @@ impl App {
             filter_cache,
             ..
         }) = self.modal.as_mut()
-            && let Some(&i) = filter_cache.get(items, *tab, filter).get(*selected)
+            && let Some(&i) = filter_cache.get(items, *tab, filter.current_line_str()).get(*selected)
             && items[i].is_selectable()
             && *last_hl != Some((*tab, i))
         {
@@ -188,7 +319,7 @@ impl App {
                 approval,
                 ..
             }) => {
-                let c = crate::app::input::select_chain(*searching, *vim);
+                let c = crate::app::input::select_chain(*searching, *vim, *approval);
                 let accept = accept_label.as_deref().unwrap_or(if *multi { "apply" } else { "select" });
                 if !accept.is_empty() {
                     push(&mut h, self.modal_hint_entry(&["select.accept"], c, accept));
@@ -211,7 +342,11 @@ impl App {
                 } else if *allow_search {
                     push(&mut h, self.modal_hint_entry(&["select.search"], c, "search"));
                 }
-                if filter_cache.get(items, *tab, filter).get(*selected).is_some_and(|&i| items[i].preview.is_some()) {
+                if filter_cache
+                    .get(items, *tab, filter.current_line_str())
+                    .get(*selected)
+                    .is_some_and(|&i| items[i].preview.is_some())
+                {
                     push(&mut h, self.modal_hint_entry(&["select.preview_up", "select.preview_down"], c, "preview"));
                     if !*approval {
                         push(&mut h, self.modal_hint_entry(&["select.toggle_preview"], c, "toggle preview"));
@@ -222,6 +357,9 @@ impl App {
                 }
                 if tabs.len() > 1 {
                     push(&mut h, self.modal_hint_entry(&["select.tab_next"], c, "switch tab"));
+                }
+                if *approval {
+                    push(&mut h, self.modal_hint_entry(&["select.transcript"], c, "transcript"));
                 }
                 if !*searching {
                     push(&mut h, self.modal_hint_entry(&["select.back"], c, "cancel"));
@@ -285,13 +423,27 @@ impl App {
         let mut pop_cursor: Option<(usize, usize)> = None;
         let mut pop_w = w.saturating_sub(4).clamp(20, 96).min(w.max(1));
         let default_list_h = (self.height / 2).clamp(1, 15);
+        fn row_label_detail(
+            it: &SelectItem,
+            approval: bool,
+        ) -> (std::borrow::Cow<'_, str>, Option<std::borrow::Cow<'_, str>>) {
+            if approval {
+                (
+                    std::borrow::Cow::Owned(mare_shared::ansi::display_label(&it.label, true)),
+                    it.detail.as_deref().map(|d| std::borrow::Cow::Owned(mare_shared::ansi::display_label(d, true))),
+                )
+            } else {
+                (std::borrow::Cow::Borrowed(it.label.as_str()), it.detail.as_deref().map(std::borrow::Cow::Borrowed))
+            }
+        }
         let render_list = |items: &[SelectItem],
                            visible: &[usize],
                            filter: &str,
                            selected: usize,
                            inner: usize,
                            cap_h: usize,
-                           multi: bool|
+                           multi: bool,
+                           approval: bool|
          -> (Vec<Line>, frame::Scroll, usize) {
             let n = visible.len();
             let hl = theme.style("MareAccent").bold();
@@ -301,18 +453,30 @@ impl App {
                 let content_width = inner.saturating_sub(if checkbox { 4 } else { 0 });
                 let mut from_lua = false;
                 let mut lines = if !it.lines.is_empty() {
-                    it.lines.iter().map(|l| frame::highlight_line(&l.resolve(theme), filter, hl)).collect()
+                    it.lines
+                        .iter()
+                        .map(|l| {
+                            let mut resolved = l.resolve(theme);
+                            if approval {
+                                for span in &mut resolved.spans {
+                                    span.text = mare_shared::ansi::display_label(&span.text, true);
+                                }
+                            }
+                            frame::highlight_line(&resolved, filter, hl)
+                        })
+                        .collect()
                 } else if use_lua
                     && let Some(lines) =
-                        self.select_row_lines(it, i, vis_idx == selected, filter, content_width, theme, frame)
+                        self.select_row_lines(it, i, vis_idx == selected, approval, filter, content_width, theme, frame)
                 {
                     from_lua = true;
                     lines
                 } else {
-                    let mut raw = it.label.clone();
-                    if let Some(d) = &it.detail {
+                    let (label, detail) = row_label_detail(it, approval);
+                    let mut raw = label.into_owned();
+                    if let Some(d) = detail {
                         raw.push_str("  ");
-                        raw.push_str(d);
+                        raw.push_str(&d);
                     }
                     mare_tui::fallback::render(
                         &mare_tui::fallback::Fallback::lines(vec![Line::raw(raw)]),
@@ -342,24 +506,25 @@ impl App {
                     } else if !has_lua_row {
                         let checkbox = multi && it.is_selectable();
                         let content_width = inner.saturating_sub(if checkbox { 4 } else { 0 }).max(1);
-                        let raw_bytes = it.label.len() + it.detail.as_ref().map_or(0, |d| 2 + d.len());
+                        let (label, detail) = row_label_detail(it, approval);
+                        let raw_bytes = label.len() + detail.as_deref().map_or(0, |d| 2 + d.len());
                         if raw_bytes <= content_width
-                            && !it.label.contains('\n')
-                            && it.detail.as_deref().is_none_or(|d| !d.contains('\n'))
+                            && !label.contains('\n')
+                            && detail.as_deref().is_none_or(|d| !d.contains('\n'))
                         {
                             1
                         } else {
-                            let mut raw = it.label.clone();
-                            if let Some(d) = &it.detail {
+                            let mut raw = label.into_owned();
+                            if let Some(d) = detail {
                                 raw.push_str("  ");
-                                raw.push_str(d);
+                                raw.push_str(&d);
                             }
                             wrap_line(&Line::raw(raw), content_width).len().max(1)
                         }
                     } else {
                         let checkbox = multi && it.is_selectable();
                         let content_width = inner.saturating_sub(if checkbox { 4 } else { 0 });
-                        let hkey = self.select_row_key(it, i, vis_idx == selected, filter, content_width);
+                        let hkey = self.select_row_key(it, i, vis_idx == selected, approval, filter, content_width);
                         if let Some(&cached_h) = self.component_caches.select_row_heights.borrow().get(&hkey) {
                             cached_h
                         } else {
@@ -454,6 +619,7 @@ impl App {
         let mut body_scroll_max = 0;
         let mut preview_scroll_max = 0;
         let mut info_scroll_max = 0;
+        let mut help_page_height: Option<usize> = None;
         match &self.modal {
             Some(Modal::Select { title, items, selected, kind, body_scroll, .. }) if kind == "confirm" => {
                 // centered dialog: title, then [Y]es [N]o with the current one reversed (Yazi
@@ -547,7 +713,8 @@ impl App {
                 approval,
                 ..
             }) => {
-                let visible = filter_cache.get(items, *tab, filter);
+                let filter_str = filter.current_line_str();
+                let visible = filter_cache.get(items, *tab, filter_str);
                 let preview = (*approval || !*preview_hidden)
                     .then(|| visible.get(*selected).and_then(|&i| items[i].preview.as_ref()))
                     .flatten();
@@ -568,11 +735,18 @@ impl App {
                 let body_w = list_w.saturating_sub(4).max(8);
                 if !body.is_empty() {
                     for b in body {
-                        head.extend(mare_shared::style::wrap_line_hard(&Line::raw(b.clone()), body_w));
+                        if *approval {
+                            let clean = mare_shared::ansi::display_label(b, false);
+                            for line in clean.split('\n') {
+                                head.extend(mare_shared::style::wrap_line_hard(&Line::raw(line.to_string()), body_w));
+                            }
+                        } else {
+                            head.extend(mare_shared::style::wrap_line_hard(&Line::raw(b.clone()), body_w));
+                        }
                     }
                     head.push(Line::empty());
                 }
-                let search_rows = usize::from(*searching || !filter.is_empty());
+                let search_rows = usize::from(*searching || !filter_str.is_empty());
                 let min_list_rows = visible.len().clamp(1, 6);
                 let reserved_pv_h = if *approval && preview.is_some() && !wide {
                     (max_h / 3).clamp(3, 10).min(max_h.saturating_sub(4).max(3))
@@ -612,27 +786,45 @@ impl App {
                 } else {
                     (default_list_h.min(max_h.saturating_sub(chrome).max(1)), 0)
                 };
-                let (mut rows, scroll, n) =
-                    render_list(items, &visible, filter, *selected, list_w.saturating_sub(4).max(1), cap_h, *multi);
-                let names: Vec<String> = tabs.iter().map(|t| t.name.clone()).collect();
+                let (mut rows, scroll, n) = render_list(
+                    items,
+                    &visible,
+                    filter_str,
+                    *selected,
+                    list_w.saturating_sub(4).max(1),
+                    cap_h,
+                    *multi,
+                    *approval,
+                );
+                let modal_title: std::borrow::Cow<'_, str> = if *approval {
+                    std::borrow::Cow::Owned(mare_shared::ansi::display_label(title, true))
+                } else {
+                    std::borrow::Cow::Borrowed(title.as_str())
+                };
+                let names: Vec<String> = tabs
+                    .iter()
+                    .map(|t| if *approval { mare_shared::ansi::display_label(&t.name, true) } else { t.name.clone() })
+                    .collect();
                 let fr = self.select_frame(
-                    title,
+                    &modal_title,
                     &names,
                     *tab,
-                    *searching || !filter.is_empty(),
-                    items.is_empty() && filter.is_empty(),
+                    *searching || !filter_str.is_empty(),
+                    items.is_empty() && filter_str.is_empty(),
                     list_w,
                     theme,
                 );
                 let head_len = head.len();
-                if *searching || !filter.is_empty() {
-                    let mut l = Line::new(fr.search.clone());
-                    l.push(Span::raw(filter.clone()));
-                    l.spans.extend(fr.cursor.iter().cloned());
-                    rows.insert(0, l);
+                if *searching || !filter_str.is_empty() {
                     let inner_w = list_w.saturating_sub(4);
-                    let col =
-                        (Line::new(fr.search.clone()).width() + mare_shared::style::str_width(filter)).min(inner_w);
+                    let (l, col) = render_search_line(
+                        fr.search.clone(),
+                        fr.cursor.clone(),
+                        filter,
+                        inner_w,
+                        theme.style("MareSelection"),
+                    );
+                    rows.insert(0, l);
                     pop_cursor = Some((head_len, col));
                 }
                 if n == 0 {
@@ -643,8 +835,21 @@ impl App {
                 }
                 let mut o = frame::BoxOpts::for_theme(theme, theme.style(&fr.border));
                 o.title = fr.title.clone();
-                o.title_right = title_right.iter().map(|s| s.resolve(theme)).collect();
-                o.footer = (n > 0).then(|| format!("{} of {n}", (*selected + 1).min(n)));
+                o.title_right = title_right
+                    .iter()
+                    .map(|s| {
+                        let mut span = s.resolve(theme);
+                        if *approval {
+                            span.text = mare_shared::ansi::display_label(&span.text, true);
+                        }
+                        span
+                    })
+                    .collect();
+                let selectable_total = visible.iter().filter(|&&i| items[i].is_selectable()).count();
+                let selectable_pos =
+                    visible.iter().take(selected.saturating_add(1)).filter(|&&i| items[i].is_selectable()).count();
+                o.footer = (selectable_total > 0)
+                    .then(|| format!("{} of {selectable_total}", selectable_pos.min(selectable_total)));
                 o.footer_style = theme.style(&fr.footer_style);
                 o.scroll = Some(scroll);
                 o.scrollbar_style = theme.style("MareScrollbar");
@@ -652,16 +857,20 @@ impl App {
                 boxed = match preview {
                     Some(pv) if wide || pv_inner_max > 0 => {
                         let pw = if wide { pop_w.saturating_sub(list_w + 1).max(1) } else { pop_w };
-                        let lines = render_node(pv, pw.saturating_sub(4).max(1), theme, frame);
                         let max = if wide {
                             list_box.len().saturating_sub(2).max(3).min(max_h.saturating_sub(2).max(1))
                         } else {
                             pv_inner_max
                         };
+                        let lines = {
+                            let _vp = mare_tui::image::viewport_rows(max.max(1));
+                            render_node(pv, pw.saturating_sub(4).max(1), theme, frame)
+                        };
                         let total = lines.len();
                         preview_scroll_max = total.saturating_sub(max);
                         let pv_sc = (*preview_scroll).min(preview_scroll_max);
                         let mut lines: Vec<Line> = lines.into_iter().skip(pv_sc).take(max).collect();
+                        mare_tui::image::strip_clipped_raw_images(&mut lines);
                         while wide && lines.len() < max {
                             lines.push(Line::empty());
                         }
@@ -685,26 +894,38 @@ impl App {
             }
             Some(Modal::Help { items, filter, selected, .. }) => {
                 let cap_h = default_list_h.min(max_h.saturating_sub(3).max(1));
-                let visible = filter_items(items, filter);
-                let (mut rows, scroll, n) =
-                    render_list(items, &visible, filter, *selected, pop_w.saturating_sub(4).max(1), cap_h, false);
+                let filter_str = filter.current_line_str();
+                let visible = filter_items(items, filter_str);
+                let (mut rows, scroll, n) = render_list(
+                    items,
+                    &visible,
+                    filter_str,
+                    *selected,
+                    pop_w.saturating_sub(4).max(1),
+                    cap_h,
+                    false,
+                    false,
+                );
+                help_page_height = Some(scroll.visible.max(1));
                 let total = visible.iter().filter(|&&i| items[i].is_selectable()).count();
                 let position =
                     visible.iter().take(selected.saturating_add(1)).filter(|&&i| items[i].is_selectable()).count();
-                let searching = !filter.is_empty();
+                let searching = !filter_str.is_empty();
                 let key = format!("{}|Help|{searching}", mare_shared::style::theme_gen());
                 let arg = serde_json::json!({ "title": "Keys", "tabs": [], "tab": 1, "searching": searching });
                 let fr = super::lua_components::cached(&self.component_caches.modal_frame, key, || {
                     self.lua_component("HelpModal", "frame", &[arg]).and_then(|v| decode_frame("HelpModal", "Keys", v))
                 });
+                let inner_w = pop_w.saturating_sub(4);
                 if let Some(fr) = fr {
-                    let mut l = Line::new(fr.search.clone());
-                    l.push(Span::raw(filter.clone()));
-                    l.spans.extend(fr.cursor.iter().cloned());
+                    let (l, col) = render_search_line(
+                        fr.search.clone(),
+                        fr.cursor.clone(),
+                        filter,
+                        inner_w,
+                        theme.style("MareSelection"),
+                    );
                     rows.insert(0, l);
-                    let inner_w = pop_w.saturating_sub(4);
-                    let col =
-                        (Line::new(fr.search.clone()).width() + mare_shared::style::str_width(filter)).min(inner_w);
                     pop_cursor = Some((0, col));
                     if n == 0 {
                         rows.push(fr.empty.clone());
@@ -717,12 +938,14 @@ impl App {
                     o.scrollbar_style = theme.style("MareScrollbar");
                     boxed = frame::boxed(&rows, pop_w, &o);
                 } else {
-                    rows.insert(
-                        0,
-                        Line::new(vec![Span::styled("/ ", theme.style("MareBorderSearch")), Span::raw(filter.clone())]),
+                    let (l, col) = render_search_line(
+                        vec![Span::styled("/ ", theme.style("MareBorderSearch"))],
+                        vec![],
+                        filter,
+                        inner_w,
+                        theme.style("MareSelection"),
                     );
-                    let inner_w = pop_w.saturating_sub(4);
-                    let col = (2 + mare_shared::style::str_width(filter)).min(inner_w);
+                    rows.insert(0, l);
                     pop_cursor = Some((0, col));
                     let fb = mare_tui::fallback::Fallback::frame(
                         vec![Span::styled("Keys", theme.style("MareTitle"))],
@@ -734,15 +957,29 @@ impl App {
             }
             Some(Modal::Input { title, editor, secret, placeholder, .. }) => {
                 let iw = pop_w.saturating_sub(4).max(1);
+                let inner_max = max_h.saturating_sub(2).max(1);
+                let single_border = inner_max < 3;
                 let opts = EditorRenderOpts {
                     placeholder: placeholder.clone(),
                     // Editor::render adds 2 inner border rows and Modal::Input wraps it in 2 outer border rows.
-                    max_height: max_h.saturating_sub(4).max(1),
+                    max_height: if single_border { inner_max } else { max_h.saturating_sub(4).max(1) },
                     mask_char: secret.then_some(if theme.icons == "ascii" { '*' } else { '•' }),
                     ..Default::default()
                 };
-                let r = editor.render(iw, theme, &opts);
-                pop_cursor = Some((r.cursor.0 as usize, r.cursor.1 as usize));
+                let mut r = editor.render(iw, theme, &opts);
+                let mut cr = r.cursor.0 as usize;
+                let cc = r.cursor.1 as usize;
+                if single_border && r.lines.len() > 2 {
+                    // Drop the inner editor border rows at max_h <= 4 so the outer modal fits cleanly.
+                    r.lines = r.lines[1..r.lines.len() - 1].to_vec();
+                    cr = cr.saturating_sub(1);
+                    if r.lines.len() > inner_max {
+                        let start = cr.saturating_sub(inner_max - 1).min(r.lines.len() - inner_max);
+                        r.lines = r.lines.drain(start..start + inner_max).collect();
+                        cr -= start;
+                    }
+                }
+                pop_cursor = Some((cr, cc));
                 let fr = if *secret {
                     None
                 } else {
@@ -766,8 +1003,8 @@ impl App {
                     boxed = mare_tui::fallback::render(&fb, pop_w, theme);
                 }
             }
-            Some(Modal::Info { title, node, scroll, cursor, .. }) => {
-                let lines = render_node(node, pop_w.saturating_sub(4).max(1), theme, frame);
+            Some(Modal::Info { title, node, scroll, cursor, render_cache, .. }) => {
+                let lines = render_cache.render_or_cached(node, pop_w.saturating_sub(4).max(1), theme, frame);
                 let max = self.height.saturating_sub(8).max(5).min(max_h.saturating_sub(2).max(1));
                 let sc = (*scroll).min(lines.len().saturating_sub(max));
                 info_scroll_max = lines.len().saturating_sub(max);
@@ -820,6 +1057,9 @@ impl App {
                 *pmax = Some(preview_scroll_max);
                 *preview_scroll = (*preview_scroll).min(preview_scroll_max);
             }
+            Some(Modal::Help { page_height, .. }) => {
+                *page_height = help_page_height;
+            }
             Some(Modal::Info { scroll, scroll_max, .. }) => {
                 *scroll_max = Some(info_scroll_max);
                 *scroll = (*scroll).min(info_scroll_max);
@@ -827,5 +1067,203 @@ impl App {
             _ => {}
         }
         (boxed, pop_cursor, pop_w)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn approval_modal_view_sanitizes_title_tabs_body_and_item_labels() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: serde_json::json!({ "plugins": { "onboarding": { "plugins": false } } }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let (ui_tx, _ui_rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(ui_tx);
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = mpsc::unbounded_channel();
+                let mut app = App::new(host.clone(), ui, app_tx, 100, 30);
+                let (tx, _rx) = tokio::sync::oneshot::channel();
+                app.handle_cmd(UiCmd::Select {
+                    title: "Title\x1b[31m\u{202e}Check".into(),
+                    title_right: vec![],
+                    split: mare_shared::ui::SelectSplit::default(),
+                    items: vec![],
+                    selected: 0,
+                    multi: false,
+                    accept_label: None,
+                    allow_search: false,
+                    filter: String::new(),
+                    tabs: vec![
+                        mare_shared::ui::SelectTab {
+                            name: "Tab\u{202e}One".into(),
+                            items: vec![SelectItem {
+                                label: "Allow\x1b[31m\u{202e}\u{200b}Once\u{200d}1".into(),
+                                detail: Some("det\u{e0041}\u{200c}ok".into()),
+                                ..Default::default()
+                            }],
+                            selected: 0,
+                        },
+                        mare_shared::ui::SelectTab {
+                            name: "TabTwo".into(),
+                            items: vec![SelectItem { label: "two".into(), ..Default::default() }],
+                            selected: 0,
+                        },
+                    ],
+                    tab: 0,
+                    kind: String::new(),
+                    keys: vec![],
+                    body: vec!["Body\x1b[2J\u{202a}Line\u{200c}X".into()],
+                    vim: false,
+                    highlight: None,
+                    reply: tx,
+                    token: 0,
+                    modal_id: 0,
+                    approval: true,
+                    approval_subagent_id: None,
+                    background: false,
+                    preserve_selection: false,
+                });
+                let theme = Theme::default();
+                let (lines, _, _) = app.modal_box(100, 24, &theme, 0);
+                let rendered: String = lines
+                    .iter()
+                    .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(rendered.contains("TitleCheck"), "{rendered}");
+                assert!(rendered.contains("TabOne"), "{rendered}");
+                assert!(rendered.contains("BodyLine\u{200c}X"), "{rendered}");
+                assert!(rendered.contains("AllowOnce\u{200d}1"), "{rendered}");
+                assert!(rendered.contains("det\u{200c}ok"), "{rendered}");
+                for bad in ['\x1b', '\u{202e}', '\u{202a}', '\u{200b}', '\u{e0041}'] {
+                    assert!(!rendered.contains(bad), "modal output leaked {bad:?}:\n{rendered}");
+                }
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn static_info_modal_caches_rendered_diffs_across_scroll_frames_and_skips_animated_or_image_modals() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: serde_json::json!({ "plugins": { "onboarding": { "plugins": false } } }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let (ui_tx, _ui_rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(ui_tx);
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = mpsc::unbounded_channel();
+                let mut app = App::new(host.clone(), ui, app_tx, 100, 30);
+                let mut theme = Theme::default();
+
+                // 1. Static /diff-like Modal::Info with 150 distinct Node::Diff items renders once across
+                // scroll & frame ticks, invalidating only on width/theme/reduce-motion changes.
+                let diffs: Vec<Node> = (0..150)
+                    .map(|i| Node::Diff {
+                        old: format!("let old_{i}: usize = {i};\n"),
+                        new: format!("let new_{i}: usize = {};\n", i + 1),
+                        path: Some(format!("src/file_{i}.rs")),
+                    })
+                    .collect();
+                app.handle_cmd(UiCmd::Overlay {
+                    title: "Changes by turn".into(),
+                    node: Node::Lines(diffs),
+                    context: None,
+                    cursor: None,
+                });
+
+                let (initial, _, _) = app.modal_box(100, 24, &theme, 0);
+                let plain = |ls: &[Line]| ls.iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n");
+                assert!(plain(&initial).contains("old_0"), "first frame must render top diff");
+
+                for step in 1..=12 {
+                    if let Some(Modal::Info { scroll, .. }) = &mut app.modal {
+                        *scroll = step * 15;
+                    }
+                    let (scrolled, _, _) = app.modal_box(100, 24, &theme, step);
+                    assert!(
+                        plain(&scrolled).contains(&format!("old_{}:", step * 5)),
+                        "scroll step {step} must show diff {}",
+                        step * 5
+                    );
+                }
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert!(render_cache.is_cached());
+                assert_eq!(render_cache.render_count(), 1, "scrolling static Modal::Info must not re-render node tree");
+
+                let _ = app.modal_box(80, 24, &theme, 13);
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert_eq!(render_cache.render_count(), 2, "width change must invalidate Info modal cache");
+
+                theme.set_style("MareText", Style::new().fg(Color::Rgb(10, 20, 30)));
+                let _ = app.modal_box(80, 24, &theme, 14);
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert_eq!(render_cache.render_count(), 3, "theme change must invalidate Info modal cache");
+
+                let _ = app.modal_box(80, 24, &theme, mare_tui::render::STATIC_FRAME);
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert_eq!(render_cache.render_count(), 4, "STATIC_FRAME toggle must invalidate Info modal cache");
+
+                // 2. Animated Modal::Info stays uncached and advances frame glyphs.
+                app.handle_cmd(UiCmd::Overlay {
+                    title: "Working".into(),
+                    node: Node::Spinner(Line::raw("busy")),
+                    context: None,
+                    cursor: None,
+                });
+                let (f0, _, _) = app.modal_box(100, 24, &theme, 0);
+                let (f1, _, _) = app.modal_box(100, 24, &theme, 1);
+                assert_ne!(plain(&f0), plain(&f1), "animated Modal::Info must advance spinner frames");
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert!(!render_cache.is_cached(), "animated Modal::Info must never be blanket-cached");
+                assert_eq!(render_cache.render_count(), 2);
+
+                // 3. Image-bearing Modal::Info stays uncached.
+                app.handle_cmd(UiCmd::Overlay {
+                    title: "Preview".into(),
+                    node: Node::Image {
+                        image_id: 99,
+                        resource: None,
+                        fallback: None,
+                        path: Some("preview.png".into()),
+                        bytes: None,
+                        max_rows: 2,
+                        max_cols: 8,
+                    },
+                    context: None,
+                    cursor: None,
+                });
+                let _ = app.modal_box(100, 24, &theme, 0);
+                let _ = app.modal_box(100, 24, &theme, 1);
+                let Some(Modal::Info { render_cache, .. }) = &app.modal else { panic!("expected Info modal") };
+                assert!(!render_cache.is_cached(), "image-bearing Modal::Info must never be blanket-cached");
+                assert_eq!(render_cache.render_count(), 2);
+
+                let _ = host.shutdown().await;
+            })
+            .await;
     }
 }

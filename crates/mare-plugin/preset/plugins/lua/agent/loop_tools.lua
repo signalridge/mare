@@ -205,9 +205,16 @@ return function(D)
 			-- tasks belong to the plugin's ctx: disposing the agent cancels them
 			ctx:spawn(function()
 				local ok, res = pcall(exec_fn, calls[k])
+				if not ok then
+					mare.log(
+						"debug",
+						("parallel tool %s failed: %s"):format(tostring(calls[k] and calls[k].name), tostring(res))
+					)
+				end
 				raw_tx:send({
 					k = k,
-					res = ok and res or { content = "Tool error: " .. tostring(res), is_error = true },
+					res = ok and res
+						or { content = "Tool error: " .. require("mare_lib").clean_error(res), is_error = true },
 				})
 			end)
 		end

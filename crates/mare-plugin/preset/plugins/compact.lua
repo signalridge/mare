@@ -1,8 +1,6 @@
 -- compact: staged context compaction. Measure first, avoid model calls when
 -- possible, never replace what wasn't summarized, the original always stays in the session log.
 --
--- (MIT / Apache-2.0)
---
 -- Threshold: min(0.8 × window, window − output reserve −
 -- headroom_tokens); a model whose message or pressure budget is ≤ 0 is a configuration error.
 -- The prepared budget includes the request and its one parameter mapping. A later
@@ -124,16 +122,28 @@ return {
 			token = nil, -- cancellation for the running stage (Esc / abort)
 			version = 0, -- context version: bumped whenever compaction changes the context
 			usage_version = -1, -- the version the provider-reported usage belongs to
+			context_estimated = false, -- true when usage:context_tokens() holds a local estimate rather than provider usage
+			usage_overhead_epoch = nil,
+			usage_tools_rev = nil,
+			usage_msg_count = nil,
+			overhead_epoch = 0,
+			overhead_cache = nil,
 			warned_near = false,
 			last_compacted = nil, -- suppress another auto run until the context grows
 			stalled = false, -- circuit open until the context has room or is reset
+			length_cap_key = nil, -- deterministic length-cap key for the failing auto-compaction input/budget
 			fail_backoff = nil,
 			retry_at = 0,
 		}
+		function S.invalidate_overhead()
+			S.overhead_epoch = S.overhead_epoch + 1
+			S.overhead_cache = nil
+		end
 		function S.reset_compaction_guard()
 			S.warned_near = false
 			S.last_compacted = nil
 			S.stalled = false
+			S.length_cap_key = nil
 			S.fail_backoff = nil
 			S.retry_at = 0
 		end
@@ -202,6 +212,22 @@ return {
 			end
 		end
 
+		local function record_provider_usage(model_ref, msg_count)
+			S.usage_version = S.version
+			S.context_estimated = false
+			S.usage_model = model_ref
+			S.usage_overhead_epoch = S.overhead_epoch
+			local tools_svc = S.svc.tools
+			S.usage_tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
+			S.usage_msg_count = msg_count
+		end
+		local function clear_provider_usage()
+			S.usage_model = nil
+			S.usage_overhead_epoch = nil
+			S.usage_tools_rev = nil
+			S.usage_msg_count = nil
+		end
+
 		ctx:on("turn/started", function(ev)
 			S.active_turn_id = type(ev) == "table" and ev.turn_id or nil
 		end)
@@ -211,27 +237,58 @@ return {
 		ctx:on("item/completed", function(ev)
 			local m = ev and ev.item and ev.item.message
 			if m and m.role == "assistant" and mare_lib.has_usage_counts(m.usage) then
-				S.usage_version = S.version
-				S.usage_model = type(m.provider_id) == "string"
-						and type(m.model_id) == "string"
+				local cur = ctx.llm:current()
+				local model_ref = (type(m.provider_id) == "string" and type(m.model_id) == "string")
 						and (m.provider_id .. "/" .. m.model_id)
-					or nil
+					or (type(cur) == "table" and cur.ref or nil)
+				local msgs = ctx.agent:messages()
+				local idx = #msgs
+				local entry_id = ev and ev.item and ev.item.entry_id or nil
+				local sess = S.svc.session
+				for i = #msgs, 1, -1 do
+					if
+						msgs[i] == m
+						or (entry_id ~= nil and sess and sess.entry_id and sess:entry_id(msgs[i]) == entry_id)
+					then
+						idx = i
+						break
+					end
+				end
+				record_provider_usage(model_ref, idx)
+			end
+		end)
+		ctx:on("llm/usage", function(ev)
+			if
+				type(ev) == "table"
+				and (ev.purpose == nil or ev.purpose == "chat" or ev.purpose == "agent")
+				and mare_lib.has_usage_counts(ev.usage)
+			then
+				local cur = ctx.llm:current()
+				local model_ref = (type(ev.model_ref) == "string" and ev.model_ref ~= "" and ev.model_ref)
+					or (type(cur) == "table" and cur.ref or nil)
+				record_provider_usage(model_ref, #ctx.agent:messages())
 			end
 		end)
 		ctx:on("session/new", function()
 			S.warned_near = false
 			S.version = S.version + 1
-			S.usage_model = nil
+			S.usage_version = -1
+			S.context_estimated = false
+			S.prepared = nil
+			clear_provider_usage()
 			S.reset_compaction_guard()
 		end)
 		ctx:on("session/loaded", function(ev)
+			S.invalidate_overhead()
 			S.reset_compaction_guard()
 			-- A CLI override or a compaction/projection in the session log after the last
 			-- assistant usage invalidates old provider usage so it must not become current again
 			-- when session restoration completes.
-			S.usage_model = nil
+			S.prepared = nil
+			clear_provider_usage()
 			if mare_lib.session_usage_stale(S.svc.session, ev) then
 				S.usage_version = -1
+				S.context_estimated = true
 				if S.svc.usage then
 					local m = get_metrics()
 					local ag = ctx.agent
@@ -240,25 +297,51 @@ return {
 					S.svc.usage:set_context(m.estimate(msgs) + (ok and oh or 0))
 				end
 			else
-				S.usage_version = S.version
 				local msgs = (ev and ev.messages) or ctx.agent:messages()
+				local found = false
 				for i = #msgs, 1, -1 do
 					local m = msgs[i] --[[@as table<string, any>]]
 					if m.role == "assistant" and mare_lib.has_usage_counts(m.usage) then
-						if type(m.provider_id) == "string" and type(m.model_id) == "string" then
-							S.usage_model = m.provider_id .. "/" .. m.model_id
-						end
+						local cur = ctx.llm:current()
+						local model_ref = (type(m.provider_id) == "string" and type(m.model_id) == "string")
+								and (m.provider_id .. "/" .. m.model_id)
+							or (type(cur) == "table" and cur.ref or nil)
+						record_provider_usage(model_ref, i)
+						found = true
 						break
 					end
+				end
+				if not found then
+					S.usage_version = -1
+					S.context_estimated = #msgs > 0
 				end
 			end
 		end)
 		ctx:on("llm/model-changed", function(ev)
 			if not (type(ev) == "table" and ev.params_only) then
+				S.invalidate_overhead()
 				S.reset_compaction_guard()
+				S.prepared = nil
+				local next_ref = type(ev) == "table" and type(ev.model) == "table" and ev.model.ref or nil
+				if S.usage_model and next_ref and S.usage_model ~= next_ref then
+					S.usage_version = -1
+					S.context_estimated = true
+				end
 				check_model_budget(ev and ev.model)
 			end
 		end)
+		for _, ev_name in ipairs({
+			"workspace/changed",
+			"approval/changed",
+			"permission/changed",
+			"sandbox/changed",
+			"mcp/changed",
+			"reload/completed",
+		}) do
+			ctx:on(ev_name, function()
+				S.invalidate_overhead()
+			end)
+		end
 		ctx:on("llm/login", function()
 			S.stalled = false
 			S.fail_backoff = nil

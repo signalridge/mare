@@ -34,6 +34,11 @@ return function(outer, test_prims, helpers, opts)
 			)
 		end
 	end, { global = true })
+	root:on("internal/service", function(_, name)
+		if type(name) == "string" and test_prims.contracts and test_prims.contracts.service_changed then
+			test_prims.contracts.service_changed(name)
+		end
+	end, { global = true })
 
 	local bus = require("mare_kernel.bus")(root, test_prims)
 	local task_fiber = root:use(require("mare_kernel.plugins.task"), { prims = test_prims })
@@ -258,7 +263,7 @@ return function(outer, test_prims, helpers, opts)
 		local ok, err = pcall(cordis.await, fiber)
 		if not ok then
 			pcall(function()
-				cordis.await(fiber:dispose())
+				cordis.await(calls.dispose_settled(host, fiber))
 			end)
 			error(err, 2)
 		end
@@ -270,7 +275,7 @@ return function(outer, test_prims, helpers, opts)
 			end
 			provided_fibers[fiber] = nil
 			if fiber.state ~= cordis.FiberState.DISPOSED then
-				cordis.await(fiber:dispose())
+				cordis.await(calls.dispose_settled(host, fiber))
 			end
 			if not disposed then
 				loader:apply_rows(current_rows()):await()
@@ -433,7 +438,7 @@ return function(outer, test_prims, helpers, opts)
 			provided_fibers[fiber] = nil
 			if fiber.state ~= cordis.FiberState.DISPOSED then
 				pcall(function()
-					cordis.await(fiber:dispose())
+					cordis.await(calls.dispose_settled(host, fiber))
 				end)
 			end
 		end

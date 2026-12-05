@@ -2,6 +2,7 @@
 -- layer); loaded on the first /config. Runs in the commands plugin's env.
 --- the allowed values an option's description lists ("…: always|unfocused|never",
 --- "auto (OSC 11 …)|dark|light"), or nil
+---@return string[]|nil
 local function M_choices(def)
 	if def.type ~= "string" or type(def.desc) ~= "string" then
 		return nil
@@ -12,6 +13,7 @@ local function M_choices(def)
 	if not run then
 		return nil
 	end
+	---@type string[]
 	local out = {}
 	for v in string.gmatch(run, "[^|]+") do
 		out[#out + 1] = v
@@ -158,8 +160,12 @@ return function(ctx, args)
 		ui.Span("layers: default < state.json < user init.lua < project < env MARE_* < cli"):hl("MareHint"),
 	})
 	if filter or not (ui.connected and ui.connected()) then
-		ui.overlay("Configuration", ui.Lines(lines))
-		return
+		local node = ui.Lines(lines)
+		local headless_client = (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected())
+		if not headless_client then
+			ui.overlay("Configuration", node)
+		end
+		return ui.render_text(node, 120)
 	end
 	-- multi-pane overlay: Options │ Plugin opts │ Warnings, preview on the
 	-- right; Enter edits a string / number / boolean option for this session
@@ -190,6 +196,7 @@ return function(ctx, args)
 		end
 		return ui.Lines(pv)
 	end
+	---@type mare.SelectItem[]
 	local opt_items = {}
 	for _, k in ipairs(names) do
 		local v = C[k]
@@ -205,6 +212,7 @@ return function(ctx, args)
 			preview = preview(k, v, def, editable and "Enter: change (saved to state.json)" or nil),
 		}
 	end
+	---@type mare.SelectItem[]
 	local plug_items = {}
 	for _, k in ipairs(pkeys) do
 		local v = pvalue(k)
@@ -212,10 +220,12 @@ return function(ctx, args)
 		local def = { default = d.default, type = d.type, desc = d.description, sensitive = d.sensitive }
 		plug_items[#plug_items + 1] = { label = k, detail = show(k, v, def, true), preview = preview(k, v, def) }
 	end
+	---@type mare.SelectItem[]
 	local warn_items = {}
 	for _, w in ipairs(warns) do
 		warn_items[#warn_items + 1] = { label = mare.text.redact(w) }
 	end
+	---@type {name: string, items: mare.SelectItem[], selected?: integer}[]
 	local tabs = { { name = "Options", items = opt_items } }
 	if #plug_items > 0 then
 		tabs[#tabs + 1] = { name = "Plugin opts", items = plug_items }
@@ -225,6 +235,7 @@ return function(ctx, args)
 	end
 	local proj = mare.project
 	if type(proj) == "table" and (proj.root or #(proj.ignored or {}) > 0 or #(proj.rejected or {}) > 0) then
+		---@type mare.SelectItem[]
 		local pitems = {}
 		local detail = proj.root or "none"
 		if proj.root and proj.start and proj.root ~= proj.start then
@@ -298,7 +309,7 @@ return function(ctx, args)
 	-- applied now (mare.o checks the type), then saved to state.json so it survives a restart;
 	-- a value set in init.lua / the project / env / --set still wins there, and that is said
 	local ok, err = pcall(function()
-		mare.o[k] = val
+		(mare.o --[[@as table]])[k] = val
 	end)
 	if not ok then
 		ui.notify(("%s: %s — not changed"):format(k, tostring(err)), "warning")

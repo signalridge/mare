@@ -75,7 +75,7 @@ fn fill_hay<'a>(buf: &'a mut String, it: &'a SelectItem) -> &'a str {
 /// /tree searches). Group headings only show without a search.
 pub(crate) fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
     use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-    use nucleo_matcher::{Config, Matcher, Utf32Str};
+    use nucleo_matcher::{Config, Matcher};
     if filter.trim().is_empty() {
         return (0..items.len()).collect();
     }
@@ -108,7 +108,7 @@ pub(crate) fn filter_items(items: &[SelectItem], filter: &str) -> Vec<usize> {
         .filter(|(_, it)| !it.header)
         .filter_map(|(i, it)| {
             let hay = fill_hay(&mut hay_buf, it);
-            pat.score(Utf32Str::new(hay, &mut buf), &mut m).map(|s| (s, i))
+            pat.score(mare_tui::frame::fuzzy_utf32(hay, &mut buf), &mut m).map(|s| (s, i))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -164,5 +164,41 @@ mod tests {
         assert_eq!(filter_items(&items, "\"EXACT PHRASE\""), vec![2]);
         assert_eq!(filter_items(&items, "\"alpha beta"), vec![1]);
         assert_eq!(filter_items(&items, "\"today\""), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn filter_and_highlight_align_on_decomposed_accents() {
+        let items = vec![
+            SelectItem { label: "e\u{0301}x".into(), ..Default::default() },
+            SelectItem { label: "zzz".into(), ..Default::default() },
+        ];
+        let hl_color = mare_shared::style::Color::Rgb(255, 200, 0);
+        let hl = mare_shared::style::Style::default().fg(hl_color);
+        let base = mare_shared::style::Style::default();
+
+        // Prefix match (`"e"`) filters and highlights the full combining grapheme `"e\u{0301}"`.
+        let matched = filter_items(&items, "e");
+        assert_eq!(matched, vec![0]);
+        let prefix_spans = mare_tui::frame::highlight_matches(&items[matched[0]].label, "e", base, hl);
+        let highlighted_prefix: Vec<&str> =
+            prefix_spans.iter().filter(|s| s.style.fg == Some(hl_color)).map(|s| s.text.as_str()).collect();
+        assert_eq!(highlighted_prefix, vec!["e\u{0301}"], "{prefix_spans:?}");
+
+        // Post-combining match (`"x"`) filters and highlights `"x"` (not misaligned into U+0301).
+        let suffix_matched = filter_items(&items, "x");
+        assert_eq!(suffix_matched, vec![0]);
+        let suffix_spans = mare_tui::frame::highlight_matches(&items[suffix_matched[0]].label, "x", base, hl);
+        let highlighted_suffix: Vec<&str> =
+            suffix_spans.iter().filter(|s| s.style.fg == Some(hl_color)).map(|s| s.text.as_str()).collect();
+        assert_eq!(highlighted_suffix, vec!["x"], "{suffix_spans:?}");
+
+        // Real nucleo prefix-atom match (`"^ex"`) requires `"e"` at grapheme 0 and `"x"` right
+        // after it: only matches and highlights `"e\u{0301}x"` when both sides use grapheme-indexed Utf32Str.
+        let exact_prefix = filter_items(&items, "^ex");
+        assert_eq!(exact_prefix, vec![0]);
+        let exact_spans = mare_tui::frame::highlight_matches(&items[exact_prefix[0]].label, "^ex", base, hl);
+        let highlighted_exact: Vec<&str> =
+            exact_spans.iter().filter(|s| s.style.fg == Some(hl_color)).map(|s| s.text.as_str()).collect();
+        assert_eq!(highlighted_exact, vec!["e\u{0301}x"], "{exact_spans:?}");
     }
 }

@@ -6,7 +6,7 @@
 -- ---------------------------------------------------------------------------
 
 -- BEGIN GENERATED SetupOpts (scripts/gen_options.py)
----@class mare.SetupOpts
+---@class (exact) mare.SetupOpts
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
 ---@field border? string panel/popup borders: rounded|single|double|thick|hidden
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
@@ -36,7 +36,7 @@
 ---@field plugins? table packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) }
 ---@field policy_timeout_ms? integer default timeout for policy/rewrite listeners without explicit timeout_ms (ms)
 ---@field prompt? string input prompt symbol
----@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields
+---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields
 ---@field reduce_motion? boolean no spinner animation or other motion: static status text instead
 ---@field shutdown_grace_ms? integer grace period (ms) for cooperative tasks during host shutdown before process-tree termination
 ---@field slow_callback_ms? number Lua callback busy-time threshold in ms for slow-callback warnings (default 1000 ms; /profile aggregates callbacks over 2 ms)
@@ -44,18 +44,20 @@
 ---@field slow_callback_table_rows? integer maximum number of (plugin, event) rows shown in the /profile callback timing table
 ---@field spinner? table spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille
 ---@field stall_ms? integer a plugin still loading, unloading or waiting for a service after this many ms is reported (/plugins tree, `mare plugin tree --json`, the log, a notice); never aborted; 0 turns it off
----@field terminal? mare.TerminalOpts terminal capability, probing, reflow, and ambiwidth configuration (`terminal.{ambiwidth,color,probe.{enabled,background},reflow.{mode,max_rows}}`)
+---@field terminal? mare.TerminalOpts terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`)
 ---@field terminal_caps? table terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them
 ---@field theme? table<mare.StyleName, string|mare.Style> named style overrides { MareX = spec }
 ---@field trust_default? string project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask|trust|distrust
 ---@field ui? mare.UiOpts UI configuration: { layout = { ... }, working = ..., tool_call = { ... }, stopping = { ... } }
 ---@field update_check? false|"notify"|"auto" check GitHub releases for a newer mare: "notify" | "auto" (stage standalone updates) | false (at most daily, interactive sessions; nothing else is sent)
 ---@field watchdog_ms? integer per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)
----@field webserver? mare.WebserverOpts Host HTTP/WebSocket RPC listener: { enabled, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }
+---@field webserver? mare.WebserverOpts Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, max_connections, header_read_timeout_ms, ws_max_message_bytes, ws_max_frame_bytes, ws_ping_interval_ms, ws_pong_timeout_ms, accept_partial }
 -- END GENERATED SetupOpts
 
----@class mare.WebserverOpts
+---@class (exact) mare.WebserverOpts
 ---@field enabled? boolean
+---@field auto_install? boolean
+---@field ui_package? string
 ---@field host? string
 ---@field port? integer
 ---@field token? string
@@ -73,7 +75,7 @@
 ---@field ws_pong_timeout_ms? integer
 ---@field accept_partial? string[]
 
----@class mare.AgentLimits
+---@class (exact) mare.AgentLimits
 ---@field max_active? integer maximum live descendant threads, including startup and shutdown (default 16; zero disables delegation)
 ---@field max_depth? integer maximum edges from the root (default 4; zero disables delegation)
 
@@ -120,7 +122,7 @@ function mare.config_is_sensitive(path) end
 ---@return any redacted, boolean was_redacted
 function mare.config_redact(path, value) end
 
----@class mare.OptionInfo
+---@class (exact) mare.OptionInfo
 ---@field type string|string[]
 ---@field luals_type? string
 ---@field default any
@@ -172,7 +174,7 @@ function mare.command.alias(short, target) end
 --- A package declared more than once is merged: the last write wins for single values and
 --- `opts` (deep merge); `dependencies` and `only` are merged; any `enabled = false` disables it
 --- (and the dependencies only it needs); a package only declared `optional = true` is dropped.
----@class mare.PackageSpec
+---@class (exact) mare.PackageSpec
 ---@field [1]? string "owner/repo", "owner/repo:subdir" or a git URL
 ---@field name? string the shown name next to [1] (lazy.nvim); the source itself when there is no [1]
 ---@field url? string clone URL (default https://github.com/<owner/repo>.git)
@@ -199,12 +201,12 @@ function mare.plugins.add(list) end
 
 ---@class mare.tool
 mare.tool = {}
----@class mare.CommandToolParam
+---@class (exact) mare.CommandToolParam
 ---@field type? "string"|"integer"|"number"|"boolean"
 ---@field required? boolean
 ---@field default? any
 ---@field description? string
----@class mare.CommandTool
+---@class (exact) mare.CommandTool
 ---@field name string
 ---@field description string
 ---@field command string[] argv template; "{param}" placeholders are filled from arguments
@@ -247,7 +249,7 @@ function mare.tools.disable(names) end
 function mare.model(def) end
 
 --- One option of an enum parameter.
----@class mare.ParamOption
+---@class (exact) mare.ParamOption
 ---@field value string
 ---@field name? string shown name
 ---@field tooltip? string
@@ -258,7 +260,7 @@ function mare.model(def) end
 
 --- A model parameter. Without `type` it only changes a
 --- parameter another layer defines.
----@class mare.ParamDef
+---@class (exact) mare.ParamDef
 ---@field type? "enum"|"bool"
 ---@field name? string
 ---@field tooltip? string
@@ -274,7 +276,15 @@ function mare.model(def) end
 --- value through; a bool parameter's is keyed by true / false)
 ---@field wire? table<"responses"|"anthropic"|"chat"|"google"|string, table|function>
 
----@class mare.ParamRule
+---@class (exact) mare.ParamRuleSource
+---@field layer "user"|"project"
+---@field where? string
+
+---@class (exact) mare.ConfiguredParamRule<R>
+---@field rule R
+---@field source mare.ParamRuleSource
+
+---@class (exact) mare.ParamRule
 ---@field match? string provider/id glob ("opencode-go/glm-*"; without "/" the model id)
 ---@field provider? string
 ---@field family? string
@@ -284,7 +294,7 @@ function mare.model(def) end
 ---@field route? "responses"|"anthropic"|"chat"|"google"|string
 ---@field define? table<string, mare.ParamDef>
 ---@field remove? string[]|table<string, string[]> whole parameters, or options of one
----@field on_unsupported? "clamp"|"error"|"as_is" default clamp (nearest option, lower on a tie)
+---@field on_unsupported? "clamp"|"error"|"as_is" default clamp (nearest option; lower on ties, except effort rounds up)
 --- Model parameters and their wire mappings. Layers, low → high:
 --- built-in < provider < model < user (init.lua; provider < route < family/glob < one model;
 --- state.json's remembered values below init.lua's) < trusted project (.mare/init.lua) < agent
@@ -326,6 +336,7 @@ function mare.params(rule) end
 ---@field transport? string `"auto"`, `"http"`, or a custom transport name
 ---@field hosted_tools? table<string, boolean|table> hosted tool declarations for this provider (each wire defines its supported tool names and options)
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier for this provider (default "short")
+---@field max_request_body_bytes? integer maximum encoded request body bytes before preflight rejection
 --- Wire plugins may declare additional provider fields via `WireSpec.provider_fields`.
 --- Configure a provider (endpoint / credentials).
 ---@param name string
@@ -338,11 +349,11 @@ function mare.provider(name, opts) end
 ---@return {layer: "user"|"project"|"runtime", file?: string}
 function mare.config_origin() end
 
----@class mare.OptionSource
+---@class (exact) mare.OptionSource
 ---@field layer string
 ---@field where? string
 
----@class mare.OptionDescriptor
+---@class (exact) mare.OptionDescriptor
 ---@field effective any redacted effective value (`nil` when unset)
 ---@field default? any redacted default value, when registered
 ---@field source? mare.OptionSource
@@ -377,6 +388,9 @@ function mare.config_describe(keys, opts) end
 function mare.config_warnings() end
 --- Re-run init.lua and reload plugins whose options changed (`/reload config`).
 --- `pending`: plugins left waiting for a service nobody provides (not failures; they start when it appears).
+--- Raises a structured `mare.Error` (`{ code, message }`) with `code = "busy"` when a reload or
+--- model request is already active, or `code = "unavailable"` when started without user config
+--- (e.g. `--clean`).
+---@async
 ---@return {changed: string[], reloaded: string[], failures: string[], warnings: string[], pending: string[]}
 function mare.reload_config() end
---- Full reload (`/reload`): init.lua again, newly declared packages installed and their

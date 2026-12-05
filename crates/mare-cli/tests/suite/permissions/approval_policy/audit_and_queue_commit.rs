@@ -325,8 +325,8 @@ async fn parent_review_all_cannot_be_disabled_by_child() {
 /// A targeted reload of `approvals` (`/reload approvals`) keeps the policy the session recorded.
 /// The reloaded plugin restores in `apply`, before its session follower is filled, and a targeted
 /// reload sends no `session/loaded`; it reads the active session instead. Same host, same
-/// session: the tool entry still asks after the reload (Codex thread_resume.rs:1352, an explicit
-/// saved policy wins over the default; Kimi agentLifecycle.test.ts:1187).
+/// session: the tool entry still asks after the reload (an explicit saved policy wins over the
+/// default).
 #[tokio::test]
 async fn a_targeted_reload_of_approvals_keeps_the_sessions_policy() {
     local(async {

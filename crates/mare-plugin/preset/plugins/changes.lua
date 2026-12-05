@@ -41,23 +41,65 @@ return {
 		local current
 		local configured_dir
 		local configured_session_id
+		local ephemeral_dirs = {}
+		local current_ephemeral_dir
+		local lib = require("mare_lib")
 
-		-- no session file (--no-session): a per-run directory under the state dir, removed when
-		-- the run ends
-		local run_dir = ("%s/snapshots/run-%d-%s"):format(mare.paths.state, mare.pid or 0, mare.crypto.uuid())
-		local function journal_dir()
+		-- no session file (--no-session): a fresh per-session directory under the state dir,
+		-- isolated across session transitions and removed when superseded or when the run ends
+		local function new_ephemeral_dir()
+			local d = ("%s/snapshots/run-%d-%s"):format(mare.paths.state, mare.pid or 0, mare.crypto.uuid())
+			ephemeral_dirs[d] = true
+			return d
+		end
+		local function remove_ephemeral_dir(dir)
+			if dir and ephemeral_dirs[dir] then
+				local ok, err = true, nil
+				if mare.fs.exists(dir) then
+					ok, err = pcall(mare.fs.remove, dir, true)
+					if not ok then
+						mare.log(
+							"warn",
+							"Failed to remove ephemeral snapshot directory " .. tostring(dir) .. ": " .. tostring(err)
+						)
+					end
+				end
+				if ok or not mare.fs.exists(dir) then
+					ephemeral_dirs[dir] = nil
+				end
+			end
+		end
+		local function journal_dir(force_new_ephemeral)
 			local info = svc.session and svc.session:info() or {}
 			-- a new session has no file until its first message, but its path is already fixed:
 			-- the journal goes next to it from the start (deleted and resumed with it)
 			local p = info.path or info.planned
 			if p then
+				current_ephemeral_dir = nil
 				return p .. ".snapshots"
 			end
-			return run_dir
+			local sid = info.session_id
+			if force_new_ephemeral or not current_ephemeral_dir or sid ~= configured_session_id then
+				current_ephemeral_dir = new_ephemeral_dir()
+			end
+			return current_ephemeral_dir
 		end
-		local function configure()
-			local dir = journal_dir()
-			local sid = svc.session and svc.session:info().session_id or nil
+		local function read_turn_records()
+			if not (svc.session and svc.session.list_records) then
+				return {}
+			end
+			local recs, rec_err = lib.all_records(svc.session, "changes/turn")
+			if not recs then
+				mare.log("warn", "Failed to read changes/turn records from session: " .. tostring(rec_err))
+				return nil, rec_err
+			end
+			return recs
+		end
+		local function apply_dir_config(ev)
+			local info = svc.session and svc.session:info() or {}
+			local sid = info.session_id
+			local force_new = type(ev) == "table" and (ev.reason == "new" or ev.reason == "fork")
+			local dir = journal_dir(force_new)
 			if dir ~= configured_dir or sid ~= configured_session_id then
 				turns_meta = {}
 				order = {}
@@ -68,8 +110,9 @@ return {
 			current = nil
 			-- where each turn started in the conversation (for "files and conversation"),
 			-- recorded in the session so a resumed session still knows
-			if svc.session and svc.session.list_records then
-				for _, r in ipairs(require("mare_lib").all_records(svc.session, "changes/turn") or {}) do
+			local recs = read_turn_records()
+			if recs then
+				for _, r in ipairs(recs) do
 					if type(r) == "table" and r.turn then
 						local prev = turns_meta[r.turn]
 						if not prev then
@@ -88,8 +131,16 @@ return {
 					end
 				end
 			end
+			return dir
 		end
-		configure()
+		local function configure(ev)
+			local prev_dir = configured_dir
+			local dir = apply_dir_config(ev)
+			if prev_dir and prev_dir ~= dir then
+				remove_ephemeral_dir(prev_dir)
+			end
+		end
+		apply_dir_config()
 		-- the optional session service may come up after this plugin (cordis tree): point the
 		-- journal at its file then
 		ctx:inject({ "session" }, function()
@@ -100,8 +151,8 @@ return {
 		ctx:effect(function()
 			return function()
 				mare.snapshot.configure(nil)
-				if mare.fs.exists(run_dir) then
-					pcall(mare.fs.remove, run_dir, true)
+				for dir in pairs(ephemeral_dirs) do
+					remove_ephemeral_dir(dir)
 				end
 			end
 		end, "cleanup")
@@ -223,33 +274,93 @@ return {
 			return project_turns(mare.snapshot.turns() or {})
 		end
 
+		--- what a turn's last write left behind, when that content can still be produced: its
+		--- backup, or the file itself when it still has that exact content
+		local function after_content(f)
+			if f.after == nil then
+				return nil
+			end
+			local body = mare.snapshot.content(f.after)
+			if body ~= nil then
+				return body
+			end
+			local now = mare.fs.read(f.path)
+			if now ~= nil and mare.crypto.sha256(now) == f.after then
+				return now
+			end
+			return nil
+		end
+
 		--- diffs() -> turns() with each file's own change in that turn (oldest first): `old` = its
-		--- backup at the turn's start, `new` = its backup at the next turn that touched it, else the
-		--- file now; `adds` / `dels` counted; nothing loaded for `missing` files
+		--- backup at the turn's start, `new` = what that turn's last write left behind (its
+		--- recorded result); `adds` / `dels` counted; nothing loaded for `missing` files, and an
+		--- `unavailable` result (its backup was trimmed) is marked rather than substituted
 		function changes.diffs(_, _)
 			local list = changes.turns(changes, ctx)
 			for i, t in ipairs(list) do
 				for _, f in ipairs(t.files) do
 					if not f.missing then
-						f.old = f.before and mare.snapshot.content(f.before) or ""
-						local nxt
-						for j = i + 1, #list do
-							for _, g in ipairs(list[j].files) do
-								if g.path == f.path then
-									nxt = g
-									break
+						-- the turn's own baseline must still be readable; a trimmed backup is
+						-- reported, never shown as an empty file (a whole-file addition)
+						if type(f.before) == "string" then
+							local before = mare.snapshot.content(f.before)
+							if before == nil then
+								f.unavailable = true
+							else
+								f.old = before
+							end
+						else
+							f.old = ""
+						end
+						if not f.unavailable then
+							-- what this turn's writes left behind: a subagent writes under the
+							-- turn that started it even after a later turn touched the file, so
+							-- the next turn's baseline is not necessarily this turn's result
+							if f.deleted then
+								f.new = ""
+							elseif f.after ~= nil then
+								local own = after_content(f)
+								if own == nil then
+									-- recorded but trimmed or unreadable: say so instead of
+									-- showing another turn's content
+									f.unavailable = true
+								else
+									f.new = own
+								end
+							else
+								-- no completed write was recorded: the next turn's baseline,
+								-- else the file as it is now
+								local nxt
+								for j = i + 1, #list do
+									for _, g in ipairs(list[j].files) do
+										if g.path == f.path then
+											nxt = g
+											break
+										end
+									end
+									if nxt then
+										break
+									end
+								end
+								if nxt then
+									if type(nxt.before) == "string" then
+										local before = mare.snapshot.content(nxt.before)
+										if before == nil then
+											f.unavailable = true
+										else
+											f.new = before
+										end
+									else
+										f.new = ""
+									end
+								else
+									f.new = mare.fs.read(f.path) or ""
 								end
 							end
-							if nxt then
-								break
-							end
 						end
-						if nxt then
-							f.new = nxt.before and mare.snapshot.content(nxt.before) or ""
-						else
-							f.new = mare.fs.read(f.path) or ""
+						if not f.unavailable then
+							f.adds, f.dels = mare.text.diff_stats(f.old, f.new)
 						end
-						f.adds, f.dels = mare.text.diff_stats(f.old, f.new)
 					end
 				end
 			end
@@ -257,6 +368,7 @@ return {
 		end
 
 		--- rewind(turn, {force}) -> result table (restored, conflicts, missing, refused, failed)
+		---@param opts? mare.SnapshotRestoreOpts
 		function changes.rewind(_, _, turn, opts)
 			opts = opts or {}
 			local r = mare.snapshot.restore(turn, opts)
@@ -277,6 +389,7 @@ return {
 				conflicts = r.conflicts,
 				missing = r.missing,
 				refused = r.refused,
+				interleaved = r.interleaved,
 				failed = r.failed,
 			})
 			return r
@@ -285,6 +398,7 @@ return {
 
 		--- one file's change within its turn (from diffs())
 		local function file_node(f)
+			local title = ui.Line({ ui.Span(rel(f.path)):hl("MareHeading") })
 			local head = ui.Line({
 				ui.Span(rel(f.path)):hl("MareHeading"),
 				ui.Span(("  +%d"):format(f.adds or 0)):hl("MareDiffAddText"),
@@ -296,7 +410,17 @@ return {
 					ui.Line({ ui.Span("  (no backup: too large, a link, or trimmed)"):hl("MareDim") }),
 				})
 			end
-			return ui.Lines({ head, ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }), ui.Line({}) })
+			if f.unavailable then
+				return ui.Lines({
+					head,
+					ui.Line({ ui.Span("  (result unavailable: its backup was trimmed)"):hl("MareDim") }),
+				})
+			end
+			return ui.Lines({
+				title,
+				ui.Diff({ old = f.old or "", new = f.new or "", path = rel(f.path) }),
+				ui.Line({}),
+			})
 		end
 
 		local function show_diff()
@@ -332,6 +456,12 @@ return {
 			if #(r.refused or {}) > 0 then
 				parts[#parts + 1] = ("%d refused (now a link): %s"):format(#r.refused, table.concat(r.refused, ", "))
 			end
+			if #(r.interleaved or {}) > 0 then
+				parts[#parts + 1] = ("%d changed by another turn in between (not restored): %s"):format(
+					#r.interleaved,
+					table.concat(r.interleaved, ", ")
+				)
+			end
 			if #(r.failed or {}) > 0 then
 				local f = {}
 				for _, x in ipairs(r.failed) do
@@ -339,7 +469,7 @@ return {
 				end
 				parts[#parts + 1] = "failed: " .. table.concat(f, ", ")
 			end
-			local bad = #(r.missing or {}) + #(r.refused or {}) + #(r.failed or {}) > 0
+			local bad = #(r.missing or {}) + #(r.refused or {}) + #(r.interleaved or {}) + #(r.failed or {}) > 0
 			ui.notify(table.concat(parts, "; "), bad and "warning" or "info")
 		end
 
@@ -386,9 +516,10 @@ return {
 
 		local function fresh_turn_meta(turn_id)
 			local mem = turns_meta[turn_id]
-			if svc.session and svc.session.list_records then
+			local recs = read_turn_records()
+			if recs then
 				local merged
-				for _, r in ipairs(require("mare_lib").all_records(svc.session, "changes/turn") or {}) do
+				for _, r in ipairs(recs) do
 					if type(r) == "table" and r.turn == turn_id then
 						if not merged then
 							merged = {
@@ -465,7 +596,9 @@ return {
 					return
 				end
 			else
+				---@type mare.SelectItem[]
 				local items = {}
+				local turns = {}
 				for i = #list, 1, -1 do
 					local t = list[i]
 					items[#items + 1] = {
@@ -475,8 +608,8 @@ return {
 							#t.files == 1 and "" or "s",
 							t.shell and " · shell commands ran (may have unrecorded changes)" or ""
 						),
-						turn = t,
 					}
+					turns[#turns + 1] = t
 				end
 				local i = ui.select({
 					title = "Rewind to before which turn? (next: files only, files and conversation, or a summary)",
@@ -485,7 +618,7 @@ return {
 				if not i then
 					return
 				end
-				pick = items[i].turn
+				pick = turns[i]
 			end
 			local suffix_shell = pick.shell or suffix_shell_by_turn[pick.turn] == true
 			-- what to rewind: files only, files and the conversation,

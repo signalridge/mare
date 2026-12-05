@@ -8,8 +8,31 @@ use tokio::sync::{Notify, watch};
 use super::log::{EventLogState, collect_retained_locked, current_epoch_and_tail, flush_retained_locked};
 use super::{
     BaselineAnchor, ConsumerFilter, CursorRecord, EventLog, HeadlessEvent, HeadlessFilter, ReliableFilter,
-    SubscribeCursorOutcome,
+    SubscribeCursorOutcome, TapWireEvent, WireCursorRecord,
 };
+
+enum RawCursorRecord {
+    Event {
+        name: String,
+        session_id: Option<String>,
+        session_epoch: String,
+        seq: u64,
+        turn_id: Option<String>,
+        ignorable: bool,
+        wire_json: Arc<str>,
+        protocol_error: Option<Arc<str>>,
+        selected: bool,
+    },
+    Lagged {
+        from_seq: u64,
+        to_seq: u64,
+    },
+    Dropped {
+        count: u64,
+        session_id: Option<String>,
+        session_epoch: String,
+    },
+}
 
 pub(super) struct ConsumerSlot {
     pub(super) id: u64,
@@ -93,15 +116,13 @@ impl ConsumerSlot {
                 session_epoch: identity.session_epoch.clone(),
             });
         }
-        if !self.fixed {
-            self.wake.notify_waiters();
-        }
+        self.wake.notify_waiters();
     }
 
-    fn take_pending_drop(&mut self) -> Option<CursorRecord> {
+    fn take_pending_drop(&mut self) -> Option<RawCursorRecord> {
         if self.dropped.front().is_some_and(|batch| self.next_offset >= batch.at_offset) {
             let batch = self.dropped.pop_front().expect("checked above");
-            Some(CursorRecord::Dropped {
+            Some(RawCursorRecord::Dropped {
                 count: batch.count,
                 session_id: batch.session_id,
                 session_epoch: batch.session_epoch,
@@ -255,7 +276,7 @@ impl EventLog {
         Ok(())
     }
 
-    fn next_for_cursor(&self, consumer_id: u64) -> Result<Option<CursorRecord>, String> {
+    fn next_raw_for_cursor(&self, consumer_id: u64) -> Result<Option<RawCursorRecord>, String> {
         let mut st = self.lock();
         flush_retained_locked(&mut st, None);
         let head_offset = st.entries.front().map_or(st.tail_offset, |e| e.offset);
@@ -288,7 +309,7 @@ impl EventLog {
             c.last_epoch = new_epoch;
             c.last_seq = new_last_seq;
             if from_seq <= to_seq {
-                return Ok(Some(CursorRecord::Lagged { from_seq, to_seq }));
+                return Ok(Some(RawCursorRecord::Lagged { from_seq, to_seq }));
             }
         }
 
@@ -327,6 +348,7 @@ impl EventLog {
                 let entry_turn_id = entry.turn_id.clone();
                 let entry_ignorable = entry.ignorable;
                 let wire_json = Arc::clone(&entry.wire_json);
+                let protocol_error = entry.protocol_error.clone();
                 if advanced_fixed {
                     flush_retained_locked(&mut st, None);
                 }
@@ -334,16 +356,17 @@ impl EventLog {
                 if advanced_fixed {
                     self.inner.space_wake.notify_waiters();
                 }
-                let tap_event = super::log::LogEntry::decode_tap_event(
-                    entry_name,
-                    entry_session_id,
-                    entry_session_epoch,
-                    entry_seq,
-                    entry_turn_id,
-                    entry_ignorable,
+                return Ok(Some(RawCursorRecord::Event {
+                    name: entry_name,
+                    session_id: entry_session_id,
+                    session_epoch: entry_session_epoch,
+                    seq: entry_seq,
+                    turn_id: entry_turn_id,
+                    ignorable: entry_ignorable,
                     wire_json,
-                );
-                return Ok(Some(CursorRecord::Event { event: tap_event, selected }));
+                    protocol_error,
+                    selected,
+                }));
             }
             if let Some(dropped) = st.consumers[idx].take_pending_drop() {
                 if advanced_fixed {
@@ -360,6 +383,55 @@ impl EventLog {
             self.inner.space_wake.notify_waiters();
         }
         Ok(st.consumers[idx].take_pending_drop())
+    }
+
+    fn next_for_cursor(&self, consumer_id: u64) -> Result<Option<CursorRecord>, String> {
+        let Some(raw) = self.next_raw_for_cursor(consumer_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(match raw {
+            RawCursorRecord::Event {
+                name,
+                session_id,
+                session_epoch,
+                seq,
+                turn_id,
+                ignorable,
+                wire_json,
+                selected,
+                ..
+            } => CursorRecord::Event {
+                event: super::log::LogEntry::decode_tap_event(
+                    name,
+                    session_id,
+                    session_epoch,
+                    seq,
+                    turn_id,
+                    ignorable,
+                    wire_json,
+                ),
+                selected,
+            },
+            RawCursorRecord::Lagged { from_seq, to_seq } => CursorRecord::Lagged { from_seq, to_seq },
+            RawCursorRecord::Dropped { count, session_id, session_epoch } => {
+                CursorRecord::Dropped { count, session_id, session_epoch }
+            }
+        }))
+    }
+
+    fn next_wire_for_cursor(&self, consumer_id: u64) -> Result<Option<WireCursorRecord>, String> {
+        let Some(raw) = self.next_raw_for_cursor(consumer_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(match raw {
+            RawCursorRecord::Event { name, wire_json, protocol_error, selected, .. } => {
+                WireCursorRecord::Event { event: TapWireEvent { name, wire_json, protocol_error }, selected }
+            }
+            RawCursorRecord::Lagged { from_seq, to_seq } => WireCursorRecord::Lagged { from_seq, to_seq },
+            RawCursorRecord::Dropped { count, session_id, session_epoch } => {
+                WireCursorRecord::Dropped { count, session_id, session_epoch }
+            }
+        }))
     }
 
     fn clear_cursor_decisions(&self, consumer_id: u64) {
@@ -463,12 +535,21 @@ impl EventCursor {
         self.log.next_for_cursor(self.id)
     }
 
+    pub fn try_recv_wire(&mut self) -> Result<Option<WireCursorRecord>, String> {
+        if !self.active {
+            return Ok(None);
+        }
+        self.log.next_wire_for_cursor(self.id)
+    }
+
     pub async fn recv(&mut self) -> Option<CursorRecord> {
         loop {
             if !self.active {
                 return None;
             }
             let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             match self.log.next_for_cursor(self.id) {
                 Ok(Some(rec)) => return Some(rec),
                 Ok(None) => {}

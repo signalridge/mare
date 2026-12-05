@@ -168,6 +168,61 @@ try {
   if ($LeftoverNew.Count -ne 0) {
     throw "FAIL [staged cleanup]: leftover .new files found: $($LeftoverNew.Name -join ', ')"
   }
+
+  # 6. Rollback after the old binary was already moved aside (swap failure restores BackupPath -> TargetExe).
+  $PostBackupFailed = $false
+  try {
+    Install-MareExecutable -SourcePath $SrcV1 -InstallDir $TestInstallDir -AfterBackup {
+      param($Staged, $Target, $Backup)
+      Remove-Item -LiteralPath $Staged -Force
+    }
+  } catch {
+    $PostBackupFailed = $true
+  }
+  if (-not $PostBackupFailed) {
+    throw "FAIL [post-backup rollback]: expected Install-MareExecutable to throw when staged move fails"
+  }
+  Assert-Equal ([System.IO.File]::ReadAllText($TargetExe)) "mare-v4" "existing install restored after post-backup swap failure"
+
+  # 7. Post-swap verification (--version) failure restores the previous binary instead of leaving a broken install.
+  $VerifyFailed = $false
+  try {
+    Install-MareExecutable -SourcePath $SrcV1 -InstallDir $TestInstallDir -VerifyInstalled {
+      param($ExePath)
+      Assert-Equal ([System.IO.File]::ReadAllText($ExePath)) "mare-v1" "verify sees swapped binary before rollback"
+      throw "simulated --version failure"
+    }
+  } catch {
+    $VerifyFailed = $true
+  }
+  if (-not $VerifyFailed) {
+    throw "FAIL [verify rollback]: expected Install-MareExecutable to throw when VerifyInstalled fails"
+  }
+  Assert-Equal ([System.IO.File]::ReadAllText($TargetExe)) "mare-v4" "existing install restored after --version failure"
+
+  # 8. Cross-process lock serializes concurrent installs and times out cleanly when held.
+  $LockFile = Join-Path $TestInstallDir "mare.exe.install.lock"
+  $HeldLock = [System.IO.File]::Open(
+    $LockFile,
+    [System.IO.FileMode]::OpenOrCreate,
+    [System.IO.FileAccess]::ReadWrite,
+    [System.IO.FileShare]::None
+  )
+  $LockContentionFailed = $false
+  try {
+    try {
+      Install-MareExecutable -SourcePath $SrcV1 -InstallDir $TestInstallDir -LockTimeoutMs 150
+    } catch {
+      $LockContentionFailed = $true
+    }
+  } finally {
+    $HeldLock.Dispose()
+    Remove-Item -LiteralPath $LockFile -Force -ErrorAction SilentlyContinue
+  }
+  if (-not $LockContentionFailed) {
+    throw "FAIL [install lock]: expected Install-MareExecutable to throw when install lock is held"
+  }
+  Assert-Equal ([System.IO.File]::ReadAllText($TargetExe)) "mare-v4" "existing install untouched on lock timeout"
 } finally {
   Remove-Item -LiteralPath $TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

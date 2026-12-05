@@ -11,7 +11,7 @@ return {
 	-- `task` gives ctx:spawn, commands is followed below
 	inject = { "ui", "task" },
 	config_schema = {
-		history_max = { type = "integer", default = 500, desc = "Most history entries kept." },
+		history_max = { type = "integer", default = 500, min = 0, desc = "Most history entries kept." },
 	},
 	apply = function(ctx, cfg)
 		if mare.mode ~= "tui" then
@@ -20,6 +20,9 @@ return {
 		local hist_path = mare.paths.state .. "/lua-history"
 
 		local function load_history()
+			if (tonumber(cfg.history_max) or 0) <= 0 then
+				return {}
+			end
 			local s = mare.fs.read(hist_path)
 			local out = {}
 			for line in (s or ""):gmatch("[^\n]+") do
@@ -28,9 +31,14 @@ return {
 			return out
 		end
 		local function save_history(entry)
+			local limit = math.max(0, math.floor(tonumber(cfg.history_max) or 0))
+			if limit == 0 then
+				pcall(mare.fs.remove, hist_path)
+				return
+			end
 			local h = load_history()
 			h[#h + 1] = (entry:gsub("\n", "\\n"))
-			while #h > cfg.history_max do
+			while #h > limit do
 				table.remove(h, 1)
 			end
 			pcall(mare.fs.write, hist_path, table.concat(h, "\n") .. "\n", { mode = 384 })
@@ -74,15 +82,70 @@ return {
 			return "{ " .. table.concat(parts, ", ") .. " }"
 		end
 
-		-- the console's globals: the plugin's own env (so `mare` and everything else resolve),
-		-- plus `svc.<name>` for services
-		local env = setmetatable({
+		-- the console's globals: explicit restricted sandbox environment (no _ENV / _G / debug /
+		-- package / rawget / rawset / load / io), with `mare`, `ui`, `require`, safe stdlib
+		-- helpers, and `svc.<name>` for services
+		local safe_stdlib = {
+			coroutine = coroutine,
+			math = math,
+			os = {
+				clock = os.clock,
+				date = os.date,
+				difftime = os.difftime,
+				time = os.time,
+			},
+			string = string,
+			table = table,
+			utf8 = utf8,
+		}
+		local function safe_require(name)
+			if type(name) ~= "string" then
+				error("bad argument #1 to 'require' (string expected, got " .. type(name) .. ")", 2)
+			end
+			if safe_stdlib[name] ~= nil then
+				return safe_stdlib[name]
+			end
+			if
+				name == "cordis"
+				or name == "mare_lib"
+				or (name:sub(1, 9) == "mare_lib." and not name:find("%.%.") and name:sub(-1) ~= ".")
+			then
+				return require(name)
+			end
+			error("module '" .. name .. "' is not available in /lua sandbox", 2)
+		end
+		local env = {
+			mare = mare,
+			ui = ui,
 			svc = setmetatable({}, {
 				__index = function(_, name)
 					return ctx:get(name)
 				end,
 			}),
-		}, { __index = _ENV })
+			assert = assert,
+			coroutine = safe_stdlib.coroutine,
+			error = error,
+			getmetatable = getmetatable,
+			ipairs = ipairs,
+			math = safe_stdlib.math,
+			next = next,
+			os = safe_stdlib.os,
+			pairs = pairs,
+			pcall = pcall,
+			print = print,
+			rawequal = rawequal,
+			rawlen = rawlen,
+			require = safe_require,
+			select = select,
+			setmetatable = setmetatable,
+			string = safe_stdlib.string,
+			table = safe_stdlib.table,
+			tonumber = tonumber,
+			tostring = tostring,
+			type = type,
+			utf8 = safe_stdlib.utf8,
+			xpcall = xpcall,
+		}
 
 		local function print_lines(prefix, text, hl)
 			local lines = {}

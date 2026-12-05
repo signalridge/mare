@@ -73,7 +73,7 @@ pub(crate) struct SelectHandle {
 impl UserData for SelectHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         // update(items) | update{items = …} | update{tabs = …} -> still open
-        methods.add_method("update", |_, this, t: Table| {
+        mare_shared::lua::reg::sync_method(methods, "mare.SelectHandle", "update", |_, this, t: Table| {
             if !this.open.load(Ordering::SeqCst) {
                 return Ok(false);
             }
@@ -86,6 +86,8 @@ impl UserData for SelectHandle {
             };
             Ok(this.ui.send(UiCmd::SelectUpdate { token: this.token, items, tabs }))
         });
-        methods.add_method("is_open", |_, this, ()| Ok(this.open.load(Ordering::SeqCst)));
+        mare_shared::lua::reg::sync_method(methods, "mare.SelectHandle", "is_open", |_, this, ()| {
+            Ok(this.open.load(Ordering::SeqCst))
+        });
     }
 }

@@ -369,40 +369,49 @@ fn html_with_stats(
 pub(super) fn install(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "decode",
-        lua.create_function(|_, (bytes, charset, opts): (mlua::LuaString, Option<String>, Option<Table>)| {
-            let final_chunk = opts.map(|o| o.get::<Option<bool>>("final")).transpose()?.flatten().unwrap_or(true);
-            decode(&bytes.as_bytes(), charset.as_deref().unwrap_or("utf-8"), final_chunk).map_err(rt_err)
-        })?,
+        mare_shared::lua::reg::sync_fn(
+            lua,
+            "mare.text.decode",
+            |_, (bytes, charset, opts): (mlua::LuaString, Option<String>, Option<Table>)| {
+                let final_chunk = opts.map(|o| o.get::<Option<bool>>("final")).transpose()?.flatten().unwrap_or(true);
+                decode(&bytes.as_bytes(), charset.as_deref().unwrap_or("utf-8"), final_chunk).map_err(rt_err)
+            },
+        )?,
     )?;
     t.set(
         "html_to_markdown",
-        lua.create_async_function(|_, (input, opts): (String, Option<Table>)| {
-            let get = |key, default, ceiling| -> mlua::Result<usize> {
-                let n = opts.as_ref().map(|o| o.get::<Option<usize>>(key)).transpose()?.flatten().unwrap_or(default);
-                if n == 0 || n > ceiling {
-                    return Err(rt_err(format!("{key} must be in 1..={ceiling}")));
+        mare_shared::lua::reg::async_fn(
+            lua,
+            "mare.text.html_to_markdown",
+            |_, (input, opts): (String, Option<Table>)| {
+                let get = |key, default, ceiling| -> mlua::Result<usize> {
+                    let n =
+                        opts.as_ref().map(|o| o.get::<Option<usize>>(key)).transpose()?.flatten().unwrap_or(default);
+                    if n == 0 || n > ceiling {
+                        return Err(rt_err(format!("{key} must be in 1..={ceiling}")));
+                    }
+                    Ok(n)
+                };
+                let limits = (
+                    get("max_bytes", MAX_HTML_INPUT, MAX_HTML_INPUT),
+                    get("max_output_bytes", MAX_OUTPUT, MAX_OUTPUT),
+                    get("max_tags", MAX_TAGS, MAX_TAGS),
+                    get("max_nodes", MAX_NODES, MAX_NODES),
+                    get("max_depth", MAX_DEPTH, MAX_DEPTH),
+                );
+                async move {
+                    let (a, b, c, d, e) = (limits.0?, limits.1?, limits.2?, limits.3?, limits.4?);
+                    let permit = HTML_WORKERS.acquire().await.map_err(rt_err)?;
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        html(&input, a, b, c, d, e)
+                    })
+                    .await
+                    .map_err(rt_err)?
+                    .map_err(rt_err)
                 }
-                Ok(n)
-            };
-            let limits = (
-                get("max_bytes", MAX_HTML_INPUT, MAX_HTML_INPUT),
-                get("max_output_bytes", MAX_OUTPUT, MAX_OUTPUT),
-                get("max_tags", MAX_TAGS, MAX_TAGS),
-                get("max_nodes", MAX_NODES, MAX_NODES),
-                get("max_depth", MAX_DEPTH, MAX_DEPTH),
-            );
-            async move {
-                let (a, b, c, d, e) = (limits.0?, limits.1?, limits.2?, limits.3?, limits.4?);
-                let permit = HTML_WORKERS.acquire().await.map_err(rt_err)?;
-                tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    html(&input, a, b, c, d, e)
-                })
-                .await
-                .map_err(rt_err)?
-                .map_err(rt_err)
-            }
-        })?,
+            },
+        )?,
     )?;
     Ok(())
 }

@@ -33,6 +33,8 @@ impl AgentStatus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentInfo {
     pub subagent_id: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,6 +78,59 @@ pub struct AgentWaitResult {
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_status: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SteerReceipt {
+    pub accepted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChildTranscriptSnapshot {
+    pub subagent_id: String,
+    pub live: bool,
+    pub status: AgentStatus,
+    pub has_session_file: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_epoch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_turn: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_items: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_info: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<mare_protocol::events::EventError>,
+}
+
+pub(crate) struct ChildTranscriptAttached {
+    pub snapshot: ChildTranscriptSnapshot,
+    pub cursor: mare_kernel::EventCursor,
+}
+
+pub(crate) enum ChildTranscriptCmd {
+    Attach { reply: tokio::sync::oneshot::Sender<Result<ChildTranscriptAttached, String>> },
+}
+
+pub(crate) enum ChildTranscriptOpen {
+    Live(ChildTranscriptAttached),
+    Finished(ChildTranscriptSnapshot),
 }
 
 pub(crate) fn parse_event_error(
@@ -111,11 +166,13 @@ pub(crate) struct PermissionSync {
     pub expected_tighten_seq: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct SteerMessage {
     pub text: String,
     pub source: Option<String>,
+    pub client_id: Option<String>,
     pub permission_sync: Option<PermissionSync>,
+    pub receipt: Option<tokio::sync::oneshot::Sender<Result<SteerReceipt, String>>>,
 }
 
 pub(crate) struct AgentEntry {
@@ -126,6 +183,10 @@ pub(crate) struct AgentEntry {
     pub cancel_scope: Option<crate::agent_tree::Scope>,
     pub inherits_parent_preset: bool,
     pub steer: mpsc::Sender<SteerMessage>,
+    pub transcript_cmd: Option<mpsc::UnboundedSender<ChildTranscriptCmd>>,
+    pub has_session_file: bool,
+    pub retained_messages: Option<Vec<serde_json::Value>>,
+    pub final_status: Option<serde_json::Value>,
     pub collected: bool,
 }
 
@@ -133,6 +194,7 @@ pub(crate) struct AgentEntry {
 struct RegistryInner {
     order: Vec<String>,
     entries: HashMap<String, AgentEntry>,
+    lookup_names: HashMap<String, String>,
     reserved_names: HashSet<(Option<(String, String)>, String)>,
 }
 
@@ -168,12 +230,42 @@ pub(crate) fn try_send_steer(
     source: Option<String>,
     permission_sync: Option<PermissionSync>,
 ) -> Result<bool, String> {
-    match tx.try_send(SteerMessage { text, source, permission_sync }) {
+    match tx.try_send(SteerMessage { text, source, client_id: None, permission_sync, receipt: None }) {
         Ok(()) => Ok(true),
         Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
         Err(mpsc::error::TrySendError::Full(_)) => {
             Err(format!("steer queue is full (capacity {STEER_QUEUE_CAPACITY})"))
         }
+    }
+}
+
+pub(crate) async fn send_steer_with_receipt(
+    tx: &mpsc::Sender<SteerMessage>,
+    text: String,
+    source: Option<String>,
+    client_id: Option<String>,
+    permission_sync: Option<PermissionSync>,
+) -> Result<SteerReceipt, String> {
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    match tx.try_send(SteerMessage {
+        text,
+        source,
+        client_id: client_id.clone(),
+        permission_sync,
+        receipt: Some(reply_tx),
+    }) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            return Ok(SteerReceipt { accepted: false, input_id: None, client_id, error: None });
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            return Err(format!("steer queue is full (capacity {STEER_QUEUE_CAPACITY})"));
+        }
+    }
+    match reply_rx.await {
+        Ok(Ok(receipt)) => Ok(receipt),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Ok(SteerReceipt { accepted: false, input_id: None, client_id, error: None }),
     }
 }
 
@@ -220,6 +312,7 @@ impl AgentRegistry {
             collected.sort_by_key(|(_, ts, idx)| (*ts, *idx));
             for (id, _, _) in collected.into_iter().take(excess) {
                 inner.entries.remove(&id);
+                inner.lookup_names.remove(&id);
                 dropped.insert(id);
                 remaining_finished -= 1;
             }
@@ -243,6 +336,7 @@ impl AgentRegistry {
             uncollected.sort_by_key(|(_, ts, idx)| (*ts, *idx));
             for (id, _, _) in uncollected.into_iter().take(excess) {
                 inner.entries.remove(&id);
+                inner.lookup_names.remove(&id);
                 dropped.insert(id);
             }
         }
@@ -260,7 +354,11 @@ impl AgentRegistry {
             .reserved_names
             .iter()
             .any(|(scope, reserved)| reserved == name && (!self.scoped || scope == &self.scope))
-            || inner.entries.values().any(|e| self.accepts(e) && e.info.name.as_deref() == Some(name))
+            || inner.entries.iter().any(|(id, e)| {
+                self.accepts(e)
+                    && (inner.lookup_names.get(id).map(String::as_str) == Some(name)
+                        || e.info.name.as_deref() == Some(name))
+            })
         {
             return Err(format!("duplicate subagent name: {name}"));
         }
@@ -272,14 +370,34 @@ impl AgentRegistry {
     pub(crate) fn insert(&self, mut reservation: NameReservation, entry: AgentEntry) {
         let session_id = entry.info.subagent_id.clone();
         let mut inner = self.inner.lock().unwrap();
-        if let Some(name) = reservation.name.take() {
-            inner.reserved_names.remove(&name);
+        if let Some(key) = reservation.name.take() {
+            inner.reserved_names.remove(&key);
+            inner.lookup_names.insert(session_id.clone(), key.1);
+        } else {
+            inner.lookup_names.remove(&session_id);
         }
         if !inner.entries.contains_key(&session_id) {
             inner.order.push(session_id.clone());
         }
         inner.entries.insert(session_id, entry);
         Self::prune_locked(&mut inner);
+    }
+
+    pub(crate) fn set_final_snapshot(
+        &self,
+        session_id: &str,
+        messages: Option<Vec<serde_json::Value>>,
+        final_status: Option<serde_json::Value>,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(entry) = inner.entries.get_mut(session_id) {
+            if messages.is_some() {
+                entry.retained_messages = messages;
+            }
+            if final_status.is_some() {
+                entry.final_status = final_status;
+            }
+        }
     }
 
     pub(crate) fn mark_finished(
@@ -295,6 +413,7 @@ impl AgentRegistry {
             entry.info.ended_at_ms = Some(mare_shared::time::now_ms());
             entry.info.error = error;
             entry.info.error_kind = error_kind;
+            entry.transcript_cmd = None;
         }
         Self::prune_locked(&mut inner);
     }
@@ -303,11 +422,20 @@ impl AgentRegistry {
         if inner.entries.get(session_id_or_name).is_some_and(|entry| self.accepts(entry)) {
             return inner.entries.get_key_value(session_id_or_name).map(|(k, _)| k.as_str());
         }
-        inner
+        let mut matches = inner
             .entries
             .iter()
-            .find(|(_, e)| self.accepts(e) && e.info.name.as_deref() == Some(session_id_or_name))
-            .map(|(k, _)| k.as_str())
+            .filter(|(id, e)| {
+                self.accepts(e)
+                    && (inner.lookup_names.get(*id).map(String::as_str) == Some(session_id_or_name)
+                        || e.info.name.as_deref() == Some(session_id_or_name))
+            })
+            .map(|(k, _)| k.as_str());
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first)
     }
 
     pub fn list(&self) -> Vec<AgentInfo> {
@@ -358,6 +486,68 @@ impl AgentRegistry {
         try_send_steer(&sender, text, source, permission_sync)
     }
 
+    pub(crate) async fn steer_with_receipt(
+        &self,
+        id_or_name: &str,
+        text: String,
+        source: Option<String>,
+        client_id: Option<String>,
+        build_sync: impl FnOnce(&crate::agent_tree::Scope) -> Result<Option<PermissionSync>, String>,
+    ) -> Result<SteerReceipt, String> {
+        let (sender, sync_scope) = {
+            let inner = self.inner.lock().unwrap();
+            let id =
+                self.resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
+            let entry = &inner.entries[id];
+            if entry.info.status != AgentStatus::Running {
+                return Ok(SteerReceipt { accepted: false, input_id: None, client_id, error: None });
+            }
+            let sync_scope = entry.inherits_parent_preset.then(|| entry.cancel_scope.clone()).flatten();
+            (entry.steer.clone(), sync_scope)
+        };
+        let permission_sync = match sync_scope.as_ref() {
+            Some(scope) => build_sync(scope)?,
+            None => None,
+        };
+        send_steer_with_receipt(&sender, text, source, client_id, permission_sync).await
+    }
+
+    pub(crate) async fn open_transcript(&self, id_or_name: &str) -> Result<ChildTranscriptOpen, String> {
+        let cmd = {
+            let inner = self.inner.lock().unwrap();
+            let id =
+                self.resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
+            let entry = &inner.entries[id];
+            if entry.info.status == AgentStatus::Running { entry.transcript_cmd.clone() } else { None }
+        };
+        if let Some(cmd) = cmd {
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            if cmd.send(ChildTranscriptCmd::Attach { reply: reply_tx }).is_ok()
+                && let Ok(Ok(attached)) = reply_rx.await
+            {
+                return Ok(ChildTranscriptOpen::Live(attached));
+            }
+        }
+        let inner = self.inner.lock().unwrap();
+        let id = self.resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
+        let entry = &inner.entries[id];
+        Ok(ChildTranscriptOpen::Finished(ChildTranscriptSnapshot {
+            subagent_id: entry.info.subagent_id.clone(),
+            live: false,
+            status: entry.info.status.clone(),
+            has_session_file: entry.has_session_file,
+            session_epoch: None,
+            seq: None,
+            messages: entry.retained_messages.clone(),
+            state: None,
+            queue: None,
+            active_turn: None,
+            active_items: None,
+            status_info: entry.final_status.clone(),
+            error: entry.info.error.clone(),
+        }))
+    }
+
     pub fn cancel(&self, id_or_name: &str) -> Result<bool, String> {
         let inner = self.inner.lock().unwrap();
         let id = self.resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown subagent: {id_or_name}"))?;
@@ -389,8 +579,8 @@ impl AgentRegistry {
 
         if let Some(0) = timeout_ms {
             if let Some(done) = rx.borrow().clone() {
-                let status = self.record_collected_locked(&id);
-                return Ok(Self::build_wait_result(id, done, status, &agent_cancel));
+                let (status, final_status) = self.record_collected_locked(&id);
+                return Ok(Self::build_wait_result(id, done, status, final_status, &agent_cancel));
             }
             if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Ok(self.cancelled_result(&id));
@@ -430,26 +620,27 @@ impl AgentRegistry {
             (None, None) => wait_fut.await,
         };
 
-        let info_status = self.record_collected_locked(&id);
-        Ok(Self::build_wait_result(id, outcome, info_status, &agent_cancel))
+        let (info_status, final_status) = self.record_collected_locked(&id);
+        Ok(Self::build_wait_result(id, outcome, info_status, final_status, &agent_cancel))
     }
 
-    fn record_collected_locked(&self, id: &str) -> Option<AgentStatus> {
+    fn record_collected_locked(&self, id: &str) -> (Option<AgentStatus>, Option<serde_json::Value>) {
         let mut inner = self.inner.lock().unwrap();
-        let status = if let Some(entry) = inner.entries.get_mut(id) {
+        let (status, final_status) = if let Some(entry) = inner.entries.get_mut(id) {
             entry.collected = true;
-            Some(entry.info.status.clone())
+            (Some(entry.info.status.clone()), entry.final_status.clone())
         } else {
-            None
+            (None, None)
         };
         Self::prune_locked(&mut inner);
-        status
+        (status, final_status)
     }
 
     fn build_wait_result(
         id: String,
         outcome: Result<serde_json::Value, crate::agent::ChildError>,
         info_status: Option<AgentStatus>,
+        final_status: Option<serde_json::Value>,
         agent_cancel: &CancellationToken,
     ) -> AgentWaitResult {
         match outcome {
@@ -479,6 +670,7 @@ impl AgentRegistry {
                     error_kind,
                     truncated,
                     stop_reason,
+                    final_status,
                 }
             }
             Err(err) => {
@@ -506,6 +698,7 @@ impl AgentRegistry {
                     error_kind: Some(kind.into()),
                     truncated: false,
                     stop_reason: None,
+                    final_status,
                 }
             }
         }
@@ -525,6 +718,7 @@ impl AgentRegistry {
             error_kind: None,
             truncated: false,
             stop_reason: None,
+            final_status: None,
         }
     }
 
@@ -542,6 +736,7 @@ impl AgentRegistry {
             error_kind: None,
             truncated: false,
             stop_reason: None,
+            final_status: None,
         }
     }
 }
@@ -563,6 +758,7 @@ mod tests {
         let entry = AgentEntry {
             info: AgentInfo {
                 subagent_id: session_id,
+                agent_type: None,
                 name: name.map(str::to_string),
                 label: name.map(str::to_string),
                 run_id: Some("run-1".into()),
@@ -581,6 +777,10 @@ mod tests {
             cancel_scope: None,
             inherits_parent_preset: false,
             steer: steer_tx,
+            transcript_cmd: None,
+            has_session_file: false,
+            retained_messages: None,
+            final_status: None,
             collected: false,
         };
         (entry, res_tx, steer_rx)
@@ -804,5 +1004,83 @@ mod tests {
         assert_eq!(clean.stop_reason.as_deref(), Some("stop"));
         let clean_json = serde_json::to_value(&clean).unwrap();
         assert!(clean_json.get("truncated").is_none(), "non-truncated wait result must omit truncated: {clean_json}");
+    }
+
+    #[test]
+    fn projected_public_name_preserves_original_uniqueness_and_unambiguous_lookup() {
+        let reg = AgentRegistry::default();
+        let res1 = reg.reserve_name(Some("  SECRET_NAME_1  ")).unwrap();
+        let (entry1, _tx1, mut steer1) = dummy_entry(31, Some("[REDACTED]"));
+        reg.insert(res1, entry1);
+
+        // Duplicate original name (with or without whitespace) is rejected.
+        assert!(reg.reserve_name(Some("SECRET_NAME_1")).is_err());
+        // Duplicate projected public name is also rejected.
+        assert!(reg.reserve_name(Some("[REDACTED]")).is_err());
+
+        // A second distinct original name that also projects to `[REDACTED]` is admitted.
+        let res2 = reg.reserve_name(Some("SECRET_NAME_2")).unwrap();
+        let (entry2, _tx2, mut steer2) = dummy_entry(32, Some("[REDACTED]"));
+        reg.insert(res2, entry2);
+        assert!(reg.reserve_name(Some("SECRET_NAME_2")).is_err());
+
+        // Lookup by original name or subagent_id resolves uniquely without ambiguity, while
+        // lookup by the colliding public display name `[REDACTED]` must be refused.
+        assert_eq!(reg.get("SECRET_NAME_1").unwrap().subagent_id, "child-31");
+        assert_eq!(reg.get("SECRET_NAME_2").unwrap().subagent_id, "child-32");
+        assert_eq!(reg.get("child-31").unwrap().subagent_id, "child-31");
+        assert!(reg.get("[REDACTED]").is_none(), "ambiguous display name lookup must return None");
+        assert!(reg.steer("[REDACTED]", "ambiguous".into()).is_err(), "ambiguous display name steer must fail");
+        assert!(reg.cancel("[REDACTED]").is_err(), "ambiguous display name cancel must fail");
+        assert!(reg.steer("SECRET_NAME_1", "ping-1".into()).unwrap());
+        assert!(reg.steer("SECRET_NAME_2", "ping-2".into()).unwrap());
+        assert_eq!(steer1.try_recv().unwrap().text, "ping-1");
+        assert_eq!(steer2.try_recv().unwrap().text, "ping-2");
+        assert!(reg.cancel("child-32").unwrap());
+        assert!(reg.cancel("SECRET_NAME_1").unwrap());
+
+        // `list()` exposes only the projected public `info.name`, never the raw lookup name.
+        let listed = reg.list();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|info| info.name.as_deref() == Some("[REDACTED]")));
+        let serialized = serde_json::to_string(&listed).unwrap();
+        assert!(!serialized.contains("SECRET_NAME_1"));
+        assert!(!serialized.contains("SECRET_NAME_2"));
+    }
+
+    #[test]
+    fn literal_reference_name_colliding_with_projected_name_requires_subagent_id() {
+        let reg = AgentRegistry::default();
+        // Child 1 is literally named "ref_alpha" (e.g. an opaque reference string).
+        let res1 = reg.reserve_name(Some("ref_alpha")).unwrap();
+        let (entry1, _tx1, mut steer1) = dummy_entry(41, Some("ref_alpha"));
+        reg.insert(res1, entry1);
+
+        // Child 2 is named "secret_alpha" which projects to "ref_alpha", so both list under "ref_alpha".
+        let res2 = reg.reserve_name(Some("secret_alpha")).unwrap();
+        let (entry2, _tx2, mut steer2) = dummy_entry(42, Some("ref_alpha"));
+        reg.insert(res2, entry2);
+
+        let listed = reg.list();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|info| info.name.as_deref() == Some("ref_alpha")));
+
+        // Ambiguous name across private lookup_names and display info.name must be refused.
+        assert!(reg.get("ref_alpha").is_none(), "ambiguous name lookup must return None");
+        assert!(reg.steer("ref_alpha", "ambiguous".into()).is_err(), "ambiguous name steer must fail");
+        assert!(reg.cancel("ref_alpha").is_err(), "ambiguous name cancel must fail");
+
+        // Unique subagent_id (and unique uncollided original lookup name) still resolves uniquely.
+        assert_eq!(reg.get("child-41").unwrap().subagent_id, "child-41");
+        assert_eq!(reg.get("child-42").unwrap().subagent_id, "child-42");
+        assert_eq!(reg.get("secret_alpha").unwrap().subagent_id, "child-42");
+
+        assert!(reg.steer("child-41", "msg-1".into()).unwrap());
+        assert!(reg.steer("child-42", "msg-2".into()).unwrap());
+        assert_eq!(steer1.try_recv().unwrap().text, "msg-1");
+        assert_eq!(steer2.try_recv().unwrap().text, "msg-2");
+
+        assert!(reg.cancel("child-41").unwrap());
+        assert!(reg.cancel("child-42").unwrap());
     }
 }

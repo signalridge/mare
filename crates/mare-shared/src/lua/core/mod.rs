@@ -92,14 +92,13 @@ mod tests {
 
         let called = std::rc::Rc::new(std::cell::Cell::new(false));
         let flag = called.clone();
-        let hook = lua
-            .create_function(move |_, (k, _s, staged): (Table, Table, bool)| {
-                assert_eq!(k.get::<String>("<C-o>")?, "transcript");
-                assert!(staged);
-                flag.set(true);
-                Ok(())
-            })
-            .unwrap();
+        let hook = crate::lua::reg::test_sync_fn(&lua, move |_, (k, _s, staged): (Table, Table, bool)| {
+            assert_eq!(k.get::<String>("<C-o>")?, "transcript");
+            assert!(staged);
+            flag.set(true);
+            Ok(())
+        })
+        .unwrap();
         keymap::handle(&lua).unwrap().set("apply_config_keys", hook).unwrap();
         keymap::apply_config_keys(&lua, Value::Table(keys), Value::Table(sources), true).unwrap();
         assert!(called.get());

@@ -5,6 +5,7 @@ return function(D)
 	local ctx, cfg, S = D.ctx, D.cfg, D.S
 	local tokens, msg_tokens, estimate, budgets = D.tokens, D.msg_tokens, D.estimate, D.budgets
 	local repair_tool_order = require("mare_lib.repair_tool_order")
+	local budget = require("compact.budget")
 	local SYSTEM = D.prompts.SYSTEM
 
 	local function text_of(m)
@@ -292,6 +293,32 @@ return function(D)
 		return true
 	end
 
+	local function is_provider_refusal(res)
+		if res.stop_reason == "filtered" then
+			return true
+		end
+		local function native_has_refusal(native)
+			if type(native) ~= "table" then
+				return false
+			end
+			for _, meta in pairs(native) do
+				if type(meta) == "table" and meta.refusal == true then
+					return true
+				end
+			end
+			return false
+		end
+		if native_has_refusal(res.native) then
+			return true
+		end
+		for _, b in ipairs(res.content or {}) do
+			if type(b) == "table" and native_has_refusal(b.native) then
+				return true
+			end
+		end
+		return false
+	end
+
 	--- one summary request; checks the result (empty / truncated / degenerate / longer than its input)
 	local function request(req, input_tokens, instruction)
 		req.model = req.model or summary_model()
@@ -312,10 +339,12 @@ return function(D)
 			return nil, res.error or "summarization failed", kind, res.fallback_worthy, img_unsupported
 		end
 		if res.stop_reason == "length" then
-			return nil, "summary hit the token cap and is incomplete"
+			return nil,
+				"summary hit the token cap and is incomplete — raise compact.summary_max_tokens, choose a summary_model with a larger output limit, or run /compact with a narrower focus",
+				"length"
 		end
-		-- a filtered answer is a refusal, whatever text came with it: never a summary
-		if res.stop_reason == "filtered" then
+		-- a filtered or provider-refused answer is a refusal, whatever text came with it: never a summary
+		if is_provider_refusal(res) then
 			return nil, "the summary was filtered by the provider", "policy"
 		end
 		for _, b in ipairs(res.content or {}) do
@@ -341,6 +370,7 @@ return function(D)
 
 	--- protocol units: an assistant message with tool calls and the results of those calls form
 	--- one unit — dropped together, never apart
+	---@param msgs table[]
 	local function units_of(msgs)
 		msgs = repair_tool_order(msgs)
 		local units, i = {}, 1
@@ -414,41 +444,100 @@ return function(D)
 		end
 	end
 
-	-- A summary request that doesn't fit first cuts each tool result (in the request copy only)
-	-- to this many characters, then drops oldest units. Failed tool results keep both head and
-	-- tail within the same budget so final build/test diagnostics survive.
+	-- A summary request that doesn't fit first budgets each tool result's combined text (in the
+	-- request copy only) to this many characters including the truncation marker, then drops oldest
+	-- units. Failed tool results keep both head and tail within the same budget so final
+	-- build/test diagnostics survive.
 	local SUMMARY_TOOL_RESULT_CHARS = 2000
 	local SUMMARY_ERROR_HEAD_CHARS = 800
 	local SUMMARY_ERROR_TAIL_CHARS = 1200
+	local function format_trimmed_result_text(joined, total_len, is_error)
+		local function marker_for(omitted)
+			if is_error then
+				return ("\n\n[... %d characters omitted ...]\n\n"):format(omitted)
+			end
+			return ("\n\n[... %d more characters truncated]"):format(omitted)
+		end
+		local function split_budget(keep)
+			if is_error then
+				local head_n = math.floor(keep * SUMMARY_ERROR_HEAD_CHARS / SUMMARY_TOOL_RESULT_CHARS)
+				return head_n, keep - head_n
+			end
+			return keep, 0
+		end
+		-- Solve head + marker + tail <= SUMMARY_TOOL_RESULT_CHARS so marker overhead never makes a
+		-- just-over-budget result longer.
+		local head_n, tail_n = split_budget(SUMMARY_TOOL_RESULT_CHARS - cp_len(marker_for(total_len)))
+		local marker = ""
+		for _ = 1, 3 do
+			local omitted = total_len - head_n - tail_n
+			if omitted <= 0 or head_n + tail_n <= 0 then
+				return nil
+			end
+			marker = marker_for(omitted)
+			local max_keep = SUMMARY_TOOL_RESULT_CHARS - cp_len(marker)
+			if max_keep <= 0 then
+				return nil
+			end
+			if head_n + tail_n <= max_keep then
+				break
+			end
+			head_n, tail_n = split_budget(max_keep)
+		end
+		local omitted = total_len - head_n - tail_n
+		if omitted <= 0 or head_n + tail_n <= 0 then
+			return nil
+		end
+		marker = marker_for(omitted)
+		local trimmed = cp_head(joined, head_n) .. marker .. (tail_n > 0 and cp_tail(joined, tail_n) or "")
+		if cp_len(trimmed) >= total_len then
+			return nil
+		end
+		return trimmed
+	end
+
 	local function trim_result(m)
 		if m.role ~= "tool_result" then
 			return m
 		end
-		local content, cut = {}, false
+		local text_parts, first_text_idx = {}, nil
 		for i, b in ipairs(m.content or {}) do
-			local len = b.type == "text" and cp_len(b.text or "") or 0
-			if b.type == "text" and len > SUMMARY_TOOL_RESULT_CHARS then
-				local text
-				if m.is_error then
-					local omitted = len - SUMMARY_ERROR_HEAD_CHARS - SUMMARY_ERROR_TAIL_CHARS
-					text = cp_head(b.text, SUMMARY_ERROR_HEAD_CHARS)
-						.. ("\n\n[... %d characters omitted ...]\n\n"):format(omitted)
-						.. cp_tail(b.text, SUMMARY_ERROR_TAIL_CHARS)
-				else
-					text = cp_head(b.text, SUMMARY_TOOL_RESULT_CHARS)
-						.. ("\n\n[... %d more characters truncated]"):format(len - SUMMARY_TOOL_RESULT_CHARS)
+			if type(b) == "table" and b.type == "text" then
+				if not first_text_idx then
+					first_text_idx = i
 				end
-				content[i] = { type = "text", text = text }
-				cut = true
-			else
-				content[i] = b
+				text_parts[#text_parts + 1] = b.text or ""
 			end
 		end
-		if not cut then
+		if #text_parts == 0 then
 			return m
+		end
+		local joined = #text_parts == 1 and text_parts[1] or table.concat(text_parts, "\n")
+		local total_len = cp_len(joined)
+		if total_len <= SUMMARY_TOOL_RESULT_CHARS then
+			return m
+		end
+		local trimmed = format_trimmed_result_text(joined, total_len, m.is_error == true)
+		if not trimmed then
+			return m
+		end
+		local content = {}
+		local placed = false
+		for i, b in ipairs(m.content or {}) do
+			if type(b) == "table" and b.type == "text" then
+				if i == first_text_idx and not placed then
+					content[#content + 1] = { type = "text", text = trimmed }
+					placed = true
+				end
+			else
+				content[#content + 1] = b
+			end
 		end
 		local c = table.copy(m)
 		c.content = content
+		if msg_tokens(c) >= msg_tokens(m) then
+			return m
+		end
 		return c
 	end
 
@@ -502,6 +591,475 @@ return function(D)
 
 	local LIVE_SHRINK_STEPS = { 0.85, 0.70, 0.50, 0.35 }
 
+	local function request_context(model)
+		if S.prepared and model and S.prepared.model and model.ref == S.prepared.model.ref then
+			return S.prepared.system or "", S.prepared.tools or {}
+		end
+		local system = S.svc.context and S.svc.context:system_prompt(model) or SYSTEM
+		local tools = S.svc.tools and S.svc.tools:definitions(model) or {}
+		return system, tools
+	end
+
+	local function fingerprint_prepared_request(req, model, input_budget)
+		local ok, digest = pcall(function()
+			return mare.crypto.sha256(mare.json.encode({
+				model = model and model.ref or nil,
+				system = req.system,
+				tools = req.tools,
+				tool_choice = req.tool_choice,
+				max_tokens = req.max_tokens,
+				input_budget = input_budget,
+				messages = req.messages,
+			}))
+		end)
+		return ok and digest or nil
+	end
+
+	local function build_summary_request(
+		model,
+		prefix,
+		units,
+		instr,
+		system,
+		tools,
+		out_cap,
+		input_budget,
+		opts,
+		allow_fallback,
+		trimmed,
+		images_stripped
+	)
+		local msgs = {}
+		for _, m in ipairs(prefix) do
+			msgs[#msgs + 1] = images_stripped and strip_images(m) or m
+		end
+		for _, m in ipairs(flatten(units)) do
+			local msg_out = m
+			if trimmed then
+				msg_out = trim_result(msg_out)
+			end
+			if images_stripped then
+				msg_out = strip_images(msg_out)
+			end
+			msgs[#msgs + 1] = msg_out
+		end
+		local missing = missing_result(msgs)
+		if missing then
+			return nil, "summary request has a tool call without a result: " .. tostring(missing), "invalid_history"
+		end
+		msgs[#msgs + 1] = instr
+		local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
+		local need = estimate(msgs) + extra
+		if need > input_budget then
+			return nil, "the summary request is longer than the window", "context_overflow", need, true
+		end
+		local input_limit = not (opts and opts.allow_expansion) and (need - extra) or nil
+		local req = {
+			model = model,
+			system = system,
+			tools = tools,
+			tool_choice = "none",
+			max_tokens = out_cap,
+			no_fallback = allow_fallback or nil,
+			messages = msgs,
+		}
+		return req, input_limit, need
+	end
+
+	local function too_large_message(units, need, input_budget)
+		local last = units[1]
+		local last_m = last and last[1]
+		if not last_m then
+			return ("the summary request is %d tokens; the summary model's window allows %d — nothing replaced"):format(
+				need or 0,
+				input_budget
+			)
+		end
+		local t = msg_tokens(trim_result(last_m)) or need
+		return ("message %s is %d tokens; the summary model's window allows %d — nothing replaced"):format(
+			id_of(last_m) or ("(" .. (last_m.role or "unit") .. ")"),
+			t,
+			input_budget
+		)
+	end
+
+	local function drop_prefix_units(units, count, dropped)
+		if count <= 0 then
+			return
+		end
+		local n = #units
+		local take = math.min(count, n)
+		if dropped then
+			for i = 1, take do
+				dropped[#dropped + 1] = units[i]
+			end
+		end
+		for i = 1, n - take do
+			units[i] = units[i + take]
+		end
+		for i = n - take + 1, n do
+			units[i] = nil
+		end
+	end
+
+	local function resolve_preflight_request(
+		model,
+		prefix,
+		units,
+		instr,
+		system,
+		tools,
+		out_cap,
+		input_budget,
+		opts,
+		allow_fallback,
+		trimmed,
+		images_stripped,
+		dropped
+	)
+		local n_units = #units
+		if n_units == 0 then
+			local req, limit_or_err, need_or_kind, _, is_preflight = build_summary_request(
+				model,
+				prefix,
+				units,
+				instr,
+				system,
+				tools,
+				out_cap,
+				input_budget,
+				opts,
+				allow_fallback,
+				trimmed,
+				images_stripped
+			)
+			if req then
+				return req, limit_or_err, need_or_kind, trimmed
+			end
+			if not is_preflight then
+				return nil, limit_or_err, need_or_kind
+			end
+			if allow_fallback and FALLBACK_KINDS[need_or_kind] then
+				return nil, limit_or_err, need_or_kind, true
+			end
+			return nil, limit_or_err, need_or_kind
+		end
+
+		local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
+		local instr_tokens = msg_tokens(instr)
+		local prefix_msgs, prefix_tokens = {}, 0
+		local active_calls, active_results = {}, {}
+		local missing_call_ids, missing_id_count = 0, 0
+
+		local function add_call(id)
+			if type(id) ~= "string" or id == "" then
+				missing_id_count = missing_id_count + 1
+				return
+			end
+			local prev = active_calls[id] or 0
+			active_calls[id] = prev + 1
+			if prev == 0 and (active_results[id] or 0) == 0 then
+				missing_call_ids = missing_call_ids + 1
+			end
+		end
+
+		local function remove_call(id)
+			if type(id) ~= "string" or id == "" then
+				missing_id_count = missing_id_count - 1
+				return
+			end
+			local prev = active_calls[id] or 0
+			local next_c = prev - 1
+			active_calls[id] = next_c
+			if next_c == 0 and (active_results[id] or 0) == 0 then
+				missing_call_ids = missing_call_ids - 1
+			end
+		end
+
+		local function add_result(id)
+			if not id then
+				return
+			end
+			local prev = active_results[id] or 0
+			active_results[id] = prev + 1
+			if prev == 0 and (active_calls[id] or 0) > 0 then
+				missing_call_ids = missing_call_ids - 1
+			end
+		end
+
+		local function remove_result(id)
+			if not id then
+				return
+			end
+			local prev = active_results[id] or 0
+			local next_r = prev - 1
+			active_results[id] = next_r
+			if next_r == 0 and (active_calls[id] or 0) > 0 then
+				missing_call_ids = missing_call_ids + 1
+			end
+		end
+
+		for _, m in ipairs(prefix) do
+			local pm = images_stripped and strip_images(m) or m
+			prefix_msgs[#prefix_msgs + 1] = pm
+			prefix_tokens = prefix_tokens + msg_tokens(pm)
+			if pm.role == "assistant" then
+				for _, b in ipairs(pm.content or {}) do
+					if b.type == "tool_call" and not b.hosted then
+						add_call(b.id)
+					end
+				end
+			elseif pm.role == "tool_result" and pm.tool_call_id then
+				add_result(pm.tool_call_id)
+			end
+		end
+
+		-- Single O(N) pass: prepare per-unit entries, token weights, and call->result expiration links.
+		local unit_entries = {}
+		local expire_results = {}
+		local latest_call_unit = {}
+		local active_tokens = 0
+
+		for ui = 1, n_units do
+			local u = units[ui]
+			local non_result_tok = 0
+			local call_ids = nil
+			local result_entries = nil
+			local stripped_map = nil
+			for _, m in ipairs(u) do
+				if m.role == "assistant" then
+					local mb = images_stripped and strip_images(m) or m
+					if mb ~= m then
+						if not stripped_map then
+							stripped_map = {}
+						end
+						stripped_map[m] = mb
+					end
+					local tok = msg_tokens(mb)
+					non_result_tok = non_result_tok + tok
+					for _, b in ipairs(mb.content or {}) do
+						if b.type == "tool_call" and not b.hosted then
+							add_call(b.id)
+							if type(b.id) == "string" and b.id ~= "" then
+								latest_call_unit[b.id] = ui
+							end
+							if not call_ids then
+								call_ids = {}
+							end
+							call_ids[#call_ids + 1] = b.id
+						end
+					end
+				elseif m.role == "tool_result" then
+					local tid = m.tool_call_id or ""
+					local owner_unit = latest_call_unit[tid]
+					if owner_unit then
+						local cur = m
+						if trimmed then
+							cur = trim_result(cur)
+						end
+						if images_stripped then
+							cur = strip_images(cur)
+						end
+						local tok = msg_tokens(cur)
+						active_tokens = active_tokens + tok
+						add_result(m.tool_call_id)
+						local entry = {
+							unit = ui,
+							raw = m,
+							msg = cur,
+							tok = tok,
+							tid = m.tool_call_id,
+						}
+						local exp = expire_results[owner_unit]
+						if not exp then
+							exp = {}
+							expire_results[owner_unit] = exp
+						end
+						exp[#exp + 1] = entry
+						if not result_entries then
+							result_entries = {}
+						end
+						result_entries[#result_entries + 1] = entry
+					end
+				else
+					local mb = images_stripped and strip_images(m) or m
+					if mb ~= m then
+						if not stripped_map then
+							stripped_map = {}
+						end
+						stripped_map[m] = mb
+					end
+					local tok = msg_tokens(mb)
+					non_result_tok = non_result_tok + tok
+				end
+			end
+			active_tokens = active_tokens + non_result_tok
+			unit_entries[ui] = {
+				non_result_tok = non_result_tok,
+				call_ids = call_ids,
+				result_entries = result_entries,
+				stripped_map = stripped_map,
+			}
+		end
+
+		local start = 1
+		local function invalid_history_error()
+			local msgs = {}
+			for _, m in ipairs(prefix_msgs) do
+				msgs[#msgs + 1] = m
+			end
+			local calls = {}
+			for ui = start, n_units do
+				for _, m in ipairs(units[ui]) do
+					if m.role == "assistant" then
+						local cur = images_stripped and strip_images(m) or m
+						for _, b in ipairs(cur.content or {}) do
+							if b.type == "tool_call" and not b.hosted and b.id then
+								calls[b.id] = true
+							end
+						end
+						msgs[#msgs + 1] = cur
+					elseif m.role == "tool_result" then
+						if calls[m.tool_call_id or ""] then
+							local cur = m
+							if trimmed then
+								cur = trim_result(cur)
+							end
+							if images_stripped then
+								cur = strip_images(cur)
+							end
+							msgs[#msgs + 1] = cur
+						end
+					else
+						msgs[#msgs + 1] = images_stripped and strip_images(m) or m
+					end
+				end
+			end
+			local missing = missing_result(msgs)
+			return "summary request has a tool call without a result: " .. tostring(missing)
+		end
+
+		local checked_trim = trimmed == true
+		while true do
+			if missing_id_count > 0 or missing_call_ids > 0 then
+				local err = invalid_history_error()
+				drop_prefix_units(units, start - 1, dropped)
+				return nil, err, "invalid_history"
+			end
+			local need = prefix_tokens + active_tokens + instr_tokens + extra
+			if need <= input_budget then
+				local msgs = {}
+				for _, m in ipairs(prefix_msgs) do
+					msgs[#msgs + 1] = m
+				end
+				-- Build flattened messages directly using pre-trimmed/stripped result entries.
+				local calls = {}
+				for ui = start, n_units do
+					local ue = unit_entries[ui]
+					local res_map = nil
+					if ue.result_entries then
+						res_map = {}
+						for _, re in ipairs(ue.result_entries) do
+							res_map[re.raw] = re.msg
+						end
+					end
+					local smap = ue.stripped_map
+					for _, m in ipairs(units[ui]) do
+						if m.role == "assistant" then
+							local mb = (smap and smap[m]) or m
+							for _, b in ipairs(mb.content or {}) do
+								if b.type == "tool_call" and not b.hosted and b.id then
+									calls[b.id] = true
+								end
+							end
+							msgs[#msgs + 1] = mb
+						elseif m.role == "tool_result" then
+							if calls[m.tool_call_id or ""] then
+								local cur = res_map and res_map[m]
+								if not cur then
+									cur = m
+									if trimmed then
+										cur = trim_result(cur)
+									end
+									if images_stripped then
+										cur = strip_images(cur)
+									end
+								end
+								msgs[#msgs + 1] = cur
+							end
+						else
+							msgs[#msgs + 1] = (smap and smap[m]) or m
+						end
+					end
+				end
+				drop_prefix_units(units, start - 1, dropped)
+				msgs[#msgs + 1] = instr
+				local input_limit = not (opts and opts.allow_expansion) and (need - extra) or nil
+				local req = {
+					model = model,
+					system = system,
+					tools = tools,
+					tool_choice = "none",
+					max_tokens = out_cap,
+					no_fallback = allow_fallback or nil,
+					messages = msgs,
+				}
+				return req, input_limit, need, trimmed
+			end
+
+			if allow_fallback and FALLBACK_KINDS["context_overflow"] then
+				drop_prefix_units(units, start - 1, dropped)
+				return nil, "the summary request is longer than the window", "context_overflow", true
+			end
+
+			local trimmed_any = false
+			if not checked_trim then
+				checked_trim = true
+				for ui = start, n_units do
+					local res_list = unit_entries[ui].result_entries
+					if res_list then
+						for _, re in ipairs(res_list) do
+							local tm = trim_result(re.raw)
+							if tm ~= re.raw then
+								if images_stripped then
+									tm = strip_images(tm)
+								end
+								local ttok = msg_tokens(tm)
+								active_tokens = active_tokens - re.tok + ttok
+								re.msg = tm
+								re.tok = ttok
+								trimmed_any = true
+							end
+						end
+					end
+				end
+			end
+
+			if trimmed_any then
+				trimmed = true
+			elseif start < n_units then
+				local ue = unit_entries[start]
+				active_tokens = active_tokens - ue.non_result_tok
+				if ue.call_ids then
+					for _, cid in ipairs(ue.call_ids) do
+						remove_call(cid)
+					end
+				end
+				local exp = expire_results[start]
+				if exp then
+					for _, re in ipairs(exp) do
+						active_tokens = active_tokens - re.tok
+						remove_result(re.tid)
+					end
+				end
+				start = start + 1
+			else
+				drop_prefix_units(units, start - 1, dropped)
+				return nil, too_large_message(units, need, input_budget), "too_large"
+			end
+		end
+	end
+
 	local function summarize_with_model(model, prefix, units_in, instruction, allow_fallback, opts)
 		local b, berr = budgets(model)
 		if not b then
@@ -511,53 +1069,48 @@ return function(D)
 		for i, u in ipairs(units_in) do
 			units[i] = u
 		end
-		local out_cap = math.min(cfg.summary_max_tokens or b.headroom, model.max_output or b.headroom)
-		local input_budget = b.window - out_cap
-		local system = S.svc.context and S.svc.context:system_prompt(model) or SYSTEM
-		local tools = S.svc.tools and S.svc.tools:definitions(model) or {}
+		local summary_b = budget.summary(cfg, model, b)
+		local out_cap, input_budget = summary_b.out_cap, summary_b.input_budget
+		local system, tools = request_context(model)
 		local instr = { role = "user", content = { { type = "text", text = instruction } } }
 		local dropped, without_tools, trimmed, images_stripped = {}, false, false, false
-		local live_overflow_step = 0
+		local live_overflow_step, live_drop_count = 0, 0
 		while true do
-			local msgs = {}
-			for _, m in ipairs(prefix) do
-				msgs[#msgs + 1] = images_stripped and strip_images(m) or m
-			end
-			for _, m in ipairs(flatten(units)) do
-				local msg_out = m
-				if trimmed then
-					msg_out = trim_result(msg_out)
+			local req, input_limit_or_err, need_or_kind, flag = resolve_preflight_request(
+				model,
+				prefix,
+				units,
+				instr,
+				system,
+				tools,
+				out_cap,
+				input_budget,
+				opts,
+				allow_fallback,
+				trimmed,
+				images_stripped,
+				dropped
+			)
+			if not req then
+				if flag == true then
+					return nil, input_limit_or_err, need_or_kind, true
 				end
-				if images_stripped then
-					msg_out = strip_images(msg_out)
-				end
-				msgs[#msgs + 1] = msg_out
+				return nil, input_limit_or_err, need_or_kind
 			end
-			local missing = missing_result(msgs)
-			if missing then
-				return nil, "summary request has a tool call without a result: " .. tostring(missing), "invalid_history"
+			trimmed = flag == true
+			if S.prepared then
+				S.prepared.last_summary_attempt = {
+					fingerprint = fingerprint_prepared_request(req, model, input_budget),
+					model_ref = model.ref,
+					used_fallback = opts and opts._used_fallback or false,
+					primary_ref = opts and opts._primary_ref or model.ref,
+					without_tools = without_tools,
+					images_stripped = images_stripped,
+					trimmed = trimmed,
+					live_drop_count = live_drop_count,
+				}
 			end
-			msgs[#msgs + 1] = instr
-			local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
-			local need = estimate(msgs) + extra
-			local s, err, kind, worthy, image_unsupported
-			local preflight_overflow = false
-			if need > input_budget then
-				preflight_overflow = true
-				kind = "context_overflow"
-				err = "the summary request is longer than the window"
-			else
-				local input_limit = not (opts and opts.allow_expansion) and (need - extra) or nil
-				s, err, kind, worthy, image_unsupported = request({
-					model = model,
-					system = system,
-					tools = tools,
-					tool_choice = "none",
-					max_tokens = out_cap,
-					no_fallback = allow_fallback or nil,
-					messages = msgs,
-				}, input_limit, instruction)
-			end
+			local s, err, kind, worthy, image_unsupported = request(req, input_limit_or_err, instruction)
 			if s then
 				return s, dropped
 			end
@@ -569,7 +1122,11 @@ return function(D)
 			local is_overflow = kind == "context_overflow"
 				or kind == "payload_too_large"
 				or (kind == "image_limit" and not image_unsupported)
-			if kind == "tool_call" and #tools > 0 and not without_tools then
+			if
+				(kind == "tool_call" or (kind == "payload_too_large" and not media_overflow))
+				and #tools > 0
+				and not without_tools
+			then
 				tools, without_tools = {}, true
 			elseif media_overflow and not images_stripped then
 				images_stripped = true
@@ -585,31 +1142,14 @@ return function(D)
 				end
 				if trimmable then
 					trimmed = true
-				elseif is_overflow and preflight_overflow and #units > 1 then
-					dropped[#dropped + 1] = table.remove(units, 1)
-				elseif
-					is_overflow
-					and not preflight_overflow
-					and #units > 1
-					and live_overflow_step < #LIVE_SHRINK_STEPS
-				then
+				elseif is_overflow and #units > 1 and live_overflow_step < #LIVE_SHRINK_STEPS then
 					live_overflow_step = live_overflow_step + 1
 					local keep = math.max(1, math.floor(#units * LIVE_SHRINK_STEPS[live_overflow_step]))
 					local drop_n = math.max(1, #units - keep)
-					for _ = 1, drop_n do
-						dropped[#dropped + 1] = table.remove(units, 1)
-					end
+					drop_prefix_units(units, drop_n, dropped)
+					live_drop_count = live_drop_count + drop_n
 				elseif is_overflow and #units == 1 then
-					local last = units[1]
-					local last_m = last[1]
-					local t = last_m and msg_tokens(trim_result(last_m)) or need
-					return nil,
-						("message %s is %d tokens; the summary model's window allows %d — nothing replaced"):format(
-							(last_m and id_of(last_m)) or ("(" .. ((last_m and last_m.role) or "unit") .. ")"),
-							t,
-							input_budget
-						),
-						"too_large"
+					return nil, too_large_message(units, need_or_kind, input_budget), "too_large"
 				else
 					return nil, err, kind
 				end
@@ -632,7 +1172,14 @@ return function(D)
 		local current = ctx.llm:current()
 		local primary = summary_model()
 		local can_fallback = current ~= nil and primary ~= nil and primary.ref ~= current.ref
-		local s, dropped, kind, handoff = summarize_with_model(primary, prefix, units, instruction, can_fallback, opts)
+		local primary_opts = opts
+		if opts or primary then
+			primary_opts = table.copy(opts or {})
+			primary_opts._used_fallback = false
+			primary_opts._primary_ref = primary and primary.ref or nil
+		end
+		local s, dropped, kind, handoff =
+			summarize_with_model(primary, prefix, units, instruction, can_fallback, primary_opts)
 		if s then
 			return s, dropped
 		end
@@ -645,7 +1192,10 @@ return function(D)
 					current.ref
 				)
 			)
-			local s2, dropped2, kind2 = summarize_with_model(current, prefix, units, instruction, false, opts)
+			local fallback_opts = table.copy(opts or {})
+			fallback_opts._used_fallback = true
+			fallback_opts._primary_ref = primary.ref
+			local s2, dropped2, kind2 = summarize_with_model(current, prefix, units, instruction, false, fallback_opts)
 			if s2 then
 				return s2, dropped2
 			end
@@ -659,6 +1209,88 @@ return function(D)
 		return nil, dropped, kind
 	end
 
+	local function resolve_probe_model(choices)
+		local current = ctx.llm:current()
+		local primary = summary_model()
+		if choices and choices.used_fallback then
+			if not primary or primary.ref ~= choices.primary_ref or not current or primary.ref == current.ref then
+				return nil
+			end
+			return current
+		end
+		return primary
+	end
+
+	local function fingerprint_probe_leg(prefix, units_in, instruction, opts, choices)
+		local model = resolve_probe_model(choices)
+		if not model then
+			return nil
+		end
+		local b = budgets(model)
+		if not b then
+			return nil
+		end
+		local summary_b = budget.summary(cfg, model, b)
+		local out_cap, input_budget = summary_b.out_cap, summary_b.input_budget
+		local system, tools = request_context(model)
+		local instr = { role = "user", content = { { type = "text", text = instruction } } }
+		local units = {}
+		for i, u in ipairs(units_in) do
+			units[i] = u
+		end
+		local req, _, _, trimmed = resolve_preflight_request(
+			model,
+			prefix,
+			units,
+			instr,
+			system,
+			tools,
+			out_cap,
+			input_budget,
+			opts,
+			false,
+			false,
+			false,
+			nil
+		)
+		if not req then
+			return nil
+		end
+		if choices then
+			local images_stripped = choices.images_stripped == true
+			if choices.trimmed then
+				trimmed = true
+			end
+			if choices.without_tools then
+				tools = {}
+			end
+			if choices.live_drop_count and choices.live_drop_count > 0 then
+				if #units <= choices.live_drop_count then
+					return nil
+				end
+				drop_prefix_units(units, choices.live_drop_count, nil)
+			end
+			req = build_summary_request(
+				model,
+				prefix,
+				units,
+				instr,
+				system,
+				tools,
+				out_cap,
+				input_budget,
+				opts,
+				false,
+				trimmed,
+				images_stripped
+			)
+			if not req then
+				return nil
+			end
+		end
+		return fingerprint_prepared_request(req, model, input_budget)
+	end
+
 	local function fits_budget(model, prefix, units_in, instruction)
 		if not model then
 			return false
@@ -667,20 +1299,24 @@ return function(D)
 		if not b then
 			return false
 		end
-		local out_cap = math.min(cfg.summary_max_tokens or b.headroom, model.max_output or b.headroom)
-		local input_budget = b.window - out_cap
-		local system = S.svc.context and S.svc.context:system_prompt(model) or SYSTEM
-		local tools = S.svc.tools and S.svc.tools:definitions(model) or {}
-		local msgs = table.copy(prefix)
-		for _, m in ipairs(flatten(units_in)) do
-			msgs[#msgs + 1] = m
-		end
-		if missing_result(msgs) then
-			return false
-		end
-		msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = instruction } } }
-		local extra = tokens(system or "") + (#tools > 0 and tokens(tools) or 0)
-		return estimate(msgs) + extra <= input_budget
+		local summary_b = budget.summary(cfg, model, b)
+		local system, tools = request_context(model)
+		local instr = { role = "user", content = { { type = "text", text = instruction } } }
+		local req = build_summary_request(
+			model,
+			prefix,
+			units_in,
+			instr,
+			system,
+			tools,
+			summary_b.out_cap,
+			summary_b.input_budget,
+			nil,
+			false,
+			false,
+			false
+		)
+		return req ~= nil
 	end
 
 	return {
@@ -692,6 +1328,7 @@ return function(D)
 		session_path = session_path,
 		summary_model = summary_model,
 		fits_budget = fits_budget,
+		fingerprint_probe_leg = fingerprint_probe_leg,
 		repair_tool_order = repair_tool_order,
 		units_of = units_of,
 		summarize = summarize,

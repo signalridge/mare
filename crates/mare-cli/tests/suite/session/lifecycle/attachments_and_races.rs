@@ -25,14 +25,20 @@ async fn cancelled_fork_does_not_mutate_original_images() {
             for _, b in ipairs(message.content) do if b.type == 'image' then images[#images+1] = b end end
             assert(#images == 2)
             local reserve = mare.store.reserve_staging_attachments
+            local reserve_async = mare.store.reserve_staging_attachments_async
             WRITE_WAITING = false
-            mare.store.reserve_staging_attachments = function(...)
-                local stage = reserve(...)
-                return { write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:write(...) end,
-                         close = function() return stage:close() end }
+            local function wrap_reserve(reserve_fn)
+                return function(...)
+                    local stage = reserve_fn(...)
+                    return { write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:write(...) end,
+                             close = function() return stage:close() end }
+                end
             end
+            mare.store.reserve_staging_attachments = wrap_reserve(reserve)
+            mare.store.reserve_staging_attachments_async = wrap_reserve(reserve_async)
             local finished = mare.task.timeout(80, function() S:fork({ session_id = S:info().session_id }) end)
             mare.store.reserve_staging_attachments = reserve
+            mare.store.reserve_staging_attachments_async = reserve_async
             return finished, WRITE_WAITING, images[1].type
         "#,
         )
@@ -92,16 +98,22 @@ async fn aborting_fork_task_releases_its_staging_directory() {
         let (entered, switching, after): (bool, bool, String) = eval(&h, r#"
             WRITE_WAITING = false
             local reserve = mare.store.reserve_staging_attachments
-            mare.store.reserve_staging_attachments = function(...)
-                local stage = reserve(...)
-                return { write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:write(...) end,
-                         close = function() return stage:close() end }
+            local reserve_async = mare.store.reserve_staging_attachments_async
+            local function wrap_reserve(reserve_fn)
+                return function(...)
+                    local stage = reserve_fn(...)
+                    return { write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:write(...) end,
+                             close = function() return stage:close() end }
+                end
             end
+            mare.store.reserve_staging_attachments = wrap_reserve(reserve)
+            mare.store.reserve_staging_attachments_async = wrap_reserve(reserve_async)
             local task = mare.task.spawn(function() S:fork({ session_id = S:info().session_id }) end)
             while not WRITE_WAITING do mare.task.sleep(5) end
             task:abort()
             pcall(task.wait, task)
             mare.store.reserve_staging_attachments = reserve
+            mare.store.reserve_staging_attachments_async = reserve_async
             return WRITE_WAITING, S:switching(), S:info().session_id
         "#).await;
         assert!(entered && !switching);
@@ -403,11 +415,16 @@ async fn fork_rejects_target_or_lock_replaced_during_revision_check() {
                 r#"
                 local target
                 local open = mare.store.open
-                mare.store.open = function(path, opts)
-                    local file = open(path, opts)
-                    if opts and opts.create_new then target = path end
-                    return file
+                local open_async = mare.store.open_async
+                local function wrap_open(open_fn)
+                    return function(path, opts)
+                        local file = open_fn(path, opts)
+                        if opts and opts.create_new then target = path end
+                        return file
+                    end
                 end
+                mare.store.open = wrap_open(open)
+                mare.store.open_async = wrap_open(open_async)
                 local original = A.check_session_revision
                 local replaced
                 A.check_session_revision = function(...)
@@ -421,6 +438,7 @@ async fn fork_rejects_target_or_lock_replaced_during_revision_check() {
                 local ok, err = pcall(S.fork, S, { session_id = S:info().session_id })
                 A.check_session_revision = original
                 mare.store.open = open
+                mare.store.open_async = open_async
                 return ok, tostring(err), replaced or ''
             "#,
             )
@@ -453,11 +471,16 @@ async fn fork_target_replaced_during_adoption_poison_barrier_blocks_turns() {
             r#"
             local target
             local open = mare.store.open
-            mare.store.open = function(path, opts)
-                local file = open(path, opts)
-                if opts and opts.create_new then target = path end
-                return file
+            local open_async = mare.store.open_async
+            local function wrap_open(open_fn)
+                return function(path, opts)
+                    local file = open_fn(path, opts)
+                    if opts and opts.create_new then target = path end
+                    return file
+                end
             end
+            mare.store.open = wrap_open(open)
+            mare.store.open_async = wrap_open(open_async)
             local original = A.adopt_session
             A.adopt_session = function(...)
                 original(...)
@@ -467,6 +490,7 @@ async fn fork_target_replaced_during_adoption_poison_barrier_blocks_turns() {
             local ok, err = pcall(S.fork, S, { session_id = S:info().session_id })
             A.adopt_session = original
             mare.store.open = open
+            mare.store.open_async = open_async
             return ok, tostring(err), S:switching(), target
         "#,
         )

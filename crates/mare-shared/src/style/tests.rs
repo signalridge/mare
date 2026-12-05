@@ -7,8 +7,10 @@ fn no_color_keeps_only_bold_underline_and_reverse() {
     let sgr = style_sgr(st, ColorMode::NoColor);
     assert_eq!(sgr, "\x1b[0m\x1b[1m\x1b[4m\x1b[7m");
     let l = Line::styled("hi", st).with_fill(Color::Rgb(9, 9, 9));
-    let a = line_to_ansi(&l, 6, ColorMode::NoColor);
-    assert!(!a.contains("38;") && !a.contains("48;") && a.ends_with("    \x1b[0m"), "{a:?}");
+    let a = line_to_ansi_with_bce(&l, 6, ColorMode::NoColor, true);
+    assert!(!a.contains("38;") && !a.contains("48;") && a.ends_with("hi\x1b[0m"), "{a:?}");
+    let b = line_to_ansi_with_bce(&l, 6, ColorMode::NoColor, false);
+    assert!(!b.contains("38;") && !b.contains("48;") && b.ends_with("hi\x1b[0m"), "{b:?}");
     assert!(no_color_env(&|k| (k == "NO_COLOR").then(|| "1".into())));
     assert!(!no_color_env(&|k| (k == "NO_COLOR").then(String::new)), "empty means unset");
 }
@@ -51,11 +53,11 @@ fn display_path_tilde_and_middle_elision() {
     assert_eq!(display_path("/home/u/src/repo", "/home/u", 40), "~/src/repo");
     assert_eq!(display_path("/home/u", "/home/u/", 40), "~");
     assert_eq!(display_path("/home/user2/x", "/home/u", 40), "/home/user2/x", "not a prefix by component");
-    let p = "/home/u/scratchpad/claude-501/uxlab/repo";
+    let p = "/home/u/scratchpad/proj-501/uxlab/repo";
     assert_eq!(display_path(p, "/home/u", 14), "…/uxlab/repo");
     assert_eq!(display_path(p, "/home/u", 12), "…/uxlab/repo");
     assert_eq!(display_path(p, "/home/u", 11), "…/repo");
-    assert_eq!(display_path(p, "/home/u", 0), "~/scratchpad/claude-501/uxlab/repo", "0 = no limit");
+    assert_eq!(display_path(p, "/home/u", 0), "~/scratchpad/proj-501/uxlab/repo", "0 = no limit");
     // one component too wide: keep its end
     assert_eq!(display_path("/a/very-long-directory-name", "", 8), "…ry-name");
     // CJK counts two cells per character
@@ -198,6 +200,45 @@ fn wrap_cjk() {
 }
 
 #[test]
+fn repro_251_mixed_cjk_uses_available_columns() {
+    let rows = wrap_line(&Line::raw("Hello 你好世界测试文本"), 16);
+    let plain: Vec<String> = rows.iter().map(Line::plain).collect();
+    assert!(rows.iter().all(|l| l.width() <= 16), "all rows must fit width 16: {plain:?}");
+    assert_eq!(plain, vec!["Hello 你好世界测", "试文本"]);
+
+    // Kinsoku / UAX #14 punctuation rules: closing punctuation stays attached to preceding CJK char.
+    let punct_rows = wrap_line(&Line::raw("Hello 你好，世界"), 10);
+    let punct_plain: Vec<String> = punct_rows.iter().map(Line::plain).collect();
+    assert_eq!(punct_plain, vec!["Hello 你", "好，世界"]);
+
+    // Styles across spans are preserved across Unicode break boundaries.
+    let s1 = Style::new().fg(Color::Ansi(1));
+    let s2 = Style::new().fg(Color::Ansi(2));
+    let styled = Line::new(vec![Span::styled("Hello ", s1), Span::styled("你好世界", s2)]);
+    let styled_rows = wrap_line(&styled, 10);
+    assert_eq!(styled_rows.len(), 2);
+    assert_eq!(styled_rows[0].spans, vec![Span::styled("Hello ", s1), Span::styled("你好", s2)]);
+    assert_eq!(styled_rows[1].spans, vec![Span::styled("世界", s2)]);
+
+    // Existing URL behavior stays intact even when mixed with CJK prose.
+    let url = "https://example.com/a/very/long/path";
+    let url_rows = wrap_line(&Line::raw(format!("参考 {url} 说明")), 16);
+    let url_plain: Vec<String> = url_rows.iter().map(Line::plain).collect();
+    assert_eq!(url_plain, vec!["参考", url, "说明"]);
+}
+
+#[test]
+fn wrap_keeps_ascii_tokens_whole_across_punctuation() {
+    let hyphen_rows = wrap_line(&Line::raw("Plugins catalog unavailable: old-git-fetch-error"), 38);
+    let hyphen_plain: Vec<String> = hyphen_rows.iter().map(Line::plain).collect();
+    assert_eq!(hyphen_plain, vec!["Plugins catalog unavailable:", "old-git-fetch-error"]);
+
+    let cmd_rows = wrap_line(&Line::raw("Optional plugins are available — run /plugins to open Discover."), 38);
+    let cmd_plain: Vec<String> = cmd_rows.iter().map(Line::plain).collect();
+    assert!(cmd_plain.iter().any(|r| r.contains("/plugins")), "slash command token must stay unbroken: {cmd_plain:?}");
+}
+
+#[test]
 fn wrap_words() {
     let l = Line::raw("hello world foo");
     let w = wrap_line(&l, 11);
@@ -215,7 +256,18 @@ fn truncate() {
 fn osc8_links() {
     let l = Line::new(vec![Span::raw("see "), Span::styled("docs", Style::new().link("https://x.dev"))]);
     let a = line_to_ansi(&l, 80, ColorMode::TrueColor);
-    assert!(a.contains("\x1b]8;;https://x.dev\x1b\\"), "{a:?}");
+    let opens: Vec<(&str, &str)> = a
+        .split("\x1b]8;")
+        .skip(1)
+        .filter_map(|part| {
+            let body = part.split("\x1b\\").next()?;
+            body.split_once(';')
+        })
+        .collect();
+    assert!(
+        opens.iter().any(|(params, url)| params.strip_prefix("id=").is_some_and(|id| !id.is_empty()) && *url == "https://x.dev"),
+        "expected \\x1b]8;id=<nonempty>;https://x.dev\\x1b\\\\ in {a:?}"
+    );
     assert!(a.contains("docs\x1b]8;;\x1b\\"), "{a:?}");
 }
 
@@ -259,7 +311,7 @@ fn sanitize_ansi() {
 #[test]
 fn image_prefix_offsets_accumulate_without_touching_payload() {
     let payload = "\r\x1b_Ga=T,i=17,p=1;PNGDATA\x1b\x5c";
-    let image = Line { spans: vec![], fill_bg: None, raw: Some(payload.into()) };
+    let image = Line { spans: vec![], fill_bg: None, raw: Some(payload.into()), priority: 0 };
     assert_eq!(image.clone().prefixed(vec![]).raw.as_deref(), Some(payload));
     let nested = image.prefixed(vec![Span::raw("中")]).prefixed(vec![Span::raw("  ")]);
     assert_eq!(nested.raw.as_deref(), Some("\r\x1b[2C\x1b[2C\x1b_Ga=T,i=17,p=1;PNGDATA\x1b\x5c"));

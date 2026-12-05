@@ -66,6 +66,40 @@ pub fn lock_file() -> PathBuf {
     config_dir().join("mare-lock.json")
 }
 
+/// Pre-check path metadata and open `path` read-only with non-blocking flags where supported,
+/// then verify via `fstat` that the opened handle is a regular file.
+///
+/// Pre-checking `symlink_metadata` / `metadata` rejects obvious non-regular files (FIFOs, sockets,
+/// device nodes, directories) before `open(2)` is attempted, while the post-open `f.metadata()`
+/// check closes path-swap races. Note that `O_NONBLOCK` prevents `open(2)` from blocking on FIFOs
+/// on Unix, but POSIX/OS kernels do not make subsequent regular-file reads non-blocking, and
+/// non-Unix `File::open` has no `O_NONBLOCK` flag; callers that must never stall a UI thread
+/// should run opens and reads on a background worker.
+pub fn open_regular_nonblocking(path: &Path, shown: &str) -> std::io::Result<std::fs::File> {
+    let not_regular =
+        || std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("cannot read {shown}: not a regular file"));
+    let link_meta = std::fs::symlink_metadata(path)?;
+    if link_meta.file_type().is_symlink() {
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(not_regular());
+        }
+    } else if !link_meta.is_file() {
+        return Err(not_regular());
+    }
+    #[cfg(unix)]
+    let f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(path)?
+    };
+    #[cfg(not(unix))]
+    let f = std::fs::File::open(path)?;
+    let meta = f.metadata()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(not_regular());
+    }
+    Ok(f)
+}
+
 /// Append the sibling lock-file suffix to a path without interpreting its extension.
 pub fn sibling_lock_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
@@ -158,6 +192,38 @@ pub fn validate_windows_component(name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Strip `\\?\`, `\\?\UNC\`, `//?/`, and `//?/UNC/` verbatim prefixes on UTF-16 code units without
+/// converting unpaired surrogates to U+FFFD.
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_wide(units: &[u16]) -> std::borrow::Cow<'_, [u16]> {
+    const BK_PREFIX: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    const FW_PREFIX: [u16; 4] = [b'/' as u16, b'/' as u16, b'?' as u16, b'/' as u16];
+    const UNC_BK_UPPER: [u16; 4] = [b'U' as u16, b'N' as u16, b'C' as u16, b'\\' as u16];
+    const UNC_BK_LOWER: [u16; 4] = [b'u' as u16, b'n' as u16, b'c' as u16, b'\\' as u16];
+    const UNC_FW_UPPER: [u16; 4] = [b'U' as u16, b'N' as u16, b'C' as u16, b'/' as u16];
+    const UNC_FW_LOWER: [u16; 4] = [b'u' as u16, b'n' as u16, b'c' as u16, b'/' as u16];
+
+    if let Some(rest) = units.strip_prefix(&BK_PREFIX) {
+        if let Some(unc) = rest.strip_prefix(&UNC_BK_UPPER).or_else(|| rest.strip_prefix(&UNC_BK_LOWER)) {
+            let mut out = Vec::with_capacity(2 + unc.len());
+            out.extend_from_slice(&[b'\\' as u16, b'\\' as u16]);
+            out.extend_from_slice(unc);
+            return std::borrow::Cow::Owned(out);
+        }
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    if let Some(rest) = units.strip_prefix(&FW_PREFIX) {
+        if let Some(unc) = rest.strip_prefix(&UNC_FW_UPPER).or_else(|| rest.strip_prefix(&UNC_FW_LOWER)) {
+            let mut out = Vec::with_capacity(2 + unc.len());
+            out.extend_from_slice(&[b'/' as u16, b'/' as u16]);
+            out.extend_from_slice(unc);
+            return std::borrow::Cow::Owned(out);
+        }
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    std::borrow::Cow::Borrowed(units)
+}
+
 /// Strip `\\?\` and `\\?\UNC\` verbatim prefixes consistently for policy/containment checks.
 pub fn strip_windows_verbatim_str(s: &str) -> String {
     if let Some(rest) = s.strip_prefix(r"\\?\") {
@@ -176,10 +242,18 @@ pub fn strip_windows_verbatim_str(s: &str) -> String {
 }
 
 fn normalize_resolved_output(p: PathBuf) -> PathBuf {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
         let simplified = dunce::simplified(&p);
-        PathBuf::from(strip_windows_verbatim_str(&simplified.to_string_lossy()))
-    } else {
+        let units: Vec<u16> = simplified.as_os_str().encode_wide().collect();
+        match strip_windows_verbatim_wide(&units) {
+            std::borrow::Cow::Borrowed(slice) if slice.len() == units.len() => simplified.to_path_buf(),
+            stripped => PathBuf::from(std::ffi::OsString::from_wide(stripped.as_ref())),
+        }
+    }
+    #[cfg(not(windows))]
+    {
         p
     }
 }
@@ -309,11 +383,46 @@ pub fn resolve_path_checked(
     Ok(ResolvedPath { logical, physical, existing_ancestor })
 }
 
-fn is_wsl_mount_path(path: &Path) -> bool {
-    let raw = path.to_string_lossy();
-    let Some(rest) = raw.strip_prefix("/mnt/") else { return false };
-    let mut bytes = rest.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_alphabetic()) && matches!(bytes.next(), None | Some(b'/'))
+/// Whether `path` sits under a Windows drive mount inside WSL (`/mnt/<drive>[/... ]`).
+pub fn is_wsl_mount_path(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let Some(rest) = path.as_os_str().as_bytes().strip_prefix(b"/mnt/") else { return false };
+        let mut bytes = rest.iter().copied();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic()) && matches!(bytes.next(), None | Some(b'/'))
+    }
+    #[cfg(not(unix))]
+    {
+        let raw = path.to_string_lossy();
+        let Some(rest) = raw.strip_prefix("/mnt/") else { return false };
+        let mut bytes = rest.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic()) && matches!(bytes.next(), None | Some(b'/'))
+    }
+}
+
+fn fold_ascii_lowercase_lossless(path: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt as _;
+        let mut bytes = path.into_os_string().into_vec();
+        bytes.make_ascii_lowercase();
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .map(|unit| if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) { unit + 32 } else { unit })
+            .collect();
+        PathBuf::from(std::ffi::OsString::from_wide(&wide))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        PathBuf::from(path.to_string_lossy().to_ascii_lowercase())
+    }
 }
 
 /// Normalize a workspace root path for identity and trust-key comparisons: resolves symlinks and
@@ -322,7 +431,7 @@ fn is_wsl_mount_path(path: &Path) -> bool {
 pub fn normalize_workspace_path(p: &Path) -> std::io::Result<PathBuf> {
     let resolved = resolve_path(p)?.physical;
     if cfg!(windows) || (cfg!(target_os = "linux") && is_wsl_mount_path(&resolved)) {
-        Ok(PathBuf::from(resolved.to_string_lossy().to_ascii_lowercase()))
+        Ok(fold_ascii_lowercase_lossless(resolved))
     } else {
         Ok(resolved)
     }
@@ -374,6 +483,20 @@ pub fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     dir.join(format!(".{name}.{:016x}.tmp", h.finish()))
+}
+
+/// Stage a temporary sibling next to a target file via `tempfile::Builder::make_in`, retaining the
+/// caller's exclusive file-creation callback and `TempPath` drop cleanup.
+pub fn stage_sibling_file<F, R>(
+    dir: &std::path::Path,
+    prefix: &str,
+    suffix: &str,
+    create: F,
+) -> std::io::Result<tempfile::NamedTempFile<R>>
+where
+    F: FnMut(&std::path::Path) -> std::io::Result<R>,
+{
+    tempfile::Builder::new().prefix(prefix).suffix(suffix).rand_bytes(16).make_in(dir, create)
 }
 
 /// File permissions for atomic writes.
@@ -433,9 +556,10 @@ fn write_atomic_impl(
     before_publish: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::Write;
-    let mut attempt = 0;
-    let (tmp, mut f) = loop {
-        let tmp = temp_sibling(path);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let prefix = format!(".{name}.");
+    let staged = stage_sibling_file(dir, &prefix, ".tmp", |tmp| {
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
@@ -445,36 +569,36 @@ fn write_atomic_impl(
         }
         // Windows has no mode bits: Private means a private DACL, set when the file is created
         #[cfg(windows)]
-        let opened = if matches!(mode, WriteMode::Private) { crate::private::create_new(&tmp) } else { o.open(&tmp) };
-        #[cfg(not(windows))]
-        let opened = o.open(&tmp);
-        match opened {
-            Ok(f) => break (tmp, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => attempt += 1,
-            Err(e) => return Err(e),
+        if matches!(mode, WriteMode::Private) {
+            crate::private::create_new(tmp)
+        } else {
+            o.open(tmp)
         }
-    };
+        #[cfg(not(windows))]
+        o.open(tmp)
+    })?;
+    let (mut f, mut tmp) = staged.into_parts();
     #[cfg(not(unix))]
     let _ = mode;
-    let res = (|| {
-        // the umask can only have narrowed the creation mode; make it exact
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(mode.unix_mode()))?;
-        }
-        f.write_all(bytes)?;
-        if durable {
-            f.sync_all()?;
-        }
-        drop(f);
-        before_publish()?;
-        if durable { replace_durable(&tmp, path) } else { rename_retry(&tmp, path) }
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    // the umask can only have narrowed the creation mode; make it exact
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(mode.unix_mode()))?;
     }
-    res
+    f.write_all(bytes)?;
+    if durable {
+        f.sync_all()?;
+    }
+    drop(f);
+    before_publish()?;
+    if durable {
+        replace_durable(&tmp, path)?;
+    } else {
+        rename_retry(&tmp, path)?;
+    }
+    tmp.disable_cleanup(true);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -736,5 +860,125 @@ mod tests {
         assert_eq!(strip_windows_verbatim_str(r"\\?\C:\ws\.git"), r"C:\ws\.git");
         assert_eq!(strip_windows_verbatim_str(r"\\?\UNC\srv\share\.git"), r"\\srv\share\.git");
         assert_eq!(strip_windows_verbatim_str(r"\\?\unc\srv\share\.git"), r"\\srv\share\.git");
+    }
+
+    #[test]
+    fn stage_sibling_file_retries_already_exists_and_cleans_up_on_drop() {
+        let d = tempfile::tempdir().unwrap();
+        let mut attempts = 0usize;
+        let staged = stage_sibling_file(d.path(), ".target.", ".tmp", |tmp| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        let path = staged.path().to_path_buf();
+        assert!(path.exists());
+        assert!(temps(d.path()).len() == 1);
+        drop(staged);
+        assert!(!path.exists());
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn write_atomic_checked_failure_preserves_target_and_cleans_temp() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("state.json");
+        write_atomic(&p, b"old", WriteMode::Private).unwrap();
+        let err = write_atomic_checked(&p, b"new", WriteMode::Private, || {
+            assert_eq!(temps(d.path()).len(), 1);
+            Err(std::io::Error::other("stale"))
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "stale");
+        assert_eq!(std::fs::read(&p).unwrap(), b"old");
+        assert!(temps(d.path()).is_empty());
+    }
+
+    #[test]
+    fn open_regular_nonblocking_accepts_regular_files_and_rejects_non_regular() {
+        let d = tempfile::tempdir().unwrap();
+        let regular = d.path().join("ok.png");
+        std::fs::write(&regular, b"png").unwrap();
+        assert!(open_regular_nonblocking(&regular, "ok.png").is_ok());
+
+        let dir = d.path().join("sub");
+        std::fs::create_dir(&dir).unwrap();
+        let err = open_regular_nonblocking(&dir, "sub").unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+
+        #[cfg(unix)]
+        {
+            use std::sync::mpsc;
+            use std::time::Duration;
+
+            let link_ok = d.path().join("link-ok.png");
+            std::os::unix::fs::symlink(&regular, &link_ok).unwrap();
+            assert!(open_regular_nonblocking(&link_ok, "link-ok.png").is_ok());
+
+            let fifo = d.path().join("fifo.png");
+            let c_fifo = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+            let link_fifo = d.path().join("link-fifo.png");
+            std::os::unix::fs::symlink(&fifo, &link_fifo).unwrap();
+
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let err_fifo = open_regular_nonblocking(&fifo, "fifo.png").unwrap_err();
+                assert!(err_fifo.to_string().contains("not a regular file"), "{err_fifo}");
+                let err_link_fifo = open_regular_nonblocking(&link_fifo, "link-fifo.png").unwrap_err();
+                assert!(err_link_fifo.to_string().contains("not a regular file"), "{err_link_fifo}");
+                let err_dev = open_regular_nonblocking(Path::new("/dev/null"), "/dev/null").unwrap_err();
+                assert!(err_dev.to_string().contains("not a regular file"), "{err_dev}");
+                let _ = tx.send(());
+            });
+            rx.recv_timeout(Duration::from_secs(2)).expect("open_regular_nonblocking blocked on FIFO/device");
+        }
+    }
+
+    #[test]
+    fn strip_windows_verbatim_wide_preserves_unpaired_surrogates() {
+        let encode = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let mut unc_a = encode(r"\\?\UNC\srv\share\");
+        unc_a.push(0xD800);
+        let mut unc_b = encode(r"\\?\unc\srv\share\");
+        unc_b.push(0xD801);
+        let mut unc_rep = encode(r"\\?\UNC\srv\share\");
+        unc_rep.push(0xFFFD);
+
+        let stripped_a = strip_windows_verbatim_wide(&unc_a);
+        let stripped_b = strip_windows_verbatim_wide(&unc_b);
+        let stripped_rep = strip_windows_verbatim_wide(&unc_rep);
+
+        let mut expected_a = encode(r"\\srv\share\");
+        expected_a.push(0xD800);
+        assert_eq!(stripped_a.as_ref(), expected_a.as_slice());
+        assert_ne!(stripped_a.as_ref(), stripped_b.as_ref());
+        assert_ne!(stripped_a.as_ref(), stripped_rep.as_ref());
+
+        let mut drive = encode(r"\\?\C:\Dir\");
+        drive.push(0xDC00);
+        let mut expected_drive = encode(r"C:\Dir\");
+        expected_drive.push(0xDC00);
+        assert_eq!(strip_windows_verbatim_wide(&drive).as_ref(), expected_drive.as_slice());
+
+        let mut fw_unc = encode("//?/UNC/srv/share/");
+        fw_unc.push(0xD802);
+        let mut expected_fw_unc = encode("//srv/share/");
+        expected_fw_unc.push(0xD802);
+        assert_eq!(strip_windows_verbatim_wide(&fw_unc).as_ref(), expected_fw_unc.as_slice());
+    }
+
+    #[test]
+    fn expand_only_expands_unquoted_leading_tilde() {
+        let h = home();
+        assert_eq!(expand("~"), h);
+        assert_eq!(expand("~/.ssh/config"), h.join(".ssh/config"));
+        for literal in ["'~'", "\"~\"", "'~/.ssh/config'", "\"~/.ssh/config\"", "./~", "./~/.ssh/config"] {
+            assert_eq!(expand(literal), PathBuf::from(literal), "must not expand {literal}");
+        }
     }
 }

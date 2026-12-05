@@ -4,9 +4,7 @@
 //! `minimal` nor `provider` as a preset default, which explicit `enabled` values beat.
 //!
 //! Sources: lazy.nvim `enabled` per spec (`folke/lazy.nvim/lua/lazy/types.lua:57`) and LazyVim's
-//! distribution defaults before user files (`LazyVim/lua/lazyvim/config/init.lua:286-300`), per
-//! /4.5. reference implementation, Codex, Kimi Code and pi have no tests for a
-//! preset that switches plugin sets by tag; these cases follow the SPEC's acceptance list.
+//! distribution defaults before user files (`LazyVim/lua/lazyvim/config/init.lua:286-300`).
 use crate::common::*;
 use serde_json::json;
 

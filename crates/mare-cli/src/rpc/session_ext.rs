@@ -185,6 +185,25 @@ impl OrchestratorExt for RpcSessionExt {
                 }
             }
             rpc.on_session_opened(&rt, conn.as_ref(), make_default).await;
+            let ui_ready = conn.as_ref().is_some_and(|c| !super::forward_ui::ui_unavailable(c, &rt.host))
+                || rpc
+                    .connections
+                    .borrow()
+                    .values()
+                    .filter_map(std::rc::Weak::upgrade)
+                    .any(|c| c.is_ready() && !super::forward_ui::ui_unavailable(&c, &rt.host));
+            if ui_ready {
+                if in_request {
+                    let _ = super::services::REQUEST_ACTIVATIONS.try_with(|list| {
+                        list.borrow_mut().push(super::PendingActivation::UiReady(rt.host.clone()));
+                    });
+                } else {
+                    let host = rt.host.clone();
+                    tokio::task::spawn_local(async move {
+                        host.emit_ui_ready_once().await;
+                    });
+                }
+            }
             let Some(ref conn) = conn else { return };
             if subscribe == Some(false) {
                 return;
@@ -245,6 +264,74 @@ impl OrchestratorExt for RpcSessionExt {
         if let Some(rpc) = self.rpc.upgrade() {
             rpc.on_session_closed(session_id);
         }
+    }
+
+    fn session_in_use_by_other_conn(&self, caller: &OrchestratorCaller, session_id: &str, host: &Arc<Host>) -> bool {
+        let Some(rpc) = self.rpc.upgrade() else {
+            return false;
+        };
+        let host_key = Arc::as_ptr(host) as usize;
+        if rpc.approval_relays.borrow().get(&host_key).is_some_and(|relay| relay.active_approvals.get() > 0) {
+            return true;
+        }
+        if rpc
+            .parked_waits
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|w| !w.aborted.get() && w.session_id == session_id)
+        {
+            return true;
+        }
+        let caller_conn_id = super::services::CALL_CONN
+            .try_with(|w| w.upgrade().map(|c| c.id))
+            .ok()
+            .flatten()
+            .or_else(|| caller.conn_id());
+        let conns: Vec<Rc<Conn>> = rpc.connections.borrow().values().filter_map(Weak::upgrade).collect();
+        for c in conns {
+            if c.closed.get() {
+                continue;
+            }
+            if c.pending.borrow().values().any(|p| {
+                p.session_id.as_deref() == Some(session_id)
+                    && (p.method == proto::methods::APPROVAL_REQUEST
+                        || p.method == proto::methods::MCP_ELICITATION
+                        || super::UI_PROMPT_METHODS.contains(&p.method.as_str()))
+            }) {
+                return true;
+            }
+            if caller_conn_id == Some(c.id) {
+                continue;
+            }
+            let host_key = Arc::as_ptr(host) as usize;
+            let actively_answering_ui = host.answerer.is_holder(c.id)
+                && host.answerer.has_saved_ui(c.id)
+                && !c.ui_revoked_on(host_key)
+                && host.shell.is_responder(c.id);
+            if host.shell.is_attached(c.id) || actively_answering_ui {
+                return true;
+            }
+            if c.subscriptions.borrow().contains_key(session_id)
+                || c.subscriptions.borrow().values().any(|s| s.host.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host)))
+            {
+                return true;
+            }
+            if c.explicit_sessions.borrow().contains(session_id)
+                || c.deferred_subscriptions.borrow().get(session_id).is_some_and(|n| *n > 0)
+            {
+                return true;
+            }
+            if c.global_registrations
+                .borrow()
+                .by_id
+                .values()
+                .any(|rec| matches!(&rec.scope, super::ResolvedRegistrationScope::Session(s) if s == session_id))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn resolve_selector(

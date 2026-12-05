@@ -1,5 +1,4 @@
-//! A stream ends at its terminal event, not at the connection's EOF (provider corpus;
-//! reference implementation its incomplete variant :379).
+//! A stream ends at its terminal event, not at the connection's EOF (including incomplete variants).
 //! A server or proxy may keep the response open after the last event; waiting for EOF then
 //! turns a finished answer into an idle-watchdog failure and a second, billed request.
 

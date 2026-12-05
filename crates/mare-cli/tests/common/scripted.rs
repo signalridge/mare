@@ -1,6 +1,6 @@
 //! Rust-native scripted model server (`ScriptedModel`) mounted on `common::MockServer`.
 //! In-process HTTP/SSE renderer and capture-time request invariant checker
-//! (Codex `validate_request_body_invariants` + Kimi `Step`/`Part` model).
+//! (request body invariants + `Step`/`Part` model).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

@@ -3,8 +3,7 @@
 use super::*;
 
 /// The turn-state token is replayed within a turn and dropped when the next prompt starts (the
-/// plugin's agent/start listener; ported from Codex
-/// codex-rs/core/tests/suite/turn_state.rs:24 responses_turn_state_persists_within_turn_and_resets_after).
+/// plugin's `agent/start` listener).
 #[tokio::test]
 async fn openai_sends_codex_session_headers_and_replays_turn_state() {
     local(async {
@@ -226,7 +225,7 @@ async fn openai_rate_limit_waits_the_time_named_in_the_message() {
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
-        // no retry-after header: the delay comes from the message (Codex try_parse_retry_after);
+        // no retry-after header: the delay comes from the message;
         // retry_base_ms is huge, so finishing fast proves the parsed 10ms was used
         let body =
             r#"{"error":{"code":"rate_limit_exceeded","message":"Rate limit reached. Please try again in 10ms."}}"#;
@@ -709,9 +708,7 @@ async fn openai_hosted_web_search_respects_tool_filters_subagent_ceiling_and_sid
 }
 
 /// Regression: OpenAI Responses SSE decoding must preserve paragraph breaks across multiple
-/// `content_part`s in both streaming deltas and final `response.output_item.done` assembly
-/// (adapted from reference implementation and
-/// reference implementation).
+/// `content_part`s in both streaming deltas and final `response.output_item.done` assembly.
 /// Without the multi-part separator fix, both streaming and final text collapse to `"段落一段落二"`.
 #[tokio::test]
 async fn openai_responses_sse_preserves_newlines_and_content_parts() {
@@ -1429,6 +1426,89 @@ async fn openai_auxiliary_requests_do_not_leak_or_clobber_turn_state() {
             "auxiliary responses must not clobber main turn_state"
         );
         assert_eq!(reqs[5].header("x-codex-turn-state"), None, "turn/completed must clear turn_state");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#701): multi-part OpenAI Responses messages with multi-byte Unicode in earlier
+/// parts must adjust `url_citation` annotation/citation offsets by character (codepoint) length,
+/// not Lua UTF-8 byte length.
+#[tokio::test]
+async fn openai_responses_multipart_unicode_citation_offsets_use_character_counts() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+
+        // Part 1: "日本語 🎉" -> 5 Unicode characters ("日","本","語"," ","🎉"), 14 UTF-8 bytes.
+        // Separator inserted between part 1 and part 2: "\n\n" (2 chars, 2 bytes).
+        // Part 2: "See docs." with citation at [4, 8] ("docs").
+        // Character offset in merged "日本語 🎉\n\nSee docs." = 5 + 2 = 7 -> [11, 15].
+        let sse = [
+            ev(
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "id": "msg_u1", "type": "message", "role": "assistant", "status": "in_progress", "content": [] }
+                }),
+            ),
+            ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": {
+                        "id": "msg_u1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            { "type": "output_text", "text": "日本語 🎉", "annotations": [] },
+                            {
+                                "type": "output_text",
+                                "text": "See docs.",
+                                "annotations": [{
+                                    "type": "url_citation",
+                                    "url": "https://example.com/docs",
+                                    "title": "Docs",
+                                    "start_index": 4,
+                                    "end_index": 8
+                                }]
+                            }
+                        ]
+                    }
+                }),
+            ),
+            ev("response.completed", json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 5, "output_tokens": 5 } } })),
+        ]
+        .concat();
+
+        server.route("/openai", vec![Resp::sse(sse)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let msg_json: String = eval(
+            &h,
+            r#"
+            local oa = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local msg = LLM:stream({
+                model = oa, system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+            }, function() end)
+            return mare.json.encode(msg)
+            "#,
+        )
+        .await;
+        let msg: Value = serde_json::from_str(&msg_json).unwrap();
+        let blk = &msg["content"][0];
+        assert_eq!(blk["text"], "日本語 🎉\n\nSee docs.");
+        let cite = &blk["citations"][0];
+        assert_eq!(cite["start_index"], 11, "expected char offset 5 + 2 + 4 = 11: {blk}");
+        assert_eq!(cite["end_index"], 15, "expected char offset 5 + 2 + 8 = 15: {blk}");
+        let ann = &blk["native"]["openai-responses"]["annotations"][0];
+        assert_eq!(ann["start_index"], 11, "native annotation start_index: {blk}");
+        assert_eq!(ann["end_index"], 15, "native annotation end_index: {blk}");
+
         h.shutdown().await;
     })
     .await

@@ -8,14 +8,15 @@
     "dev": "npm run sync && astro dev",
     "start": "npm run sync && astro dev",
     "build": "npm run sync && astro build",
+    "check:budget": "node scripts/check-home-budget.mjs",
     "preview": "astro preview",
     "astro": "astro"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.7.5",
-    "@astrojs/starlight": "^0.43.1",
+    "@astrojs/sitemap": "^3.7.7",
+    "@astrojs/starlight": "^0.43.2",
     "asciinema-player": "^3.19.0",
-    "astro": "^7.4.12",
-    "sharp": "^0.35.5"
+    "astro": "^7.4.14",
+    "sharp": "^0.35.6"
   }
 }

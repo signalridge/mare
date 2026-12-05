@@ -1,5 +1,6 @@
 -- tools.pipeline_guard: admission, snapshot freezing, policy vote, approval, and re-check loop;
 -- part of the `tools` plugin (plugins/tools.lua), loaded by tools.pipeline.
+---@param D { ctx: mare.Ctx, results: table, registry: { tools: table, registry: table, command: table, resolve_binding: (fun(token: any): { model?: mare.Model, edit_mode?: string, step_id?: string, session_id?: string, session_generation?: string }?), ceiling_allows: function, excluded: function, is_admitted: function }, approval: { policy_version: function, snapshot_hash: function, approve: (fun(call: table, info: table, verdict: table, custom?: function, cancel?: mare.Token, version?: any, declaration?: any, provided_opts?: table): table, mare.HumanApprovalReceipt?, string?), granted: function, denied_text: function }, policy: mare.PolicyService, svc: { permissions?: mare.PermissionsService, approvals?: mare.ApprovalsService, agent?: mare.AgentService, session?: mare.SessionService }, file_guard: table, emit_state?: function }
 return function(D, projection)
 	local ctx = D.ctx
 	local tool_allowed = mare.subagent and mare.subagent.tool_allowed
@@ -12,6 +13,8 @@ return function(D, projection)
 	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
 	local access = require("tools.access")(D)
 	local command_eval = D.registry.command
+	local same_state = mare_lib.same_state
+	local schema_fp_cache = setmetatable({}, { __mode = "k" })
 	local function rule_signature(rule)
 		local value = clone(rule)
 		value.description = nil
@@ -65,7 +68,7 @@ return function(D, projection)
 		if def._removed then
 			return false
 		end
-		local check = def.is_current or def._is_current
+		local check = def.is_current
 		if not check then
 			return true
 		end
@@ -125,13 +128,15 @@ return function(D, projection)
 			and (type(def.command) == "function" or command_equal(info.command, def.command))
 	end
 
-	local function admission_context_for(call, opts)
-		local token = opts.declarations and opts.declarations[call.name] or nil
+	---@param model? mare.Model
+	---@return table?, mare.Model?, string?, table
+	local function admission_context_for(call, model, declarations, step_id)
+		local token = declarations and declarations[call.name] or nil
 		local record = token and D.registry.resolve_binding(token) or nil
-		local admit_model = opts.model or (record and record.model)
+		local admit_model = model or (record and record.model)
 		local admit_mode = record and record.edit_mode
 		local admit_opts = {
-			step_id = opts.step_id ~= nil and opts.step_id or (record and record.step_id),
+			step_id = step_id ~= nil and step_id or (record and record.step_id),
 			session_id = record and record.session_id,
 			session_generation = record and record.session_generation,
 		}
@@ -147,6 +152,8 @@ return function(D, projection)
 	---      the snapshot hash;
 	---   4. right before running, re-check hash, cwd, policy version and tool definition; any
 	---      change voids the approval and the call starts over at step 1 (at most 3 times).
+	---@param opts { model?: mare.Model, declarations?: table, step_id?: string, cancel?: mare.Token, run_cancel?: mare.Token, on_output?: function, on_prepared?: function, on_settled?: function, on_state?: function, on_update?: function, sandbox?: any, approve?: function, origin?: string, audience?: string, lifetime?: string }
+	---@return table|nil, table, mare.SandboxSpec|nil, table, string, string, string, mare.PermissionProfile|nil, string|nil, mare.Model|nil, table|nil, any, string|nil, string|nil, any
 	local function guarded(
 		call,
 		opts,
@@ -168,7 +175,7 @@ return function(D, projection)
 				release()
 			end
 		end
-		if tool_allowed and not tool_allowed(call.name) then
+		if not D.registry.ceiling_allows(call.name, def) then
 			return {
 				content = "Tool call blocked by the inherited subagent tool ceiling",
 				is_error = true,
@@ -181,7 +188,8 @@ return function(D, projection)
 		if registry[call.name] ~= def or not definition_current(def) then
 			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
 		end
-		local record, admit_model, admit_mode, admit_opts = admission_context_for(call, opts)
+		local record, admit_model, admit_mode, admit_opts =
+			admission_context_for(call, opts.model, opts.declarations, opts.step_id)
 		if opts.declarations and (not record or record.definition ~= def or record.version ~= def._version) then
 			return {
 				content = "Tool call blocked: tool was not declared in this request or its definition changed",
@@ -200,10 +208,19 @@ return function(D, projection)
 				refused = true,
 			}
 		end
-		local schema_fingerprint = mare.json.encode_strict(mare.projection.project(schema:value()))
+		local proj_rev = mare.projection.revision()
+		local cached_fp = schema_fp_cache[schema]
+		local schema_fingerprint
+		if cached_fp and cached_fp.rev == proj_rev then
+			schema_fingerprint = cached_fp.fp
+		else
+			schema_fingerprint = mare.json.encode_strict(mare.projection.project(schema:value()))
+			schema_fp_cache[schema] = { rev = proj_rev, fp = schema_fingerprint }
+		end
 		-- freeze by value: nobody holding the caller's table (or the voted copy) can change what runs
 		local args = call.arguments
 		local pristine = clone(args)
+		---@type mare.SandboxSpec?
 		local requested = opts.sandbox
 		for attempt = 1, 3 do
 			release_file_lock()
@@ -233,7 +250,15 @@ return function(D, projection)
 
 				local valid, verr = pcall(schema.validate_projected, schema, rewritten, mare.projection.revision())
 				if not valid then
-					return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
+					mare.log(
+						"debug",
+						("tool schema validation failed for %s: %s"):format(tostring(call.name), tostring(verr))
+					)
+					return {
+						content = "Invalid arguments: " .. mare_lib.clean_error(verr),
+						is_error = true,
+						refused = true,
+					}
 				end
 				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten))
 				if
@@ -352,7 +377,7 @@ return function(D, projection)
 						and frozen.snapshot == snap.hash
 						and frozen.approval_key == approval_key
 						and frozen.protected_arguments == protected
-						and mare.json.encode_strict(frozen.access) == mare.json.encode_strict(snap.access)
+						and same_state(frozen.access, snap.access)
 				end
 				local function snapshot_current(amendment, after_decided)
 					local permissions = D.svc.permissions
@@ -460,8 +485,10 @@ return function(D, projection)
 						frozen
 				end
 				-- Approval callbacks see `verdict`; keep the effective grant detached from it.
+				---@type mare.SandboxSpec?
 				local sandbox = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
 				for _, constraint in ipairs(verdict.sandboxes or {}) do
+					---@cast constraint mare.SandboxSpec
 					sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 				end
 				if requested ~= nil then
@@ -481,7 +508,13 @@ return function(D, projection)
 						})
 					end
 				end
-				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox, projection_authorization, post_amendment
+				---@type mare.SandboxSpec?
+				local approval_sandbox
+				---@type mare.PermissionProfile?
+				local effective_permissions
+				---@type mare.PermissionProfile[]?
+				local permission_constraints
+				local permission_scope, approval_constraints, projection_authorization, post_amendment
 				if verdict.decision == "ask" then
 					local req_opts = { emit_resolved = false }
 					-- Pair hard task cancellations (when pcall never resumes) with a fallback resolved.
@@ -502,7 +535,8 @@ return function(D, projection)
 							end
 						end,
 					})
-					local ask_ok, ask_status, ask_v1, ask_v2 = pcall(function()
+					---@return "done"|"return"|"retry", table|nil, table|nil, mare.PermissionProfile|nil
+					local function run_ask()
 						local service = D.svc.permissions
 						local perm_reason_details
 						if service and service.describe_request then
@@ -558,6 +592,7 @@ return function(D, projection)
 							schema:value(),
 							req_opts
 						)
+						---@cast human_receipt mare.HumanApprovalReceipt?
 						if registry[call.name] ~= def or not definition_current(def) then
 							req_opts.resolved = true
 							emit_approval_resolved(approval_id, frozen, {
@@ -677,12 +712,64 @@ return function(D, projection)
 								assert(fields[key], "unknown permission approval field: " .. tostring(key))
 							end
 						end
+						---@param value any
+						---@return mare.PermissionProfile
+						local function to_permission_profile(value)
+							assert(type(value) == "table", "additional_permissions must be an object")
+							for kind in pairs(value) do
+								assert(
+									kind == "read" or kind == "write" or kind == "network",
+									"unknown permission dimension"
+								)
+							end
+							---@param list any
+							---@return string[]?
+							local function copy_list(list)
+								if list == nil then
+									return nil
+								end
+								assert(mare_lib.is_dense_list(list), "permission lists must be dense")
+								---@type string[]
+								local out = {}
+								for _, item in ipairs(list) do
+									assert(type(item) == "string", "permission entries must be nonempty strings")
+									out[#out + 1] = item
+								end
+								return out
+							end
+							---@type boolean|string[]|nil
+							local network
+							if type(value.network) == "boolean" then
+								network = value.network
+							elseif value.network ~= nil then
+								network = copy_list(value.network)
+							end
+							return {
+								read = copy_list(value.read),
+								write = copy_list(value.write),
+								network = network,
+							}
+						end
 						approval_constraints = a.sandbox_constraints and clone(a.sandbox_constraints) or nil
 						approval_sandbox = a.sandbox ~= nil and clone(a.sandbox) or nil
-						permission_constraints = a.permission_constraints and clone(a.permission_constraints) or nil
+						if a.permission_constraints ~= nil then
+							assert(type(a.permission_constraints) == "table", "permission constraints must be a list")
+							assert(
+								mare_lib.is_dense_list(a.permission_constraints),
+								"permission constraints must be dense"
+							)
+							---@type mare.PermissionProfile[]
+							local out = {}
+							for _, item in ipairs(a.permission_constraints) do
+								out[#out + 1] = to_permission_profile(item)
+							end
+							permission_constraints = out
+						else
+							permission_constraints = nil
+						end
 						if a.permissions then
 							permission_constraints = permission_constraints or {}
-							table.insert(permission_constraints, clone(a.permissions))
+							table.insert(permission_constraints, to_permission_profile(a.permissions))
 						end
 						permission_scope = a.scope
 							or ((a.decision == "allow_session" or a.decision == "allow_amend") and "session" or nil)
@@ -708,24 +795,24 @@ return function(D, projection)
 								"permission resolver unavailable; refusing structured grant"
 							)
 						end
+						---@type mare.PermissionProfile?
+						local resolved_permissions
 						if granted(a.decision) and permission_service and permission_service.resolve_request then
 							local _sandbox, resolved_scope
-							effective_permissions, _sandbox, resolved_scope = permission_service:resolve_request(
+							resolved_permissions, _sandbox, resolved_scope = permission_service:resolve_request(
 								frozen,
 								permission_constraints,
 								permission_scope,
 								expected_binding
 							)
-							if effective_permissions then
+							if resolved_permissions then
 								permission_scope = resolved_scope
 							end
 							if constrained_permissions or info.permission_request then
-								assert(
-									effective_permissions,
-									"permission approval requires a frozen permission request"
-								)
+								assert(resolved_permissions, "permission approval requires a frozen permission request")
 							end
 						end
+						effective_permissions = resolved_permissions
 						if
 							(
 								permission_scope == "turn"
@@ -761,8 +848,8 @@ return function(D, projection)
 							source = a.source,
 							reason = a.reason,
 							snapshot = snap.hash,
-							permissions = (effective_permissions or a.permissions) and clone(
-								effective_permissions or a.permissions
+							permissions = (resolved_permissions or a.permissions) and clone(
+								resolved_permissions or a.permissions
 							) or nil,
 							permission_constraints = permission_constraints and clone(permission_constraints) or nil,
 							scope = permission_scope,
@@ -770,8 +857,10 @@ return function(D, projection)
 						ctx.bus:emit("pipeline/approval-decided", approval_event)
 						req_opts.resolved = true
 						emit_approval_resolved(approval_id, frozen, approval_event)
-						return "done", a
-					end)
+						return "done", a, nil, resolved_permissions
+					end
+					local ask_ok, ask_status, ask_v1, ask_v2, ask_perms = pcall(run_ask)
+					effective_permissions = ask_perms
 					if not ask_ok then
 						if req_opts.requested and req_opts.approval_id and not req_opts.resolved then
 							req_opts.resolved = true
@@ -815,6 +904,7 @@ return function(D, projection)
 						sandbox = mare.proc.sandbox.intersect(sandbox, approval_sandbox) or sandbox
 					end
 					for _, constraint in ipairs(approval_constraints or {}) do
+						---@cast constraint mare.SandboxSpec
 						sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 					end
 					if a.decision == "allow_amend" and type(a.amendment) == "table" and mare.mode ~= "child" then
@@ -855,12 +945,14 @@ return function(D, projection)
 					if effective_permissions then
 						sandbox = narrowed
 						for _, constraint in ipairs(verdict.sandboxes or {}) do
+							---@cast constraint mare.SandboxSpec
 							sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 						end
 						if approval_sandbox ~= nil then
 							sandbox = mare.proc.sandbox.intersect(sandbox, approval_sandbox) or sandbox
 						end
 						for _, constraint in ipairs(approval_constraints or {}) do
+							---@cast constraint mare.SandboxSpec
 							sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 						end
 						if requested ~= nil then
@@ -876,7 +968,9 @@ return function(D, projection)
 					-- Narrowing caps imposed on this call (caller `opts.sandbox`, outer voter
 					-- `verdict.sandboxes`, approval constraints) without baking in an outer
 					-- dispatcher's own `verdict.sandbox_grant` baseline.
+					---@type mare.SandboxSpec?
 					local sandbox_cap
+					---@param cap mare.SandboxSpec?
 					local function add_cap(cap)
 						if cap == nil then
 							return

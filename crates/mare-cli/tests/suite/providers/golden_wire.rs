@@ -1421,3 +1421,88 @@ async fn openai_chat_max_tokens_key_and_structured_output_downgrade() {
     })
     .await
 }
+
+/// #442: `provider-anthropic` only supports `"x-api-key"` and `"bearer"` auth modes;
+/// arbitrary strings must be rejected by declaration validation.
+#[tokio::test]
+async fn repro_442_anthropic_provider_rejects_unknown_auth_mode() {
+    local(async {
+        let env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = &server.base;
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({
+                "providers": {
+                    "ant-bad-auth": {
+                        "wire_api": "anthropic",
+                        "base_url": format!("{base}/ant-bad"),
+                        "no_key": true,
+                        "list_models": false,
+                        "auth": "bogus-header",
+                        "models": [{ "model_id": "claude-test", "context_window": 200000, "max_output": 8192 }],
+                    },
+                    "ant-ok-key": {
+                        "wire_api": "anthropic",
+                        "base_url": format!("{base}/ant-ok-key"),
+                        "no_key": true,
+                        "list_models": false,
+                        "auth": "x-api-key",
+                        "models": [{ "model_id": "claude-test", "context_window": 200000, "max_output": 8192 }],
+                    },
+                    "ant-ok-bearer": {
+                        "wire_api": "anthropic",
+                        "base_url": format!("{base}/ant-ok-bearer"),
+                        "no_key": true,
+                        "list_models": false,
+                        "auth": "bearer",
+                        "models": [{ "model_id": "claude-test", "context_window": 200000, "max_output": 8192 }],
+                    },
+                },
+            }))
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local dir = require("llm.directory")
+            LLM:register_provider({
+              provider = "ant-bad-prog",
+              wire = "anthropic-messages",
+              route = "anthropic",
+              base_url = "https://example.invalid",
+              no_key = true,
+              auth = "bogus-prog",
+              models = { { model_id = "claude-test", context_window = 200000, max_output = 8192 } },
+            })
+            return mare.json.encode({
+              bad = dir.status("ant-bad-auth") or {},
+              bad_prog = dir.status("ant-bad-prog") or {},
+              ok_key = dir.status("ant-ok-key") or {},
+              ok_bearer = dir.status("ant-ok-bearer") or {},
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let out: Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(out["ok_key"]["state"], "registered", "x-api-key auth must register: {out}");
+        assert_eq!(out["ok_bearer"]["state"], "registered", "bearer auth must register: {out}");
+        for key in ["bad", "bad_prog"] {
+            assert_eq!(
+                out[key]["state"], "unresolved",
+                "#442 arbitrary auth string ({key}) must fail validation: {out}"
+            );
+            let reason = out[key]["reason"].as_str().unwrap_or("");
+            assert!(
+                reason.contains("auth") && reason.contains("x-api-key") && reason.contains("bearer"),
+                "#442 rejection reason ({key}) must name auth and allowed modes: {out}"
+            );
+        }
+    })
+    .await
+}

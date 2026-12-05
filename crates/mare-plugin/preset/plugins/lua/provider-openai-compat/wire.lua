@@ -36,6 +36,76 @@ local function cerebras_overflow_map(raw)
 	end
 end
 
+local DASHSCOPE_BILLING_OR_LONG_WORDS = {
+	"free allocated quota",
+	"balance",
+	"credit",
+	"arrearage",
+	"欠费",
+	"余额",
+	"充值",
+	"per hour",
+	"per_hour",
+	"per day",
+	"per_day",
+	"per week",
+	"per_week",
+	"per month",
+	"per_month",
+	"hourly",
+	"daily",
+	"weekly",
+	"monthly",
+	"每小时",
+	"每天",
+	"每日",
+	"每周",
+	"每月",
+	"本月",
+}
+
+-- DashScope / Bailian reports short-window TPM/TPS throttles as HTTP 429 with
+-- `code`/`type = "insufficient_quota"`. Preserve real billing and free-tier exhaustion.
+local function dashscope_error_map(raw)
+	if raw.status ~= 429 then
+		return nil
+	end
+	local code_l = string.lower(tostring(raw.api_code ~= nil and raw.api_code or raw.code or ""))
+	local type_l = string.lower(tostring(raw.api_type ~= nil and raw.api_type or raw.type or ""))
+	if code_l ~= "insufficient_quota" and type_l ~= "insufficient_quota" then
+		return nil
+	end
+	local m = string.lower(tostring(raw.raw_message or raw.message or ""))
+	for _, w in ipairs(DASHSCOPE_BILLING_OR_LONG_WORDS) do
+		if m:find(w, 1, true) then
+			return nil
+		end
+	end
+	local is_allocated_throttle = m:find("allocated quota exceeded", 1, true) ~= nil
+	local is_token_limit_doc = m:find("error%-code[^()%s]*#token%-limit") ~= nil
+		and m:find("you exceeded your current quota, please check your plan and billing details", 1, true) ~= nil
+	if is_allocated_throttle or is_token_limit_doc then
+		return { kind = "rate_limit", retryable = true }
+	end
+	return nil
+end
+
+-- Zhipu / Z.ai plan usage-cap codes sent as HTTP 429 (1308: 5-hour window, 1310: weekly/monthly).
+-- Generic 429 throttles (e.g. 1302/1305) fall through and stay retryable.
+local ZAI_LONG_QUOTA_CODES = {
+	["1308"] = true,
+	["1310"] = true,
+}
+
+local function zai_error_map(raw)
+	local code_s = raw.api_code ~= nil and tostring(raw.api_code) or (raw.code ~= nil and tostring(raw.code) or "")
+	local type_s = raw.api_type ~= nil and tostring(raw.api_type) or (raw.type ~= nil and tostring(raw.type) or "")
+	if ZAI_LONG_QUOTA_CODES[code_s] or ZAI_LONG_QUOTA_CODES[type_s] then
+		return { kind = "quota", retryable = false }
+	end
+	return nil
+end
+
 local function ephemeral_cache_control(marker)
 	if type(marker) == "table" then
 		return { type = marker.type or "ephemeral", ttl = marker.ttl }
@@ -129,6 +199,8 @@ local M = {
 	OVERFLOW = OVERFLOW,
 	COMPAT_CODES = COMPAT_CODES,
 	cerebras_overflow_map = cerebras_overflow_map,
+	dashscope_error_map = dashscope_error_map,
+	zai_error_map = zai_error_map,
 	apply_anthropic_cache_control = apply_anthropic_cache_control,
 	is_openai_host = is_openai_host,
 	clamp_prompt_cache_key = clamp_prompt_cache_key,
@@ -188,7 +260,11 @@ local function copy_detail(d)
 	end
 	local out = { type = d.type }
 	for _, k in ipairs(fields) do
-		out[k] = d[k]
+		if (k == "text" or k == "summary") and d._chunks then
+			out[k] = table.concat(d._chunks)
+		else
+			out[k] = d[k]
+		end
 	end
 	for _, k in ipairs(DETAIL_KEPT) do
 		out[k] = d[k]
@@ -228,7 +304,16 @@ local function append_detail(details, raw)
 		return
 	end
 	local text = d.type == "reasoning.text" and "text" or "summary"
-	previous[text] = (previous[text] or "") .. (d[text] or "")
+	local chunk = d[text]
+	if type(chunk) == "string" and chunk ~= "" then
+		if previous._chunks then
+			previous._chunks[#previous._chunks + 1] = chunk
+		elseif type(previous[text]) == "string" and previous[text] ~= "" then
+			previous._chunks = { previous[text], chunk }
+		else
+			previous[text] = chunk
+		end
+	end
 	for _, k in ipairs({ "id", "index" }) do
 		if d[k] ~= nil then
 			previous[k] = d[k]
@@ -243,6 +328,7 @@ local function append_detail(details, raw)
 end
 
 local model_window = require("mare_lib")
+local lib = model_window
 
 --- One entry of GET /models, keeping what the endpoint says about the model: the
 --- context window, output limit, input modalities, reasoning, effort levels, dynamic tool
@@ -258,6 +344,10 @@ function M.listed_model(m)
 	local out = {
 		id = m.id,
 		name = (type(m.name) == "string" and m.name) or (type(m.display_name) == "string" and m.display_name) or nil,
+		type = type(m.type) == "string" and m.type ~= "" and m.type or nil,
+		output = arch.output_modalities or m.output_modalities or (type(m.modalities) == "table" and type(
+			m.modalities.output
+		) == "table" and m.modalities.output) or nil,
 		context_window = model_window.valid_window(m.context_length or m.context_window or top.context_length)
 			or lim_win,
 		max_output = tonumber(
@@ -514,7 +604,7 @@ function M.convert_messages(system, messages, endpoint, opts)
 					msg.reasoning_details = out_details
 				end
 			end
-			local has_payload = msg.content ~= ""
+			local has_payload = lib.has_non_whitespace(msg.content)
 				or #calls > 0
 				or msg.reasoning_content ~= nil
 				or msg.reasoning ~= nil
@@ -696,18 +786,15 @@ function M.new_parser(sink, on_error, opts)
 				stream.stream_append(P, "text", ev.text)
 				sink({ type = "text_delta", delta = ev.text })
 			elseif ev.type == "tool_call" and not has_structured_calls then
-				local id = mint_call_id(ev.name, "healed:" .. tostring(#healed_calls + 1))
-				local rec = {
-					id = id,
+				-- Defer healed tool_call_start/tool_call_delta until finish_message() so
+				-- structured tool calls arriving in later chunks never leave orphan stream events.
+				healed_calls[#healed_calls + 1] = {
 					name = ev.name,
 					args = ev.raw_arguments or mare.json.encode(ev.arguments or {}),
 					healed_arguments = ev.arguments,
-					started = true,
+					started = false,
+					tc_index = "healed:" .. tostring(#healed_calls + 1),
 				}
-				P.by_id[id] = rec
-				healed_calls[#healed_calls + 1] = rec
-				sink({ type = "tool_call_start", tool_call_id = id, name = ev.name })
-				sink({ type = "tool_call_delta", tool_call_id = id, delta = rec.args })
 			end
 		end
 	end
@@ -788,8 +875,30 @@ function M.new_parser(sink, on_error, opts)
 		return cur
 	end
 
+	local function add_candidate(list, seen, cand)
+		if type(cand) == "string" and cand ~= "" and not seen[cand] then
+			seen[cand] = true
+			list[#list + 1] = cand
+		end
+	end
+
+	local function resolve_candidate_name(cur)
+		if cur.candidates and #cur.candidates > 1 and declared_tools then
+			for _, cand in ipairs(cur.candidates) do
+				if declared_tools[cand] then
+					return cand
+				end
+			end
+		end
+		return cur.name
+	end
+
 	local function emit_call_start(cur)
-		if cur.started or cur.name == "" then
+		if cur.started then
+			return
+		end
+		cur.name = resolve_candidate_name(cur)
+		if cur.name == "" then
 			return
 		end
 		if not cur.id then
@@ -830,6 +939,9 @@ function M.new_parser(sink, on_error, opts)
 			return false
 		end
 		if declared_tools then
+			if cur.candidates and #cur.candidates > 1 then
+				return false
+			end
 			if not declared_tools[cur.name] then
 				return false
 			end
@@ -851,9 +963,9 @@ function M.new_parser(sink, on_error, opts)
 		if not data:match("%S") then
 			return false
 		end
-		local d = mare.json.decode(data)
+		local d = stream.consume_event_data(ev, data)
 		if type(d) ~= "table" then
-			error({ message = "malformed stream event: " .. data:sub(1, 120), kind = "malformed_response" })
+			error({ message = "malformed stream event: " .. mare.text.cut(data, 120), kind = "malformed_response" })
 		end
 		if type(d.id) == "string" and d.id ~= "" and not P.record_id then
 			P.record_id = d.id
@@ -961,28 +1073,50 @@ function M.new_parser(sink, on_error, opts)
 			if type(fn.name) == "string" and fn.name ~= "" then
 				if cur.name == "" then
 					cur.name = fn.name
+					cur.candidates = { fn.name }
 					name_changed = true
-				elseif fn.name == cur.name then
-					local joined = cur.name .. fn.name
-					if declared_tools and not declared_tools[cur.name] and has_declared_prefix(joined, true) then
-						cur.name = joined
-						name_changed = true
-					else
+				elseif declared_tools and not cur.started then
+					local prev = cur.candidates or { cur.name }
+					local viable, viable_seen = {}, {}
+					local fallback, fallback_seen = {}, {}
+					for _, base in ipairs(prev) do
+						if fn.name == base then
+							local joined = base .. fn.name
+							if declared_tools[base] then
+								add_candidate(viable, viable_seen, base)
+							end
+							if has_declared_prefix(joined, true) then
+								add_candidate(viable, viable_seen, joined)
+							end
+							add_candidate(fallback, fallback_seen, base)
+						else
+							local joined = base .. fn.name
+							local next_cand = (
+								declared_tools[fn.name]
+								and not has_declared_prefix(joined, true)
+								and #fn.name > #base
+								and fn.name:sub(1, #base) == base
+							)
+									and fn.name
+								or joined
+							if has_declared_prefix(next_cand, true) then
+								add_candidate(viable, viable_seen, next_cand)
+							end
+							add_candidate(fallback, fallback_seen, next_cand)
+						end
+					end
+					local next_list = #viable > 0 and viable or fallback
+					if #next_list == 1 and next_list[1] == cur.name and fn.name == cur.name then
 						name_repeated = true
-					end
-				else
-					local joined = cur.name .. fn.name
-					if
-						declared_tools
-						and declared_tools[fn.name]
-						and not has_declared_prefix(joined, true)
-						and #fn.name > #cur.name
-						and fn.name:sub(1, #cur.name) == cur.name
-					then
-						cur.name = fn.name
 					else
-						cur.name = joined
+						cur.candidates = next_list
+						cur.name = next_list[1]
+						name_changed = true
 					end
+				elseif fn.name == cur.name then
+					name_repeated = true
+				else
+					cur.name = cur.name .. fn.name
 					name_changed = true
 				end
 			end
@@ -1014,14 +1148,17 @@ function M.new_parser(sink, on_error, opts)
 	end
 
 	function P.feed_body(text, _headers)
-		local ok, decoded = pcall(mare.json.decode, text or "")
+		local raw = text or ""
+		local ok, decoded = pcall(mare.json.decode, raw)
 		if not ok or type(decoded) ~= "table" then
 			error({
 				message = "openai-chat: response is neither SSE nor JSON",
 				kind = "malformed_response",
 			}, 0)
 		end
-		P.feed({ event = "message", data = text })
+		local ev = { event = "message", data = raw }
+		stream.cache_event_decoded(ev, raw, decoded)
+		P.feed(ev)
 	end
 
 	function P.finish_message()
@@ -1044,7 +1181,7 @@ function M.new_parser(sink, on_error, opts)
 		end
 		if not P.reasoning_field then
 			for _, detail in ipairs(P.details or {}) do
-				local shown = detail.text or detail.summary
+				local shown = detail._chunks and table.concat(detail._chunks) or detail.text or detail.summary
 				if type(shown) == "string" and shown ~= "" then
 					P.reasoning_field = "reasoning_details"
 					stream.stream_append(P, "thinking", shown)

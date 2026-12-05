@@ -1,5 +1,6 @@
 ---
 source: crates/mare-cli/tests/suite/tui/screen.rs
+assertion_line: 571
 expression: trimmed(&t.history())
 ---
 ❯ first
@@ -18,4 +19,4 @@ worked Ns · 4 tokens · HH:MM
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands, ? keys)                                     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-   READ  · ? shortcuts                    Faux Echo thinking: medium · ▱▱▱▱▱▱ 287/100k 0%
+   READ  · ? shortcuts                    Faux Echo thinking: medium · ▱▱▱▱▱▱ 277/100k 0%

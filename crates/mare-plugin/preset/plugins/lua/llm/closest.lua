@@ -1,6 +1,5 @@
 -- llm.closest: rank catalog models closest to an unlisted/misspelled model ref.
--- Ported from magpie (`https://github.com/yetone/magpie`, `internal/provider/closest.go`),
--- MIT License, Copyright (c) 2026 yetone.
+-- Ported model-name word-scoring suggestion matcher (MIT License, Copyright (c) 2026 yetone).
 local M = {}
 
 --- Split `s` into lowercase runs of ASCII letters and runs of ASCII digits.

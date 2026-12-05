@@ -2,16 +2,23 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
-	local truncate_utf8 = require("mare_lib").truncate_utf8
+	local lib = require("mare_lib")
+	local truncate_utf8 = lib.truncate_utf8
+	local result_codes = require("tools.result_codes")
 	local function truncate_result(res)
+		local trailer = type(res.output_trailer) == "string" and res.output_trailer or nil
+		res.output_trailer = nil
 		if type(res.output_notice) == "string" and type(res.content) == "string" then
-			res.content = mare.text.retain(
-				res.content,
-				{ max_bytes = MAX_BYTES, max_lines = MAX_LINES, suffix = res.output_notice }
-			)
+			res.content = lib.retain_with_notice(res.content, MAX_BYTES, MAX_LINES, res.output_notice)
+			if trailer and trailer ~= "" then
+				res.content = res.content .. trailer
+			end
 			return res
 		end
 		if res.no_truncate then
+			if trailer and trailer ~= "" and type(res.content) == "string" then
+				res.content = res.content .. trailer
+			end
 			return res
 		end
 		local content = res.content
@@ -21,7 +28,7 @@ return function(D)
 				max_bytes = MAX_BYTES,
 				max_line_chars = res.max_line_chars,
 			})
-			res.content = text
+			res.content = trailer and trailer ~= "" and (text .. trailer) or text
 			res.truncated = cut or nil
 		elseif type(content) == "table" then
 			local lines_left, bytes_left = MAX_LINES, MAX_BYTES
@@ -95,8 +102,11 @@ return function(D)
 		program = validate(detach(program), definition)
 		program.sandbox_denials = evidence()
 		local display = detach(program)
-		for _, key in ipairs({ "display", "no_truncate", "max_line_chars", "output_notice" }) do
+		for _, key in ipairs({ "display", "no_truncate", "max_line_chars", "output_notice", "output_trailer" }) do
 			display[key] = raw[key]
+		end
+		if raw.wait_progress == true then
+			display.wait_progress = true
 		end
 		if program.value ~= nil then
 			local ok, content = pcall(function()
@@ -127,7 +137,7 @@ return function(D)
 			else
 				display.content = "Tool output presentation failed: " .. tostring(content)
 				display.is_error = true
-				display.error_code = "presentation_failed"
+				display.error_code = result_codes.PRESENTATION_FAILED
 				display.details = display.details or {}
 				display.details.presentation_error = tostring(content)
 			end
@@ -165,7 +175,7 @@ return function(D)
 			display = {
 				content = "Tool result post-processing failed.",
 				is_error = true,
-				error_code = "tool_result_failed",
+				error_code = result_codes.TOOL_RESULT_FAILED,
 			}
 		elseif type(wf_res) == "table" and wf_res.result ~= nil then
 			display = wf_res.result
@@ -176,7 +186,7 @@ return function(D)
 			type(display.changes) ~= "table"
 			and type(raw) == "table"
 			and type(raw.changes) == "table"
-			and display.error_code ~= "tool_result_failed"
+			and display.error_code ~= result_codes.TOOL_RESULT_FAILED
 		then
 			display.changes = clone_json(raw.changes)
 		end

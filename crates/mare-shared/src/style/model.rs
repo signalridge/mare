@@ -99,6 +99,8 @@ pub struct Style {
     pub reverse: bool,
     /// OSC 8 hyperlink target (interned id from [`link_id`]; 0 = none)
     pub link: u32,
+    /// Distinct occurrence id for OSC 8 `id=...` grouping across wraps/partial redraws (`0` = none).
+    pub link_occ: u64,
     /// Deferred named highlight group id (`0` = none), resolved on render against live [`Theme`].
     pub hl: u16,
     /// Optional base highlight group layered underneath `hl` (e.g. `Line::base_style`).
@@ -115,6 +117,24 @@ const ATTR_STRIKE: u8 = 1 << 4;
 const ATTR_REVERSE: u8 = 1 << 5;
 
 static LINKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static NEXT_LINK_OCC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_MD_DOC_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// Allocate a fresh hyperlink occurrence identifier (with the top bit set so callers such as
+/// Markdown can safely use deterministic document-scoped IDs below `1 << 63`).
+fn next_link_occ() -> u64 {
+    const HIGH_BIT: u64 = 1 << 63;
+    let seq = NEXT_LINK_OCC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    HIGH_BIT | (seq & !HIGH_BIT).max(1)
+}
+
+/// Allocate a fresh non-zero 30-bit Markdown document ID for cross-document OSC 8 link isolation
+/// (bit 30 is reserved for block-derived IDs and bit 31 stays 0 so `link_occ` keeps bit 63 clear).
+pub fn next_md_doc_id() -> u32 {
+    const MASK: u32 = (1 << 30) - 1;
+    let id = NEXT_MD_DOC_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & MASK;
+    if id == 0 { 1 } else { id }
+}
 
 /// Intern a hyperlink URL for [`Style::link`]. Ids are stable for the process lifetime.
 pub fn link_id(url: &str) -> u32 {
@@ -145,6 +165,7 @@ impl Style {
             strike: false,
             reverse: false,
             link: 0,
+            link_occ: 0,
             hl: 0,
             base_hl: 0,
             clear_attrs: 0,
@@ -217,7 +238,25 @@ impl Style {
     /// Hyperlink target (OSC 8). Only validated http/https URLs become links; anything else
     /// stays plain text.
     pub fn link(mut self, url: &str) -> Self {
-        self.link = if crate::ansi::valid_link(url) { link_id(url) } else { 0 };
+        if crate::ansi::valid_link(url) {
+            self.link = link_id(url);
+            self.link_occ = next_link_occ();
+        } else {
+            self.link = 0;
+            self.link_occ = 0;
+        }
+        self
+    }
+    /// Hyperlink target (OSC 8) with an explicit occurrence identifier (for deterministic
+    /// document-scoped identity across streaming re-renders, wraps, and partial redraws).
+    pub fn link_occurrence(mut self, url: &str, occ: u64) -> Self {
+        if crate::ansi::valid_link(url) {
+            self.link = link_id(url);
+            self.link_occ = if occ == 0 { next_link_occ() } else { occ };
+        } else {
+            self.link = 0;
+            self.link_occ = 0;
+        }
         self
     }
     pub fn fg(mut self, c: Color) -> Self {
@@ -321,6 +360,7 @@ impl Style {
         }
         if other.link != 0 {
             self.link = other.link;
+            self.link_occ = other.link_occ;
         }
         self
     }
@@ -376,7 +416,7 @@ impl Style {
         if let Some(c) = self.bg {
             out.bg = Some(c.resolve(theme));
         }
-        out.link = if theme.md.osc8 { self.link } else { 0 };
+        (out.link, out.link_occ) = if theme.md.osc8 { (self.link, self.link_occ) } else { (0, 0) };
         out.hl = 0;
         out.base_hl = 0;
         out.clear_attrs = 0;
@@ -413,11 +453,17 @@ pub struct Line {
     /// Bytes written after the row's text — only core-built image sequences,
     /// registered with the write exit so its final check lets exactly these through.
     pub raw: Option<std::sync::Arc<str>>,
+    /// Protected-row priority in stacked widget slots (0 = normal, > 0 = retained first under clipping).
+    pub priority: u8,
 }
 
 impl Line {
     pub fn new(spans: Vec<Span>) -> Self {
-        Self { spans, fill_bg: None, raw: None }
+        Self { spans, fill_bg: None, raw: None, priority: 0 }
+    }
+    pub fn with_priority(mut self, priority: u8) -> Self {
+        self.priority = priority;
+        self
     }
     pub fn empty() -> Self {
         Self::default()
@@ -482,6 +528,7 @@ impl Line {
             spans: self.spans.iter().map(|s| s.resolve(theme)).collect(),
             fill_bg: self.fill_bg.map(|c| c.resolve(theme)),
             raw: self.raw.clone(),
+            priority: self.priority,
         }
     }
 }

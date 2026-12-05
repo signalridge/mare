@@ -30,7 +30,10 @@ fn node_images(
                 node_images(item, out_resources, out_bytes);
             }
         }
-        Node::Indent { child, .. } | Node::Clip { child, .. } | Node::Block { child, .. } => {
+        Node::Indent { child, .. }
+        | Node::Clip { child, .. }
+        | Node::DiffFold { child, .. }
+        | Node::Block { child, .. } => {
             node_images(child, out_resources, out_bytes);
         }
         Node::Split { left, right, .. } => {

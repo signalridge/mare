@@ -88,6 +88,10 @@ impl Notices {
         self.cards.retain(|card| card.id.as_deref() != Some(id));
     }
 
+    pub(in crate::app) fn texts(&self) -> Vec<String> {
+        self.cards.iter().map(|card| card.entry.0.clone()).collect()
+    }
+
     pub(in crate::app) fn push(&mut self, n: (String, String, Instant)) {
         self.push_inner(n, None, None);
     }

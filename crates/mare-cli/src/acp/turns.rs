@@ -46,7 +46,7 @@ enum RecordStep {
     Disconnected,
 }
 
-trait ConfigWatcher {
+pub(super) trait ConfigWatcher {
     fn is_active(&self) -> bool;
     async fn changed(&mut self) -> bool;
     async fn flush(&mut self, force: bool) -> Vec<J>;
@@ -89,7 +89,7 @@ pub(super) struct ConfigSync {
 }
 
 impl ConfigSync {
-    pub(super) fn install(host: &Arc<Host>, initial_config: J, initial_commands: J, compaction_updates: bool) -> Self {
+    pub(super) fn install(host: &Arc<Host>, compaction_updates: bool) -> Self {
         let rx = (|| -> mlua::Result<tokio::sync::watch::Receiver<u64>> {
             let ctx = host.kernel.host_ctx()?;
             let owner = host.kernel.host_owner()?;
@@ -103,7 +103,7 @@ impl ConfigSync {
                 "commands/changed",
             ] {
                 let tx_ev = tx.clone();
-                let cb = host.lua().create_function(move |_, _: mlua::MultiValue| {
+                let cb = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |_, _: mlua::MultiValue| {
                     tx_ev.send_modify(|n| *n = n.wrapping_add(1));
                     Ok(())
                 })?;
@@ -116,11 +116,16 @@ impl ConfigSync {
         Self {
             host: Arc::downgrade(host),
             rx,
-            last_config: initial_config,
-            last_commands: initial_commands,
+            last_config: J::Null,
+            last_commands: J::Null,
             cwd: host.cwd().to_path_buf(),
             compaction_updates,
         }
+    }
+
+    pub(super) fn set_baseline(&mut self, initial_config: J, initial_commands: J) {
+        self.last_config = initial_config;
+        self.last_commands = initial_commands;
     }
 }
 
@@ -169,12 +174,23 @@ impl ConfigWatcher for ConfigSync {
     }
 
     async fn translate_event(&mut self, name: &str, payload: &J) -> Option<J> {
-        let opts = TranslateOpts { cwd: Some(&self.cwd), compaction_updates: self.compaction_updates };
+        let mut opts =
+            TranslateOpts { cwd: Some(&self.cwd), compaction_updates: self.compaction_updates, context_window: None };
         if name == "item/completed"
             && payload.pointer("/item/message/content").is_some_and(has_truncated_image)
             && let Some(host) = self.host.upgrade()
         {
             return hydrate_tool_result_update(&host, payload, opts.cwd).await;
+        }
+        if name == "usage/changed"
+            && payload.get("context_window").and_then(J::as_u64).filter(|&s| s > 0).is_none()
+            && let Some(host) = self.host.upgrade()
+        {
+            opts.context_window = call_service(&host, "llm", "current", vec![])
+                .await
+                .ok()
+                .and_then(|m| m.get("context_window").and_then(J::as_u64))
+                .filter(|&s| s > 0);
         }
         to_update_with(name, payload, opts)
     }
@@ -395,7 +411,7 @@ struct SessionForwarder {
 
 /// Stable client-facing ACP session ID ↔ current `HostManager` internal session ID mapping.
 ///
-/// Matches kimi-code (`packages/acp-server/src/session.ts:168,586-610`): the ACP wire protocol
+/// The ACP wire protocol
 /// has no session-rekey notification, so the client-visible `sessionId` stays fixed for the
 /// lifetime of the ACP session even when a plugin rekeys the underlying host session in place.
 #[derive(Default)]
@@ -650,8 +666,28 @@ pub(super) async fn cancel_running_turn(host: &Host) {
 /// `host.prompt` so we correlate `input_id` to the exact `turn_id` that consumes it, never
 /// confuse stale queue updates or external removals with consumption, and never hang when a
 /// preceding turn fails and parks queued inputs.
-async fn remove_queued_input(host: &Host, input_id: &str) -> bool {
-    call_service(host, "agent", "delete_queued", vec![json!(input_id)]).await.is_ok()
+fn is_unknown_queued_input(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<mare_kernel::ServiceCallError>(),
+            Some(mare_kernel::ServiceCallError::Coded(ev)) if ev.code == "agent.unknown_input"
+        )
+    })
+}
+
+async fn remove_queued_input(host: &Host, input_id: &str) -> anyhow::Result<bool> {
+    match call_service(host, "agent", "delete_queued", vec![json!(input_id)]).await {
+        Ok(_) => Ok(true),
+        Err(err) if is_unknown_queued_input(&err) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+async fn cleanup_queued_input_on_error(host: &Host, input_id: &str, primary_err: anyhow::Error) -> anyhow::Error {
+    match remove_queued_input(host, input_id).await {
+        Ok(_) => primary_err,
+        Err(del_err) => anyhow::anyhow!("{primary_err:#}; queue delete also failed: {del_err:#}"),
+    }
 }
 
 enum QueuedWatchEvent {
@@ -789,7 +825,7 @@ async fn cancel_queued_input(
     seen_in_queue: &mut bool,
     turn_cancel: &CancellationToken,
 ) -> anyhow::Result<J> {
-    if remove_queued_input(host, input_id).await {
+    if remove_queued_input(host, input_id).await? {
         return Ok(json!({ "error_kind": "aborted" }));
     }
     match wait_watch_for_cancel(watch, input_id, seen_in_queue).await? {
@@ -830,8 +866,7 @@ async fn check_settled_idle_queued_input(
         let classified = match classify_watch_record(rec, input_id, seen_in_queue) {
             Ok(ev) => ev,
             Err(err) => {
-                remove_queued_input(host, input_id).await;
-                return Err(err);
+                return Err(cleanup_queued_input_on_error(host, input_id, err).await);
             }
         };
         match classified {
@@ -843,14 +878,16 @@ async fn check_settled_idle_queued_input(
                 return Ok(QueuedProbe::Aborted);
             }
             QueuedWatchEvent::Lagged { from_seq, to_seq } => {
-                remove_queued_input(host, input_id).await;
-                anyhow::bail!(
+                let err = anyhow::anyhow!(
                     "event stream lagged (missed sequences {from_seq}..={to_seq}) while waiting for queued prompt"
                 );
+                return Err(cleanup_queued_input_on_error(host, input_id, err).await);
             }
             QueuedWatchEvent::Dropped { count } => {
-                remove_queued_input(host, input_id).await;
-                anyhow::bail!("event stream dropped {count} events under backpressure while waiting for queued prompt");
+                let err = anyhow::anyhow!(
+                    "event stream dropped {count} events under backpressure while waiting for queued prompt"
+                );
+                return Err(cleanup_queued_input_on_error(host, input_id, err).await);
             }
             QueuedWatchEvent::TurnCompleted { .. } | QueuedWatchEvent::Other => {}
         }
@@ -871,7 +908,7 @@ async fn check_settled_idle_queued_input(
         .and_then(|v| v["data"].as_array().cloned())
         .is_some_and(|items| items.iter().any(|it| it["input_id"].as_str() == Some(input_id)));
     if still_queued {
-        if !remove_queued_input(host, input_id).await
+        if !remove_queued_input(host, input_id).await?
             && let Some(turn_id) = drain_for_consumed_turn(watch, input_id)?
         {
             return Ok(QueuedProbe::Consumed(turn_id));
@@ -900,14 +937,13 @@ pub(super) async fn wait_for_queued_input(
             }
             rec = watch.recv() => {
                 let Some(rec) = rec else {
-                    let _ = remove_queued_input(host, input_id).await;
-                    anyhow::bail!("session event stream closed while waiting for queued prompt");
+                    let err = anyhow::anyhow!("session event stream closed while waiting for queued prompt");
+                    return Err(cleanup_queued_input_on_error(host, input_id, err).await);
                 };
                 let classified = match classify_watch_record(rec, input_id, &mut seen_in_queue) {
                     Ok(ev) => ev,
                     Err(err) => {
-                        let _ = remove_queued_input(host, input_id).await;
-                        return Err(err);
+                        return Err(cleanup_queued_input_on_error(host, input_id, err).await);
                     }
                 };
                 match classified {
@@ -924,7 +960,7 @@ pub(super) async fn wait_for_queued_input(
                         // Delete our entry from the durable queue before bailing so a later prompt
                         // cannot unexpectedly execute a request we already reported as failed.
                         if seen_in_queue && (status.as_deref() == Some("failed") || not_sent) {
-                            if !remove_queued_input(host, input_id).await
+                            if !remove_queued_input(host, input_id).await?
                                 && let Some(turn_id) = drain_for_consumed_turn(watch, input_id)?
                             {
                                 break turn_id;
@@ -954,16 +990,16 @@ pub(super) async fn wait_for_queued_input(
                         }
                     }
                     QueuedWatchEvent::Lagged { from_seq, to_seq } => {
-                        let _ = remove_queued_input(host, input_id).await;
-                        anyhow::bail!(
+                        let err = anyhow::anyhow!(
                             "event stream lagged (missed sequences {from_seq}..={to_seq}) while waiting for queued prompt"
                         );
+                        return Err(cleanup_queued_input_on_error(host, input_id, err).await);
                     }
                     QueuedWatchEvent::Dropped { count } => {
-                        let _ = remove_queued_input(host, input_id).await;
-                        anyhow::bail!(
+                        let err = anyhow::anyhow!(
                             "event stream dropped {count} events under backpressure while waiting for queued prompt"
                         );
+                        return Err(cleanup_queued_input_on_error(host, input_id, err).await);
                     }
                     QueuedWatchEvent::Other => {}
                 }
@@ -1020,7 +1056,11 @@ pub(super) fn map_turn_result(res: &anyhow::Result<J>) -> Result<String, AcpErr>
         {
             Ok("refusal".into())
         }
-        Ok(v) if v["truncated"].as_bool().unwrap_or_else(|| last_message_stop_reason(v) == Some("length")) => {
+        Ok(v)
+            if v["truncated"].as_bool().unwrap_or_else(|| {
+                v["stop_reason"].as_str().or_else(|| last_message_stop_reason(v)) == Some("length")
+            }) =>
+        {
             Ok("max_tokens".into())
         }
         _ => Ok("end_turn".into()),
@@ -1364,6 +1404,19 @@ mod tests {
         assert_eq!(map_turn_result(&Ok(json!({ "truncated": true }))).ok().as_deref(), Some("max_tokens"));
         assert_eq!(
             map_turn_result(&Ok(json!({ "truncated": false, "stop_reason": "length" }))).ok().as_deref(),
+            Some("end_turn")
+        );
+        assert_eq!(
+            map_turn_result(&Ok(json!({ "truncated": false, "messages": [{ "stop_reason": "length" }] })))
+                .ok()
+                .as_deref(),
+            Some("end_turn")
+        );
+        assert_eq!(map_turn_result(&Ok(json!({ "stop_reason": "length" }))).ok().as_deref(), Some("max_tokens"));
+        assert_eq!(
+            map_turn_result(&Ok(json!({ "stop_reason": "stop", "messages": [{ "stop_reason": "length" }] })))
+                .ok()
+                .as_deref(),
             Some("end_turn")
         );
         assert_eq!(
@@ -2249,6 +2302,50 @@ mod tests {
                     "cancelling consumed queued input must preserve unrelated queued entries: {queue}"
                 );
                 let _ = host.abort().await;
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn remove_queued_input_distinguishes_unknown_input_from_delete_failure() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let host = faux_host(dir.path().to_owned(), mare_plugin::Mode::Acp, true, json!([])).await;
+
+                // Missing input (`agent.unknown_input`) maps cleanly to Ok(false) so cancellation can
+                // check watch/consumption state.
+                assert!(!remove_queued_input(&host, "missing-id").await.unwrap());
+
+                // A non-unknown_input failure (e.g., persistence fault) must return Err, not Ok(false).
+                let agent = host.service_table("agent").unwrap();
+                host.lua().globals().set("TEST_AGENT", agent).unwrap();
+                host.lua()
+                    .load(
+                        r#"
+                        TEST_AGENT.delete_queued = function()
+                            error("disk full during queue delete")
+                        end
+                        "#,
+                    )
+                    .exec()
+                    .unwrap();
+                let err = remove_queued_input(&host, "any-id")
+                    .await
+                    .expect_err("real delete_queued failure must surface as Err");
+                assert!(err.to_string().contains("disk full during queue delete"), "{err}");
+
+                // `cancel_queued_input` propagates the real delete failure instead of masking as aborted.
+                let log = mare_kernel::EventLog::new();
+                let mut watch = log.open_cursor(Arc::new(|_| Some(true)));
+                let cancel_tok = CancellationToken::new();
+                cancel_tok.cancel();
+                let cancel_err = wait_for_queued_input(&host, &mut watch, "any-id", &cancel_tok)
+                    .await
+                    .expect_err("cancel_queued_input must surface queue delete failure");
+                assert!(cancel_err.to_string().contains("disk full during queue delete"), "{cancel_err}");
+
                 host.shutdown().await;
             })
             .await;

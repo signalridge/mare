@@ -21,9 +21,11 @@ mare 按以下顺序读取这些文件：
 /repo/services/api/AGENTS.md      loaded when you start in services/api
 ```
 
-在提示词中，各文件以 `<project_instructions path="...">` 块分隔，用户文件在最前，然后从根目录到工作目录依次排列。总量上限为 32 KiB（`project_doc_max_bytes`）。达到上限时，离工作目录最远的文件先被丢弃，跨过上限的那个文件会被截断并带有 `[truncated]` 说明，并且有一条说明列出被省略的文件。
+每个单独的指令文件在读取时还独立受限于 `max(project_doc_max_bytes * 4, 256 KiB)` 字节（默认 32 KiB 预算下为 256 KiB）的源文件读取上限；超过该读取上限的文件会报警告并被跳过，而不是读取后再截断。
 
-当模型读取工作目录下面的文件时，工作目录与该文件之间每个目录的 `AGENTS.md` 会在同一大小预算内，一次性追加到读取结果中。因此 monorepo 可以把规则放在它们所涵盖的代码旁边。
+在读取上限内的文件会以 `<project_instructions path="...">` 块分隔放入提示词，用户文件在最前，然后从根目录到工作目录依次排列。渲染后的总量上限为 32 KiB（`project_doc_max_bytes`）。达到渲染预算时，离工作目录最远的文件先被省略（并在 `[omitted: ...]` 说明中列出），跨过剩余预算的那个文件会在 UTF-8 边界处被截断并附带 `[truncated: instruction files exceed the size limit]` 说明。
+
+当模型读取工作目录下面的文件时，工作目录与该文件之间每个目录的 `AGENTS.md` 会在相同的单文件读取上限以及共享 `project_doc_max_bytes` 预算的剩余额度内，一次性追加到读取结果中。因此 monorepo 可以把规则放在它们所涵盖的代码旁边。
 
 来自你尚未信任的项目的 `AGENTS.md` 仍会被加载，因为它只是向模型下指令，但会被标注为来自不受信任的项目。解析到项目根目录之外、或在不受信任工作区中通过符号链接指向的指令文件会被跳过，不会被加载。见[权限](permissions.md)。
 

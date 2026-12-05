@@ -2,10 +2,14 @@
 
 use similar::{ChangeTag, TextDiff};
 
-use super::highlight::{exceeds_aggregate_highlight_limits, highlight_line_for_path};
+use super::highlight::{DiffSyntaxContext, exceeds_aggregate_highlight_limits};
 use super::style::*;
 
 const CONTEXT: usize = 3;
+/// Empirically tuned per-line byte cap for word-level diff emphasis (`similar::TextDiff::from_words`):
+/// profiling shows <=3 KiB (~512 words) finishes in ~344 µs whereas >=12 KiB (2048+ words) climbs into
+/// multi-millisecond stalls per line pair; matches `highlight::MAX_HIGHLIGHT_LINE_BYTES` (4 KiB).
+const MAX_WORD_DIFF_LINE_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -29,6 +33,9 @@ fn clean(text: &str) -> String {
 
 /// Byte ranges of the words that differ between a removed and an added line.
 fn word_changes(old: &str, new: &str) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
+    if old.len() > MAX_WORD_DIFF_LINE_BYTES || new.len() > MAX_WORD_DIFF_LINE_BYTES {
+        return (vec![], vec![]);
+    }
     let d = TextDiff::from_words(old, new);
     // pointless when almost everything changed: the line background already says it
     if d.ratio() < 0.4 {
@@ -65,7 +72,7 @@ fn emphasize(line: Line, ranges: &[std::ops::Range<usize>], st: Style) -> Line {
     if ranges.is_empty() {
         return line;
     }
-    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority };
     let mut pos = 0usize;
     for span in line.spans {
         let mut start = 0usize;
@@ -93,35 +100,64 @@ fn emphasize(line: Line, ranges: &[std::ops::Range<usize>], st: Style) -> Line {
     out
 }
 
-fn render_row(row: &Row, gutter: usize, path: Option<&str>, width: usize, theme: &Theme) -> Line {
+struct DiffRenderCtx<'t> {
+    syntax: DiffSyntaxContext<'t>,
+    add_sign_st: Style,
+    del_sign_st: Style,
+}
+
+impl<'t> DiffRenderCtx<'t> {
+    fn new(theme: &'t Theme) -> Self {
+        let mut syntax = DiffSyntaxContext::new(theme);
+        let add_sign_st = syntax.scope_style(&["markup.inserted", "diff.inserted"], theme.fg("diff_add_fg"));
+        let del_sign_st = syntax.scope_style(&["markup.deleted", "diff.deleted"], theme.fg("diff_del_fg"));
+        Self { syntax, add_sign_st, del_sign_st }
+    }
+}
+
+fn render_row(
+    row: &Row,
+    gutter: usize,
+    path: Option<&str>,
+    width: usize,
+    theme: &Theme,
+    ctx: &mut DiffRenderCtx<'_>,
+) -> Line {
     let text = clean(row.text);
     let mut content = match path {
-        Some(p) => highlight_line_for_path(&text, p, theme),
+        Some(p) => ctx.syntax.highlight_line(&text, p),
         None => Line::styled(text, theme.fg("text")),
     };
     if !row.words.is_empty() {
-        let st = theme.style(if row.kind == Kind::Add { "diff_add_word" } else { "diff_del_word" });
+        let st = if theme.color_mode == ColorMode::Ansi16 {
+            // ANSI-16 lacks distinct pastel word-diff backgrounds; keep changed words readable with bold+underline.
+            Style::new().bold().underline()
+        } else {
+            theme.style(if row.kind == Kind::Add { "diff_add_word" } else { "diff_del_word" })
+        };
         content = emphasize(content, &row.words, st);
     }
-    let (sign, sign_st, bg) = match row.kind {
+    let bg_of = |name: &str| {
+        (theme.color_mode != ColorMode::Ansi16).then(|| theme.style(name).bg.filter(|&c| c != Color::Reset)).flatten()
+    };
+    let (sign, mut sign_st, bg) = match row.kind {
         Kind::Ctx => (" ", theme.fg("dim"), None),
-        Kind::Add => ("+", theme.fg("diff_add_fg"), Some(theme.get("diff_add_bg"))),
-        Kind::Del => ("-", theme.fg("diff_del_fg"), Some(theme.get("diff_del_bg"))),
+        Kind::Add => ("+", ctx.add_sign_st, bg_of("diff_add_bg")),
+        Kind::Del => ("-", ctx.del_sign_st, bg_of("diff_del_bg")),
     };
-    let scopes: &[&str] = match row.kind {
-        Kind::Add => &["markup.inserted", "diff.inserted"],
-        Kind::Del => &["markup.deleted", "diff.deleted"],
-        Kind::Ctx => &[],
-    };
-    let mut sign_st = crate::highlight::scope_style(theme, scopes, sign_st);
     // Alpha 0x01 (#00000001, decoded as Color::Reset) disables the diff fill and gutter bg.
-    let bg = match sign_st.bg {
-        Some(Color::Reset) => {
-            sign_st.bg = None;
-            None
+    let bg = if theme.color_mode == ColorMode::Ansi16 {
+        sign_st.bg = None;
+        None
+    } else {
+        match sign_st.bg {
+            Some(Color::Reset) => {
+                sign_st.bg = None;
+                None
+            }
+            Some(c) => Some(c),
+            None => bg,
         }
-        Some(c) => Some(c),
-        None => bg,
     };
     let mut line = Line::new(vec![
         Span::styled(format!("{:>gutter$} ", row.num), theme.fg("dim")),
@@ -167,6 +203,7 @@ pub fn render_diff(old: &str, new: &str, path: Option<&str>, width: usize, theme
     let mut out = vec![stats_line(adds, dels, theme)];
     let skip_hl = exceeds_aggregate_highlight_limits(old.len() + new.len(), old.lines().count() + new.lines().count());
     let hl_path = if skip_hl { None } else { path };
+    let mut ctx = DiffRenderCtx::new(theme);
     for (gi, group) in diff.grouped_ops(CONTEXT).iter().enumerate() {
         if gi > 0 {
             out.push(separator(gutter, theme));
@@ -189,7 +226,7 @@ pub fn render_diff(old: &str, new: &str, path: Option<&str>, width: usize, theme
                     ChangeTag::Delete => (Kind::Del, change.old_index().unwrap_or(0) + 1),
                 };
                 let row = Row { kind, num, text: change.value(), words: std::mem::take(&mut words[i]) };
-                out.push(render_row(&row, gutter, hl_path, width, theme));
+                out.push(render_row(&row, gutter, hl_path, width, theme, &mut ctx));
             }
         }
     }
@@ -327,13 +364,14 @@ pub fn render_unified(
         }
     }
     let skip_hl = exceeds_aggregate_highlight_limits(diff.len(), diff.lines().count());
+    let mut ctx = DiffRenderCtx::new(theme);
     for (idx, it) in items.iter().enumerate() {
         match it {
             Item::Sep => out.push(separator(gutter, theme)),
             Item::Row(kind, num, text, p) => {
                 let row = Row { kind: *kind, num: *num, text, words: std::mem::take(&mut words[idx]) };
                 let hl_path = if skip_hl { None } else { p.as_deref() };
-                out.push(render_row(&row, gutter, hl_path, width, theme));
+                out.push(render_row(&row, gutter, hl_path, width, theme, &mut ctx));
             }
         }
     }
@@ -477,5 +515,103 @@ mod tests {
         assert!(parse_hunk("@@  @@").is_none());
         assert!(parse_hunk("@@  -1 +1 @@").is_none());
         assert!(parse_hunk("@@ é1 +1 @@").is_none());
+    }
+
+    #[test]
+    fn repro_439_light_theme_diff_backgrounds_do_not_collapse_in_ansi16() {
+        let mut light = Theme { color_mode: ColorMode::Ansi16, ..Default::default() };
+        light.set_style("MareDiffAdd", Style::new().bg(Color::Rgb(0xd0, 0xe1, 0xdd)));
+        light.set_style("MareDiffDelete", Style::new().bg(Color::Rgb(0xe9, 0xd5, 0xdf)));
+        light.set_style("MareDiffAddText", Style::new().fg(Color::Rgb(0x2f, 0x8a, 0x5c)));
+        light.set_style("MareDiffDeleteText", Style::new().fg(Color::Rgb(0xc8, 0x40, 0x6a)));
+        light.set_style("MareDiffAddWord", Style::new().bg(Color::Rgb(0xb2, 0xd0, 0xc4)));
+        light.set_style("MareDiffDeleteWord", Style::new().bg(Color::Rgb(0xe3, 0xb8, 0xc9)));
+
+        let lines = render_diff("let x = old_val;\n", "let x = new_val;\n", None, 40, &light);
+        let del_ansi = line_to_ansi(&lines[1], 40, ColorMode::Ansi16);
+        let add_ansi = line_to_ansi(&lines[2], 40, ColorMode::Ansi16);
+        assert!(
+            !del_ansi.contains("\x1b[107m") && !add_ansi.contains("\x1b[107m"),
+            "light-theme diff rows must not collapse to ANSI bright-white 107m bg:\ndel={del_ansi:?}\nadd={add_ansi:?}"
+        );
+        assert!(!del_ansi.contains("\x1b[47m") && !add_ansi.contains("\x1b[47m"));
+        assert!(del_ansi.contains("\x1b[31m") && add_ansi.contains("\x1b[32m"));
+        assert_ne!(del_ansi, add_ansi);
+    }
+
+    #[test]
+    fn word_changes_profile_and_per_line_bound() {
+        // Profile `word_changes` across line sizes and verify oversized lines skip quadratic word diffing.
+        let make_pair = |tokens: usize| -> (String, String) {
+            let mut a = String::with_capacity(tokens * 6);
+            let mut b = String::with_capacity(tokens * 6);
+            for i in 0..tokens {
+                use std::fmt::Write;
+                let _ = write!(a, "w{i:04} ");
+                if i % 7 == 0 {
+                    let _ = write!(b, "x{i:04} ");
+                } else {
+                    let _ = write!(b, "w{i:04} ");
+                }
+            }
+            (a, b)
+        };
+        for tokens in [64usize, 256, 512, 1024, 2048, 4096] {
+            let (a, b) = make_pair(tokens);
+            let t0 = std::time::Instant::now();
+            let (wo, wn) = word_changes(&a, &b);
+            let dt = t0.elapsed();
+            eprintln!(
+                "[#731 profile] tokens={tokens} bytes={} ranges=({},{}) elapsed={:?}",
+                a.len(),
+                wo.len(),
+                wn.len(),
+                dt
+            );
+        }
+        // Normal changed line keeps word-level emphasis.
+        let (norm_o, norm_n) = word_changes("let x = old_value + 1;", "let x = new_value + 1;");
+        assert!(!norm_o.is_empty() && !norm_n.is_empty());
+
+        // Oversized single changed line (> per-line cap) skips word-level diffing while diff still renders.
+        let (big_o, big_n) = make_pair(2048); // ~12 KiB per line
+        let (bo, bn) = word_changes(&big_o, &big_n);
+        assert!(bo.is_empty() && bn.is_empty(), "oversized line must skip word-level diff emphasis");
+        let lines = render_diff(&format!("{big_o}\n"), &format!("{big_n}\n"), Some("bundle.js"), 80, &Theme::default());
+        assert!(lines.len() >= 3);
+    }
+
+    #[test]
+    fn diff_highlighting_does_not_evict_cached_code_blocks_and_preserves_styles() {
+        let theme = Theme::default();
+        let seeded: Vec<String> = (0..16).map(|i| format!("pub fn seeded_{i}() -> usize {{ {i} }}")).collect();
+        for code in &seeded {
+            let _ = crate::highlight::highlight(code, "rust", &theme);
+            assert!(crate::highlight::cache_contains(code, "rust", &theme));
+        }
+        let cache_len_before = crate::highlight::cache_len();
+
+        let old: String = (0..320).map(|i| format!("let val_{i}: usize = {i};\n")).collect();
+        let new: String = (0..320).map(|i| format!("let val_{i}: usize = {};\n", i + 1000)).collect();
+        let rendered = render_diff(&old, &new, Some("big.rs"), 100, &theme);
+        assert!(rendered.len() > 600);
+
+        for code in &seeded {
+            assert!(
+                crate::highlight::cache_contains(code, "rust", &theme),
+                "diff highlighting must not evict cached transcript code block `{code}`"
+            );
+        }
+        assert_eq!(
+            crate::highlight::cache_len(),
+            cache_len_before,
+            "per-line diff highlighting must not insert entries into highlight::CACHE"
+        );
+
+        let line_from_path = crate::highlight::highlight_line_for_path("let val_0: usize = 0;", "big.rs", &theme);
+        let line_from_hl =
+            crate::highlight::highlight("let val_0: usize = 0;", "rs", &theme).into_iter().next().unwrap();
+        assert_eq!(line_from_path, line_from_hl);
+        assert_eq!(crate::highlight::cache_len(), cache_len_before + 1);
     }
 }

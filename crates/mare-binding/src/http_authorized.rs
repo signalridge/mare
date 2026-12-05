@@ -218,7 +218,7 @@ async fn handle_pinned_proxy_conn(
             return Ok(());
         }
     };
-    let mut out = format!("{method} {origin_path} HTTP/1.1\r\n");
+    let mut out = format!("{method} {origin_path} HTTP/1.1\r\n").into_bytes();
     let mut has_conn = false;
     for h in req.headers.iter() {
         if h.name.eq_ignore_ascii_case("proxy-connection") || h.name.eq_ignore_ascii_case("proxy-authorization") {
@@ -226,20 +226,19 @@ async fn handle_pinned_proxy_conn(
         }
         if h.name.eq_ignore_ascii_case("connection") {
             has_conn = true;
-            out.push_str("Connection: close\r\n");
+            out.extend_from_slice(b"Connection: close\r\n");
             continue;
         }
-        let val = String::from_utf8_lossy(h.value);
-        out.push_str(h.name);
-        out.push_str(": ");
-        out.push_str(&val);
-        out.push_str("\r\n");
+        out.extend_from_slice(h.name.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(h.value);
+        out.extend_from_slice(b"\r\n");
     }
     if !has_conn {
-        out.push_str("Connection: close\r\n");
+        out.extend_from_slice(b"Connection: close\r\n");
     }
-    out.push_str("\r\n");
-    up.write_all(out.as_bytes()).await?;
+    out.extend_from_slice(b"\r\n");
+    up.write_all(&out).await?;
     if !leftover.is_empty() {
         up.write_all(&leftover).await?;
     }
@@ -250,11 +249,23 @@ async fn handle_pinned_proxy_conn(
 /// A tool call with a restricted network: every hop — the first request and
 /// each redirect — goes through the shared authorization layer ([`crate::netauth`]): host rules
 /// and approval, DNS, private/loopback check on every resolved address; the connection is then
+fn network_denied(lua: &Lua, a: Option<&crate::exec_ctx::Active>, host: &str, reason: &str) -> mlua::Error {
+    match a {
+        Some(active) => crate::exec_ctx::deny_network(lua, active, host, reason),
+        None => mlua::Error::external(mare_shared::errors::Coded {
+            code: "denied",
+            message: format!("network access to {host} denied: {reason}"),
+        }),
+    }
+}
+
+/// Execute an HTTP request under `np`, authorizing the origin and every redirect hop against the
+/// network policy (plus optional interactive domain approval), with every TCP/TLS socket and proxy
 /// pinned to exactly the addresses that passed (`resolve_to_addrs` for direct connections, or
 /// pinned-IP `CONNECT` through an HTTP proxy when `allow_local = false`).
 pub(super) async fn send_authorized(
     lua: &Lua,
-    a: &crate::exec_ctx::Active,
+    a: Option<&crate::exec_ctx::Active>,
     np: &crate::netauth::NetPolicy,
     p: &Parts,
     url: &str,
@@ -266,7 +277,7 @@ pub(super) async fn send_authorized(
     let mut method = p.method.clone();
     let mut with_body = true;
     let first_origin = url.origin();
-    let approver = crate::netauth::approver(lua);
+    let approver = a.and_then(|_| crate::netauth::approver(lua));
     for hop in 0..=p.max_redirects {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(rt_err(format!(
@@ -304,7 +315,7 @@ pub(super) async fn send_authorized(
         };
         let target = match auth_res {
             Ok(t) => t,
-            Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
+            Err(reason) => return Err(network_denied(lua, a, &host, &reason)),
         };
         if let crate::netauth::AuthTarget::Pinned(addrs) = &target
             && offline_guard_active()
@@ -327,7 +338,7 @@ pub(super) async fn send_authorized(
                 cb = cb.resolve_to_addrs(&host, addrs);
             }
             (None, crate::netauth::AuthTarget::ViaLocalProxyByName) => {
-                return Err(crate::exec_ctx::deny_network(lua, a, &host, "invalid direct proxy route"));
+                return Err(network_denied(lua, a, &host, "invalid direct proxy route"));
             }
             (Some(rp), crate::netauth::AuthTarget::ViaLocalProxyByName) => {
                 check_offline_url(url.as_str()).map_err(rt_err)?;
@@ -338,7 +349,7 @@ pub(super) async fn send_authorized(
                 // the upstream proxy (`https://` upstream proxies cannot be pinned when
                 // `allow_local = false`).
                 if rp.scheme != "http" {
-                    return Err(crate::exec_ctx::deny_network(
+                    return Err(network_denied(
                         lua,
                         a,
                         &host,
@@ -439,5 +450,76 @@ mod tests {
             basic_auth: None,
         };
         assert!(build_reqwest_proxy(&rp_bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn handle_pinned_proxy_conn_preserves_non_utf8_header_bytes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn read_head(sock: &mut tokio::net::TcpStream, buf: &mut Vec<u8>) -> Vec<u8> {
+            let mut tmp = [0u8; 1024];
+            loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = pos + 4;
+                    let head = buf[..end].to_vec();
+                    buf.drain(..end);
+                    return head;
+                }
+                let n = sock.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    return std::mem::take(buf);
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+        }
+
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            let (mut sock, _) = upstream.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let connect_head = read_head(&mut sock, &mut buf).await;
+            assert!(
+                connect_head.starts_with(b"CONNECT "),
+                "expected upstream CONNECT handshake, got: {connect_head:?}"
+            );
+            sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.unwrap();
+
+            let tunneled_head = read_head(&mut sock, &mut buf).await;
+            let _ = seen_tx.send(tunneled_head);
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            let _ = sock.shutdown().await;
+        });
+
+        let shim = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shim_port = shim.local_addr().unwrap().port();
+        let rp = ResolvedProxy {
+            url: format!("http://{upstream_addr}/"),
+            scheme: "http".into(),
+            host: "127.0.0.1".into(),
+            port: upstream_addr.port(),
+            basic_auth: None,
+        };
+        let srv = tokio::spawn(async move {
+            let (client, _) = shim.accept().await.unwrap();
+            handle_pinned_proxy_conn(client, &rp, "target.test", 8080, &[upstream_addr]).await.unwrap();
+        });
+
+        let mut cli = tokio::net::TcpStream::connect(("127.0.0.1", shim_port)).await.unwrap();
+        let mut req = b"GET http://target.test:8080/p HTTP/1.1\r\nHost: target.test:8080\r\nX-Opaque: ".to_vec();
+        req.extend_from_slice(&[0xff, 0xfe, 0x80]);
+        req.extend_from_slice(b"\r\n\r\n");
+        cli.write_all(&req).await.unwrap();
+        cli.shutdown().await.unwrap();
+        let mut resp = Vec::new();
+        let _ = cli.read_to_end(&mut resp).await;
+        srv.await.unwrap();
+
+        let forwarded = seen_rx.await.unwrap();
+        assert!(
+            forwarded.windows(13).any(|w| w == b"X-Opaque: \xff\xfe\x80"),
+            "non-UTF-8 header bytes must be preserved across pinned proxy forwarding: {forwarded:?}"
+        );
     }
 }

@@ -111,7 +111,7 @@ function M.convert_messages(messages, no_cache, opts)
 	local apply_block_cache_control, cc_used = make_cache_applier(block_cc_budget)
 	local turn_start = 0
 	for i, m in ipairs(messages) do
-		if m.role == "user" then
+		if m.role == "user" and not m.notification then
 			turn_start = i
 		end
 	end
@@ -636,7 +636,7 @@ function M.new_parser(sink, on_error, opts)
 	end
 
 	function P.feed(ev)
-		local d = mare.json.decode(ev.data)
+		local d = stream.consume_event_data(ev, ev.data)
 		if type(d) ~= "table" then
 			malformed("unparseable event data")
 		end

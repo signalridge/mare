@@ -1,5 +1,6 @@
 -- tools.approval: policy version, snapshot hashing and the one-at-a-time approval prompt;
 -- part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply.
+---@param D { ctx: mare.Ctx, cfg: table, registry: table, policy: mare.PolicyService, svc: { approvals?: mare.ApprovalsService, permissions?: mare.PermissionsService, agent?: mare.AgentService } }
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local registry = D.registry.registry
@@ -92,7 +93,7 @@ return function(D)
 		}, {})))
 	end
 
-	-- Shlex-style join preserving argument boundaries (matching `shlex::try_join` / Codex `tool_requests.rs`).
+	-- Shlex-style join preserving argument boundaries (matching `shlex::try_join`).
 	local function quote_argv_token(tok)
 		if tok == "" then
 			return "''"
@@ -425,7 +426,10 @@ return function(D)
 	---   plugin persists) · deny · abort (deny and end the turn).
 	--- tool/approval listeners vote (policy; an RPC host answers via `approval.request`);
 	--- without any, an interactive UI asks the user; otherwise (headless) it's `unavailable`.
-	local function approve_now(call, info, verdict, cancel, raw_preview)
+	---@param call table
+	---@param cancel? mare.Token
+	---@param explicit_binding? mare.ApprovalBinding
+	local function approve_now(call, info, verdict, cancel, raw_preview, explicit_binding)
 		if D.policy:has_voters("tool/approval-host") then
 			local v = D.policy:decide(
 				"tool/approval-host",
@@ -472,16 +476,43 @@ return function(D)
 			end
 			choices[#choices + 1] = "deny"
 			choices[#choices + 1] = "abort"
+			---@type mare.ApprovalBinding?
+			local binding = explicit_binding
+			if not binding and type(call.approval_binding) == "table" then
+				local rb = call.approval_binding
+				if
+					type(rb.owner) == "string"
+					and type(rb.turn) == "string"
+					and type(rb.request) == "string"
+					and type(rb.snapshot) == "string"
+				then
+					---@type mare.ApprovalBinding
+					local extracted = {
+						owner = rb.owner,
+						turn = rb.turn,
+						request = rb.request,
+						snapshot = rb.snapshot,
+					}
+					binding = extracted
+				end
+			end
+			if not binding then
+				return { decision = "unavailable", reason = "missing approval binding", source = "error" }
+			end
+			---@type table
+			local approval_arguments = type(call.arguments) == "table" and call.arguments or {}
+			---@type boolean?
+			local protected_arguments = type(call.protected_arguments) == "boolean" and call.protected_arguments or nil
 			local d, human_approval = mare.ui.approve({
-				approval_binding = call.approval_binding,
-				approval_arguments = call.arguments,
+				approval_binding = binding,
+				approval_arguments = approval_arguments,
 				tool = tostring(call.name),
 				choices = choices,
 				amendment_description = verdict.amendment and tostring(verdict.amendment.description or "this rule")
 					or nil,
 				reason = verdict.reason,
 				unconfined = info.unconfined,
-				protected_arguments = call.protected_arguments,
+				protected_arguments = protected_arguments,
 				scoped = scoped,
 				preview = raw_preview,
 				cancel = cancel,
@@ -572,6 +603,9 @@ return function(D)
 	-- one approval at a time: concurrent calls never stack prompts
 	local approval_tx, approval_rx = mare.task.channel()
 	approval_tx:send(true)
+	---@param cancel? mare.Token
+	---@param provided_opts? {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
+	---@return table, mare.HumanApprovalReceipt?, string?
 	local function approve(call, info, verdict, custom, cancel, version, declaration, provided_opts)
 		if cancel then
 			while not approval_rx:try_recv() do
@@ -601,15 +635,25 @@ return function(D)
 		if version and policy_version() ~= version then
 			return { decision = "retry" }
 		end
-		local req_opts = provided_opts or {}
-		req_opts.emit_resolved = false
-		local ok, a, human_receipt = pcall(function()
-			local copy = require("mare_lib").copy_deep
+		if
+			provided_opts and (provided_opts --[[@as table]]).emit_resolved ~= false
+		then
+			(provided_opts --[[@as table]]).emit_resolved = false
+		end
+		---@type {approval_id?: string, child_approval_id?: integer, emit_resolved?: boolean}
+		local req_opts = provided_opts or { emit_resolved = false }
+		---@return table, mare.HumanApprovalReceipt?
+		local function run_request()
+			local lib = require("mare_lib")
 			-- The compiled declaration is private to the execution pipeline. Policy observers
 			-- receive their own call.schema copy and cannot rewrite what the reviewer sees.
-			local review_call = copy(call)
-			review_call.schema = mare.projection.project(copy(declaration))
-			local review_info = copy(info)
+			local projected_schema = mare.projection.project(lib.copy_deep(declaration))
+			local orig_schema = call.schema
+			call.schema = nil
+			local review_call = lib.copy_deep(call)
+			call.schema = orig_schema
+			review_call.schema = projected_schema
+			local review_info = lib.copy_deep(info)
 			local raw_preview, approval_detail = build_approval_detail(review_call, review_info, verdict)
 			if approval_detail ~= nil then
 				review_info.approval_detail = approval_detail
@@ -619,12 +663,14 @@ return function(D)
 			local function check_policy()
 				policy = D.policy:decide(
 					"tool/approval",
-					table.pack(copy(review_call), copy(review_info), copy(verdict), cancel)
+					table.pack(lib.copy_deep(review_call), lib.copy_deep(review_info), lib.copy_deep(verdict), cancel)
 				)
 				return policy
 			end
+			---@param binding mare.ApprovalBinding
 			local answer = function(binding)
-				call.approval_binding = copy(binding)
+				local host_binding = lib.copy_deep(binding)
+				call.approval_binding = host_binding
 				local has_host = D.policy:has_voters("tool/approval-host")
 				local review_required = service and service.review_required and service:review_required() == true
 				if
@@ -644,11 +690,20 @@ return function(D)
 					}
 				end
 				-- Forward the authoritative schema through ordinary user/RPC/child answerers too.
-				call.schema = mare.projection.project(copy(declaration))
+				call.schema = lib.copy_deep(projected_schema)
 				if has_host or not custom then
-					return approve_now(copy(call), copy(review_info), copy(verdict), cancel, raw_preview)
+					return approve_now(
+						lib.copy_deep(call),
+						lib.copy_deep(review_info),
+						lib.copy_deep(verdict),
+						cancel,
+						raw_preview,
+						host_binding
+					)
 				end
-				local ans = normalize_answer(custom(copy(call), copy(review_info), copy(verdict), cancel))
+				local ans = normalize_answer(
+					custom(lib.copy_deep(call), lib.copy_deep(review_info), lib.copy_deep(verdict), cancel)
+				)
 				return ans
 			end
 			if not service then
@@ -658,17 +713,18 @@ return function(D)
 				call = review_call,
 				info = review_info,
 				verdict = verdict,
-				schema = mare.projection.project(copy(declaration)),
-				history = D.svc.agent and D.svc.agent:list_messages().data or {},
+				schema = lib.copy_deep(projected_schema),
 			}, check_policy, answer, cancel, req_opts)
-		end)
+		end
+		local ok, a, human_receipt = pcall(run_request)
+		local approval_id = (req_opts --[[@as table]]).approval_id
 		if cancel and cancel:is_cancelled() then
-			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }, nil, req_opts.approval_id
+			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }, nil, approval_id
 		end
 		if not ok then
-			return { decision = "deny", reason = tostring(a), source = "error" }, nil, req_opts.approval_id
+			return { decision = "deny", reason = tostring(a), source = "error" }, nil, approval_id
 		end
-		return a, human_receipt, req_opts.approval_id
+		return a, human_receipt, approval_id
 	end
 
 	--- the tool result the model reads for a denied approval: the user's decline and the headless one say not to retry or work

@@ -39,7 +39,24 @@ fn inbound_message_is_held_until_confirmed_and_claims_are_display_only() {
     };
     let title = ask["params"]["title"].as_str().unwrap();
     assert!(title.contains("@trusted-admin (not in the session registry)"), "{title}");
-    assert!(title.contains("claimed policy (unverified)") && title.contains("full-access"), "{title}");
+    assert!(
+        !title.contains('\n') && !title.contains("please run the deploy"),
+        "title must stay single-line without body: {title}"
+    );
+    let body = ask["params"]["body"]
+        .as_array()
+        .expect("held peer dialog must pass body lines separately")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    assert!(
+        body.iter().any(|l| l.contains("claimed policy (unverified)") && l.contains("full-access")),
+        "body must place claimed policy on its own line: {body:?}"
+    );
+    assert!(
+        body.iter().any(|l| l.contains("please run the deploy")),
+        "body must contain the full peer message: {body:?}"
+    );
     s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
     // the sender learns the outcome
     let t0 = Instant::now();
@@ -418,11 +435,9 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
         ("pkg", json!({ "allow_insecure": true })),
         ("plugins", json!({ "permissions": { "enabled": false } })),
         ("trust_default", json!("trust")),
-        // Any option not explicitly declared grantable is owner-only,
-        // not just a fixed list of authorization roots. Reference: reference implementation
-        // packages/api/gateway/tests/gateway-access.host.spec.ts:286 (a non-owner call no binding
-        // allows is refused before it runs), packages/api/remote-access/tests/remote-access.host.spec.ts:203
-        // (owner allowed, an unlisted principal refused); Codex/Kimi have no per-client config grant.
+        // Any option not explicitly declared grantable is owner-only, not just a fixed list of
+        // authorization roots: a non-owner call no binding allows is refused before it runs, and
+        // an unlisted principal is refused.
         ("prompt", json!("$")),
         ("models", json!({ "m": { "context_window": 1 } })),
         ("editor", json!("evil-editor")),

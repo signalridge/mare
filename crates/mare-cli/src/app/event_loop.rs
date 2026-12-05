@@ -18,12 +18,20 @@ type AskpassGuard = ();
 
 /// Cache sizes from the merged config:
 /// `perf = { highlight_cache, markdown_cache, wrap_cache, preview_cache }`.
+const UI_CMD_BATCH_MAX: usize = 64;
+const UI_CMD_BATCH_BUDGET: Duration = Duration::from_millis(4);
+
 fn apply_perf(config: &serde_json::Value) {
     let perf = config.get("perf");
     if let Some(n) = perf.and_then(|p| p.get("highlight_cache")).and_then(|v| v.as_u64()) {
         mare_tui::highlight::set_cache_capacity(n as usize);
     }
-    for c in [&mare_tui::render::cache::MARKDOWN, &mare_tui::render::cache::WRAP, &mare_tui::render::cache::PREVIEW] {
+    for c in [
+        &mare_tui::render::cache::MARKDOWN,
+        &mare_tui::render::cache::WRAP,
+        &mare_tui::render::cache::PREVIEW,
+        &mare_tui::render::cache::CODE_DIFF,
+    ] {
         if let Some(n) = perf.and_then(|p| p.get(format!("{}_cache", c.name()))).and_then(|v| v.as_u64()) {
             c.set_capacity(n as usize);
         }
@@ -83,6 +91,7 @@ fn init_app(
     ui.height.store(h, std::sync::atomic::Ordering::Relaxed);
     let mut app = App::new(host.clone(), ui.clone(), app_tx, w, h);
     if let Some(px) = initial_cell_px {
+        app.tty_cell_px = Some(px);
         app.probe_state.cell_px = Some(px);
     }
     if let Some(input) = boot_input {
@@ -361,6 +370,9 @@ fn drain_tty_events(
 ) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let mut ev = first_ev;
+    // Live TTY input (`EventSource::Tty`) already runs through `LiveDecoder` in `tty`, so only
+    // synthetic `EventSource::Channel` batches need `EscJoin` disambiguation here.
+    let use_esc_join = matches!(state.events, Some(EventSource::Channel { .. }));
     // handle every input event that is already available before the next frame,
     // so a burst of keys costs one redraw, not one per key
     loop {
@@ -375,11 +387,15 @@ fn drain_tty_events(
                 state.sched.activity(now);
                 state.urgent = true;
                 state.gc_done = false;
-                let joined = state.esc_join.push_with_replies(k, at);
-                for reply in joined.reply_bytes {
-                    super::term::probe::apply_inband_reply_bytes(app, guard, &reply);
-                }
-                for k in joined.keys {
+                if use_esc_join {
+                    let joined = state.esc_join.push_with_replies(k, at);
+                    for reply in joined.reply_bytes {
+                        super::term::probe::apply_inband_reply_bytes(app, guard, &reply);
+                    }
+                    for k in joined.keys {
+                        app.handle_key_at(k, at);
+                    }
+                } else {
                     app.handle_key_at(k, at);
                 }
             }
@@ -479,7 +495,31 @@ pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
         AppMsg::ClipboardPasteReady { sequence, target, report_error, result } => {
             app.handle_clipboard_paste_ready(sequence, target, report_error, result);
         }
+        AppMsg::CommandOutcome(sent_gen, outcome) => app.handle_command_outcome(sent_gen, outcome),
     }
+}
+
+/// Finalize all remaining live blocks (flushing held streaming Markdown tails) and collect final scrollback lines.
+fn finalize_shutdown_scrollback(app: &mut App) -> Vec<Line> {
+    for b in &mut app.blocks {
+        App::finish_block(b);
+    }
+    app.working = None;
+    let theme = app.theme();
+    let w = app.width;
+    let mut commit: Vec<Line> =
+        mare_tui::capture::take_all().iter().map(|t| mare_shared::ansi::sgr_line(t, theme.fg("dim"))).collect();
+    commit.extend(app.drain_held());
+    while app.committed < app.blocks.len() {
+        let idx = app.committed;
+        let partial = app.blocks[idx].partial;
+        if partial == 0 && (app.committed > 0 || !commit.is_empty()) {
+            commit.push(Line::empty());
+        }
+        commit.extend(app.blocks[idx].render(w, &theme, 0, false, app.show_reasoning, None).into_iter().skip(partial));
+        app.committed += 1;
+    }
+    commit
 }
 
 async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
@@ -488,30 +528,9 @@ async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
         app.close_transcript();
     }
     // final: commit everything still live so the scrollback is complete
-    for b in &mut app.blocks {
-        b.finished = true;
-    }
-    app.working = None;
+    let commit = finalize_shutdown_scrollback(app);
     app.renderer.erase();
-    {
-        let theme = app.theme();
-        let w = app.width;
-        let mut commit: Vec<Line> =
-            mare_tui::capture::take_all().iter().map(|t| mare_shared::ansi::sgr_line(t, theme.fg("dim"))).collect();
-        commit.extend(app.drain_held());
-        while app.committed < app.blocks.len() {
-            if app.committed > 0 {
-                commit.push(Line::empty());
-            }
-            let idx = app.committed;
-            let partial = app.blocks[idx].partial;
-            commit.extend(
-                app.blocks[idx].render(w, &theme, 0, false, app.show_reasoning, None).into_iter().skip(partial),
-            );
-            app.committed += 1;
-        }
-        app.renderer.draw(&commit, &[], None);
-    }
+    app.renderer.draw(&commit, &[], None);
     let _ = host.abort().await;
     let hint = resume_hint(host).await;
     drop(guard);
@@ -680,6 +699,8 @@ pub(crate) async fn step_loop(
     let esc_at = if editor_open { None } else { state.esc_join.deadline() };
     let hold_at = image_hold_select_deadline(editor_open, state.dirty, app.image_hold_deadline());
     let delayed_prompt_at = if editor_open { None } else { app.delayed_prompt_deadline(now) };
+    let theme_osc11_at = if editor_open { None } else { app.theme_osc11_due };
+    let win_appearance_at = if editor_open { None } else { app.win_appearance_due };
     tokio::select! {
         // Suspend takes priority; otherwise typing must not wait behind streaming output.
         biased;
@@ -770,9 +791,13 @@ pub(crate) async fn step_loop(
             state.sched.activity(now);
             state.gc_done = false;
             let had_modal = app.modal.is_some();
+            let batch_started = std::time::Instant::now();
+            let mut handled = 1usize;
             app.handle_cmd(cmd);
-            while let Ok(c) = ui_rx.try_recv() {
+            while handled < UI_CMD_BATCH_MAX && batch_started.elapsed() < UI_CMD_BATCH_BUDGET {
+                let Ok(c) = ui_rx.try_recv() else { break };
                 app.handle_cmd(c);
+                handled += 1;
             }
             if !had_modal && app.modal.is_some() {
                 state.urgent = true;
@@ -780,16 +805,23 @@ pub(crate) async fn step_loop(
             state.dirty = true;
         }
         Some(msg) = app_rx.recv() => {
+            // Drain any UI commands emitted by a slash command before checking `ui_feedback_gen`.
+            while let Ok(c) = ui_rx.try_recv() {
+                app.handle_cmd(c);
+            }
             handle_app_msg(app, msg);
             state.dirty = true;
         }
         // Coalesce all active event-loop deadlines (resize reflow, delayed approval modal,
-        // lone ESC disambiguation, animation tick, and image-placeholder hold) onto one timer.
+        // lone ESC disambiguation, DEC 2031 theme-refresh coalesce, Windows appearance poll,
+        // animation tick, and image-placeholder hold) onto one timer.
         _ = tokio::time::sleep_until(
             [
                 reflow_pending.then_some(reflow_at),
                 delayed_prompt_at,
                 esc_at,
+                theme_osc11_at,
+                win_appearance_at,
                 animating.then_some(anim_at),
                 hold_at,
             ]
@@ -798,14 +830,15 @@ pub(crate) async fn step_loop(
             .min()
             .unwrap_or(now)
             .into(),
-        ), if reflow_pending || delayed_prompt_at.is_some() || esc_at.is_some() || animating || hold_at.is_some() => {
+        ), if reflow_pending || delayed_prompt_at.is_some() || esc_at.is_some() || theme_osc11_at.is_some() || win_appearance_at.is_some() || animating || hold_at.is_some() => {
             let now = loop_now();
             if reflow_pending && now >= reflow_at {
                 match app.reflow.take_due(now, app.width) {
                     Some(mare_tui::reflow::Due::Rebuild) => app.rebuild_history_from_reflow(),
-                    Some(mare_tui::reflow::Due::Repaint) => app.renderer.erase(),
+                    Some(mare_tui::reflow::Due::Repaint) => app.renderer.stage_erase(),
                     None => {}
                 }
+                state.urgent = true;
                 state.dirty = true;
             }
             if delayed_prompt_at.is_some_and(|at| now >= at) && app.maybe_show_delayed_prompts(now) {
@@ -818,6 +851,13 @@ pub(crate) async fn step_loop(
                 }
                 state.urgent = true;
                 state.dirty = true;
+            }
+            if theme_osc11_at.is_some_and(|at| now >= at) {
+                app.theme_osc11_due = None;
+                super::term::probe::refresh_background_inband(app, false);
+            }
+            if win_appearance_at.is_some_and(|at| now >= at) {
+                super::term::probe::poll_windows_appearance(app, now);
             }
             if animating && now >= anim_at {
                 let lateness = now.saturating_duration_since(anim_at);
@@ -961,7 +1001,11 @@ pub async fn run(
     drop(state.askpass);
     drop(state.events.take());
     shutdown(&mut app, &host, guard).await;
-    Ok(0)
+    Ok(resolve_shutdown_code(state.shutdown_code))
+}
+
+fn resolve_shutdown_code(shutdown_code: Option<i32>) -> i32 {
+    shutdown_code.unwrap_or(0)
 }
 
 /// The resume line printed on exit: only for a session that is on disk — nothing for
@@ -1005,6 +1049,14 @@ mod tests {
         assert_eq!(image_hold_select_deadline(false, false, None), None);
     }
 
+    #[test]
+    fn resolve_shutdown_code_preserves_nonzero_and_graceful_zero_exits() {
+        assert_eq!(resolve_shutdown_code(Some(130)), 130);
+        assert_eq!(resolve_shutdown_code(Some(1)), 1);
+        assert_eq!(resolve_shutdown_code(Some(0)), 0);
+        assert_eq!(resolve_shutdown_code(None), 0);
+    }
+
     #[tokio::test]
     async fn finish_boot_exit_runs_host_shutdown_when_host_is_present() {
         let local = tokio::task::LocalSet::new();
@@ -1026,13 +1078,11 @@ mod tests {
                 let host = Host::with_ui(opts, ui).await.unwrap();
                 let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let ran_cb = ran.clone();
-                let cb = host
-                    .lua()
-                    .create_function(move |_, ()| {
-                        ran_cb.store(true, std::sync::atomic::Ordering::SeqCst);
-                        Ok(())
-                    })
-                    .unwrap();
+                let cb = mare_shared::lua::reg::test_sync_fn(host.lua(), move |_, ()| {
+                    ran_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap();
                 let mare = host.lua().globals().get::<mlua::Table>("mare").unwrap();
                 let on = mare.get::<mlua::Function>("on").unwrap();
                 on.call::<mlua::Value>(("app/shutdown", cb)).unwrap();
@@ -1044,6 +1094,222 @@ mod tests {
                     ran.load(std::sync::atomic::Ordering::SeqCst),
                     "finish_boot_exit must emit app/shutdown via host.shutdown()"
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn step_loop_bounds_ui_cmd_drain_preserving_fifo_and_key_responsiveness() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let _lock = mare_tui::out::test_lock();
+                let _ = mare_tui::out::capture(true);
+                let dir = tempfile::tempdir().unwrap();
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: serde_json::json!({ "plugins": { "onboarding": { "plugins": false } } }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(ui_tx.clone());
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, mut app_rx) = mpsc::unbounded_channel();
+                let mut app = Box::new(App::new(host.clone(), ui.clone(), app_tx, 80, 24));
+                app.renderer.anchor(0);
+                app.burst_enabled = false;
+
+                let (event_tx, event_rx) = mpsc::channel(16);
+                let mut state = LoopState::for_test(event_rx);
+                let terminate = std::future::pending::<()>();
+                tokio::pin!(terminate);
+                let mut interrupts = crate::signals::Interrupts::listen(false);
+                while let Ok(c) = ui_rx.try_recv() {
+                    app.handle_cmd(c);
+                }
+
+                const TEST_BLOCK_ID: u64 = 99_999;
+                ui_tx
+                    .send(UiCmd::BlockPush {
+                        id: TEST_BLOCK_ID,
+                        kind: "assistant".into(),
+                        patch: mare_shared::ui::BlockPatch {
+                            markdown: Some(String::new()),
+                            ..Default::default()
+                        },
+                    })
+                    .unwrap();
+                for idx in 0..200 {
+                    ui_tx
+                        .send(UiCmd::BlockUpdate {
+                            id: TEST_BLOCK_ID,
+                            patch: mare_shared::ui::BlockPatch {
+                                append: Some(format!("{idx:03},")),
+                                ..Default::default()
+                            },
+                        })
+                        .unwrap();
+                }
+
+                // Step 1: drain the first bounded slice from `ui_rx` (must yield well before 201 commands).
+                let done = step_loop(
+                    &mut app,
+                    None,
+                    &mut ui_rx,
+                    &mut app_rx,
+                    terminate.as_mut(),
+                    &mut interrupts,
+                    &mut state,
+                )
+                .await;
+                assert!(!done);
+                let first_slice_len = app
+                    .blocks
+                    .iter()
+                    .filter_map(|b| b.source())
+                    .find(|s| s.starts_with("000,"))
+                    .map_or(0, str::len);
+                assert!(
+                    first_slice_len > 0 && first_slice_len < 200 * 4,
+                    "step_loop must bound per-iteration ui_rx drain instead of draining all 201 commands (len={first_slice_len})"
+                );
+
+                // Inject a key event while remaining UiCmds are still queued; `biased;` must service input next.
+                event_tx
+                    .send(tty::TimedEvent {
+                        event: Event::Key(mare_tui::tty::KeyEvent::new(
+                            mare_tui::tty::KeyCode::Char('z'),
+                            mare_tui::tty::Modifiers::NONE,
+                        )),
+                        at: Instant::now(),
+                    })
+                    .await
+                    .unwrap();
+                let done = step_loop(
+                    &mut app,
+                    None,
+                    &mut ui_rx,
+                    &mut app_rx,
+                    terminate.as_mut(),
+                    &mut interrupts,
+                    &mut state,
+                )
+                .await;
+                assert!(!done);
+                assert_eq!(
+                    app.editor.cached_raw_text().as_str(),
+                    "z",
+                    "key event must be handled promptly ahead of queued UiCmd backlog"
+                );
+
+                // Drain remaining UI commands and verify exact FIFO ordering across slices.
+                while !ui_rx.is_empty() {
+                    let _ = step_loop(
+                        &mut app,
+                        None,
+                        &mut ui_rx,
+                        &mut app_rx,
+                        terminate.as_mut(),
+                        &mut interrupts,
+                        &mut state,
+                    )
+                    .await;
+                }
+                let expected: String = (0..200).map(|idx| format!("{idx:03},")).collect();
+                assert_eq!(
+                    app.blocks.iter().filter_map(|b| b.source()).find(|s| s.starts_with("000,")).unwrap(),
+                    expected,
+                    "all 200 updates must preserve exact FIFO order"
+                );
+                let _ = host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn shutdown_scrollback_flushes_held_partial_inline_backticks_and_table_rows() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let _lock = mare_tui::out::test_lock();
+                let _ = mare_tui::out::capture(true);
+                let dir = tempfile::tempdir().unwrap();
+                let opts = HostOptions {
+                    cwd: dir.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: serde_json::json!({ "plugins": { "onboarding": { "plugins": false } } }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({}),
+                    no_user_plugins: true,
+                };
+                let ui = UiShared::new();
+                let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(ui_tx);
+                let host = Host::with_ui(opts, ui.clone()).await.unwrap();
+                let (app_tx, _app_rx) = mpsc::unbounded_channel();
+                let mut app = Box::new(App::new(host.clone(), ui, app_tx, 80, 24));
+                app.renderer.anchor(0);
+                while let Ok(c) = ui_rx.try_recv() {
+                    app.handle_cmd(c);
+                }
+
+                app.handle_cmd(UiCmd::BlockPush {
+                    id: 1,
+                    kind: "assistant".into(),
+                    patch: mare_shared::ui::BlockPatch {
+                        markdown: Some("Visible prefix and `partial_inline".into()),
+                        ..Default::default()
+                    },
+                });
+                app.handle_cmd(UiCmd::BlockPush {
+                    id: 2,
+                    kind: "assistant".into(),
+                    patch: mare_shared::ui::BlockPatch {
+                        markdown: Some("| ColA | ColB |\n| --- | --- |\n| r1a | r1b |\n| r2a | partial_row".into()),
+                        ..Default::default()
+                    },
+                });
+
+                // Before shutdown, streaming blocks hold unclosed inline backticks and incomplete table rows.
+                let theme = app.theme();
+                let live_1: String = app.blocks[0]
+                    .render(80, &theme, 0, false, false, None)
+                    .iter()
+                    .map(Line::plain)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let live_2: String = app.blocks[1]
+                    .render(80, &theme, 0, false, false, None)
+                    .iter()
+                    .map(Line::plain)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(!live_1.contains("partial_inline"), "streaming render should hold unclosed backtick: {live_1}");
+                assert!(!live_2.contains("partial_row"), "streaming render should hold incomplete table row: {live_2}");
+
+                // Shutdown finalizes every block's Markdown renderer and flushes the held tails into scrollback.
+                let committed: String =
+                    finalize_shutdown_scrollback(&mut app).iter().map(Line::plain).collect::<Vec<_>>().join("\n");
+                assert!(
+                    committed.contains("partial_inline"),
+                    "shutdown scrollback must flush trailing partial inline backtick: {committed}"
+                );
+                assert!(
+                    committed.contains("partial_row"),
+                    "shutdown scrollback must flush trailing partial table row: {committed}"
+                );
+                assert!(app.blocks.iter().all(|b| b.finished && App::block_ended(b)));
+                assert_eq!(app.committed, app.blocks.len());
+
+                let _ = host.shutdown().await;
             })
             .await;
     }

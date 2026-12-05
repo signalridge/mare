@@ -10,7 +10,7 @@ pub fn nested_pending(lua: &mlua::Lua, close: mlua::Function) -> mlua::Function 
     globals.set("STARTED", false).unwrap();
     globals.set("CLOSED", false).unwrap();
     globals
-        .set("pending", lua.create_async_function(|_, ()| std::future::pending::<mlua::Result<()>>()).unwrap())
+        .set("pending", super::reg::test_async_fn(lua, |_, ()| std::future::pending::<mlua::Result<()>>()).unwrap())
         .unwrap();
     globals.set("closed", close).unwrap();
     let inner: mlua::Function = lua
@@ -26,7 +26,7 @@ pub fn nested_pending(lua: &mlua::Lua, close: mlua::Function) -> mlua::Function 
     globals
         .set(
             "nested",
-            lua.create_async_function(move |lua, ()| {
+            super::reg::test_async_fn(lua, move |lua, ()| {
                 let inner = inner.clone();
                 async move { super::call_async::<()>(&lua, &inner, ()).await }
             })

@@ -361,6 +361,7 @@ return {
 			},
 		},
 		errors = {
+			already_exists = { doc = "a file already exists at the requested path" },
 			already_loaded = { doc = "the target session is already loaded in the host" },
 			revision_conflict = { doc = "the session name revision did not match expected_revision" },
 			unknown_item = { doc = "no semantic item with that id in the requested session" },
@@ -376,6 +377,17 @@ return {
 					conflicts = { type = "array", items = string },
 					turn = string,
 				}, { "conflicts" }),
+			},
+			rejected = {
+				doc = "session transition was refused or failed after committing target state; `data.indeterminate == true` indicates target state may already have committed",
+				data = object({
+					transition_id = string,
+					mode = string,
+					source = open_object,
+					target = open_object,
+					phase = string,
+					indeterminate = boolean,
+				}, nil, true),
 			},
 		},
 		methods = {
@@ -408,6 +420,7 @@ return {
 				doc = "Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id).",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "peer",
 				params = object({
 					cwd = string,
@@ -422,6 +435,7 @@ return {
 				doc = "Load an existing session by session_id, unique prefix, name, or (for primary) path.",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "peer",
 				params = object({
 					session_id = string,
@@ -435,6 +449,7 @@ return {
 				doc = "Create a new session forked from an active or saved session (optionally before an item).",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "peer",
 				params = object({
 					session_id = string,
@@ -471,10 +486,19 @@ return {
 				doc = "Unload the active session runtime and release its lock without exiting the host.",
 				expose = "both",
 				provider = "host",
+				async = true,
 				access = "peer",
-				params = object({ session_id = string, expected_epoch = string }, { "session_id" }),
+				params = object({
+					session_id = string,
+					expected_epoch = string,
+					if_unused = boolean,
+				}, { "session_id" }),
 				order = { "session_id", "..." },
-				result = object({}),
+				result = object({
+					closed = boolean,
+					reason = { type = "string", enum = { "in_use" } },
+				}),
+				lua_result = '{closed?: boolean, reason?: "in_use", [string]: any}',
 			},
 			rewind = {
 				doc = "Move the active session leaf back before an item (optionally summarizing or restoring files).",
@@ -522,8 +546,7 @@ return {
 				}, { "kind" }),
 				lua = {
 					entry_id = "string",
-					session_id = "string",
-					session_epoch = "string",
+					owner = "mare.SessionOwner",
 				},
 				order = { "kind", "data", "..." },
 				result = object({ record_id = string, durable = boolean }, { "record_id", "durable" }),
@@ -543,8 +566,7 @@ return {
 					{ "kind" }
 				),
 				lua = {
-					session_id = "string",
-					session_epoch = "string",
+					owner = "mare.SessionOwner",
 					loaded_only = "boolean",
 				},
 				order = { "kind", "..." },
@@ -672,11 +694,11 @@ return {
 					message = { type = "object", additionalProperties = true },
 					entry_id = string,
 					durable = boolean,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 					skip_initial_model_quarantine = boolean,
 				}, { "message" }, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -690,7 +712,7 @@ return {
 				},
 			},
 			record_tool_state = {
-				doc = "Record one tool execution phase marker synchronously.",
+				doc = "Record one tool execution phase marker and return once acknowledged (returns `{ status = 'read_only', entry_id }` on read-only sessions when `state = 'prepared'` or `side_effect = 'read'`; suspends in yieldable tool contexts until the host writer completes; `durable = true` or `state = 'started'` fsyncs when persisting).",
 				expose = "lua",
 				lua_unchecked = true,
 				params = object({
@@ -701,11 +723,10 @@ return {
 					idempotent = boolean,
 					durable = boolean,
 					entry_id = string,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, { "tool_call_id", "name", "state" }, true),
-				lua = { cancel = "mare.Token?" },
+				lua = { owner = "mare.SessionOwner", cancel = "mare.Token?" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -727,10 +748,10 @@ return {
 					attempt = integer,
 					durable = boolean,
 					entry_id = string,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, { "request_id" }, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -752,10 +773,10 @@ return {
 					attempt = integer,
 					durable = boolean,
 					entry_id = string,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, { "request_id" }, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -777,10 +798,10 @@ return {
 					attempt = integer,
 					durable = boolean,
 					entry_id = string,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, { "request_id" }, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -800,10 +821,10 @@ return {
 				params = object({
 					run_id = string,
 					durable = boolean,
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					skip_quarantine = boolean,
 				}, nil, true),
+				lua = { owner = "mare.SessionOwner" },
 				order = { "..." },
 				result = {
 					oneOf = {
@@ -930,6 +951,14 @@ return {
 				order = { "spec" },
 				result = object({}),
 			},
+			identity = {
+				doc = "Return an opaque ownership token for the currently active session and epoch.",
+				poisoned = "allow",
+				params = object({}),
+				order = {},
+				result = string,
+				lua_result = "mare.SessionOwner",
+			},
 			info = {
 				doc = "Return live session identity, path, leaf entry id, message count, and status flags.",
 				poisoned = "allow",
@@ -970,7 +999,7 @@ return {
 				result = boolean,
 			},
 			child = {
-				doc = "Open a sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller.",
+				doc = "Create a new sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller; fails if a transcript already exists at the target path.",
 				lua_unchecked = true,
 				params = object({
 					run_id = string,
@@ -980,6 +1009,7 @@ return {
 				}, { "run_id" }, true),
 				order = { "..." },
 				result = object({ path = string, session_id = string }, { "path", "session_id" }, true),
+				errors = { "already_exists" },
 				lua_result = "{path: string, session_id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}",
 			},
 			children = {
@@ -1087,12 +1117,12 @@ return {
 				lua_unchecked = true,
 				params = object({
 					batch = { type = "object", additionalProperties = true },
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					turn_id = string,
 				}, { "batch" }, true),
 				lua = {
 					batch = "{version: 1, messages: table[], inbox: {steer: table[], follow_up: table[]}}",
+					owner = "mare.SessionOwner",
 					cancel = "mare.Token?",
 				},
 				order = { "batch", "..." },
@@ -1109,7 +1139,7 @@ return {
 				}, { "summary", "tokens_before" }),
 				lua = {
 					first_kept_msg = "mare.Message?",
-					extra = "{method?: string, range?: mare.Message[], tokens_after?: integer, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}?",
+					extra = '{method?: string, range?: mare.Message[], tokens_after?: integer, token_basis?: "context_estimated"|"context_measured_before"|string, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}?',
 				},
 				order = { "summary", "first_kept_msg", "tokens_before", "details", "extra" },
 				result = {
@@ -1138,23 +1168,23 @@ return {
 				lua_result = { "mare.Message[]|nil", "string?" },
 			},
 			transition = {
-				doc = "Orchestrate a clean-context (`new`) or `workspace` session transition.",
+				doc = "Orchestrate a clean-context (`new`) session transition.",
 				lua_unchecked = true,
 				params = object({
 					spec = { type = "object", additionalProperties = true },
-					session_id = string,
-					session_epoch = string,
+					owner = string,
 					defer = boolean,
-				}, { "spec", "session_id", "session_epoch" }, true),
+				}, { "spec", "owner" }, true),
 				lua = {
 					spec = "mare.SessionTransitionSpec",
+					owner = "mare.SessionOwner",
 					cancel = "mare.Token?",
 				},
 				order = { "spec", "..." },
 				result = object({
 					status = {
 						type = "string",
-						enum = { "applied", "deferred", "queued", "indeterminate", "stale", "rejected" },
+						enum = { "applied", "deferred", "queued" },
 					},
 					transition_id = string,
 					mode = string,
@@ -1162,9 +1192,9 @@ return {
 					target = { type = "object", additionalProperties = true },
 					initial_status = { type = "string", enum = { "settled" } },
 					turn_id = string,
-					error = string,
 				}, { "status" }, true),
-				lua_result = '{status: "applied"|"deferred"|"queued"|"indeterminate"|"stale"|"rejected", transition_id?: string, mode?: string, source?: mare.SessionTransitionSource, target?: mare.SessionTransitionSource, initial_status?: "settled", turn_id?: string, error?: string}',
+				lua_result = '{status: "applied"|"deferred"|"queued", transition_id?: string, mode?: string, source?: mare.SessionTransitionSource, target?: mare.SessionTransitionSource, initial_status?: "settled", turn_id?: string}',
+				errors = { "rejected" },
 			},
 			live_snapshot = {
 				doc = "Return a detached live snapshot of the active session for step-bounded history queries, or nil.",
@@ -1248,11 +1278,11 @@ return {
 					}, { "version", "step_id", "turn_id", "step", "states" }, true),
 					messages = { type = "array", items = { type = "object", additionalProperties = true } },
 					persist = boolean,
-					session_id = string,
-					session_epoch = string,
-				}, { "record", "messages", "persist", "session_id", "session_epoch" }, true),
+					owner = string,
+				}, { "record", "messages", "persist", "owner" }, true),
 				lua = {
 					messages = "mare.Message[]",
+					owner = "mare.SessionOwner",
 					cancel = "mare.Token",
 				},
 				order = { "record", "messages", "..." },

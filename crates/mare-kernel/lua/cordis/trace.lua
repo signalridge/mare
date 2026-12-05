@@ -20,12 +20,12 @@ local setmetatable = setmetatable
 
 local WEAK_KEYS = { __mode = "k" }
 
-local Symbol = symbols._Symbol
+local isSymbol = symbols.isSymbol
 local NULL = symbols.null
 
 local function isObject(value)
   local t = type(value)
-  return (t == "table" and getmetatable(value) ~= Symbol and value ~= NULL) or t == "function"
+  return (t == "table" and not isSymbol(value) and not rawequal(value, NULL)) or t == "function"
 end
 M.isObject = isObject
 
@@ -119,7 +119,7 @@ local WITH_PROP_HANDLER = {
   end,
   set = function(box, t, prop, value, receiver)
     if box[2] ~= nil and prop == box[1] and prop ~= "constructor" then
-      return defineOwn(receiver, prop, value)
+      return false
     end
     return set(t, prop, value, receiver)
   end,
@@ -311,9 +311,15 @@ local function tcShadowOf(tc, target, receiver)
 end
 
 local function tcAssociated(tc, prop)
-  local assocPrefix = tc.assocPrefix
-  if not assocPrefix then
+  local assoc = tc.tracker.associate
+  if not assoc then
+    tc.assocRaw, tc.assocPrefix, tc.lastProp, tc.lastKey = nil, false, nil, nil
     return false
+  end
+  if assoc ~= tc.assocRaw then
+    tc.assocRaw = assoc
+    tc.assocPrefix = assoc .. "."
+    tc.lastProp, tc.lastKey = nil, nil
   end
   local assocProps = tc.assocProps
   if not assocProps then
@@ -321,9 +327,20 @@ local function tcAssociated(tc, prop)
     tc.assocProps = assocProps
   end
   if prop ~= tc.lastProp then
-    tc.lastProp, tc.lastKey = prop, assocPrefix .. prop
+    tc.lastProp, tc.lastKey = prop, tc.assocPrefix .. prop
   end
   return assocProps[tc.lastKey] ~= nil
+end
+
+local function tcSyncTrackerMeta(tc, tracker)
+  if tracker.property ~= tc.trackerProp or tracker.noShadow ~= tc.trackerNoShadow then
+    tc.trackerProp = tracker.property
+    tc.trackerNoShadow = tracker.noShadow
+    tc.selfMethods = nil
+    tc.methods = nil
+    tc.selfShadow = nil
+    tc.shadows = nil
+  end
 end
 
 local function tcSiteOf(tc, target)
@@ -366,14 +383,15 @@ end
 
 local TRACEABLE_HANDLER = {
   get = function(tc, target, prop, receiver)
+    local tracker = tc.tracker
+    tcSyncTrackerMeta(tc, tracker)
     if type(prop) == "string" then
-      local tracker = tc.tracker
       if prop == tracker.property then
         return tc.useSite
       end
       -- `ctx` rather than `useSite`, so that `ctx.foo.bar` and `ctx['foo.bar']`
       -- are governed by the same def site
-      if tc.assocPrefix and tcAssociated(tc, prop) then
+      if tracker.associate and tcAssociated(tc, prop) then
         local ctx = tc.ctx
         return get(ctx, tc.lastKey, withProp(ctx, S.receiver, receiver))
       end
@@ -502,12 +520,12 @@ local TRACEABLE_HANDLER = {
         if innerTracker == nil then
           innerTracker = classLookup(mt, TRACKER, innerValue)
         end
-      elseif mt ~= Symbol and innerValue ~= NULL then
+      elseif not isSymbol(innerValue) and not rawequal(innerValue, NULL) then
         innerTracker = get(innerValue, TRACKER, innerValue)
       end
       if innerTracker then
         return M.createTraceable(tc.useSite, innerValue, innerTracker)
-      elseif not tracker.noShadow and proto.callable(innerValue) and mt ~= Symbol then
+      elseif not tracker.noShadow and proto.callable(innerValue) and not isSymbol(innerValue) then
         if isData and type(receiver) == "table" then
           return tcShadowMethod(tc, target, receiver, prop, innerValue)
         end
@@ -523,25 +541,27 @@ local TRACEABLE_HANDLER = {
     if prop == CALLER then
       return tc.defSite
     end
-    if prop == tc.tracker.property then
+    if prop == tracker.property then
       return tc.useSite
     end
     return get(target, prop, receiver)
   end,
   set = function(tc, target, prop, v, receiver)
+    local tracker = tc.tracker
+    tcSyncTrackerMeta(tc, tracker)
     if prop == ORIGINAL then
       return false
     end
     if prop == CALLER then
       return false
     end
-    if prop == tc.tracker.property then
+    if prop == tracker.property then
       return false
     end
     if symbols.isSymbol(prop) or type(prop) ~= "string" then
       return set(target, prop, v, receiver)
     end
-    if tc.assocPrefix and tcAssociated(tc, prop) then
+    if tracker.associate and tcAssociated(tc, prop) then
       local ctx = tc.ctx
       return set(ctx, tc.lastKey, v, withProp(ctx, S.receiver, receiver))
     end
@@ -549,8 +569,10 @@ local TRACEABLE_HANDLER = {
     return set(target, prop, v, shadow)
   end,
   apply = function(tc, target, _, ...)
+    local tracker = tc.tracker
+    tcSyncTrackerMeta(tc, tracker)
     local proxy = tc.proxy
-    local receiver = tc.tracker.noShadow and proxy or tcShadowOf(tc, target, proxy)
+    local receiver = tracker.noShadow and proxy or tcShadowOf(tc, target, proxy)
     return applyTraceable(receiver, target, ...)
   end,
 }
@@ -565,12 +587,17 @@ function buildTraceable(ctx, value, tracker)
     defSite = defSite,
     useSite = useSite,
     tracker = tracker,
+    trackerProp = tracker.property,
+    trackerNoShadow = tracker.noShadow,
+    assocRaw = assoc,
     assocPrefix = assoc and (assoc .. ".") or false,
   }
   local proxy = proxyWithContext(value, TRACEABLE_HANDLER, tc)
   tc.proxy = proxy
   return proxy
 end
+
+M._TRACEABLE_HANDLER = TRACEABLE_HANDLER
 
 -- composeError / buildOuterStack (`:236-298`): best-effort long tracebacks
 
@@ -632,7 +659,7 @@ function M.composeError(callback, getOuterStack)
       if type(reason) == "table" then
         annotate(reason, getOuterStack)
       end
-      error(reason, 0)
+      return future.Future.reject(result._host, reason)
     end)
   end
   return result

@@ -661,8 +661,8 @@ fn contract_events_luals_components_and_live_events_list() {
     };
     let a = render("alpha");
     let b = render("beta");
-    assert!(a.contains("---@class mare.EventEnvelope"));
-    assert!(a.contains("---@class mare.event.demo__pinged"));
+    assert!(a.contains("---@class (exact) mare.EventEnvelope"));
+    assert!(a.contains("---@class (exact) mare.event.demo__pinged"));
     assert!(a.contains("function Ctx:on(name, listener, options) end"));
     assert_ne!(a, b, "changing contract event payload must change generated LuaLS");
 

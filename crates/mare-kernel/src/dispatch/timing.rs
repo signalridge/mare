@@ -58,7 +58,9 @@ pub(crate) fn slow_callback_with_thresholds(
 
 fn duration_ms_opt(cfg: &serde_json::Value, key: &str, default: std::time::Duration) -> std::time::Duration {
     match cfg.get(key).and_then(|v| v.as_f64()) {
-        Some(ms) if ms.is_finite() && ms >= 0.0 => std::time::Duration::from_secs_f64(ms / 1000.0),
+        Some(ms) if ms.is_finite() && ms >= 0.0 => {
+            std::time::Duration::try_from_secs_f64(ms / 1000.0).unwrap_or(default)
+        }
         _ => default,
     }
 }
@@ -259,5 +261,19 @@ mod timing_tests {
                 std::time::Duration::from_millis(50),
             );
         });
+    }
+
+    #[test]
+    fn huge_finite_slow_callback_ms_does_not_panic() {
+        let lua = mlua::Lua::new();
+        let k = crate::Kernel::new(
+            lua,
+            serde_json::json!({
+                "slow_callback_ms": 1e30,
+                "slow_callback_record_ms": f64::MAX
+            }),
+        )
+        .unwrap();
+        assert_eq!(k.callback_thresholds(), (SLOW_CALLBACK, PROFILE_SLOW_CALLBACK));
     }
 }

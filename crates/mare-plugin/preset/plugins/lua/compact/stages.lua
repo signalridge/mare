@@ -1,7 +1,7 @@
--- compaction stages and the run loop, for the `compact` service registered by
--- plugins/compact.lua (the entry layer); loaded on the first compaction or summary request
--- . `D` carries the plugin state and the measuring helpers it uses (shared with
--- the entry, never copies); `D.S` holds the mutable state (busy, token, versions).
+-- Compaction stages and the run loop for the `compact` service registered by
+-- plugins/compact.lua (the entry layer), loaded on the first compaction or summary request.
+-- `D` carries the plugin state and the measuring helpers it uses (shared with the entry,
+-- never copied); `D.S` holds the mutable state (busy, token, versions).
 
 return function(D)
 	local ctx = D.ctx
@@ -11,6 +11,12 @@ return function(D)
 	local msg_tokens = D.msg_tokens
 	local estimate = D.estimate
 	local measure = D.measure
+	---@type fun(msgs?: mare.Message[]|nil, opts?: { include_estimate?: boolean, cached_overhead?: boolean }): number, boolean, number?
+	local measure_with_basis = D.measure_with_basis
+		or function(msgs, _opts)
+			local est = measure(msgs)
+			return est, false, est
+		end
 	local changed = D.changed
 	local budgets = D.budgets
 	local threshold = D.threshold
@@ -190,7 +196,7 @@ return function(D)
 		if not limit then
 			return nil, cerr
 		end
-		local before = measure()
+		local before, before_measured, est_before = measure_with_basis(nil, { include_estimate = true })
 		local compact_id = mare.crypto.random_hex(8)
 		local item_turn_id = S.active_turn_id
 		local handled = ctx.bus:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
@@ -212,12 +218,18 @@ return function(D)
 		local st = {
 			reason = reason,
 			instructions = instructions,
-			over = before > limit,
+			over = math.max(before, est_before) > limit,
 			force_prune = reason == "overflow",
+			before_measured = before_measured,
+			initial_before = before,
 		}
+		if S.prepared then
+			S.prepared.length_suppressed = nil
+			S.prepared.keep_length_cap = nil
+		end
 		local version_before = S.version
 		local local_before = estimate(messages())
-		local did, summarized, errs, skips = false, false, {}, {}
+		local did, summarized, errs, skips, other_errs = false, false, {}, {}, 0
 		local NO_OP_REASONS = {
 			["no old tool output to prune"] = true,
 			["pruning would save too little"] = true,
@@ -227,6 +239,7 @@ return function(D)
 			["nothing to compact"] = true,
 			["model switches require a text summary"] = true,
 			["unsupported"] = true,
+			["summary skipped: input and cap unchanged"] = true,
 		}
 		local ok, perr = pcall(function()
 			if my_token:is_cancelled() then
@@ -263,6 +276,9 @@ return function(D)
 							skips[#skips + 1] = note
 						else
 							errs[#errs + 1] = note
+							if not (name == "local" and st.length_suppressed) then
+								other_errs = other_errs + 1
+							end
 						end
 					end
 					if my_token:is_cancelled() then
@@ -295,13 +311,15 @@ return function(D)
 				error(perr, 0)
 			end
 			errs[#errs + 1] = tostring(perr)
+			other_errs = other_errs + 1
 		end
-		local after = measure()
+		local after, after_measured, est_after = measure_with_basis(nil, { include_estimate = true })
+		local budget_after = math.max(after, est_after or after)
 		local local_after = estimate(messages())
 		local progressed = (did or S.version > version_before) and local_after < local_before
 		local success
 		if reason == "model_switch" then
-			success = not cancelled and ok and after < limit
+			success = not cancelled and ok and budget_after < limit
 			if success and not summarized then
 				if not unchanged() then
 					success = false
@@ -340,7 +358,7 @@ return function(D)
 			end
 		elseif reason == "auto" then
 			-- below the threshold, or a summary was written (what's left is the kept tail)
-			success = after <= limit or summarized
+			success = budget_after <= limit or summarized
 		elseif reason == "overflow" then
 			-- overflow retries when a summary succeeded or persisted projections shrank the context;
 			-- without progress (or on cancel / stop) it must not loop; a stage that raised is a
@@ -363,16 +381,16 @@ return function(D)
 					summary = summary + msg_tokens(m)
 				end
 			end
-			local kept = math.max(0, after - oh - summary)
+			local kept = math.max(0, budget_after - oh - summary)
 			local attempts = st.local_candidates or 0
 			local text = (
 				"compaction can't get the context below the compaction threshold: after %d attempts "
 				.. "it is still %d tokens (threshold %d, window %d; system prompt and tools %d, summary %d, "
 				.. "kept messages %d) — start a new session (/new), switch to a model with a larger context "
 				.. "window, or lower compact.keep_recent_tokens / recent_user_tokens (or raise the threshold)"
-			):format(attempts, after, limit, model.context_window, oh, summary, kept)
+			):format(attempts, budget_after, limit, model.context_window, oh, summary, kept)
 			stalled_info = {
-				tokens = after,
+				tokens = budget_after,
 				threshold = limit,
 				window = model.context_window,
 				compactions = attempts,
@@ -389,7 +407,9 @@ return function(D)
 			or (cancelled and "cancelled")
 			or (success and "completed")
 			or "failed"
-		local ev_err = require("mare_lib").structured_error(err, (cancelled and "cancelled") or "compact.not_compacted")
+		local ev_err = not success
+				and require("mare_lib").structured_error(err, (cancelled and "cancelled") or "compact.not_compacted")
+			or nil
 		local completed_payload = {
 			compact_id = compact_id,
 			reason = reason,
@@ -398,6 +418,8 @@ return function(D)
 			summary = st.summary,
 			tokens_before = before,
 			tokens_after = after,
+			tokens_before_measured = before_measured,
+			tokens_after_measured = after_measured,
 			pruned_count = st.pruned_count,
 			offloaded_count = st.offloaded,
 			split = st.split,
@@ -411,6 +433,14 @@ return function(D)
 				completed_payload[k] = v
 			end
 		end
+		local local_suppressed_only = (st.length_suppressed == true)
+			and not success
+			and not cancelled
+			and other_errs == 0
+		if S.prepared then
+			S.prepared.length_suppressed = local_suppressed_only or nil
+			S.prepared.keep_length_cap = (st.length_suppressed == true and not success and not cancelled) or nil
+		end
 		ctx.bus:emit("compact/completed", completed_payload)
 		if item_turn_id then
 			local item_status = (cancelled and "cancelled") or (success and "completed") or "failed"
@@ -423,6 +453,8 @@ return function(D)
 					reason = reason,
 					tokens_before = before,
 					tokens_after = after,
+					tokens_before_measured = before_measured,
+					tokens_after_measured = after_measured,
 					pruned_count = st.pruned_count,
 					offloaded_count = st.offloaded,
 					changed = changed_any,
@@ -437,10 +469,22 @@ return function(D)
 			S.warned_near = false
 		end
 		if not success then
-			if #errs == 0 and not cancelled and not st.exhausted and not st.stop and reason ~= "model_switch" then
+			if
+				#errs == 0
+				and not cancelled
+				and not st.exhausted
+				and not st.stop
+				and not st.length_suppressed
+				and reason ~= "model_switch"
+			then
 				return { status = "nothing_to_compact", tokens_before = before, tokens_after = after }
 			end
-			return nil, err, cancelled and "cancelled" or nil
+			return nil,
+				err,
+				(cancelled and "cancelled")
+					or (local_suppressed_only and "length_suppressed")
+					or (st.length_capped and "length")
+					or nil
 		end
 		return {
 			status = (did or summarized or S.version > version_before) and "compacted" or "unchanged",

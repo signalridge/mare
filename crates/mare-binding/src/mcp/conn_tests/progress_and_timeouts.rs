@@ -146,12 +146,10 @@ async fn progress_overrun_fails_and_releases_receiver() {
     });
     checked_rx.await.unwrap();
     for n in 0..=PROGRESS_CAPACITY {
-        let _ = inner.progress.send(ProgressUpdate {
-            token: ProgressToken(rmcp::model::NumberOrString::Number(n as i64)),
-            progress: n as f64,
-            total: None,
-            message: None,
-        });
+        let _ = inner.progress.send(ProgressNotificationParam::new(
+            ProgressToken(rmcp::model::NumberOrString::Number(n as i64)),
+            n as f64,
+        ));
     }
     release_tx.send(()).unwrap();
     let mut line = String::new();
@@ -352,12 +350,7 @@ async fn post_response_progress_overrun_returns_error_instead_of_silent_drop() {
     // Overflow the broadcast queue while call_tool is waiting at the post-response barrier.
     let other_token = rmcp::model::ProgressToken(rmcp::model::NumberOrString::String("other".into()));
     for i in 0..=PROGRESS_CAPACITY {
-        let _ = inner.progress.send(ProgressUpdate {
-            token: other_token.clone(),
-            progress: i as f64,
-            total: None,
-            message: None,
-        });
+        let _ = inner.progress.send(ProgressNotificationParam::new(other_token.clone(), i as f64));
     }
 
     hold_tx.send(true).unwrap();

@@ -93,6 +93,8 @@ Options:
           Enable the host HTTP/WebSocket RPC listener
       --web-listen <ADDR>
           Bind address (`HOST:PORT`) for the host HTTP/WebSocket RPC listener (`--web`)
+      --no-web-ui
+          Disable automatic installation of `signalridge/mare-web` when starting `--web` / `--web-listen`
       --set <KEY=VALUE>
           Override config values: --set plugins.tools.edit_mode=replace
       --strict-config

@@ -2,16 +2,25 @@
 return function(ctx, args)
 	local theme = ctx:get("theme")
 	if not theme then
-		ui.notify("Theme service unavailable", "warning")
-		return
+		local msg = "Theme service unavailable"
+		ui.notify(msg, "warning")
+		return false, msg
 	end
 	if args ~= "" then
 		local ok, err = pcall(theme.select, theme, args, { save = true })
-		ui.notify(ok and ("Theme: " .. args) or tostring(err), ok and "info" or "warning")
-		return
+		if not ok then
+			local msg = type(err) == "table" and err.message or tostring(err)
+			ui.notify(msg, "warning")
+			return false, msg
+		end
+		local msg = "Theme: " .. args
+		ui.notify(msg, "info")
+		return msg
 	end
 	local before = theme:get()
-	local names, items = { "auto" }, { { label = "auto", detail = "follow the terminal background" } }
+	local names = { "auto" }
+	---@type mare.SelectItem[]
+	local items = { { label = "auto", detail = "follow the terminal background" } }
 	local selected = before.preference == "auto" and 1 or nil
 	for _, d in ipairs(theme:list().data) do
 		names[#names + 1] = d.name
@@ -19,6 +28,14 @@ return function(ctx, args)
 		if d.name == before.preference then
 			selected = #names
 		end
+	end
+	if (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected()) then
+		local active = before.active and (" (active: " .. tostring(before.active) .. ")") or ""
+		return ("Theme: %s%s\nAvailable: %s"):format(
+			tostring(before.preference or "auto"),
+			active,
+			table.concat(names, ", ")
+		)
 	end
 	local ok, i = pcall(ui.select, {
 		title = "Theme",
@@ -31,11 +48,19 @@ return function(ctx, args)
 	})
 	theme:cancel_preview()
 	if not ok then
-		ui.notify("Theme preview failed: " .. tostring(i), "warning")
-		return
+		local msg = "Theme preview failed: " .. tostring(i)
+		ui.notify(msg, "warning")
+		return false, msg
 	end
 	if i then
 		local saved, err = pcall(theme.select, theme, names[i], { save = true })
-		ui.notify(saved and ("Theme: " .. names[i]) or tostring(err), saved and "info" or "warning")
+		if not saved then
+			local msg = type(err) == "table" and err.message or tostring(err)
+			ui.notify(msg, "warning")
+			return false, msg
+		end
+		local msg = "Theme: " .. names[i]
+		ui.notify(msg, "info")
+		return msg
 	end
 end

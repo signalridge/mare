@@ -99,6 +99,11 @@ return {
 			type = "string",
 			desc = "Path of the shell; default $SHELL (bash/zsh) or bash; Windows: Git Bash.",
 		},
+		shell_login = {
+			type = "boolean",
+			default = true,
+			desc = "Start Unix bash/zsh shells as login shells (`-lc`/`-l`); set false for non-login shells (`-c`).",
+		},
 		-- Windows: also offer a `powershell` tool (pwsh, else Windows PowerShell). "replace" swaps it
 		-- in for the model-facing bash tool (`!cmd` keeps using bash)
 		powershell = {
@@ -280,6 +285,18 @@ return {
 				end
 			end
 		end)
+		-- Remove this process's retained bash spill files on clean shutdown (`/quit`).
+		ctx:on("app/shutdown", function()
+			local own = type(mare.g) == "table" and mare.g["tools.bash.own_spills"] or nil
+			if type(mare.g) == "table" then
+				mare.g["tools.bash.own_spills"] = nil
+			end
+			if type(own) == "table" and mare.proc and mare.proc.spill_remove then
+				for path in pairs(own) do
+					pcall(mare.proc.spill_remove, "bash", path)
+				end
+			end
+		end)
 		local ensure_bash_run, bash_run_proxy = lib.lazy_group(tools, { "cwd" }, function()
 			return require("tools.bash_run")(D)
 		end, {
@@ -337,6 +354,9 @@ return {
 		-- or going changes what the next request declares, which the agent caches per generation
 		ctx:on("query/changed", function()
 			tools.invalidate(tools, ctx)
+		end)
+		ctx:on("app/ready", function()
+			D.registry.validate_configured_tools()
 		end)
 
 		-- a mare.Service: methods receive the traced caller ctx

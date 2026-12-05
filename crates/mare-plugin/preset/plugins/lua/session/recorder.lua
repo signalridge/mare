@@ -29,7 +29,7 @@ return function(D)
 		local ok, err, _, _, err_code = add({ type = "name", name = name }, S.file ~= nil, false, nil, function()
 			S.name = name
 			S.name_revision = (S.name_revision or 0) + 1
-		end, { check_in_lock = check_in_lock })
+		end, { check_in_lock = check_in_lock, persist_if_open = true })
 		if not ok then
 			if err_code == "session.revision_conflict" then
 				return nil, tostring(err), err_code
@@ -61,16 +61,16 @@ return function(D)
 		opts = opts or {}
 		local ext_id
 		for key, value in pairs(opts) do
-			if key == "session_id" or key == "session_epoch" then
-				if type(value) ~= "string" then
-					lib.fail("invalid_arguments", "session identity must be strings")
+			if key == "owner" then
+				if type(value) ~= "string" or value == "" then
+					lib.fail("invalid_arguments", "session owner must be a non-empty string")
 				end
 			elseif key == "entry_id" then
 				ext_id = value
 			elseif (key ~= "persist" and key ~= "sync") or type(value) ~= "boolean" then
 				lib.fail(
 					"invalid_arguments",
-					"session.add_record options accept boolean persist/sync and string entry_id/session_id/session_epoch"
+					"session.add_record options accept boolean persist/sync, string entry_id, and owner token"
 				)
 			end
 		end
@@ -107,31 +107,40 @@ return function(D)
 				e.provenance = "session-host"
 			end
 			committed_entry = e
-			return add(e, persist, sync, valid)
+			return add(e, persist, sync, valid, nil, { persist_if_open = true })
 		end, owner)
 		if not ok then
 			lib.fail("persist_failed", tostring(err or "session record write failed"))
 		end
-		if not S.preview then
-			ctx.bus:emit("session/recorded", { entry = committed_entry })
-		end
+		ctx.bus:emit("session/recorded", { entry = committed_entry })
 		return { record_id = record_id, durable = sync }
 	end
 	--- Commit model-step state and already validated disclosure messages atomically.
 	function session.commit_step(_, _, record, messages, opts)
-		if type(opts) ~= "table" or not mare.task.is_token(opts.cancel) then
-			return nil, "step commit requires cancellation and session ownership"
+		if type(opts) ~= "table" then
+			return nil, "step commit options must be a table", "invalid_arguments"
+		end
+		if opts.session_id ~= nil or opts.session_epoch ~= nil then
+			return nil,
+				"obsolete session_id/session_epoch ownership option; pass owner = session:identity()",
+				"invalid_arguments"
+		end
+		if not mare.task.is_token(opts.cancel) then
+			return nil, "step commit requires cancellation and session ownership", "invalid_arguments"
 		end
 		for key in pairs(opts) do
-			if key ~= "cancel" and key ~= "session_id" and key ~= "session_epoch" and key ~= "persist" then
-				return nil, "unknown step commit option"
+			if key ~= "cancel" and key ~= "owner" and key ~= "persist" then
+				return nil, "unknown step commit option", "invalid_arguments"
 			end
 		end
-		if opts.session_id ~= S.id or opts.session_epoch ~= D.store.current_epoch() then
-			return nil, "stale step commit owner"
+		if type(opts.owner) ~= "string" or opts.owner == "" then
+			return nil, "step commit requires a non-empty owner token", "invalid_arguments"
+		end
+		if opts.owner ~= D.store.current_owner() then
+			return nil, "stale step commit owner", "stale_session"
 		end
 		if type(opts.persist) ~= "boolean" then
-			return nil, "step persist must be boolean"
+			return nil, "step persist must be boolean", "invalid_arguments"
 		end
 		if D.disabled and opts.persist then
 			return nil, "durable session disabled"
@@ -282,36 +291,41 @@ return function(D)
 		if branch ~= nil and branch ~= "current" and branch ~= "all" then
 			lib.fail("invalid_arguments", "branch must be `current` or `all`")
 		end
-		if opts.session_id ~= nil or opts.session_epoch ~= nil then
-			if
-				(opts.session_id ~= nil and type(opts.session_id) ~= "string")
-				or (opts.session_epoch ~= nil and type(opts.session_epoch) ~= "string")
-			then
-				lib.fail("invalid_arguments", "session identity must be strings")
-			end
-			D.store.check_owner(opts, true)
-		end
+		D.store.check_owner(opts, true)
 		local current = branch == "current"
 		local use_pre_tail = S.partial and (current or opts.loaded_only ~= true) and S.pre_tail_custom ~= nil
 		if (current or opts.loaded_only ~= true) and not use_pre_tail then
 			D.history.ensure_full()
 		end
-		local rows = mare.json.array({})
-		local function collect(entries)
-			for _, e in ipairs(entries) do
-				if e.type == "custom" and e.kind == kind then
-					if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
-						rows[#rows + 1] = e.data
+		local eff_branch = branch or "all"
+		local cache_key = table.concat({ "list_records", kind, eff_branch, use_pre_tail and "pt" or "full" }, "|")
+		local function build_records()
+			local rows = mare.json.array({})
+			local function collect(entries)
+				for _, e in ipairs(entries) do
+					if e.type == "custom" and e.kind == kind then
+						if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
+							rows[#rows + 1] = e.data
+						end
 					end
 				end
 			end
+			if use_pre_tail then
+				collect(current and (S.pre_tail_branch_custom or {}) or S.pre_tail_custom)
+			end
+			collect(current and D.history.events_for(S.leaf) or S.list)
+			return mare.projection.project(rows, { preserve_invalid = true })
 		end
-		if use_pre_tail then
-			collect(current and (S.pre_tail_branch_custom or {}) or S.pre_tail_custom)
+		if D.page_view then
+			return D.page_view(
+				"session.list_records",
+				opts,
+				{ kind = kind, branch = eff_branch },
+				cache_key,
+				build_records
+			)
 		end
-		collect(current and D.history.events_for(S.leaf) or S.list)
-		local projected = mare.projection.project(rows, { preserve_invalid = true })
-		return D.page("session.list_records", opts, projected, { kind = kind, branch = branch or "all" })
+		return D.page("session.list_records", opts, build_records(), { kind = kind, branch = eff_branch })
 	end
 	-- persist every agent message on the current branch
 	-- persistence barrier: the agent asks before acting on a message (model
@@ -346,14 +360,10 @@ return function(D)
 		if not S.initial_model_recorded then
 			local entry, recorded = initial_model_entry()
 			if entry then
-				local ok, err, qpath, qerr, err_code = add(
-					entry,
-					not readonly and S.file ~= nil,
-					nil,
-					nil,
-					nil,
-					ev.skip_initial_model_quarantine and { skip_quarantine = true } or nil
-				)
+				local ok, err, qpath, qerr, err_code = add(entry, not readonly and S.file ~= nil, nil, nil, nil, {
+					skip_quarantine = ev.skip_initial_model_quarantine and true or nil,
+					persist_if_open = not readonly,
+				})
 				if not ok then
 					D.store.fail_spi(err, qpath, qerr, false, qpath ~= nil, err_code)
 				end
@@ -371,8 +381,9 @@ return function(D)
 				entry_id = id,
 				parent_entry_id = S.leaf,
 				message = ev.message,
-				input_id = ev.message._input_id,
-				transition_id = ev.message._transition_id,
+				input_id = ev.message.input_id,
+				transition_id = ev.message.transition_id,
+				image_markers = ev.message.image_markers,
 				created_at_ms = lib.to_epoch_ms(mare.task.now()),
 			}
 			local persist_flag
@@ -428,13 +439,23 @@ return function(D)
 			if valid and not valid() then
 				return D.store.stale_result()
 			end
-			local added, aerr, qp, qe, acode = add({
-				type = "custom",
-				kind = kind,
-				entry_id = id,
-				data = data,
-				created_at_ms = lib.to_epoch_ms(mare.task.now()),
-			}, S.file ~= nil, ev.durable, valid, nil, ev.skip_quarantine and { skip_quarantine = true } or nil)
+			local added, aerr, qp, qe, acode = add(
+				{
+					type = "custom",
+					kind = kind,
+					entry_id = id,
+					data = data,
+					created_at_ms = lib.to_epoch_ms(mare.task.now()),
+				},
+				S.file ~= nil,
+				ev.durable,
+				valid,
+				nil,
+				{
+					skip_quarantine = ev.skip_quarantine and true or nil,
+					persist_if_open = true,
+				}
+			)
 			if not added and S.file then
 				return nil, aerr, qp, qe, acode
 			end
@@ -472,6 +493,7 @@ return function(D)
 	end
 	-- A successful run is a fork boundary only after its final leaf is durable.
 	function session.record_run_end(_, _, ev)
+		ev = ev == nil and {} or ev
 		if type(ev) ~= "table" then
 			lib.fail("invalid_arguments", "record_run_end requires an options table")
 		end
@@ -516,29 +538,36 @@ return function(D)
 	-- The canonical input transaction commits accepted messages and the remaining inbox in
 	-- one native batch, then publishes both together. Queue notifications are observations.
 	function session.commit(_, _, batch, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			return nil, "commit options must be a table", "invalid_arguments"
+		end
 		opts = opts or {}
 		batch = mare.json.decode(mare.json.encode(batch))
 		if type(batch) ~= "table" or batch.version ~= 1 or type(batch.messages) ~= "table" then
-			return nil, "invalid input commit"
+			return nil, "invalid input commit", "invalid_arguments"
 		end
 		if type(batch.inbox) == "table" then
 			-- Re-project the entire inbox so secrets registered after enqueue never leak into `session/commit-ready`.
 			batch.inbox = require("mare_lib").project_inbox(batch.inbox)
 		end
+		local owner, generation = S.id, S.generation
+		local ok_owner, owner_err, owner_code = D.store.check_owner(opts, false)
+		if not ok_owner then
+			if owner_code == "invalid_arguments" then
+				return nil, owner_err, "invalid_arguments", "pre_commit"
+			end
+			return nil, "input owner changed before commit", "stale_session", "pre_commit"
+		end
 		if S.readonly then
 			return nil, "cannot durably queue input in a read-only session"
-		end
-		local owner, generation, epoch = S.id, S.generation, D.store.current_epoch()
-		if (opts.session_id and opts.session_id ~= owner) or (opts.session_epoch and opts.session_epoch ~= epoch) then
-			return nil, "input owner changed before commit", "stale_session", "pre_commit"
 		end
 		local res, err, c3, c4, c5, c6 = D.store.run_host(function(active)
 			local operation
 			if batch.operation then
-				local op_err
-				operation, op_err = D.operations.prepare(batch.operation)
+				local op_err, op_code
+				operation, op_err, op_code = D.operations.prepare(batch.operation)
 				if not operation then
-					return nil, op_err
+					return nil, op_err, op_code
 				end
 			end
 			local vote = ctx.policy:decide(
@@ -566,7 +595,8 @@ return function(D)
 					entry_id = id,
 					parent_entry_id = next_leaf,
 					message = message,
-					input_id = message._input_id,
+					input_id = message.input_id,
+					image_markers = message.image_markers,
 					created_at_ms = now_ms,
 				}
 				next_leaf = id

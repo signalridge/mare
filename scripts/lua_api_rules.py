@@ -101,6 +101,189 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
 
     calls = parsed("require $ARG")
     direct = {(match["file"], match["range"]["byteOffset"]["start"]) for match in calls}
+    explicit_env_loads: set[tuple[str, int]] = set()
+    safe_load_env_requires: set[tuple[str, int]] = set()
+    safe_load_wrapper_spans: dict[str, list[tuple[int, int]]] = {}
+
+    table_spans_by_file: dict[str, set[tuple[int, int]]] = {}
+    for match in scanned("id: tbl\nlanguage: lua\nrule:\n  kind: table_constructor"):
+        offset = match["range"]["byteOffset"]
+        table_spans_by_file.setdefault(match["file"], set()).add(
+            (offset["start"], offset["end"])
+        )
+
+    def enclosing_table(rel: str, start: int, end: int) -> tuple[int, int] | None:
+        candidates = [
+            span for span in table_spans_by_file.get(rel, ()) if span[0] <= start and end <= span[1]
+        ]
+        return min(candidates, key=lambda span: span[1] - span[0]) if candidates else None
+
+    load_env_vars_by_file: dict[str, dict[str, list[tuple[int, int, int]]]] = {}
+    inline_load_env_spans: dict[str, list[tuple[int, int, int]]] = {}
+    for match in parsed("load($CHUNK, $CHUNKNAME, $MODE, $ENV)"):
+        rel = match["file"]
+        load_start = match["range"]["byteOffset"]["start"]
+        mode_text = _unwrap_parens(match["metaVariables"]["single"].get("MODE", {}).get("text", ""))
+        if mode_text not in {'"t"', "'t'"}:
+            continue
+        env_var = match["metaVariables"]["single"].get("ENV", {})
+        env_text = _unwrap_parens(env_var.get("text", ""))
+        env_offset = env_var.get("range", {}).get("byteOffset")
+        if not env_text or env_offset is None:
+            continue
+        env_span = (env_offset["start"], env_offset["end"])
+        if env_text.startswith("{") and env_span in table_spans_by_file.get(rel, ()):
+            explicit_env_loads.add((rel, load_start))
+            inline_load_env_spans.setdefault(rel, []).append(
+                (env_span[0], env_span[1], load_start)
+            )
+        elif (
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_text)
+            and env_text not in {"nil", "true", "false"}
+        ):
+            load_env_vars_by_file.setdefault(rel, {}).setdefault(env_text, []).append(
+                (env_span[0], env_span[1], load_start)
+            )
+
+    req_field_matches = parsed("{ require = $VALUE }", "field")
+    validated_env_tables: dict[str, list[tuple[int, int]]] = {
+        rel: [(s, e) for s, e, _ in spans] for rel, spans in inline_load_env_spans.items()
+    }
+
+    for rel, var_uses in load_env_vars_by_file.items():
+        for var_name, load_arg_records in var_uses.items():
+            load_arg_spans = [(s, e) for s, e, _ in load_arg_records]
+            decls = [m for m in parsed(f"local {var_name} = $INIT") if m["file"] == rel]
+            if len(decls) != 1:
+                continue
+            decl = decls[0]
+            decl_start = decl["range"]["byteOffset"]["start"]
+            decl_end = decl["range"]["byteOffset"]["end"]
+            m_decl_name = re.search(rf"\blocal\s+({re.escape(var_name)})\b", decl["text"])
+            if not m_decl_name:
+                continue
+            decl_name_start = decl_start + m_decl_name.start(1)
+            enclosing = [
+                (b_start, b_end)
+                for b_start, b_end in blocks_by_file.get(rel, ())
+                if b_start <= decl_start and decl_end <= b_end
+            ]
+            scope_end = (
+                min(enclosing, key=lambda span: span[1] - span[0])[1]
+                if enclosing
+                else (workspace / rel).stat().st_size
+            )
+            if not all(decl_end <= us and ue <= scope_end for us, ue in load_arg_spans):
+                continue
+            # Ensure `var_name` is never indexed/passed/returned outside its decl and load(..., "t", env) calls.
+            all_refs = [
+                (m["range"]["byteOffset"]["start"], m["range"]["byteOffset"]["end"])
+                for m in parsed(var_name, "identifier")
+                if m["file"] == rel and decl_start <= m["range"]["byteOffset"]["start"] <= scope_end
+            ]
+            allowed_refs = set(load_arg_spans)
+            escaped = False
+            for rs, re_ in all_refs:
+                if rs == decl_name_start and re_ == decl_name_start + len(var_name):
+                    continue
+                if decl_start <= rs and re_ <= decl_end:
+                    escaped = True
+                    break
+                if (rs, re_) not in allowed_refs:
+                    escaped = True
+                    break
+            if escaped:
+                continue
+            init_node = decl["metaVariables"]["single"].get("INIT", {})
+            init_offset = init_node.get("range", {}).get("byteOffset")
+            if init_offset is None:
+                continue
+            init_span = (init_offset["start"], init_offset["end"])
+            if init_span not in table_spans_by_file.get(rel, ()):
+                continue
+            for _, _, load_start in load_arg_records:
+                explicit_env_loads.add((rel, load_start))
+            validated_env_tables.setdefault(rel, []).append(init_span)
+
+    # Only accept direct `require = ...` fields of validated sandbox `env` tables (never nested inside calls).
+    fn_wrapper_candidates: dict[str, dict[str, list[tuple[int, int]]]] = {}
+    for rel, env_tables in validated_env_tables.items():
+        env_set = set(env_tables)
+        for match in req_field_matches:
+            if match["file"] != rel:
+                continue
+            f_offset = match["range"]["byteOffset"]
+            if enclosing_table(rel, f_offset["start"], f_offset["end"]) not in env_set:
+                continue
+            val = match["metaVariables"]["single"].get("VALUE", {})
+            val_offset = val.get("range", {}).get("byteOffset")
+            val_text = val.get("text", "").strip()
+            if val_offset is None:
+                continue
+            if val_text == "require":
+                safe_load_env_requires.add((rel, val_offset["start"]))
+            elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", val_text):
+                fn_wrapper_candidates.setdefault(rel, {}).setdefault(val_text, []).append(
+                    (val_offset["start"], val_offset["end"])
+                )
+
+    # Allow a single local wrapper function whose sole reference in scope is `env.require`
+    # so sandboxed `load(..., "t", env)` tables can wrap `require` with a strict allowlist.
+    for rel, fn_uses in fn_wrapper_candidates.items():
+        for fn_name, allowed_fn_refs in fn_uses.items():
+            fn_decls = []
+            for pat in (
+                f"local function {fn_name}($$$ARGS) $$$BODY end",
+                f"local {fn_name} = function($$$ARGS) $$$BODY end",
+            ):
+                fn_decls.extend(m for m in parsed(pat) if m["file"] == rel)
+            if len(fn_decls) != 1:
+                continue
+            fn_decl = fn_decls[0]
+            fn_start = fn_decl["range"]["byteOffset"]["start"]
+            fn_end = fn_decl["range"]["byteOffset"]["end"]
+            m_fn_name = re.search(rf"\blocal\s+(?:function\s+)?({re.escape(fn_name)})\b", fn_decl["text"])
+            if not m_fn_name:
+                continue
+            fn_name_start = fn_start + m_fn_name.start(1)
+            enclosing = [
+                (b_start, b_end)
+                for b_start, b_end in blocks_by_file.get(rel, ())
+                if b_start <= fn_start and fn_end <= b_end
+            ]
+            scope_end = (
+                min(enclosing, key=lambda span: span[1] - span[0])[1]
+                if enclosing
+                else (workspace / rel).stat().st_size
+            )
+            if not all(fn_end <= us and ue <= scope_end for us, ue in allowed_fn_refs):
+                continue
+            all_refs = [
+                (m["range"]["byteOffset"]["start"], m["range"]["byteOffset"]["end"])
+                for m in parsed(fn_name, "identifier")
+                if m["file"] == rel and fn_start <= m["range"]["byteOffset"]["start"] <= scope_end
+            ]
+            allowed_set = set(allowed_fn_refs)
+            fn_escaped = False
+            for rs, re_ in all_refs:
+                if rs == fn_name_start and re_ == fn_name_start + len(fn_name):
+                    continue
+                if fn_start <= rs and re_ <= fn_end:
+                    # Disallow references inside fn body besides decl.
+                    fn_escaped = True
+                    break
+                if (rs, re_) not in allowed_set:
+                    fn_escaped = True
+                    break
+            if not fn_escaped:
+                safe_load_wrapper_spans.setdefault(rel, []).append((fn_start, fn_end))
+                for req_call in calls:
+                    if req_call["file"] != rel:
+                        continue
+                    req_call_start = req_call["range"]["byteOffset"]["start"]
+                    if fn_start <= req_call_start <= fn_end:
+                        # Mark the callee `require` identifier as an allowed direct call inside the wrapper.
+                        safe_load_env_requires.add((rel, req_call_start))
     errors: list[dict] = []
     reported_positions: set[tuple[str, int, int]] = set()
 
@@ -173,7 +356,7 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
             if (rel, byte_start) in fields:
                 continue
             if name == "require":
-                if (rel, byte_start) in direct:
+                if (rel, byte_start) in direct or (rel, byte_start) in safe_load_env_requires:
                     continue
                 add_error(
                     rel,
@@ -188,7 +371,7 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
                 )
             elif name in {"load", "loadstring"}:
                 if name == "load" and (
-                    owner == "lua-console"
+                    (rel, byte_start) in explicit_env_loads
                     or any(
                         s <= byte_start <= e for s, e in local_load_scopes.get(rel, ())
                     )
@@ -200,8 +383,6 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
                     "dynamic code loading via load/loadstring is forbidden",
                 )
             elif name in {"_G", "_ENV"}:
-                if owner == "lua-console" and name == "_ENV":
-                    continue
                 add_error(
                     rel,
                     match["range"]["start"],
@@ -215,10 +396,16 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
                 )
 
     for match in calls:
+        rel = match["file"]
+        call_start = match["range"]["byteOffset"]["start"]
         argument = _unwrap_parens(match["metaVariables"]["single"]["ARG"]["text"])
         literal = re.fullmatch(r"(['\"])([\w.-]+)\1", argument)
         long_literal = re.fullmatch(r"\[(=*)\[([\w.-]+)\]\1\]", argument)
         module = literal[2] if literal else long_literal[2] if long_literal else None
+        if module is None and any(
+            s <= call_start <= e for s, e in safe_load_wrapper_spans.get(rel, ())
+        ):
+            continue
         owned = module is not None and (
             module == owner or module.startswith(owner + ".")
         )
@@ -229,7 +416,7 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
         if module in public or (owned and exists):
             continue
         add_error(
-            match["file"],
+            rel,
             match["range"]["start"],
             f"undeclared import {module!r}" if module else "unresolved dynamic import",
         )
@@ -381,57 +568,7 @@ def preset_lua_string(text: str) -> str | None:
     return re.sub(r"\\(\d{1,3}|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|z\s*|\r?\n|.)", unescape, value)
 
 
-def read_git_baseline_text(root: Path, rel_path: Path, base_ref: str) -> str:
-    """Resolve `base_ref` in `root` and return `rel_path`'s content at that commit."""
-    rev = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--verify", f"{base_ref}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if rev.returncode != 0 or not rev.stdout.strip():
-        detail = rev.stderr.strip() or "not a valid commit"
-        raise ValueError(f"invalid --base git ref {base_ref!r}: {detail}")
-    base_sha = rev.stdout.strip()
-    posix_rel = rel_path.as_posix()
-    show = subprocess.run(
-        ["git", "-C", str(root), "show", f"{base_sha}:{posix_rel}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if show.returncode != 0:
-        detail = show.stderr.strip() or f"missing `{posix_rel}`"
-        raise ValueError(f"cannot read {posix_rel} at --base {base_ref} ({base_sha[:8]}): {detail}")
-    return show.stdout
-
-
-def baseline_growth_errors(
-    current: dict[str, int] | Counter[str],
-    base: dict[str, int] | Counter[str],
-    base_ref: str,
-    label: str,
-) -> list[str]:
-    """Fail when total baseline entries or any individual entry grew relative to `base_ref`."""
-    errors: list[str] = []
-    cur_total = sum(current.values())
-    base_total = sum(base.values())
-    if cur_total > base_total:
-        errors.append(
-            f"{label} baseline grew vs --base {base_ref}: total {cur_total} > base {base_total}"
-        )
-    for key in sorted(current.keys()):
-        cur_n = current[key]
-        base_n = base.get(key, 0)
-        if cur_n > base_n:
-            errors.append(
-                f"{label} baseline entry grew vs --base {base_ref} for {key}: current {cur_n}, base {base_n}"
-            )
-    return errors
-
-
-def preset_private_api_violations(root: Path, base: str | None = None) -> list[str]:
-    del base  # Zero-tolerance: no allowlist or baseline remains.
+def preset_private_api_violations(root: Path) -> list[str]:
     actual = preset_private_api_counts(root)
     return [
         f"forbidden preset private API {key}: found {actual[key]}"

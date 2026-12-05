@@ -82,10 +82,12 @@ return {
 			for k, v in pairs(rule) do
 				r[k] = v
 			end
-			r._layer = mare.config_origin().layer == "project" and "project" or "user"
-			r._where = mare.caller_site and mare.caller_site(1) or nil
+			local source = {
+				layer = mare.config_origin().layer == "project" and "project" or "user",
+				where = mare.caller_site and mare.caller_site(1) or nil,
+			}
 			C.param_rules = C.param_rules or {}
-			C.param_rules[#C.param_rules + 1] = r
+			C.param_rules[#C.param_rules + 1] = { rule = r, source = source }
 		end,
 		--- mare.provider(name, { base_url = ..., api_key = "ENV_NAME" | { cmd = {...} } | "literal",
 		---   headers = { name = value (same forms) }, query_params = {...}, retries = n,
@@ -335,6 +337,10 @@ return {
 			ensure_history()
 			require("llm.api_errors")(D)
 		end, { extra_target = D, extra_fields = { "with_response" } })
+		D.constrained_requests = setmetatable({}, { __mode = "k" })
+		function D.is_tools_constrained(req)
+			return type(req) == "table" and D.constrained_requests[req] == true
+		end
 		lib.lazy_group(llm, { "constrain_tools" }, function()
 			D.constrain_tools = require("llm.tool_constraints")(D)
 		end, { extra_target = D, extra_fields = { "constrain_tools" } })
@@ -385,6 +391,9 @@ return {
 			end,
 			same = function(...)
 				return ensure_auth_store().same(...)
+			end,
+			lock_auth = function(...)
+				return ensure_auth_store().lock_auth(...)
 			end,
 		}
 		D.api_keys = require("llm.api_keys")(D)
@@ -470,19 +479,30 @@ return {
 			end
 		end
 
-		ctx:on("app/ready", mark_startup_done)
+		local catalog_refresh_started = false
+		local function start_catalog_refresh()
+			if catalog_refresh_started or mare.mode == "child" then
+				return
+			end
+			catalog_refresh_started = true
+			ctx:spawn(function()
+				D.catalog.ensure_loaded()
+				llm.refresh_catalog(llm, ctx, {})
+			end)
+		end
+
+		ctx:on("app/ready", function()
+			mark_startup_done()
+			if mare.mode == "acp" then
+				start_catalog_refresh()
+			end
+		end)
 
 		ctx:on("kernel/reloaded", mark_startup_done)
 
 		ctx:on("ui/ready", function()
 			mark_startup_done()
-			if mare.mode == "child" then
-				return
-			end
-			ctx:spawn(function()
-				D.catalog.ensure_loaded()
-				llm.refresh_catalog(llm, ctx, {})
-			end)
+			start_catalog_refresh()
 		end)
 
 		-- the selected model's readiness (the checks and their order are in
@@ -528,6 +548,8 @@ return {
 		end
 		-- The same provider preparation owner serves primary requests and side-model admission.
 		-- This method owns its callback scope; a provider ignoring cancel cannot outlive it.
+		---@param model mare.Model|string
+		---@param opts? {timeout_ms?: integer, cancel?: mare.Token}
 		function llm.prepare(_, _, model, opts)
 			opts = opts or {}
 			local timeout = opts.timeout_ms or 60000

@@ -55,17 +55,18 @@ mare.pid = 0
 mare.os = ""
 ---@type string
 mare.arch = ""
----@type table
+---@type {param_rules?: mare.ConfiguredParamRule<mare.ParamRule>[], [string]: any}
 mare.config = {}
----@type {session_id?: string, [string]: any}
+---@type {session_id?: string, recorded_session_path?: string, [string]: any}
 --- `mare.args.session_id` is the requested session id; in a child VM it is assigned by the host.
+--- `mare.args.recorded_session_path` is the recorded session path when launched with a recorded session target.
 --- `mare.args.trust`: "trusted" | "untrusted" | "undecided" (protected project resources were
 --- skipped because nobody could be asked) | "none" (nothing protected, nothing saved). Context
 --- labels a project's AGENTS.md "from an untrusted project" when untrusted or undecided.
 mare.args = {}
 ---@type {config: string, state: string, data: string, auth: string, sessions: string, packages: string, runtime: string, log: string, crashes: string}
 mare.paths = {}
----@class mare.InstallInfo
+---@class (exact) mare.InstallInfo
 ---@field channel "brew"|"scoop"|"aur"|"nix"|"standalone"|"other"
 ---@field managed boolean
 ---@field command string|nil
@@ -95,7 +96,7 @@ function mare.install.policy(config_update_check, plugin_enabled) end
 ---@param api_url? string
 ---@return {ok: boolean, up_to_date?: boolean, staged?: {version: string, tag: string}, error?: string}
 function mare.install.stage_update(api_url) end
----@class mare.Project
+---@class (exact) mare.Project
 ---@field root string|nil
 ---@field start string
 ---@field ignored string[]
@@ -138,7 +139,7 @@ mare.debug_build = false
 --- (`invalid_arguments`, `denied`, `timed_out`, `internal`, ...) or a declared `<service>.<name>`;
 --- `data` is that code's additional data. A provider raises such a table (or returns `nil, it`);
 --- anything else reaches callers as `internal` with a bounded message. Prints as `code: message`.
----@class mare.Error
+---@class (exact) mare.Error
 ---@field code string
 ---@field message string
 ---@field data? any

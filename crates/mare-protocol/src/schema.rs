@@ -9,11 +9,12 @@ use crate::{
     OptionsSetParams, OutputImageKey, PROTOCOL_VERSION, PeerInfo, PeerMessageParams, PeerMessageResult,
     PeerMessageStatus, SetCapabilitiesParams, SetCapabilitiesResult, StateCompareExchangeRequest,
     StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StreamFailedParams, ToolResultBlock,
-    ToolResultContent, UiAttachParams, UiAttachResult, UiComponentUpdateParams, UiConfirmParams, UiConfirmResult,
-    UiDetachParams, UiDetachResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorStateParams,
-    UiInputParams, UiNotifyParams, UiOverlayParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams,
-    UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiTextPromptResult,
-    UiWidgetParams, events, headless, methods, services,
+    ToolResultContent, UiAttachParams, UiAttachResult, UiCloseOverlayParams, UiCloseOverlayResult,
+    UiComponentUpdateParams, UiConfirmParams, UiConfirmResult, UiDetachParams, UiDetachResult, UiEditorConfigParams,
+    UiEditorHintParams, UiEditorParams, UiEditorStateParams, UiInputParams, UiNotifyParams, UiOverlayParams,
+    UiQuestionsParams, UiQuestionsResult, UiResponderChangedParams, UiSelectCloseParams, UiSelectParams,
+    UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiTextPromptResult, UiWidgetParams,
+    WebserverAssetsChangedParams, WebserverPanelsChangedParams, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -189,11 +190,15 @@ fn rpc_event_schema() -> Value {
     base
 }
 
-/// Domain error codes returned by built-in protocol methods (`baseline.read`).
+/// Domain error codes returned by built-in protocol methods (`baseline.read`, `options.set`).
 pub const PROTOCOL_METHOD_ERRORS: &[(&str, &str)] = &[
     ("baseline.stale", "the baseline handle is unknown, expired, superseded, completed, or from another session epoch"),
     ("baseline.unknown_part", "the requested baseline part is not valid for this baseline"),
     ("baseline.item_too_large", "a single baseline item exceeds the page byte budget"),
+    (
+        "options.reload_failed",
+        "the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true | string[], plugins: string[], rolled_back?: string[], unconfirmed?: string[] } (committed is true for pure-plugin batches or the sorted committed key list for mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive option values are never included)",
+    ),
 ];
 
 /// The whole protocol as one JSON document: version, host→mare methods (params/result),
@@ -203,19 +208,20 @@ pub fn schema() -> Value {
     let m = |params: Value, result: Value, access: MethodAccess| serde_json::json!({ "params": params, "result": result, "access": access.as_str() });
     let m_errors = |params: Value, result: Value, access: MethodAccess, errors: &[&str]| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "errors": errors });
     let m_admin = |params: Value, result: Value, access: MethodAccess| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "admin": true });
+    let m_admin_errors = |params: Value, result: Value, access: MethodAccess, errors: &[&str]| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "admin": true, "errors": errors });
     let cb = |params: Value, result: Value| serde_json::json!({ "params": params, "result": result });
     let mut catalog = serde_json::json!({
         "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
         "protocol_version": PROTOCOL_VERSION,
         "envelope": s::<Message>(),
         "methods": {
-            SERVICES_LIST: m(s::<EmptyParams>(), s::<services::ServicesListResult>(), MethodAccess::Peer),
+            SERVICES_LIST: m(s::<services::ListParams>(), s::<services::ServicesListResult>(), MethodAccess::Peer),
             SERVICES_REGISTER: m_admin(s::<services::RegisterParams>(), s::<services::Registration>(), MethodAccess::Primary),
             REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<services::ReleaseResult>(), MethodAccess::Peer),
             INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>(), MethodAccess::PeerDefault),
             CONNECTION_SET_CAPABILITIES: m(s::<SetCapabilitiesParams>(), s::<SetCapabilitiesResult>(), MethodAccess::PeerDefault),
             OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
-            OPTIONS_SET: m_admin(s::<OptionsSetParams>(), s::<EmptyResult>(), MethodAccess::Primary),
+            OPTIONS_SET: m_admin_errors(s::<OptionsSetParams>(), s::<EmptyResult>(), MethodAccess::Primary, &["options.reload_failed"]),
             CONFIG_DESCRIBE: m(s::<ConfigDescribeParams>(), s::<ConfigDescribeResult>(), MethodAccess::Peer),
             STATE_SNAPSHOT: m(s::<StateSnapshotRequest>(), s::<StateSnapshotResult>(), MethodAccess::Peer),
             STATE_COMPARE_EXCHANGE: m(s::<StateCompareExchangeRequest>(), s::<StateCompareExchangeResult>(), MethodAccess::Primary),
@@ -234,6 +240,7 @@ pub fn schema() -> Value {
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>(), MethodAccess::PeerDefault),
             UI_ATTACH: m(s::<UiAttachParams>(), s::<UiAttachResult>(), MethodAccess::Primary),
             UI_DETACH: m(s::<UiDetachParams>(), s::<UiDetachResult>(), MethodAccess::Primary),
+            UI_CLOSE_OVERLAY: m(s::<UiCloseOverlayParams>(), s::<UiCloseOverlayResult>(), MethodAccess::Primary),
         },
         "client_notifications": {
             CALLBACK_UPDATE: s::<CallbackUpdateParams>(),
@@ -257,9 +264,12 @@ pub fn schema() -> Value {
             UI_OVERLAY: s::<UiOverlayParams>(),
             UI_COMPONENT_UPDATE: s::<UiComponentUpdateParams>(),
             UI_EDITOR_STATE: s::<UiEditorStateParams>(),
+            UI_RESPONDER_CHANGED: s::<UiResponderChangedParams>(),
             MARKDOWN_CHANGED: s::<MarkdownPresentation>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
             FS_CHANGED: s::<FsChangedNotification>(),
+            WEBSERVER_PANELS_CHANGED: s::<WebserverPanelsChangedParams>(),
+            WEBSERVER_ASSETS_CHANGED: s::<WebserverAssetsChangedParams>(),
         },
         "ui_image_resource": s::<mare_shared::image_resource::Descriptor>(),
         "ui_output_image_key": s::<OutputImageKey>(),
@@ -383,6 +393,85 @@ fn resolve_pointer<'a>(catalog: &'a Value, reference: &str) -> Result<&'a Value,
     catalog.pointer(ptr).ok_or_else(|| format!("unresolved schema ref {reference}"))
 }
 
+fn cmp_json_numbers(a: &serde_json::Number, b: &serde_json::Number) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if let (Some(au), Some(bu)) = (a.as_u64(), b.as_u64()) {
+        return Some(au.cmp(&bu));
+    }
+    if let (Some(ai), Some(bi)) = (a.as_i64(), b.as_i64()) {
+        return Some(ai.cmp(&bi));
+    }
+    if a.as_i64().is_some_and(|i| i < 0) && b.as_u64().is_some() {
+        return Some(Ordering::Less);
+    }
+    if a.as_u64().is_some() && b.as_i64().is_some_and(|i| i < 0) {
+        return Some(Ordering::Greater);
+    }
+    fn cmp_f64_u64(f: f64, u: u64) -> Option<Ordering> {
+        if f.is_nan() {
+            return None;
+        }
+        if f < 0.0 {
+            return Some(Ordering::Less);
+        }
+        const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
+        if f >= TWO_POW_64 {
+            return Some(Ordering::Greater);
+        }
+        let trunc = f.trunc() as u64;
+        Some(match trunc.cmp(&u) {
+            Ordering::Equal => {
+                if f.fract() > 0.0 {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            }
+            ord => ord,
+        })
+    }
+    fn cmp_f64_i64(f: f64, i: i64) -> Option<Ordering> {
+        if f.is_nan() {
+            return None;
+        }
+        const MIN_I64_F64: f64 = -9_223_372_036_854_775_808.0;
+        const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+        if f < MIN_I64_F64 {
+            return Some(Ordering::Less);
+        }
+        if f >= TWO_POW_63 {
+            return Some(Ordering::Greater);
+        }
+        let trunc = f.trunc() as i64;
+        Some(match trunc.cmp(&i) {
+            Ordering::Equal => {
+                let fract = f.fract();
+                if fract > 0.0 {
+                    Ordering::Greater
+                } else if fract < 0.0 {
+                    Ordering::Less
+                } else {
+                    Ordering::Equal
+                }
+            }
+            ord => ord,
+        })
+    }
+    if let (Some(af), Some(bu)) = (a.as_f64(), b.as_u64()) {
+        return cmp_f64_u64(af, bu);
+    }
+    if let (Some(au), Some(bf)) = (a.as_u64(), b.as_f64()) {
+        return cmp_f64_u64(bf, au).map(Ordering::reverse);
+    }
+    if let (Some(af), Some(bi)) = (a.as_f64(), b.as_i64()) {
+        return cmp_f64_i64(af, bi);
+    }
+    if let (Some(ai), Some(bf)) = (a.as_i64(), b.as_f64()) {
+        return cmp_f64_i64(bf, ai).map(Ordering::reverse);
+    }
+    a.as_f64().zip(b.as_f64()).and_then(|(af, bf)| af.partial_cmp(&bf))
+}
+
 fn validate_node(catalog: &Value, schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), String> {
     if depth > 64 {
         return Err(format!("{path}: schema recursion limit exceeded"));
@@ -425,6 +514,42 @@ fn validate_node(catalog: &Value, schema: &Value, value: &Value, path: &str, dep
         && (s.chars().count() as u64) < min
     {
         return Err(format!("{path}: string length below minLength {min}"));
+    }
+    if let Some(n) = value.as_number() {
+        if let Some(min) = obj.get("minimum").and_then(Value::as_number) {
+            let exclusive = obj.get("exclusiveMinimum").and_then(Value::as_bool) == Some(true);
+            let ok = match cmp_json_numbers(n, min) {
+                Some(std::cmp::Ordering::Greater) => true,
+                Some(std::cmp::Ordering::Equal) => !exclusive,
+                _ => false,
+            };
+            if !ok {
+                let kind = if exclusive { "exclusiveMinimum" } else { "minimum" };
+                return Err(format!("{path}: number {n} below {kind} {min}"));
+            }
+        }
+        if let Some(ex_min) = obj.get("exclusiveMinimum").and_then(Value::as_number)
+            && cmp_json_numbers(n, ex_min) != Some(std::cmp::Ordering::Greater)
+        {
+            return Err(format!("{path}: number {n} not above exclusiveMinimum {ex_min}"));
+        }
+        if let Some(max) = obj.get("maximum").and_then(Value::as_number) {
+            let exclusive = obj.get("exclusiveMaximum").and_then(Value::as_bool) == Some(true);
+            let ok = match cmp_json_numbers(n, max) {
+                Some(std::cmp::Ordering::Less) => true,
+                Some(std::cmp::Ordering::Equal) => !exclusive,
+                _ => false,
+            };
+            if !ok {
+                let kind = if exclusive { "exclusiveMaximum" } else { "maximum" };
+                return Err(format!("{path}: number {n} above {kind} {max}"));
+            }
+        }
+        if let Some(ex_max) = obj.get("exclusiveMaximum").and_then(Value::as_number)
+            && cmp_json_numbers(n, ex_max) != Some(std::cmp::Ordering::Less)
+        {
+            return Err(format!("{path}: number {n} not below exclusiveMaximum {ex_max}"));
+        }
     }
     if let Some(expected) = obj.get("const")
         && value != expected
@@ -603,5 +728,67 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{event} at {target}: {error}"));
             }
         }
+    }
+
+    #[test]
+    fn numeric_bounds_are_enforced_in_protocol_schema_validator() {
+        let catalog = serde_json::json!({
+            "min_max": { "type": "integer", "minimum": 1, "maximum": 10 },
+            "exclusive": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1.5 },
+            "draft4": { "type": "integer", "minimum": 5, "exclusiveMinimum": true, "maximum": 10, "exclusiveMaximum": true },
+            "large_u64": { "type": "integer", "minimum": 9_007_199_254_740_993_u64, "maximum": u64::MAX },
+            "negative": { "type": "number", "minimum": -2.5, "maximum": -1 }
+        });
+
+        assert!(validate_schema_at(&catalog, "#/min_max", &serde_json::json!(1)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/min_max", &serde_json::json!(10)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/min_max", &serde_json::json!(0)).is_err());
+        assert!(validate_schema_at(&catalog, "#/min_max", &serde_json::json!(11)).is_err());
+
+        assert!(validate_schema_at(&catalog, "#/exclusive", &serde_json::json!(0.5)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/exclusive", &serde_json::json!(0)).is_err());
+        assert!(validate_schema_at(&catalog, "#/exclusive", &serde_json::json!(1.5)).is_err());
+
+        assert!(validate_schema_at(&catalog, "#/draft4", &serde_json::json!(6)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/draft4", &serde_json::json!(5)).is_err());
+        assert!(validate_schema_at(&catalog, "#/draft4", &serde_json::json!(10)).is_err());
+
+        assert!(validate_schema_at(&catalog, "#/large_u64", &serde_json::json!(9_007_199_254_740_993_u64)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/large_u64", &serde_json::json!(9_007_199_254_740_992_u64)).is_err());
+        assert!(validate_schema_at(&catalog, "#/large_u64", &serde_json::json!(u64::MAX)).is_ok());
+
+        assert!(validate_schema_at(&catalog, "#/negative", &serde_json::json!(-2.5)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/negative", &serde_json::json!(-1)).is_ok());
+        assert!(validate_schema_at(&catalog, "#/negative", &serde_json::json!(-2.6)).is_err());
+        assert!(validate_schema_at(&catalog, "#/negative", &serde_json::json!(0)).is_err());
+
+        // Real protocol catalog viewport dimensions (`ui.attach` -> viewport.{width,height} min=1, max=10000).
+        let proto = schema();
+        assert!(
+            validate_schema_at(
+                &proto,
+                "#/methods/ui.attach/params",
+                &serde_json::json!({ "session_id": "s1", "viewport": { "width": 80, "height": 24 } })
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_schema_at(
+                &proto,
+                "#/methods/ui.attach/params",
+                &serde_json::json!({ "session_id": "s1", "viewport": { "width": 0, "height": 24 } })
+            )
+            .is_err(),
+            "viewport.width=0 violates minimum=1"
+        );
+        assert!(
+            validate_schema_at(
+                &proto,
+                "#/methods/ui.attach/params",
+                &serde_json::json!({ "session_id": "s1", "viewport": { "width": 80, "height": 10001 } })
+            )
+            .is_err(),
+            "viewport.height=10001 violates maximum=10000"
+        );
     }
 }

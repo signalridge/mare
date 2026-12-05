@@ -65,6 +65,28 @@ fn corrupt_error(path: &Path, err: String) -> String {
     format!("{err}: not overwritten — a copy is in {}; fix the file or delete it", bak.display())
 }
 
+fn apply_lua_update(
+    lua: &Lua,
+    cur: Option<&serde_json::Map<String, serde_json::Value>>,
+    f: &Function,
+) -> mlua::Result<(Value, serde_json::Value)> {
+    let t = json_to_lua_lossless(lua, &serde_json::Value::Object(cur.cloned().unwrap_or_default()))?;
+    let ret: Value = f.call(t.clone())?;
+    let next = match ret {
+        Value::Table(_) => ret,
+        _ => t,
+    };
+    let mut j = strict_lua_to_json(lua, next.clone())?;
+    let Some(obj) = j.as_object_mut() else {
+        return Err(rt_err("mare.state.update: the state must be a table with string keys"));
+    };
+    if obj.contains_key("version") {
+        return Err(rt_err("mare.state.update: 'version' is reserved for the state file format"));
+    }
+    obj.insert("version".into(), mare_config::state::VERSION.into());
+    Ok((next, j))
+}
+
 /// Synchronous on purpose (callable from any plugin code, not only coroutines): the lock is held
 /// for one small read-modify-write, and `fn` must not yield.
 fn update(lua: &Lua, path: PathBuf, f: Function) -> mlua::Result<Value> {
@@ -73,21 +95,8 @@ fn update(lua: &Lua, path: PathBuf, f: Function) -> mlua::Result<Value> {
     crate::exec_ctx::refuse_deny_read(lua, "mare.state.update")?;
     let guard = lock(&path).map_err(rt_err)?;
     let res = (|| {
-        let cur = read(&path).map_err(|e| rt_err(corrupt_error(&path, e)))?.unwrap_or_default();
-        let t = json_to_lua_lossless(lua, &serde_json::Value::Object(cur))?;
-        let ret: Value = f.call(t.clone())?;
-        let next = match ret {
-            Value::Table(_) => ret,
-            _ => t,
-        };
-        let mut j = strict_lua_to_json(lua, next.clone())?;
-        let Some(obj) = j.as_object_mut() else {
-            return Err(rt_err("mare.state.update: the state must be a table with string keys"));
-        };
-        if obj.contains_key("version") {
-            return Err(rt_err("mare.state.update: 'version' is reserved for the state file format"));
-        }
-        obj.insert("version".into(), mare_config::state::VERSION.into());
+        let cur = read(&path).map_err(|e| rt_err(corrupt_error(&path, e)))?;
+        let (next, j) = apply_lua_update(lua, cur.as_ref(), &f)?;
         write_json_atomic(&path, &j).map_err(rt_err)?;
         Ok(next)
     })();
@@ -95,37 +104,144 @@ fn update(lua: &Lua, path: PathBuf, f: Function) -> mlua::Result<Value> {
     res
 }
 
+struct LockedStateGuard(Option<std::fs::File>);
+
+impl Drop for LockedStateGuard {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            let _ = f.unlock();
+        }
+    }
+}
+
+#[cfg(test)]
+type BeforeUpdateAsyncCommitHook = (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>);
+
+#[cfg(test)]
+static BEFORE_UPDATE_ASYNC_COMMIT: std::sync::Mutex<Option<BeforeUpdateAsyncCommitHook>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+async fn await_before_update_async_commit() {
+    let hook = BEFORE_UPDATE_ASYNC_COMMIT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((entered_tx, resume_rx)) = hook {
+        let _ = entered_tx.send(());
+        let _ = resume_rx.await;
+    }
+}
+
+enum CommitOutcome {
+    Committed,
+    Retry(Option<serde_json::Map<String, serde_json::Value>>),
+}
+
+async fn update_async(lua: &Lua, path: PathBuf, check_res: mlua::Result<()>, f: Function) -> mlua::Result<Value> {
+    check_res?;
+    let started = Instant::now();
+    let read_path = path.clone();
+    // Never hold state.json.lock across `.await`: synchronous `mare.state.set` on the same
+    // single-threaded LocalSet could block waiting for the lock and starve this future from polling.
+    let mut base_cur = crate::blocking::spawn(lua, move || -> mlua::Result<_> {
+        let _guard = LockedStateGuard(Some(lock(&read_path).map_err(rt_err)?));
+        read(&read_path).map_err(|e| rt_err(corrupt_error(&read_path, e)))
+    })?
+    .await
+    .map_err(rt_err)??;
+
+    loop {
+        let (next, j) = apply_lua_update(lua, base_cur.as_ref(), &f)?;
+
+        #[cfg(test)]
+        await_before_update_async_commit().await;
+
+        let commit_path = path.clone();
+        let expected_cur = base_cur;
+        let outcome = crate::blocking::spawn(lua, move || -> mlua::Result<CommitOutcome> {
+            let _guard = LockedStateGuard(Some(lock(&commit_path).map_err(rt_err)?));
+            let latest_cur = read(&commit_path).map_err(|e| rt_err(corrupt_error(&commit_path, e)))?;
+            if latest_cur == expected_cur {
+                write_json_atomic(&commit_path, &j).map_err(rt_err)?;
+                Ok(CommitOutcome::Committed)
+            } else {
+                Ok(CommitOutcome::Retry(latest_cur))
+            }
+        })?
+        .await
+        .map_err(rt_err)??;
+
+        match outcome {
+            CommitOutcome::Committed => return Ok(next),
+            CommitOutcome::Retry(latest_cur) => {
+                if started.elapsed() >= Duration::from_secs(5) {
+                    return Err(rt_err(format!("timed out updating {} due to concurrent writes", path.display())));
+                }
+                base_cur = latest_cur;
+            }
+        }
+    }
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    use mare_shared::lua::reg;
     let t = lua.create_table()?;
-    t.set(
-        "read",
-        lua.create_function(|lua, ()| {
-            let path = mare_shared::paths::state_file();
-            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
-            match read(&path) {
+    reg::set_sync_fn(lua, &t, "mare.state", "read", |lua, ()| {
+        let path = mare_shared::paths::state_file();
+        crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+        match read(&path) {
+            Ok(m) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua(
+                lua,
+                &serde_json::Value::Object(m.unwrap_or_default()),
+            )?])),
+            Err(e) => nil_err(lua, e),
+        }
+    })?;
+    reg::set_async_fn(lua, &t, "mare.state", "read_async", |lua, ()| {
+        let path = mare_shared::paths::state_file();
+        let check_res = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+        async move {
+            check_res?;
+            let read_res = crate::blocking::spawn(&lua, move || read(&path))?.await.map_err(rt_err)?;
+            match read_res {
                 Ok(m) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua(
-                    lua,
+                    &lua,
                     &serde_json::Value::Object(m.unwrap_or_default()),
                 )?])),
-                Err(e) => nil_err(lua, e),
+                Err(e) => nil_err(&lua, e),
             }
-        })?,
-    )?;
-    t.set("update", lua.create_function(|lua, f: Function| update(lua, mare_shared::paths::state_file(), f))?)?;
-    t.set(
-        "set",
-        lua.create_function(|lua, (key, value): (String, Value)| {
+        }
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.state", "update", |lua, f: Function| {
+        update(lua, mare_shared::paths::state_file(), f)
+    })?;
+    reg::set_async_fn(lua, &t, "mare.state", "update_async", |lua, f: Function| {
+        let check_res = crate::exec_ctx::refuse_deny_read(&lua, "mare.state.update");
+        async move { update_async(&lua, mare_shared::paths::state_file(), check_res, f).await }
+    })?;
+    reg::set_sync_fn(lua, &t, "mare.state", "set", |lua, (key, value): (String, Value)| {
+        if key == "version" {
+            return Err(rt_err("mare.state.set: 'version' is reserved for the state file format"));
+        }
+        let f = reg::internal_sync_fn(lua, move |_, t: Table| {
+            t.set(key.as_str(), value.clone())?;
+            Ok(())
+        })?;
+        update(lua, mare_shared::paths::state_file(), f)?;
+        Ok(())
+    })?;
+    reg::set_async_fn(lua, &t, "mare.state", "set_async", |lua, (key, value): (String, Value)| {
+        let check_res = crate::exec_ctx::refuse_deny_read(&lua, "mare.state.update");
+        async move {
+            check_res?;
             if key == "version" {
                 return Err(rt_err("mare.state.set: 'version' is reserved for the state file format"));
             }
-            let f = lua.create_function(move |_, t: Table| {
+            let f = reg::internal_sync_fn(&lua, move |_, t: Table| {
                 t.set(key.as_str(), value.clone())?;
                 Ok(())
             })?;
-            update(lua, mare_shared::paths::state_file(), f)?;
+            update_async(&lua, mare_shared::paths::state_file(), Ok(()), f).await?;
             Ok(())
-        })?,
-    )?;
+        }
+    })?;
     t.set("path", mare_shared::paths::state_file().to_string_lossy().into_owned())?;
     crate::state_namespace::install(lua, &t)?;
     mare.set("state", t)?;
@@ -200,5 +316,158 @@ mod tests {
         }
         #[cfg(windows)]
         assert_eq!(mare_shared::private::check(&p), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn state_async_methods_do_not_block_concurrent_reactor_tasks() {
+        use std::sync::atomic::Ordering;
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let path = mare_shared::paths::state_file();
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                install(&lua, &mare).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                // Hold the cross-process statefile lock on an OS thread for 150ms.
+                let lock_guard = lock(&path).unwrap();
+                let ticks = std::rc::Rc::new(std::sync::atomic::AtomicUsize::new(0));
+                let ticks_bg = std::rc::Rc::clone(&ticks);
+                let stopper = std::rc::Rc::new(std::sync::atomic::AtomicBool::new(false));
+                let stop_bg = std::rc::Rc::clone(&stopper);
+                let ticker = tokio::task::spawn_local(async move {
+                    while !stop_bg.load(Ordering::Relaxed) {
+                        ticks_bg.fetch_add(1, Ordering::Relaxed);
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                });
+
+                let (rel_tx, rel_rx) = std::sync::mpsc::channel::<()>();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    let _ = lock_guard.unlock();
+                    let _ = rel_tx.send(());
+                });
+
+                let set_fn: Function =
+                    lua.load("mare.state.set_async('async_probe', 42); return mare.state.read_async().async_probe").into_function().unwrap();
+                let val: i64 = set_fn.call_async(()).await.unwrap();
+                let _ = rel_rx.recv();
+                stopper.store(true, Ordering::Relaxed);
+                ticker.await.unwrap();
+
+                assert_eq!(val, 42);
+                let observed_ticks = ticks.load(Ordering::Relaxed);
+                assert!(
+                    observed_ticks >= 10,
+                    "expected concurrent LocalSet ticker to advance >= 10 times while lock was contended, got {observed_ticks}"
+                );
+            })
+            .await;
+    }
+
+    struct ResetCommitHook;
+    impl Drop for ResetCommitHook {
+        fn drop(&mut self) {
+            *BEFORE_UPDATE_ASYNC_COMMIT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    fn install_before_commit_hook()
+    -> (ResetCommitHook, tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        *BEFORE_UPDATE_ASYNC_COMMIT.lock().unwrap() = Some((entered_tx, resume_rx));
+        (ResetCommitHook, entered_rx, resume_tx)
+    }
+
+    #[tokio::test]
+    async fn update_async_does_not_deadlock_with_sync_set_and_retries_on_concurrent_write() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                install(&lua, &mare).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let (_reset, entered_rx, resume_tx) = install_before_commit_hook();
+
+                let async_fn: Function = lua
+                    .load(
+                        r#"
+                        _G.CALLS = 0
+                        return mare.state.update_async(function(s)
+                            _G.CALLS = _G.CALLS + 1
+                            s.async_key = "from_async"
+                        end)
+                        "#,
+                    )
+                    .into_function()
+                    .unwrap();
+                let task = tokio::task::spawn_local(async move { async_fn.call_async::<Value>(()).await });
+
+                tokio::time::timeout(Duration::from_secs(2), entered_rx)
+                    .await
+                    .expect("timed out waiting for update_async commit hook")
+                    .unwrap();
+
+                // Run synchronous `mare.state.set` directly on the SAME LocalSet thread while `update_async`
+                // is suspended between Phase 2 and Phase 3. Must succeed immediately without deadlocking.
+                lua.load(r#"mare.state.set("sync_key", "from_sync")"#).exec().unwrap();
+                let _ = resume_tx.send(());
+
+                task.await.unwrap().unwrap();
+
+                let calls: i64 = lua.load("return _G.CALLS").eval().unwrap();
+                let (sync_key, async_key): (String, String) =
+                    lua.load("local s = mare.state.read(); return s.sync_key, s.async_key").eval().unwrap();
+                assert_eq!(calls, 2);
+                assert_eq!(sync_key, "from_sync");
+                assert_eq!(async_key, "from_async");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn set_async_handles_set_delete_reserved_key_and_concurrent_sync_set() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                install(&lua, &mare).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let err = lua.load(r#"mare.state.set_async("version", 1)"#).exec_async().await.unwrap_err().to_string();
+                assert!(err.contains("reserved for the state file format"), "{err}");
+
+                lua.load(r#"mare.state.set_async("k", "v")"#).exec_async().await.unwrap();
+                let v: Option<String> = lua.load("return mare.state.read_async().k").eval_async().await.unwrap();
+                assert_eq!(v.as_deref(), Some("v"));
+
+                lua.load(r#"mare.state.set_async("k", nil)"#).exec_async().await.unwrap();
+                let cleared: Value = lua.load("return mare.state.read_async().k").eval_async().await.unwrap();
+                assert!(cleared.is_nil(), "expected nil after deletion, got {cleared:?}");
+
+                let (_reset, entered_rx, resume_tx) = install_before_commit_hook();
+                let async_set: Function = lua.load(r#"mare.state.set_async("async_k", "av")"#).into_function().unwrap();
+                let task = tokio::task::spawn_local(async move { async_set.call_async::<()>(()).await });
+                tokio::time::timeout(Duration::from_secs(2), entered_rx)
+                    .await
+                    .expect("timed out waiting for set_async commit hook")
+                    .unwrap();
+                lua.load(r#"mare.state.set("sync_k", "sv")"#).exec().unwrap();
+                let _ = resume_tx.send(());
+                task.await.unwrap().unwrap();
+
+                let (ak, sk): (String, String) = lua
+                    .load("local s = mare.state.read_async(); return s.async_k, s.sync_k")
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert_eq!(ak, "av");
+                assert_eq!(sk, "sv");
+            })
+            .await;
     }
 }

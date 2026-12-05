@@ -125,16 +125,23 @@ function M.runner(ctx)
 		if running then
 			return { ok = false, log = {}, error = "Another plugin operation is already running" }
 		end
-		running = mare.task.token()
+		local token = mare.task.token()
+		running = token
+		local _guard <close> = setmetatable({}, {
+			__close = function()
+				if running == token then
+					running = nil
+					mare.ui.working(nil)
+				end
+			end,
+		})
 		mare.ui.working(label)
 		local ok, r = pcall(fn, {
-			cancel = running,
+			cancel = token,
 			on_line = function(line)
 				mare.ui.working(label, line)
 			end,
 		})
-		running = nil
-		mare.ui.working(nil)
 		if not ok then
 			r = { ok = false, log = {}, error = tostring(r) }
 		end
@@ -147,14 +154,17 @@ function M.runner(ctx)
 		local what = action .. (name and (" " .. name) or "")
 		local r = call("plugins " .. what, function(opts)
 			if action == "check" then
-				local rows = mare.plugins.check(name and { name } or nil, opts)
+				local rows = mare.plugins.check(name and { name } or nil, { cancel = running })
 				local log = {}
 				for _, row in ipairs(rows) do
 					log[#log + 1] = row.name .. ": " .. row.status .. (row.error and (" · " .. row.error) or "")
 				end
 				return { ok = true, log = log }
 			end
-			return mare.plugins.run(action, name, opts)
+			return mare.plugins.run(action, name, {
+				cancel = running,
+				on_line = opts and opts.on_line,
+			})
 		end)
 		ctx.bus:emit("plugins/completed", { action = action, name = name, status = r.ok and "completed" or "failed" })
 		if not quiet then

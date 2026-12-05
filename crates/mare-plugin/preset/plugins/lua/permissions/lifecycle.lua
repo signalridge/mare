@@ -142,6 +142,7 @@ return function(D)
 		return name, false
 	end
 
+	---@param sb_ceiling mare.SandboxSpec?
 	local function enforce_sb_ceiling(sb_ceiling)
 		if type(sb_ceiling) ~= "table" then
 			return true
@@ -190,7 +191,10 @@ return function(D)
 		if not session then
 			return false
 		end
-		local recs = require("mare_lib").all_records(session, "permission/preset", { branch = "current" }) or {}
+		local recs, rec_err = require("mare_lib").all_records(session, "permission/preset", { branch = "current" })
+		if not recs then
+			return nil, "permission preset could not be restored from the session: " .. tostring(rec_err)
+		end
 		local last = recs[#recs]
 		if last and RANK[last.preset] then
 			if type(last.source) ~= "string" or not TRUSTED_PRESET_SOURCES[last.source] then
@@ -231,6 +235,7 @@ return function(D)
 	end
 	local function start()
 		local perm_ceiling = mare.args and mare.args.restore_permission_ceiling or nil
+		---@type mare.SandboxSpec?
 		local sb_ceiling = mare.args and mare.args.restore_sandbox_ceiling or nil
 		local default_name, default_source = initial_preset()
 		if not default_name then
@@ -361,7 +366,7 @@ return function(D)
 		end
 	end
 	start()
-	emit_first_launch_notice()
+	ctx:on("ui/prepare", emit_first_launch_notice)
 	ctx:on("session/changed", function()
 		D.reset_session_grants()
 	end)
@@ -370,6 +375,7 @@ return function(D)
 		local perm_ceiling = (ev and ev.restore_permission_ceiling)
 			or (mare.args and mare.args.restore_permission_ceiling)
 			or nil
+		---@type mare.SandboxSpec?
 		local sb_ceiling = (ev and ev.restore_sandbox_ceiling)
 			or (mare.args and mare.args.restore_sandbox_ceiling)
 			or nil
@@ -385,13 +391,17 @@ return function(D)
 		elseif err then
 			permission_failure(err)
 		elseif not restored then
-			local modes_ok, modes = pcall(function()
-				return D.svc.session
-						and require("mare_lib").all_records(D.svc.session, "sandbox/mode", { branch = "current" })
-					or {}
+			local modes_ok, modes, modes_err = pcall(function()
+				if not D.svc.session then
+					return {}
+				end
+				return require("mare_lib").all_records(D.svc.session, "sandbox/mode", { branch = "current" })
 			end)
-			if not modes_ok then
-				permission_failure("permission sandbox could not be restored from the session: " .. tostring(modes))
+			if not modes_ok or not modes then
+				permission_failure(
+					"permission sandbox could not be restored from the session: "
+						.. tostring(modes_ok and modes_err or modes)
+				)
 			elseif #modes == 0 then
 				apply_initial("resume", perm_ceiling, sb_ceiling)
 			elseif not mare.trusted or perm_ceiling ~= nil or type(sb_ceiling) == "table" then
@@ -400,16 +410,20 @@ return function(D)
 				-- deny_read restrictions) even when the ceiling is `auto`, intersecting with both
 				-- the stock read-only spec and any active sandbox ceiling (narrowing network too).
 				if type(last_mode) == "table" and last_mode.level == "read-only" then
+					---@type mare.SandboxSpec
 					local ro_spec = spec_for("read-only")
 					local cur = mare.proc.sandbox.current()
+					---@type mare.SandboxSpec
 					local base = type(cur) == "table" and cur or last_mode
 					local ok_int, target = pcall(mare.proc.sandbox.intersect, base, ro_spec)
+					---@cast target mare.SandboxSpec?
 					if not ok_int or target == nil then
 						permission_failure(
 							"permission sandbox could not be intersected with read-only preset: " .. tostring(target)
 						)
 					else
 						if type(sb_ceiling) == "table" then
+							---@cast sb_ceiling mare.SandboxSpec
 							local ok_cap, capped = pcall(mare.proc.sandbox.intersect, target, sb_ceiling)
 							if not ok_cap or capped == nil then
 								permission_failure(
@@ -496,6 +510,7 @@ return function(D)
 	end)
 
 	ctx:on("app/ready", function()
+		D.shared.refresh()
 		notice_partial()
 		if not mare.ui.connected() or child then
 			return

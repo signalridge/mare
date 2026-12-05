@@ -1,7 +1,4 @@
-//! ACP `session/load` history replay and pagination regressions.
-//! References: agent-client-protocol-5.3.0/tests/session_restore.rs:109-174 (pre-response replay),
-//! reference implementation/packages/acp-server/src/{server.ts:210-220,replay.ts:1-168,test/lifecycle.test.ts:140-375},
-//! and reference implementation/packages/acp/acp/README.md:82 (`additionalDirectories`).
+//! ACP `session/load` history replay, `additionalDirectories`, and pagination regressions.
 use super::acp::{acp_in_home, read_until};
 use super::*;
 

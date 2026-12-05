@@ -25,7 +25,8 @@ pub(crate) fn validate_checkout_constraints(specs: &[PackageSpec]) -> Result<()>
     let mut checkouts: BTreeMap<PathBuf, &PackageSpec> = BTreeMap::new();
     for spec in specs.iter().filter(|spec| spec.dir.is_none()) {
         let dir = checkout_dir(&spec.url);
-        if let Some(other) = checkouts.get(&dir) {
+        let key = crate::lock::checkout_identity_key(&dir);
+        if let Some(other) = checkouts.get(&key) {
             if spec.target != other.target || spec.pin != other.pin {
                 bail!(
                     "conflicting checkout constraints for {} and {} at {} ({:?} vs {:?})",
@@ -37,7 +38,7 @@ pub(crate) fn validate_checkout_constraints(specs: &[PackageSpec]) -> Result<()>
                 );
             }
         } else {
-            checkouts.insert(dir, spec);
+            checkouts.insert(key, spec);
         }
     }
     Ok(())

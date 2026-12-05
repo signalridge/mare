@@ -138,12 +138,9 @@ async fn a_definition_with_the_old_config_fields_is_refused() {
     .await
 }
 
-/// A field the legacy removal took away is ignored, not translated, and said so on the config
-/// warning list (the channel unknown options use) with the plugin, the field and what replaces it;
-/// the plugin still starts. Once per field however often the definition is loaded (a reload too).
-/// The declaration is built from `field` and `value` (the source then names no removed field itself,
-/// which the legacy-api lint would refuse).
-async fn removed_field_is_warned(field: &str, value: &str, instead: &str) {
+/// Previously-removed manifest fields (`optional`, `cordis`, `startup`) have no special-case
+/// aliases/warnings anymore and are ignored with the standard `unknown field` warning.
+async fn unknown_legacy_field_is_warned(field: &str, value: &str) {
     let env = TestEnv::new().await;
     std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
     std::fs::write(
@@ -162,7 +159,7 @@ async fn removed_field_is_warned(field: &str, value: &str, instead: &str) {
     let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
     let found = about(&warnings);
     assert_eq!(found.len(), 1, "one warning for `{field}`: {warnings:?}");
-    assert!(found[0].contains("was removed") && found[0].contains(instead), "{}", found[0]);
+    assert!(found[0].contains("unknown field") && !found[0].contains("was removed"), "{}", found[0]);
     h.reload_all().await.unwrap();
     let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
     assert_eq!(about(&warnings).len(), 1, "still one after a reload: {warnings:?}");
@@ -170,14 +167,10 @@ async fn removed_field_is_warned(field: &str, value: &str, instead: &str) {
 }
 
 #[tokio::test]
-async fn a_definition_with_a_removed_field_is_warned() {
+async fn a_definition_with_unrecognized_fields_warns_uniformly_without_removed_special_cases() {
     local(async {
-        for (field, value, instead) in [
-            ("optional", "{ 'plan_mode' }", "ctx:inject"),
-            ("cordis", "true", "delete the field"),
-            ("startup", "'deferred'", "no deferred start"),
-        ] {
-            removed_field_is_warned(field, value, instead).await;
+        for (field, value) in [("optional", "{ 'plan_mode' }"), ("cordis", "true"), ("startup", "'deferred'")] {
+            unknown_legacy_field_is_warned(field, value).await;
         }
     })
     .await
@@ -262,13 +255,10 @@ return { name = "guard",
 /// the owner refuses it (its save failed) the caller gets the failure and nothing changes — not an
 /// async `option/changed` the writer never hears about.
 ///
-/// Reference tests: reference implementation (a plugin
-/// rejecting activation after validation restores the patch), Kimi
-/// `packages/agent-core-v2/test/app/config/config.test.ts:3244` (a failed write leaves memory and
-/// file unchanged) and `:2993` (change events only after everything took effect), Codex
-/// `codex-rs/app-server/src/config_manager_service_tests.rs:1717` (an invalid `approval_policy` is
-/// refused, the file unchanged); reference implementation (one-of
-/// forms) and Codex `codex-rs/config/src/strict_config_tests.rs:73` (unknown keys refused).
+/// Validation and rollback: a plugin rejecting activation after validation restores the patch;
+/// a failed write leaves memory and file unchanged; change events emit only after everything
+/// took effect; invalid `approval_policy` is refused; one-of union forms and unknown keys are
+/// checked.
 #[tokio::test]
 async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
     local(async {
@@ -303,7 +293,7 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
         );
         assert_eq!(eval::<String>(&h, "return mare.json.encode(mare.config.plugins.guard.policy)").await,
             r#"{"categories":{"tool":true},"mode":"granular"}"#, "and the committed value");
-        // Kimi config.test.ts:2993 (change events only describe what took effect): an observer
+        // Change events only describe what took effect: an observer
         // that already saw the refused value is told the restored one
         assert_eq!(
             eval::<String>(&h, "return mare.g.guard_seen").await,
@@ -327,8 +317,8 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
         // Write A waits in its owner's apply; B (the same option) and C (another
         // option) are issued meanwhile; then A is refused. Writes are one at a time, so B and C
         // land after A, and A's rollback never takes them back (config, kernel copy, running
-        // cfg, sources). Reference: reference implementation (two writes on one revision:
-        // one wins, the stale one is refused, never overwriting).
+        // cfg, sources). Two writes on one revision: one wins, the stale one is refused, never
+        // overwriting.
         exec(
             &h,
             "mare.g.release = false; RESULTS = {}
@@ -370,7 +360,7 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
     .await
 }
 
-/// terra (CFG acceptance): core options and plugin options go through one validator, so an
+/// Core options and plugin options go through one validator, so an
 /// invalid core value is reported and the default stays — it is not applied anyway (a string
 /// `reduce_motion` was truthy, so motion was reduced although the value was refused in words).
 /// Same entry points: init.lua, the command line layer.
@@ -409,12 +399,8 @@ async fn an_invalid_core_value_is_reported_and_keeps_the_default() {
 /// the default), with its source, the running value and an `option/changed`. Clearing a path
 /// nothing set is a no-op.
 ///
-/// Reference tests: Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:2033` (removing a field
-/// lets the lower layer's definition show through) and
-/// `codex-rs/app-server/src/config_manager_service_tests.rs:756` (clearing a missing key is a
-/// no-op); reference implementation (`unset` brings the
-/// default back); Kimi `packages/agent-core-v2/test/app/config/config.test.ts:631` (`set(k,
-/// undefined)` does not delete, an explicit replace does — the reason for a clear call).
+/// Removing/clearing a field lets the lower layer's definition or default show through, while
+/// clearing a missing key is a no-op.
 #[tokio::test]
 async fn config_clear_removes_one_layer_and_lets_the_one_below_show() {
     local(async {
@@ -464,10 +450,8 @@ async fn config_clear_removes_one_layer_and_lets_the_one_below_show() {
 /// leaf — a plugin option nobody set is listed with its declared default, type and description
 /// (nested object fields too), and a `false` default is reported as false, not missing.
 ///
-/// Reference tests: reference implementation (the schema dump
-/// keeps descriptions and defaults) and `:131` (disabled and conditional rows are included);
-/// Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:885` (`config/read` returns effective
-/// values with their layers). Kimi has no runtime listing (only a static manifest test).
+/// The schema dump keeps descriptions and defaults, includes disabled and conditional rows, and
+/// returns effective values with their layers.
 #[tokio::test]
 async fn config_lists_every_declared_option_with_its_default() {
     local(async {
@@ -507,8 +491,7 @@ async fn config_lists_every_declared_option_with_its_default() {
 
 /// 条 (no aliases): the deprecated `mare.o.notify` and `mare.o.scroll_lines` are
 /// deleted — setting one warns as an unknown option (with the close-name hint), not as "unused and
-/// will be removed". Reference: Codex `codex-rs/config/src/strict_config_tests.rs:296` (removed
-/// settings are reported, with a migration hint for the replaced ones).
+/// will be removed". Removed settings are reported, with a migration hint for the replaced ones.
 #[tokio::test]
 async fn the_deprecated_core_options_are_gone() {
     local(async {

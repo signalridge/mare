@@ -6,6 +6,7 @@
 //! (`key: value`, quotes stripped) — matching the tolerant parsing expected for `~/.agents/skills` —
 //! plus the parse error as a warning, so one stray colon never makes a skill disappear.
 
+use mare_shared::lua::reg;
 use mlua::{Lua, Table, Value};
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -100,26 +101,20 @@ pub fn frontmatter(text: &str) -> (serde_json::Value, String, Option<String>) {
 
 pub fn install(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // yaml(s) -> value | nil, err: the first document of a YAML 1.2 stream
-    t.set(
-        "yaml",
-        lua.create_function(|lua, s: String| match parse(&s) {
-            Ok(v) => Ok((mare_shared::lua::json_to_lua(lua, &v)?, Value::Nil)),
-            Err(e) => Ok((Value::Nil, Value::String(lua.create_string(e)?))),
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.text", "yaml", |lua, s: String| match parse(&s) {
+        Ok(v) => Ok((mare_shared::lua::json_to_lua(lua, &v)?, Value::Nil)),
+        Err(e) => Ok((Value::Nil, Value::String(lua.create_string(e)?))),
+    })?;
     // frontmatter(text) -> fields, body, warning?: a leading `---` YAML block (SKILL.md, prompt
     // templates); invalid YAML falls back to `key: value` lines and says so
-    t.set(
-        "frontmatter",
-        lua.create_function(|lua, s: mlua::LuaString| {
-            let (fields, body, warn) = frontmatter(&s.to_string_lossy());
-            let w = match warn {
-                Some(w) => Value::String(lua.create_string(w)?),
-                None => Value::Nil,
-            };
-            Ok((mare_shared::lua::json_to_lua(lua, &fields)?, body, w))
-        })?,
-    )?;
+    reg::set_sync_fn(lua, t, "mare.text", "frontmatter", |lua, s: mlua::LuaString| {
+        let (fields, body, warn) = frontmatter(&s.to_string_lossy());
+        let w = match warn {
+            Some(w) => Value::String(lua.create_string(w)?),
+            None => Value::Nil,
+        };
+        Ok((mare_shared::lua::json_to_lua(lua, &fields)?, body, w))
+    })?;
     Ok(())
 }
 

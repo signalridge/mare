@@ -72,9 +72,10 @@ local function start_shell(s, cwd, policy_key)
 		local msg = tostring(h)
 		return nil, msg, string.find(msg, "PTY_POLICY", 1, true) ~= nil
 	end
-	-- the prelude (and the scrub of what it activates) runs once, at the start
-	local _, pargs, input = s.tools.shell_command(s.tools, s.ctx, ":")
-	local script = input or (pargs and pargs[#pargs]) or ":"
+	-- the prelude (and the scrub of what it activates) runs once, at the start. It goes to the
+	-- shell's stdin as text: a long one-shot script may travel in environment variables, which
+	-- this shell does not have.
+	local script = s.prelude(":")
 	pcall(h.write, h, script .. "\n")
 	s.pshell = { h = h, policy = policy_key, program = sh.path }
 	return s.pshell
@@ -594,6 +595,7 @@ return function(D, opts)
 		tools = D.registry.tools,
 		policy_version = D.approval.policy_version,
 		shell_config = D.shell_env.shell_config,
+		prelude = D.shell_env.prelude,
 		input_prompt_hint = D.bash_output.input_prompt_hint,
 		new_output_acc = D.bash_output.new_output_acc,
 		utf8_align_start = D.bash_output.utf8_align_start,

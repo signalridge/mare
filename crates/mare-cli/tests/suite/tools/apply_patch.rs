@@ -119,7 +119,7 @@ async fn apply_patch_write_error_that_changed_the_file_is_unknown_and_inexact() 
         std::fs::write(env.cwd.join("a.txt"), "one\n").unwrap();
         std::fs::write(env.cwd.join("u.txt"), "unchanged line\n").unwrap();
         std::fs::write(env.cwd.join("c.txt"), "three\n").unwrap();
-        // the write of u.txt changes the file, then errors (reference implementation: I/O error + the file
+        // the write of u.txt changes the file, then errors (I/O error + the file
         // no longer matches its pre-write version → unknown)
         env.set_var("MARE_TEST_FS_FAULT", "write-then-eio:u.txt");
         let h = host(&env).await;
@@ -186,6 +186,298 @@ async fn apply_patch_chains_one_files_sections_and_moves_safely() {
     .await
 }
 
+/// No case-insensitive volume is available on the Linux runner, so the injected tests give the
+/// two answers such a volume gives: a case-insensitive open of the destination reaches the
+/// source entry (`identity`, and `realpath`, which the pre-fix code consulted). Everything else
+/// (write, rename, directory listing and spelling) is the real filesystem.
+async fn emulate_case_insensitive_volume(h: &mare_host::Host) {
+    exec(
+        h,
+        r#"
+        RAW_REALPATH_315 = mare.fs.realpath
+        RAW_IDENTITY_315 = mare.fs.identity
+        local aliases = { ["README.txt"] = "Readme.txt", ["ä.txt"] = "Ä.txt" }
+        local function alias(p)
+            local dir, sep, name = p:match("^(.*)([/\\])([^/\\]+)$")
+            if dir and aliases[name] then
+                return dir .. sep .. aliases[name]
+            end
+            return nil
+        end
+        mare.fs.realpath = function(p)
+            return RAW_REALPATH_315(alias(p) or p)
+        end
+        mare.fs.identity = function(p)
+            return RAW_IDENTITY_315(alias(p) or p)
+        end
+        "#,
+    )
+    .await;
+}
+
+fn issue315_patch() -> &'static str {
+    "*** Begin Patch\n*** Update File: Readme.txt\n*** Move to: README.txt\n@@\n-before\n+after\n*** End Patch"
+}
+
+/// A volume that resolves the other spelling of an existing name is case-insensitive (NTFS,
+/// APFS, ext4 casefold): the injected tests below are for case-sensitive volumes, and the
+/// real-entry test is for these.
+fn volume_is_case_insensitive(cwd: &std::path::Path) -> bool {
+    let probe = cwd.join("Issue315Probe.txt");
+    std::fs::write(&probe, "").unwrap();
+    let insensitive = cwd.join("ISSUE315PROBE.TXT").exists();
+    std::fs::remove_file(&probe).unwrap();
+    insensitive
+}
+
+/// The entries whose names differ from `name` only in case, sorted (the exact spelling check).
+fn entries_named(cwd: &std::path::Path, name: &str) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(cwd)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.to_lowercase() == name.to_lowercase())
+        .collect();
+    found.sort();
+    found
+}
+
+/// a case-only move on a case-insensitive volume names one directory entry: writing the
+/// destination rewrites that entry and keeps its spelling, so the entry must be renamed
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_renames_the_entry() {
+    local(async {
+        let env = TestEnv::new().await;
+        if volume_is_case_insensitive(&env.cwd) {
+            return; // the real-entry test below covers that volume
+        }
+        std::fs::write(env.cwd.join("Readme.txt"), "before\n").unwrap();
+        let h = host(&env).await;
+        emulate_case_insensitive_volume(&h).await;
+        call(&h, "read", json!({ "path": "Readme.txt" })).await;
+        let r = call(&h, "apply_patch", json!({ "input": issue315_patch() })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(
+            entries_named(&env.cwd, "readme.txt"),
+            ["README.txt"],
+            "the entry takes the requested spelling: {r}"
+        );
+        assert_eq!(std::fs::read_to_string(env.cwd.join("README.txt")).unwrap(), "after\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// non-ASCII case pairs are the volume's business (`Ä.txt` → `ä.txt`), not `string.lower`'s;
+/// runs on the injected volume and, unchanged, on a real case-insensitive one
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_folds_non_ascii_names() {
+    local(async {
+        let env = TestEnv::new().await;
+        let insensitive = volume_is_case_insensitive(&env.cwd);
+        std::fs::write(env.cwd.join("Ä.txt"), "before\n").unwrap();
+        let h = host(&env).await;
+        if !insensitive {
+            emulate_case_insensitive_volume(&h).await;
+        }
+        call(&h, "read", json!({ "path": "Ä.txt" })).await;
+        let patch = "*** Begin Patch\n*** Update File: Ä.txt\n*** Move to: ä.txt\n@@\n-before\n+after\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(entries_named(&env.cwd, "ä.txt"), ["ä.txt"], "the entry takes the requested spelling: {r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("ä.txt")).unwrap(), "after\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// a project directory reached through a symlink must still be detected as one entry: the
+/// no-follow listing needs the resolved parent, and failing to read it must not silently keep
+/// the old spelling
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_through_a_symlinked_project() {
+    local(async {
+        let env = TestEnv::new().await;
+        let insensitive = volume_is_case_insensitive(&env.cwd);
+        std::fs::create_dir(env.cwd.join("proj")).unwrap();
+        std::fs::write(env.cwd.join("proj/Readme.txt"), "before\n").unwrap();
+        std::os::unix::fs::symlink("proj", env.cwd.join("link")).unwrap();
+        let h = host(&env).await;
+        if !insensitive {
+            emulate_case_insensitive_volume(&h).await;
+        }
+        call(&h, "read", json!({ "path": "link/Readme.txt" })).await;
+        let patch =
+            "*** Begin Patch\n*** Update File: link/Readme.txt\n*** Move to: link/README.txt\n@@\n-before\n+after\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(
+            entries_named(&env.cwd.join("proj"), "readme.txt"),
+            ["README.txt"],
+            "the entry takes the requested spelling: {r}"
+        );
+        assert_eq!(std::fs::read_to_string(env.cwd.join("proj/README.txt")).unwrap(), "after\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// a failed second rename (the temporary name a volume needs when one rename onto the entry is
+/// a no-op) puts the entry back under its old name
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_second_rename_failure_keeps_the_source() {
+    local(async {
+        let env = TestEnv::new().await;
+        if volume_is_case_insensitive(&env.cwd) {
+            return; // the injected no-op needs a case-sensitive volume; the real one is covered above
+        }
+        std::fs::write(env.cwd.join("Readme.txt"), "before\n").unwrap();
+        let h = host(&env).await;
+        emulate_case_insensitive_volume(&h).await;
+        exec(
+            &h,
+            r#"
+            RAW_RENAME_315 = mare.fs.rename
+            local calls = 0
+            mare.fs.rename = function(a, b)
+                calls = calls + 1
+                if calls == 1 then return true end -- one rename reports success, no-op
+                if calls == 3 then error("injected second rename failure") end
+                return RAW_RENAME_315(a, b)
+            end
+            "#,
+        )
+        .await;
+        call(&h, "read", json!({ "path": "Readme.txt" })).await;
+        let r = call(&h, "apply_patch", json!({ "input": issue315_patch() })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(text(&r).contains("injected second rename failure"), "{r}");
+        assert_eq!(entries_named(&env.cwd, "readme.txt"), ["Readme.txt"], "the entry is back: {r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("Readme.txt")).unwrap(), "after\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// when the directory entries cannot be told apart, the move is refused instead of silently
+/// falling back to rewrite-and-remove (which keeps the old spelling or deletes the file)
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_refuses_when_it_cannot_confirm() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("Readme.txt"), "before\n").unwrap();
+        let h = host(&env).await;
+        emulate_case_insensitive_volume(&h).await;
+        exec(&h, r#"mare.fs.list = function() return nil, "injected listing failure" end"#).await;
+        call(&h, "read", json!({ "path": "Readme.txt" })).await;
+        let r = call(&h, "apply_patch", json!({ "input": issue315_patch() })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(text(&r).contains("cannot tell whether"), "{r}");
+        assert_eq!(
+            std::fs::read_to_string(env.cwd.join("Readme.txt")).unwrap(),
+            "before\n",
+            "nothing was written: {r}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// a rename that reports success without changing the spelling must not become a completed move
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_verifies_the_entry_spelling() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("Readme.txt"), "before\n").unwrap();
+        let h = host(&env).await;
+        emulate_case_insensitive_volume(&h).await;
+        exec(&h, "mare.fs.rename = function() return true end").await;
+        call(&h, "read", json!({ "path": "Readme.txt" })).await;
+        let r = call(&h, "apply_patch", json!({ "input": issue315_patch() })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(text(&r).contains("directory entry is still not README.txt"), "{r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// a failed move keeps the source entry (writing it first cannot lose the file)
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_failure_keeps_the_source() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("Readme.txt"), "before\n").unwrap();
+        let h = host(&env).await;
+        emulate_case_insensitive_volume(&h).await;
+        exec(&h, r#"mare.fs.rename = function() error("injected rename failure") end"#).await;
+        call(&h, "read", json!({ "path": "Readme.txt" })).await;
+        let r = call(&h, "apply_patch", json!({ "input": issue315_patch() })).await;
+        assert_eq!(r["is_error"], true, "{r}");
+        assert!(text(&r).contains("injected rename failure"), "{r}");
+        assert_eq!(
+            std::fs::read_to_string(env.cwd.join("Readme.txt")).unwrap(),
+            "after\n",
+            "the source is preserved: {r}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// a source symlink is a different directory entry: it keeps the write-and-remove path instead
+/// of being renamed onto the file it points at
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_keeps_a_symlink_source() {
+    local(async {
+        let env = TestEnv::new().await;
+        if volume_is_case_insensitive(&env.cwd) {
+            return; // one name, not two: the real-entry test below covers that volume
+        }
+        std::fs::write(env.cwd.join("README.md"), "before\n").unwrap();
+        std::os::unix::fs::symlink("README.md", env.cwd.join("readme.md")).unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "readme.md" })).await;
+        let patch =
+            "*** Begin Patch\n*** Update File: readme.md\n*** Move to: README.md\n@@\n-before\n+after\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let link = env.cwd.join("readme.md");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link is not renamed: {r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("README.md")).unwrap(), "after\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// the real case-insensitive path (NTFS, APFS, casefold mounts): both spellings name one entry
+#[tokio::test]
+async fn apply_patch_issue315_case_only_move_on_case_insensitive_fs() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("Readme.txt"), "before\n").unwrap();
+        // split by the volume's capability, not by OS: a case-sensitive volume already has two
+        // names here (the injected tests above cover the logic there)
+        if !env.cwd.join("README.txt").exists() {
+            return;
+        }
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "Readme.txt" })).await;
+        let r = call(&h, "apply_patch", json!({ "input": issue315_patch() })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let mut entries: Vec<String> = std::fs::read_dir(&env.cwd)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.eq_ignore_ascii_case("readme.txt"))
+            .collect();
+        entries.sort();
+        assert_eq!(entries, ["README.txt"], "the directory entry takes the requested spelling: {r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("README.txt")).unwrap(), "after\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// apply_patch simulates under the file lock: an edit of the same file that finished first is
 /// not a "stale" failure, both changes land
 #[tokio::test]
@@ -238,6 +530,156 @@ async fn apply_patch_checks_reads_against_the_sandbox() {
         )
         .await;
         assert!(msg.contains("sandbox") && !msg.contains("expected lines"), "{msg}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Native `mare.text.apply_patch` commit path preserves files on equivalent path moves
+/// (`a.txt` -> `./a.txt`, symlinked ancestor -> real dir), keeps distinct hardlink/symlink
+/// unlinking semantics, and performs case-only renames safely on case-insensitive volumes (#666).
+#[tokio::test]
+async fn native_mare_text_apply_patch_preserves_equivalent_and_case_only_moves() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+
+        std::fs::write(env.cwd.join("equiv.txt"), "one\ntwo\n").unwrap();
+        let equiv_ok: String = eval(
+            &h,
+            r#"local res, err = mare.text.apply_patch(
+                 "*** Begin Patch\n*** Update File: equiv.txt\n*** Move to: ./equiv.txt\n@@\n-one\n+ONE\n*** End Patch"
+               )
+               assert(res, err)
+               return res.summary"#,
+        )
+        .await;
+        assert!(equiv_ok.contains("equiv.txt"), "{equiv_ok}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("equiv.txt")).unwrap(), "ONE\ntwo\n");
+
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(env.cwd.join("real_sub")).unwrap();
+            std::fs::write(env.cwd.join("real_sub/s.txt"), "before\n").unwrap();
+            std::os::unix::fs::symlink(env.cwd.join("real_sub"), env.cwd.join("link_sub")).unwrap();
+            let sym_ok: String = eval(
+                &h,
+                r#"local res, err = mare.text.apply_patch(
+                     "*** Begin Patch\n*** Update File: link_sub/s.txt\n*** Move to: real_sub/s.txt\n@@\n-before\n+after\n*** End Patch"
+                   )
+                   assert(res, err)
+                   return res.summary"#,
+            )
+            .await;
+            assert!(sym_ok.contains("real_sub/s.txt"), "{sym_ok}");
+            assert_eq!(std::fs::read_to_string(env.cwd.join("real_sub/s.txt")).unwrap(), "after\n");
+
+            std::fs::write(env.cwd.join("hl_a.txt"), "alpha\n").unwrap();
+            std::fs::hard_link(env.cwd.join("hl_a.txt"), env.cwd.join("hl_b.txt")).unwrap();
+            eval::<String>(
+                &h,
+                r#"local res, err = mare.text.apply_patch(
+                     "*** Begin Patch\n*** Update File: hl_a.txt\n*** Move to: hl_b.txt\n@@\n-alpha\n+ALPHA\n*** End Patch"
+                   )
+                   assert(res, err)
+                   return "ok""#,
+            )
+            .await;
+            assert!(!env.cwd.join("hl_a.txt").exists(), "distinct hardlink source must be unlinked");
+            assert_eq!(std::fs::read_to_string(env.cwd.join("hl_b.txt")).unwrap(), "ALPHA\n");
+        }
+
+        if volume_is_case_insensitive(&env.cwd) {
+            std::fs::write(env.cwd.join("NativeCase.txt"), "before\n").unwrap();
+            eval::<String>(
+                &h,
+                r#"local res, err = mare.text.apply_patch(
+                     "*** Begin Patch\n*** Update File: NativeCase.txt\n*** Move to: NATIVECASE.TXT\n@@\n-before\n+after\n*** End Patch"
+                   )
+                   assert(res, err)
+                   return "ok""#,
+            )
+            .await;
+            assert_eq!(entries_named(&env.cwd, "nativecase.txt"), ["NATIVECASE.TXT"]);
+            assert_eq!(std::fs::read_to_string(env.cwd.join("NATIVECASE.TXT")).unwrap(), "after\n");
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn malformed_apply_patch_preserves_parser_reason_before_execution() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("keep.txt"), "untouched\n").unwrap();
+        let h = host(&env).await;
+
+        let malformed_cases = [
+            "not a patch",
+            "*** Begin Patch\n*** End Patch",
+            "*** Begin Patch\n*** Bogus Directive: keep.txt\n*** End Patch",
+            "*** Begin Patch\n*** Update File: keep.txt\n@@\n-untouched\n+changed",
+        ];
+
+        for bad in malformed_cases {
+            let escaped = serde_json::to_string(bad).unwrap();
+            let expected_why: String = eval(
+                &h,
+                &format!(
+                    r#"
+                    local paths, why = mare.text.patch_paths({escaped})
+                    assert(paths == nil and type(why) == "string" and why ~= "")
+                    return why
+                    "#
+                ),
+            )
+            .await;
+
+            let r = call(&h, "apply_patch", json!({ "input": bad })).await;
+            assert_eq!(r["is_error"], true, "expected error for malformed patch {bad:?}: {r}");
+            assert_eq!(r["refused"], true, "malformed patch must fail before execution in access/validation: {r}");
+            let t = text(&r);
+            assert!(t.contains("Invalid arguments:"), "expected pre-exec refusal label for {bad:?}, got: {t}");
+            assert!(
+                t.contains(&expected_why),
+                "expected actual parser reason `{expected_why}` to be preserved, got: {t}"
+            );
+            assert!(
+                !t.contains("access declaration failed or yielded")
+                    && !t.contains("stack traceback:")
+                    && !t.contains("runtime error:")
+                    && !t.contains(".lua:"),
+                "error leaked internal Lua diagnostics for {bad:?}: {t}"
+            );
+        }
+
+        assert_eq!(std::fs::read_to_string(env.cwd.join("keep.txt")).unwrap(), "untouched\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression for #787: `apply_patch` success output must emit the `"Success. Updated the
+/// following files:"` header once rather than duplicating it.
+#[tokio::test]
+async fn apply_patch_success_header_is_not_duplicated() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("single.txt"), "before\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "single.txt" })).await;
+        let patch = "*** Begin Patch\n*** Update File: single.txt\n@@\n-before\n+after\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert_eq!(
+            t.matches("Success. Updated the following files:").count(),
+            1,
+            "apply_patch header must appear exactly once, got:\n{t}"
+        );
+        assert!(t.contains("M ") && t.contains("single.txt"), "{t}");
         h.shutdown().await;
     })
     .await

@@ -522,3 +522,52 @@ async fn http_serve_cancel_aborts_token_lock_wait_and_rejects_invalid_cancel() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn token_strip_redirect_rejects_protocol_relative_paths_over_http() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let token_path = dir.path().join("host").join("token");
+            let lua = setup_lua();
+            let opts_expr = if crate::ossandbox::protected::host_protect_available() {
+                r#"{ handler = function(req) return { status = 200, body = req.path } end }"#
+            } else {
+                r#"{ accept_partial = { "fs_host_protect" }, handler = function(req) return { status = 200, body = req.path } end }"#
+            };
+            let srv = start_with_token_path(&lua, opts_expr, token_path.clone()).await;
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let tok = std::fs::read_to_string(&token_path).unwrap();
+            let no_redirect = crate::http::test_client_no_redirect();
+
+            // Obtain a session cookie on a valid path.
+            let resp = no_redirect.get(format!("http://{addr}/?token={tok}")).send().await.unwrap();
+            assert_eq!(resp.status(), 303);
+            let cookie_pair =
+                resp.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+
+            // Protocol-relative, encoded slash/backslash, and control-char redirect paths must return 400 with no Location.
+            for bad_path in [
+                "//evil.example/",
+                "/%2fevil.example/",
+                "/%5cevil.example/",
+                "/ok%00",
+                "/ok%0d%0a",
+                "/ok%7f",
+            ] {
+                let url = format!("http://{addr}{bad_path}?token={tok}");
+                let r1 = no_redirect.get(&url).send().await.unwrap();
+                assert_eq!(r1.status(), 400, "without cookie for {bad_path}");
+                assert!(r1.headers().get("location").is_none());
+                assert!(r1.headers().get("set-cookie").is_none());
+
+                let r2 = no_redirect.get(&url).header("cookie", &cookie_pair).send().await.unwrap();
+                assert_eq!(r2.status(), 400, "with cookie for {bad_path}");
+                assert!(r2.headers().get("location").is_none());
+            }
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}

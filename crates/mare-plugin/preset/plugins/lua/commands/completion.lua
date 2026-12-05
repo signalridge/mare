@@ -18,11 +18,12 @@ local function complete_commands(ctx, commands, ev)
 	local running = avail.busy(ctx)
 	for _, d in ipairs(commands:list().data) do
 		if string.find("/" .. d.name, tok, 1, true) == 1 then
-			-- `args` = grey hint ("[model]"); `auto_execute` defaults to true for commands
-			-- without arguments: Enter runs them, otherwise Enter just completes
+			-- `args` = grey hint ("[model]"); `auto_execute` defaults to true when there are
+			-- no required arguments (no `args` or only optional `[...]` placeholders): Enter
+			-- runs them right away, otherwise Enter completes and waits for the required argument.
 			local auto = d.auto_execute
 			if auto == nil then
-				auto = d.args == nil
+				auto = d.args == nil or d.args:gsub("%b[]", ""):match("^%s*$") ~= nil
 			end
 			local _, blocked = avail.refusal(ctx, d, running)
 			local detail = d.description
@@ -83,21 +84,25 @@ local function complete_paths(ev)
 	if tok == "" then
 		return nil
 	end
-	local dir, base = string.match(tok, "^(.*/)([^/]*)$")
-	if not dir then
-		dir, base = "", tok
+	local dir, base
+	if tok == "~" then
+		dir, base = mare.os == "windows" and "~\\" or "~/", ""
+	else
+		local pattern = mare.os == "windows" and "^(.*[/\\])([^/\\]*)$" or "^(.*/)([^/]*)$"
+		dir, base = string.match(tok, pattern)
+		if not dir then
+			dir, base = "", tok
+		end
 	end
 	local list_dir = dir == "" and "." or dir
-	if string.sub(list_dir, 1, 1) == "~" then
-		list_dir = (os.getenv("HOME") or "") .. string.sub(list_dir, 2)
-	end
+	local dir_sep = (mare.os == "windows" and string.sub(dir, -1) == "\\") and "\\" or "/"
 	local items = {}
 	for _, e in ipairs(mare.fs.list(list_dir) or {}) do
 		if
 			string.sub(e.name, 1, #base) == base
 			and (string.sub(base, 1, 1) == "." or string.sub(e.name, 1, 1) ~= ".")
 		then
-			local p = dir .. e.name .. (e.kind == "dir" and "/" or "")
+			local p = dir .. e.name .. (e.kind == "dir" and dir_sep or "")
 			items[#items + 1] = { label = p, insert = p, icon = ui.file_icon(p), style = ui.filetype_style(p) }
 			if #items >= 50 then
 				break
@@ -111,10 +116,7 @@ local function normalize_image(img)
 	if type(img) ~= "table" then
 		return nil
 	end
-	if type(img.type) == "string" then
-		return img
-	end
-	if type(img.mime) == "string" and type(img.data) == "string" then
+	if (img.type == nil or img.type == "image") and type(img.mime) == "string" and type(img.data) == "string" then
 		return {
 			type = "image",
 			mime = img.mime,
@@ -125,11 +127,60 @@ local function normalize_image(img)
 	return nil
 end
 
-local function image_key(b)
-	if type(b) == "table" and b.type == "image" and type(b.mime) == "string" and type(b.data) == "string" then
-		return b.mime .. "\0" .. b.data .. "\0" .. tostring(b.path or "")
+local function normalize_markers(raw)
+	if type(raw) ~= "table" then
+		return nil
 	end
-	return nil
+	local out = {}
+	for _, m in ipairs(raw) do
+		if
+			type(m) == "table"
+			and type(m.text) == "string"
+			and type(m.offset) == "number"
+			and m.offset % 1 == 0
+			and m.offset >= 0
+		then
+			out[#out + 1] = { text = m.text, offset = m.offset }
+		end
+	end
+	return #out > 0 and out or nil
+end
+
+local function is_image_block(b)
+	return type(b) == "table" and b.type == "image" and type(b.mime) == "string" and type(b.data) == "string"
+end
+
+local function inc_image_count(counts, b)
+	if not is_image_block(b) then
+		return
+	end
+	local path_key = type(b.path) == "string" and b.path or false
+	local by_path = counts[b.mime]
+	if not by_path then
+		by_path = {}
+		counts[b.mime] = by_path
+	end
+	local by_data = by_path[path_key]
+	if not by_data then
+		by_data = {}
+		by_path[path_key] = by_data
+	end
+	by_data[b.data] = (by_data[b.data] or 0) + 1
+end
+
+local function take_image_match(counts, b)
+	if not is_image_block(b) then
+		return false
+	end
+	local path_key = type(b.path) == "string" and b.path or false
+	local by_path = counts[b.mime]
+	local by_data = by_path and by_path[path_key]
+	local n = by_data and by_data[b.data] or 0
+	if n > 0 then
+		by_data[b.data] = n - 1
+		return true
+	end
+	return false
 end
 
 function M.register(ctx, reg)
@@ -154,10 +205,7 @@ function M.register(ctx, reg)
 								end
 							else
 								content[#content + 1] = b
-								local k = image_key(b)
-								if k then
-									content_image_counts[k] = (content_image_counts[k] or 0) + 1
-								end
+								inc_image_count(content_image_counts, b)
 							end
 						end
 					end
@@ -165,28 +213,32 @@ function M.register(ctx, reg)
 				if not placed_text then
 					table.insert(content, 1, { type = "text", text = args })
 				end
+				local images = {}
 				for _, img in ipairs(ev.images or {}) do
 					local norm = normalize_image(img)
 					if norm then
-						local k = image_key(norm)
-						if k and (content_image_counts[k] or 0) > 0 then
-							content_image_counts[k] = content_image_counts[k] - 1
-						else
-							content[#content + 1] = norm
+						images[#images + 1] = norm
+						if not take_image_match(content_image_counts, norm) then
+							content[#content + 1] = {
+								type = "image",
+								mime = norm.mime,
+								data = norm.data,
+								path = norm.path,
+							}
 						end
 					end
 				end
-				local handled, res = reg.run_local(text, {
+				local draft_id = type(ev.draft_id) == "string" and ev.draft_id or nil
+				local has_consumed_draft = draft_id ~= nil or (mare.mode ~= "rpc" and ev.draft_consumed ~= false)
+				local input = {
 					content = content,
-					draft_text = text,
-					images = ev.images,
-					image_markers = ev.image_markers,
-					rpc_draft_restore = ev._rpc_draft_restore,
-					rpc_draft_discard = ev._rpc_draft_discard,
-					claim_rpc_draft = ev._rpc_draft_restore and function()
-						ev._rpc_draft_claimed = true
-					end or nil,
-				})
+					delivery = ev.mode or "auto",
+					draft_text = has_consumed_draft and text or nil,
+					images = #images > 0 and images or nil,
+					image_markers = normalize_markers(ev.image_markers),
+					draft_id = draft_id,
+				}
+				local handled, res = reg.run_local(text, input)
 				ev.handled = handled
 				if res ~= nil then
 					ev.result = res
@@ -224,6 +276,7 @@ function M.register(ctx, reg)
 					return false
 				end
 				return string.find(tok, "/", 1, true) ~= nil
+					or (mare.os == "windows" and string.find(tok, "\\", 1, true) ~= nil)
 					or string.find(tok, "^~") ~= nil
 					or string.find(tok, "^%.") ~= nil
 			end,

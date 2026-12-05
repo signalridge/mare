@@ -68,17 +68,18 @@ pub(crate) async fn dispatch(
                     subject
                 }
             };
-            println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, target.display());
+            let shown = mare_shared::ansi::label(&target.display().to_string(), usize::MAX);
+            crate::signals::write_stdout_line(&format!("{} {shown}", if *revoke { "untrusted" } else { "trusted" }))?;
             Ok(Some(0))
         }
         Cmd::Session { action } => Ok(Some(crate::session_cmd::run(action, cwd, cli.name.clone()).await?)),
         Cmd::Runtime => {
-            println!("{}", mare_plugin::runtime::ensure()?.display());
+            crate::signals::write_stdout_line(&mare_plugin::runtime::ensure()?.display().to_string())?;
             Ok(Some(0))
         }
         Cmd::Init => {
             for l in mare_plugin::runtime::init()? {
-                println!("{l}");
+                crate::signals::write_stdout_line(&l)?;
             }
             Ok(Some(0))
         }
@@ -121,7 +122,9 @@ pub(crate) async fn dispatch(
         }
         Cmd::Completion { shell } => {
             use clap::CommandFactory;
-            clap_complete::generate(*shell, &mut Cli::command(), "mare", &mut std::io::stdout());
+            let mut buf = Vec::new();
+            clap_complete::generate(*shell, &mut Cli::command(), "mare", &mut buf);
+            crate::signals::write_stdout_bytes(&buf)?;
             Ok(Some(0))
         }
         Cmd::Sandbox { action } => {
@@ -150,7 +153,7 @@ pub(crate) async fn dispatch(
             }
             mare_binding::http_serve::rotate_host_token_with_partial(accepted_host_protect)
                 .map_err(anyhow::Error::msg)?;
-            println!("rotated host token");
+            crate::signals::write_stdout_line("rotated host token")?;
             Ok(Some(0))
         }
         Cmd::Web { action: WebCmd::Url } => Ok(Some(crate::web::web_url_cli().await?)),
@@ -167,7 +170,7 @@ pub(crate) async fn dispatch(
         }
         Cmd::Peer { action: PeerCmd::Send { to, text } } => Ok(Some(crate::peer::send_cli(to.as_deref(), text).await?)),
         Cmd::Rpc { action: RpcCmd::Schema } => {
-            print!("{}", crate::rpc::schema_text()?);
+            crate::signals::write_stdout_str(&crate::rpc::schema_text()?)?;
             Ok(Some(0))
         }
         Cmd::Askpass { sock, prompt } => {
@@ -192,7 +195,7 @@ async fn plugin_cli(action: &PluginCmd, cli: &Cli, cwd: &Path) -> Result<()> {
     mare_plugin_manager::set_project_scope(&mut cfg.value, cwd, trusted);
     if let PluginCmd::List { json: true } = action {
         let rows = serde_json::to_value(mare_plugin_manager::status(&cfg.value)?)?;
-        println!("{}", serde_json::to_string_pretty(&mare_shared::redact::redact_json(&rows))?);
+        crate::signals::write_stdout_line(&serde_json::to_string_pretty(&mare_shared::redact::redact_json(&rows))?)?;
         return Ok(());
     }
     let cfg = cfg.value;
@@ -215,11 +218,14 @@ async fn plugin_cli(action: &PluginCmd, cli: &Cli, cwd: &Path) -> Result<()> {
                 }
                 let rows = mare_plugin_manager::check(&cfg, &resolved)?;
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&rows)?);
+                    crate::signals::write_stdout_line(&serde_json::to_string_pretty(&rows)?)?;
                 } else {
                     for row in rows {
-                        log(format!("{}: {} ({} behind)", row.name, row.status, row.behind_count));
+                        let name = mare_shared::ansi::label(&row.name, usize::MAX);
+                        let status = mare_shared::ansi::label(row.status, usize::MAX);
+                        log(format!("{name}: {status} ({} behind)", row.behind_count));
                         if let Some(err) = row.error {
+                            let err = mare_shared::ansi::label(&err, usize::MAX);
                             log(format!("  {err}"));
                         }
                     }
@@ -279,7 +285,7 @@ async fn mcp_cli(cwd: &Path, trusted: bool, approve: bool, action: &str, server:
     req.set("tty", tty)?;
     req.set(
         "ask",
-        lua.create_async_function(|_, (title, _opts): (String, Option<mlua::Table>)| async move {
+        mare_shared::lua::reg::internal_async_fn(lua, |_, (title, _opts): (String, Option<mlua::Table>)| async move {
             if !std::io::stdin().is_terminal() {
                 std::future::pending::<()>().await;
             }
@@ -295,16 +301,33 @@ async fn mcp_cli(cwd: &Path, trusted: bool, approve: bool, action: &str, server:
         })?,
     )?;
     req.set("lines", lua.create_table()?)?;
+    req.set("err_lines", lua.create_table()?)?;
     req.set("code", 0)?;
     host.kernel.emit("mcp/cli", mlua::MultiValue::from_vec(vec![mlua::Value::Table(req.clone())])).await;
     let lines: mlua::Table = req.get("lines")?;
-    if lines.raw_len() == 0 {
-        println!("the mcp plugin is disabled");
+    let err_lines: mlua::Table = req.get("err_lines")?;
+    let mut out_err: Option<anyhow::Error> = None;
+    if lines.raw_len() == 0
+        && err_lines.raw_len() == 0
+        && let Err(e) = crate::signals::write_stdout_line("the mcp plugin is disabled")
+    {
+        out_err = Some(e);
     }
-    for l in lines.sequence_values::<String>().flatten() {
-        println!("{l}");
+    if out_err.is_none() {
+        for l in lines.sequence_values::<String>().flatten() {
+            if let Err(e) = crate::signals::write_stdout_line(&l) {
+                out_err = Some(e);
+                break;
+            }
+        }
+    }
+    for l in err_lines.sequence_values::<String>().flatten() {
+        eprintln!("{l}");
     }
     let code: i32 = req.get("code")?;
     host.shutdown().await;
+    if let Some(e) = out_err {
+        return Err(e);
+    }
     Ok(code)
 }

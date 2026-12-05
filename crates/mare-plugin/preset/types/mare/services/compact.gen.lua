@@ -13,9 +13,9 @@ function M:busy() end
 ---@return table
 function M:cancel() end
 
---- Current usage: the larger of the local estimate and provider-reported usage (or a per-source breakdown table when `{ by_source = true }`).
----@param opts? {by_source?: boolean, [string]: any}
----@return integer|table
+--- Current usage: the larger of the local estimate and provider-reported usage, a per-source breakdown table when `{ by_source = true }`, or a basis summary `{ tokens, estimated, includes_overhead, usage_estimated }` when `{ basis = true }`.
+---@param opts? {basis?: boolean, by_source?: boolean, [string]: any}
+---@return integer|{estimated: boolean, includes_overhead: boolean, tokens: integer, usage_estimated: boolean}|{images: integer, instructions: integer, messages: integer, skills: integer, system: integer, tool_results: integer, tools: integer, total: integer}
 function M:measure(opts) end
 
 --- The offload stage on its own, for a provider's image_limit error.

@@ -10,7 +10,8 @@
 //! `mare.setup { peer = false }` disables it; `peer = { name = "..." }` names the session.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -144,6 +145,51 @@ pub fn start_manager(rpc: Rc<crate::rpc::RpcRuntime>, anchor_host: &Arc<Host>) -
     start_inner(anchor_host, Some(rpc))
 }
 
+struct BoundSocketGuard {
+    path: PathBuf,
+    #[cfg(unix)]
+    id: Option<(u64, u64)>,
+    armed: bool,
+}
+
+impl BoundSocketGuard {
+    fn arm(path: PathBuf) -> Self {
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::symlink_metadata(&path).ok().map(|m| (m.dev(), m.ino()))
+        };
+        Self {
+            path,
+            #[cfg(unix)]
+            id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BoundSocketGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Some((dev, ino)) = self.id else { return };
+            let Ok(meta) = std::fs::symlink_metadata(&self.path) else { return };
+            if (meta.dev(), meta.ino()) != (dev, ino) {
+                return;
+            }
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Result<bool> {
     let Some(opt) = option(host) else { return Ok(false) };
     let pid = std::process::id();
@@ -153,6 +199,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
     // 0700 real directory owned by us, socket 0600; any failure (chmod included) = don't listen
     peers::ensure_dir()?;
     let listener = <Ipc as IpcBackend>::bind(&sock, 0o600)?;
+    let mut sock_guard = BoundSocketGuard::arm(sock.clone());
 
     let entry = Rc::new(RefCell::new(json!({
         "name": opt.get("name").and_then(J::as_str).map(str::to_string).unwrap_or_else(|| default_name(host)),
@@ -170,25 +217,31 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
     let mut projector = mare_shared::wire_projection::hook(host.lua());
     set_plugins(&mut entry.borrow_mut(), &published.borrow_and_update());
     write_projected_self(projector.as_ref(), &entry.borrow())?;
+    sock_guard.disarm();
 
     // accept loop: every connection is a secondary RPC frontend with its own ctx
     let h = host.clone();
-    let rpc_accept = rpc.clone();
+    let has_rpc_accept = rpc.is_some();
+    let rpc_accept = rpc.as_ref().map(Rc::downgrade);
     let accept = tokio::task::spawn_local(async move {
         loop {
             match <Ipc as IpcBackend>::accept(&listener).await {
                 Ok(stream) => {
                     let Some(pid) = admit(&stream) else { continue };
                     let (r, w) = tokio::io::split(stream);
-                    let runtime = rpc_accept.clone();
-                    let host = h.clone();
-                    tokio::task::spawn_local(async move {
-                        if let Some(runtime) = runtime {
+                    if has_rpc_accept {
+                        let Some(runtime) = rpc_accept.as_ref().and_then(Weak::upgrade) else {
+                            break;
+                        };
+                        tokio::task::spawn_local(async move {
                             crate::rpc::serve_peer_manager(runtime, r, w, pid).await;
-                        } else {
+                        });
+                    } else {
+                        let host = h.clone();
+                        tokio::task::spawn_local(async move {
                             crate::rpc::serve_peer(host, r, w, pid).await;
-                        }
-                    });
+                        });
+                    }
                 }
                 Err(e) => {
                     tracing::warn!("peer socket accept: {e}");
@@ -203,8 +256,9 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
     // In multi-runtime RPC mode, follow the active default session host whenever sessions switch.
     let mut tracked_host = host.clone();
     let mut cursor = tracked_host.kernel.open_cursor(Arc::new(|e| (e == "status/changed").then_some(true)));
-    let rpc_watch = rpc.clone();
-    let mut rpc_wake = rpc_watch.as_ref().map(|r| r.subscribe_wake());
+    let has_rpc_watch = rpc.is_some();
+    let rpc_watch = rpc.as_ref().map(Rc::downgrade);
+    let mut rpc_wake = rpc.as_ref().map(|r| r.subscribe_wake());
     let e2 = entry.clone();
     let status = tokio::task::spawn_local(async move {
         enum StatusUpdate {
@@ -232,7 +286,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
             let mut latest = tokio::select! {
                 rec = cursor.recv(), if cursor_open => match status_of(rec) {
                     StatusUpdate::Closed => {
-                        if rpc_watch.is_some() {
+                        if has_rpc_watch {
                             cursor_open = false;
                             continue;
                         }
@@ -245,7 +299,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                 r = published.changed(), if published_open => match r {
                     Ok(()) => None,
                     Err(_) => {
-                        if rpc_watch.is_some() {
+                        if has_rpc_watch {
                             published_open = false;
                             continue;
                         }
@@ -259,6 +313,9 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                     }
                 } => match r {
                     Ok(()) => {
+                        let Some(rt) = rpc_watch.as_ref().and_then(Weak::upgrade) else {
+                            break;
+                        };
                         match switch_active_host(
                             ActiveHostState {
                                 tracked_host: &mut tracked_host,
@@ -268,7 +325,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                                 published_open: &mut published_open,
                                 projector: &mut projector,
                             },
-                            rpc_watch.as_ref().and_then(|r| r.active_peer_host()),
+                            rt.active_peer_host(),
                             &e2,
                         ) {
                             Some(status) => Some(status),
@@ -287,7 +344,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                     rec = cursor.recv(), if cursor_open => match status_of(rec) {
                         StatusUpdate::Closed => {
                             cursor_open = false;
-                            if rpc_watch.is_none() { break; }
+                            if !has_rpc_watch { break; }
                         }
                         StatusUpdate::Ignore => {}
                         StatusUpdate::Lagged => latest = Some(current_status(&tracked_host)),
@@ -295,7 +352,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                     },
                     r = published.changed(), if published_open => if r.is_err() {
                         published_open = false;
-                        if rpc_watch.is_none() { break; }
+                        if !has_rpc_watch { break; }
                     },
                     r = async {
                         match rpc_wake.as_mut() {
@@ -304,6 +361,9 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                         }
                     } => match r {
                         Ok(()) => {
+                            let Some(rt) = rpc_watch.as_ref().and_then(Weak::upgrade) else {
+                                break;
+                            };
                             if let Some(status) = switch_active_host(
                                 ActiveHostState {
                                     tracked_host: &mut tracked_host,
@@ -313,7 +373,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
                                     published_open: &mut published_open,
                                     projector: &mut projector,
                                 },
-                                rpc_watch.as_ref().and_then(|r| r.active_peer_host()),
+                                rt.active_peer_host(),
                                 &e2,
                             ) {
                                 latest = Some(status);
@@ -349,7 +409,7 @@ fn start_inner(host: &Arc<Host>, rpc: Option<Rc<crate::rpc::RpcRuntime>>) -> Res
         rpc.set_peer_cleanup(Box::new(cleanup));
     } else {
         let lua = host.lua();
-        let off = lua.create_function(move |_, _: mlua::MultiValue| {
+        let off = mare_shared::lua::reg::internal_sync_fn(lua, move |_, _: mlua::MultiValue| {
             cleanup();
             Ok(())
         })?;
@@ -390,7 +450,7 @@ pub async fn send_cli(to: Option<&str>, text: &[String]) -> Result<i32> {
     }
     let stream = <Ipc as IpcBackend>::connect(&socket).await.with_context(|| format!("connecting to {socket}"))?;
     let status = send_over_stream(stream, &socket, body, std::time::Duration::from_secs(30)).await?;
-    println!("{status}");
+    crate::signals::write_stdout_line(&status)?;
     Ok(0)
 }
 
@@ -573,5 +633,32 @@ mod tests {
         let status = send_over_stream(client, "mock", "hello".into(), std::time::Duration::from_secs(2)).await.unwrap();
         assert_eq!(status, "delivered");
         srv.await.unwrap();
+    }
+
+    #[test]
+    fn bound_socket_guard_unlinks_matching_inode_and_preserves_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("peer.sock");
+        std::fs::write(&sock, b"a").unwrap();
+        {
+            let _guard = super::BoundSocketGuard::arm(sock.clone());
+        }
+        assert!(!sock.exists(), "armed guard must unlink its bound socket file");
+
+        use std::os::unix::fs::MetadataExt;
+        std::fs::write(&sock, b"b").unwrap();
+        let orig_ino = std::fs::symlink_metadata(&sock).unwrap().ino();
+        let guard = super::BoundSocketGuard::arm(sock.clone());
+        let replacement = dir.path().join("replacement.sock");
+        std::fs::write(&replacement, b"replacement").unwrap();
+        std::fs::rename(&replacement, &sock).unwrap();
+        assert_ne!(std::fs::symlink_metadata(&sock).unwrap().ino(), orig_ino);
+        drop(guard);
+        assert!(sock.exists(), "guard must not unlink a replaced socket with a different inode");
+
+        let mut guard = super::BoundSocketGuard::arm(sock.clone());
+        guard.disarm();
+        drop(guard);
+        assert!(sock.exists(), "disarmed guard must preserve socket file");
     }
 }

@@ -25,6 +25,32 @@ pub fn shared(root: &Path) -> Result<Shared> {
     Ok(s)
 }
 
+/// Stat-only fingerprint of an already-open session index without triggering builds or scans.
+/// Returns `None` when no index connection for `root` is open in this process.
+pub fn peek_open_stamp(root: &Path) -> Option<String> {
+    use std::fmt::Write;
+    let shared = {
+        let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        open.iter().find(|(r, _)| r == root).map(|(_, s)| s.clone())
+    }?;
+    let db_path = root.join(super::DB_NAME);
+    let wal_path = root.join(format!("{}-wal", super::DB_NAME));
+    let ix = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let data_ver = ix.conn.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).ok()?;
+    let changes = ix.conn.total_changes();
+    let status = match ix.status {
+        super::Status::Ok => 0u8,
+        super::Status::Created => 1,
+        super::Status::Rebuilt(_) => 2,
+    };
+    let mut out = String::with_capacity(128);
+    let _ = write!(out, "idx:{data_ver}:{changes}:{status}|db:");
+    crate::files::write_meta_stamp(&mut out, &db_path);
+    out.push_str("|wal:");
+    crate::files::write_meta_stamp(&mut out, &wal_path);
+    Some(out)
+}
+
 /// Close an idle cached index before its root is removed by an embedding owner.
 /// Active users keep ownership: closing with any outstanding `Shared` fails.
 /// Callers must stop work using this root before calling; later use may reopen it.
@@ -139,7 +165,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
                 if scan::source_generation(&f).is_ok_and(|current| current == source) {
                     unsupported.insert(f.to_string_lossy().into_owned());
                     if let Some(&expected) = marks.get(&key) {
-                        let removed = lock().remove_path_if_watermark(&f, expected, Some(source))?;
+                        let removed = lock().remove_path_if_watermark(&f, &f, expected, Some(source))?;
                         out.removed += removed.unwrap_or(0);
                         // The filesystem and SQLite cannot share a transaction. If the path was
                         // replaced just after the generation check, immediately rebuild its row.
@@ -164,7 +190,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
             #[cfg(test)]
             super::before_stale_delete();
             let source = Path::new(path);
-            let removed = lock().remove_path_if_watermark(source, marks[path], None)?;
+            let removed = lock().remove_path_if_watermark(source, source, marks[path], None)?;
             out.removed += removed.unwrap_or(0);
             if removed.is_none() || source.exists() {
                 // Recreated after inventory or deletion: catch up from the surviving row.
@@ -176,6 +202,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     let mut ix = lock();
     ix.unsupported = unsupported;
     out.unsupported = ix.unsupported();
+    ix.migrate_pending_classification()?;
     kv_set(&ix.conn, "reconciled_at", mare_shared::time::now_ms())?;
     Ok(out)
 }

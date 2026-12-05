@@ -11,13 +11,10 @@
 //! to `option/apply` and follows `TX.SCRIPT2`. Barriers are channels: a blocked apply sends its
 //! path on `TX.arrive` and waits for "ok" / "fail" on `TX.release`.
 //!
-//! Reference tests: Kimi `packages/agent-core-v2/test/app/config/config.test.ts:3244` (a refused
-//! write leaves memory and file untouched), `:3048` (all domains or none), `:2993` (announced once
-//! in effect); reference implementation (concurrent writes),
-//! `:79` (sibling secrets kept), `:151` (refused activation restores), `:22` (unset → default);
-//! Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:2090` (an invalid batch writes nothing),
-//! `:2489` (a batch of edits). Compensating owner state and per-leaf unconfirmed reporting have no
-//! counterpart there; those cells use the controllable owners.
+//! Transactional config writes: refused writes leave memory and file untouched; multi-domain
+//! writes are all-or-nothing and announced once in effect; concurrent writes serialize; sibling
+//! secrets are kept; refused activation restores; unset restores default; invalid batches write
+//! nothing. Compensating owner state and per-leaf unconfirmed reporting use controllable owners.
 use crate::common::*;
 use serde_json::{Value, json};
 
@@ -850,6 +847,59 @@ async fn k_same_key_last_write_wins_and_cancel_does_not_abort_started_txn() {
         .await;
         assert_eq!(final_val, 22000, "last write to the same key must win");
         assert!(txn_ok && txn_val == 33000, "started config transaction must commit cleanly");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Both ordinary and redacted `option/changed` events emitted by `config_txn.lua` satisfy the
+/// closed `option/changed` event contract schema, with sensitive values redacted and absent.
+#[tokio::test]
+async fn option_changed_txn_emitter_matches_closed_schema_for_ordinary_and_redacted_updates() {
+    local(async {
+        let (_env, h) = host(SRV_INIT).await;
+        exec(&h, "RESET()").await;
+        assert_eq!(write(&h, "OPT_SET({ ['plugins.own.str'] = 'hello' })").await, "ok");
+        assert_eq!(write(&h, "OPT_SET({ ['plugins.own.srv.gh.pin'] = 'sk-txn-secret-sentinel' })").await, "ok");
+
+        let s = state(&h, "srv").await;
+        let changed = s["changed"].as_array().expect("changed array");
+        assert_eq!(changed.len(), 2, "{s}");
+
+        let contracts = h.kernel.list_events();
+        let contract = contracts.iter().find(|c| c.name == "option/changed").expect("option/changed contract missing");
+        assert_eq!(
+            contract.data_schema.get("additionalProperties"),
+            Some(&json!(false)),
+            "option/changed schema must be closed: {}",
+            contract.data_schema
+        );
+        assert!(
+            mare_protocol::validate_schema_at(
+                &contract.data_schema,
+                "#",
+                &json!({ "name": "plugins.own.str", "value": "hello", "extra": 1 }),
+            )
+            .is_err(),
+            "closed option/changed schema must reject unknown fields"
+        );
+
+        let ordinary = &changed[0];
+        assert_eq!(ordinary, &json!({ "name": "plugins.own.str", "value": "hello" }));
+        mare_protocol::validate_schema_at(&contract.data_schema, "#", ordinary)
+            .unwrap_or_else(|e| panic!("ordinary txn event violates schema: {e}: {ordinary}"));
+
+        let redacted = &changed[1];
+        assert_eq!(redacted, &json!({ "name": "plugins.own.srv.gh.pin", "value": "[REDACTED]", "redacted": true }));
+        assert!(
+            !s["changed"].to_string().contains("sk-txn-secret-sentinel"),
+            "raw secret leaked in option/changed payload: {}",
+            s["changed"]
+        );
+        mare_protocol::validate_schema_at(&contract.data_schema, "#", redacted)
+            .unwrap_or_else(|e| panic!("redacted txn event violates schema: {e}: {redacted}"));
+        assert_eq!(eval::<String>(&h, "return TX.CFG_OWN.srv.gh.pin").await, "sk-txn-secret-sentinel");
+
         h.shutdown().await;
     })
     .await

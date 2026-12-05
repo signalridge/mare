@@ -56,7 +56,7 @@ local KNOWN_LEVEL_EFFORTS = {
 	{ pattern = "^gemini%-flash%-latest$", efforts = { "minimal", "low", "medium", "high" } },
 	{ pattern = "^gemini%-flash%-lite%-latest$", efforts = { "minimal", "low", "medium", "high" } },
 	-- Gemini 4 models always reason; Google GET /models discovery can omit `thinking = true`
-	-- or report `thinking = false` (cf. oh-my-pi `gemini.kdl:83-94`).
+	-- or report `thinking = false`.
 	{ pattern = "^gemini%-4%-argon", efforts = { "low", "medium", "high" }, reasoning = true },
 	{ pattern = "^gemini%-4%-carbon", efforts = { "low", "medium", "high" }, reasoning = true },
 	{ pattern = "^gemini%-4%-neon", efforts = { "low", "medium", "high", "xhigh" }, reasoning = true },
@@ -125,12 +125,37 @@ return {
 		local ensure_spec = lib.lazy(function()
 			return require("provider-google.stream")({ M = ensure_wire() })
 		end)
-		local wire_errors = setmetatable({}, {
-			__index = function(_, k)
+		---@type table<string, string|{kind?: string, retryable?: boolean, hint?: string, generic?: boolean}>
+		local wire_error_codes = {}
+		---@type mare.WireErrors
+		local wire_errors = {
+			codes = setmetatable(wire_error_codes, {
+				__index = function(_, k)
+					local errs = ensure_spec().errors
+					return errs and errs.codes and errs.codes[k] or nil
+				end,
+				__pairs = function(_)
+					local errs = ensure_spec().errors
+					return pairs(errs and errs.codes or {})
+				end,
+			}),
+			overflow = function(msg, code)
 				local errs = ensure_spec().errors
-				return errs and errs[k] or nil
+				return errs and errs.overflow and errs.overflow(msg, code) or false
 			end,
-		})
+			image_limit = function(msg, code)
+				local errs = ensure_spec().errors
+				return errs and errs.image_limit and errs.image_limit(msg, code) or false
+			end,
+			image_unsupported = function(msg, code)
+				local errs = ensure_spec().errors
+				return errs and errs.image_unsupported and errs.image_unsupported(msg, code) or nil
+			end,
+			map = function(raw, api_err, body)
+				local errs = ensure_spec().errors
+				return errs and errs.map and errs.map(raw, api_err, body) or nil
+			end,
+		}
 		local function decode_google_models(label)
 			return function(raw)
 				local items, lossless_items = require("mare_lib").decode_models_envelope(raw, "models", "name", label)
@@ -206,6 +231,7 @@ return {
 					key = key,
 					headers = merged_headers,
 					drop_fields = eff.drop_fields,
+					max_request_body_bytes = eff.max_request_body_bytes,
 					transport = eff.transport,
 				}
 			end
@@ -299,6 +325,7 @@ return {
 			}
 		end
 
+		---@param req mare.LlmRequest
 		local function stream(req, sink)
 			return wire_stream(endpoint, req, sink)
 		end
@@ -307,7 +334,9 @@ return {
 		-- as data: thinkingLevel models (unknown level → high; off sends nothing) and budget
 		-- models (thinkingBudget, unknown level → 8192; off = budget 0)
 		local TC = "generationConfig.thinkingConfig."
+		---@type (string|mare.ParamOption)[]
 		local leveled = { { value = "off", wire = { google = {} } } }
+		---@type (string|mare.ParamOption)[]
 		local budgeted = { { value = "off", wire = { google = { [TC .. "thinkingBudget"] = 0 } } } }
 		for _, e in ipairs({ "minimal", "low", "medium", "high", "xhigh" }) do
 			leveled[#leveled + 1] = {
@@ -381,6 +410,7 @@ return {
 			is_configured = function()
 				return llm:has_api_key("google", { "GEMINI_API_KEY", "GOOGLE_API_KEY" })
 			end,
+			errors = wire_errors,
 			route = "google",
 			stream = stream,
 			-- Offline fallback seeds keep only fields absent from the bundled models.dev snapshot

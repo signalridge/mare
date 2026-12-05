@@ -131,25 +131,31 @@ impl Kernel {
     }
 
     /// Report the `{ {plugin, message}, ... }` failures a bus dispatch returned.
-    fn report_failures(&self, event: &str, failures: Value) {
-        let Value::Table(failures) = failures else { return };
+    fn report_failures(&self, event: &str, failures: Value) -> usize {
+        let Value::Table(failures) = failures else { return 0 };
+        let mut count = 0usize;
         for failure in failures.sequence_values::<Table>().flatten() {
             let plugin: String = failure.get(1).unwrap_or_default();
             let message: String = failure.get(2).unwrap_or_default();
             self.report(event, &plugin, &mlua::Error::runtime(message));
+            count += 1;
         }
+        count
     }
 
     /// `emit`: every tree listener, a failing one reported and the rest still run.
-    pub(crate) async fn tree_emit(&self, event: &str, ev: &super::tap::EventEnvelope, args: MultiValue) {
+    pub(crate) async fn tree_emit(&self, event: &str, ev: &super::tap::EventEnvelope, args: MultiValue) -> usize {
         let result = match self.with_ev_event(ev, event, args) {
             Ok(args) => self.bus_call("emit_ev", args).await,
             Err(e) => Err(e),
         };
         match result {
             Ok(Some(mut out)) => self.report_failures(event, out.pop_front().unwrap_or(Value::Nil)),
-            Ok(None) => {}
-            Err(e) => self.report(event, "bus", &e),
+            Ok(None) => 0,
+            Err(e) => {
+                self.report(event, "bus", &e);
+                1
+            }
         }
     }
 
@@ -174,14 +180,14 @@ impl Kernel {
         Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {error}")))
     }
 
-    /// `bail`: the first non-nil result of the tree's (synchronous) listeners.
+    /// `bail`: the first non-nil result of the tree's (synchronous) listeners, plus failure count.
     pub(crate) async fn tree_bail(
         &self,
         event: &str,
         ev: &super::tap::EventEnvelope,
         before: Option<Function>,
         args: MultiValue,
-    ) -> Value {
+    ) -> (Value, usize) {
         let result = match self.with_ev_event(ev, event, args) {
             Ok(mut args) => {
                 // `bail_each_ev(ev, before, event, ...)` -> keep `ev` at slot 1 and `before` at slot 2.
@@ -195,13 +201,13 @@ impl Kernel {
         match result {
             Ok(Some(mut out)) => {
                 let value = out.pop_front().unwrap_or(Value::Nil);
-                self.report_failures(event, out.pop_front().unwrap_or(Value::Nil));
-                value
+                let failed = self.report_failures(event, out.pop_front().unwrap_or(Value::Nil));
+                (value, failed)
             }
-            Ok(None) => Value::Nil,
+            Ok(None) => (Value::Nil, 0),
             Err(e) => {
                 self.report(event, "bus", &e);
-                Value::Nil
+                (Value::Nil, 1)
             }
         }
     }
@@ -215,18 +221,18 @@ impl Kernel {
         value: Value,
         extra: MultiValue,
         checked: bool,
-    ) -> mlua::Result<Value> {
+    ) -> mlua::Result<(Value, usize)> {
         let mut args = MultiValue::new();
         args.push_back(value.clone());
-        args.extend(extra);
+        extra.into_iter().for_each(|v| args.push_back(v));
         let method = if checked { "waterfall_checked_ev" } else { "waterfall_ev" };
         let out = match self.bus_call(method, self.with_ev_event(ev, event, args)?).await {
             Ok(Some(out)) => out,
-            Ok(None) => return Ok(value),
+            Ok(None) => return Ok((value, 0)),
             Err(e) if checked => return Err(e),
             Err(e) => {
                 self.report(event, "bus", &e);
-                return Ok(value);
+                return Ok((value, 1));
             }
         };
         let mut out = out.into_iter();
@@ -234,7 +240,7 @@ impl Kernel {
         let failure = out.next().unwrap_or(Value::Nil);
         if failure.is_nil() {
             // a nil result keeps the value the dispatch was given
-            return Ok(if result.is_nil() { value } else { result });
+            return Ok((if result.is_nil() { value } else { result }, 0));
         }
         if checked {
             let plugin = match failure {
@@ -250,7 +256,7 @@ impl Kernel {
             return Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {error}")));
         }
         // unchecked: the failing listeners were skipped, the rest of the chain's value is kept
-        self.report_failures(event, failure);
-        Ok(if result.is_nil() { value } else { result })
+        let failed = self.report_failures(event, failure);
+        Ok((if result.is_nil() { value } else { result }, failed))
     }
 }

@@ -8,7 +8,7 @@ local M = {}
 --- Append a custom plugin record outside the model message tree.
 ---@param kind string
 ---@param data? any
----@param opts? {persist?: boolean, sync?: boolean, entry_id?: string, session_epoch?: string, session_id?: string}
+---@param opts? {persist?: boolean, sync?: boolean, entry_id?: string, owner?: mare.SessionOwner}
 ---@return {durable: boolean, record_id: string}
 function M:add_record(kind, data, opts) end
 
@@ -22,7 +22,7 @@ function M:add_workspace_dirs(dirs) end
 ---@param first_kept_msg? mare.Message
 ---@param tokens_before integer
 ---@param details? table<string, any>
----@param extra? {method?: string, range?: mare.Message[], tokens_after?: integer, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}
+---@param extra? {method?: string, range?: mare.Message[], tokens_after?: integer, token_basis?: "context_estimated"|"context_measured_before"|string, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}
 ---@return mare.Message[]|nil
 ---@return string?
 function M:append_compaction(summary, first_kept_msg, tokens_before, details, extra) end
@@ -48,7 +48,7 @@ function M:available() end
 ---@return table<string, any>
 function M:baseline_cut() end
 
---- Open a sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller.
+--- Create a new sub-session transcript handle under `<session dir>/agents/<run_id>/` owned by the caller; fails if a transcript already exists at the target path.
 ---@param opts {label?: string, meta?: table<string, any>, run_id: string, seq?: integer, [string]: any}
 ---@return {path: string, session_id: string, append: fun(entry: table, opts?: {sync?: boolean}), close: fun()}
 function M:child(opts) end
@@ -67,13 +67,14 @@ function M:claim_operation(identity, cancel) end
 
 --- Unload the active session runtime and release its lock without exiting the host.
 ---@param session_id string
----@param opts? {expected_epoch?: string}
----@return table
+---@param opts? {expected_epoch?: string, if_unused?: boolean}
+---@return {closed?: boolean, reason?: "in_use", [string]: any}
+---@async
 function M:close(session_id, opts) end
 
 --- Atomically append accepted user messages and the remaining identified inbox.
 ---@param batch {version: 1, messages: table[], inbox: {steer: table[], follow_up: table[]}}
----@param opts? {session_epoch?: string, session_id?: string, turn_id?: string, cancel?: mare.Token?, [string]: any}
+---@param opts? {owner?: mare.SessionOwner, turn_id?: string, cancel?: mare.Token?, [string]: any}
 ---@return {messages: table[], inbox: table}|nil
 ---@return string?
 function M:commit(batch, opts) end
@@ -81,7 +82,7 @@ function M:commit(batch, opts) end
 --- Atomically commit one model step's `agent/step-state` record and validated context disclosure messages.
 ---@param record {states: table<string, any>, step: integer, step_id: string, turn_id: string, version: integer, [string]: any}
 ---@param messages mare.Message[]
----@param opts {persist: boolean, session_epoch: string, session_id: string, cancel?: mare.Token, [string]: any}
+---@param opts {owner: mare.SessionOwner, persist: boolean, cancel?: mare.Token, [string]: any}
 ---@return boolean|nil
 ---@return string?
 function M:commit_step(record, messages, opts) end
@@ -89,6 +90,7 @@ function M:commit_step(record, messages, opts) end
 --- Create a new idle session runtime (optionally named, in cwd, or idempotent by request_id).
 ---@param opts? {cwd?: string, name?: string, request_id?: string, subscribe?: boolean}
 ---@return mare.LiveSession
+---@async
 function M:create(opts) end
 
 --- Permanently delete a saved inactive session (and its child agent sessions) by id, unique prefix, or path.
@@ -113,6 +115,7 @@ function M:file_changes() end
 --- Create a new session forked from an active or saved session (optionally before an item).
 ---@param opts {before_item_id?: string, expected_epoch?: string, name?: string, request_id?: string, session_id: string, subscribe?: boolean}
 ---@return mare.LiveSession
+---@async
 function M:fork(opts) end
 
 --- Fetch one session snapshot by id, unique prefix, or path.
@@ -124,6 +127,10 @@ function M:get(session_id) end
 ---@param opts {after?: integer, before?: integer, item_id: string, max_bytes?: integer, offset?: integer, session_id: string}
 ---@return {chunk?: string, chunk_offset?: integer, corpus_revision: string, item?: {archived?: boolean, arguments?: any, availability?: string, entry_id: string, item_id: string, matched_at_ms?: integer, message?: table<string, any>, name?: string, parent_entry_id?: string, position?: {seq: integer, text_offset: integer}, provider_call_id?: string, rank?: {document_length: integer, match_count: integer}, result_entry_id?: string, session_created_at_ms?: integer, session_id?: string, snippet?: string, surface?: string, title?: string, tool_call_id?: string, type: "user_message"|"assistant_message"|"tool_call"|"custom", updated_at_ms?: integer}, item_id: string, neighbors: {item_id: string, type: string}[], next_offset?: integer, seq: integer, session_id: string, total_bytes?: integer}
 function M:get_item(opts) end
+
+--- Return an opaque ownership token for the currently active session and epoch.
+---@return mare.SessionOwner
+function M:identity() end
 
 --- Return live session identity, path, leaf entry id, message count, and status flags.
 ---@return {children_dir?: string, count: integer, crashed?: boolean, ephemeral?: boolean, leaf_entry_id?: string, name?: string, path?: string, planned?: string, readonly?: boolean, resume_error?: string, resume_error_code?: string, session_epoch: string, session_id: string, unstable?: boolean, [string]: any}
@@ -151,7 +158,7 @@ function M:list_items(opts) end
 
 --- List custom plugin records of the given kind in the open session.
 ---@param kind string
----@param opts? {branch?: "current"|"all", cursor?: string, limit?: integer, loaded_only?: boolean, session_epoch?: string, session_id?: string}
+---@param opts? {branch?: "current"|"all", cursor?: string, limit?: integer, loaded_only?: boolean, owner?: mare.SessionOwner}
 ---@return {data: any[], next_cursor?: string}
 function M:list_records(kind, opts) end
 
@@ -162,6 +169,7 @@ function M:live_snapshot() end
 --- Load an existing session by session_id, unique prefix, name, or (for primary) path.
 ---@param opts? {path?: string, session_id?: string, subscribe?: boolean}
 ---@return mare.LiveSession
+---@async
 function M:load(opts) end
 
 --- Open a session transcript file in the live transcript viewer.
@@ -189,7 +197,7 @@ function M:operation_receipt(identity) end
 function M:path_to(leaf_entry_id) end
 
 --- Persist one conversation message synchronously to the session journal.
----@param opts {durable?: boolean, entry_id?: string, message: table<string, any>, session_epoch?: string, session_id?: string, skip_initial_model_quarantine?: boolean, skip_quarantine?: boolean, [string]: any}
+---@param opts {durable?: boolean, entry_id?: string, message: table<string, any>, owner?: mare.SessionOwner, skip_initial_model_quarantine?: boolean, skip_quarantine?: boolean, [string]: any}
 ---@return string|{entry_id?: string, status: "read_only", [string]: any}
 function M:persist_message(opts) end
 
@@ -203,27 +211,27 @@ function M:prepare_children() end
 function M:prepare_fork() end
 
 --- Record an agent/request marker synchronously.
----@param opts {attempt?: integer, durable?: boolean, entry_id?: string, request_id: string, session_epoch?: string, session_id?: string, skip_quarantine?: boolean, [string]: any}
+---@param opts {attempt?: integer, durable?: boolean, entry_id?: string, owner?: mare.SessionOwner, request_id: string, skip_quarantine?: boolean, [string]: any}
 ---@return string|{entry_id?: string, status: "read_only", [string]: any}
 function M:record_request(opts) end
 
 --- Record an agent/request-aborted marker synchronously.
----@param opts {attempt?: integer, durable?: boolean, entry_id?: string, request_id: string, session_epoch?: string, session_id?: string, skip_quarantine?: boolean, [string]: any}
+---@param opts {attempt?: integer, durable?: boolean, entry_id?: string, owner?: mare.SessionOwner, request_id: string, skip_quarantine?: boolean, [string]: any}
 ---@return string|{entry_id?: string, status: "read_only", [string]: any}
 function M:record_request_aborted(opts) end
 
 --- Record an agent/request-end marker synchronously.
----@param opts {attempt?: integer, durable?: boolean, entry_id?: string, request_id: string, session_epoch?: string, session_id?: string, skip_quarantine?: boolean, [string]: any}
+---@param opts {attempt?: integer, durable?: boolean, entry_id?: string, owner?: mare.SessionOwner, request_id: string, skip_quarantine?: boolean, [string]: any}
 ---@return string|{entry_id?: string, status: "read_only", [string]: any}
 function M:record_request_end(opts) end
 
 --- Record an agent/run-end fork boundary marker durably.
----@param opts? {durable?: boolean, run_id?: string, session_epoch?: string, session_id?: string, skip_quarantine?: boolean, [string]: any}
+---@param opts? {durable?: boolean, owner?: mare.SessionOwner, run_id?: string, skip_quarantine?: boolean, [string]: any}
 ---@return boolean|{status: "read_only", [string]: any}
 function M:record_run_end(opts) end
 
---- Record one tool execution phase marker synchronously.
----@param opts {durable?: boolean, entry_id?: string, idempotent?: boolean, name: string, session_epoch?: string, session_id?: string, side_effect?: string, skip_quarantine?: boolean, state: "prepared"|"started"|"completed", tool_call_id: string, cancel?: mare.Token?, [string]: any}
+--- Record one tool execution phase marker and return once acknowledged (returns `{ status = 'read_only', entry_id }` on read-only sessions when `state = 'prepared'` or `side_effect = 'read'`; suspends in yieldable tool contexts until the host writer completes; `durable = true` or `state = 'started'` fsyncs when persisting).
+---@param opts {durable?: boolean, entry_id?: string, idempotent?: boolean, name: string, owner?: mare.SessionOwner, side_effect?: string, skip_quarantine?: boolean, state: "prepared"|"started"|"completed", tool_call_id: string, cancel?: mare.Token?, [string]: any}
 ---@return string|{entry_id?: string, status: "read_only", [string]: any}
 function M:record_tool_state(opts) end
 
@@ -298,10 +306,10 @@ function M:trace(session_id) end
 ---@return {availability: string, created_at_ms?: integer, derived_event_seqs: integer[], entry_id?: string, incomplete: boolean, item_id: string, replaced_by?: integer, replaced_event_seqs: integer[], replacement_chain: integer[], result_entry_id?: string, role?: string, seq: integer, session_id: string, source_event_seqs: integer[], summary: string, surface: string, type: string}
 function M:trace_item(opts) end
 
---- Orchestrate a clean-context (`new`) or `workspace` session transition.
+--- Orchestrate a clean-context (`new`) session transition.
 ---@param spec mare.SessionTransitionSpec
----@param opts {defer?: boolean, session_epoch: string, session_id: string, cancel?: mare.Token?, [string]: any}
----@return {status: "applied"|"deferred"|"queued"|"indeterminate"|"stale"|"rejected", transition_id?: string, mode?: string, source?: mare.SessionTransitionSource, target?: mare.SessionTransitionSource, initial_status?: "settled", turn_id?: string, error?: string}
+---@param opts {defer?: boolean, owner: mare.SessionOwner, cancel?: mare.Token?, [string]: any}
+---@return {status: "applied"|"deferred"|"queued", transition_id?: string, mode?: string, source?: mare.SessionTransitionSource, target?: mare.SessionTransitionSource, initial_status?: "settled", turn_id?: string}
 function M:transition(spec, opts) end
 
 --- Restore an archived session (and its child agent sessions) by id, unique prefix, or path.

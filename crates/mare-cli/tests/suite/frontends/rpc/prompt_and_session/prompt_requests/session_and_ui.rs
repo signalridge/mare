@@ -32,8 +32,8 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
 }
 
 /// The RPC session methods are a contract with the `session` *service*, not the built-in plugin
-/// (reference implementation: consumers depend on Service Definitions, never concrete providers,
-/// `packages/README.md:99`): a user plugin replacing `session` can implement the required contract
+/// (consumers depend on service definitions, never concrete providers): a user plugin replacing
+/// `session` can implement the required contract
 /// and omit optional methods such as `set_default_sandbox_mode` and `rewind_conversation`.
 #[test]
 fn rpc_session_methods_work_against_a_replaced_session_service() {

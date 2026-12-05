@@ -27,7 +27,7 @@ pub(super) fn current_session_scope(lua: &Lua) -> mlua::Result<Option<(String, S
     Ok(Some((info.get("session_id")?, session_epoch)))
 }
 
-pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSession>> {
+pub(super) async fn parent_session_identity(lua: &Lua, in_tool: bool) -> mlua::Result<Option<ParentSession>> {
     let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else { return Ok(None) };
     let Some(svc) = host.service_table(mare_shared::SESSION_SERVICE_NAME) else { return Ok(None) };
     let Some(info) = host.session_info()? else { return Ok(None) };
@@ -35,13 +35,14 @@ pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSe
         || info.get::<Option<bool>>("readonly")?.unwrap_or(false);
     let children_dir = if disabled { None } else { info.get::<Option<String>>("children_dir")? };
     if children_dir.is_some() && info.get::<Option<String>>("path")?.is_none() {
-        if mare_binding::exec_ctx::active(lua)?.is_some() {
+        if in_tool {
             return Err(rt_err("parent session must be saved before starting a recorded child from a tool"));
         }
-        let (ok, reason): (Option<bool>, Option<String>) =
-            svc.get::<Function>("prepare_children")?
-                .call(svc.clone())
-                .map_err(|e| rt_err(format!("parent session must be saved before starting a recorded child: {e}")))?;
+        let (ok, reason): (Option<bool>, Option<String>) = svc
+            .get::<Function>("prepare_children")?
+            .call_async(svc.clone())
+            .await
+            .map_err(|e| rt_err(format!("parent session must be saved before starting a recorded child: {e}")))?;
         if ok != Some(true) {
             return Err(rt_err(format!(
                 "parent session must be saved before starting a recorded child: {}",
@@ -49,6 +50,12 @@ pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSe
             )));
         }
     }
+    // Re-read a coherent post-`.await` identity snapshot (`session_id`, `children_dir`, `session_epoch`)
+    // so concurrent session switches across `prepare_children().await` never mix old and new fields.
+    let Some(info) = host.session_info()? else { return Ok(None) };
+    let disabled = info.get::<Option<bool>>("ephemeral")?.unwrap_or(false)
+        || info.get::<Option<bool>>("readonly")?.unwrap_or(false);
+    let children_dir = if disabled { None } else { info.get::<Option<String>>("children_dir")? };
     let (_, session_epoch) = host.kernel.event_log().session_identity();
     Ok(Some(ParentSession { id: info.get("session_id")?, session_epoch, children_dir }))
 }
@@ -58,6 +65,7 @@ pub(super) struct ChildEndMeta {
     pub(super) child_id: u64,
     pub(super) session_id: String,
     pub(super) agent_id: String,
+    pub(super) agent_type: Option<String>,
     pub(super) name: Option<String>,
     pub(super) label: Option<String>,
     pub(super) run_id: Option<String>,
@@ -72,12 +80,14 @@ pub(super) struct ChildRuntimeArgs {
     pub(super) spec: serde_json::Value,
     pub(super) config: serde_json::Value,
     pub(super) history_model: Option<String>,
+    pub(super) history_effort: Option<String>,
     pub(super) parent_policy: Option<mare_binding::ossandbox::Policy>,
     pub(super) carried: mare_shared::carry::Carried,
     pub(super) scope: crate::agent_tree::Scope,
     pub(super) reservation: crate::agent_tree::Reservation,
     pub(super) parent_net_approver: Option<mare_binding::netauth::NetApprover>,
     pub(super) parent_snapshot: Option<mare_binding::snapshot::SnapshotJournal>,
+    pub(super) inherited_projection: mare_binding::projection::InheritedProjection,
     pub(super) transcript: Option<Transcript>,
     pub(super) origin: serde_json::Value,
     pub(super) shares_rules: bool,
@@ -85,6 +95,7 @@ pub(super) struct ChildRuntimeArgs {
     pub(super) cancel: CancellationToken,
     pub(super) ev_tx: mpsc::Sender<TapEvent>,
     pub(super) steer_rx: mpsc::Receiver<SteerMessage>,
+    pub(super) transcript_cmd_rx: mpsc::UnboundedReceiver<crate::agent_registry::ChildTranscriptCmd>,
     pub(super) res_tx: watch::Sender<Option<Result<serde_json::Value, super::ChildError>>>,
     pub(super) lifecycle: Option<mpsc::UnboundedSender<ChildEvent>>,
     pub(super) registry: AgentRegistry,
@@ -102,6 +113,7 @@ struct ChildEndOutcome {
     usage: Option<serde_json::Value>,
     truncated: bool,
     stop_reason: Option<String>,
+    final_status: Option<serde_json::Value>,
 }
 
 impl ChildEndOutcome {
@@ -116,6 +128,7 @@ impl ChildEndOutcome {
             usage: None,
             truncated: false,
             stop_reason: None,
+            final_status: None,
         }
     }
 }
@@ -135,6 +148,7 @@ fn emit_child_end(
         let _ = tx.send(ChildEvent::End(Box::new(crate::approvals::child_events::ChildEnd {
             subagent_id: meta.session_id,
             agent_id: meta.agent_id,
+            agent_type: meta.agent_type,
             name: meta.name,
             label: meta.label,
             ok: outcome.ok,
@@ -148,6 +162,7 @@ fn emit_child_end(
             usage: outcome.usage,
             truncated: outcome.truncated,
             stop_reason: outcome.stop_reason,
+            final_status: outcome.final_status,
         })));
     }
 }
@@ -159,7 +174,7 @@ struct ChildEndGuard {
     bindings: Option<super::ChildBindings>,
     lifecycle: Option<mpsc::UnboundedSender<ChildEvent>>,
     meta: Option<ChildEndMeta>,
-    transcript: Option<std::rc::Rc<std::cell::RefCell<Transcript>>>,
+    transcript: Option<Transcript>,
 }
 
 impl ChildEndGuard {
@@ -183,10 +198,8 @@ impl ChildEndGuard {
 impl Drop for ChildEndGuard {
     fn drop(&mut self) {
         if let Some(meta) = self.meta.take() {
-            if let Some(transcript) = self.transcript.take()
-                && let Ok(mut guard) = transcript.try_borrow_mut()
-            {
-                let _ = guard.close(false);
+            if let Some(transcript) = self.transcript.take() {
+                let _ = transcript.close(false);
             }
             emit_child_end(
                 &self.registry,
@@ -204,7 +217,11 @@ pub(super) fn spawn_child_thread(args: ChildRuntimeArgs) -> mlua::Result<()> {
     let failed_registry = args.registry.clone();
     let failed_bindings = args.bindings.clone();
     let failed_meta = args.meta.clone();
+    let failed_transcript = args.transcript.clone();
     std::thread::Builder::new().name("mare-agent".into()).spawn(move || run_child_thread(args)).map_err(|e| {
+        if let Some(transcript) = failed_transcript {
+            let _ = transcript.close(false);
+        }
         emit_child_end(
             &failed_registry,
             failed_bindings.as_ref(),
@@ -217,19 +234,22 @@ pub(super) fn spawn_child_thread(args: ChildRuntimeArgs) -> mlua::Result<()> {
     Ok(())
 }
 
-fn run_child_thread(mut args: ChildRuntimeArgs) {
+fn run_child_thread(args: ChildRuntimeArgs) {
     let _reservation = args.reservation;
     let child_id = args.meta.child_id;
     let session_id = args.meta.session_id.clone();
     let parent_session = args.meta.parent_session.clone();
+    let registry_for_host = args.registry.clone();
+    let transcript = args.transcript;
     let mut end_guard = ChildEndGuard::new(args.registry, args.bindings, args.lifecycle.clone(), args.meta);
+    end_guard.transcript = transcript.clone();
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            let msg = e.to_string();
-            if let Some(mut transcript) = args.transcript.take() {
-                let _ = transcript.close(false);
+            if let Some(t) = transcript {
+                let _ = t.close(false);
             }
+            let msg = e.to_string();
             end_guard.finish(ChildEndOutcome::failed(msg.clone()));
             let _ = args.res_tx.send(Some(Err(super::ChildError::Failed(msg))));
             return;
@@ -237,10 +257,8 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
     };
     let local = tokio::task::LocalSet::new();
     let cleanup_scope = args.scope.clone();
-    let transcript = args.transcript.map(|t| std::rc::Rc::new(std::cell::RefCell::new(t)));
-    end_guard.transcript = transcript.clone();
     let cleanup_transcript = transcript.clone();
-    let mut res = local.block_on(
+    let (mut res, final_status) = local.block_on(
         &rt,
         run_child_host(ChildHostArgs {
             prompt: args.prompt,
@@ -249,11 +267,13 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
             spec: args.spec,
             config: args.config,
             history_model: args.history_model,
+            history_effort: args.history_effort,
             parent_policy: args.parent_policy,
             carried: args.carried,
             scope: args.scope,
             parent_net_approver: args.parent_net_approver,
             parent_snapshot: args.parent_snapshot,
+            inherited_projection: args.inherited_projection,
             transcript,
             origin: args.origin,
             shares_rules: args.shares_rules,
@@ -261,7 +281,9 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
             cancel: args.cancel,
             ev_tx: args.ev_tx,
             steer_rx: args.steer_rx,
+            transcript_cmd_rx: args.transcript_cmd_rx,
             approvals: args.lifecycle,
+            registry: registry_for_host,
             child_id,
             session_id,
             parent_session,
@@ -276,7 +298,7 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
     if let Some(t) = cleanup_transcript {
         end_guard.transcript = None;
         let ok = res.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
-        if let Err(e) = t.borrow_mut().close(ok)
+        if let Err(e) = local.block_on(&rt, t.close_async(ok))
             && res.is_ok()
         {
             res = Err(super::ChildError::Failed(format!("closing child transcript: {e:#}")));
@@ -320,6 +342,7 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
         usage,
         truncated,
         stop_reason,
+        final_status,
     });
     let _ = args.res_tx.send(Some(res));
 }
@@ -331,27 +354,74 @@ struct ChildHostArgs {
     spec: serde_json::Value,
     config: serde_json::Value,
     history_model: Option<String>,
+    history_effort: Option<String>,
     parent_policy: Option<mare_binding::ossandbox::Policy>,
     carried: mare_shared::carry::Carried,
     scope: crate::agent_tree::Scope,
     parent_net_approver: Option<mare_binding::netauth::NetApprover>,
     parent_snapshot: Option<mare_binding::snapshot::SnapshotJournal>,
-    transcript: Option<std::rc::Rc<std::cell::RefCell<Transcript>>>,
+    inherited_projection: mare_binding::projection::InheritedProjection,
+    transcript: Option<Transcript>,
     origin: serde_json::Value,
     shares_rules: bool,
     inherits_parent_preset: bool,
     cancel: CancellationToken,
     ev_tx: mpsc::Sender<TapEvent>,
     steer_rx: mpsc::Receiver<SteerMessage>,
+    transcript_cmd_rx: mpsc::UnboundedReceiver<crate::agent_registry::ChildTranscriptCmd>,
     approvals: Option<mpsc::UnboundedSender<ChildEvent>>,
+    registry: AgentRegistry,
     child_id: u64,
     session_id: String,
     parent_session: Option<(String, String)>,
 }
 
-async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, super::ChildError> {
+#[cfg(test)]
+type ChildHostWeakPair = (std::sync::Weak<Host>, std::sync::Weak<mare_kernel::KernelInner>);
+
+#[cfg(test)]
+std::thread_local! {
+    static CHILD_HOST_WEAKS: std::cell::RefCell<std::collections::HashMap<String, ChildHostWeakPair>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(test)]
+fn record_child_host_weak(session_id: &str, host: &std::sync::Arc<Host>) {
+    CHILD_HOST_WEAKS.with(|map| {
+        map.borrow_mut().insert(session_id.to_string(), (std::sync::Arc::downgrade(host), host.kernel.weak()));
+    });
+}
+
+#[cfg(test)]
+fn take_child_host_weak(session_id: &str) -> Option<ChildHostWeakPair> {
+    CHILD_HOST_WEAKS.with(|map| map.borrow_mut().remove(session_id))
+}
+
+#[cfg(test)]
+pub(super) struct ChildHostTeardownGuard<'a> {
+    host: &'a Host,
+    done: bool,
+}
+
+#[cfg(not(test))]
+struct ChildHostTeardownGuard<'a> {
+    host: &'a Host,
+    done: bool,
+}
+
+impl Drop for ChildHostTeardownGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            crate::session_orchestrator::teardown_closed_host_lua(self.host);
+        }
+    }
+}
+
+async fn run_child_host(
+    mut args: ChildHostArgs,
+) -> (Result<serde_json::Value, super::ChildError>, Option<serde_json::Value>) {
     if args.cancel.is_cancelled() {
-        return Err(super::ChildError::Cancelled);
+        return (Err(super::ChildError::Cancelled), None);
     }
     let mut child_args = serde_json::Map::new();
     for key in [
@@ -372,6 +442,21 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     if let Some(tools) = args.spec.get(crate::frontend::TOOLS).filter(|v| !v.is_null()) {
         child_args.insert("tool_ceiling".into(), tools.clone());
     }
+    if let Some(sources) = args.spec.get("tool_discovery_sources").filter(|v| !v.is_null()) {
+        child_args.insert("tool_discovery_sources".into(), sources.clone());
+    }
+    if let Some(names) = args.spec.get("tool_discovery_names").filter(|v| !v.is_null()) {
+        child_args.insert("tool_discovery_names".into(), names.clone());
+    }
+    if let Some(denied) = args.spec.get("tool_ceiling_denied").filter(|v| !v.is_null()) {
+        child_args.insert("tool_ceiling_denied".into(), denied.clone());
+    }
+    if let Some(discovered) = args.spec.get("tool_ceiling_discovered").filter(|v| !v.is_null()) {
+        child_args.insert("tool_ceiling_discovered".into(), discovered.clone());
+    }
+    if let Some(explicit) = args.spec.get("tool_explicit_declarations").filter(|v| !v.is_null()) {
+        child_args.insert("tool_explicit_declarations".into(), explicit.clone());
+    }
     child_args.insert("no_session".into(), serde_json::Value::Bool(args.transcript.is_none()));
     if let Some(trust) = args.trust.trust_arg {
         child_args.insert("trust".into(), serde_json::Value::String(trust));
@@ -383,11 +468,11 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
         child_args.insert("approve_mcps".into(), serde_json::Value::Bool(true));
     }
     if let Some(transcript) = &args.transcript {
-        child_args
-            .insert("recorded_session_path".into(), transcript.borrow().path().to_string_lossy().to_string().into());
+        child_args.insert("recorded_session_path".into(), transcript.path().to_string_lossy().to_string().into());
     }
     let cancel_scope = args.scope.clone();
     let progress_id = args.session_id.clone();
+    let has_session_file = args.transcript.is_some();
     let startup = Host::new_child(
         HostOptions {
             cwd: args.cwd,
@@ -407,11 +492,24 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     );
     let host = tokio::select! {
         biased;
-        _ = args.cancel.cancelled() => return Err(super::ChildError::Cancelled),
-        host = startup => host.map_err(|e| super::ChildError::Failed(e.to_string()))?,
+        _ = args.cancel.cancelled() => return (Err(super::ChildError::Cancelled), None),
+        host = startup => match host {
+            Ok(h) => h,
+            Err(e) => return (Err(super::ChildError::Failed(e.to_string())), None),
+        },
     };
-    if let Some(t) = &args.transcript {
-        crate::child_transcript::install(&host, t.clone()).map_err(|e| super::ChildError::Failed(e.to_string()))?;
+    #[cfg(test)]
+    record_child_host_weak(&progress_id, &host);
+    let mut teardown_guard = ChildHostTeardownGuard { host: &host, done: false };
+    if let Err(e) = mare_binding::projection::inherit_into(host.lua(), &args.inherited_projection) {
+        host.shutdown().await;
+        return (Err(super::ChildError::Failed(e.to_string())), None);
+    }
+    if let Some(t) = &args.transcript
+        && let Err(e) = crate::child_transcript::install(&host, t.clone())
+    {
+        host.shutdown().await;
+        return (Err(super::ChildError::Failed(e.to_string())), None);
     }
     // the child's identity (`mare.agent_id`): background jobs it starts belong to it,
     // not to the main agent
@@ -429,19 +527,53 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     }
     let ev_cursor = host.kernel.open_cursor(std::sync::Arc::new(|_| Some(true)));
     let ev_tx = args.ev_tx;
-    let ev_task =
-        tokio::task::spawn_local(forward_child_events(ev_cursor, ev_tx, progress_tx, progress_id, progress_parent));
+    let ev_task = tokio::task::spawn_local(forward_child_events(
+        ev_cursor,
+        ev_tx,
+        progress_tx,
+        progress_id.clone(),
+        progress_parent,
+    ));
+    let h_tr = host.clone();
+    let tr_session_id = progress_id.clone();
+    let tr_registry = args.registry.clone();
+    let transcript_task = tokio::task::spawn_local(async move {
+        while let Some(cmd) = args.transcript_cmd_rx.recv().await {
+            match cmd {
+                crate::agent_registry::ChildTranscriptCmd::Attach { reply } => {
+                    let res = attach_child_transcript(&h_tr, &tr_session_id, &tr_registry, has_session_file).await;
+                    let _ = reply.send(res);
+                }
+            }
+        }
+    });
     let h2 = host.clone();
     let steer_scope = cancel_scope.clone();
     let steer_task = tokio::task::spawn_local(async move {
-        while let Some(msg) = args.steer_rx.recv().await {
+        while let Some(mut msg) = args.steer_rx.recv().await {
+            let receipt_tx = msg.receipt.take();
             if let Some(sync) = msg.permission_sync {
                 apply_child_permission_sync(&h2, &steer_scope, sync).await;
             }
+            let mut opts = serde_json::Map::new();
             if let Some(src) = msg.source {
-                let _ = h2.steer_with(&msg.text, serde_json::json!({ "source": src })).await;
-            } else {
-                let _ = h2.steer(&msg.text).await;
+                opts.insert("source".into(), serde_json::Value::String(src));
+            }
+            let client_id = msg.client_id.clone();
+            if let Some(cid) = client_id.as_ref() {
+                opts.insert("client_id".into(), serde_json::Value::String(cid.clone()));
+            }
+            let res = h2.steer_with_receipt(&msg.text, serde_json::Value::Object(opts)).await;
+            if let Some(tx) = receipt_tx {
+                let payload = res
+                    .map(|val| crate::agent_registry::SteerReceipt {
+                        accepted: true,
+                        input_id: val.get("input_id").and_then(|v| v.as_str()).map(str::to_string),
+                        client_id: val.get("client_id").and_then(|v| v.as_str()).map(str::to_string).or(client_id),
+                        error: None,
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(payload);
             }
         }
     });
@@ -454,10 +586,8 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     if let Some(hm) = args.history_model {
         opts.insert("history_model".to_string(), serde_json::Value::String(hm));
     }
-    if args.spec.get("_fork_origin").is_some()
-        && let Some(effort) = args.spec.get("_history_effort").and_then(serde_json::Value::as_str)
-    {
-        opts.insert("history_effort".to_string(), serde_json::Value::String(effort.to_string()));
+    if let Some(he) = args.history_effort {
+        opts.insert("history_effort".to_string(), serde_json::Value::String(he));
     }
     let opts = serde_json::Value::Object(opts);
     let prompt = host.prompt(&args.prompt, opts);
@@ -474,16 +604,142 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
         r = &mut prompt => r.map_err(|e| super::ChildError::Failed(e.to_string())),
     };
     steer_task.abort();
+    transcript_task.abort();
+    let _ = steer_task.await;
+    let _ = transcript_task.await;
+    let final_status = capture_child_status(&host);
+    let retained_messages = capture_child_messages(&host);
+    args.registry.set_final_snapshot(&progress_id, retained_messages, final_status.clone());
     let persist_error = host
         .service_table(mare_shared::AGENT_SERVICE_NAME)
         .and_then(|svc| svc.get::<Function>("persist_error").ok()?.call::<Option<String>>(svc.clone()).ok().flatten());
     host.shutdown().await;
     tokio::task::yield_now().await;
     ev_task.abort();
+    let _ = ev_task.await;
+    crate::session_orchestrator::teardown_closed_host_lua(&host);
+    teardown_guard.done = true;
     if let Some(error) = persist_error {
-        return Err(super::ChildError::Failed(format!("child transcript persistence failed: {error}")));
+        return (Err(super::ChildError::Failed(format!("child transcript persistence failed: {error}"))), final_status);
     }
-    r
+    (r, final_status)
+}
+
+fn is_child_transcript_event(name: &str) -> bool {
+    matches!(
+        name,
+        "turn/started"
+            | "turn/completed"
+            | "step/started"
+            | "step/completed"
+            | "item/started"
+            | "item/completed"
+            | "item/delta"
+            | "queue/changed"
+            | "status/changed"
+            | "agent/note"
+            | "agent/note-dropped"
+            | "host/notice"
+            | "kernel/error"
+            | "kernel/stalled"
+            | "compact/started"
+            | "compact/completed"
+            | "compact/idle"
+            | "pipeline/tool-dispatching"
+    )
+}
+
+fn capture_child_status(host: &Host) -> Option<serde_json::Value> {
+    let svc = host.service_table("status")?;
+    let get_fn: Function = svc.get("get").ok()?;
+    let val: mlua::Value = get_fn.call(svc).ok()?;
+    mare_shared::lua::lua_to_json(host.lua(), val).ok()
+}
+
+fn capture_child_messages(host: &Host) -> Option<Vec<serde_json::Value>> {
+    let svc = host.service_table(mare_shared::AGENT_SERVICE_NAME)?;
+    let list_fn: Function = svc.get("list_messages").ok()?;
+    let val: mlua::Value = list_fn.call(svc).ok()?;
+    let json = mare_shared::lua::lua_to_json(host.lua(), val).ok()?;
+    json.get("data").and_then(|v| v.as_array()).cloned()
+}
+
+async fn attach_child_transcript(
+    host: &Host,
+    session_id: &str,
+    registry: &AgentRegistry,
+    has_session_file: bool,
+) -> Result<crate::agent_registry::ChildTranscriptAttached, String> {
+    static NEXT_OWNER_CTX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let owner_ctx = NEXT_OWNER_CTX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let messages = capture_child_messages(host);
+    let status_info = capture_child_status(host);
+    let wants = std::sync::Arc::new(|name: &str| Some(is_child_transcript_event(name)));
+    let retain_filter = |name: &str| is_child_transcript_event(name);
+    let (outcome, snapshot) = host
+        .kernel
+        .subscribe_with_baseline(
+            owner_ctx,
+            None,
+            None,
+            false,
+            wants,
+            None,
+            &retain_filter,
+            std::collections::BTreeMap::new(),
+            true,
+            Some(std::sync::Arc::new(|_| true)),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut state = None;
+    let mut queue = None;
+    let mut active_turn = None;
+    let mut active_items = None;
+    if let Some(snap) = snapshot {
+        state = snap.retained.get("state").and_then(|v| v.as_str()).map(str::to_string);
+        queue = snap.retained.get("queue").cloned();
+        active_turn = snap.retained.get("active_turn").cloned();
+        if snap.parts.iter().any(|p| p == "active_items")
+            && let Some(baseline_id) = snap.baseline_id.as_deref()
+        {
+            let mut items = Vec::new();
+            let mut cursor: Option<String> = None;
+            while let Ok(page) =
+                host.kernel.read_baseline_page(owner_ctx, baseline_id, "active_items", cursor.as_deref(), None)
+            {
+                items.extend(page.data);
+                if page.next_cursor.is_none() {
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+            active_items = Some(items);
+        } else {
+            active_items = snap.retained.get("active_items").and_then(|v| v.as_array()).cloned();
+        }
+        host.kernel.release_baselines_for_owner(owner_ctx);
+    }
+
+    let info = registry.get(session_id);
+    Ok(crate::agent_registry::ChildTranscriptAttached {
+        snapshot: crate::agent_registry::ChildTranscriptSnapshot {
+            subagent_id: session_id.to_string(),
+            live: true,
+            status: info.as_ref().map(|i| i.status.clone()).unwrap_or(AgentStatus::Running),
+            has_session_file,
+            session_epoch: Some(outcome.session_epoch.clone()),
+            seq: Some(outcome.seq),
+            messages,
+            state,
+            queue,
+            active_turn,
+            active_items,
+            status_info,
+            error: info.and_then(|i| i.error),
+        },
+        cursor: outcome.cursor,
+    })
 }
 
 /// Resynchronize an unpinned child VM's sandbox ceiling and permissions preset when continued via
@@ -601,6 +857,7 @@ mod tests {
             crate::agent_registry::AgentEntry {
                 info: crate::agent_registry::AgentInfo {
                     subagent_id: "child-panic-1".into(),
+                    agent_type: None,
                     name: Some("worker-panic".into()),
                     label: Some("worker".into()),
                     run_id: Some("run-1".into()),
@@ -619,6 +876,10 @@ mod tests {
                 cancel_scope: None,
                 inherits_parent_preset: false,
                 steer: steer_tx,
+                transcript_cmd: None,
+                has_session_file: false,
+                retained_messages: None,
+                final_status: None,
                 collected: false,
             },
         );
@@ -627,6 +888,7 @@ mod tests {
             child_id: 7,
             session_id: "child-panic-1".into(),
             agent_id: "agent-7".into(),
+            agent_type: None,
             name: Some("worker-panic".into()),
             label: Some("worker".into()),
             run_id: Some("run-1".into()),
@@ -672,6 +934,7 @@ mod tests {
             crate::agent_registry::AgentEntry {
                 info: crate::agent_registry::AgentInfo {
                     subagent_id: "child-ok-1".into(),
+                    agent_type: None,
                     name: None,
                     label: None,
                     run_id: None,
@@ -690,6 +953,10 @@ mod tests {
                 cancel_scope: None,
                 inherits_parent_preset: false,
                 steer: steer_tx,
+                transcript_cmd: None,
+                has_session_file: false,
+                retained_messages: None,
+                final_status: None,
                 collected: false,
             },
         );
@@ -698,6 +965,7 @@ mod tests {
             child_id: 8,
             session_id: "child-ok-1".into(),
             agent_id: "agent-8".into(),
+            agent_type: None,
             name: None,
             label: None,
             run_id: None,
@@ -715,6 +983,7 @@ mod tests {
             usage: None,
             truncated: true,
             stop_reason: Some("length".into()),
+            final_status: None,
         });
 
         let entries = registry.list();
@@ -791,6 +1060,198 @@ mod tests {
                 }
                 assert_eq!(seen_closed, 2);
                 task2.abort();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn run_child_host_releases_kernel_and_lua_vm_on_all_exit_paths() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let run_case = |label: &str,
+                                script: serde_json::Value,
+                                model: &str,
+                                pre_cancel: bool,
+                                cancel_after_ms: Option<u64>| {
+                    let label = label.to_string();
+                    let model = model.to_string();
+                    async move {
+                        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                        let dir = std::env::temp_dir().join(format!("mare-child-drop-{label}-{ts}"));
+                        std::fs::create_dir_all(&dir).unwrap();
+                        let sid = format!("child-drop-{label}-{ts}");
+                        let registry = AgentRegistry::default();
+                        let (_res_tx, res_rx) = watch::channel(None);
+                        let (steer_tx, steer_rx) = mpsc::channel(4);
+                        let (_tcmd_tx, tcmd_rx) = mpsc::unbounded_channel();
+                        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+                        let resv = registry.reserve_name(Some(&label)).unwrap();
+                        let cancel = CancellationToken::new();
+                        if pre_cancel {
+                            cancel.cancel();
+                        }
+                        let drain_ev = tokio::task::spawn_local({
+                            let c = cancel.clone();
+                            let cancel_on_event = cancel_after_ms.is_some();
+                            async move {
+                                let mut cancelled = false;
+                                while ev_rx.recv().await.is_some() {
+                                    if cancel_on_event && !cancelled {
+                                        cancelled = true;
+                                        c.cancel();
+                                    }
+                                }
+                            }
+                        });
+                        registry.insert(
+                            resv,
+                            crate::agent_registry::AgentEntry {
+                                info: crate::agent_registry::AgentInfo {
+                                    subagent_id: sid.clone(),
+                                    agent_type: None,
+                                    name: Some(label.clone()),
+                                    label: Some(label.clone()),
+                                    run_id: None,
+                                    seq: None,
+                                    task: None,
+                                    parent_session_id: None,
+                                    status: AgentStatus::Running,
+                                    started_at_ms: 1,
+                                    ended_at_ms: None,
+                                    error: None,
+                                    error_kind: None,
+                                },
+                                parent_session_epoch: None,
+                                result_rx: res_rx,
+                                cancel: cancel.clone(),
+                                cancel_scope: None,
+                                inherits_parent_preset: false,
+                                steer: steer_tx,
+                                transcript_cmd: None,
+                                has_session_file: false,
+                                retained_messages: None,
+                                final_status: None,
+                                collected: false,
+                            },
+                        );
+                        let config = serde_json::json!({
+                            "model": model,
+                            "plugins": {
+                                "permissions": { "enabled": false },
+                                "onboarding": { "plugins": false },
+                                "provider-faux": { "script_json": script.to_string() }
+                            }
+                        });
+                        let (res, _final_status) = run_child_host(ChildHostArgs {
+                            prompt: "say hi".into(),
+                            cwd: dir.clone(),
+                            trust: super::super::ChildTrust {
+                                project_trusted: false,
+                                trust_arg: None,
+                                trust_source: None,
+                                approve_mcps: false,
+                            },
+                            spec: serde_json::json!({}),
+                            config,
+                            history_model: None,
+                            history_effort: None,
+                            parent_policy: None,
+                            carried: mare_shared::carry::Carried::default(),
+                            scope: crate::agent_tree::Scope::root(&serde_json::json!({})).unwrap(),
+                            parent_net_approver: None,
+                            parent_snapshot: None,
+                            inherited_projection: mare_binding::projection::InheritedProjection::default(),
+                            transcript: None,
+                            origin: serde_json::json!({ "type": "subagent" }),
+                            shares_rules: false,
+                            inherits_parent_preset: false,
+                            cancel,
+                            ev_tx,
+                            steer_rx,
+                            transcript_cmd_rx: tcmd_rx,
+                            approvals: None,
+                            registry,
+                            child_id: 1,
+                            session_id: sid.clone(),
+                            parent_session: None,
+                        })
+                        .await;
+                        drop(drain_ev);
+                        tokio::task::yield_now().await;
+                        let pair = take_child_host_weak(&sid);
+                        let _ = std::fs::remove_dir_all(&dir);
+                        (res, pair)
+                    }
+                };
+
+                // 1. Completed subagent releases Host and Kernel/Lua VM.
+                let (res_ok, pair_ok) =
+                    run_case("completed", serde_json::json!([{ "text": "done" }]), "faux/echo", false, None).await;
+                assert!(res_ok.is_ok(), "completed child failed: {res_ok:?}");
+                let (wh_ok, wk_ok) = pair_ok.expect("completed child weak refs missing");
+                assert_eq!(wh_ok.strong_count(), 0, "Host leaked on completed child");
+                assert_eq!(wk_ok.strong_count(), 0, "Kernel/Lua VM leaked on completed child");
+
+                // 2. Failed subagent turn releases Host and Kernel/Lua VM.
+                let (res_err, pair_err) =
+                    run_case("failed", serde_json::json!([{ "error": "simulated failure" }]), "faux/echo", false, None)
+                        .await;
+                assert!(res_err.is_ok() || res_err.is_err());
+                let (wh_err, wk_err) = pair_err.expect("failed child weak refs missing");
+                assert_eq!(wh_err.strong_count(), 0, "Host leaked on failed child");
+                assert_eq!(wk_err.strong_count(), 0, "Kernel/Lua VM leaked on failed child");
+
+                // 3. Cancelled mid-turn subagent releases Host and Kernel/Lua VM.
+                let (res_can, pair_can) = run_case(
+                    "cancelled",
+                    serde_json::json!([{ "text": "slow", "delay_ms": 5000 }]),
+                    "faux/echo",
+                    false,
+                    Some(150),
+                )
+                .await;
+                assert!(matches!(res_can, Err(super::super::ChildError::Cancelled)), "{res_can:?}");
+                let (wh_can, wk_can) = pair_can.expect("cancelled child weak refs missing");
+                assert_eq!(wh_can.strong_count(), 0, "Host leaked on cancelled child");
+                assert_eq!(wk_can.strong_count(), 0, "Kernel/Lua VM leaked on cancelled child");
+
+                // 4. Early teardown guard path releases Host and Kernel/Lua VM without run completion.
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                let dir = std::env::temp_dir().join(format!("mare-child-early-drop-{ts}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let early_host = Host::new_child(
+                    HostOptions {
+                        cwd: dir.clone(),
+                        mode: mare_shared::ui::Mode::Child,
+                        config: serde_json::json!({
+                            "model": "faux/echo",
+                            "plugins": { "permissions": { "enabled": false }, "onboarding": { "plugins": false } }
+                        }),
+                        load_init: false,
+                        project_trusted: false,
+                        args: serde_json::json!({ "no_session": true }),
+                        no_user_plugins: true,
+                    },
+                    None,
+                    mare_shared::carry::Carried::default(),
+                    crate::agent_tree::Scope::root(&serde_json::json!({})).unwrap(),
+                    None,
+                    None,
+                    format!("early-drop-{ts}"),
+                )
+                .await
+                .unwrap();
+                let wh_early = std::sync::Arc::downgrade(&early_host);
+                let wk_early = early_host.kernel.weak();
+                {
+                    let _guard = ChildHostTeardownGuard { host: &early_host, done: false };
+                    early_host.shutdown().await;
+                }
+                drop(early_host);
+                tokio::task::yield_now().await;
+                assert_eq!(wh_early.strong_count(), 0, "Host leaked on early drop guard");
+                assert_eq!(wk_early.strong_count(), 0, "Kernel/Lua VM leaked on early drop guard");
+                let _ = std::fs::remove_dir_all(&dir);
             })
             .await;
     }

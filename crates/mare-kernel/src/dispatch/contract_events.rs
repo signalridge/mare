@@ -37,6 +37,21 @@ pub enum EventRetain {
     Key { key: String, cleared_by: String },
 }
 
+/// Contract-declared projection rules describing which generic runtime payloads an event carries
+/// across tap, remote hooks, ACP, and child bridges. Domain-specific object codecs register by
+/// name on [`crate::Kernel`] and are selected via `codec`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventProjection {
+    /// Registered event codec name (e.g. `"llm/request"`), when domain-typed projection/restoration
+    /// is provided outside the kernel.
+    pub codec: Option<String>,
+    /// Explicit field paths (e.g. `"cancel"` or `"operation.run_cancel"`) permitted to carry
+    /// `mare.Token` userdata across strict JSON conversion.
+    pub token_fields: Vec<String>,
+    /// Optional 1-based positional argument index carrying a cancellation `mare.Token`.
+    pub cancel_arg: Option<usize>,
+}
+
 /// One event declared inside `contracts.<root>.events`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventSpec {
@@ -60,6 +75,7 @@ pub struct EventSpec {
     pub example: Option<Json>,
     pub result: Option<Json>,
     pub emitters: Vec<String>,
+    pub projection: EventProjection,
 }
 
 impl EventSpec {
@@ -420,6 +436,7 @@ pub(crate) fn parse_events_json_owned(
                     | "example"
                     | "result"
                     | "emitters"
+                    | "projection"
             ) {
                 return Err(err(root, format!("`{full_name}` has unknown field `{field}`")));
             }
@@ -517,25 +534,8 @@ pub(crate) fn parse_events_json_owned(
                 Some(schema)
             }
         };
-        let emitters = match entry.remove("emitters") {
-            None | Some(Json::Null) => Vec::new(),
-            Some(Json::Object(map)) if map.is_empty() => Vec::new(),
-            Some(Json::Array(items)) => {
-                let mut list = Vec::with_capacity(items.len());
-                for item in items {
-                    let Json::String(s) = item else {
-                        return Err(err(root, format!("`{full_name}` `emitters` entries must be strings")));
-                    };
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        return Err(err(root, format!("`{full_name}` `emitters` entries cannot be empty")));
-                    }
-                    list.push(if trimmed.len() == s.len() { s } else { trimmed.to_owned() });
-                }
-                list
-            }
-            _ => return Err(err(root, format!("`{full_name}` `emitters` must be a list of strings"))),
-        };
+        let emitters = parse_string_list(root, &full_name, "emitters", entry.remove("emitters"))?;
+        let projection = parse_projection(root, &full_name, entry.remove("projection"))?;
         out.insert(
             short.clone(),
             EventSpec {
@@ -559,8 +559,74 @@ pub(crate) fn parse_events_json_owned(
                 example,
                 result,
                 emitters,
+                projection,
             },
         );
     }
     Ok(out)
+}
+
+fn parse_string_list(root: &str, full_name: &str, field: &str, value: Option<Json>) -> mlua::Result<Vec<String>> {
+    match value {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::Object(map)) if map.is_empty() => Ok(Vec::new()),
+        Some(Json::Array(items)) => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                let Json::String(s) = item else {
+                    return Err(err(root, format!("`{full_name}` `{field}` entries must be strings")));
+                };
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Err(err(root, format!("`{full_name}` `{field}` entries cannot be empty")));
+                }
+                list.push(if trimmed.len() == s.len() { s } else { trimmed.to_owned() });
+            }
+            Ok(list)
+        }
+        _ => Err(err(root, format!("`{full_name}` `{field}` must be a list of strings"))),
+    }
+}
+
+fn parse_projection(root: &str, full_name: &str, value: Option<Json>) -> mlua::Result<EventProjection> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(EventProjection::default());
+    };
+    let Json::Object(mut obj) = value else {
+        return Err(err(root, format!("`{full_name}` `projection` must be a table")));
+    };
+    for key in obj.keys() {
+        if !matches!(key.as_str(), "codec" | "token_fields" | "cancel_arg") {
+            return Err(err(root, format!("`{full_name}` `projection` has unknown field `{key}`")));
+        }
+    }
+    let codec = match obj.remove("codec") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(name)) if !name.trim().is_empty() => Some(name),
+        _ => return Err(err(root, format!("`{full_name}` `projection.codec` must be a non-empty string"))),
+    };
+    let token_fields = parse_string_list(root, full_name, "projection.token_fields", obj.remove("token_fields"))?;
+    for path in &token_fields {
+        if path.is_empty() || path.split('.').any(|seg| seg.is_empty()) {
+            return Err(err(
+                root,
+                format!("`{full_name}` `projection.token_fields` entry `{path}` must be a dot-path"),
+            ));
+        }
+    }
+    let cancel_arg = match obj.remove("cancel_arg") {
+        None | Some(Json::Null) => None,
+        Some(Json::Number(n)) => {
+            let idx = n
+                .as_u64()
+                .filter(|&v| v >= 1)
+                .ok_or_else(|| err(root, format!("`{full_name}` `projection.cancel_arg` must be an integer >= 1")))?;
+            Some(
+                usize::try_from(idx)
+                    .map_err(|_| err(root, format!("`{full_name}` `projection.cancel_arg` overflow")))?,
+            )
+        }
+        _ => return Err(err(root, format!("`{full_name}` `projection.cancel_arg` must be an integer >= 1"))),
+    };
+    Ok(EventProjection { codec, token_fields, cancel_arg })
 }

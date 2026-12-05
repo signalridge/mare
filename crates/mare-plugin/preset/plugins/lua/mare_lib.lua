@@ -51,7 +51,7 @@ function M.strip_utf8_bom(text)
 end
 
 function M.trim(text)
-	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+	return M.trim_end(M.trim_start(text))
 end
 
 function M.trim_start(text)
@@ -59,7 +59,34 @@ function M.trim_start(text)
 end
 
 function M.trim_end(text)
-	return (text:gsub("%s+$", ""))
+	local i = #text
+	while i >= 1 do
+		local b = string.byte(text, i)
+		if b == 32 or (b >= 9 and b <= 13) then
+			i = i - 1
+		else
+			break
+		end
+	end
+	return i == #text and text or string.sub(text, 1, i)
+end
+
+local non_whitespace_re
+--- Whether `text` is a string containing at least one non-whitespace Unicode character.
+function M.has_non_whitespace(text)
+	if type(text) ~= "string" or text == "" then
+		return false
+	end
+	if non_whitespace_re == nil then
+		non_whitespace_re = (mare and mare.text and mare.text.regex and mare.text.regex("\\S")) or false
+	end
+	if non_whitespace_re then
+		local ok, matched = pcall(non_whitespace_re.is_match, non_whitespace_re, text)
+		if ok then
+			return matched
+		end
+	end
+	return text:match("%S") ~= nil
 end
 
 function M.positive_integer(value)
@@ -282,6 +309,7 @@ end
 -- Internal parser state: selected fields are lazy byte buffers. Parser state is opaque;
 -- final provider messages must be materialized before returning them to callers.
 local stream_fields = setmetatable({}, { __mode = "k" })
+local stream_extras = setmetatable({}, { __mode = "k" })
 
 function M.stream_record(record, keys)
 	local fields = {}
@@ -290,6 +318,8 @@ function M.stream_record(record, keys)
 		record[key] = nil
 	end
 	stream_fields[record] = fields
+	local extra = {}
+	stream_extras[record] = extra
 	return setmetatable(record, {
 		__index = function(_, key)
 			local field = fields[key]
@@ -299,13 +329,14 @@ function M.stream_record(record, keys)
 				end
 				return field.value
 			end
+			return extra[key]
 		end,
-		__newindex = function(t, key, value)
+		__newindex = function(_, key, value)
 			local field = fields[key]
 			if field then
 				field.value, field.buffer = value, nil
 			else
-				rawset(t, key, value)
+				extra[key] = value
 			end
 		end,
 	})
@@ -342,10 +373,55 @@ function M.stream_materialize(record)
 		return record
 	end
 	local out = table.copy(record)
+	local extra = stream_extras[record]
+	if extra then
+		for key, value in pairs(extra) do
+			out[key] = value
+		end
+	end
 	for key in pairs(fields) do
 		out[key] = record[key]
 	end
 	return out
+end
+
+-- Weak-keyed cache of decoded JSON tables per raw stream event table, invalidated if `ev.data` changes.
+local event_decode_cache = setmetatable({}, { __mode = "k" })
+
+function M.cache_event_decoded(ev, data, decoded)
+	if type(ev) == "table" and type(data) == "string" and type(decoded) == "table" then
+		event_decode_cache[ev] = { data = data, decoded = decoded }
+	end
+end
+
+function M.decode_event_data(ev, data)
+	if type(ev) == "table" and type(data) == "string" then
+		local cached = event_decode_cache[ev]
+		if cached and cached.data == data then
+			return cached.decoded
+		end
+		local decoded = mare.json.decode(data)
+		if type(decoded) == "table" then
+			event_decode_cache[ev] = { data = data, decoded = decoded }
+		end
+		return decoded
+	end
+	return mare.json.decode(data)
+end
+
+-- Final-stage consumer helper: pops any producer-cached decode without allocating a cache entry
+-- on single-decode HTTP SSE frames where no downstream reader will inspect `ev` again.
+function M.consume_event_data(ev, data)
+	if type(ev) == "table" and type(data) == "string" then
+		local cached = event_decode_cache[ev]
+		if cached then
+			event_decode_cache[ev] = nil
+			if cached.data == data then
+				return cached.decoded
+			end
+		end
+	end
+	return mare.json.decode(data)
 end
 
 --- Tool-call arguments as a table. A parse failure is never silently `{}`: the
@@ -447,21 +523,96 @@ function M.error_message(err)
 	return tostring(err)
 end
 
+local function strip_error_prefix(s)
+	return s:match("^runtime error:%s*(.*)$")
+		or s:match('^%[string "[^\r\n]-"%]:%d+:%s*(.*)$')
+		or s:match("^%[C%]:%s*(.*)$")
+		or s:match("^%a:[^:\r\n]*%.lua:%d+:%s*(.*)$")
+		or s:match("^[^:\r\n]*%.lua:%d+:%s*(.*)$")
+		or s:match("^=[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^@[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^core/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^preset/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^builtin/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^kernel/[^:\r\n]+:%d+:%s*(.*)$")
+		or s:match("^forward_callable:%d+:%s*(.*)$")
+		or s:match("^callback:%d+:%s*(.*)$")
+		or s:match("^rpc%-invoke:%d+:%s*(.*)$")
+		or s:match("^release:%d+:%s*(.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(runtime error:.*)$")
+		or s:match('^[^:\r\n]+:%d+:%s*(%[string ".*)$')
+		or s:match("^[^:\r\n]+:%d+:%s*(%a:[^:\r\n]*%.lua:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*([^:\r\n]*%.lua:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(core/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(preset/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(builtin/[^:\r\n]+:%d+:.*)$")
+		or s:match("^[^:\r\n]+:%d+:%s*(kernel/[^:\r\n]+:%d+:.*)$")
+end
+
+local function clean_error_text(s)
+	s = string.match(s, "^(.-)%s*stack traceback:") or s
+	while true do
+		local next_s = strip_error_prefix(s)
+		if not next_s then
+			break
+		end
+		s = next_s
+	end
+	return (string.gsub(s, "%s+$", ""))
+end
+
+--- Strip mlua `runtime error:` prefixes, trailing `stack traceback:`, and Lua `file:line:`
+--- prefixes from an error value for model/UI display while preserving genuine host/port
+--- messages and coded `mare.Error` (`code: message`) prefixes.
+function M.clean_error(err)
+	if err == nil then
+		return ""
+	end
+	if type(err) == "table" and type(err.message) == "string" then
+		local mt = getmetatable(err)
+		local has_tostring = type(mt) == "table" and type(mt.__tostring) == "function"
+		if has_tostring and type(err.code) == "string" and err.code ~= "" then
+			local cleaned_msg = clean_error_text(err.message)
+			if cleaned_msg ~= "" then
+				return err.code .. ": " .. cleaned_msg
+			end
+			return err.code
+		end
+		return clean_error_text(has_tostring and tostring(err) or err.message)
+	end
+	local s = M.error_message(err)
+	if s == nil then
+		s = tostring(err)
+	end
+	return clean_error_text(s)
+end
+
 --- Read every custom record of `kind` via paginated `session:list_records` (default branch = "all").
 function M.all_records(session, kind, opts)
+	if opts ~= nil and type(opts) ~= "table" then
+		M.fail("invalid_arguments", "all_records options must be a table")
+	end
+	local base = opts or {}
+	if base.session_id ~= nil or base.session_epoch ~= nil then
+		M.fail(
+			"invalid_arguments",
+			"session_id and session_epoch are no longer accepted; pass `owner = session:identity()`"
+		)
+	end
+	if base.owner ~= nil and (type(base.owner) ~= "string" or base.owner == "") then
+		M.fail("invalid_arguments", "session owner must be a non-empty string")
+	end
 	if not (session and session.list_records) then
 		return {}
 	end
 	local out, cursor = {}, nil
-	local base = type(opts) == "table" and opts or {}
 	repeat
 		local branch = base.branch or (base.current and "current" or "all")
 		local req = {
 			branch = branch,
 			limit = 200,
 			cursor = cursor,
-			session_id = base.session_id,
-			session_epoch = base.session_epoch,
+			owner = base.owner,
 			loaded_only = type(base.loaded_only) == "boolean" and base.loaded_only or false,
 		}
 		local ok, page, err = pcall(session.list_records, session, kind, req)
@@ -617,6 +768,9 @@ function M.expand_argv_template(tpl, defaults, args)
 end
 
 --- Recursive copy of a table (non-tables are returned as they are).
+---@generic T
+---@param t T
+---@return T
 function M.copy_deep(t)
 	if type(t) ~= "table" then
 		return t
@@ -756,7 +910,8 @@ end
 --- never an error here: it is logged through `ctx` (when given) and the default comes back
 --- (`{}` for the whole table), so a plugin starts with its own default.
 function M.load_state(ctx, key, default)
-	local ok, st, err = pcall(mare.state.read)
+	local read_fn = (coroutine.isyieldable() and mare.state.read_async) or mare.state.read
+	local ok, st, err = pcall(read_fn)
 	if not ok or type(st) ~= "table" then
 		if ctx then
 			pcall(ctx.log, ctx, "warn", "state.json: " .. tostring(ok and err or st))
@@ -783,7 +938,8 @@ function M.save_state(ctx, key, value, notify)
 	if mare.mode == "child" then
 		return
 	end
-	local ok, err = pcall(mare.state.set, key, value)
+	local set_fn = (coroutine.isyieldable() and mare.state.set_async) or mare.state.set
+	local ok, err = pcall(set_fn, key, value)
 	if not ok then
 		mare.log("warn", "state.json: " .. tostring(err))
 		if notify and mare.ui.connected() then
@@ -1049,9 +1205,26 @@ function M.escape_closing_tags(text, tags)
 end
 
 local function escape_and_bound_body(text, tag_list, body_limit, suffix)
-	local starts, escape_end = collect_closing_tag_escapes(text, tag_list)
-	local escaped_len = #text + #starts * 3
-	if body_limit == nil or escaped_len <= body_limit then
+	local scan_text = text
+	local safe_suffix, content_budget
+	if body_limit ~= nil and #text > body_limit then
+		safe_suffix = M.escape_closing_tags(suffix or "", tag_list)
+		content_budget = body_limit - #safe_suffix
+		if content_budget <= 0 then
+			return nil
+		end
+		local max_tag_len = 0
+		for _, tag in ipairs(tag_list) do
+			if #tag > max_tag_len then
+				max_tag_len = #tag
+			end
+		end
+		-- Cap tag scanning to the budget window so huge inputs never collect/sort all tags.
+		scan_text = string.sub(text, 1, content_budget + 64 + max_tag_len)
+	end
+	local starts, escape_end = collect_closing_tag_escapes(scan_text, tag_list)
+	local escaped_len = #scan_text + #starts * 3
+	if body_limit == nil or (#text <= body_limit and escaped_len <= body_limit) then
 		if #starts == 0 then
 			return text
 		end
@@ -1063,18 +1236,18 @@ local function escape_and_bound_body(text, tag_list, body_limit, suffix)
 		out[#out + 1] = string.sub(text, pos)
 		return table.concat(out)
 	end
-	local safe_suffix = M.escape_closing_tags(suffix or "", tag_list)
-	local content_budget = body_limit - #safe_suffix
+	safe_suffix = safe_suffix or M.escape_closing_tags(suffix or "", tag_list)
+	content_budget = content_budget or (body_limit - #safe_suffix)
 	if content_budget <= 0 then
 		return nil
 	end
-	local out, used, i, n = {}, 0, 1, #text
+	local out, used, i, n = {}, 0, 1, #scan_text
 	while i <= n do
 		local esc_e = escape_end[i]
 		if esc_e then
 			-- Keep the escaped closing-tag prefix atomic when bounded; always keep `&lt;` atomic.
 			local unit_end = (esc_e - i <= 64) and esc_e or i
-			local chunk = "&lt;" .. string.sub(text, i + 1, unit_end)
+			local chunk = "&lt;" .. string.sub(scan_text, i + 1, unit_end)
 			if used + #chunk > content_budget then
 				break
 			end
@@ -1082,16 +1255,16 @@ local function escape_and_bound_body(text, tag_list, body_limit, suffix)
 			used = used + #chunk
 			i = unit_end + 1
 		else
-			local clen = utf8_char_len(text, i)
+			local clen = utf8_char_len(scan_text, i)
 			if used + clen > content_budget then
 				break
 			end
-			out[#out + 1] = string.sub(text, i, i + clen - 1)
+			out[#out + 1] = string.sub(scan_text, i, i + clen - 1)
 			used = used + clen
 			i = i + clen
 		end
 	end
-	local prefix = table.concat(out):gsub("%s+$", "")
+	local prefix = M.trim_end(table.concat(out))
 	if prefix == "" then
 		return nil
 	end
@@ -1254,7 +1427,8 @@ end
 
 --- Sibling `.attachments` directory for a session JSONL `path`.
 function M.attachments_dir(path)
-	return (path:gsub("%.jsonl$", "")) .. ".attachments"
+	local plain = (mare and mare.store and mare.store.plain_path) and mare.store.plain_path(path) or path
+	return (plain:gsub("%.jsonl$", "")) .. ".attachments"
 end
 
 local ESCAPED_UTF8_MARKER = "[mare:escaped-utf8-v1]"
@@ -1527,6 +1701,7 @@ function M.quarantine_records(path, entries, reason, root_dir)
 		return path, nil
 	end
 	local payload = table.concat(lines, "\n") .. "\n"
+	---@type {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, sync_boundary?: string, root?: string, policies?: any[], cwd?: string, capture_snapshot?: boolean}
 	local opts = { append = true, mode = 384 }
 	if type(root_dir) == "string" and root_dir ~= "" then
 		opts.root = root_dir
@@ -1984,9 +2159,9 @@ function M.service(ctx, name, impl)
 	-- unguarded, as before.
 	for k, v in pairs(impl) do
 		if type(v) == "function" then
-			local published = rawget(svc, k)
+			local published = svc[k]
 			impl[k] = function(self, caller, ...)
-				local current = rawget(svc, k)
+				local current = svc[k]
 				if current ~= nil and current ~= published then
 					return current(svc, ...)
 				end
@@ -2096,6 +2271,10 @@ function M.followers(ctx, names)
 	})
 end
 
+local function try_cordis()
+	return require("cordis")
+end
+
 --- Whether `v` can be called: a function, or a callable table. A service's method read through
 --- the tracking proxy of a cordis Service is a callable table, not a function, so
 --- an optional-method check on a service uses this instead of `type(v) == "function"`.
@@ -2108,12 +2287,12 @@ function M.callable(v)
 	if type(v) ~= "table" then
 		return false
 	end
-	local ok, cordis = pcall(require, "cordis")
-	if ok then
+	local ok, cordis = pcall(try_cordis)
+	if ok and type(cordis) == "table" and cordis.proto then
 		return cordis.proto.callable(v)
 	end
 	local mt = getmetatable(v)
-	return type(mt) == "table" and rawget(mt, "__call") ~= nil
+	return type(mt) == "table" and mt.__call ~= nil
 end
 
 --- A stable identity for the plugin a caller ctx belongs to, for per-owner bookkeeping (e.g.
@@ -2555,7 +2734,7 @@ function M.lazy_group(target, methods, loader, opts)
 		for _, m in ipairs(methods) do
 			target[m] = saved[m]
 		end
-		if saved_extra then
+		if saved_extra and extra_fields and extra_target then
 			for _, f in ipairs(extra_fields) do
 				extra_target[f] = saved_extra[f]
 			end
@@ -2590,7 +2769,7 @@ function M.lazy_group(target, methods, loader, opts)
 				captured[m] = fn
 				target[m] = saved[m]
 			end
-			if saved_extra then
+			if saved_extra and extra_fields and extra_target then
 				for _, f in ipairs(extra_fields) do
 					if extra_target[f] == saved_extra[f] then
 						restore(saved, saved_extra)
@@ -2825,6 +3004,125 @@ function M.usage_context_tokens(u)
 		+ (tonumber(u.cache_read) or 0)
 		+ (tonumber(u.cache_write) or 0)
 		+ (tonumber(u.output) or 0)
+end
+
+--- Validate an encoded JSON request body against a declared `max_request_body_bytes` endpoint or
+--- model ceiling. Returns a preflight `payload_too_large` error descriptor if exceeded, else `nil`.
+function M.check_request_body_limit(req, endpoint, wire, fallback_cfg)
+	if type(wire) ~= "table" or wire.body == nil then
+		return nil
+	end
+	local model = type(req) == "table" and type(req.model) == "table" and req.model or nil
+	local ep = type(endpoint) == "table" and endpoint or nil
+	local raw_limit = (type(req) == "table" and req.max_request_body_bytes)
+		or (model and model.max_request_body_bytes)
+		or (ep and ep.max_request_body_bytes)
+		or (ep and type(ep.endpoint_config) == "table" and ep.endpoint_config.max_request_body_bytes)
+		or (ep and type(ep.provider_config) == "table" and ep.provider_config.max_request_body_bytes)
+		or (ep and type(ep.user_provider_config) == "table" and ep.user_provider_config.max_request_body_bytes)
+		or (ep and type(ep.preset_config) == "table" and ep.preset_config.max_request_body_bytes)
+		or (type(fallback_cfg) == "table" and fallback_cfg.max_request_body_bytes)
+	local body_limit = tonumber(raw_limit)
+	if not body_limit or body_limit <= 0 or body_limit == math.huge then
+		return nil
+	end
+	body_limit = math.floor(body_limit)
+	local encoded = type(wire.body) == "string" and wire.body or mare.json.encode(wire.body)
+	local body_bytes = #encoded
+	if body_bytes <= body_limit then
+		return nil
+	end
+	local label = (ep and (ep.label or ep.provider)) or "provider"
+	return {
+		kind = "payload_too_large",
+		code = "payload_too_large",
+		retryable = false,
+		source = "preflight",
+		message = ("%s: encoded request body is %d bytes, exceeding the %d-byte endpoint limit"):format(
+			label,
+			body_bytes,
+			body_limit
+		),
+	}
+end
+
+--- Resolve `(used_tokens, is_estimated)` for user-visible context gauges from
+--- `compact:measure({ basis = true })` as the single source of truth, falling back to
+--- `usage:context_tokens()` only when `compact` is unavailable.
+function M.context_display_usage(ctx, usage_service, compact_service)
+	local compact_svc = compact_service or (ctx and ctx:get("compact"))
+	if compact_svc and compact_svc.measure then
+		local ok_b, basis = pcall(compact_svc.measure, compact_svc, { basis = true })
+		if ok_b and type(basis) == "table" and type(basis.tokens) == "number" then
+			return basis.tokens, basis.estimated ~= false, compact_svc
+		end
+	end
+	local used = usage_service and usage_service:context_tokens() or 0
+	return used, false, compact_svc
+end
+
+--- Strip ANSI sequences, control bytes, and invisible Unicode format characters while
+--- preserving newlines.
+function M.sanitize_text(value)
+	if value == nil then
+		return ""
+	end
+	local s = mare.text.sanitize(tostring(value))
+	return mare.text.strip_invisible(s)
+end
+
+--- Normalize untrusted external values into a single-line safe diagnostic label.
+function M.sanitize_label(value)
+	return (M.sanitize_text(value):gsub("%s+", " "):match("^%s*(.-)%s*$"))
+end
+
+--- Retain `text` within `(max_bytes, max_lines)` with `suffix` appended, compacting
+--- `suffix` instead of raising when the budget cannot accommodate the full notice.
+function M.retain_with_notice(text, max_bytes, max_lines, suffix)
+	local ok, retained = pcall(mare.text.retain, text, {
+		max_bytes = max_bytes,
+		max_lines = max_lines,
+		suffix = suffix,
+	})
+	if ok then
+		return retained
+	end
+	max_bytes = math.max(0, math.floor(tonumber(max_bytes) or 0))
+	max_lines = math.max(0, math.floor(tonumber(max_lines) or 0))
+	if max_bytes <= 0 or max_lines <= 0 then
+		return ""
+	end
+	local notice = tostring(suffix or ""):gsub("^\n+", ""):gsub("\n+$", "")
+	local lines = {}
+	for line in (notice .. "\n"):gmatch("([^\n]*)\n") do
+		if line ~= "" or #lines > 0 then
+			lines[#lines + 1] = line
+			if #lines >= max_lines then
+				break
+			end
+		end
+	end
+	notice = table.concat(lines, "\n")
+	if notice == "" then
+		local out = mare.text.truncate(tostring(text or ""), {
+			max_bytes = max_bytes,
+			max_lines = max_lines,
+			keep = "head",
+		})
+		-- `mare.text.truncate` appends `\n[… N lines omitted …]`, which can exceed `max_lines` when `max_lines == 1`.
+		local kept = {}
+		for line in (out .. "\n"):gmatch("([^\n]*)\n") do
+			if #kept >= max_lines then
+				break
+			end
+			kept[#kept + 1] = line
+		end
+		notice = table.concat(kept, "\n")
+	end
+	if #notice <= max_bytes then
+		return notice
+	end
+	return mare.text.cut(notice, max_bytes)
 end
 
 return M

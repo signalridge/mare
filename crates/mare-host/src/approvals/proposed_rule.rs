@@ -81,27 +81,24 @@ pub(crate) fn revoke(lua: &Lua, token: u64) {
 /// approved, once (the permissions plugin persists it).
 pub(crate) fn install(lua: &Lua, agent: &Table) -> mlua::Result<()> {
     lua.set_app_data(Shown::default());
-    agent.set(
-        "take_rule",
-        lua.create_function(|lua, token: Option<u64>| {
-            let Some(token) = token else { return Ok(Value::Nil) };
-            let Some(shown) = lua.app_data_ref::<Shown>() else { return Ok(Value::Nil) };
-            let mut g = shown.0.lock().unwrap_or_else(|e| e.into_inner());
-            let rule = g.1.take(&token, &());
-            drop(g);
-            match rule {
-                Some(rule)
-                    if rule
-                        .kernel
-                        .upgrade()
-                        .map(mare_kernel::Kernel)
-                        .is_some_and(|kernel| policy_stamp(&kernel) == Some(rule.stamp))
-                        && super::shared_rule::validate_access_lua(lua, &rule.call, &rule.info).is_ok() =>
-                {
-                    mare_shared::lua::json_to_lua(lua, &rule.rule)
-                }
-                _ => Ok(Value::Nil),
+    mare_shared::lua::reg::set_sync_fn(lua, agent, "mare.subagent", "take_rule", |lua, token: Option<u64>| {
+        let Some(token) = token else { return Ok(Value::Nil) };
+        let Some(shown) = lua.app_data_ref::<Shown>() else { return Ok(Value::Nil) };
+        let mut g = shown.0.lock().unwrap_or_else(|e| e.into_inner());
+        let rule = g.1.take(&token, &());
+        drop(g);
+        match rule {
+            Some(rule)
+                if rule
+                    .kernel
+                    .upgrade()
+                    .map(mare_kernel::Kernel)
+                    .is_some_and(|kernel| policy_stamp(&kernel) == Some(rule.stamp))
+                    && super::shared_rule::validate_access_lua(lua, &rule.call, &rule.info).is_ok() =>
+            {
+                mare_shared::lua::json_to_lua(lua, &rule.rule)
             }
-        })?,
-    )
+            _ => Ok(Value::Nil),
+        }
+    })
 }

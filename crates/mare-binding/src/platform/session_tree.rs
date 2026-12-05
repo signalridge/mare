@@ -192,27 +192,39 @@ where
     first_error.map_or(Ok(()), Err)
 }
 
-fn signal_groups(session: u32, signal: i32, exclude_pgid: Option<i32>) -> io::Result<()> {
+fn signal_groups(
+    session: u32,
+    signal: i32,
+    exclude_pgid: Option<i32>,
+    verify_still_ours: &dyn Fn() -> bool,
+) -> io::Result<()> {
     let groups = groups(session)?;
     signal_groups_with(
         groups,
         exclude_pgid,
-        |member, pgid| unsafe { libc::getsid(member) } == session as i32 && unsafe { libc::getpgid(member) } == pgid,
+        |member, pgid| {
+            verify_still_ours()
+                && unsafe { libc::getsid(member) } == session as i32
+                && unsafe { libc::getpgid(member) } == pgid
+        },
         |pgid| {
+            if !verify_still_ours() {
+                return Ok(());
+            }
             if unsafe { libc::kill(-pgid, signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
         },
     )
 }
 
-pub(super) fn signal(session: u32, signal: i32) -> io::Result<()> {
-    signal_groups(session, signal, None)
+pub(super) fn signal(session: u32, signal: i32, verify_still_ours: &dyn Fn() -> bool) -> io::Result<()> {
+    signal_groups(session, signal, None, verify_still_ours)
 }
 
 /// Signal every process group in `session` except the leader's own group (`pgid == session`).
 /// Callers that subsequently signal `-(session as i32)` directly use this so polite signals
 /// (`SIGINT`, `SIGTERM`, etc.) are delivered to the leader's group once instead of twice.
-pub(super) fn signal_other_groups(session: u32, signal: i32) -> io::Result<()> {
-    signal_groups(session, signal, i32::try_from(session).ok())
+pub(super) fn signal_other_groups(session: u32, signal: i32, verify_still_ours: &dyn Fn() -> bool) -> io::Result<()> {
+    signal_groups(session, signal, i32::try_from(session).ok(), verify_still_ours)
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -40,6 +40,8 @@ Rust 核心负责操作系统沙箱、持久存储、Lua 运行时以及终端�
 
 进程内 Lua（`init.lua` 与插件）位于所有前端共享的扩展层。
 
+![mare 高层运行时架构：用户前端入口、mare-host 会话、Cordis-Lua 内核与后端能力](../../assets/diagrams/mare-architecture.svg)
+
 ## 范围与路线图
 
 后续版本规划：`ralph`、`lsp`、`model-router`、`worktree` 插件，`/import`，以及 HTML/JSONL 会话导出（当前可通过第三方插件实现）。

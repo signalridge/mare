@@ -65,17 +65,18 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | コンテキスト | 検索チェーン | 適用される場所 |
 |---|---|---|
 | `global` | `global` | `editor` と `transcript` が共有する非モーダルのフォールバック。 |
-| `text` | `text` | テキスト入力欄 (`editor`、`input`) が共有する行編集コンテキスト。 |
+| `text` | `text` | テキスト入力欄 (`editor`、`input`、アクティブな `select`/`help` 検索入力) が共有する行編集コンテキスト (ダイアログ検索では一覧移動・確定を通すため `text.newline`、`text.up`、`text.down`、`text.select_up`、`text.select_down` は抑止)。 |
 | `editor` | `editor` → `text` → `global` | プロンプトの入力欄。 |
 | `editor.completion`、`editor.queue`、`editor.history`、`editor.selection` | サブコンテキスト → `editor` → `text` → `global` | 補完メニュー表示中、キュー選択・編集中、履歴閲覧中、マウス選択中に有効。 |
 | `input` | `input` → `text` | `mare.ui.input` の入力ダイアログ (行編集キーは `text` にフォールバック)。 |
 | `transcript` | `transcript` → `global` | トランスクリプトのオーバーレイ (`Ctrl+T`) と、サブエージェントのビューのようにプラグインが開くビュー。 |
 | `transcript.search` | `transcript.search` → `transcript` → `global` | トランスクリプトで `/` 検索を入力中に有効 (印字可能文字は `transcript` や `global` より先に検索語へ追加されます)。 |
-| `select` | `select` | 選択ダイアログ (`mare.ui.select`)。キーシーケンスを利用できます。 |
+| `select` | `select` | 選択ダイアログ (`mare.ui.select`)。キーシーケンスを利用できます。検索入力中はプラグイン追加 `keys` の後に `select.search` → `text` → `select` を解決します。 |
 | `select.vim` | `select.vim` → `select` | `vim = true` で開いた選択ダイアログで検索入力中でないときに有効。 |
-| `select.search` | `select.search` → `select` | 選択ダイアログで `/` 検索を入力中に有効 (印字可能文字は `select` より先にフィルターへ追加されます)。 |
+| `select.search` | `select.search` → `text` → `select` | 選択ダイアログで `/` 検索を入力中に有効 (プラグイン追加 `keys` の後、単一行 `text` アクションが `select` より先に処理されます)。 |
+| `select.approval` | `select.approval` → `select` | ツール承認ダイアログ (`mare.ui.approve`) で有効。 |
 | `confirm` | `confirm` | 確認ダイアログ (`mare.ui.confirm`)。 |
-| `help` | `help` | キーヘルプのモーダル (`?`)。 |
+| `help` | `help` | キーヘルプのモーダル (`?`)。印字可能文字と抑止されない単一行 `text` アクションは `help` より先に処理されます。 |
 | `info` | `info` | スクロール可能な情報オーバーレイ (`mare.ui.overlay`)。 |
 
 印字可能文字のルール: チェーンに `text` が含まれ、`Ctrl` / `Alt` を伴わない印字可能文字が押された場合、検索は `text` の後で止まります (`global` のバインドに入力を奪われません)。
@@ -103,6 +104,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `completion_open` | 補完メニューが開いている。 |
 | `paste_burst` | 高速に連続したキー入力が貼り付けとして扱われている。 |
 | `working` | エージェントが実行中。 |
+| `kitty_keyboard` | ターミナルが Kitty keyboard protocol に対応している。 |
 
 ```lua
 -- F6 queues a follow-up, but only while the agent is busy
@@ -138,14 +140,14 @@ mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!compl
 | `keymap-help` | すべてのバインドを検索できる一覧を開きます。 |
 | `editor.submit` | 入力を送信します (直前が `\` なら改行を挿入)。 |
 
-`text` コンテキスト (`editor` と `input` が共有) の行編集アクションは、`text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop`、`text.undo` です。
+`text` コンテキスト (`editor`、`input`、およびアクティブな `select`/`help` 検索入力が共有) の行編集アクションは、`text.newline`、`text.left`、`text.right`、`text.word_left`、`text.word_right`、`text.line_start`、`text.line_end`、`text.up`、`text.down`、`text.delete_back`、`text.delete_word_back`、`text.delete_forward`、`text.delete_word_forward`、`text.kill_line_start`、`text.kill_line_end`、`text.yank`、`text.yank_pop`、`text.undo` です。単一行の `select`/`help` 検索入力では、項目移動や確定を優先するため `text.newline`、`text.up`、`text.down`、`text.select_up`、`text.select_down` は抑止されます。
 
 `input` コンテキストのダイアログアクションは、`input.accept` (入力を確定) と `input.cancel` (`cancelled` で閉じる) です。
 
 `transcript` コンテキストのアクションは、`view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match`、`view.prev_match` です。
 
 モーダルコンテキストのアクションと既定キー (`keymap-default` が登録):
-- `select` (`select.vim` は `k`/`j`/`g`/`<S-g>`/`l`/`h` を追加): `select.up` (`<Up>`)、`select.down` (`<Down>`)、`select.page_up` (`<PageUp>`)、`select.page_down` (`<PageDown>`)、`select.top` (`<Home>`)、`select.bottom` (`<End>`)、`select.accept` (`<CR>`)、`select.back` (`<Esc>`)、`select.search` (`/`)、`select.tab_next` (`<Tab>`、`<Right>`、`]`)、`select.tab_prev` (`<S-Tab>`、`<Left>`、`[`)、`select.help` (`?`)、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`)、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`)。
+- `select` (`select.vim` は `k`/`j`/`g`/`<S-g>`/`l`/`h` を追加、`select.approval` は `<C-t>` に `select.transcript` を追加): `select.up` (`<Up>`)、`select.down` (`<Down>`)、`select.page_up` (`<PageUp>`)、`select.page_down` (`<PageDown>`)、`select.top` (`<Home>`)、`select.bottom` (`<End>`)、`select.accept` (`<CR>`)、`select.back` (`<Esc>`)、`select.search` (`/`)、`select.tab_next` (`<Tab>`、`<Right>`、`]`)、`select.tab_prev` (`<S-Tab>`、`<Left>`、`[`)、`select.help` (`?`)、`select.preview_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<S-Up>`/`<S-Down>`/`<S-PageUp>`/`<S-PageDown>`/`<S-Home>`/`<S-End>`)、`select.body_up`/`down`/`page_up`/`page_down`/`top`/`bottom` (`<C-Up>`/`<C-Down>`/`<C-PageUp>`/`<C-PageDown>`/`<C-Home>`/`<C-End>`)。
 - `confirm`: `confirm.yes` (`y`、`<S-y>`)、`confirm.no` (`n`、`<S-n>`)、`confirm.toggle` (`<Left>`、`<Right>`、`<Tab>`、`<S-Tab>`、`h`、`l`)、`confirm.accept` (`<CR>`)、`confirm.cancel` (`<Esc>`、`q`)、`confirm.scroll_up`/`scroll_down`/`page_up`/`page_down`/`top`/`bottom` (`<Up>`/`k`、`<Down>`/`j`、`<PageUp>`、`<PageDown>`、`<Home>`、`<End>`)。
 - `help`: `help.up` (`<Up>`)、`help.down` (`<Down>`)、`help.accept` (`<CR>`)、`help.cancel` (`<Esc>`)。
 - `info`: `info.up` (`<Up>`、`k`)、`info.down` (`<Down>`、`j`)、`info.page_up` (`<PageUp>`)、`info.page_down` (`<PageDown>`、`<Space>`)、`info.top` (`<Home>`)、`info.bottom` (`<End>`)。
@@ -227,23 +229,25 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `?` | `keymap-help` | `editor_empty`, `!completion_open`, `!paste_burst` | all key bindings (on an empty input) |
 | `editor` | `Alt+,` | `effort.down` |  | lower reasoning effort (the model's levels) |
 | `editor` | `Alt+.` | `effort.up` |  | raise reasoning effort (the model's levels) |
-| `editor` | `Alt+Enter` | `follow-up` | `working` | queue the input as a follow-up |
+| `editor` | `Alt+Enter` | `follow-up` | `working`, `kitty_keyboard` | queue the input as a follow-up |
 | `editor` | `Alt+M` | `model.cycle` |  | next favorite / recent model |
 | `editor` | `Alt+P` | `model.picker` |  | select model (keeps the input) |
 | `editor` | `Alt+S` | `select-mode` |  | select text in the live area with the mouse, release copies |
 | `editor` | `Alt+V` | `paste-image` |  | paste an image from the clipboard (Windows) |
+| `editor` | `Ctrl+[` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
 | `editor` | `Ctrl+B` | `background` |  | move the running command to the background |
 | `editor` | `Ctrl+D` | `quit-if-empty` |  | exit when the input is empty |
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
-| `editor` | `Ctrl+Q` | `follow-up` |  | queue the input as a follow-up (Windows) |
+| `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
 | `editor` | `Ctrl+R` | `history-search` |  | search input history |
 | `editor` | `Ctrl+R` | `review.viewer` |  | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |
 | `editor` | `Ctrl+T` | `transcript` |  | expanded transcript |
 | `editor` | `Ctrl+V` | `paste-image` |  | paste an image from the clipboard (Unix / macOS) |
-| `editor` | `Ctrl+Z` | `suspend` |  | suspend mare (resume with fg) |
+| `editor` | `Ctrl+Z` | `suspend` |  | suspend mare (resume with fg) (Unix / macOS) |
+| `editor` | `↓` | `tasks.focus_down` | `!completion_open` | enter below-editor task dock from bottom edge of editor |
 | `editor` | `Enter` | `editor.submit` |  | send the input |
 | `editor` | `Esc` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
@@ -301,14 +305,27 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `text` | `Shift+Home` | `text.select_line_start` |  | extend selection to start of line |
 | `text` | `Shift+←` | `text.select_left` |  | extend selection one character left |
 | `text` | `Shift+→` | `text.select_right` |  | extend selection one character right |
+| `text` | `Shift+Super+←` | `text.select_line_start` |  | extend selection to start of line |
+| `text` | `Shift+Super+→` | `text.select_line_end` |  | extend selection to end of line |
+| `text` | `Shift+Super+Z` | `text.redo` |  | redo the last undone edit |
 | `text` | `Shift+↑` | `text.select_up` |  | extend selection one line up |
+| `text` | `Super+A` | `text.select_all` |  | select all text |
+| `text` | `Super+Backspace` | `text.kill_line_start` |  | delete to the start of the line |
+| `text` | `Super+←` | `text.line_start` |  | start of line |
+| `text` | `Super+→` | `text.line_end` |  | end of line |
+| `text` | `Super+Z` | `text.undo` |  | undo the last edit |
 | `text` | `↑` | `text.up` |  | line up |
+| `input` | `Ctrl+[` | `input.cancel` |  | cancel input |
 | `input` | `Enter` | `input.accept` |  | confirm input |
 | `input` | `Esc` | `input.cancel` |  | cancel input |
 | `transcript` | `/` | `view.search` |  | search |
-| `transcript` | `Alt+←` | `agents.prev` |  | the previous sub-agent |
-| `transcript` | `Alt+→` | `agents.next` |  | the next sub-agent |
+| `transcript` | `Alt+←` | `agents.prev` |  | the previous sub-agent or sibling task |
+| `transcript` | `Alt+→` | `agents.next` |  | the next sub-agent or sibling task |
+| `transcript` | `Alt+↑` | `tasks.parent` |  | return from child session to parent chat |
+| `transcript` | `Alt+X` | `tasks.cancel` |  | cancel the selected or open task |
 | `transcript` | `B` | `view.page_up` |  | scroll up a page |
+| `transcript` | `Ctrl+[` | `agents.back` |  | back to the agents list |
+| `transcript` | `Ctrl+[` | `view.back` |  | clear the search, else close the transcript |
 | `transcript` | `Ctrl+T` | `view.close` |  | close the transcript |
 | `transcript` | `↓` | `view.down` |  | scroll down a line |
 | `transcript` | `End` | `view.bottom` |  | go to the bottom |
@@ -332,10 +349,13 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `select` | `?` | `select.help` |  | all keys |
 | `select` | `[` | `select.tab_prev` |  | previous tab |
 | `select` | `]` | `select.tab_next` |  | next tab |
+| `select` | `Ctrl+[` | `select.back` |  | clear search / close |
 | `select` | `Ctrl+↓` | `select.body_down` |  | scroll body down |
 | `select` | `Ctrl+End` | `select.body_bottom` |  | scroll body to bottom |
 | `select` | `Ctrl+Home` | `select.body_top` |  | scroll body to top |
-| `select` | `Ctrl+P` | `select.toggle_preview` |  | toggle preview |
+| `select` | `Ctrl+N` | `select.down` |  | next item |
+| `select` | `Ctrl+O` | `select.toggle_preview` |  | toggle preview |
+| `select` | `Ctrl+P` | `select.up` |  | previous item |
 | `select` | `Ctrl+PageDown` | `select.body_page_down` |  | scroll body page down |
 | `select` | `Ctrl+PageUp` | `select.body_page_up` |  | scroll body page up |
 | `select` | `Ctrl+↑` | `select.body_up` |  | scroll body up |
@@ -364,6 +384,8 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `select.vim` | `K` | `select.up` |  | previous item |
 | `select.vim` | `L` | `select.tab_next` |  | next tab |
 | `select.vim` | `Shift+G` | `select.bottom` |  | last item |
+| `select.approval` | `Ctrl+T` | `select.transcript` |  | inspect the transcript |
+| `confirm` | `Ctrl+[` | `confirm.cancel` |  | cancel |
 | `confirm` | `↓` | `confirm.scroll_down` |  | scroll down |
 | `confirm` | `End` | `confirm.bottom` |  | scroll to bottom |
 | `confirm` | `Enter` | `confirm.accept` |  | confirm choice |
@@ -385,10 +407,16 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `confirm` | `Tab` | `confirm.toggle` |  | switch choice |
 | `confirm` | `↑` | `confirm.scroll_up` |  | scroll up |
 | `confirm` | `Y` | `confirm.yes` |  | answer yes |
+| `help` | `Ctrl+[` | `help.cancel` |  | close |
+| `help` | `Ctrl+N` | `help.down` |  | next item |
+| `help` | `Ctrl+P` | `help.up` |  | previous item |
 | `help` | `↓` | `help.down` |  | next item |
 | `help` | `Enter` | `help.accept` |  | run selected key |
 | `help` | `Esc` | `help.cancel` |  | close |
+| `help` | `PageDown` | `help.page_down` |  | page down |
+| `help` | `PageUp` | `help.page_up` |  | page up |
 | `help` | `↑` | `help.up` |  | previous item |
+| `info` | `Ctrl+[` | `info.close` |  | close overlay |
 | `info` | `↓` | `info.down` |  | scroll down |
 | `info` | `End` | `info.bottom` |  | scroll to bottom |
 | `info` | `Esc` | `info.close` |  | close overlay |
@@ -399,4 +427,15 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `info` | `PageUp` | `info.page_up` |  | scroll page up |
 | `info` | `Space` | `info.page_down` |  | scroll page down |
 | `info` | `↑` | `info.up` |  | scroll up |
+| `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
+| `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
+| `editor.side` | `Ctrl+D` | `conversations.back` | `editor_empty`, `!completion_open` | close the side conversation and return |
+| `editor.tasks` | `↓` | `tasks.down` |  | select next task in dock |
+| `editor.tasks` | `Enter` | `tasks.open` |  | open selected task or subagent session |
+| `editor.tasks` | `Esc` | `tasks.unfocus` |  | return focus from task dock to editor |
+| `editor.tasks` | `Space` | `tasks.toggle` | `!paste_burst` | expand or collapse selected workflow in dock |
+| `editor.tasks` | `↑` | `tasks.up` |  | select previous task in dock or return to editor |
+| `editor.tasks` | `X` | `tasks.cancel` | `!paste_burst` | cancel the selected or open task |
+| `transcript.search` | `Ctrl+[` | `view.back` |  | clear the search, else close the transcript |
+| `transcript.search` | `Esc` | `view.back` |  | clear the search, else close the transcript |
 <!-- END GENERATED KEYMAPS -->

@@ -95,7 +95,10 @@ impl Host {
         mare.set("trusted", false)?;
         let _ = crate::agent::drain_session_as(&lua, "trust_revoked", self.shutdown_grace()).await;
         if let Some(a) = mare.get::<Option<Table>>("args")? {
-            let arg_value = if mare_config::trust::decision(&self.cwd).is_none() { "undecided" } else { "untrusted" };
+            let cwd = self.cwd.clone();
+            let decided =
+                tokio::task::spawn_blocking(move || mare_config::trust::decision(&cwd)).await.ok().flatten().is_some();
+            let arg_value = if !decided { "undecided" } else { "untrusted" };
             a.set("trust", arg_value)?;
             a.set("trust_pending", false)?;
         }
@@ -128,7 +131,8 @@ impl Host {
             anyhow::bail!("session-only project modified the session plugin; run /reload to switch sessions safely");
         }
 
-        let sync = self.sync_definitions(&new_cfg).await;
+        let pkg_integrity = mare_plugin_manager::IntegrityCache::new();
+        let sync = self.sync_definitions(&new_cfg, Some(&pkg_integrity)).await;
         let blocking_sync: Vec<String> = sync.failures.iter().filter(|f| f.blocks).map(|f| f.summary()).collect();
         self.plugin_failures.borrow_mut().extend(sync.failures);
         if sync.replaced.iter().any(|n| n == mare_shared::SESSION_SERVICE_NAME)
@@ -229,7 +233,7 @@ impl Host {
         let mare: Table = lua.globals().get("mare")?;
         let args: Option<Table> = mare.get("args")?;
         if save {
-            self.workspace.save_trust(trusted)?;
+            self.workspace.save_trust_async(trusted).await?;
         }
         let saved = save || already_saved;
         let session_only = trusted && !saved && source == Some(mare_shared::SESSION_TRUST_SOURCE);
@@ -290,10 +294,14 @@ impl Host {
         if let Some(a) = &args {
             let arg_value = if effective {
                 if session_only { mare_shared::SESSION_TRUST_SOURCE } else { "trusted" }
-            } else if source == Some(mare_shared::SESSION_TRUST_SOURCE)
-                && mare_config::trust::decision(&self.cwd).is_none()
-            {
-                "undecided"
+            } else if source == Some(mare_shared::SESSION_TRUST_SOURCE) {
+                let cwd = self.cwd.clone();
+                let undecided = tokio::task::spawn_blocking(move || mare_config::trust::decision(&cwd))
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_none();
+                if undecided { "undecided" } else { "untrusted" }
             } else {
                 "untrusted"
             };
@@ -327,28 +335,43 @@ impl Host {
         if let Some(a) = mare.get::<Option<Table>>("args")? {
             a.set("trust", "trusted")?;
         }
-        if self.reload.load_init
-            && let Err(e) = self.reload_config().await
-        {
-            self.kernel.add_problem(format!("project config: {e:#}"));
-            return Err(e.context("loading trusted project configuration"));
+        if self.reload.load_init {
+            let _defer_pkg_guard = (!self.reload.no_user_plugins)
+                .then(|| mare_plugin::config_load::DeferPackageOptsGuard::enter(self.lua()));
+            if let Err(e) = self.reload_config().await {
+                self.kernel.add_problem(format!("project config: {e:#}"));
+                return Err(e.context("loading trusted project configuration"));
+            }
         }
         // the project's plugins join through the same resolution as startup (the same-name
         // rule, name slots, `plugins.preset`, the reserved name), with the config that now
         // includes the project layer
-        let config = self.kernel.config();
+        let mut config = self.kernel.config();
         let mut failed: Vec<String> = Vec::new();
+        let pkg_integrity = mare_plugin_manager::IntegrityCache::new();
+        let _pkg_integrity_guard = crate::plugins::packages::LuaIntegrityGuard::enter(self.lua(), &pkg_integrity);
         if self.reload.load_init && !self.reload.no_user_plugins {
-            let package_notices =
-                crate::plugins::packages::install_packages(self.lua(), &config, &self.cancel, None).await;
+            let package_notices = crate::plugins::packages::install_packages(
+                self.lua(),
+                &config,
+                &self.cancel,
+                None,
+                Some(&pkg_integrity),
+            )
+            .await;
             for n in &package_notices {
                 self.kernel.add_problem(n.clone());
             }
-            let unavail = plugin_failures::unavailable_packages(&self.kernel, &config, &package_notices);
+            if mare_plugin::config_load::revalidate_package_opts(self.lua(), &mut config, None)? {
+                crate::config::commit_kernel_config(&self.kernel, &self.workspace, config.clone());
+            }
+            let unavail = mare_plugin_manager::with_integrity_cache(&pkg_integrity, || {
+                plugin_failures::unavailable_packages(&self.kernel, &config, &package_notices)
+            });
             failed.extend(unavail.iter().filter(|f| f.blocks).map(|f| f.summary()));
             self.plugin_failures.borrow_mut().extend(unavail);
         }
-        let sync = self.sync_definitions(&config).await;
+        let sync = self.sync_definitions(&config, Some(&pkg_integrity)).await;
         let project_plugins =
             mare_shared::project::resource_root(&self.cwd).mare_dir().map(|dir| dir.join(mare_shared::PLUGINS_KEY));
         failed.extend(
@@ -365,7 +388,8 @@ impl Host {
         );
         self.plugin_failures.borrow_mut().extend(sync.failures);
         if self.reload.load_init {
-            let init_problems = crate::plugins::packages::package_hooks(&self.kernel, "init", &config).await;
+            let init_problems =
+                crate::plugins::packages::package_hooks(&self.kernel, "init", &config, Some(&pkg_integrity)).await;
             for n in &init_problems {
                 self.kernel.add_problem(n.clone());
             }
@@ -393,7 +417,8 @@ impl Host {
                 .map(|failure| failure.summary()),
         );
         if self.reload.load_init {
-            let config_problems = crate::plugins::packages::package_hooks(&self.kernel, "config", &config).await;
+            let config_problems =
+                crate::plugins::packages::package_hooks(&self.kernel, "config", &config, Some(&pkg_integrity)).await;
             for n in &config_problems {
                 self.kernel.add_problem(n.clone());
             }
@@ -407,7 +432,7 @@ impl Host {
                 self.kernel.add_problem(format!("{e}"));
             }
         }
-        self.sync_web_assets();
+        mare_plugin_manager::with_integrity_cache(&pkg_integrity, || self.sync_web_assets());
         if !failed.is_empty() {
             anyhow::bail!("trusted project plugins failed to start: {}", failed.join("; "));
         }

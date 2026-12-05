@@ -7,11 +7,14 @@ return function(mare, deps)
 	local where = deps.where
 	local in_config_scope = deps.in_config_scope
 	local merge = deps.merge
+	local merge_plugin_opts = deps.merge_plugin_opts or merge
 	local deepcopy = deps.deepcopy
 	local validate_ui_config = deps.validate_ui_config
 	local validate_working = deps.validate_working
 	local validate_update_check = deps.validate_update_check
 	local clear_sources = deps.clear_sources
+	local record_leaves = deps.record_leaves
+	local current_layer = deps.current_layer
 	local closest = deps.closest
 	local set_preset_state = deps.set_preset_state
 	local check_options
@@ -60,69 +63,7 @@ return function(mare, deps)
 	-- declared below (one validator for plugin and core options); check_option uses it
 	local check_entry
 
-	local RETIRED_OPTIONS = {
-		permission = "plugins.permissions.preset",
-		working_indicator = "ui.working",
-	}
-
-	local RETIRED_PLUGIN_OPTIONS = {
-		commands = {
-			model_picker_key = { kind = "keymap", action = "model.picker", key = "<M-p>" },
-			model_cycle_key = { kind = "keymap", action = "model.cycle", key = "<M-m>" },
-			effort_down_key = { kind = "keymap", action = "effort.down", key = "<M-,>" },
-			effort_up_key = { kind = "keymap", action = "effort.up", key = "<M-.>" },
-		},
-		agents = {
-			keys = {
-				kind = "keymap",
-				action = "agents",
-				key = "<Left>",
-				hint = "rebind `agents` (`editor`, `<Left>`, `editor_empty`), `agents.back` (`transcript`, `<Esc>`), `agents.prev` (`transcript`, `<M-Left>`), or `agents.next` (`transcript`, `<M-Right>`) via `mare.keymap.set(...)` or pass `false` to disable",
-			},
-		},
-		review = {
-			key = { kind = "keymap", action = "review.viewer", key = "<C-r>" },
-		},
-		ui = {
-			working_interval_ms = { kind = "option", target = "ui.working.text_throttle_ms" },
-		},
-		["provider-openai-compat"] = {
-			endpoints = {
-				hint = "define each endpoint with `mare.provider(name, {...})`",
-			},
-		},
-	}
-
-	local function retired_plugin_option_warning(plugin, key)
-		local p = RETIRED_PLUGIN_OPTIONS[plugin]
-		local spec = p and type(key) == "string" and p[key] or nil
-		if not spec then
-			return nil
-		end
-		if spec.kind == "option" then
-			return ("plugin `%s` option `%s` has been retired; use `%s` instead"):format(plugin, key, spec.target)
-		end
-		if spec.hint then
-			if spec.hint:sub(1, 7) == "plugin " or spec.hint:sub(1, 7) == "option " then
-				return spec.hint
-			end
-			return ("plugin `%s` option `%s` has been retired; %s"):format(plugin, key, spec.hint)
-		end
-		return ('plugin `%s` option `%s` has been retired; rebind `%s` with `mare.keymap.set("editor", "<key>", "%s")` or disable the default (%s) with `mare.keymap.set("editor", "%s", false)`'):format(
-			plugin,
-			key,
-			spec.action,
-			spec.action,
-			spec.key,
-			spec.key
-		)
-	end
-
 	local function check_option(name, value)
-		if RETIRED_OPTIONS[name] then
-			warn(("option `%s` has been retired; use `%s` instead"):format(name, RETIRED_OPTIONS[name]))
-			return false
-		end
 		local o = mare.options[name] or (STRUCT[name] and { type = "table" })
 		if not o then
 			-- state.json also stores plugin-owned runtime keys (model_params, recent_models,
@@ -135,10 +76,6 @@ return function(mare, deps)
 			return false
 		end
 		if name == "ui" then
-			if type(value) == "table" and value.working_interval_ms ~= nil then
-				warn("option `ui.working_interval_ms` has been retired; use `ui.working.text_throttle_ms` instead")
-				value.working_interval_ms = nil
-			end
 			validate_ui_config(value)
 			if type(value) == "table" and value.working ~= nil and o.fields and o.fields.working then
 				local committed_working = type(C.ui) == "table" and type(C.ui.working) == "table" and C.ui.working
@@ -194,6 +131,9 @@ return function(mare, deps)
 	-- object or map keeps its valid keys and drops the rest. `on_invalid = "error"` reports an error.
 	local function article(t)
 		return (t:match("^[aeiou]") and "an " or "a ") .. t
+	end
+	local function is_finite_number(v)
+		return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 	end
 	local function collect_dynamic_choices(tbl, into_set, into_extra)
 		if type(tbl) ~= "table" then
@@ -317,7 +257,14 @@ return function(mare, deps)
 			-- plain alternatives (`{ "string", "table" }`): the value is one of these Lua types
 			local actual = luatype(v)
 			for _, t in ipairs(want) do
-				if t == actual or (t == "integer" and math.type(v) == "integer") then
+				if t == "number" and actual == "number" then
+					if not is_finite_number(v) then
+						return say(("%s expects a finite number, got %s"):format(label, tostring(v)))
+					end
+					return run_custom_validate(plugin, entry, v, path, say)
+				elseif t == "integer" and math.type(v) == "integer" then
+					return run_custom_validate(plugin, entry, v, path, say)
+				elseif t ~= "number" and t ~= "integer" and t == actual then
 					return run_custom_validate(plugin, entry, v, path, say)
 				end
 			end
@@ -340,7 +287,10 @@ return function(mare, deps)
 		if expected and actual ~= expected then
 			return say(("%s expects %s, got %s"):format(label, article(want == "enum" and "string" or want), actual))
 		end
-		if want == "integer" and math.type(v) ~= "integer" and v ~= math.floor(v) then
+		if (want == "number" or want == "integer") and not is_finite_number(v) then
+			return say(("%s expects a finite %s, got %s"):format(label, want, tostring(v)))
+		end
+		if want == "integer" and math.type(v) ~= "integer" then
 			return say(("%s expects an integer, got %s"):format(label, tostring(v)))
 		end
 		if want == "number" or want == "integer" then
@@ -450,7 +400,7 @@ return function(mare, deps)
 		if schema then
 			if t ~= nil and type(t) ~= "table" then
 				warn(("plugin `%s` expects a table, got %s"):format(name, luatype(t)))
-				return true
+				return false
 			end
 			local committed_plugin = type(C.plugins) == "table" and type(C.plugins[name]) == "table" and C.plugins[name]
 				or nil
@@ -464,19 +414,14 @@ return function(mare, deps)
 						t[k] = nil
 					end
 				else
-					local retired_msg = retired_plugin_option_warning(name, k)
-					if retired_msg then
-						warn(retired_msg)
-					else
-						local near = type(k) == "string" and closest(k, schema) or nil
-						warn(
-							("plugin `%s` has no option `%s`%s"):format(
-								name,
-								tostring(k),
-								near and (" — did you mean `" .. near .. "`?") or ""
-							)
+					local near = type(k) == "string" and closest(k, schema) or nil
+					warn(
+						("plugin `%s` has no option `%s`%s"):format(
+							name,
+							tostring(k),
+							near and (" — did you mean `" .. near .. "`?") or ""
 						)
-					end
+					)
 					t[k] = nil
 				end
 			end
@@ -500,6 +445,8 @@ return function(mare, deps)
 					name = name,
 					opts = type(t) == "table" and deepcopy(t) or t,
 					at = validation_layer or where(),
+					layer = validation_layer or (current_layer and current_layer()) or state.layer,
+					where = validation_layer == nil and where() or nil,
 				}
 				return false
 			end
@@ -514,14 +461,7 @@ return function(mare, deps)
 						t[k] = nil
 					end
 				else
-					local retired_msg = retired_plugin_option_warning(name, k)
-					warn(
-						retired_msg
-							or ("plugin `%s` has no option `%s` (it declares no config_schema)"):format(
-								name,
-								tostring(k)
-							)
-					)
+					warn(("plugin `%s` has no option `%s` (it declares no config_schema)"):format(name, tostring(k)))
 					t[k] = nil
 				end
 			end
@@ -543,7 +483,7 @@ return function(mare, deps)
 		for name, value in pairs(t) do
 			-- an unknown name only warns (it may be read by code that registers it later); a known
 			-- option's invalid value is taken out, so its default stays
-			if not check_option(name, value) and (mare.options[name] or RETIRED_OPTIONS[name]) then
+			if not check_option(name, value) and mare.options[name] then
 				t[name] = nil
 			end
 			if name == "plugins" and type(value) == "table" then
@@ -559,9 +499,15 @@ return function(mare, deps)
 								)
 							)
 							value[plugin] = nil
+						elseif type(defaults[plugin]) == "number" and not is_finite_number(opts) then
+							warn(("option `plugins.%s`: expected finite number, got %s"):format(plugin, tostring(opts)))
+							value[plugin] = nil
 						end
 					else
 						local ok = check_plugin(plugin, opts)
+						if not ok and opts ~= nil and type(opts) ~= "table" and plugin ~= "preset" then
+							value[plugin] = nil
+						end
 						if plugin == "preset" then
 							if ok == false then
 								value.preset = nil
@@ -592,59 +538,122 @@ return function(mare, deps)
 		return problems
 	end
 
-	--- Re-check deferred plugin entries once package plugins have been declared in merge_package_opts.
-	--- Uses each entry's saved location `at` and prunes invalid keys from `plugins`.
-	local function check_deferred_plugins(plugins)
+	local function has_plugin_definition(name)
+		return name == "preset" or state.plugin_schemas[name] ~= nil or state.plugin_defaults[name] ~= nil
+	end
+
+	function state.has_deferred_plugins()
+		return #deferred_plugins > 0
+	end
+
+	--- Re-check deferred plugin entries once package plugins have been declared in merge_package_opts
+	--- or post-install revalidation. Uses each entry's saved location `at` and prunes invalid keys
+	--- from `plugins` while replacing `union`/`list` fields whole according to the declared schema.
+	local function check_deferred_plugins(plugins, hold_unknown, package_layer)
 		plugins_declared = true
 		local entries = deferred_plugins
 		deferred_plugins = {}
-		if #entries == 0 then
+		if #entries == 0 and package_layer == nil then
 			return nil
 		end
 		local prev_layer = validation_layer
 		local prev_recheck = rechecking_deferred
 		rechecking_deferred = true
 		local rebuilt = {}
+		local known = {}
+		local still_deferred = {}
 		local ok, err = pcall(function()
 			for _, d in ipairs(entries) do
-				validation_layer = d.at
-				local opts = d.opts
-				if check_plugin(d.name, opts) and type(opts) == "table" then
-					rebuilt[d.name] = rebuilt[d.name] or {}
-					merge(rebuilt[d.name], opts)
+				if hold_unknown and next(state.plugin_defaults) ~= nil and not has_plugin_definition(d.name) then
+					still_deferred[#still_deferred + 1] = d
+				else
+					validation_layer = d.at
+					local opts = d.opts
+					if check_plugin(d.name, opts) then
+						known[d.name] = true
+						if type(opts) == "table" then
+							rebuilt[d.name] = rebuilt[d.name] or {}
+							merge_plugin_opts(rebuilt[d.name], opts, d.name)
+							local schema = state.plugin_schemas[d.name] or {}
+							for k, v in pairs(opts) do
+								local entry = schema[k]
+								if entry and (entry.type == "union" or entry.type == "list") then
+									clear_sources("plugins." .. d.name .. "." .. k)
+									if record_leaves then
+										record_leaves("plugins." .. d.name .. "." .. k, v, d.layer, d.where)
+									end
+								end
+							end
+						end
+					end
 				end
 			end
 		end)
 		validation_layer = prev_layer
 		rechecking_deferred = prev_recheck
 		if not ok then
+			for _, d in ipairs(still_deferred) do
+				deferred_plugins[#deferred_plugins + 1] = d
+			end
 			error(err, 0)
 		end
-		if type(plugins) ~= "table" or next(rebuilt) == nil then
+		deferred_plugins = still_deferred
+		if type(plugins) ~= "table" then
 			return nil
 		end
-		for name, clean in pairs(rebuilt) do
-			if type(plugins[name]) == "table" then
-				for k in pairs(plugins[name]) do
-					if clean[k] == nil then
-						plugins[name][k] = nil
-						clear_sources("plugins." .. name .. "." .. tostring(k))
-					else
-						plugins[name][k] = clean[k]
+		local updated = false
+		if package_layer ~= nil then
+			local touched = {}
+			for name in pairs(known) do
+				touched[name] = true
+			end
+			for name in pairs(package_layer) do
+				touched[name] = true
+			end
+			for name in pairs(touched) do
+				local combined = {}
+				if type(package_layer[name]) == "table" then
+					merge_plugin_opts(combined, deepcopy(package_layer[name]), name)
+				end
+				if type(rebuilt[name]) == "table" then
+					merge_plugin_opts(combined, rebuilt[name], name)
+				end
+				if type(plugins[name]) == "table" then
+					for k in pairs(plugins[name]) do
+						if combined[k] == nil then
+							clear_sources("plugins." .. name .. "." .. tostring(k))
+						end
 					end
+				end
+				plugins[name] = combined
+				updated = true
+			end
+		else
+			for name in pairs(known) do
+				local clean = rebuilt[name]
+				if type(plugins[name]) == "table" and type(clean) == "table" then
+					for k in pairs(plugins[name]) do
+						if clean[k] == nil then
+							plugins[name][k] = nil
+							clear_sources("plugins." .. name .. "." .. tostring(k))
+						else
+							plugins[name][k] = clean[k]
+						end
+					end
+					updated = true
 				end
 			end
 		end
-		return plugins
+		return updated and plugins or nil
 	end
 
 	--- Check an invocation layer (command line, environment) like any other entry point and return
 	--- it with the invalid values of declared plugin options taken out (their defaults stay).
 	--- When `flush_deferred` is true, re-check deferred plugin options against newly declared package
 	--- plugins and return the pruned `plugins` table (or nil).
-	function state.check_config(t, layer, flush_deferred)
+	function state.check_config(t, layer, flush_deferred, hold_unknown, package_layer)
 		if flush_deferred then
-			return check_deferred_plugins(t)
+			return check_deferred_plugins(t, hold_unknown == true, package_layer)
 		end
 		local previous = validation_layer
 		validation_layer = layer

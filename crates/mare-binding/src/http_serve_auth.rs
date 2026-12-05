@@ -392,7 +392,17 @@ impl AuthState {
         if let Some(via) = authed_via {
             inner.failures.remove(&ip);
             if *method == Method::GET && !is_ws_upgrade && query.iter().any(|(k, _)| k == "token") {
-                let location = strip_token_from_location(path, query);
+                let Some(location) = strip_token_from_location(path, query) else {
+                    tracing::warn!(
+                        target: "mare::http_auth",
+                        remote = %peer_addr,
+                        method = %method,
+                        path = %path,
+                        reason = "unsafe_redirect_path",
+                        "http auth rejected unsafe token-strip redirect"
+                    );
+                    return (AuthOutcome::Denied(invalid_redirect_path_response()), None);
+                };
                 tracing::info!(
                     target: "mare::http_auth",
                     remote = %peer_addr,
@@ -432,12 +442,22 @@ impl AuthState {
                 }
                 if *method == Method::GET {
                     inner.failures.remove(&ip);
+                    let Some(location) = strip_token_from_location(path, query) else {
+                        tracing::warn!(
+                            target: "mare::http_auth",
+                            remote = %peer_addr,
+                            method = %method,
+                            path = %path,
+                            reason = "unsafe_redirect_path",
+                            "http auth rejected unsafe token-strip redirect"
+                        );
+                        return (AuthOutcome::Denied(invalid_redirect_path_response()), None);
+                    };
                     let session_id = generate_token();
                     if inner.sessions.len() >= MAX_COOKIE_SESSIONS {
                         inner.sessions.pop_front();
                     }
                     inner.sessions.push_back(session_id.clone());
-                    let location = strip_token_from_location(path, query);
                     tracing::info!(
                         target: "mare::http_auth",
                         remote = %peer_addr,
@@ -549,14 +569,62 @@ fn extract_session_cookie<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Opti
     None
 }
 
-fn strip_token_from_location(path: &str, query: &[(String, String)]) -> String {
+fn invalid_redirect_path_response() -> hyper::Response<ServeBody> {
+    let mut resp = plain_status_response(StatusCode::BAD_REQUEST, "invalid redirect path");
+    resp.headers_mut().insert(http::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+fn has_percent_encoded_control(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let mut i = 0usize;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            let decoded = ((hi << 4) | lo) as u8;
+            if decoded < 0x20 || decoded == 0x7f {
+                return true;
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_safe_same_origin_redirect_path(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    if path.starts_with("//") || path.starts_with("/\\") {
+        return false;
+    }
+    if path.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\') || has_percent_encoded_control(path) {
+        return false;
+    }
+    if path
+        .as_bytes()
+        .get(1..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"%2f") || prefix.eq_ignore_ascii_case(b"%5c"))
+    {
+        return false;
+    }
+    true
+}
+
+fn strip_token_from_location(path: &str, query: &[(String, String)]) -> Option<String> {
+    if !is_safe_same_origin_redirect_path(path) {
+        return None;
+    }
     let remaining: Vec<(&str, &str)> =
         query.iter().filter(|(k, _)| k != "token").map(|(k, v)| (k.as_str(), v.as_str())).collect();
     if remaining.is_empty() {
-        return path.to_string();
+        return Some(path.to_string());
     }
     let qs = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(remaining).finish();
-    format!("{path}?{qs}")
+    Some(format!("{path}?{qs}"))
 }
 
 fn build_token_strip_redirect(
@@ -564,6 +632,9 @@ fn build_token_strip_redirect(
     session: Option<(&str, &str)>,
     secure: bool,
 ) -> hyper::Response<ServeBody> {
+    if !location.starts_with('/') || location.starts_with("//") || location.starts_with("/\\") {
+        return invalid_redirect_path_response();
+    }
     let mut builder = hyper::Response::builder()
         .status(StatusCode::SEE_OTHER)
         .header(http::header::CACHE_CONTROL, "no-store")
@@ -885,5 +956,80 @@ mod tests {
             disabled.authenticate_with_token(&Method::GET, "/rpc", &HeaderMap::new(), &[], true, addr);
         assert!(matches!(ok_dis, AuthOutcome::Allowed));
         assert_eq!(tok_dis, None);
+    }
+
+    #[test]
+    fn query_token_redirect_rejects_protocol_relative_and_backslash_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_path = dir.path().join("host").join("token");
+        let auth = AuthState::new(TokenSource::RuntimeFile { path: token_path }).unwrap();
+        let tok = auth.current_token().unwrap();
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4444);
+
+        // First obtain a valid session cookie on a safe path.
+        let query_ok = vec![("token".to_string(), tok.clone())];
+        let (ok_out, _) = auth.authenticate_with_token(&Method::GET, "/", &HeaderMap::new(), &query_ok, false, addr);
+        let cookie_pair = match ok_out {
+            AuthOutcome::Redirect(resp) => {
+                assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+                assert_eq!(resp.headers().get(http::header::LOCATION).unwrap().to_str().unwrap(), "/");
+                resp.headers()
+                    .get(http::header::SET_COOKIE)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            }
+            _ => panic!("expected 303 redirect on safe path"),
+        };
+        let mut cookie_headers = HeaderMap::new();
+        cookie_headers.insert(http::header::COOKIE, HeaderValue::from_str(&cookie_pair).unwrap());
+
+        for bad_path in [
+            "//evil.example/",
+            "/\\evil.example/",
+            "/%2fevil.example/",
+            "/%2Fevil.example/",
+            "/%5cevil.example/",
+            "/%5Cevil.example/",
+            "/ok\x00",
+            "/ok\r\n",
+            "/ok\x7f",
+            "/ok%00",
+            "/ok%0d%0a",
+            "/ok%7f",
+            "evil.example/",
+        ] {
+            let query = vec![("token".to_string(), tok.clone()), ("k".to_string(), "v".to_string())];
+            // Unauthenticated with valid ?token= must return 400 (no 303 off-origin Location, no Set-Cookie).
+            let (out_tok, tok_res) =
+                auth.authenticate_with_token(&Method::GET, bad_path, &HeaderMap::new(), &query, false, addr);
+            assert!(tok_res.is_none());
+            match out_tok {
+                AuthOutcome::Denied(resp) => {
+                    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "path={bad_path}");
+                    assert!(resp.headers().get(http::header::LOCATION).is_none());
+                    assert!(resp.headers().get(http::header::SET_COOKIE).is_none());
+                    assert_eq!(resp.headers().get(http::header::CACHE_CONTROL).unwrap().to_str().unwrap(), "no-store");
+                }
+                _ => panic!("expected 400 Denied for unsafe path={bad_path}"),
+            }
+
+            // Authenticated cookie + ?token= must also return 400 (no 303 off-origin Location).
+            let (out_cookie, tok_cookie) =
+                auth.authenticate_with_token(&Method::GET, bad_path, &cookie_headers, &query, false, addr);
+            assert!(tok_cookie.is_none());
+            match out_cookie {
+                AuthOutcome::Denied(resp) => {
+                    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "path={bad_path}");
+                    assert!(resp.headers().get(http::header::LOCATION).is_none());
+                    assert_eq!(resp.headers().get(http::header::CACHE_CONTROL).unwrap().to_str().unwrap(), "no-store");
+                }
+                _ => panic!("expected 400 Denied for cookie+token unsafe path={bad_path}"),
+            }
+        }
     }
 }

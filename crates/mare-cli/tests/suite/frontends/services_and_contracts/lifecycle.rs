@@ -269,7 +269,7 @@ fn rpc_rate_limits_are_pushed_with_usage_changed() {
 fn rpc_queue_list_remove_and_clear_follow_the_inbox() {
     use std::collections::BTreeMap;
 
-    // Codex: app-server/tests/suite/v2/thread_queue.rs:120 (identity, order, notifications).
+    // Verifies queued thread identity, ordering, and notifications.
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     std::fs::create_dir_all(home.join("config")).unwrap();

@@ -1542,3 +1542,261 @@ async fn tool_result_images_store_as_attachments_and_survive_resume_fork_and_off
     })
     .await;
 }
+
+/// Regression (#733): side-conversation streaming accumulates `text_delta` fragments via
+/// table-chunk buffering and preserves exact final text and rendered partial text.
+#[tokio::test]
+async fn conversations_side_streaming_buffers_many_text_deltas_accurately() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut expected = String::new();
+        for i in 0..400 {
+            use std::fmt::Write as _;
+            let _ = write!(expected, "seg-{i:03};");
+        }
+        let h = env
+            .host()
+            .faux(json!([
+                {"text": "parent ok"},
+                {"text": expected, "chunk_size": 8}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("main", json!({})).await.unwrap();
+
+        let (reply_text, visible_text): (String, String) = eval(
+            &h,
+            r#"
+            local conversations = C.cordis:get("conversations")
+            local side_loop = require("conversations.side_loop")
+            assert(conversations:start())
+            local seen_deltas = {}
+            C.cordis:on("conversation/stream", function(ev)
+                if ev and ev.event and ev.event.type == "text_delta" then
+                    seen_deltas[#seen_deltas + 1] = ev.event.delta
+                end
+            end)
+            local started = A:prompt("side")
+            local reply = A:wait(started.turn_id)
+            assert(reply and reply.status == "completed", mare.json.encode(reply))
+            assert(#seen_deltas >= 100, "expected many streamed text_delta fragments, got " .. #seen_deltas)
+            assert(table.concat(seen_deltas) == reply.text, "streamed deltas must match final text")
+            -- Also verify side_loop.visible works with both string and `_partial_chunks` table state.
+            local vis = side_loop.visible({
+                boundary = 0,
+                messages = {},
+                partial = "abc",
+            })
+            local vis_chunks = side_loop.visible({
+                boundary = 0,
+                messages = {},
+                _partial_chunks = { "a", "bc" },
+            })
+            assert(vis_chunks == "abc", "side_loop.visible must join _partial_chunks: " .. tostring(vis_chunks))
+            return reply.text, vis
+            "#,
+        )
+        .await;
+        assert_eq!(reply_text, expected);
+        assert_eq!(visible_text, "abc");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression (#733): aborting/failing a side turn within the 50ms UI draw throttle must flush
+/// `_partial_chunks` before clearing it so `render(side)` preserves streamed partial text.
+#[tokio::test]
+async fn conversations_side_partial_flushes_before_render_on_cancel_within_draw_window() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"text": "parent ok"},
+                {"text": "alpha-bravo-charlie-delta", "chunk_size": 6}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        h.prompt("main", json!({})).await.unwrap();
+
+        let (reply_status, rendered_last, all_deltas): (String, String, String) = eval(
+            &h,
+            r#"
+            local conversations = C.cordis:get("conversations")
+            local orig_connected = mare.ui.connected
+            local orig_markdown = mare.ui.Markdown
+            local orig_set_widget = mare.ui.set_widget
+            local rendered_markdowns = {}
+            local last_md = ""
+            mare.ui.connected = function() return true end
+            mare.ui.Markdown = function(s)
+                last_md = tostring(s or "")
+                return orig_markdown(s)
+            end
+            mare.ui.set_widget = function(id, slot, node, order)
+                if id == "conversations:side" and node ~= nil then
+                    rendered_markdowns[#rendered_markdowns + 1] = last_md
+                end
+                if orig_set_widget then
+                    return orig_set_widget(id, slot, node, order)
+                end
+            end
+
+            assert(conversations:start())
+            local deltas = {}
+            C.cordis:on("conversation/stream", function(ev)
+                if ev and ev.event and ev.event.type == "text_delta" then
+                    deltas[#deltas + 1] = tostring(ev.event.delta or "")
+                    if #deltas == 3 then
+                        -- Cancel immediately on the 3rd delta (well within the 50ms draw window)
+                        -- while the 2nd delta sits un-flushed in `side._partial_chunks`.
+                        conversations:cancel()
+                    end
+                end
+            end)
+            local started = A:prompt("side cancel mid-stream")
+            local reply = A:wait(started.turn_id)
+
+            mare.ui.connected = orig_connected
+            mare.ui.Markdown = orig_markdown
+            mare.ui.set_widget = orig_set_widget
+
+            return tostring(reply and reply.status or ""), tostring(rendered_markdowns[#rendered_markdowns] or ""), table.concat(deltas)
+            "#,
+        )
+        .await;
+        assert_eq!(reply_status, "cancelled");
+        assert!(
+            all_deltas.len() >= 12,
+            "expected at least 2 six-char deltas before cancel, got {all_deltas:?}"
+        );
+        assert!(
+            rendered_last.contains("alpha-bravo-"),
+            "final render(side) on abort within <50ms must preserve un-flushed partial chunks; rendered={rendered_last:?}, deltas={all_deltas:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// #723: Subagent transcript projector (`mare_lib.transcript_projector`) and side conversation
+/// (`conversations.side_loop` + `conversations` widget render) must update newly appended content
+/// incrementally without re-projecting/re-rendering unchanged earlier entries.
+///
+/// Precondition: settled entries in `v.messages` / `side.messages` are append/replace-only (never
+/// mutated in place once settled). Streaming deltas flush `side._partial_chunks` into `side.partial`
+/// via `loop.visible_parts` / `loop.visible` before reading `side.partial`.
+#[tokio::test]
+async fn side_and_subagent_transcripts_render_incrementally_without_rebuilding_prefix() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        let stats_json: String = eval(
+            &h,
+            r#"
+            -- 1. Subagent transcript projector incremental caching
+            local projector = require("mare_lib.transcript_projector")
+            local ui_md_calls = 0
+            local orig_md = ui.Markdown
+            local orig_asst = ui.AssistantMessage and ui.AssistantMessage.render
+            if orig_asst then
+                ui.AssistantMessage.render = function(self, txt)
+                    ui_md_calls = ui_md_calls + 1
+                    return orig_asst(self, txt)
+                end
+            else
+                ui.Markdown = function(txt, ...)
+                    ui_md_calls = ui_md_calls + 1
+                    return orig_md(txt, ...)
+                end
+            end
+
+            local msgs = {}
+            for i = 1, 30 do
+                msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "settled message " .. i } } }
+            end
+            local view_cache = {}
+            local snap1 = projector.project_snapshot({
+                messages = msgs,
+                active_items = { { type = "message", text = "streaming-0" } },
+                cache = view_cache,
+            })
+            local initial_proj_renders = ui_md_calls
+
+            ui_md_calls = 0
+            for d = 1, 10 do
+                projector.project_snapshot({
+                    messages = msgs,
+                    active_items = { { type = "message", text = "streaming-" .. d } },
+                    cache = view_cache,
+                })
+            end
+            local delta_proj_renders = ui_md_calls
+
+            ui_md_calls = 0
+            msgs[31] = { role = "assistant", content = { { type = "text", text = "settled message 31" } } }
+            local snap2 = projector.project_snapshot({
+                messages = msgs,
+                active_items = {},
+                cache = view_cache,
+            })
+            local append_proj_renders = ui_md_calls
+            if orig_asst then
+                ui.AssistantMessage.render = orig_asst
+            else
+                ui.Markdown = orig_md
+            end
+            assert(snap1 ~= nil and snap2 ~= nil)
+
+            -- 2. Side conversation incremental visible() formatting
+            local side_loop = require("conversations.side_loop")
+            local encode_calls = 0
+            local orig_encode = mare.json.encode
+            mare.json.encode = function(v)
+                encode_calls = encode_calls + 1
+                return orig_encode(v)
+            end
+            local side = { boundary = 1, messages = { { role = "user", content = { { type = "text", text = "seed" } } } }, partial = "" }
+            for i = 1, 25 do
+                side.messages[#side.messages + 1] = {
+                    role = "assistant",
+                    content = { { type = "tool_call", id = "c" .. i, name = "read", arguments = { path = "f" .. i } } },
+                }
+            end
+            local v0 = side_loop.visible(side)
+            local initial_encodes = encode_calls
+
+            encode_calls = 0
+            local v_last
+            for d = 1, 15 do
+                side.partial = "streaming token " .. d
+                v_last = side_loop.visible(side)
+            end
+            local delta_encodes = encode_calls
+            mare.json.encode = orig_encode
+            assert(v0:find("f25", 1, true) and v_last:find("streaming token 15", 1, true))
+            assert(orig_md ~= nil)
+
+            return mare.json.encode({
+                initial_proj_renders = initial_proj_renders,
+                delta_proj_renders = delta_proj_renders,
+                append_proj_renders = append_proj_renders,
+                initial_encodes = initial_encodes,
+                delta_encodes = delta_encodes,
+            })
+            "#,
+        )
+        .await;
+        eprintln!("[bench #723-lua] {stats_json}");
+        let v: serde_json::Value = serde_json::from_str(&stats_json).unwrap();
+        assert_eq!(v["delta_proj_renders"].as_i64().unwrap(), 10, "each delta must render only the live tail: {stats_json}");
+        assert_eq!(v["append_proj_renders"].as_i64().unwrap(), 1, "appending 1 message must render only 1 message: {stats_json}");
+        assert_eq!(v["delta_encodes"].as_i64().unwrap(), 0, "side_loop.visible must encode 0 settled tool calls on deltas: {stats_json}");
+        h.shutdown().await;
+    })
+    .await;
+}

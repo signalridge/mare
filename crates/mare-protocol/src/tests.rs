@@ -407,6 +407,26 @@ fn ui_params_reject_or_ignore_legacy_session_id_alias() {
         .session_id,
         None
     );
+    let close: UiCloseOverlayParams = serde_json::from_value(serde_json::json!({
+        "session_id": "s2",
+        "title": "Help",
+        "opening_id": "ov-1"
+    }))
+    .unwrap();
+    assert_eq!(close.session_id, "s2");
+    assert_eq!(close.title.as_deref(), Some("Help"));
+    assert_eq!(close.opening_id.as_deref(), Some("ov-1"));
+    let responder_changed: UiResponderChangedParams =
+        serde_json::from_value(serde_json::json!({ "session_id": "s2", "responder": false })).unwrap();
+    assert_eq!(responder_changed.session_id, "s2");
+    assert!(!responder_changed.responder);
+    assert!(
+        serde_json::from_value::<UiCloseOverlayParams>(serde_json::json!({
+            "session_id": "s2",
+            "unknown_field": true
+        }))
+        .is_err()
+    );
     assert_eq!(
         serde_json::from_value::<UiEditorStateParams>(
             serde_json::json!({ "sessionId": "s2", "text": "", "cursor": 0, "revision": 1 })
@@ -717,8 +737,15 @@ fn schema_catalog_keys_and_notification_names_are_consistent() {
         }
     }
     let notifs = cat["notifications"].as_object().unwrap();
-    for expected in ["fs/changed", "ui/select-updated", "ui/select-closed", "ui/component-updated", "$/cancel_request"]
-    {
+    for expected in [
+        "fs/changed",
+        "webserver/panels-changed",
+        "webserver/assets-changed",
+        "ui/select-updated",
+        "ui/select-closed",
+        "ui/component-updated",
+        "$/cancel_request",
+    ] {
         assert!(notifs.contains_key(expected), "notifications missing {expected}");
     }
     assert!(cat["client_notifications"].as_object().unwrap().contains_key("$/cancel_request"));

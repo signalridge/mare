@@ -104,10 +104,7 @@ fn release_barrier(mut barrier: std::net::TcpStream) {
 /// plugin's `app/ready` on an HTTP barrier) and the request queue provably full (later
 /// `session/list` requests are refused with "request queue full"), `session/cancel` for a
 /// session whose turn is waiting on a permission still ends that turn as `cancelled`.
-/// Reference tests: Codex app-server/tests/suite/v2/connection_handling_websocket.rs:457 (a
-/// disconnect cancels pending work while the thread is busy); Kimi
-/// packages/remote-control/test/remote-control.test.ts:1660 (a cancel overtakes queued work).
-/// reference implementation none for a full transport queue.
+/// Disconnecting cancels pending work while the turn is busy, and cancel overtakes queued work.
 #[test]
 fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full() {
     use std::net::TcpListener;
@@ -197,9 +194,8 @@ fn acp_cancel_succeeds_while_the_session_actor_is_blocked_and_the_queue_is_full(
 
 /// a `session/prompt` followed by `session/cancel`, both received while the
 /// session actor is blocked (so the prompt has not started), ends as `cancelled` and never
-/// reaches the model; a prompt sent after the cancel runs normally.
-/// Reference tests: reference implementation (work queued before the
-/// claim is dropped and never reaches the model); Codex core/tests/suite/wake_reservation.rs:147.
+/// reaches the model; a prompt sent after the cancel runs normally (work queued before the
+/// claim is dropped and never reaches the model).
 #[test]
 fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
     use std::net::TcpListener;
@@ -272,7 +268,6 @@ fn acp_cancel_right_after_prompt_covers_the_prompt_not_yet_started() {
 /// `agent.prompt` before `claim_prompt` registers a `turn_id`, a `session/cancel` arriving in that
 /// window must still cancel the accepted turn (returning `cancelled` without executing any tools)
 /// instead of firing `agent.cancel` on an idle host and letting the turn run to `end_turn`.
-/// Reference: Kimi `packages/acp-server/src/session.ts:408,512`.
 #[test]
 fn acp_cancel_while_prompt_is_in_flight_before_turn_claim_cancels_without_running_tools() {
     use std::net::TcpListener;
@@ -366,8 +361,7 @@ fn acp_cancel_while_prompt_is_in_flight_before_turn_claim_cancels_without_runnin
     rpc.kill_and_wait();
 }
 
-/// Ported from reference implementation and
-/// `packages/acp/acp/tests/turns.spec.ts:72`.
+/// Streaming turns keep session isolation and emit ordered ACP updates.
 #[test]
 fn acp_rejects_additional_dirs_sse_mcp_binary_blob_and_bad_list_cursor_and_reports_max_tokens() {
     let (mut rpc, home) = acp(json!([{ "text": "cut off", "stop": "length" }]));

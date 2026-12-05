@@ -655,9 +655,8 @@ async fn fs_contract_returns_error_when_disabled_or_withdrawn() {
             set_lua_sandbox(&host2, r#"{ level = "workspace-write" }"#);
             let entered = std::sync::Arc::new(tokio::sync::Notify::new());
             let entered_lua = entered.clone();
-            let slow_read = host2
-                .lua()
-                .create_async_function(move |lua, _args: mlua::Variadic<mlua::Value>| {
+            let slow_read =
+                mare_shared::lua::reg::test_async_fn(host2.lua(), move |lua, _args: mlua::Variadic<mlua::Value>| {
                     let entered = entered_lua.clone();
                     async move {
                         entered.notify_one();
@@ -918,6 +917,89 @@ async fn fs_contract_read_only_and_auto_preserve_remote_file_access() {
                 close_rpc_session(cw, cr, task).await;
                 host.shutdown().await;
             }
+        })
+        .await;
+}
+
+/// RPC `fs.*` errors preserve typed failure origins across all platforms: filenames containing
+/// `"sandbox:"` or `"blocked by policy"` report `fs.not_found` / `fs.io_failed` instead of
+/// `"denied"`, and Unix-specific EACCES / symlink-loop cases report `fs.io_failed`.
+#[tokio::test]
+async fn fs_contract_preserves_origin_error_kinds_for_eacces_filenames_and_strict_listings() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("regular.txt"), "not-a-dir").unwrap();
+
+            #[cfg(unix)]
+            let (non_root, locked) = {
+                use std::os::unix::fs::PermissionsExt;
+                let non_root = unsafe { libc::geteuid() } != 0;
+                let locked = ws.path().join("sandbox:locked.txt");
+                std::fs::write(&locked, "locked").unwrap();
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+                let loop_dir = ws.path().join("loop_dir");
+                std::fs::create_dir_all(&loop_dir).unwrap();
+                std::os::unix::fs::symlink(loop_dir.join("b"), loop_dir.join("a")).unwrap();
+                std::os::unix::fs::symlink(loop_dir.join("a"), loop_dir.join("b")).unwrap();
+                (non_root, locked)
+            };
+
+            let cfg = json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}});
+            let host = make_rpc_host(ws.path(), cfg, false, true).await;
+            set_lua_sandbox(&host, r#"{ level = "workspace-write" }"#);
+
+            let (mut cw, mut cr, server_task, _) = open_rpc_session(&host, true, json!({})).await;
+
+            // Missing files (including nested paths and filenames containing "blocked by policy") must be fs.not_found, not denied.
+            let rd_missing = call_rpc(&mut cw, &mut cr, 2, "fs.read", json!({"path": "blocked by policy.txt"})).await;
+            assert_eq!(rd_missing["error"]["data"]["code"], "fs.not_found", "{rd_missing}");
+
+            let rd_nested = call_rpc(&mut cw, &mut cr, 3, "fs.read", json!({"path": "missing_dir/missing.txt"})).await;
+            assert_eq!(rd_nested["error"]["data"]["code"], "fs.not_found", "{rd_nested}");
+
+            let ls_missing = call_rpc(&mut cw, &mut cr, 4, "fs.list", json!({"path": "missing_dir"})).await;
+            assert_eq!(ls_missing["error"]["data"]["code"], "fs.not_found", "{ls_missing}");
+
+            let ls_not_dir = call_rpc(&mut cw, &mut cr, 5, "fs.list", json!({"path": "regular.txt"})).await;
+            assert_eq!(ls_not_dir["error"]["data"]["code"], "fs.io_failed", "{ls_not_dir}");
+
+            #[cfg(windows)]
+            {
+                // On Windows, ':' inside a path component is rejected as invalid NTFS ADS syntax (`InvalidInput`),
+                // surfacing as `fs.io_failed` rather than `denied` or `fs.not_found`.
+                let rd_colon =
+                    call_rpc(&mut cw, &mut cr, 6, "fs.read", json!({"path": "sandbox:missing_dir/missing.txt"})).await;
+                assert_eq!(rd_colon["error"]["data"]["code"], "fs.io_failed", "{rd_colon}");
+
+                let rd_trailing_dot = call_rpc(&mut cw, &mut cr, 7, "fs.read", json!({"path": "invalid_name."})).await;
+                assert_eq!(rd_trailing_dot["error"]["data"]["code"], "fs.io_failed", "{rd_trailing_dot}");
+            }
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // On Unix, ':' in a missing nested filename is valid path syntax -> fs.not_found, not denied.
+                let rd_colon_missing =
+                    call_rpc(&mut cw, &mut cr, 6, "fs.read", json!({"path": "sandbox:missing_dir/missing.txt"})).await;
+                assert_eq!(rd_colon_missing["error"]["data"]["code"], "fs.not_found", "{rd_colon_missing}");
+
+                // Native EACCES on a file whose name contains "sandbox:" must be fs.io_failed, not denied.
+                let rd_locked = call_rpc(&mut cw, &mut cr, 7, "fs.read", json!({"path": "sandbox:locked.txt"})).await;
+                let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644));
+                if non_root {
+                    assert_eq!(rd_locked["error"]["data"]["code"], "fs.io_failed", "{rd_locked}");
+                }
+
+                // Symlink loop entry inside a listed directory must surface fs.io_failed, not denied.
+                let ls_loop = call_rpc(&mut cw, &mut cr, 8, "fs.list", json!({"path": "loop_dir"})).await;
+                assert_eq!(ls_loop["error"]["data"]["code"], "fs.io_failed", "{ls_loop}");
+            }
+
+            close_rpc_session(cw, cr, server_task).await;
+            host.shutdown().await;
         })
         .await;
 }

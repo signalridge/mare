@@ -218,6 +218,9 @@ async fn send_select(
         token: 0,
         modal_id,
         approval: false,
+        approval_subagent_id: None,
+        background: false,
+        preserve_selection: false,
     });
     if !ok {
         return Err(StepError::Unavailable);
@@ -250,6 +253,8 @@ async fn ask_custom_input(
         secret: false,
         reply: tx,
         modal_id,
+        approval_subagent_id: None,
+        background: false,
     });
     if !ok {
         return StepOutcome::Unavailable;

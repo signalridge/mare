@@ -17,6 +17,22 @@ local run_result = object({
 	summary = string,
 	dropped = integer,
 }, { "status", "tokens_before", "tokens_after" })
+local measure_basis = object({
+	tokens = integer,
+	estimated = boolean,
+	includes_overhead = boolean,
+	usage_estimated = boolean,
+}, { "tokens", "estimated", "includes_overhead", "usage_estimated" })
+local measure_by_source = object({
+	system = integer,
+	instructions = integer,
+	skills = integer,
+	tools = integer,
+	messages = integer,
+	tool_results = integer,
+	images = integer,
+	total = integer,
+}, { "system", "instructions", "skills", "tools", "messages", "tool_results", "images", "total" })
 return {
 	["compact"] = {
 		doc = "Context compaction: the staged pipeline, its measurement and its stages.",
@@ -75,13 +91,13 @@ return {
 				order = { "name", "fn", "..." },
 			},
 			measure = {
-				doc = "Current usage: the larger of the local estimate and provider-reported usage "
-					.. "(or a per-source breakdown table when `{ by_source = true }`).",
+				doc = "Current usage: the larger of the local estimate and provider-reported usage, "
+					.. "a per-source breakdown table when `{ by_source = true }`, or a basis summary "
+					.. "`{ tokens, estimated, includes_overhead, usage_estimated }` when `{ basis = true }`.",
 				lua_unchecked = true,
-				params = object({ by_source = boolean }, nil, true),
+				params = object({ by_source = boolean, basis = boolean }, nil, true),
 				order = { "..." },
-				result = { oneOf = { integer, { type = "object", additionalProperties = true } } },
-				lua_result = "integer|table",
+				result = { oneOf = { integer, measure_basis, measure_by_source } },
 			},
 			cancel = {
 				doc = "Stop a running compaction.",
@@ -219,6 +235,8 @@ return {
 						offloaded_count = { type = { "integer", "null" } },
 						tokens_before = { type = "number" },
 						tokens_after = { type = "number" },
+						tokens_before_measured = { type = { "boolean", "null" } },
+						tokens_after_measured = { type = { "boolean", "null" } },
 						changed = { type = "boolean" },
 						error = structured_error,
 						cancelled = { type = { "boolean", "null" } },

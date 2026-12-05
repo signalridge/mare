@@ -8,10 +8,12 @@ fn is_scroll_op(op: &str) -> bool {
     matches!(op, "up" | "scroll_up" | "down" | "scroll_down" | "page_up" | "page_down" | "top" | "bottom")
 }
 
-/// Context lookup chain for a list modal (`select.search` / `select.vim` / `select`).
-pub(in crate::app) fn select_chain(searching: bool, vim: bool) -> &'static [&'static str] {
+/// Context lookup chain for a list modal (`select.search` / `select.approval` / `select.vim` / `select`).
+pub(in crate::app) fn select_chain(searching: bool, vim: bool, approval: bool) -> &'static [&'static str] {
     if searching {
         &["select.search", "select"]
+    } else if approval {
+        &["select.approval", "select"]
     } else if vim {
         &["select.vim", "select"]
     } else {
@@ -45,27 +47,27 @@ fn apply_scroll_op(op: &str, scroll: &mut usize, max: Option<usize>, page: isize
 
 impl App {
     pub(super) fn handle_modal_key(&mut self, key: KeyEvent) {
-        self.handle_modal_key_at(key, app_now());
+        let _ = self.handle_modal_key_at(key, app_now());
     }
 
-    pub(super) fn handle_modal_key_at(&mut self, key: KeyEvent, at: Instant) {
+    pub(super) fn handle_modal_key_at(&mut self, key: KeyEvent, at: Instant) -> bool {
         // Keystrokes inside a non-approval modal count as active user input so a queued approval
         // prompt still waits the typing idle cooldown instead of firing immediately under a held
         // or double-tapped confirmation key.
         if !self.is_approval_modal() {
             self.record_editor_activity(at);
         }
-        self.handle_modal_key_inner(key);
+        let handled = self.handle_modal_key_inner(key);
         self.notify_highlight();
+        handled
     }
 
-    fn handle_modal_key_inner(&mut self, key: KeyEvent) {
+    fn handle_modal_key_inner(&mut self, key: KeyEvent) -> bool {
         if matches!(self.modal, Some(Modal::Input { .. })) {
-            self.handle_input_modal_key(key);
-            return;
+            return self.handle_input_modal_key(key);
         }
         match &mut self.modal {
-            None => {}
+            None => false,
             Some(Modal::Select { kind, .. }) if kind == "confirm" => self.handle_confirm_key(key),
             Some(Modal::Select { .. }) => self.handle_select_key(key),
             Some(Modal::Help { .. }) => self.handle_help_key(key),
@@ -74,32 +76,35 @@ impl App {
         }
     }
 
-    fn handle_confirm_key(&mut self, key: KeyEvent) {
+    fn handle_confirm_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&fold_fullwidth_key(key));
-        let _ = self.dispatch_bindings_stops(&["confirm"], &ks, false);
+        self.dispatch_bindings_stops(&["confirm"], &ks, false)
     }
 
-    fn handle_help_key(&mut self, key: KeyEvent) {
-        if let Some(c) = mare_tui::keys::printable_char(&key) {
-            if let Some(Modal::Help { filter, selected, .. }) = &mut self.modal {
-                filter.push(c);
-                *selected = 0;
-            }
-            return;
-        }
+    fn handle_help_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
-        if self.dispatch_bindings_stops(&["help"], &ks, false) {
-            return;
-        }
-        if key.code == KeyCode::Backspace
-            && let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal
+        let modified_text = super::keys::modified_text_char(&key).is_some();
+        if modified_text
+            && (self.dispatch_bindings_stops(&["text"], &ks, false)
+                || self.dispatch_bindings_stops(&["help"], &ks, false))
         {
-            filter.pop();
-            *selected = skip_unselectable(items, &filter_items(items, filter), 0, true);
+            return true;
         }
+        if let Some(c) = mare_tui::keys::printable_char(&key) {
+            if let Some(Modal::Help { filter, .. }) = &mut self.modal {
+                filter.insert_char(c);
+            }
+            self.reset_help_selection();
+            return false;
+        }
+        if self.dispatch_bindings_stops(&["text"], &ks, false) {
+            return modified_text;
+        }
+        let _ = self.dispatch_bindings_stops(&["help"], &ks, false);
+        false
     }
 
-    fn handle_info_key(&mut self, key: KeyEvent) {
+    fn handle_info_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&fold_fullwidth_key(key));
         let ctx = match &self.modal {
             Some(Modal::Info { context: Some(ctx), .. }) => Some(ctx.clone()),
@@ -110,7 +115,7 @@ impl App {
         let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
         let handled = self.dispatch_bindings_stops(&refs, &ks, false);
         if handled {
-            return;
+            return true;
         }
         if custom {
             // Focused custom overlays resolve along `opts.context -> info` without falling through
@@ -122,11 +127,13 @@ impl App {
             // Plain info overlays close on any unbound key other than Ctrl+D.
             self.pop_modal_or_promote_delayed();
         }
+        false
     }
 
-    fn handle_select_key(&mut self, key: KeyEvent) {
+    fn handle_select_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
         let ks_folded = key_to_string(&fold_fullwidth_key(key));
+        let modified_text = super::keys::modified_text_char(&key).is_some();
         let (
             (prev_selected, prev_tab),
             (vim, searching, multi, allow_search, approval, drawn),
@@ -149,9 +156,9 @@ impl App {
                 ..
             }) = &self.modal
             else {
-                return;
+                return false;
             };
-            let visible = filter_cache.get(items, *tab, filter);
+            let visible = filter_cache.get(items, *tab, filter.current_line_str());
             let sel_ok = visible.get(*selected).is_some_and(|&i| items[i].is_selectable());
             let ctrl_char = match key.code {
                 KeyCode::Char(c)
@@ -191,24 +198,24 @@ impl App {
 
         // Never accept decision keys for an approval modal before it has been drawn at least once.
         if approval && !drawn {
-            return;
+            return false;
         }
 
         if matches!(self.pending_prefix, Some((_, KeyFocus::Select))) {
-            let chain = select_chain(searching, vim);
+            let chain = select_chain(searching, vim, approval);
             let eff_ks = if searching { &ks } else { &ks_folded };
             if self.complete_prefix(KeyFocus::Select, &key, eff_ks, chain) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return modified_text;
             }
         }
 
         // The multi-select toggle takes precedence over a same-key extra action.
-        let chain = select_chain(searching, vim);
+        let chain = select_chain(searching, vim, approval);
         if multi && !searching && extra_hit.is_some() && self.key_selects_action(chain, &ks_folded, "select.toggle") {
             self.run_bindings(chain, &ks_folded, false);
             self.finish_select_key(prev_selected, prev_tab, false);
-            return;
+            return modified_text;
         }
 
         // Plugin extra `keys` (`mare.ui.select{keys=...}`, ctrl keys and Tab included) win before the chain.
@@ -217,41 +224,68 @@ impl App {
                 if let Some(Modal::Select { items, filter, selected, reply, tab, multi, filter_cache, .. }) =
                     &mut self.modal
                 {
-                    let vis = filter_cache.get(items, *tab, filter);
-                    send_select_reply(reply, items, &vis, (*selected, *tab), filter, Some(ch), *multi);
+                    let filter_str = filter.current_line_str().to_string();
+                    let vis = filter_cache.get(items, *tab, &filter_str);
+                    send_select_reply(reply, items, &vis, (*selected, *tab), &filter_str, Some(ch), *multi);
+                    self.last_key_select = Some(KeyReopenSelect {
+                        items: std::mem::take(items),
+                        selected: *selected,
+                        tab: *tab,
+                        filter: filter_str,
+                    });
                 }
                 self.pop_modal_or_promote_delayed();
             } else {
                 self.finish_select_key(prev_selected, prev_tab, false);
             }
-            return;
+            return false;
         }
 
         if searching {
             if self.try_prefix(&["select.search"], &ks, KeyFocus::Select)
-                || self.run_bindings(&["select.search"], &ks, false)
+                || if modified_text {
+                    self.dispatch_bindings_stops(&["select.search"], &ks, false)
+                } else {
+                    self.run_bindings(&["select.search"], &ks, false)
+                }
             {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return modified_text;
+            }
+            if modified_text {
+                if self.dispatch_bindings_stops(&["text"], &ks, false) {
+                    self.finish_select_key(prev_selected, prev_tab, false);
+                    return true;
+                }
+                let parent = ["select"];
+                if self.try_prefix(&parent, &ks, KeyFocus::Select) || self.dispatch_bindings_stops(&parent, &ks, false)
+                {
+                    self.finish_select_key(prev_selected, prev_tab, false);
+                    return true;
+                }
             }
             if let Some(c) = mare_tui::keys::printable_char(&key) {
                 if let Some(Modal::Select { filter, searching, selected, .. }) = &mut self.modal {
-                    filter.push(c);
+                    filter.insert_char(c);
                     *searching = true;
                     *selected = 0;
                 }
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return false;
+            }
+            if self.dispatch_bindings_stops(&["text"], &ks, false) {
+                self.finish_select_key(prev_selected, prev_tab, false);
+                return modified_text;
             }
             if self.try_prefix(&["select"], &ks, KeyFocus::Select) || self.run_bindings(&["select"], &ks, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return modified_text;
             }
         } else {
-            let chain = select_chain(false, vim);
+            let chain = select_chain(false, vim, approval);
             if self.try_prefix(chain, &ks_folded, KeyFocus::Select) || self.run_bindings(chain, &ks_folded, false) {
                 self.finish_select_key(prev_selected, prev_tab, false);
-                return;
+                return modified_text;
             }
         }
 
@@ -265,16 +299,16 @@ impl App {
             && let digit @ '1'..='9' = fold_fullwidth_ascii(raw)
             && let Some(Modal::Select { items, filter, reply, tab, filter_cache, .. }) = &mut self.modal
         {
-            let visible = filter_cache.get(items, *tab, filter);
+            let visible = filter_cache.get(items, *tab, filter.current_line_str());
             let choices: Vec<usize> = visible.iter().copied().filter(|&i| items[i].is_selectable()).collect();
             let at = digit.to_digit(10).unwrap() as usize - 1;
             if choices.len() <= 9
                 && let Some(&index) = choices.get(at)
                 && let Some(position) = visible.iter().position(|&i| i == index)
             {
-                send_select_reply(reply, items, &visible, (position, *tab), filter, None, false);
+                send_select_reply(reply, items, &visible, (position, *tab), filter.current_line_str(), None, false);
                 self.pop_modal_or_promote_delayed();
-                return;
+                return false;
             }
         }
 
@@ -293,18 +327,20 @@ impl App {
                 *count = (*count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(9999);
                 keep_count = true;
             } else if allow_search && let Some(c) = mare_tui::keys::printable_char(&key) {
-                filter.push(c);
+                filter.insert_char(c);
                 *searching = true;
                 *selected = 0;
-            } else if key.code == KeyCode::Backspace {
-                filter.pop();
-                *selected = 0;
+            } else if (*searching || !filter.is_empty()) && key.code == KeyCode::Backspace {
+                if filter.apply(mare_tui::editor::TextOp::DeleteBack) == EditorAction::Changed {
+                    *selected = 0;
+                }
                 if filter.is_empty() {
                     *searching = false;
                 }
             }
         }
         self.finish_select_key(prev_selected, prev_tab, keep_count);
+        false
     }
 
     pub(super) fn finish_select_key(&mut self, prev_selected: usize, prev_tab: usize, keep_count: bool) {
@@ -315,7 +351,7 @@ impl App {
             if !keep_count {
                 *count = 0;
             }
-            let vis = filter_cache.get(items, *tab, filter);
+            let vis = filter_cache.get(items, *tab, filter.current_line_str());
             *selected = skip_unselectable(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
             if *selected != prev_selected || *tab != prev_tab {
                 *preview_scroll = 0;
@@ -411,6 +447,7 @@ impl App {
                 | "tab_prev"
                 | "toggle"
                 | "toggle_preview"
+                | "transcript"
         ) || op.strip_prefix("preview_").is_some_and(is_scroll_op)
             || op.strip_prefix("body_").is_some_and(is_scroll_op);
         if !known {
@@ -420,6 +457,14 @@ impl App {
             if matches!(&self.modal, Some(Modal::Select { kind, .. }) if kind != "confirm") {
                 self.pending_prefix = None;
                 self.open_modal_help();
+                return Some(true);
+            }
+            return Some(false);
+        }
+        if op == "transcript" {
+            if self.is_approval_modal() {
+                self.pending_prefix = None;
+                self.inspect_transcript_from_approval();
                 return Some(true);
             }
             return Some(false);
@@ -455,7 +500,7 @@ impl App {
         }
         let prev_selected = *selected;
         let prev_tab = *tab;
-        let visible = filter_cache.get(items, *tab, filter);
+        let visible = filter_cache.get(items, *tab, filter.current_line_str());
         let n = visible.len();
         let step = (*count).max(1);
         let sel_pos: Vec<usize> = (0..n).filter(|&p| items[visible[p]].is_selectable()).collect();
@@ -490,7 +535,15 @@ impl App {
             "bottom" => mv(selected, n.saturating_sub(1), false),
             "accept" => {
                 if *multi || visible.get(*selected).is_some_and(|&i| items[i].is_selectable()) {
-                    send_select_reply(reply, items, &visible, (*selected, *tab), filter, None, *multi);
+                    send_select_reply(
+                        reply,
+                        items,
+                        &visible,
+                        (*selected, *tab),
+                        filter.current_line_str(),
+                        None,
+                        *multi,
+                    );
                     close = true;
                 }
             }
@@ -552,15 +605,24 @@ impl App {
         Some(true)
     }
 
+    pub(in crate::app) fn reset_help_selection(&mut self) {
+        if let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal {
+            let visible = filter_items(items, filter.current_line_str());
+            *selected = skip_unselectable(items, &visible, 0, true);
+        }
+    }
+
     fn run_help_action(&mut self, op: &str) -> Option<bool> {
-        if !matches!(op, "up" | "down" | "accept" | "cancel") {
+        if !matches!(op, "up" | "down" | "page_up" | "page_down" | "accept" | "cancel") {
             return None;
         }
+        let default_page = (self.height / 2).clamp(1, 15);
         let picked = {
-            let Some(Modal::Help { items, filter, selected, .. }) = &mut self.modal else {
+            let Some(Modal::Help { items, filter, selected, page_height, .. }) = &mut self.modal else {
                 return Some(false);
             };
-            let visible = filter_items(items, filter);
+            let visible = filter_items(items, filter.current_line_str());
+            let page = (*page_height).unwrap_or(default_page).max(1);
             match op {
                 "up" => {
                     let start = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1));
@@ -569,6 +631,16 @@ impl App {
                 }
                 "down" => {
                     *selected = skip_unselectable(items, &visible, (*selected + 1) % visible.len().max(1), true);
+                    return Some(true);
+                }
+                "page_up" => {
+                    let target = selected.saturating_sub(page);
+                    *selected = skip_unselectable(items, &visible, target, false);
+                    return Some(true);
+                }
+                "page_down" => {
+                    let target = (*selected + page).min(visible.len().saturating_sub(1));
+                    *selected = skip_unselectable(items, &visible, target, true);
                     return Some(true);
                 }
                 "accept" => match visible.get(*selected).copied().filter(|&i| items[i].is_selectable()) {
@@ -626,7 +698,7 @@ impl App {
 fn switch_select_tab(
     items: &mut Vec<SelectItem>,
     selected: &mut usize,
-    filter: &mut String,
+    filter: &mut Editor,
     tabs: &mut [SelectTab],
     tab: &mut usize,
     next: usize,
@@ -686,16 +758,17 @@ fn send_select_reply(
 }
 
 impl App {
-    fn handle_input_modal_key(&mut self, key: KeyEvent) {
+    fn handle_input_modal_key(&mut self, key: KeyEvent) -> bool {
         let ks = key_to_string(&key);
         let printable = mare_shared::bindings::is_printable_key_name(&ks);
         if self.dispatch_bindings_stops(&["input", "text"], &ks, printable) {
-            return;
+            return true;
         }
         if let Some(c) = mare_tui::keys::printable_char(&key)
             && let Some(Modal::Input { editor, .. }) = self.modal.as_mut()
         {
             editor.insert_char(c);
         }
+        false
     }
 }

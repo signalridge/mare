@@ -1,4 +1,4 @@
-//! CLI session management through the real binary (Kimi Code `session.test.ts`).
+//! CLI session management through the real binary.
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -161,7 +161,7 @@ fn cli_session_delete_requires_yes_without_tty() {
 
 #[test]
 fn cli_session_delete_reports_unknown_address_before_confirmation() {
-    // Codex cli/tests/delete.rs:4 resolves a missing session before asking to confirm.
+    // Resolve a missing session before asking to confirm.
     let s = Sessions::new();
     let output = s.run(&s.work, &["session", "delete", "missing-session-id"]);
     let error = String::from_utf8_lossy(&output.stderr);
@@ -238,4 +238,31 @@ fn cli_session_startup_boundaries_session_id_fork_continue_all_and_relative_resu
     // 4. `-c --all` from another directory continues the most recent session across directories.
     let cont_all = s.run(&s.other, &["-c", "--all", "-p", "--model", "faux/echo", "--yolo", "from-other"]);
     assert!(cont_all.status.success(), "-c --all failed: {}", String::from_utf8_lossy(&cont_all.stderr));
+}
+
+#[test]
+fn continue_all_preserves_session_directory_for_scoped_continue() {
+    let s = Sessions::new();
+    let dir_a = s.work.join("dir_a");
+    let dir_b = s.work.join("dir_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    let first = s.run(&dir_a, &["-p", "--model", "faux/echo", "--yolo", "codeword PLUM3"]);
+    assert!(first.status.success(), "first turn in dir_a failed: {}", String::from_utf8_lossy(&first.stderr));
+
+    // Continuing across directories from dir_b with `-c --all` must NOT move the session to dir_b.
+    let cross = s.run(&dir_b, &["-c", "--all", "-p", "--model", "faux/echo", "--yolo", "ok"]);
+    assert!(cross.status.success(), "-c --all from dir_b failed: {}", String::from_utf8_lossy(&cross.stderr));
+
+    assert!(s.list(&dir_b, &[]).is_empty(), "session list in dir_b must remain empty");
+    let scoped_b = s.run(&dir_b, &["-c", "-p", "--model", "faux/echo", "--yolo", "codeword?"]);
+    assert!(!scoped_b.status.success(), "dir_b `-c` without `--all` must not continue dir_a's session");
+
+    let scoped_a = s.run(&dir_a, &["-c", "-p", "--model", "faux/echo", "--yolo", "codeword?"]);
+    assert!(
+        scoped_a.status.success(),
+        "dir_a `-c` must still find dir_a's session: {}",
+        String::from_utf8_lossy(&scoped_a.stderr)
+    );
 }

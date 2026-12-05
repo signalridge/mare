@@ -5,6 +5,9 @@ local lib = require("mare_lib")
 local load_project_value = lib.lazy(function()
 	return require("conversations.project_value")
 end)
+---@generic T
+---@param value T
+---@return T
 local function project_value(value)
 	return load_project_value()(value)
 end
@@ -80,7 +83,11 @@ local function seed_calls_completed(messages)
 	end
 end
 
+---@alias conversations.SeedContext { messages?: mare.Message[], [string]: any }
+---@param snapshot_ctx? conversations.SeedContext
+---@return mare.Message[]
 function M.seed(snapshot_ctx, activity)
+	---@type mare.Message[]
 	local messages = {}
 	for _, m in ipairs((snapshot_ctx and snapshot_ctx.messages) or {}) do
 		messages[#messages + 1] = project_value(lib.copy_deep(m))
@@ -105,44 +112,99 @@ function M.seed(snapshot_ctx, activity)
 	return messages
 end
 
-function M.visible(side)
-	local parts = {}
-	for i = side.boundary + 1, #side.messages do
-		local message = side.messages[i]
-		local text = {}
-		for _, block in ipairs(message.content or {}) do
-			if block.type == "text" then
-				text[#text + 1] = block.text
-			elseif block.type == "tool_call" then
-				text[#text + 1] = "**Tool request "
-					.. tostring(block.name or "")
-					.. ":**\n```json\n"
-					.. mare.json.encode(block.arguments or {})
-					.. "\n```"
-			end
-		end
-		if #text > 0 then
-			local prefix = message.role == "user" and "**You:**\n"
-				or (message.role == "tool_result" and ("**Tool " .. tostring(message.tool_name or "") .. ":**\n") or "")
-			parts[#parts + 1] = prefix .. table.concat(text, "\n")
+local function format_visible_message(message)
+	local text = {}
+	for _, block in ipairs(message.content or {}) do
+		if block.type == "text" then
+			text[#text + 1] = block.text
+		elseif block.type == "tool_call" then
+			text[#text + 1] = "**Tool request "
+				.. tostring(block.name or "")
+				.. ":**\n```json\n"
+				.. mare.json.encode(block.arguments or {})
+				.. "\n```"
 		end
 	end
-	if side.partial and side.partial ~= "" then
-		parts[#parts + 1] = side.partial
+	if #text == 0 then
+		return nil
 	end
-	return table.concat(parts, "\n\n")
+	local prefix = message.role == "user" and "**You:**\n"
+		or (message.role == "tool_result" and ("**Tool " .. tostring(message.tool_name or "") .. ":**\n") or "")
+	return prefix .. table.concat(text, "\n")
 end
 
+local function sync_visible_cache(side)
+	local boundary = side.boundary or 0
+	local msgs = side.messages or {}
+	local cache = side._visible_cache
+	local reset = not cache or cache.boundary ~= boundary or cache.count > #msgs
+	if not reset then
+		for i = boundary + 1, cache.count do
+			if cache.msgs[i] ~= msgs[i] then
+				reset = true
+				break
+			end
+		end
+	end
+	if reset then
+		cache = { boundary = boundary, count = boundary, msgs = {}, parts = {}, joined = "" }
+		side._visible_cache = cache
+	end
+	for i = cache.count + 1, #msgs do
+		local m = msgs[i]
+		cache.msgs[i] = m
+		local formatted = format_visible_message(m)
+		if formatted then
+			cache.parts[#cache.parts + 1] = formatted
+			cache.joined = cache.joined == "" and formatted or (cache.joined .. "\n\n" .. formatted)
+		end
+		cache.count = i
+	end
+	return cache
+end
+
+local function flush_partial(side)
+	if type(side._partial_chunks) == "table" and #side._partial_chunks > 0 then
+		side.partial = table.concat(side._partial_chunks)
+		side._partial_chunks = { side.partial }
+	end
+	return side.partial
+end
+
+function M.visible_parts(side)
+	flush_partial(side)
+	local cache = sync_visible_cache(side)
+	return cache.parts, cache.joined
+end
+
+function M.visible(side)
+	local cache = sync_visible_cache(side)
+	local partial = flush_partial(side)
+	if partial and partial ~= "" then
+		return cache.joined == "" and partial or (cache.joined .. "\n\n" .. partial)
+	end
+	return cache.joined
+end
+
+---@return {id: string, name: string, arguments: table}[]
 local function tool_calls_of(msg)
+	---@type {id: string, name: string, arguments: table}[]
 	local out = {}
 	for _, b in ipairs((type(msg) == "table" and msg.content) or {}) do
 		if type(b) == "table" and b.type == "tool_call" then
-			out[#out + 1] = b
+			out[#out + 1] = {
+				id = tostring(b.id or ""),
+				name = tostring(b.name or ""),
+				arguments = type(b.arguments) == "table" and b.arguments or {},
+			}
 		end
 	end
 	return out
 end
 
+---@param ctx mare.Ctx
+---@param side {id?: string, owner?: string, selected?: boolean, busy?: boolean, model: mare.Model, params?: table, effort?: string, system?: string, tool_names?: string[], messages: mare.Message[], calls?: table<string, boolean>, queue?: table[], worker_running?: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text?: string, partial?: string, _text_chunks?: string[], _partial_chunks?: string[], boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
+---@param turn_cancel? mare.Token
 function M.run(ctx, side, text, images, draw, turn_cancel)
 	local lib = require("mare_lib")
 	local llm = ctx.llm
@@ -163,6 +225,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		local base_defs = tools
 				and tools:definitions(side.model, side.tool_names, { include_deferred_candidates = true })
 			or {}
+		---@type mare.LlmRequest
 		local req = {
 			model = side.model,
 			params = side.params,
@@ -177,23 +240,40 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		if lib.callable(llm.constrain_request) then
 			req = llm:constrain_request(req)
 		end
-		local bound, wire = {}, {}
+		local base_bound = {}
+		---@type table[]
+		local wire = {}
 		if tools and lib.callable(tools.bind_declarations) then
-			bound, wire = tools:bind_declarations(req.tools or {})
+			base_bound, wire = tools:bind_declarations(req.tools or {})
 		end
+		local bound = base_bound
 		req.tools = wire
-		req._on_wire_tools_filtered = function(kept)
-			local narrowed = {}
-			for name, binding in pairs(bound) do
-				if kept[name] then
-					narrowed[name] = binding
+		---@type mare.LlmStreamControl
+		local control = {
+			tools_selected = function(names)
+				local kept = {}
+				for _, name in ipairs(names or {}) do
+					kept[name] = true
 				end
-			end
-			bound = narrowed
-		end
+				local narrowed = {}
+				for name, binding in pairs(base_bound) do
+					if kept[name] then
+						narrowed[name] = binding
+					end
+				end
+				bound = narrowed
+			end,
+			before_retry = function()
+				bound = base_bound
+				return true
+			end,
+			reset = function()
+				bound = base_bound
+			end,
+		}
 		local ok_stream, response = pcall(llm.stream, llm, req, function(ev)
 			draw(ev)
-		end)
+		end, control)
 		if not ok_stream then
 			return {
 				text = answer,
@@ -226,6 +306,9 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 		-- Streamed deltas are now committed in `side.messages`; clear `side.partial`
 		-- so `M.visible` does not render the assistant reply twice.
 		side.partial = ""
+		if type(side._partial_chunks) == "table" then
+			side._partial_chunks = {}
+		end
 		added[#added + 1] = projected_resp
 		final_message = projected_resp
 		local t = extract_text(projected_resp)
@@ -251,6 +334,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 			}
 		end
 		for _, call in ipairs(calls) do
+			---@cast call {id: string, name: string, arguments: table}
 			if cancel:is_cancelled() or side.cancel:is_cancelled() then
 				return {
 					text = answer,
@@ -281,6 +365,7 @@ function M.run(ctx, side, text, images, draw, turn_cancel)
 			elseif type(msg_content) ~= "table" then
 				msg_content = mare.json.array()
 			end
+			---@type mare.Message
 			local tr = {
 				role = "tool_result",
 				tool_call_id = call.id,

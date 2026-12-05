@@ -1,5 +1,5 @@
 //! Session lineage and event surface tracing over authorized history.
-use mare_shared::lua::json_to_lua;
+use mare_shared::lua::{json_to_lua, reg};
 use mlua::{Lua, Table};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -87,116 +87,104 @@ pub(super) fn trace_item_in_corpus_projected(
 }
 
 pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
-    store.set(
-        "trace_session",
-        lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
-            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = cancel.clone().drop_guard();
-            let prepared: mlua::Result<_> = (|| {
-                let live = parse_live(&lua, &opts)?;
-                let target: String = args.get("session_id")?;
-                if target.is_empty() || target.len() > 256 {
-                    return Err(super::query_err("QUERY_INVALID_FILTER: invalid session id"));
-                }
-                let source = scope(&lua)?;
-                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
-                Ok((target, source, live, projector))
-            })();
-            async move {
-                let _guard = guard;
-                let (target, source, live, projector) = prepared?;
-                let result = run_blocking(move || {
-                    let view = catalog(&source, &cancel)?;
-                    let live_records = validate_live(&source, &live, true);
-                    let headers = overlay_headers(&view.headers, &live_records);
-                    let mut result = crate::session_lineage::trace(&headers, &target, &cancel)?;
-                    ensure_stamps_unchanged(&view.sources)?;
-                    result["incomplete"] = json!(view.incomplete);
-                    projector.project_json(&mut result);
-                    Ok(result)
-                })
-                .await?;
-                json_to_lua(&lua, &result)
+    reg::set_async_fn(lua, store, "mare.store", "trace_session", |lua, (args, opts): (Table, Option<Table>)| {
+        let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+        let guard = cancel.clone().drop_guard();
+        let prepared: mlua::Result<_> = (|| {
+            let live = parse_live(&lua, &opts)?;
+            let target: String = args.get("session_id")?;
+            if target.is_empty() || target.len() > 256 {
+                return Err(super::query_err("QUERY_INVALID_FILTER: invalid session id"));
             }
-        })?,
-    )?;
+            let source = scope(&lua)?;
+            let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+            Ok((target, source, live, projector))
+        })();
+        async move {
+            let _guard = guard;
+            let (target, source, live, projector) = prepared?;
+            let result = run_blocking(move || {
+                let view = catalog(&source, &cancel)?;
+                let live_records = validate_live(&source, &live, true);
+                let headers = overlay_headers(&view.headers, &live_records);
+                let mut result = crate::session_lineage::trace(&headers, &target, &cancel)?;
+                ensure_stamps_unchanged(&view.sources)?;
+                result["incomplete"] = json!(view.incomplete);
+                projector.project_json(&mut result);
+                Ok(result)
+            })
+            .await?;
+            json_to_lua(&lua, &result)
+        }
+    })?;
 
-    store.set(
-        "trace_event",
-        lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
-            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = cancel.clone().drop_guard();
-            let prepared: mlua::Result<_> = (|| {
-                let live = parse_live(&lua, &opts)?;
-                let args: TraceEventArgs = super::parse_args(&lua, mlua::Value::Table(args))?;
-                let (session_id, seq, expected_gen) = if let Some(eid) = &args.event_id {
-                    let p: Position = decode(eid)?;
-                    if let Some(sid) = &args.session_id
-                        && sid != &p.session_id
-                    {
-                        return Err(super::query_err("QUERY_INVALID_FILTER: session_id mismatches event_id"));
-                    }
-                    if let Some(s) = args.seq
-                        && s != p.seq
-                    {
-                        return Err(super::query_err("QUERY_INVALID_FILTER: seq mismatches event_id"));
-                    }
-                    (p.session_id, p.seq, Some(p.generation))
-                } else {
-                    let sid = args
-                        .session_id
-                        .filter(|s| !s.is_empty() && s.len() <= 256)
-                        .ok_or_else(|| super::query_err("QUERY_INVALID_FILTER: session_id and seq are required"))?;
-                    let seq = args.seq.ok_or_else(|| super::query_err("QUERY_INVALID_FILTER: seq is required"))?;
-                    (sid, seq, None)
-                };
-                if seq == 0 {
-                    return Err(super::query_err("QUERY_INVALID_FILTER: seq must be >= 1"));
+    reg::set_async_fn(lua, store, "mare.store", "trace_event", |lua, (args, opts): (Table, Option<Table>)| {
+        let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+        let guard = cancel.clone().drop_guard();
+        let prepared: mlua::Result<_> = (|| {
+            let live = parse_live(&lua, &opts)?;
+            let args: TraceEventArgs = super::parse_args(&lua, mlua::Value::Table(args))?;
+            let (session_id, seq, expected_gen) = if let Some(eid) = &args.event_id {
+                let p: Position = decode(eid)?;
+                if let Some(sid) = &args.session_id
+                    && sid != &p.session_id
+                {
+                    return Err(super::query_err("QUERY_INVALID_FILTER: session_id mismatches event_id"));
                 }
-                let source = scope(&lua)?;
-                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
-                Ok((session_id, seq, expected_gen, source, live, projector))
-            })();
-            async move {
-                let _guard = guard;
-                let (session_id, seq, expected_gen, source, live, projector) = prepared?;
-                let result = run_blocking(move || {
-                    let mut c = corpus_with_live(&source, &cancel, Some(&session_id), None, &live)?;
-                    trace_event_in_corpus_projected(&mut c, &session_id, seq, expected_gen.as_deref(), &projector)
-                })
-                .await?;
-                json_to_lua(&lua, &result)
-            }
-        })?,
-    )?;
-    store.set(
-        "trace_item",
-        lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
-            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
-            let guard = cancel.clone().drop_guard();
-            let prepared: mlua::Result<_> = (|| {
-                let live = parse_live(&lua, &opts)?;
-                let args: ReadItem = super::parse_args(&lua, mlua::Value::Table(args))?;
-                if args.before.is_some() || args.after.is_some() || args.offset.is_some() || args.max_bytes.is_some() {
-                    return Err(super::coded_err(
-                        "invalid_arguments",
-                        "trace_item accepts only session_id and item_id",
-                    ));
+                if let Some(s) = args.seq
+                    && s != p.seq
+                {
+                    return Err(super::query_err("QUERY_INVALID_FILTER: seq mismatches event_id"));
                 }
-                let source = scope(&lua)?;
-                let projector = crate::projection::JsonProjector::from_lua(&lua)?;
-                Ok((args, source, live, projector))
-            })();
-            async move {
-                let _guard = guard;
-                let (args, source, live, projector) = prepared?;
-                let result = run_blocking(move || {
-                    let mut c = corpus_with_live(&source, &cancel, Some(&args.session_id), None, &live)?;
-                    trace_item_in_corpus_projected(&mut c, &args.session_id, &args.item_id, &projector)
-                })
-                .await?;
-                json_to_lua(&lua, &result)
+                (p.session_id, p.seq, Some(p.generation))
+            } else {
+                let sid = args
+                    .session_id
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                    .ok_or_else(|| super::query_err("QUERY_INVALID_FILTER: session_id and seq are required"))?;
+                let seq = args.seq.ok_or_else(|| super::query_err("QUERY_INVALID_FILTER: seq is required"))?;
+                (sid, seq, None)
+            };
+            if seq == 0 {
+                return Err(super::query_err("QUERY_INVALID_FILTER: seq must be >= 1"));
             }
-        })?,
-    )
+            let source = scope(&lua)?;
+            let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+            Ok((session_id, seq, expected_gen, source, live, projector))
+        })();
+        async move {
+            let _guard = guard;
+            let (session_id, seq, expected_gen, source, live, projector) = prepared?;
+            let result = run_blocking(move || {
+                let mut c = corpus_with_live(&source, &cancel, Some(&session_id), None, &live)?;
+                trace_event_in_corpus_projected(&mut c, &session_id, seq, expected_gen.as_deref(), &projector)
+            })
+            .await?;
+            json_to_lua(&lua, &result)
+        }
+    })?;
+    reg::set_async_fn(lua, store, "mare.store", "trace_item", |lua, (args, opts): (Table, Option<Table>)| {
+        let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+        let guard = cancel.clone().drop_guard();
+        let prepared: mlua::Result<_> = (|| {
+            let live = parse_live(&lua, &opts)?;
+            let args: ReadItem = super::parse_args(&lua, mlua::Value::Table(args))?;
+            if args.before.is_some() || args.after.is_some() || args.offset.is_some() || args.max_bytes.is_some() {
+                return Err(super::coded_err("invalid_arguments", "trace_item accepts only session_id and item_id"));
+            }
+            let source = scope(&lua)?;
+            let projector = crate::projection::JsonProjector::from_lua(&lua)?;
+            Ok((args, source, live, projector))
+        })();
+        async move {
+            let _guard = guard;
+            let (args, source, live, projector) = prepared?;
+            let result = run_blocking(move || {
+                let mut c = corpus_with_live(&source, &cancel, Some(&args.session_id), None, &live)?;
+                trace_item_in_corpus_projected(&mut c, &args.session_id, &args.item_id, &projector)
+            })
+            .await?;
+            json_to_lua(&lua, &result)
+        }
+    })
 }

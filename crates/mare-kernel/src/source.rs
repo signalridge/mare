@@ -137,6 +137,8 @@ pub struct WebPluginDef {
     pub prefix: Option<String>,
     pub index: Option<String>,
     pub fallback: Option<String>,
+    pub build_manifest: Option<String>,
+    pub panels: Vec<mare_shared::web_panel::PanelSpecV1>,
 }
 
 /// A loaded (evaluated) plugin definition.
@@ -172,6 +174,10 @@ pub struct PluginDef {
     /// the services the definition(s) it replaced declared (set when the definitions are
     /// merged): a replacement takes over their duty, whether or not it declares them itself
     pub replaced_provide: Vec<String>,
+    /// Monotonic process-wide revision assigned when this definition was parsed from source.
+    pub def_revision: u64,
+    /// SHA-256 digest of the plugin source bytes evaluated for this definition (when available).
+    pub source_hash: Option<[u8; 32]>,
 }
 
 /// What a definition declares about itself, kept for every definition read for the current

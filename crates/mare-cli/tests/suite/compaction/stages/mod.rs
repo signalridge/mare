@@ -13,7 +13,7 @@ end
 "#;
 
 /// What every request carries besides the messages (system prompt + tool declarations): the
-/// compaction estimate counts it (Codex history.rs), so token thresholds in tests sit above it.
+/// compaction estimate counts it, so token thresholds in tests sit above it.
 pub(super) async fn overhead(env: &TestEnv) -> i64 {
     overhead_for(env.host().builtins(&["compact", "usage"])).await
 }

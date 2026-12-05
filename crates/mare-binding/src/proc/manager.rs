@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use mare_shared::lua::reg;
 use mare_shared::wire_projection::{WireByteStream, hook as projection_hook};
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -89,7 +90,7 @@ impl LingeringTreeEntry {
 
 enum ProcEntry {
     Piped {
-        pid: Option<u32>,
+        tree_id: Option<trees::TreeIdentity>,
         stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
         kill_tx: Option<oneshot::Sender<()>>,
         task: tokio::task::JoinHandle<()>,
@@ -103,8 +104,8 @@ enum ProcEntry {
 impl ProcEntry {
     fn kill(&mut self) {
         match self {
-            Self::Piped { pid, kill_tx, .. } => {
-                platform::signal_tree(*pid, platform::Signal::Kill);
+            Self::Piped { tree_id, kill_tx, .. } => {
+                trees::signal_tree_identity(tree_id.as_ref(), platform::Signal::Kill);
                 if let Some(tx) = kill_tx.take() {
                     let _ = tx.send(());
                 }
@@ -391,6 +392,7 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
             Err(e) => return err_tuple(lua, "invalid_arguments", e.to_string()),
         };
         let pid = raw.pid;
+        let tree_id = raw.tree.identity().cloned();
         if let Some(p) = pid {
             LAST_SPAWNED_PID.store(p, Ordering::SeqCst);
         }
@@ -451,7 +453,7 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
         mgr.inner
             .borrow_mut()
             .procs
-            .insert(process_id.clone(), ProcEntry::Piped { pid, stdin, kill_tx: Some(kill_tx), task });
+            .insert(process_id.clone(), ProcEntry::Piped { tree_id, stdin, kill_tx: Some(kill_tx), task });
     }
 
     let res = lua.create_table()?;
@@ -589,18 +591,20 @@ async fn close_all_procs(mgr: ProcManager) -> mlua::Result<()> {
 
 impl UserData for ProcManager {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("spawn", |lua, this, opts: Table| spawn_process(lua, this, opts));
-        methods.add_async_method("write", |lua, this, opts: Table| {
+        reg::sync_method(methods, "mare.ProcManager", "spawn", |lua, this, opts: Table| spawn_process(lua, this, opts));
+        reg::async_method(methods, "mare.ProcManager", "write", |lua, this, opts: Table| {
             let mgr = this.clone();
             async move { write_process(lua, mgr, opts).await }
         });
-        methods.add_method("resize", |lua, this, opts: Table| resize_process(lua, this, opts));
-        methods.add_method("kill", |lua, this, opts: Table| kill_process(lua, this, opts));
-        methods.add_async_method("close_all", |_lua, this, ()| {
+        reg::sync_method(methods, "mare.ProcManager", "resize", |lua, this, opts: Table| {
+            resize_process(lua, this, opts)
+        });
+        reg::sync_method(methods, "mare.ProcManager", "kill", |lua, this, opts: Table| kill_process(lua, this, opts));
+        reg::async_method(methods, "mare.ProcManager", "close_all", |_lua, this, ()| {
             let mgr = this.clone();
             async move { close_all_procs(mgr).await }
         });
-        methods.add_method("counts", |lua, this, ()| {
+        reg::sync_method(methods, "mare.ProcManager", "counts", |lua, this, ()| {
             reap_lingering_trees(&this.inner);
             let st = this.inner.borrow();
             let t = lua.create_table()?;
@@ -613,7 +617,7 @@ impl UserData for ProcManager {
 
 pub(super) fn install(lua: &Lua, proc_tbl: &Table, cwd: String) -> mlua::Result<()> {
     let default_cwd = PathBuf::from(cwd);
-    proc_tbl.set("manager", lua.create_function(move |_, ()| Ok(ProcManager::new(default_cwd.clone())))?)?;
+    reg::set_sync_fn(lua, proc_tbl, "mare.proc", "manager", move |_, ()| Ok(ProcManager::new(default_cwd.clone())))?;
     Ok(())
 }
 
@@ -758,7 +762,7 @@ mod tests {
                     mgr.inner.borrow_mut().procs.insert(
                         id.to_string(),
                         ProcEntry::Piped {
-                            pid: None,
+                            tree_id: None,
                             stdin: Arc::new(AsyncMutex::new(None)),
                             kill_tx: Some(kill_tx),
                             task,
@@ -835,5 +839,59 @@ mod tests {
                 let _: () = mgr_ud.call_async_method("close_all", ()).await.unwrap();
             })
             .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn proc_entry_kill_with_mismatched_identity_does_not_signal_unrelated_process() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "echo READY; while IFS= read -r line; do echo \"ACK:$line\"; done"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .process_group(0);
+        let mut unrelated = cmd.spawn().unwrap();
+        let pid = unrelated.id();
+        let mut stdin = unrelated.stdin.take().unwrap();
+        let mut stdout = BufReader::new(unrelated.stdout.take().unwrap());
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim_end(), "READY");
+
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut guard = KillOnDrop(unrelated);
+
+        let actual_start = crate::peers::start_time(pid).expect("responsive child start_time");
+        let stale = trees::TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
+        let (_tx, rx) = oneshot::channel::<()>();
+        let (kill_tx, _kill_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = rx.await;
+        });
+        let mut entry = ProcEntry::Piped {
+            tree_id: Some(stale),
+            stdin: Arc::new(AsyncMutex::new(None)),
+            kill_tx: Some(kill_tx),
+            task,
+        };
+        entry.kill();
+        if let ProcEntry::Piped { task, .. } = entry {
+            task.abort();
+        }
+        assert!(guard.0.try_wait().unwrap().is_none(), "ProcEntry::kill terminated unrelated process");
+        writeln!(stdin, "PING").unwrap();
+        stdin.flush().unwrap();
+        let mut ack = String::new();
+        stdout.read_line(&mut ack).unwrap();
+        assert_eq!(ack.trim_end(), "ACK:PING", "ProcEntry::kill must not signal recycled PID");
     }
 }

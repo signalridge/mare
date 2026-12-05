@@ -153,9 +153,9 @@ pub fn truncate_line(line: &Line, max: usize) -> Line {
     }
     let ew = str_width("…");
     if max < ew {
-        return Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
+        return Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority };
     }
-    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None };
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: None, priority: line.priority };
     let mut w = 0;
     let limit = max.saturating_sub(ew);
     'outer: for span in &line.spans {
@@ -178,7 +178,7 @@ pub fn truncate_line(line: &Line, max: usize) -> Line {
 
 /// Cells `[start, end)` of a line. A wide grapheme cut by a boundary becomes a space.
 pub fn slice_cells(line: &Line, start: usize, end: usize) -> Line {
-    let mut out = Line { spans: vec![], fill_bg: None, raw: None };
+    let mut out = Line { spans: vec![], fill_bg: None, raw: None, priority: line.priority };
     let mut col = 0;
     for span in &line.spans {
         let mut buf = String::new();
@@ -244,6 +244,58 @@ pub fn expand_tabs_from(s: &str, start_col: usize) -> String {
             out.push_str(g);
             col += grapheme_width(g);
         }
+    }
+    out
+}
+
+/// Expand literal tabs to spaces across a line's spans using 4-column tab stops,
+/// carrying the display column across adjacent styles and preserving non-tab control characters.
+pub fn expand_line_tabs(line: &mut Line) {
+    let mut col = 0usize;
+    for span in &mut line.spans {
+        if span.text.contains('\t') {
+            span.text = expand_tabs_from(&span.text, col);
+        }
+        col += str_width(&span.text);
+    }
+}
+
+/// Restyle sorted, non-overlapping byte `ranges` (in `line.plain()`) with `hl`, preserving
+/// existing span styles outside those ranges (even when a range spans multiple styled segments).
+pub fn highlight_byte_ranges(line: &Line, ranges: &[std::ops::Range<usize>], hl: Style) -> Line {
+    if ranges.is_empty() {
+        return line.clone();
+    }
+    let mut out = Line { spans: vec![], fill_bg: line.fill_bg, raw: line.raw.clone(), priority: line.priority };
+    let mut span_start = 0usize;
+    let mut r_idx = 0usize;
+    for span in &line.spans {
+        let span_end = span_start + span.text.len();
+        let mut pos = span_start;
+        while r_idx < ranges.len() && ranges[r_idx].end <= span_start {
+            r_idx += 1;
+        }
+        while r_idx < ranges.len() && ranges[r_idx].start < span_end {
+            let r = &ranges[r_idx];
+            if r.start > pos {
+                out.push(Span::styled(&span.text[pos - span_start..r.start - span_start], span.style));
+                pos = r.start;
+            }
+            let hi_end = r.end.min(span_end);
+            if hi_end > pos {
+                out.push(Span::styled(&span.text[pos - span_start..hi_end - span_start], hl));
+                pos = hi_end;
+            }
+            if r.end <= span_end {
+                r_idx += 1;
+            } else {
+                break;
+            }
+        }
+        if pos < span_end {
+            out.push(Span::styled(&span.text[pos - span_start..span.text.len()], span.style));
+        }
+        span_start = span_end;
     }
     out
 }

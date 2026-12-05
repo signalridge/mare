@@ -2,10 +2,9 @@
 //! child's cancellation before any `approval/resolved` listener sees either, then publishes
 //! that one state completely (local observers, rule persistence, public event).
 //!
-//! Reference: reference implementation (caller cancellation overtaking an
-//! approval yields one cancelled outcome and no dispatch) and Kimi Code packages/kap-server/test/
-//! sessionEventBroadcaster.test.ts:1523 (an approval ends with exactly one result event); Codex
-//! core/tests/suite/approvals.rs:2633 (a sub-agent's approved rule reaches the parent's store).
+//! Caller cancellation overtaking an approval yields one cancelled outcome and no dispatch, an
+//! approval ends with exactly one result event, and a sub-agent's approved rule reaches the
+//! parent's store.
 use super::*;
 
 /// Observers record every origin result: a pausing listener (ahead of or behind the built-in

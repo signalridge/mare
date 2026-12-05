@@ -64,6 +64,16 @@ return {
 		picker_looks = { type = "map", desc = "Looks to add or replace, by name." },
 		picker_segments = { type = "map", desc = "Custom picker segments by name." },
 		picker_split = { type = "map", desc = "The list's share of a wide picker next to its preview." },
+		compress_cold_logs = {
+			type = "boolean",
+			default = true,
+			desc = "Compress inactive session logs to .jsonl.gz in the background without deleting data.",
+		},
+		compress_after_days = {
+			type = "integer",
+			default = 7,
+			desc = "Compress inactive session logs untouched for at least this many days.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local S = {
@@ -176,6 +186,7 @@ return {
 		local poison_reason = mare.task.session_error
 		local diagnostic = {
 			switching = true,
+			identity = true,
 			info = true,
 			available = true,
 			entries = true,
@@ -312,6 +323,9 @@ return {
 				},
 			})
 		)
+		function D.drain_snapshot_cleanups()
+			return true
+		end
 		D.fork_snapshot = select(
 			2,
 			mare_lib.lazy_group(session, { "snapshot_context", "snapshot" }, function()
@@ -487,6 +501,9 @@ return {
 			if type(ev) == "table" and type(ev.plugins) == "table" then
 				for _, name in ipairs(ev.plugins) do
 					if name == PLUGIN_NAME then
+						if D.drain_snapshot_cleanups then
+							D.drain_snapshot_cleanups()
+						end
 						D.store.retire_on_shutdown("reload")
 						return
 					end
@@ -494,6 +511,9 @@ return {
 			end
 		end)
 		ctx:on("app/shutdown", function()
+			if D.drain_snapshot_cleanups then
+				D.drain_snapshot_cleanups()
+			end
 			D.store.retire_on_shutdown("shutdown")
 		end)
 		D.lifecycle.reset()

@@ -357,28 +357,71 @@ fn lines_and_events_over_their_caps_are_errors() {
 /// [eventsource-parser] stream with huge data chunks (a multi-MiB event in small chunks).
 #[test]
 fn a_long_data_line_in_small_chunks_decodes_in_linear_time() {
-    // Work is counted, not timed: every byte handed to a line-end scan. Re-parsing the buffer
-    // per chunk (the quadratic bug) makes 4x the data cost ~16x the scanned bytes, linear
-    // decoding exactly 4x, and no machine load changes either number.
-    fn scanned(mib: usize) -> (u64, usize) {
+    fn thread_cpu_nanos() -> u128 {
+        #[cfg(unix)]
+        {
+            let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: valid timespec out-pointer for the calling thread
+            if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
+                return (ts.tv_sec as u128) * 1_000_000_000 + (ts.tv_nsec as u128);
+            }
+        }
+        0
+    }
+
+    fn run_payload(payload_bytes: usize) -> (u64, usize, std::time::Duration, u128) {
         let mut body = b"data: ".to_vec();
-        body.resize(6 + mib * 1024 * 1024, b'x');
+        body.resize(6 + payload_bytes, b'x');
         body.extend_from_slice(b"\n\n");
         let chunks: Vec<&[u8]> = body.chunks(256).collect();
         super::SCANNED.with(|c| c.set(0));
+        let wall_start = std::time::Instant::now();
+        let cpu_start = thread_cpu_nanos();
         let out = run(&chunks);
-        let n = super::SCANNED.with(|c| c.get());
+        let cpu_ns = thread_cpu_nanos().saturating_sub(cpu_start);
+        let wall = wall_start.elapsed();
+        let scanned = super::SCANNED.with(|c| c.get());
         assert_eq!(out.error, None);
-        assert_eq!(out.events.iter().map(|e| e.data.len()).collect::<Vec<_>>(), [mib * 1024 * 1024]);
-        (n, body.len())
+        assert_eq!(out.events.iter().map(|e| e.data.len()).collect::<Vec<_>>(), [payload_bytes]);
+        (scanned, body.len(), wall, cpu_ns)
     }
-    let (small, small_len) = scanned(1);
-    let (large, large_len) = scanned(4);
-    assert!(small >= small_len as u64, "the counter sees the scans: {small} for {small_len} bytes");
-    // a small constant number of passes over the input (cap counter + parser), whatever the size
-    assert!(large <= 3 * large_len as u64, "4 MiB scanned {large} bytes for {large_len} bytes of input");
-    let ratio = large as f64 / small as f64;
-    assert!(ratio <= 4.5, "1 MiB scanned {small}, 4 MiB scanned {large}: ratio {ratio:.2}");
+
+    // Warm up allocator and code paths before measuring end-to-end decoder scaling.
+    let _ = run_payload(256 * 1024);
+
+    // 1. Pre-scan adapter work (CapCounter): exact single-pass O(N) byte count.
+    let (scan_1m, len_1m, _, _) = run_payload(1024 * 1024);
+    let (scan_4m, len_4m, _, _) = run_payload(4 * 1024 * 1024);
+    assert!(scan_1m >= len_1m as u64, "the counter sees the scans: {scan_1m} for {len_1m} bytes");
+    assert!(scan_4m <= 2 * len_4m as u64, "4 MiB pre-scanned {scan_4m} bytes for {len_4m} bytes of input");
+    let scan_ratio = scan_4m as f64 / scan_1m as f64;
+    assert!(scan_ratio <= 4.5, "1 MiB pre-scanned {scan_1m}, 4 MiB pre-scanned {scan_4m}: ratio {scan_ratio:.2}");
+
+    // 2. End-to-end SSE decoding through `sse-stream` across an 8x size jump (1 MiB vs 8 MiB in
+    // 256-byte chunks). Linear O(N) scales ~8x; quadratic O(N^2) scales ~64x.
+    let best_work = |bytes: usize, iters: usize| -> (std::time::Duration, u128) {
+        let mut min_wall = std::time::Duration::MAX;
+        let mut min_cpu = u128::MAX;
+        for _ in 0..iters {
+            let (_, _, wall, cpu) = run_payload(bytes);
+            min_wall = min_wall.min(wall);
+            if cpu > 0 {
+                min_cpu = min_cpu.min(cpu);
+            }
+        }
+        (min_wall, if min_cpu == u128::MAX { min_wall.as_nanos() } else { min_cpu })
+    };
+    let (_, small_work) = best_work(1024 * 1024, 3);
+    let (large_wall, large_work) = best_work(8 * 1024 * 1024, 2);
+    assert!(
+        large_wall < std::time::Duration::from_secs(2),
+        "8 MiB SSE stream took {large_wall:?} (possible quadratic decode)"
+    );
+    let e2e_ratio = large_work as f64 / small_work.max(1) as f64;
+    assert!(
+        e2e_ratio <= 24.0,
+        "end-to-end 8 MiB vs 1 MiB decode ratio {e2e_ratio:.2} (small={small_work}, large={large_work})"
+    );
 }
 
 #[tokio::test]

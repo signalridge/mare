@@ -403,7 +403,7 @@ async fn inactive_effect_and_inactive_ctx_keep_code_across_lua_and_export_calls(
                return tostring(e1 and e1.code or e1), tostring(e2 and e2.code or e2)"#,
         )
         .await;
-        // reference implementation: UNLOADING cleanup registering an effect sees inactive_ctx.
+        // An UNLOADING cleanup registering an effect sees inactive_ctx.
         unload_plugin(&h.kernel, "reg-err-unloading").await;
         let unloading_code: String = eval(&h, "return tostring(mare._unloading_err)").await;
         let rpc_stale = h

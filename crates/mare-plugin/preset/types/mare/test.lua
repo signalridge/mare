@@ -52,7 +52,7 @@ function mare.test.expect.snapshot(value, name) end
 ---@param msg? string
 function mare.test.expect.settled(host, msg) end
 
----@class mare.TestHostOptions
+---@class (exact) mare.TestHostOptions
 ---@field builtins? string[] built-in plugin names to preload into this isolated test host
 ---@field config? table<string, table> per-plugin configuration overrides keyed by plugin name
 
@@ -103,6 +103,7 @@ function TestHost:dispose() end
 
 --- Create an isolated real plugin host (Cordis tree, loader, event bus, and contract admission).
 --- Any test host not explicitly disposed is disposed automatically when its test case finishes.
+---@async
 ---@param opts? mare.TestHostOptions
 ---@return mare.TestHost
 function mare.test.host(opts) end

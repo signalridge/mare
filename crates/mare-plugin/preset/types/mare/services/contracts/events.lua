@@ -1,7 +1,7 @@
 ---@meta _
 -- Built-in event-only contract roots (`policy`, `rewrite`, and standalone domain events).
 local S = ...
-local object, string, integer = S.object, S.string, S.integer
+local object, string, integer, boolean = S.object, S.string, S.integer, S.boolean
 local open_object = { type = "object", additionalProperties = true }
 
 local policy_base_props = {
@@ -59,6 +59,7 @@ return {
 				doc = "Inspect or rewrite a tool display result after execution.",
 				mode = "waterfall",
 				expose = "process",
+				projection = { token_fields = { "cancel", "operation.cancel", "operation.run_cancel" } },
 				data = object({
 					result = open_object,
 					call = open_object,
@@ -77,18 +78,21 @@ return {
 				doc = "Tri-state tool approval decision point.",
 				mode = "policy",
 				expose = "lua",
+				projection = { cancel_arg = 4, token_fields = { "cancel" } },
 				result = approval_result,
 			},
 			["approval-host"] = {
 				doc = "Host-level tri-state tool approval decision point.",
 				mode = "policy",
 				expose = "lua",
+				projection = { cancel_arg = 4, token_fields = { "cancel" } },
 				result = approval_result,
 			},
 			["program-result"] = {
 				doc = "Transform the validated tool program result before model/display projection.",
 				mode = "waterfall",
 				expose = "process",
+				projection = { token_fields = { "cancel", "operation.cancel", "operation.run_cancel" } },
 				data = object({
 					result = open_object,
 					call = open_object,
@@ -100,6 +104,7 @@ return {
 				doc = "Checked post-processing waterfall on tool display output before truncation.",
 				mode = "waterfall",
 				expose = "lua",
+				projection = { token_fields = { "cancel", "operation.cancel", "operation.run_cancel" } },
 				data = object({
 					result = open_object,
 					call = open_object,
@@ -183,6 +188,7 @@ return {
 				mode = "waterfall",
 				expose = "lua",
 				emitters = { "llm" },
+				projection = { codec = "llm/request", token_fields = { "cancel" } },
 				data = open_object,
 				result = open_object,
 				example = {},
@@ -191,6 +197,7 @@ return {
 				doc = "Abortable preflight check before building the model request.",
 				mode = "serial",
 				expose = "lua",
+				projection = { codec = "llm/model_field", token_fields = { "cancel" } },
 				data = open_object,
 				example = { model = "m" },
 			},
@@ -198,6 +205,7 @@ return {
 				doc = "Policy gate evaluated before dispatching an LLM provider request.",
 				mode = "policy",
 				expose = "lua",
+				projection = { codec = "llm/request", token_fields = { "cancel" } },
 			},
 		},
 	},
@@ -266,12 +274,17 @@ return {
 				doc = "Submit prompt input to the active UI or agent.",
 				mode = "emit",
 				expose = "lua",
-				emitters = { "commands", "mcp" },
+				emitters = { "commands", "mcp", "ui" },
 				data = object({
 					text = string,
+					mode = { type = "string", enum = { "prompt", "steer", "follow_up" } },
 					images = { type = "array", items = open_object },
 					content = { type = "array", items = open_object },
 					image_markers = { type = "array", items = open_object },
+					draft_id = string,
+					draft_consumed = S.boolean,
+					handled = S.boolean,
+					result = {},
 				}, { "text" }),
 			},
 			["transform"] = {
@@ -312,7 +325,7 @@ return {
 				expose = "lua",
 				scope = "host",
 				retain = "last",
-				data = object({ name = string, value = {} }, { "name" }, true),
+				data = object({ name = string, value = {}, redacted = boolean }, { "name" }),
 			},
 			["current"] = {
 				doc = "Read the current live value of an option inside a config transaction.",

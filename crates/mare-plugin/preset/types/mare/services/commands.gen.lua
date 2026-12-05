@@ -5,6 +5,10 @@
 ---@class mare.CommandsService
 local M = {}
 
+--- Whether the active command handler was invoked by a yieldable caller expecting async completion.
+---@return boolean
+function M:awaiting_async() end
+
 --- Current definition data of command `name` (or alias), or nil if absent.
 ---@param name string
 ---@return {alias_of?: string, args?: string, auto_execute?: boolean, availability?: ("always"|"idle"|"session"|"main"|"running"|"tui")|(("always"|"idle"|"session"|"main"|"running"|"tui")[]), description?: string, local_only?: boolean, name: string}|nil
@@ -28,7 +32,7 @@ function M:register(name, opts) end
 
 --- Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure.
 ---@param line string
----@param input? {content?: {data?: string, mime?: string, name?: string, path?: string, text?: string, type: string, url?: string, [string]: any}[], [string]: any}
+---@param input? mare.CommandInput
 ---@param opts? {session_id?: string}
 ---@return {result?: any}
 function M:run(line, input, opts) end

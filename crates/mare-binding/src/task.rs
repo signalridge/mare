@@ -53,13 +53,15 @@ pub struct BoundedReceiver {
 
 impl UserData for Sender {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("send", |_, this, v: Value| {
+        mare_shared::lua::reg::sync_method(m, "mare.Sender", "send", |_, this, v: Value| {
             if this.closed.is_cancelled() {
                 return Ok(false);
             }
             Ok(this.tx.send(v).is_ok())
         });
-        m.add_method("is_closed", |_, this, ()| Ok(this.closed.is_cancelled() || this.tx.is_closed()));
+        mare_shared::lua::reg::sync_method(m, "mare.Sender", "is_closed", |_, this, ()| {
+            Ok(this.closed.is_cancelled() || this.tx.is_closed())
+        });
     }
 }
 
@@ -67,7 +69,7 @@ macro_rules! impl_receiver_methods {
     ($ty:ty) => {
         impl UserData for $ty {
             fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-                m.add_async_method("recv", |_, this, ()| async move {
+                mare_shared::lua::reg::async_method(m, "mare.Receiver", "recv", |_, this, ()| async move {
                     let mut rx = this.rx.lock().await;
                     if this.closed.is_cancelled() {
                         rx.close();
@@ -82,11 +84,13 @@ macro_rules! impl_receiver_methods {
                         }
                     }
                 });
-                m.add_method("try_recv", |_, this, ()| match this.rx.try_lock() {
-                    Ok(mut rx) => Ok(rx.try_recv().ok()),
-                    Err(_) => Ok(None),
+                mare_shared::lua::reg::sync_method(m, "mare.Receiver", "try_recv", |_, this, ()| {
+                    match this.rx.try_lock() {
+                        Ok(mut rx) => Ok(rx.try_recv().ok()),
+                        Err(_) => Ok(None),
+                    }
                 });
-                m.add_method("close", |_, this, ()| {
+                mare_shared::lua::reg::sync_method(m, "mare.Receiver", "close", |_, this, ()| {
                     this.closed.cancel();
                     if let Ok(mut rx) = this.rx.try_lock() {
                         rx.close();
@@ -102,7 +106,7 @@ impl_receiver_methods!(Receiver);
 
 impl UserData for BoundedSender {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("send", |_, this, v: Value| {
+        mare_shared::lua::reg::async_method(m, "mare.BoundedSender", "send", |_, this, v: Value| {
             let tx = this.tx.clone();
             let closed = this.closed.clone();
             async move {
@@ -116,13 +120,15 @@ impl UserData for BoundedSender {
                 }
             }
         });
-        m.add_method("try_send", |_, this, v: Value| {
+        mare_shared::lua::reg::sync_method(m, "mare.BoundedSender", "try_send", |_, this, v: Value| {
             if this.closed.is_cancelled() {
                 return Ok(false);
             }
             Ok(this.tx.try_send(v).is_ok())
         });
-        m.add_method("is_closed", |_, this, ()| Ok(this.closed.is_cancelled() || this.tx.is_closed()));
+        mare_shared::lua::reg::sync_method(m, "mare.BoundedSender", "is_closed", |_, this, ()| {
+            Ok(this.closed.is_cancelled() || this.tx.is_closed())
+        });
     }
 }
 
@@ -134,43 +140,46 @@ pub fn now_ms() -> f64 {
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
-    t.set("spawn", lua.create_function(|lua, (f, args): (Function, MultiValue)| TaskHandle::spawn(lua, f, args))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.task", "spawn", |lua, (f, args): (Function, MultiValue)| {
+        TaskHandle::spawn(lua, f, args)
+    })?;
     // Public synchronous boundary: a synchronous Lua call cannot suspend across this Rust
     // frame. Used where yielding would expose half-published state.
-    t.set("call_sync", lua.create_function(|_, (f, args): (Function, MultiValue)| f.call::<MultiValue>(args))?)?;
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.task", "call_sync", |_, (f, args): (Function, MultiValue)| {
+        f.call::<MultiValue>(args)
+    })?;
     // Public host-only publication: poison before returning any thrown error or yield.
-    t.set(
-        "publish",
-        lua.create_function(|lua, (f, args): (Function, MultiValue)| {
-            if mare_shared::exec_ctx::current(lua).is_some() {
-                return Err(mlua::Error::runtime("session publication is unavailable inside a tool call"));
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.task", "publish", |lua, (f, args): (Function, MultiValue)| {
+        if mare_shared::exec_ctx::current(lua).is_some() {
+            return Err(mlua::Error::runtime("session publication is unavailable inside a tool call"));
+        }
+        crate::exec_gate::check_unpoisoned(lua)?;
+        match f.call::<MultiValue>(args) {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                crate::exec_gate::poison(lua, format!("agent publication failed: {err}"));
+                Err(err)
             }
-            crate::exec_gate::check_unpoisoned(lua)?;
-            match f.call::<MultiValue>(args) {
-                Ok(value) => Ok(value),
-                Err(err) => {
-                    crate::exec_gate::poison(lua, format!("agent publication failed: {err}"));
-                    Err(err)
-                }
-            }
-        })?,
-    )?;
-    t.set(
-        "fail_session",
-        lua.create_function(|lua, reason: String| {
-            if mare_shared::exec_ctx::current(lua).is_some() {
-                return Err(mlua::Error::runtime("session poisoning is unavailable inside a tool call"));
-            }
-            crate::exec_gate::poison(lua, reason);
-            Ok(())
-        })?,
-    )?;
-    t.set("session_error", lua.create_function(|lua, ()| Ok(crate::exec_gate::poison_reason(lua)))?)?;
+        }
+    })?;
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.task", "fail_session", |lua, reason: String| {
+        if mare_shared::exec_ctx::current(lua).is_some() {
+            return Err(mlua::Error::runtime("session poisoning is unavailable inside a tool call"));
+        }
+        crate::exec_gate::poison(lua, reason);
+        Ok(())
+    })?;
+    mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.task", "session_error", |lua, ()| {
+        Ok(crate::exec_gate::poison_reason(lua))
+    })?;
     // Register completion with the plugin owner. Poison synchronously on failure so no
     // later frontend or tool admission can observe the committed state as ready.
-    t.set(
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &t,
+        "mare.task",
         "spawn_completion",
-        lua.create_function(|lua, (ctx, f): (Value, Function)| {
+        |lua, (ctx, f): (Value, Function)| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(mlua::Error::runtime("session completion is unavailable inside a tool call"));
             }
@@ -201,32 +210,36 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     Err(err)
                 }
             }
-        })?,
+        },
     )?;
     // sleep(ms [, token]) -> true if the full time elapsed, false if cancelled
     t.set(
         "sleep",
-        lua.create_async_function(|_, (ms, tok): (f64, Option<mlua::UserDataRef<Token>>)| {
-            let tok = tok.map(|t| t.0.clone());
-            async move {
-                let d = Duration::from_millis(ms.max(0.0) as u64);
-                match tok {
-                    Some(t) => Ok(tokio::select! {
-                        biased;
-                        _ = t.cancelled() => false,
-                        _ = tokio::time::sleep(d) => true,
-                    }),
-                    None => {
-                        tokio::time::sleep(d).await;
-                        Ok(true)
+        mare_shared::lua::reg::async_fn(
+            lua,
+            "mare.task.sleep",
+            |_, (ms, tok): (f64, Option<mlua::UserDataRef<Token>>)| {
+                let tok = tok.map(|t| t.0.clone());
+                async move {
+                    let d = Duration::from_millis(ms.max(0.0) as u64);
+                    match tok {
+                        Some(t) => Ok(tokio::select! {
+                            biased;
+                            _ = t.cancelled() => false,
+                            _ = tokio::time::sleep(d) => true,
+                        }),
+                        None => {
+                            tokio::time::sleep(d).await;
+                            Ok(true)
+                        }
                     }
                 }
-            }
-        })?,
+            },
+        )?,
     )?;
     t.set(
         "channel",
-        lua.create_function(|lua, cap: Option<i64>| match cap {
+        mare_shared::lua::reg::sync_fn(lua, "mare.task.channel", |lua, cap: Option<i64>| match cap {
             None => {
                 let (tx, rx) = mpsc::unbounded_channel();
                 let closed = CancellationToken::new();
@@ -246,15 +259,20 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Some(_) => Err(mlua::Error::runtime("mare.task.channel: capacity must be a positive integer")),
         })?,
     )?;
-    t.set("token", lua.create_function(|_, ()| Ok(Token(CancellationToken::new())))?)?;
+    t.set(
+        "token",
+        mare_shared::lua::reg::sync_fn(lua, "mare.task.token", |_, ()| Ok(Token(CancellationToken::new())))?,
+    )?;
     t.set(
         "is_token",
-        lua.create_function(|_, value: Value| Ok(matches!(value, Value::UserData(ud) if ud.is::<Token>())))?,
+        mare_shared::lua::reg::sync_fn(lua, "mare.task.is_token", |_, value: Value| {
+            Ok(matches!(value, Value::UserData(ud) if ud.is::<Token>()))
+        })?,
     )?;
     // select(f1, f2, ...) -> index, results of the first function to finish; others are aborted
     t.set(
         "select",
-        lua.create_async_function(|lua, fs: mlua::Variadic<Function>| {
+        mare_shared::lua::reg::async_fn(lua, "mare.task.select", |lua, fs: mlua::Variadic<Function>| {
             let ectx = mare_shared::exec_ctx::current(&lua);
             async move {
                 if fs.is_empty() {
@@ -291,30 +309,48 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // timeout(ms, fn, ...) -> true, results | false
     t.set(
         "timeout",
-        lua.create_async_function(|lua, (ms, f, args): (f64, Function, MultiValue)| {
-            let ectx = mare_shared::exec_ctx::current(&lua);
-            async move {
-                let call = mare_shared::exec_ctx::call_in::<MultiValue>(&lua, ectx, f, args);
-                match tokio::time::timeout(Duration::from_millis(ms as u64), call).await {
-                    Ok(r) => {
-                        let mut out = MultiValue::new();
-                        out.push_back(Value::Boolean(true));
-                        out.extend(r?);
-                        Ok(out)
+        mare_shared::lua::reg::async_fn(
+            lua,
+            "mare.task.timeout",
+            |lua, (ms, f, args): (f64, Function, MultiValue)| {
+                let ectx = mare_shared::exec_ctx::current(&lua);
+                async move {
+                    let call = mare_shared::exec_ctx::call_in::<MultiValue>(&lua, ectx, f, args);
+                    match tokio::time::timeout(Duration::from_millis(ms as u64), call).await {
+                        Ok(r) => {
+                            let mut out = MultiValue::new();
+                            out.push_back(Value::Boolean(true));
+                            out.extend(r?);
+                            Ok(out)
+                        }
+                        Err(_) => Ok(MultiValue::from_vec(vec![Value::Boolean(false)])),
                     }
-                    Err(_) => Ok(MultiValue::from_vec(vec![Value::Boolean(false)])),
                 }
-            }
-        })?,
+            },
+        )?,
     )?;
-    t.set("now", lua.create_function(|_, ()| Ok(now_ms()))?)?;
+    t.set("now", mare_shared::lua::reg::sync_fn(lua, "mare.task.now", |_, ()| Ok(now_ms()))?)?;
     // monotonic clock in ms (for durations)
     let start = std::time::Instant::now();
-    t.set("clock", lua.create_function(move |_, ()| Ok(start.elapsed().as_secs_f64() * 1000.0))?)?;
-    t.set("id", lua.create_function(|_, ()| Ok(tokio::task::try_id().map(|id| id.to_string())))?)?;
+    t.set(
+        "clock",
+        mare_shared::lua::reg::sync_fn(
+            lua,
+            "mare.task.clock",
+            move |_, ()| Ok(start.elapsed().as_secs_f64() * 1000.0),
+        )?,
+    )?;
+    t.set(
+        "id",
+        mare_shared::lua::reg::sync_fn(
+            lua,
+            "mare.task.id",
+            |_, ()| Ok(tokio::task::try_id().map(|id| id.to_string())),
+        )?,
+    )?;
     t.set(
         "yield",
-        lua.create_async_function(|_, ()| async move {
+        mare_shared::lua::reg::async_fn(lua, "mare.task.yield", |_, ()| async move {
             tokio::task::yield_now().await;
             Ok(())
         })?,

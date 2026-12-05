@@ -557,8 +557,8 @@ async fn remote_tool_result_hook_projects_run_cancel_token_on_defer_tool_call() 
         .await;
 }
 
-/// Real `request/build` and fallback requests carry runtime-only fields (`cancel` token and
-/// `_rebuild_tool_declarations` function). Both RPC `request/build` hooks (including return-value
+/// Real `request/build` and fallback requests carry runtime-only fields (`cancel` token) without
+/// attaching private callback fields onto `req`. Both RPC `request/build` hooks (including return-value
 /// restoration of runtime fields and `model` identity) and ordinary `tap` must succeed end-to-end.
 #[tokio::test]
 async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
@@ -647,8 +647,10 @@ async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
                         assert!(req.get("cancel").is_none(), "cancel token must be projected out: {req}");
                         assert!(
                             req.get("_rebuild_tool_declarations").is_none(),
-                            "_rebuild_tool_declarations must be projected out: {req}"
+                            "_rebuild_tool_declarations must never appear on request/build: {req}"
                         );
+                        assert!(req.get("on_attempt").is_none(), "on_attempt must never appear on request/build: {req}");
+                        assert!(req.get("on_reset").is_none(), "on_reset must never appear on request/build: {req}");
                         let provider = req["model"]["provider"].as_str().unwrap_or("").to_string();
                         req["system"] = json!(format!("rpc-edited-{provider}"));
                         seen_providers.push(provider);
@@ -729,12 +731,15 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             let (release_tx, release_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
             let release_rx = std::rc::Rc::new(tokio::sync::Mutex::new(release_rx));
             lua.globals()
-                .set("notify_win_sub_entered", lua.create_function(move |_, ()| Ok(entered_tx.send(()).is_ok())).unwrap())
+                .set(
+                    "notify_win_sub_entered",
+                    mare_shared::lua::reg::test_sync_fn(lua, move |_, ()| Ok(entered_tx.send(()).is_ok())).unwrap(),
+                )
                 .unwrap();
             lua.globals()
                 .set(
                     "wait_win_sub_release",
-                    lua.create_async_function(move |_, ()| {
+                    mare_shared::lua::reg::test_async_fn(lua, move |_, ()| {
                         let rx = release_rx.clone();
                         async move {
                             let _ = rx.lock().await.recv().await;
@@ -747,7 +752,7 @@ async fn hooks_subscribe_registers_live_hook_before_reply_and_rolls_back_on_erro
             lua.globals()
                 .set(
                     "cancel_win_sub_request",
-                    lua.create_function(|_, ()| {
+                    mare_shared::lua::reg::test_sync_fn(lua, |_, ()| {
                         crate::rpc::request_cancel().cancel();
                         Ok(())
                     })

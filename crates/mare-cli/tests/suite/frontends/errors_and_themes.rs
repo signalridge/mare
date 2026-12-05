@@ -488,7 +488,8 @@ async fn theme_slash_command_exercises_direct_and_picker_paths() {
             notify_rx:recv()
             assert(theme:get().preference == "dark", "direct /theme dark must save preference")
 
-            cmds:run("/theme no-such-theme")
+            local ok_bad, err_bad = pcall(cmds.run, cmds, "/theme no-such-theme")
+            assert(not ok_bad and type(err_bad) == "table" and err_bad.code == "commands.command_failed", tostring(err_bad))
             notify_rx:recv()
             assert(notes[#notes]:find("warning:", 1, true), "unknown theme must warn: " .. notes[#notes])
 
@@ -521,7 +522,8 @@ async fn theme_slash_command_exercises_direct_and_picker_paths() {
 
             -- Picker error path
             ui.select = function() error("cancelled by harness") end
-            cmds:run("/theme")
+            local ok_pick, err_pick = pcall(cmds.run, cmds, "/theme")
+            assert(not ok_pick and type(err_pick) == "table" and err_pick.code == "commands.command_failed", tostring(err_pick))
             notify_rx:recv()
             assert(notes[#notes]:find("warning:Theme preview failed", 1, true), notes[#notes])
 

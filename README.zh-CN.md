@@ -31,7 +31,7 @@ mare 的核心是一个精简的 Rust 内核，负责约束进程、保证会话
 - **内置与用户插件**：内置插件与用户插件共用同一套公开的 Cordis 服务与事件 API。运行 `mare runtime` 查看内置插件源码；要替换某个插件，可在更高优先级的来源中提供同名定义，设置 `override = true`，然后运行 `/reload`。
 - **Rust 安全边界**：操作系统沙箱（Linux 的 bubblewrap 或 Landlock、macOS 的 Seatbelt、Windows 受限令牌及可选增强层级）、项目信任、崩溃安全的 JSONL 会话、写前文件快照（`/rewind`）与 Lua 看门狗都由 Rust 保障。
 - **Lua 配置即代码**：支持 `~/.config/mare/init.lua` 与受信任项目的 `.mare/init.lua`，`mare init` 生成 LuaLS 类型配置，内置 git 包管理（`mare.plugins.add` 与 `mare-lock.json`）及 `mare --clean`。
-- **多端统一会话模型**：主屏原生滚动 TUI、面向脚本与 CI 的无界面 `-p` / `--json`、双向 mare RPC 协议 3.0（`--rpc`）、带认证的 `--web` HTTP/WebSocket RPC 服务，以及面向编辑器的 ACP（`mare acp`）。
+- **多端统一会话模型**：主屏原生滚动 TUI、面向脚本与 CI 的无界面 `-p` / `--json`、双向 mare RPC 协议 3.2（`--rpc`）、带认证的 `--web` HTTP/WebSocket RPC 服务，以及面向编辑器的 ACP（`mare acp`）。
 
 ## 快速开始
 

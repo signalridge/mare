@@ -3,7 +3,7 @@
 use super::*;
 
 /// Usage per provider: OpenRouter cache writes + reasoning, Kimi's top-level cached_tokens, input
-/// clamped at 0 (pi parseChunkUsage); Anthropic message_delta cache fields override only when
+/// clamped at 0 (`parseChunkUsage`); Anthropic message_delta cache fields override only when
 /// present; Responses cache writes.
 #[tokio::test]
 async fn usage_reports_cache_writes_reasoning_and_never_negative_input() {
@@ -67,7 +67,7 @@ async fn usage_reports_cache_writes_reasoning_and_never_negative_input() {
 
 /// Anthropic 1h cache writes (`cache_creation.ephemeral_1h_input_tokens`) are recorded in
 /// `usage.cache_write_1h` (subset of `cache_write`) and priced at 2x base input while the
-/// remaining 5m writes use `cost.cache_write` (pi `test/anthropic-cache-write-1h-cost.test.ts:61-124`).
+/// remaining 5m writes use `cost.cache_write`.
 #[tokio::test]
 async fn anthropic_1h_cache_write_usage_and_cost() {
     local(async {
@@ -148,8 +148,7 @@ async fn anthropic_1h_cache_write_usage_and_cost() {
 }
 
 /// OpenRouter `usage.cost` (including BYOK `cost_details`) populates `usage.cost` on the parsed
-/// assistant message and overrides catalog estimation in the `usage` service
-/// (pi `test/openrouter-cost.test.ts:24-78`, `openai-completions-provider-stream-event.test.ts:126,153`).
+/// assistant message and overrides catalog estimation in the `usage` service.
 #[tokio::test]
 async fn openrouter_reported_cost_overrides_catalog_estimate() {
     local(async {
@@ -518,7 +517,7 @@ async fn idle_and_header_timeouts_scale_with_the_reasoning_effort() {
 
 /// opencode Go's DeepSeek V4.1 Flash declares DeepSeek's own levels (low|high|max): the session
 /// effort is clamped to them and sent as Responses `reasoning.effort`; max stays max (never
-/// collapsed to high, a pi bug), xhigh is as near to high as to max and takes the lower (the
+/// collapsed to high), xhigh is as near to high as to max and takes the lower (the
 /// clamp's tie rule), off is "none".
 #[tokio::test]
 async fn opencode_go_deepseek_sends_high_and_max_as_they_are() {
@@ -1178,6 +1177,228 @@ async fn openai_responses_keeps_streamed_reasoning_when_done_item_carries_no_tex
         .await;
         assert_eq!(loaded, "step 1: verify inputs", "reasoning text missing after resume");
         resumed.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #310: same-model OpenAI Responses history replay must omit orphaned reasoning items
+/// (reasoning-only turns or trailing reasoning with no associated output item) while retaining
+/// reasoning items paired with a message or tool call.
+#[tokio::test]
+async fn openai_responses_omits_orphaned_reasoning_items_and_keeps_paired_ones() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        let server = MockServer::start().await;
+        let ok_sse = concat!(
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_ok\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}\n\n",
+        );
+        server.route("/openai/responses", vec![Resp::sse(ok_sse.to_string())]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "model": "openai/gpt-6.1-terra" }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "first question" } } },
+                -- Turn 1: saved orphaned reasoning-only assistant turn (no message or tool_call)
+                {
+                    role = "assistant",
+                    provider_id = "openai",
+                    model_id = "gpt-6.1-terra",
+                    content = {
+                        {
+                            type = "reasoning",
+                            text = "only thought",
+                            native = {
+                                ["openai-responses"] = {
+                                    item = { type = "reasoning", id = "rs_orphan_only", summary = {} },
+                                },
+                            },
+                        },
+                    },
+                },
+                -- Turn 1b: reasoning paired only with an empty-string assistant text block
+                {
+                    role = "assistant",
+                    provider_id = "openai",
+                    model_id = "gpt-6.1-terra",
+                    content = {
+                        {
+                            type = "reasoning",
+                            text = "thought before empty text",
+                            native = {
+                                ["openai-responses"] = {
+                                    item = { type = "reasoning", id = "rs_orphan_empty_text", summary = {} },
+                                },
+                            },
+                        },
+                        { type = "text", text = "" },
+                    },
+                },
+                -- Turn 1c: reasoning paired only with a whitespace-only assistant text block
+                {
+                    role = "assistant",
+                    provider_id = "openai",
+                    model_id = "gpt-6.1-terra",
+                    content = {
+                        {
+                            type = "reasoning",
+                            text = "thought before whitespace text",
+                            native = {
+                                ["openai-responses"] = {
+                                    item = { type = "reasoning", id = "rs_orphan_ws_text", summary = {} },
+                                },
+                            },
+                        },
+                        { type = "text", text = "   \n\t  " },
+                    },
+                },
+                -- Turn 1d: reasoning paired only with Unicode whitespace (U+3000 fullwidth space, U+00A0 NBSP)
+                {
+                    role = "assistant",
+                    provider_id = "openai",
+                    model_id = "gpt-6.1-terra",
+                    content = {
+                        {
+                            type = "reasoning",
+                            text = "thought before unicode whitespace text",
+                            native = {
+                                ["openai-responses"] = {
+                                    item = { type = "reasoning", id = "rs_orphan_unicode_ws_text", summary = {} },
+                                },
+                            },
+                        },
+                        { type = "text", text = "\u{3000}\u{00A0}" },
+                    },
+                },
+                -- Turn 2: dropped empty text drops its preceding reasoning, while valid text keeps its own
+                {
+                    role = "assistant",
+                    provider_id = "openai",
+                    model_id = "gpt-6.1-terra",
+                    content = {
+                        {
+                            type = "reasoning",
+                            text = "thought before dropped empty message",
+                            native = {
+                                ["openai-responses"] = {
+                                    item = { type = "reasoning", id = "rs_orphan_before_empty", summary = {} },
+                                },
+                            },
+                        },
+                        { type = "text", text = "   " },
+                        {
+                            type = "reasoning",
+                            text = "thought before text",
+                            native = {
+                                ["openai-responses"] = {
+                                    item = { type = "reasoning", id = "rs_paired_msg", summary = {} },
+                                },
+                            },
+                        },
+                        { type = "text", text = "paired answer" },
+                    },
+                },
+                { role = "user", content = { { type = "text", text = "run tool" } } },
+                -- Turn 3: reasoning paired with a tool_call, plus a trailing orphaned reasoning item
+                {
+                    role = "assistant",
+                    provider_id = "openai",
+                    model_id = "gpt-6.1-terra",
+                    content = {
+                        {
+                            type = "reasoning",
+                            text = "thought before tool",
+                            native = {
+                                ["openai-responses"] = {
+                                    item = { type = "reasoning", id = "rs_paired_tool", summary = {} },
+                                },
+                            },
+                        },
+                        { type = "tool_call", id = "call_310", name = "ls", arguments = {} },
+                        {
+                            type = "reasoning",
+                            text = "trailing orphan",
+                            native = {
+                                ["openai-responses"] = {
+                                    item = { type = "reasoning", id = "rs_trailing_orphan", summary = {} },
+                                },
+                            },
+                        },
+                    },
+                },
+                { role = "tool_result", tool_call_id = "call_310", content = { { type = "text", text = "done" } } },
+            })
+            "#,
+        )
+        .await;
+
+        let reply = h.prompt("follow up", json!({})).await.unwrap();
+        assert!(reply["error"].is_null(), "{reply}");
+        let req = server
+            .requests()
+            .into_iter()
+            .rev()
+            .find(|r| r.path == "/openai/responses")
+            .expect("captured /openai/responses request");
+        let input = req.json()["input"].as_array().cloned().expect("input array");
+        let ids: Vec<Option<&str>> = input.iter().map(|it| it["id"].as_str()).collect();
+        let types: Vec<&str> = input
+            .iter()
+            .map(|it| it["type"].as_str().or_else(|| it["role"].as_str()).unwrap_or(""))
+            .collect();
+
+        for orphan_id in [
+            "rs_orphan_only",
+            "rs_orphan_empty_text",
+            "rs_orphan_ws_text",
+            "rs_orphan_unicode_ws_text",
+            "rs_orphan_before_empty",
+            "rs_trailing_orphan",
+        ] {
+            assert!(
+                !ids.contains(&Some(orphan_id)),
+                "orphaned reasoning item {orphan_id} must be omitted: {input:?}"
+            );
+        }
+        assert!(
+            !input.iter().any(|it| {
+                it["type"] == "message"
+                    && it["role"] == "assistant"
+                    && it["content"]
+                        .as_array()
+                        .is_some_and(|parts| parts.iter().all(|p| p["text"].as_str().unwrap_or("").trim().is_empty()))
+            }),
+            "empty/whitespace-only assistant messages must be omitted: {input:?}"
+        );
+        let msg_rs = ids
+            .iter()
+            .position(|id| *id == Some("rs_paired_msg"))
+            .unwrap_or_else(|| panic!("reasoning paired with message must be kept: {input:?}"));
+        assert_eq!(
+            types.get(msg_rs + 1),
+            Some(&"message"),
+            "rs_paired_msg must immediately precede its message: {input:?}"
+        );
+        let tool_rs = ids
+            .iter()
+            .position(|id| *id == Some("rs_paired_tool"))
+            .unwrap_or_else(|| panic!("reasoning paired with tool call must be kept: {input:?}"));
+        assert_eq!(
+            types.get(tool_rs + 1),
+            Some(&"function_call"),
+            "rs_paired_tool must immediately precede its function_call: {input:?}"
+        );
+        h.shutdown().await;
     })
     .await
 }

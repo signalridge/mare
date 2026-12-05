@@ -56,7 +56,10 @@ fn mcp_login_forwards_the_server_ca_bundle_to_oauth_begin() -> mlua::Result<()> 
                 client_of = function() end,
                 unregister = function() end,
                 fail = function() end,
+                handle_request_error = function() return nil end,
                 disconnect = function() end,
+                clear_backoff = function() end,
+                in_refresh_backoff = function() return false end,
             },
             startup = { after_approval = function() end },
             SOURCE_RANK = { config = 4 },
@@ -70,7 +73,7 @@ fn mcp_login_forwards_the_server_ca_bundle_to_oauth_begin() -> mlua::Result<()> 
     let module: Table = install.call(d.clone())?;
     let actions: Table = module.get("actions")?;
     let login: Function = actions.get("login")?;
-    let on_url: Function = lua.create_function(|_, _: String| Ok(()))?;
+    let on_url: Function = mare_shared::lua::reg::test_sync_fn(&lua, |_, _: String| Ok(()))?;
     login.call::<()>(("srv", on_url))?;
 
     let captured: Table = lua.globals().get("CAPTURED")?;

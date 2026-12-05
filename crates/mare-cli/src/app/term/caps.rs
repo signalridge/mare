@@ -14,15 +14,7 @@ impl App {
     /// stored for `mare.ui.caps()` and passed through the `ui/caps` waterfall.
     pub(in crate::app) fn publish_caps(&mut self, probe: &mare_tui::term_input::Probe) {
         let env = |k: &str| std::env::var(k).ok();
-        let mux = if env("ZELLIJ").is_some() {
-            "zellij"
-        } else if env("TMUX").is_some() {
-            "tmux"
-        } else if env("STY").is_some() {
-            "screen"
-        } else {
-            ""
-        };
+        let mux = mare_shared::ansi::detect_multiplexer_name(env).unwrap_or("");
         let cfg = self.host.kernel.config();
         let term_color_opt = cfg.pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
         let icons_opt = cfg.get("icons").and_then(|v| v.as_str()).map(str::to_string);
@@ -53,7 +45,7 @@ impl App {
             "width_method": mare_tui::termcaps::width_method(&env, probe.grapheme_set).name(),
             // capabilities: image protocol, OSC 8 links, cell size, what the probe heard
             "images": image_protocol(&cfg, &env, Some(probe)).name(),
-            "hyperlinks": hyperlinks_by_env(&env),
+            "hyperlinks": hyperlinks(&env, probe.xtversion.as_deref()),
             "xtversion": probe.xtversion.clone().unwrap_or_default(),
             "da1": probe.da1.clone(),
             "cell_px": probe.cell_px.map(|(w, h)| serde_json::json!([w, h])).unwrap_or(serde_json::Value::Null),
@@ -120,6 +112,10 @@ impl App {
             }
         };
         self.renderer.color = resolved_color;
+        if self.ui.theme.read().unwrap().color_mode != resolved_color {
+            self.ui.theme.write().unwrap().color_mode = resolved_color;
+            mare_shared::style::theme_changed();
+        }
         caps["color_depth"] = serde_json::json!(resolved_color.as_str());
         caps["truecolor"] = serde_json::json!(resolved_color == ColorMode::TrueColor);
         caps["no_color"] = serde_json::json!(resolved_color == ColorMode::NoColor);
@@ -221,38 +217,86 @@ fn read_probe_with(
         }
     }
     let rgb = parse_osc11(&String::from_utf8_lossy(&buf));
-    (rgb, mare_tui::term_input::parse_probe(&buf), strip_replies(&buf))
+    let (typed, tail) = mare_tui::term_input::strip_replies_with_tail(&buf);
+    (rgb, mare_tui::term_input::parse_probe(&buf), typed, tail)
 }
 
 #[cfg(not(unix))]
 pub(in crate::app) fn read_probe() -> ProbeReply {
-    (None, Default::default(), vec![])
+    (None, Default::default(), vec![], vec![])
 }
 
-/// Probe result: background RGB (OSC 11), the capability answers, keys typed meanwhile.
-pub(in crate::app) type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Probe, Vec<u8>);
+/// Probe result: background RGB (OSC 11), the capability answers, keys typed meanwhile, and any
+/// unfinished escape tail to hand off to the live input decoder.
+pub(in crate::app) type ProbeReply = (Option<[u8; 3]>, mare_tui::term_input::Probe, Vec<u8>, Vec<u8>);
 
-/// OSC 8 hyperlinks by environment: only terminals known
-/// to render them; unknown ones get `text (url)` so the URL never disappears.
-pub(in crate::app) fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
-    let lower = |k: &str| var(k).unwrap_or_default().to_ascii_lowercase();
-    let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
-    if var("TMUX").is_some() || term.starts_with("tmux") || term.starts_with("screen") {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Osc8Support {
+    Supported,
+    Unsupported,
+    Unknown,
+}
+
+fn classify_xtversion_osc8(xtversion: &str) -> Osc8Support {
+    let xl = xtversion.trim().to_ascii_lowercase();
+    if xl.is_empty() {
+        return Osc8Support::Unknown;
+    }
+    if ["libvterm", "apple_terminal", "jediterm"].iter().any(|k| xl.contains(k)) {
+        return Osc8Support::Unsupported;
+    }
+    if ["kitty", "ghostty", "wezterm", "iterm2", "warp", "alacritty", "mintty", "foot", "contour", "vscode", "zed"]
+        .iter()
+        .any(|k| xl.contains(k))
+    {
+        return Osc8Support::Supported;
+    }
+    Osc8Support::Unknown
+}
+
+/// OSC 8 hyperlinks: reconcile active `XTVERSION` / `TERM` against `TERM_PROGRAM` and inherited
+/// markers so live identity probes (`Alacritty`, `kitty`, `libvterm`, etc.) and specific active
+/// `TERM` values override stale `TERM_PROGRAM` / `TERMINAL_EMULATOR` / outer markers, while
+/// multiplexers and non-graphics `TERM` disable OSC 8.
+pub(in crate::app) fn hyperlinks(var: &dyn Fn(&str) -> Option<String>, xtversion: Option<&str>) -> bool {
+    if mare_shared::ansi::is_tmux_env(var) || mare_shared::ansi::is_screen_env(var) {
         return false;
+    }
+    let non_empty = |k: &str| var(k).filter(|v| !v.is_empty());
+    let lower = |k: &str| non_empty(k).unwrap_or_default().to_ascii_lowercase();
+    let (prog, term) = (lower("TERM_PROGRAM"), lower("TERM"));
+    if term == "linux" || term == "dumb" {
+        return false;
+    }
+    if let Some(xt) = xtversion {
+        match classify_xtversion_osc8(xt) {
+            Osc8Support::Supported => return true,
+            Osc8Support::Unsupported => return false,
+            Osc8Support::Unknown => {}
+        }
+    }
+    if term.contains("kitty") || term.contains("ghostty") || term == "alacritty" || term.starts_with("alacritty-") {
+        return true;
     }
     if lower("TERMINAL_EMULATOR") == "jetbrains-jediterm" {
         return false;
     }
-    ["kitty", "ghostty", "wezterm", "warpterminal", "iterm.app", "alacritty", "vscode", "zed"].contains(&prog.as_str())
-        || var("KITTY_WINDOW_ID").is_some()
-        || var("WEZTERM_PANE").is_some()
-        || var("GHOSTTY_RESOURCES_DIR").is_some()
-        || var("ITERM_SESSION_ID").is_some()
-        || var("WT_SESSION").is_some()
-        || var("ALACRITTY_WINDOW_ID").is_some()
-        || term.contains("kitty")
-        || term.contains("ghostty")
-        || term.starts_with("alacritty")
+    if !prog.is_empty() {
+        return ["kitty", "ghostty", "wezterm", "warpterminal", "iterm.app", "alacritty", "vscode", "zed"]
+            .contains(&prog.as_str());
+    }
+    non_empty("KITTY_WINDOW_ID").is_some()
+        || non_empty("WEZTERM_PANE").is_some()
+        || non_empty("GHOSTTY_RESOURCES_DIR").is_some()
+        || non_empty("ITERM_SESSION_ID").is_some()
+        || non_empty("WT_SESSION").is_some()
+        || non_empty("ALACRITTY_WINDOW_ID").is_some()
+}
+
+/// OSC 8 hyperlinks by environment alone (delegates to [`hyperlinks`] without probe data).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(in crate::app) fn hyperlinks_by_env(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    hyperlinks(var, None)
 }
 
 /// Image protocol: `images_protocol` wins, else environment then probe.
@@ -269,6 +313,17 @@ pub(in crate::app) fn image_protocol(
         Some(p) => detect(var, p.xtversion.as_deref(), &p.da1),
         None => mare_tui::image::detect_env(var).unwrap_or(Protocol::None),
     }
+}
+
+/// Whether the active terminal is iTerm2 (by environment, XTVERSION probe, or explicit config).
+pub(in crate::app) fn is_iterm2_terminal(
+    config: &serde_json::Value,
+    var: &dyn Fn(&str) -> Option<String>,
+    probe: &mare_tui::term_input::Probe,
+) -> bool {
+    use mare_tui::image::{Protocol, detect};
+    detect(var, probe.xtversion.as_deref(), &probe.da1) == Protocol::Iterm2
+        || image_protocol(config, var, Some(probe)) == Protocol::Iterm2
 }
 
 #[cfg(test)]
@@ -289,11 +344,12 @@ mod tests {
 
         let (reader, mut writer) = UnixStream::pair().unwrap();
         writer.write_all(b"h\x1b]11;rgb:1c1c/1c1c/1c1c\x1b\\i\x1b[12;1R\x1b[?62;22c").unwrap();
-        let (rgb, probe, typed) = read_probe_from_fd(reader.as_raw_fd());
+        let (rgb, probe, typed, tail) = read_probe_from_fd(reader.as_raw_fd());
         assert_eq!(rgb, Some([28, 28, 28]));
         assert_eq!(probe.cursor_row, Some(12));
         assert_eq!(probe.da1, vec![62, 22]);
         assert_eq!(typed, b"hi");
+        assert!(tail.is_empty());
     }
 
     #[cfg(unix)]
@@ -301,7 +357,7 @@ mod tests {
     fn probe_retries_interrupted_select_and_read_preserving_partial_reply() {
         let mut selects = 0;
         let mut reads = 0;
-        let (rgb, probe, typed) = read_probe_with(
+        let (rgb, probe, typed, tail) = read_probe_with(
             |_| {
                 selects += 1;
                 if selects == 2 { Err(std::io::ErrorKind::Interrupted.into()) } else { Ok(true) }
@@ -320,22 +376,54 @@ mod tests {
         assert_eq!(rgb, Some([28, 28, 28]));
         assert_eq!(probe.da1, vec![62, 22]);
         assert_eq!(typed, b"hi");
+        assert!(tail.is_empty());
     }
 
     #[cfg(unix)]
     #[test]
     fn probe_stops_cleanly_on_select_timeout_or_read_eof_and_image_protocol_respects_config() {
-        let (rgb, probe, typed) = read_probe_with(|_| Ok(false), |_| unreachable!("read should not run"));
-        assert_eq!((rgb, probe.da1.len(), typed.len()), (None, 0, 0));
+        let (rgb, probe, typed, tail) = read_probe_with(|_| Ok(false), |_| unreachable!("read should not run"));
+        assert_eq!((rgb, probe.da1.len(), typed.len(), tail.len()), (None, 0, 0, 0));
 
-        let (rgb2, probe2, typed2) = read_probe_with(|_| Ok(true), |_| Ok(0));
-        assert_eq!((rgb2, probe2.da1.len(), typed2.len()), (None, 0, 0));
+        let (rgb2, probe2, typed2, tail2) = read_probe_with(|_| Ok(true), |_| Ok(0));
+        assert_eq!((rgb2, probe2.da1.len(), typed2.len(), tail2.len()), (None, 0, 0, 0));
 
-        let (rgb3, probe3, typed3) =
+        let (rgb3, probe3, typed3, tail3) =
             read_probe_with(|_| Ok(true), |_| Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)));
-        assert_eq!((rgb3, probe3.da1.len(), typed3.len()), (None, 0, 0));
+        assert_eq!((rgb3, probe3.da1.len(), typed3.len(), tail3.len()), (None, 0, 0, 0));
 
         let proto = image_protocol(&serde_json::json!({ "images_protocol": "kitty" }), &|_| None, None);
         assert_eq!(proto, mare_tui::image::Protocol::Kitty);
+    }
+
+    #[test]
+    fn multiplexer_and_hyperlink_detection_handles_empty_and_tmux_screen_markers() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|&&(pk, _)| pk == k).map(|&(_, v)| v.to_string())
+        };
+        assert!(hyperlinks_by_env(&env(&[("TERM_PROGRAM", "ghostty"), ("TMUX", "")])));
+        assert!(!hyperlinks_by_env(&env(&[("TERM_PROGRAM", "ghostty"), ("TMUX_PANE", "%0")])));
+        assert!(!hyperlinks_by_env(&env(&[
+            ("TERM_PROGRAM", "ghostty"),
+            ("STY", "123.pts-0"),
+            ("TERM", "xterm-256color"),
+        ])));
+        assert!(!hyperlinks_by_env(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("KITTY_WINDOW_ID", "1")])));
+        assert!(hyperlinks_by_env(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-kitty")])));
+        assert!(hyperlinks_by_env(&env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-ghostty")])));
+        assert!(!hyperlinks_by_env(&env(&[("TERM_PROGRAM", "kitty"), ("TERM", "linux")])));
+        assert!(hyperlinks(
+            &env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")]),
+            Some("kitty(0.35.0)")
+        ));
+        assert!(hyperlinks(
+            &env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")]),
+            Some("Alacritty 0.13.2")
+        ));
+        assert!(hyperlinks(
+            &env(&[("TERMINAL_EMULATOR", "jetbrains-jediterm"), ("TERM", "xterm-256color")]),
+            Some("kitty(0.35.0)")
+        ));
+        assert!(!hyperlinks(&env(&[("KITTY_WINDOW_ID", "1")]), Some("libvterm 0.3.3")));
     }
 }

@@ -310,7 +310,7 @@ async fn the_resume_picker_nests_forks_filters_names_and_renames() {
                  SEEN[#SEEN + 1] = table.concat(labels, "\n")
                  if #SEEN == 1 then
                    PREVIEW = o.on_highlight(3, 1)
-                   return 3, 1, "ctrl+n", ""         -- named only
+                   return 3, 1, "ctrl+f", ""         -- named only
                  elseif #SEEN == 2 then
                    return 2, 1, "ctrl+r", ""         -- rename the parent
                  end

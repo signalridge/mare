@@ -105,6 +105,7 @@ return function(D)
 					ui.notify("No background jobs")
 					return
 				end
+				---@type mare.SelectItem[]
 				local items = {}
 				for i, j in ipairs(list) do
 					items[i] = {
@@ -121,6 +122,7 @@ return function(D)
 					return
 				end
 				local j = list[i]
+				---@type mare.SelectItem[]
 				local actions = { "View output" }
 				if j.status == "running" then
 					actions[#actions + 1] = "Stop"

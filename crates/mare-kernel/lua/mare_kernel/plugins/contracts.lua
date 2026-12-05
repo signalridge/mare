@@ -30,6 +30,9 @@ function ContractsService:constructor(ctx, config)
 		allows_session_path = function(caller)
 			return contracts.allows_session_path(resolve_caller_id(caller))
 		end,
+		is_remote_admin = function(caller)
+			return contracts.is_remote_admin(resolve_caller_id(caller))
+		end,
 		validate = contracts.validate,
 	}
 end

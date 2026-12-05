@@ -734,7 +734,7 @@ impl Prepared {
     }
 
     pub fn classify(&self, output: &str) -> Option<Denial> {
-        let host = self.proxy.as_ref().and_then(|p| p.denied().into_iter().next()).map(|(h, _)| h);
+        let host = self.proxy.as_ref().and_then(|p| p.first_denied()).map(|(h, _)| h);
         classify(&self.policy, &self.cwd, output, host, self.backend)
     }
 }
@@ -881,7 +881,8 @@ mod snapshot_tests {
                 }
                 <platform::Process as ProcessBackend>::isolate(&mut cmd);
                 let mut child = platform::spawn(&mut cmd).unwrap();
-                let result = crate::proc::attach_monitor(Some(monitor), &mut child);
+                let tree_id = child.id().map(crate::trees::identity_for_registered_pid);
+                let result = crate::proc::attach_monitor(Some(monitor), &mut child, tree_id.as_ref());
                 if fault == 3 {
                     let monitor = result.expect("old-kernel /proc fallback must work").expect("monitored call");
                     crate::platform::signal_tree(child.id(), crate::platform::Signal::Kill);
@@ -932,7 +933,13 @@ mod snapshot_tests {
         }
         <platform::Process as ProcessBackend>::isolate(&mut cmd);
         let mut child = platform::spawn(&mut cmd).unwrap();
-        assert!(crate::proc::attach_monitor(Some(monitor), &mut child).is_err());
+        let pid = child.id().expect("spawned monitored child pid");
+        let tree_id = Some(crate::trees::identity_for_registered_pid(pid));
+        assert!(crate::proc::attach_monitor(Some(monitor), &mut child, tree_id.as_ref()).is_err());
+        assert!(
+            !crate::trees::live_snapshot().contains(&pid),
+            "failed attach_monitor without outer Tree must unregister LIVE entry for pid {pid}"
+        );
         assert!(child.try_wait().unwrap().is_some(), "failed child must be reaped");
         drop(prepared);
         assert!(dir.path().join(".mare").is_dir(), "unknown monitor state must retain the target");

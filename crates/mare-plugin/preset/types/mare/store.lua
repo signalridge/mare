@@ -24,7 +24,6 @@ function mare.crash.finish(fingerprint) end
 ---@return string? quarantined_backup path when a corrupt state file was quarantined and reset
 function mare.crash.release(fingerprint) end
 
----@async
 ---@class mare.store
 mare.store = {}
 ---@type string
@@ -41,12 +40,15 @@ mare.store.format_version = 0
 ---@field flush fun(self: mare.SessionFile): boolean
 ---@field flush_async async fun(self: mare.SessionFile): boolean
 ---@field close fun(self: mare.SessionFile)
+---@field close_async async fun(self: mare.SessionFile)
 ---@field discard fun(self: mare.SessionFile) release the journal without writing a checkpoint (prepared target rollback)
+---@field discard_async async fun(self: mare.SessionFile) release the journal asynchronously without writing a checkpoint
 ---@field path fun(self: mare.SessionFile): string
 ---@field matches_path fun(self: mare.SessionFile, path: string): boolean false proves a missing/different file or lock identity; other IO failures and poisoned writers raise
 ---@field checkpoint async fun(self: mare.SessionFile): boolean
 ---@field stats fun(self: mare.SessionFile): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}
 ---@field install_staged_attachments fun(self: mare.SessionFile, stage: mare.AttachmentStage) install only into a newly created session's exclusive directory
+---@field install_staged_attachments_async async fun(self: mare.SessionFile, stage: mare.AttachmentStage) non-blocking counterpart to `install_staged_attachments`
 
 ---@class mare.SnapshotRevision
 --- Opaque in-memory file identity, stamp and journal generation. Cannot be serialized or
@@ -78,12 +80,18 @@ mare.store.format_version = 0
 --- { ack = tool_call_id })` (also supported by `append_batch`) requires a matching entry with
 --- `type = "tool_state"`, `state = "started"`, and `tool_call_id = tool_call_id`; it implies `sync`.
 --- The host admits that call into `mare.exec.run` once after the write and fsync succeed.
----@param path string
 --- `defer_activation = true` opens an ordinary journal without activating it, even when it is the first.
 --- `create_new = true` refuses an existing path and creates atomically.
+---@param path string
 ---@param opts? {existing?: boolean, create_new?: boolean, auxiliary?: boolean, defer_activation?: boolean}
 ---@return mare.SessionFile
 function mare.store.open(path, opts) end
+--- Non-blocking counterpart to `mare.store.open(path, opts)` for yieldable coroutines.
+---@async
+---@param path string
+---@param opts? {existing?: boolean, create_new?: boolean, auxiliary?: boolean, defer_activation?: boolean}
+---@return mare.SessionFile
+function mare.store.open_async(path, opts) end
 --- Read a path-bound snapshot (optionally lenient), retaining the identity of the observed
 --- source rather than reopening it after selection. Refused inside a tool call.
 ---@async
@@ -130,6 +138,11 @@ function mare.store.snapshot_matches(file, revision) end
 ---@param path string unpublished session path (the attachment directory is derived by the host)
 ---@return mare.AttachmentStage
 function mare.store.reserve_staging_attachments(path) end
+--- Non-blocking counterpart to `mare.store.reserve_staging_attachments(path)` for yieldable coroutines.
+---@async
+---@param path string unpublished session path (the attachment directory is derived by the host)
+---@return mare.AttachmentStage
+function mare.store.reserve_staging_attachments_async(path) end
 
 --- Read a session attachment constrained to `<session>.attachments/` without following
 --- directory or file symlinks, bounded by `max_bytes` and verified against its SHA-256 name.
@@ -156,6 +169,11 @@ function mare.store.read(path, opts) end
 ---@return {path: string, header?: table, mtime: number, size: integer}[]
 ---@return string[] unsupported_paths
 function mare.store.list(dir) end
+--- Stat-only validation stamp covering the open session index and listed directories.
+---@async
+---@param dirs string[]
+---@return string?
+function mare.store.list_stamp(dirs) end
 --- Every file of a session: the session file, its lock file, attachments,
 --- snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent).
 ---@param path string
@@ -171,6 +189,19 @@ function mare.store.delete(path) end
 ---@param cwd string
 ---@return string
 function mare.store.dir(cwd) end
+--- Canonical plain `.jsonl` path for a plain or `.jsonl.gz` session path.
+---@param path string
+---@return string
+function mare.store.plain_path(path) end
+--- Resolve an existing session file on disk, preferring `.jsonl` over `.jsonl.gz`.
+---@param path string
+---@return string?
+function mare.store.resolve_path(path) end
+--- Read and strictly validate only the session header (first complete line) without loading body records.
+---@async
+---@param path string
+---@return table header
+function mare.store.read_header(path) end
 --- Reverse read back to the latest compaction (and the message it keeps from). Strict and
 --- read-only like `read`.
 ---@async
@@ -189,7 +220,7 @@ function mare.store.read_tail(path, n) end
 function mare.store.search(path, query) end
 --- A row of the session index (`<sessions dir>/index.sqlite`): metadata derived
 --- from the session file, which stays the only source of truth (the index can be rebuilt).
----@class mare.store.IndexRow
+---@class (exact) mare.store.IndexRow
 ---@field session_id string
 ---@field path string
 ---@field kind "main"|"fork"|"agent"
@@ -228,10 +259,10 @@ function mare.store.index_append(entry) end
 --- `scope`: "all" (default), "cwd" (`cwd`, default `mare.cwd`), "project" (the same
 --- `project_root`); `archived`: false (default), true, "any"; `kind`: "session" (default: main
 --- sessions and forks), "main", "fork", "agent", "any"; `nonempty`: only sessions with messages;
---- `session_id`, `session_id_prefix`, `parent_session_id`: exact filters; `limit`, `offset`: one page. Returns the page and
+--- `session_id`, `session_id_prefix`, `path`, `parent_session_id`: exact filters; `limit`, `offset`: one page. Returns the page and
 --- how many rows match in all.
 ---@async
----@param opts? {scope?: "all"|"cwd"|"project", cwd?: string, archived?: boolean|"any", kind?: "session"|"main"|"fork"|"agent"|"any", nonempty?: boolean, session_id?: string, session_id_prefix?: string, parent_session_id?: string, limit?: integer, offset?: integer}
+---@param opts? {scope?: "all"|"cwd"|"project", cwd?: string, archived?: boolean|"any", kind?: "session"|"main"|"fork"|"agent"|"any", nonempty?: boolean, session_id?: string, session_id_prefix?: string, path?: string, parent_session_id?: string, limit?: integer, offset?: integer}
 ---@return mare.store.IndexRow[] rows
 ---@return integer total
 ---@return string[] unsupported_paths
@@ -250,10 +281,20 @@ function mare.store.index_reconcile() end
 ---@async
 ---@return integer count
 function mare.store.index_rebuild() end
+--- Losslessly compress cold inactive session `.jsonl` logs under `mare.store.root` into
+--- `.jsonl.gz` (never deletes data; throttled via `compression.lock`).
+---@async
+---@param opts? {min_age_days?: integer}
+---@return {scanned: integer, compressed: integer, skipped_not_cold: integer, skipped_busy: integer, skipped_changed: integer, skipped_already_compressed: integer, skipped_invalid: integer, failed: integer, skipped_throttled: boolean}
+function mare.store.compress_cold(opts) end
 --- Why the index had to be rebuilt in this process (a damaged file or a schema version
 --- change), once; nil when it wasn't or the reason was handed out.
 ---@return string? reason
 function mare.store.index_notice() end
+--- Non-blocking counterpart to `mare.store.index_notice()` for yieldable coroutines.
+---@async
+---@return string? reason
+function mare.store.index_notice_async() end
 ---@async
 ---@param path string
 ---@param query string
@@ -266,7 +307,7 @@ function mare.store.file_contains(path, query) end
 ---@type table<string, any>
 mare.g = {}
 
----@class mare.store.SessionFilters
+---@class (exact) mare.store.SessionFilters
 ---@field exclude_session_id? string
 ---@field exclude_session_ids? string[]
 ---@field archived? boolean
@@ -277,7 +318,7 @@ mare.g = {}
 ---@field include_root_sessions? boolean
 ---@field availability? ("live"|"persisted")[]
 
----@class mare.store.EventFilters
+---@class (exact) mare.store.EventFilters
 ---@field seq_from? integer
 ---@field seq_to? integer
 ---@field from_ms? integer epoch ms
@@ -285,17 +326,17 @@ mare.g = {}
 ---@field event_types? string[]
 ---@field surfaces? ("current"|"shadowed"|"log_only")[]
 
----@class mare.store.LiveSessionInput
+---@class (exact) mare.store.LiveSessionInput
 ---@field path string
 ---@field entries table[]
 ---@field session_epoch string
 ---@field step_boundary? integer
 
----@class mare.store.QueryExecOpts
+---@class (exact) mare.store.QueryExecOpts
 ---@field cancel? mare.Token
 ---@field live_sessions? mare.store.LiveSessionInput[]
 
----@class mare.store.SearchHit
+---@class (exact) mare.store.SearchHit
 ---@field session_id string
 ---@field title string
 ---@field event_id string
@@ -310,7 +351,7 @@ mare.g = {}
 ---@field availability "live"|"persisted"
 ---@field rank {match_count: integer, document_length: integer}
 
----@class mare.store.SearchPage
+---@class (exact) mare.store.SearchPage
 ---@field data mare.store.SearchHit[]
 ---@field next_cursor? string
 ---@field corpus_revision string
@@ -321,13 +362,13 @@ mare.g = {}
 ---@return table[]
 function mare.store.project_items(entries) end
 
----@class mare.store.EventNeighbor
+---@class (exact) mare.store.EventNeighbor
 ---@field event_id string
 ---@field seq integer
 ---@field type string
 ---@field summary string
 
----@class mare.store.ReadEventResult
+---@class (exact) mare.store.ReadEventResult
 ---@field session_id string
 ---@field corpus_revision string
 ---@field seq integer
@@ -339,16 +380,16 @@ function mare.store.project_items(entries) end
 ---@field truncated? boolean
 ---@field neighbors mare.store.EventNeighbor[]
 
----@class mare.SessionLineageHeader
+---@class (exact) mare.SessionLineageHeader
 ---@field session_id string
 ---@field created_at_ms? integer epoch ms
 ---@field title_available boolean false for the native header-only projection
 
----@class mare.SessionLineageNode
+---@class (exact) mare.SessionLineageNode
 ---@field session mare.SessionLineageHeader
 ---@field descendants mare.SessionLineageNode[]
 
----@class mare.store.TraceSessionResult
+---@class (exact) mare.store.TraceSessionResult
 ---@field target mare.SessionLineageHeader
 ---@field ancestors mare.SessionLineageHeader[]
 ---@field descendants mare.SessionLineageNode[]
@@ -359,7 +400,7 @@ function mare.store.project_items(entries) end
 ---@field incomplete boolean
 ---@field scope string
 
----@class mare.store.TraceEventResult
+---@class (exact) mare.store.TraceEventResult
 ---@field session_id string
 ---@field event_id string
 ---@field seq integer

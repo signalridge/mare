@@ -32,16 +32,22 @@ pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
 pub use dispatch::policy::PolicyOptions;
 pub use dispatch::remote::RemoteChannel;
-pub use dispatch::runtime_fields::{ProjectedEventArgs, answer_to_lua, project_event_args, restore_event_result};
+pub use dispatch::runtime_fields::{
+    EventCodec, ProjectedEventArgs, ProjectedTokens, answer_to_lua, copy_table_with_overrides, extract_cancel_arg,
+    is_task_token, project_event_args, project_event_args_on, project_event_args_with, restore_declared_token_fields,
+    restore_event_result, strip_declared_token_fields,
+};
 pub use dispatch::service_rpc::{
-    CallbackChannel, CallerAccess, CallerAuthorizer, CallerPathAuthorizer, ErrorValue, ProviderReloadGuard,
-    SERVICE_SCHEMA_MAX_BYTES, ServiceCallError, allow_provider_reload, current_export_caller, internal_error,
-    is_direct_host_export_call, mark_host_service_call_committed, mark_service_call_committed, release_disposer,
+    CallbackChannel, CallerAccess, CallerAuthorizer, CallerPathAuthorizer, ErrorValue, PendingRegistration,
+    ProviderReloadGuard, SERVICE_SCHEMA_MAX_BYTES, ServiceCallError, allow_provider_reload, current_export_caller,
+    internal_error, is_direct_host_export_call, mark_host_service_call_committed, mark_service_call_committed,
+    next_registration_id, release_disposer,
 };
 pub use dispatch::tap::{
     CursorRecord, EVENT_MAX_BYTES, EventCursor, EventLog, EventLogLimits, HeadlessCursor, HeadlessEvent,
     HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableFilter, SESSION_LOG_CAPACITY,
-    SESSION_LOG_MAX_BYTES, SubscribeCursorOutcome, TAP_BLOCK_LIMIT, TapEvent, strip_event_envelope,
+    SESSION_LOG_MAX_BYTES, SubscribeCursorOutcome, TAP_BLOCK_LIMIT, TapEvent, TapWireEvent, WireCursorRecord,
+    strip_event_envelope,
 };
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
 pub use lua_env::cordis_host::test_ctx;
@@ -92,8 +98,8 @@ struct ServiceEntry {
     implemented: std::collections::BTreeSet<String>,
 }
 
-/// A held disposer; `None` once released.
-type Registration = std::rc::Rc<tokio::sync::Mutex<Option<Function>>>;
+/// A held registration slot managed by the unified kernel release state machine.
+type Registration = std::rc::Rc<std::cell::RefCell<dispatch::service_rpc::RegistrationSlot>>;
 
 struct CtxState {
     plugin: String,
@@ -142,6 +148,8 @@ struct State {
     /// (plugin, what failed) with a problem line: every handler error is notified (
     /// part five); the line keeps the latest one
     handler_errors: std::collections::HashSet<(String, String)>,
+    /// Active registrations for ownerless/local Lua callers using the same release state machine.
+    local_registrations: std::collections::BTreeMap<String, Registration>,
     /// JSON callers' registrations whose disposer failed when their owner was disposed:
     /// retried on the next disposal and at shutdown until released
     pending_releases: Vec<(String, Registration)>,
@@ -149,8 +157,39 @@ struct State {
     callback_channels: HashMap<u64, std::rc::Rc<dyn crate::dispatch::service_rpc::CallbackChannel>>,
     /// connection-level access rules registered for a JSON caller's ctx, set by its frontend
     caller_access: HashMap<u64, crate::dispatch::service_rpc::CallerAccess>,
+    /// connection-level remote-admin flag authorizers registered for a JSON caller's ctx
+    caller_remote_admin: HashMap<u64, crate::dispatch::service_rpc::CallerPathAuthorizer>,
     /// the lifetime of each registration whose callbacks cross the wire: cancelled on release
     callback_lifetimes: HashMap<String, tokio_util::sync::CancellationToken>,
+    /// contract-selected event projection/restoration codecs registered by domain adapters
+    event_codecs: HashMap<String, Arc<dyn dispatch::runtime_fields::EventCodec>>,
+}
+
+#[derive(Default)]
+struct ActiveSeq {
+    next: AtomicU64,
+    active: AtomicU64,
+}
+
+impl ActiveSeq {
+    fn begin(&self) -> u64 {
+        let seq = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.active.store(seq, std::sync::atomic::Ordering::SeqCst);
+        seq
+    }
+
+    fn end(&self, seq: u64) {
+        let _ = self.active.compare_exchange(
+            seq,
+            0,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    fn active(&self) -> u64 {
+        self.active.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 pub struct KernelInner {
@@ -168,11 +207,17 @@ pub struct KernelInner {
     /// number of reloads in progress: tool calls wait until it drops to 0
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
+    options_write_gate: Arc<tokio::sync::Mutex<()>>,
+    options_batch: ActiveSeq,
+    config_txn: ActiveSeq,
     reload_generation: AtomicU64,
     policy_epoch: AtomicU64,
     measure_apply: std::sync::atomic::AtomicBool,
     reload_incomplete: Mutex<std::collections::BTreeSet<String>>,
     disposals: Mutex<HashMap<u64, tokio::sync::watch::Receiver<Option<Vec<tokio_util::sync::CancellationToken>>>>>,
+    /// Monotonic counter incremented whenever live Cordis service providers change.
+    services_changed: tokio::sync::watch::Sender<u64>,
+    service_wakes: Mutex<Vec<std::sync::Weak<tokio::sync::Notify>>>,
 }
 
 #[derive(Clone)]
@@ -197,11 +242,16 @@ impl Kernel {
             baselines: Mutex::new(Default::default()),
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
+            options_write_gate: Arc::new(tokio::sync::Mutex::new(())),
+            options_batch: ActiveSeq::default(),
+            config_txn: ActiveSeq::default(),
             reload_generation: AtomicU64::new(0),
             policy_epoch: AtomicU64::new(0),
             measure_apply: std::sync::atomic::AtomicBool::new(mare_shared::profile::startup_profile_enabled()),
             reload_incomplete: Mutex::new(std::collections::BTreeSet::new()),
             disposals: Mutex::new(HashMap::new()),
+            services_changed: tokio::sync::watch::channel(0u64).0,
+            service_wakes: Mutex::new(Vec::new()),
         }));
         mare_shared::exec_ctx::init(k.lua());
         k.lua().set_app_data(k.weak());
@@ -218,8 +268,11 @@ impl Kernel {
         let lua = self.lua().clone();
         let log = EventLog::new();
         log.set_wire_projector_slot(mare_shared::wire_projection::hook_slot(&lua));
-        let contracts = self.st().contracts.clone();
-        let mut state = State { next_id: 1, contracts, ..Default::default() };
+        let (contracts, event_codecs) = {
+            let st = self.st();
+            (st.contracts.clone(), st.event_codecs.clone())
+        };
+        let mut state = State { next_id: 1, contracts, event_codecs, ..Default::default() };
         Self::rebuild_event_catalog_locked(&mut state);
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {
@@ -233,11 +286,16 @@ impl Kernel {
             baselines: Mutex::new(Default::default()),
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
+            options_write_gate: Arc::new(tokio::sync::Mutex::new(())),
+            options_batch: ActiveSeq::default(),
+            config_txn: ActiveSeq::default(),
             reload_generation: AtomicU64::new(0),
             policy_epoch: AtomicU64::new(0),
             measure_apply: std::sync::atomic::AtomicBool::new(false),
             reload_incomplete: Mutex::new(std::collections::BTreeSet::new()),
             disposals: Mutex::new(HashMap::new()),
+            services_changed: tokio::sync::watch::channel(0u64).0,
+            service_wakes: Mutex::new(Vec::new()),
         }));
         Ok(k)
     }
@@ -245,6 +303,45 @@ impl Kernel {
     /// Process-unique identifier for this [`Kernel`] instance.
     pub fn id(&self) -> u64 {
         self.0.id
+    }
+
+    /// Monotonic revision incremented whenever Cordis service registrations change.
+    pub fn service_revision(&self) -> u64 {
+        *self.0.services_changed.borrow()
+    }
+
+    /// Subscribe to notifications whenever Cordis service registrations change.
+    pub fn subscribe_services_changed(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.0.services_changed.subscribe()
+    }
+
+    /// Register a weak wake notifier triggered whenever live Cordis service registrations change.
+    pub fn add_service_wake(&self, wake: std::sync::Weak<tokio::sync::Notify>) {
+        let mut wakes = self.0.service_wakes.lock().unwrap_or_else(|e| e.into_inner());
+        wakes.retain(|w| w.strong_count() > 0);
+        if !wakes.iter().any(|w| w.as_ptr() == wake.as_ptr()) {
+            wakes.push(wake);
+        }
+    }
+
+    pub(crate) fn notify_services_changed(&self) {
+        self.0.services_changed.send_modify(|rev| *rev += 1);
+        let live: Vec<Arc<tokio::sync::Notify>> = {
+            let mut wakes = self.0.service_wakes.lock().unwrap_or_else(|e| e.into_inner());
+            let mut live = Vec::with_capacity(wakes.len());
+            wakes.retain(|w| {
+                if let Some(arc) = w.upgrade() {
+                    live.push(arc);
+                    true
+                } else {
+                    false
+                }
+            });
+            live
+        };
+        for w in live {
+            w.notify_one();
+        }
     }
 
     pub(crate) fn resource_scope(&self) -> u64 {
@@ -280,6 +377,34 @@ impl Kernel {
 
     pub fn shared_config(&self) -> Arc<Mutex<serde_json::Value>> {
         self.0.config.clone()
+    }
+
+    pub fn options_write_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.0.options_write_gate)
+    }
+
+    pub fn begin_options_batch(&self) -> u64 {
+        self.0.options_batch.begin()
+    }
+
+    pub fn end_options_batch(&self, seq: u64) {
+        self.0.options_batch.end(seq);
+    }
+
+    pub fn active_options_batch(&self) -> u64 {
+        self.0.options_batch.active()
+    }
+
+    pub fn begin_config_txn(&self) -> u64 {
+        self.0.config_txn.begin()
+    }
+
+    pub fn end_config_txn(&self, seq: u64) {
+        self.0.config_txn.end(seq);
+    }
+
+    pub fn active_config_txn(&self) -> u64 {
+        self.0.config_txn.active()
     }
 
     pub(crate) fn measure_apply_enabled(&self) -> bool {

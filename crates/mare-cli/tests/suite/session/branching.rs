@@ -504,7 +504,7 @@ async fn fork_rejects_a_completion_marker_owned_by_another_session() {
     .await;
 }
 
-// Codex session/handlers.rs:522 and session/tests.rs:3793: reconstruction must
+// Session history reconstruction must
 // affect the next request, including after multiple compactions and a restart.
 #[tokio::test]
 async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and_reload() {
@@ -981,6 +981,77 @@ async fn cancelled_tool_call_persists_fork_synthesizes_orphans_tree_does_not_and
             dunce::canonicalize(&env.cwd).unwrap(),
             "resume_cwd=current must keep shell in launch cwd"
         );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tree_selecting_first_user_message_jumps_to_root() {
+    local(async {
+        let env = TestEnv::new().await;
+        env.write_session(
+            "2026-01-01T00-00-00_first-user.jsonl",
+            &[msg("u1", None, "user", "first prompt"), msg("a1", Some("u1"), "assistant", "first answer")],
+        );
+        let h = env.host().resume().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let (path_len, msg_count, editor): (i64, i64, String) = eval(
+            &h,
+            r#"
+            EDITOR = ""
+            mare.ui.set_editor = function(text) EDITOR = text end
+            mare.ui.select = function(o)
+                if o.title:find("Session tree", 1, true) then
+                    for i, item in ipairs(o.items) do
+                        if item.label:find("first prompt", 1, true) then return i end
+                    end
+                end
+                return 1
+            end
+            CM:run("/tree")
+            return #S:path_to(), #A:list_messages().data, EDITOR
+            "#,
+        )
+        .await;
+        assert_eq!(path_len, 0, "selecting first user message from a1 must move leaf to nil (root)");
+        assert_eq!(msg_count, 0, "moving leaf to nil must clear active context");
+        assert_eq!(editor, "first prompt", "first user message text must populate the editor");
+        h.shutdown().await;
+        drop(env);
+
+        // Also verify selecting the first user message when it is itself the current leaf
+        // (previously `target = user and e.parent_entry_id or e.entry_id` fell back to `u1 == S.leaf`
+        // and wrongly showed "Already here").
+        let env = TestEnv::new().await;
+        env.write_session("2026-01-01T00-00-00_only-first-user.jsonl", &[msg("u1", None, "user", "solo prompt")]);
+        let h = env.host().resume().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let (path_len, msg_count, editor): (i64, i64, String) = eval(
+            &h,
+            r#"
+            EDITOR = ""
+            mare.ui.set_editor = function(text) EDITOR = text end
+            mare.ui.select = function(o)
+                if o.title:find("Session tree", 1, true) then
+                    for i, item in ipairs(o.items) do
+                        if item.label:find("solo prompt", 1, true) then return i end
+                    end
+                end
+                return 1
+            end
+            CM:run("/tree")
+            return #S:path_to(), #A:list_messages().data, EDITOR
+            "#,
+        )
+        .await;
+        assert_eq!(path_len, 0, "selecting first user message from self must move leaf to nil (root)");
+        assert_eq!(msg_count, 0, "moving leaf to nil from self must clear active context");
+        assert_eq!(editor, "solo prompt", "solo user message text must populate the editor");
         h.shutdown().await;
     })
     .await

@@ -94,7 +94,7 @@ function M:classify(err, cancelled) end
 --- Clear a scoped effort override (`save = false` hides it for this session only).
 ---@param scope string
 ---@param model? (mare.Model|string)
----@param opts? {checked?: boolean, save?: boolean, [string]: any}
+---@param opts? {checked?: boolean, correlation_id?: string, save?: boolean, source?: string, [string]: any}
 ---@return table
 function M:clear_scope(scope, model, opts) end
 
@@ -142,7 +142,7 @@ function M:current() end
 function M:cycle_param(name, dir) end
 
 --- Register model parameter definitions and wire mappings owned by the calling plugin.
----@param rule mare.ParamRule|{when?: (fun(model: mare.Model): boolean), where?: string}
+---@param rule mare.LlmParamRule
 ---@param layer? "provider"|"user"
 ---@return table
 function M:define_params(rule, layer) end
@@ -380,7 +380,7 @@ function M:refresh_credential(provider, key, refresh_fn, opts) end
 function M:refresh_models(name, opts) end
 
 --- Register an LLM provider (`provider`, `default_model?`, `models?`, `replace?`) and optional remote `stream` callback; released on disposer/release or disconnect.
----@param opts {default_model?: string, models?: ({cache_retention?: "none"|"short"|"long", context_window?: number, context_window_measured?: boolean, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: string, effort_map?: table<string, any>, efforts?: string[], hidden?: boolean, input?: string[], max_output?: number, max_output_default?: boolean, model_id: string, name?: string, params?: table<string, any>, protocol?: string, reasoning?: boolean, route?: string, tool_update?: "addition_only"|false, truncation?: table<string, any>, unavailable?: string|boolean})[], provider: string, replace?: boolean, aliases?: table, api_key?: (string|table), api_key_env?: string, auth_keys?: string[], auth_mode?: (fun(): (string|nil)|string), base_url?: string, cache_retention?: string, catalog?: (fun(for_fetch?: boolean): table), catalog_scope?: (fun(): string), catalog_target?: (fun(): table), compact?: (fun(req: table): table|nil, string|nil), connect_timeout_ms?: number, default_context?: integer, default_max_output?: integer, default_reasoning?: boolean, dialect?: string, drop_fields?: string[], endpoint?: (fun(req: mare.LlmRequest): table), errors?: table, headers?: table, hosted_tools?: table, is_configured?: (fun(): boolean), key_prefixes?: string[], label?: string, list_models?: (fun(): table[]), login?: ({ methods: ("oauth"|"device"|"api_key")[], run: fun(lio?: table) }|fun(lio?: table)), login_hint?: string, login_io_fn?: (fun(lio?: table)), login_label?: string, model_defaults?: table, model_routes?: table<string, string>, models_dev?: (string|boolean), models_dev_routes?: boolean, no_key?: boolean, oauth_key?: string, oauth_label?: string, on_unauthorized?: (fun(err: table, info?: table): boolean|nil), prepare?: fun(model: mare.Model, opts: table), proxy?: string, query_params?: table, retries?: number, revoke?: fun(), route?: string, routes?: table<string, boolean>, stream?: (fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message), stream_idle_timeout_ms?: number, tool_id_policy?: table, tool_update?: ("addition_only"|false), transport?: string, unavailable_for?: (fun(model: mare.Model): string|nil), warm_url?: (fun(): string), wire?: string, wire_api?: string}
+---@param opts {default_model?: string, models?: (({cache_retention?: "none"|"short"|"long", context_window?: number, context_window_measured?: boolean, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: string, effort_map?: table<string, any>, efforts?: string[], hidden?: boolean, input?: string[], max_output?: number, max_output_default?: boolean, max_request_body_bytes?: integer, model_id: string, name?: string, params?: table<string, any>, protocol?: string, reasoning?: boolean, route?: string, tool_update?: "addition_only"|false, truncation?: table<string, any>, unavailable?: string|boolean, [string]: any})[]), provider: string, replace?: boolean, aliases?: table, api_key?: (string|table), api_key_env?: string, auth_keys?: string[], auth_mode?: (fun(): (string|nil)|string), base_url?: string, cache_retention?: string, catalog?: (fun(for_fetch?: boolean): table), catalog_scope?: (fun(): string), catalog_target?: (fun(): table), compact?: (fun(req: table): table|nil, string|nil), connect_timeout_ms?: number, default_context?: integer, default_max_output?: integer, default_reasoning?: boolean, dialect?: string, drop_fields?: string[], endpoint?: (fun(req: mare.LlmRequest): table), errors?: table, headers?: table, hosted_tools?: table, is_configured?: (fun(): boolean), key_prefixes?: string[], label?: string, list_models?: (fun(): table[]), login?: ({ methods: ("oauth"|"device"|"api_key")[], run: fun(lio?: table) }|fun(lio?: table)), login_hint?: string, login_io_fn?: (fun(lio?: table)), login_label?: string, max_request_body_bytes?: integer, model_defaults?: table, model_routes?: table<string, string>, models_dev?: (string|boolean), models_dev_routes?: boolean, no_key?: boolean, oauth_key?: string, oauth_label?: string, on_unauthorized?: (fun(err: table, info?: table): boolean|nil), prepare?: fun(model: mare.Model, opts: table), proxy?: string, query_params?: table, retries?: number, revoke?: fun(), route?: string, routes?: table<string, boolean>, stream?: (fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message), stream_idle_timeout_ms?: number, tool_id_policy?: table, tool_update?: ("addition_only"|false), transport?: string, unavailable_for?: (fun(model: mare.Model): string|nil), warm_url?: (fun(): string), wire?: string, wire_api?: string}
 ---@return fun() dispose releases this registration
 function M:register_provider(opts) end
 
@@ -396,21 +396,23 @@ function M:register_providers(entries) end
 ---@return table
 function M:register_wire(spec_or_name, spec) end
 
---- Persist a parameter value for model `ref` in `state.json` `model_params`.
+--- Persist a parameter value for model `ref` in `state.json` `model_params` and in-memory remembered state.
 ---@param ref string
 ---@param name string
 ---@param value? any
+---@param opts? {memory_only?: boolean, strict?: boolean}
 ---@return table
-function M:remember_param(ref, name, value) end
+function M:remember_param(ref, name, value, opts) end
 
 --- Run every registered readiness step's `ready` hook in order; returns the first non-allow vote or nil.
 ---@param args mare.ReadinessArgs
 ---@return table<string, any>|nil
 function M:request_ready(args) end
 
---- Fallback to the default effort when a session effort cannot be restored.
+--- Fallback to the default effort when a session effort cannot be restored (optionally scoped to a specific model while keeping scoped effort overrides).
+---@param opts? {keep_scopes?: boolean, model?: string}
 ---@return string|table|nil
-function M:reset_session_effort() end
+function M:reset_session_effort(opts) end
 
 --- Fallback to the default model when a session model cannot be restored.
 ---@return mare.Model|nil
@@ -423,12 +425,12 @@ function M:resolve(ref) end
 
 --- Resolve every parameter's effective value, source layer, and notes for `model`.
 ---@param model? mare.Model
----@param opts? {only?: table<string, boolean>, request?: table<string, any>, [string]: any}
+---@param opts? {ignore_scope?: boolean, only?: table<string, boolean>, remembered_only?: boolean, request?: table<string, any>, [string]: any}
 ---@return {params: table<string, any>, sources: table<string, {layer: string, where?: string}>, wanted: table<string, any>, notes: table[], error?: string, route?: string}
 function M:resolve_params(model, opts) end
 
 --- Restore session model and/or effort from history without budget admission or persisting defaults; emits checked change events to preserve the poison barrier.
----@param opts? {effort?: string, model?: string}
+---@param opts? {effort?: string, model?: string, target_model?: string}
 ---@return table
 function M:restore_selection(opts) end
 
@@ -449,26 +451,26 @@ function M:scoped_effort(scope, model) end
 
 --- Set or clear the active effort scope name.
 ---@param scope? string|nil
----@param opts? {checked?: boolean, [string]: any}
+---@param opts? {checked?: boolean, correlation_id?: string, source?: string, [string]: any}
 ---@return table
 function M:set_active_scope(scope, opts) end
 
 --- Set the reasoning effort of the current model. target session|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well.
 ---@param effort string
----@param opts? {also_global?: boolean, save?: boolean, scope_name?: string, target?: "session"|"global"}
+---@param opts? {also_global?: boolean, correlation_id?: string, save?: boolean, scope_name?: string, source?: string, target?: "session"|"global"}
 ---@return table
 function M:set_effort(effort, opts) end
 
 --- Select a model after admitting its context budget; target session keeps the default, global (the default) also saves it. A compaction error keeps the old selection.
 ---@param ref string
----@param opts? {save?: boolean, target?: "session"|"global", source_unknown?: boolean}
+---@param opts? {correlation_id?: string, save?: boolean, source?: string, target?: "session"|"global", source_unknown?: boolean}
 ---@return {available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: "apply_patch"|"replace", efforts: string[], images: boolean, max_output?: integer, model_id: string, name?: string, parameters: ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, tool_update?: "addition_only", unavailable_reason?: string, wire_route?: string}
 function M:set_model(ref, opts) end
 
 --- Set a parameter of the current model for this session; returns `used, err`.
 ---@param name string
 ---@param value? any
----@param opts? {save?: boolean, [string]: any}
+---@param opts? {checked?: boolean, correlation_id?: string, save?: boolean, source?: string, [string]: any}
 ---@return any|nil
 ---@return string|nil
 function M:set_param(name, value, opts) end
@@ -485,8 +487,9 @@ function M:status_lines() end
 --- Execute a streaming LLM request with retries, idle watchdog, and fallback handling, returning the final `mare.Message`.
 ---@param req mare.LlmRequest
 ---@param sink? fun(ev: mare.StreamEvent)
+---@param control? mare.LlmStreamControl
 ---@return mare.Message
-function M:stream(req, sink) end
+function M:stream(req, sink, control) end
 
 --- Build a classified error table from a provider's mid-stream error event.
 ---@param label string

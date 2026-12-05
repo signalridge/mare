@@ -92,7 +92,7 @@ async fn bounded_concurrency_enforced() {
             lua.globals()
                 .set(
                     "enter_and_wait",
-                    lua.create_async_function(move |_, ()| {
+                    mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
                         let active = active_enter.clone();
                         let max_seen = max_seen_enter.clone();
                         let two_tx = two_active_tx.clone();
@@ -291,7 +291,7 @@ async fn queued_expect_continue_disconnect_releases_conn_permit() {
             lua.globals()
                 .set(
                     "wait_hold_release",
-                    lua.create_async_function(move |_, ()| {
+                    mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
                         let n = hold_release_c.clone();
                         async move {
                             n.notified().await;
@@ -462,7 +462,7 @@ async fn handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
             lua.globals()
                 .set(
                     "hang_forever",
-                    lua.create_async_function(|_, ()| async move {
+                    mare_shared::lua::reg::test_async_fn(&lua, |_, ()| async move {
                         std::future::pending::<()>().await;
                         Ok(())
                     })

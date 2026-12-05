@@ -96,6 +96,7 @@ return {
 			"pipeline/tool-dispatching",
 			"turn/completed",
 			"step/completed",
+			"tasks/changed",
 			"subagent/started",
 			"subagent/completed",
 			"agent/child-approval",

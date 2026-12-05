@@ -109,13 +109,9 @@ pub fn norm(p: &Path) -> String {
     p.components().collect::<PathBuf>().to_string_lossy().into_owned()
 }
 
-/// Where a file sits under the sessions root: `(agent, legacy_archive_dir)`.
-/// `<root>/<slug>/agents/<run_id>/<file>` is a sub-agent's session; `<root>/<slug>/archive/<file>`
-/// is a session archived by moving it (before archive entries existed).
-fn place(path: &Path) -> (bool, bool) {
-    let named = |d: Option<&Path>, n: &str| d.and_then(Path::file_name).is_some_and(|x| x == n);
-    let dir = path.parent();
-    (named(dir.and_then(Path::parent), "agents"), named(dir, "archive"))
+/// Whether a file sits under `<root>/<slug>/agents/<run_id>/<file>` (a sub-agent's session).
+fn is_agent_dir(path: &Path) -> bool {
+    path.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|x| x == "agents")
 }
 
 /// The nearest Git worktree containing `cwd`, else `cwd`.
@@ -123,12 +119,10 @@ pub fn project_root(cwd: &str) -> String {
     mare_shared::git::git_root(Path::new(cwd)).map_or_else(|| cwd.to_string(), |d| d.to_string_lossy().into_owned())
 }
 
-/// The checked-out branch of the repository at `root` (`.git/HEAD`, following a worktree's
-/// `.git` file); `None` when detached or not a repository.
+/// The checked-out branch of the repository at `root` (following a worktree's `.git` file and
+/// resolving reftable HEADs); `None` when detached or not a repository.
 pub fn git_branch(root: &str) -> Option<String> {
-    let git_dir = mare_shared::git::git_dir(Path::new(root))?;
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    head.trim().strip_prefix("ref: refs/heads/").map(str::to_string)
+    mare_shared::git::git_symbolic_branch(Path::new(root))
 }
 
 pub fn one_line(s: &str) -> String {
@@ -236,20 +230,21 @@ fn read_from_opened() {
     });
 }
 
-/// Read a complete header and its handle identity, retrying if the path was replaced mid-read.
-/// Bind bytes and metadata to one physical
-/// generation rather than trusting a path, size, or modification time alone.
-fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
+/// Read a complete header up to the reopen compatibility limit (8 MiB) and its handle identity,
+/// retrying if the path was replaced mid-read. Bind bytes and metadata to one physical generation
+/// rather than trusting a path, size, or modification time alone.
+pub(super) fn read_reopen_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
+    let is_gz = crate::compression::is_compressed_path(path);
     for _ in 0..SOURCE_READ_TRIES {
         let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let before = crate::stable::stamp_file(&f)?;
         let rollback_before = rollback_revision(path)?;
-        let mut line = String::new();
-        let read = {
-            let mut reader = std::io::BufReader::new(&mut f);
-            reader.read_line(&mut line)
-        };
-        let header = read.map_err(anyhow::Error::from).and_then(|_| {
+        let read = crate::compression::read_header_from_file_bounded(
+            &mut f,
+            is_gz,
+            crate::compression::MAX_REOPEN_HEADER_LINE_BYTES,
+        );
+        let header = read.map_err(anyhow::Error::from).and_then(|line| {
             if !line.ends_with('\n') {
                 anyhow::bail!("{}: missing complete session header in {}", crate::CORRUPT, path.display());
             }
@@ -287,6 +282,7 @@ fn stream_from<F>(path: &Path, from: u64, check_rollback: bool, mut on_event: F)
 where
     F: FnMut(Option<&[u8]>) -> std::ops::ControlFlow<()>,
 {
+    let is_gz = crate::compression::is_compressed_path(path);
     let mut line = Vec::new();
     for _ in 0..SOURCE_READ_TRIES {
         let _ = on_event(None);
@@ -297,7 +293,7 @@ where
         let before = crate::stable::stamp_file(&f)?;
         let at_line_start = if from == 0 {
             true
-        } else if before.len < from {
+        } else if is_gz || before.len < from {
             false
         } else {
             f.seek(SeekFrom::Start(from - 1))?;
@@ -310,7 +306,14 @@ where
         let mut saw_any_line = false;
         if before.len >= from && at_line_start {
             f.seek(SeekFrom::Start(from))?;
-            let mut reader = std::io::BufReader::with_capacity(64 * 1024, (&mut f).take(before.len - from));
+            let mut reader: Box<dyn BufRead> = if is_gz {
+                Box::new(std::io::BufReader::with_capacity(
+                    64 * 1024,
+                    flate2::read::GzDecoder::new((&mut f).take(before.len)),
+                ))
+            } else {
+                Box::new(std::io::BufReader::with_capacity(64 * 1024, (&mut f).take(before.len - from)))
+            };
             loop {
                 line.clear();
                 let n = reader.read_until(b'\n', &mut line)?;
@@ -390,6 +393,9 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
             row.created_at_ms = l.created_at_ms.unwrap_or(0);
             row.parent_session_id = l.parent_session_id;
             row.run_id = l.run_id;
+            if l.extra.get("origin").and_then(Value::as_str) == Some("subagent") {
+                row.kind = "agent".into();
+            }
             if row.kind == "agent" {
                 row.title = l.label.map(|s| one_line(&s));
             }
@@ -464,7 +470,7 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
 
 /// A full parse of a session file. `None`: no session header (empty or not a session).
 pub fn parse_full(path: &Path) -> Result<Option<Row>> {
-    let (agent, archive_dir) = place(path);
+    let agent = is_agent_dir(path);
     let norm_path = norm(path);
     let mut row = Row::default();
     let mut acc = Acc::default();
@@ -516,14 +522,17 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
     if empty_header || scanned.bytes_read == 0 || row.session_id.is_empty() {
         return Ok(None);
     }
-    row.indexed_len = scanned.bytes_read as i64;
+    // Compressed files cannot be sought by decompressed offset; store the on-disk compressed
+    // length so `reconcile` and `list_checked` can skip unchanged `.jsonl.gz` files by stat alone.
+    row.indexed_len =
+        if crate::compression::is_compressed_path(path) { scanned.stamp.len as i64 } else { scanned.bytes_read as i64 };
     row.indexed_mtime = scanned.stamp.mtime_ns as i64;
     row.indexed_dev = scanned.stamp.dev as i64;
     row.indexed_ino = scanned.stamp.ino as i64;
     row.indexed_lock_dev = scanned.rollback_after.0;
     row.indexed_lock_ino = scanned.rollback_after.1;
     row.indexed_lock_len = scanned.rollback_after.2;
-    if !agent && row.parent_session_id.is_some() {
+    if !agent && row.kind != "agent" && row.parent_session_id.is_some() {
         row.kind = "fork".into();
     }
     row.labels = acc.labels.into_iter().map(|(_, l)| l).collect();
@@ -531,10 +540,7 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
     if row.updated_at_ms == 0 {
         row.updated_at_ms = if row.created_at_ms > 0 { row.created_at_ms } else { mtime_ms };
     }
-    row.archived_at_ms = match acc.archive_entry {
-        Some(a) => a.map(|t| if t > 0 { t } else { mtime_ms }),
-        None => archive_dir.then_some(mtime_ms),
-    };
+    row.archived_at_ms = acc.archive_entry.and_then(|a| a.map(|t| if t > 0 { t } else { mtime_ms }));
     if !row.cwd.is_empty() {
         row.project_root = Some(project_root(&row.cwd));
     }
@@ -543,7 +549,10 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
 
 /// Continue a row from its watermark with what was appended since.
 pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
-    let (header, header_stamp, header_rollback) = read_header_snapshot(path)?;
+    if crate::compression::is_compressed_path(path) {
+        return Ok(Progress::NeedFull);
+    }
+    let (header, header_stamp, header_rollback) = read_reopen_header_snapshot(path)?;
     if header.get("session_id").and_then(Value::as_str) != Some(row.session_id.as_str())
         || header.get("version").and_then(Value::as_i64) != Some(row.format_version)
         || header_stamp.dev as i64 != row.indexed_dev
@@ -603,7 +612,7 @@ pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
 /// Confirm that a parsed row still belongs to the file currently named by its path. This final
 /// header/inode check narrows the interval between a stable read and committing its derived row.
 pub(super) fn source_matches(path: &Path, row: &Row) -> Result<bool> {
-    let (header, stamp, rollback) = read_header_snapshot(path)?;
+    let (header, stamp, rollback) = read_reopen_header_snapshot(path)?;
     Ok(header.get("session_id").and_then(Value::as_str) == Some(row.session_id.as_str())
         && stamp.dev as i64 == row.indexed_dev
         && stamp.ino as i64 == row.indexed_ino
@@ -612,37 +621,30 @@ pub(super) fn source_matches(path: &Path, row: &Row) -> Result<bool> {
 
 /// The supported session ID currently named by a path, read from a stable header snapshot.
 pub(super) fn session_id(path: &Path) -> Result<Option<String>> {
-    let (header, _, _) = read_header_snapshot(path)?;
+    let (header, _, _) = read_reopen_header_snapshot(path)?;
     Ok(header.get("session_id").and_then(Value::as_str).map(str::to_owned))
 }
 
-/// Every session file under the root: `<slug>/*.jsonl`, `<slug>/archive/*.jsonl` and
-/// `<slug>/agents/<run_id>/*.jsonl` (stat only, never opened).
+/// Every session file under the root: `<slug>/*.jsonl{,.gz}` and
+/// `<slug>/agents/<run_id>/*.jsonl{,.gz}` (stat only, never opened; skips `.jsonl.gz` when its
+/// plain `.jsonl` sibling exists).
 pub fn session_files(root: &Path) -> Vec<PathBuf> {
-    let jsonl = |d: &Path, out: &mut Vec<PathBuf>| {
-        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+    let mut out = vec![];
+    crate::compression::visit_session_dirs(root, |dir| {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = f.path();
-            if p.extension().is_some_and(|x| x == "jsonl") && f.file_type().is_ok_and(|t| t.is_file()) {
+            if crate::compression::is_session_path(&p)
+                && !crate::compression::should_skip_compressed_sibling(&p)
+                && f.file_type().is_ok_and(|t| t.is_file())
+            {
                 out.push(p);
             }
         }
-    };
-    let mut out = vec![];
-    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        if !d.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let d = d.path();
-        jsonl(&d, &mut out);
-        jsonl(&d.join("archive"), &mut out);
-        for run in std::fs::read_dir(d.join("agents")).into_iter().flatten().flatten() {
-            if run.file_type().is_ok_and(|t| t.is_dir()) {
-                jsonl(&run.path(), &mut out);
-            }
-        }
-    }
+    });
     // newest first by the timestamp in the file name (`2026-11-08T07-49-17_<id>.jsonl`)
-    out.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    out.sort_by(|a, b| {
+        crate::compression::plain_path(b).file_name().cmp(&crate::compression::plain_path(a).file_name())
+    });
     out
 }
 
@@ -726,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn agents_forks_and_legacy_archive_dirs() {
+    fn agents_forks_and_archive_entries_without_legacy_archive_dir() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let agent = root.join("--w--/agents/r1/000-explore.jsonl");
@@ -738,15 +740,24 @@ mod tests {
         );
         let fork = root.join("--w--/f.jsonl");
         write(&fork, &[json!({"type":"session","version":3,"session_id":"f","parent_session_id":"p"})]);
-        let old = root.join("--w--/archive/o.jsonl");
-        write(&old, &[json!({"type":"session","version":3,"session_id":"o"})]);
+        let archived = root.join("--w--/arch.jsonl");
+        write(
+            &archived,
+            &[
+                json!({"type":"session","version":3,"session_id":"arch"}),
+                json!({"type":"archive","archived":true,"created_at_ms":42}),
+            ],
+        );
+        let legacy_dir_file = root.join("--w--/archive/o.jsonl");
+        write(&legacy_dir_file, &[json!({"type":"session","version":3,"session_id":"o"})]);
         let a = parse_full(&agent).unwrap().unwrap();
         assert_eq!(
             (a.kind.as_str(), a.parent_session_id.as_deref(), a.run_id.as_deref(), a.title.as_deref()),
             ("agent", Some("p"), Some("r1"), Some("explore"))
         );
         assert_eq!(parse_full(&fork).unwrap().unwrap().kind, "fork");
-        assert!(parse_full(&old).unwrap().unwrap().archived_at_ms.is_some(), "moved to archive/ = archived");
-        assert_eq!(session_files(root).len(), 3);
+        assert_eq!(parse_full(&archived).unwrap().unwrap().archived_at_ms, Some(42));
+        assert_eq!(parse_full(&legacy_dir_file).unwrap().unwrap().archived_at_ms, None);
+        assert_eq!(session_files(root).len(), 3, "legacy archive/ dir must not be scanned");
     }
 }

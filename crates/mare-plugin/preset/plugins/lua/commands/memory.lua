@@ -33,8 +33,9 @@ local function add(ctx, args)
 	end
 	local text = string.match(args or "", "^%s*(.-)%s*$")
 	if text == "" then
-		ui.notify("Usage: /memory add [--user] <text>", "warning")
-		return
+		local msg = "Usage: /memory add [--user] <text>"
+		ui.notify(msg, "warning")
+		return false, msg
 	end
 	text = string.gsub(text, "%s*\n%s*", " ")
 	local path = (user and mare.paths.config or project_root()) .. "/AGENTS.md"
@@ -42,11 +43,13 @@ local function add(ctx, args)
 	local sep = (cur == "" or string.sub(cur, -1) == "\n") and "" or "\n"
 	local okw, err = pcall(mare.fs.write, path, cur .. sep .. "- " .. text .. "\n", { atomic = true })
 	if not okw then
-		ui.notify("Not saved: " .. tostring(err), "error")
-		return
+		local msg = "Not saved: " .. tostring(err)
+		ui.notify(msg, "error")
+		return false, msg
 	end
-	ui.notify(("Added to %s — applies from the next session (/new)"):format(ui.display_path(path, 60)), "success")
-	return path
+	local msg = ("Added to %s — applies from the next session (/new)"):format(ui.display_path(path, 60))
+	ui.notify(msg, "success")
+	return msg
 end
 
 return function(ctx, args)
@@ -54,16 +57,20 @@ return function(ctx, args)
 	if word == "add" then
 		return add(ctx, rest)
 	elseif word ~= "" then
-		ui.notify("Usage: /memory, or /memory add [--user] <text>", "warning")
-		return
+		local msg = "Usage: /memory, or /memory add [--user] <text>"
+		ui.notify(msg, "warning")
+		return false, msg
 	end
 	local okc, C = pcall(ctx.get, ctx, "context")
 	if not okc or not C then
-		ui.notify("The context plugin is off: no instruction files are loaded", "info")
-		return
+		local msg = "The context plugin is off: no instruction files are loaded"
+		ui.notify(msg, "info")
+		return msg
 	end
 	local files = C:files() or {}
-	local items, nodes = {}, {}
+	---@type mare.SelectItem[]
+	local items = {}
+	local nodes = {}
 	local have_user, have_root = false, false
 	local root = project_root()
 	for _, f in ipairs(files) do
@@ -87,6 +94,14 @@ return function(ctx, args)
 	if not have_root then
 		items[#items + 1] = { label = ui.display_path(root .. "/AGENTS.md", 60), detail = "project · not created yet" }
 		nodes[#nodes + 1] = { path = root .. "/AGENTS.md", missing = true }
+	end
+	if (mare.mode == "rpc" or mare.mode == "acp") and not (ui.connected and ui.connected()) then
+		local out = { "Memory (instruction files):" }
+		for _, it in ipairs(items) do
+			out[#out + 1] = ("- %s (%s)"):format(it.label, it.detail)
+		end
+		out[#out + 1] = "Use /memory add [--user] <text> to append."
+		return table.concat(out, "\n")
 	end
 	local i = ui.select({ title = "Memory (instruction files) · /memory add <text> to append", items = items })
 	local f = i and nodes[i]

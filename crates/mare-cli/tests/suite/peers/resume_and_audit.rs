@@ -41,9 +41,7 @@ fn assert_names_no_other_session(resp: &Value, ctx: &str) {
 /// everyone, but only a caller that may list sessions hears which sessions matched (ambiguous
 /// prefix: titles and short ids; archived match: its short id). A peer granted only
 /// `session.resume` learns nothing about other sessions — checked on the whole serialized error
-/// object, not just its message.
-/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:635 and :659 (the serialized
-/// error carries no internal secret).
+/// object, not just its message (the serialized error carries no internal secret).
 #[test]
 fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_list() {
     for (grant, may_list) in
@@ -85,9 +83,7 @@ fn session_resume_selector_errors_name_other_sessions_only_to_callers_who_may_li
 }
 
 /// b16 SELECTOR-LEAK (should-fix): the grant is read at each call, so on one connection the
-/// details follow `session.list` being revoked and granted again.
-/// Reference test: reference implementation (one peer
-/// before and after its access changes).
+/// details follow `session.list` being revoked and granted again for the same peer.
 #[test]
 fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connection() {
     let mut s = session(json!([]), r#"allow = { "session.load", "session.list" }"#);
@@ -125,7 +121,6 @@ fn selector_error_detail_follows_a_live_session_list_grant_on_the_same_connectio
 /// b16 SELECTOR-LEAK: a failure that is not the caller's selector (here the session service's
 /// listing throws, through a replacement service) stays a masked `internal` error even for a
 /// caller who may list — nothing of the failure crosses the wire.
-/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
 #[test]
 fn session_resume_lookup_failure_is_masked_internal_for_peers() {
     let home_marker = tempfile::tempdir().unwrap();
@@ -155,7 +150,6 @@ fn session_resume_lookup_failure_is_masked_internal_for_peers() {
 /// session is poisoned with a reason carrying a secret marker and a path) tells the sender only
 /// a fixed reason — for an ordinary delivery and for `queue_only`. The compaction-busy test above
 /// keeps the positive case (a caller-actionable reason is passed on).
-/// Reference test: Kimi packages/acp-server/test/e2e-turn.test.ts:659.
 #[test]
 fn inbound_message_internal_delivery_failure_reaches_the_sender_masked() {
     let poison = r#"

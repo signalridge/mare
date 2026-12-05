@@ -40,6 +40,8 @@ Rust コアは OS サンドボックス、永続ストレージ、Lua ランタ�
 
 プロセス内 Lua (`init.lua` とプラグイン) は、すべてのフロントエンドが共有する拡張レイヤーに位置します。
 
+![ユーザーフロントエンド、mare-host セッション、Cordis-Lua カーネル、各種バックエンドを結ぶ mare 高水準ランタイムアーキテクチャ](../../assets/diagrams/mare-architecture.svg)
+
 ## スコープとロードマップ
 
 今後のリリース予定: `ralph`、`lsp`、`model-router`、`worktree` プラグイン、`/import`、HTML/JSONL セッションエクスポート (現状はサードパーティプラグインで実装可能)。

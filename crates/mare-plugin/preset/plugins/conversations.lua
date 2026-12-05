@@ -34,6 +34,7 @@ return {
 		local side_turns = {}
 		local side_turns_live = {}
 		local side_turn_order = {}
+		local sync_side_context = nil
 
 		local function session_id()
 			local sess = follow_session()
@@ -103,19 +104,79 @@ return {
 			if not (mare.ui and lib.callable(mare.ui.set_widget) and lib.callable(mare.ui.Lines)) then
 				return
 			end
-			local visible = loop.visible(side)
-			local text = visible ~= "" and visible or "Ready for a side question"
 			local p = parent.get()
+			local tool_name = side.tool and tostring(side.tool.name or "tool") or nil
+			local tool_output = side.tool_output or ""
+			local parts = loop.visible_parts and loop.visible_parts(side) or nil
+			local partial = side.partial or ""
+			local parts_len = parts and #parts or 0
+			local prev = side._render_cache
+			if
+				prev
+				and prev.parts_len == parts_len
+				and prev.parts_ref == parts
+				and prev.partial == partial
+				and prev.p_state == p.state
+				and prev.p_detail == (p.detail or "")
+				and prev.tool_name == tool_name
+				and prev.tool_output == tool_output
+			then
+				return
+			end
+
+			local body_node
+			if parts then
+				local md_cache = prev and prev.parts_ref == parts and prev.md_nodes or {}
+				if parts_len == 0 and partial == "" then
+					body_node = mare.ui.Markdown("Ready for a side question")
+				else
+					local md_nodes = {}
+					for i = 1, parts_len do
+						local n = md_cache[i]
+						if not n or md_cache[i .. "_txt"] ~= parts[i] then
+							n = mare.ui.Markdown(parts[i])
+							md_cache[i] = n
+							md_cache[i .. "_txt"] = parts[i]
+						end
+						if #md_nodes > 0 then
+							md_nodes[#md_nodes + 1] = mare.ui.Gap(1)
+						end
+						md_nodes[#md_nodes + 1] = n
+					end
+					if partial ~= "" then
+						if #md_nodes > 0 then
+							md_nodes[#md_nodes + 1] = mare.ui.Gap(1)
+						end
+						md_nodes[#md_nodes + 1] = mare.ui.Markdown(partial)
+					end
+					body_node = mare.ui.Lines(md_nodes)
+				end
+				side._render_cache = {
+					parts_ref = parts,
+					parts_len = parts_len,
+					md_nodes = md_cache,
+					partial = partial,
+					p_state = p.state,
+					p_detail = p.detail or "",
+					tool_name = tool_name,
+					tool_output = tool_output,
+				}
+			else
+				local visible = loop.visible(side)
+				local text = visible ~= "" and visible or "Ready for a side question"
+				body_node = mare.ui.Markdown(text)
+			end
+
 			local rows = {
 				mare.ui.Line("SIDE · Esc / /side back to return and discard · /side close to discard"),
 				mare.ui.Line("Parent: " .. p.state .. (p.detail and (" — " .. p.detail) or "")),
-				mare.ui.Clip(mare.ui.Markdown(text), 12),
+				mare.ui.Clip(body_node, 12),
 			}
-			if side.tool then
-				rows[#rows + 1] = mare.ui.Line("Running: " .. tostring(side.tool.name or "tool"))
+			if tool_name then
+				rows[#rows + 1] = mare.ui.Line("Running: " .. tool_name)
 			end
-			if side.tool_output and side.tool_output ~= "" then
-				rows[#rows + 1] = mare.ui.Clip(mare.ui.Markdown(side.tool_output), 3)
+			if tool_output ~= "" then
+				rows[#rows + 1] = mare.ui.Clip(mare.ui.Markdown(tool_output), 3)
 			end
 			pcall(mare.ui.set_widget, widget, "above-editor", mare.ui.Lines(rows), 100)
 		end
@@ -217,9 +278,36 @@ return {
 			end
 		end
 
+		local function active()
+			return current ~= nil and current.selected and current.owner == session_id()
+		end
+
+		local function sync_focus()
+			if sync_side_context then
+				sync_side_context()
+			end
+		end
+
+		local function flush_side_text(side)
+			if side and type(side._text_chunks) == "table" and #side._text_chunks > 0 then
+				side.text = table.concat(side._text_chunks)
+				side._text_chunks = { side.text }
+			end
+			return (side and side.text) or ""
+		end
+
+		local function flush_side_partial(side)
+			if side and type(side._partial_chunks) == "table" and #side._partial_chunks > 0 then
+				side.partial = table.concat(side._partial_chunks)
+				side._partial_chunks = { side.partial }
+			end
+			return (side and side.partial) or ""
+		end
+
 		local function close()
 			local side = current
 			current = nil
+			sync_focus()
 			local removed = {}
 			local active_turn_id = side and side.turn_id or nil
 			if side then
@@ -229,7 +317,7 @@ return {
 				end
 				removed = drain_pending_queue(side, "cancelled")
 				if active_turn_id and side_turns_live[active_turn_id] then
-					settle_side_turn(side, active_turn_id, { text = side.text or "", error = "cancelled" })
+					settle_side_turn(side, active_turn_id, { text = flush_side_text(side), error = "cancelled" })
 				end
 				ctx.bus:emit("conversation/closed", { id = side.id, session_id = side.owner })
 			end
@@ -247,10 +335,6 @@ return {
 
 		ctx:on("session/changed", close)
 		ctx:on("session/loaded", close)
-
-		local function active()
-			return current ~= nil and current.selected and current.owner == session_id()
-		end
 
 		local service = {}
 
@@ -290,6 +374,7 @@ return {
 				return nil, "No side conversation is open"
 			end
 			current.selected = not current.selected
+			sync_focus()
 			ctx.bus:emit("conversation/changed", {
 				id = current.id,
 				session_id = current.owner,
@@ -304,6 +389,8 @@ return {
 			return service.info(service, ctx)
 		end
 
+		---@param opts? { before_item_id?: string, model?: string, effort?: string }
+		---@return {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, _text_chunks?: string[], _partial_chunks?: string[], boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}?, string?
 		local function build_side(opts)
 			if not live then
 				return nil, "Conversation owner was disposed"
@@ -318,7 +405,7 @@ return {
 			if sess:switching() then
 				return nil, "Session switch in progress; retry /side afterwards"
 			end
-			local owner_id = session_id()
+			local owner_id = session_id() or ""
 			local snap_ctx = sess:snapshot_context({
 				session_id = owner_id,
 				before_item_id = opts and opts.before_item_id or nil,
@@ -335,7 +422,9 @@ return {
 			if not resolved_model then
 				return nil, "No model available"
 			end
-			resolved_model = lib.copy_deep(resolved_model)
+			---@type mare.Model
+			local model_copy = lib.copy_deep(resolved_model)
+			resolved_model = model_copy
 			local effort = (opts and opts.effort) or (snap_ctx and snap_ctx.effort) or nil
 			local resolved_params = ctx.llm:resolve_params(resolved_model, effort and { effort = effort } or nil).params
 			local act = ctx.agent.activity and ctx.agent:activity() or {}
@@ -348,6 +437,7 @@ return {
 			-- side_calls + tool/before enforces confined read-only execution.
 			local tool_names = nil
 			local messages = loop.seed(snap_ctx, act)
+			---@type {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, _text_chunks?: string[], _partial_chunks?: string[], boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
 			local side = {
 				id = mare.crypto.random_hex(8),
 				owner = owner_id,
@@ -371,16 +461,19 @@ return {
 			return side
 		end
 
+		---@param opts? { before_item_id?: string, model?: string, effort?: string }
 		function service.start(_, _, opts)
 			local ok, side_or_err, err_msg = pcall(build_side, opts)
 			if not ok then
-				local msg = type(side_or_err) == "table" and side_or_err.message or tostring(side_or_err)
+				local err_msg_tbl = type(side_or_err) == "table" and side_or_err --[[@as table]] or nil
+				local msg = err_msg_tbl and err_msg_tbl.message or tostring(side_or_err)
 				return nil, msg
 			end
 			if not side_or_err then
 				return nil, err_msg
 			end
 			current = side_or_err
+			sync_focus()
 			ctx.bus:emit("conversation/opened", {
 				id = current.id,
 				session_id = current.owner,
@@ -390,6 +483,7 @@ return {
 			return service.info(service, ctx)
 		end
 
+		---@param side {id: string, owner: string, selected: boolean, busy: boolean, model: mare.Model, params: table, effort: string?, system: string?, tool_names: string[]?, messages: mare.Message[], calls: table<string, boolean>, queue: table[], worker_running: boolean, cancel: mare.Token, turn_cancel?: mare.Token, text: string, partial: string, _text_chunks?: string[], _partial_chunks?: string[], boundary?: integer, tool?: table, tool_output?: string, turn_id?: string}
 		local function run_queue(side)
 			if side.worker_running then
 				return
@@ -407,6 +501,8 @@ return {
 				side.turn_cancel = turn_cancel
 				side.text = ""
 				side.partial = ""
+				side._text_chunks = {}
+				side._partial_chunks = {}
 				local last_draw = 0
 				local function draw(ev)
 					ctx.bus:emit("conversation/stream", {
@@ -418,8 +514,10 @@ return {
 					if type(ev) == "table" then
 						if ev.type == "text_delta" then
 							local d = project_value(tostring(ev.delta or ""))
-							side.text = side.text .. d
-							side.partial = side.partial .. d
+							if d ~= "" then
+								side._text_chunks[#side._text_chunks + 1] = d
+								side._partial_chunks[#side._partial_chunks + 1] = d
+							end
 						elseif ev.type == "tool_start" then
 							side.tool = ev.call
 							side.tool_output = nil
@@ -437,12 +535,16 @@ return {
 					local now = mare.task.clock()
 					if now - last_draw >= 50 then
 						last_draw = now
+						flush_side_partial(side)
 						render(side)
 					end
 				end
 
 				local ok, result = pcall(loop.run, ctx, side, item.text, item.opts.images, draw, turn_cancel)
-				local res = ok and result or { error = project_value(tostring(result)), text = side.text }
+				local res = ok and result or { error = project_value(tostring(result)), text = flush_side_text(side) }
+				flush_side_partial(side)
+				side._text_chunks = nil
+				side._partial_chunks = nil
 				side.turn_cancel = nil
 				side.turn_id = nil
 				if #side.queue == 0 or side.cancel:is_cancelled() or res.error ~= nil then
@@ -711,6 +813,35 @@ return {
 
 		-- Ordered submit & interrupt isolation when optional `ui` is loaded.
 		ctx:inject({ "ui" }, function(sub)
+			local side_ctx = sub.ui:context("editor.side", { parent = "editor", active = active() })
+			sync_side_context = function()
+				if side_ctx then
+					side_ctx:set_active(active())
+				end
+			end
+			sub:effect(function()
+				return function()
+					sync_side_context = nil
+					side_ctx = nil
+				end
+			end, "conversations keymap context")
+
+			sub.ui:action("conversations.back", function()
+				if not active() then
+					return false
+				end
+				close()
+				return true
+			end, {
+				desc = "close the side conversation and return",
+				keys = {
+					["editor.side"] = {
+						key = "<C-d>",
+						when = { "editor_empty", "!completion_open" },
+					},
+				},
+			})
+
 			sub.ui:handler("submit", "conversations", { order = 15 }, function(ev)
 				if type(ev) ~= "table" or type(ev.text) ~= "string" or not active() then
 					return false

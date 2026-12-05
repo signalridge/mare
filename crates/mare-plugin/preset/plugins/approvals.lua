@@ -93,13 +93,31 @@ return {
 		local function default()
 			return validate(explicit_cli_policy() or cfg.policy)
 		end
+		local restore_error = nil
 		local function changed()
 			revision = revision + 1
 			ctx.bus:emit("approval/changed", { policy = copy(policy), revision = revision })
 		end
 		local function restore()
 			local session = svc.session
-			local records = session and require("mare_lib").all_records(session, "approval/policy") or {}
+			local records, rec_err
+			if session then
+				records, rec_err = require("mare_lib").all_records(session, "approval/policy")
+				if not records then
+					local msg = "approval policy could not be restored from the session: " .. tostring(rec_err)
+					restore_error = msg
+					policy = "never"
+					mare.log("warn", msg)
+					if mare.ui.connected() then
+						mare.ui.notify(msg, "error")
+					end
+					changed()
+					return
+				end
+			else
+				records = {}
+			end
+			restore_error = nil
 			local last = records[#records]
 			policy = validate(explicit_cli_policy() or (last and last.policy) or default())
 			changed()
@@ -115,6 +133,7 @@ return {
 					error("approval policy could not be saved: " .. tostring(err))
 				end
 			end
+			restore_error = nil
 			policy = value
 			changed()
 			return copy(policy)
@@ -122,6 +141,7 @@ return {
 		restore()
 		ctx:on("session/loaded", restore)
 		ctx:on("session/new", function()
+			restore_error = nil
 			policy = default()
 			changed()
 		end)
@@ -140,6 +160,13 @@ return {
 			end
 		end)
 		local function gate(category)
+			if restore_error then
+				return {
+					decision = "deny",
+					reason = restore_error,
+					source = "approval_policy",
+				}
+			end
 			for _, ceiling in ipairs(ceilings) do
 				if ceiling == "never" or (type(ceiling) == "table" and ceiling.categories[category] ~= true) then
 					return {
@@ -198,12 +225,14 @@ return {
 			end
 			return true
 		end
+		---@param cancel? mare.Token
 		local function deadline(cancel)
 			if not mare.task.sleep(cfg.review_timeout_ms, cancel) then
 				return "cancelled"
 			end
 			return "timeout"
 		end
+		---@param cancel? mare.Token
 		local function admit(cancel)
 			if cancel and cancel:is_cancelled() then
 				return nil, "automatic approval admission cancelled"
@@ -292,6 +321,8 @@ return {
 			end
 			return blocked
 		end
+		---@param cancel? mare.Token
+		---@param binding mare.ApprovalBinding
 		local function decide(category, action, policy_check, answer, cancel, binding)
 			assert(type(category) == "string" and category ~= "", "approval category required")
 			local human_required = action.call and action.call.protected_arguments == true
@@ -372,7 +403,11 @@ return {
 					if reviewers[selected_reviewer] ~= entry or revision ~= reviewed_at then
 						return false, "approval policy or reviewer changed during admission"
 					end
-					return pcall(entry.review, copy(action), cancel)
+					local reviewed_action = copy(action)
+					if reviewed_action.history == nil then
+						reviewed_action.history = svc.agent and svc.agent:list_messages().data or {}
+					end
+					return pcall(entry.review, reviewed_action, cancel)
 				end, function()
 					return deadline(cancel)
 				end)
@@ -427,6 +462,7 @@ return {
 			local state = agent and agent:activity()
 			return state and state.turn_id or "manual"
 		end
+		---@param cancel? mare.Token
 		local function request(category, action, policy_check, answer, cancel, opts)
 			assert(
 				type(policy_check) == "function" and type(answer) == "function",
@@ -452,6 +488,7 @@ return {
 				snapshot = { host = action.host, port = action.port }
 			end
 			local child_approval_id = opts_tbl and opts_tbl.child_approval_id or nil
+			---@type mare.ApprovalBinding
 			local binding = {
 				owner = incarnation,
 				turn = current_turn(),
@@ -630,9 +667,11 @@ return {
 			gate = function(_, _, category)
 				return gate(category)
 			end,
+			---@param cancel? mare.Token
 			request = function(_, _, category, action, policy_check, answer, cancel, opts)
 				return request(category, action, policy_check, answer, cancel, opts)
 			end,
+			---@param cancel? mare.Token
 			admit = function(_, _, cancel)
 				return admit(cancel)
 			end,

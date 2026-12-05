@@ -1,8 +1,7 @@
-//! ScriptedModel port (Codex): compaction & stream/retry edge cases, ported from
-//! openai/codex `codex-rs/core/tests/suite/{client.rs,compact.rs,compact_remote.rs}` onto
-//! `ScriptedModel` (and `MockServer` where `/responses/compact` is exercised). Each test cites
-//! its upstream Codex `file:line`; tests assert outcomes (`termination_reason`, `error_kind`,
-//! `usage`, `turns()`, `retries`, compacted history), never raw frames.
+//! ScriptedModel compaction & stream/retry edge-case tests on the Responses wire (using
+//! `ScriptedModel` and `MockServer` where `/responses/compact` is exercised). Tests assert outcomes
+//! (`termination_reason`, `error_kind`, `usage`, `turns()`, `retries`, compacted history), never raw
+//! frames.
 
 use super::*;
 use crate::common::scripted::{Finish, Part, ScriptedModel, Step, Wire};
@@ -57,7 +56,7 @@ async fn run_responses(steps: Vec<Step>, llm_cfg: Value) -> Outcome {
     Outcome { res, retries, requests, usage_totals }
 }
 
-/// Codex client.rs:3836 `usage_limit_error_emits_rate_limit_event`: a 429 `usage_limit_reached`
+/// `usage_limit_error_emits_rate_limit_event`: a 429 `usage_limit_reached`
 /// subscription limit is terminal (never retried despite 429) and surfaces the plan & kind.
 #[tokio::test]
 async fn usage_limit_reached_429_is_terminal_and_surfaces_plan() {
@@ -88,7 +87,7 @@ async fn usage_limit_reached_429_is_terminal_and_surfaces_plan() {
     .await
 }
 
-/// Codex client.rs:3933 `context_window_error_sets_total_tokens_to_model_window`: a streamed
+/// `context_window_error_sets_total_tokens_to_model_window`: a streamed
 /// `context_length_exceeded` failure is classified as `context_overflow` without retrying.
 #[tokio::test]
 async fn context_window_exceeded_stream_error_is_overflow_without_retry() {
@@ -106,7 +105,7 @@ async fn context_window_exceeded_stream_error_is_overflow_without_retry() {
     .await
 }
 
-/// Codex client.rs:4026 `incomplete_response_emits_content_filter_error_message`:
+/// `incomplete_response_emits_content_filter_error_message`:
 /// `response.incomplete` with `reason = "content_filter"` is a terminal error (not retried)
 /// naming the reason.
 #[tokio::test]
@@ -126,7 +125,7 @@ async fn incomplete_response_content_filter_is_terminal_error() {
     .await
 }
 
-/// Codex client.rs:4087 `incomplete_response_is_terminal` (`sse_usage`):
+/// `incomplete_response_is_terminal` (`sse_usage`):
 /// `response.incomplete` with `reason = "max_output_tokens"` is terminal (`length`, not retried)
 /// and records the reported usage.
 #[tokio::test]
@@ -151,7 +150,7 @@ async fn incomplete_response_max_output_tokens_with_usage_is_terminal_length() {
     .await
 }
 
-/// Codex client.rs:4082-4084 `incomplete_response_is_terminal` (`sse_missing_usage`,
+/// `incomplete_response_is_terminal` (`sse_missing_usage`,
 /// `sse_malformed_usage`): null or malformed usage on `response.incomplete` (`max_output_tokens`)
 /// still completes cleanly as `length` without crashing or retrying.
 #[tokio::test]
@@ -191,7 +190,7 @@ async fn incomplete_response_max_output_tokens_handles_null_and_malformed_usage(
     .await
 }
 
-/// Codex client.rs:4493 `history_dedupes_streamed_and_final_messages_across_turns`:
+/// `history_dedupes_streamed_and_final_messages_across_turns`:
 /// when a response streams `output_text.delta` AND emits `output_item.done` with the full text,
 /// subsequent turns must not duplicate the assistant message in history.
 #[tokio::test]
@@ -251,7 +250,7 @@ async fn history_dedupes_streamed_deltas_and_final_message_across_turns() {
     .await
 }
 
-/// Codex client.rs / retry_after.rs: an SSE `type: "error"` event with `code = "server_error"`
+/// An SSE `type: "error"` event with `code = "server_error"`
 /// is retried and recovers on the next attempt.
 #[tokio::test]
 async fn stream_error_event_server_error_retries_and_recovers() {
@@ -272,7 +271,7 @@ async fn stream_error_event_server_error_retries_and_recovers() {
     .await
 }
 
-/// Codex compact_remote.rs:1521 `remote_compact_v2_rewrites_multiple_trailing_function_call_outputs`:
+/// `remote_compact_v2_rewrites_multiple_trailing_function_call_outputs`:
 /// before `/responses/compact`, trailing tool outputs that push the input over `context_window`
 /// are rewritten to the truncation notice, stopping at the first non-tool-output item so older
 /// tool outputs before a user message remain intact.
@@ -340,7 +339,7 @@ async fn remote_compact_trims_trailing_tool_outputs_to_window() {
     .await
 }
 
-/// Codex compact.rs:4782 `manual_compact_retries_after_context_window_error`:
+/// `manual_compact_retries_after_context_window_error`:
 /// when a local summary request fails with HTTP 400 `context_length_exceeded`, `summarize`
 /// drops the oldest history unit and retries until the summary succeeds.
 #[tokio::test]
@@ -406,8 +405,8 @@ async fn manual_compact_retries_after_server_context_window_error() {
     .await
 }
 
-/// Codex compact.rs:4881 `manual_compact_non_context_failure_retries_then_emits_task_error` +
-/// compact.rs:1391 `terminal_compaction_failure_preserves_usage_and_history`:
+/// `manual_compact_non_context_failure_retries_then_emits_task_error` &
+/// `terminal_compaction_failure_preserves_usage_and_history`:
 /// a transient `server_error` during local compaction retries within budget and, if exhausted,
 /// fails cleanly while leaving the conversation history intact.
 #[tokio::test]
@@ -452,7 +451,7 @@ async fn manual_compact_server_error_retries_then_preserves_history() {
     .await
 }
 
-/// Codex compact.rs:3884 `manual_local_compaction_retries_only_when_the_error_allows_it`:
+/// `manual_local_compaction_retries_only_when_the_error_allows_it`:
 /// a non-retryable 400 `invalid_request_error` during local compaction is never retried even when
 /// `retries > 0`, and leaves history intact.
 #[tokio::test]

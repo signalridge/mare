@@ -35,7 +35,7 @@ async fn startup_input_stays_in_the_editor_until_the_resume_picker_settles() {
 }
 
 /// Enter while startup is still in progress (here: the trust question) sends nothing and holds
-/// nothing (pi `handleStartupSubmit`): the text stays and a notice says why.
+/// nothing: the text stays and a notice says why.
 #[tokio::test]
 async fn startup_input_is_not_sent_while_project_trust_is_undecided() {
     local(async {
@@ -211,7 +211,7 @@ async fn resume_picker_without_sessions_starts_a_new_session() {
 
 /// A blocked startup never traps the input: slash commands still run, prompts are refused (the
 /// text stays, the notice says what failed and how to fix it), and a `/new` that fixes what
-/// blocked it (here `-c` with nothing to continue) sends nothing on its own (pi). Lifting the
+/// blocked it (here `-c` with nothing to continue) sends nothing on its own. Lifting the
 /// block finishes startup: `ui/ready`, which the failure stopped before, is sent exactly once.
 #[tokio::test]
 async fn blocked_startup_runs_slash_commands_and_new_unblocks_it() {

@@ -11,27 +11,34 @@ pub struct TextBuffer(Vec<u8>);
 
 impl mlua::UserData for TextBuffer {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method_mut("append", |_, this, bytes: mlua::LuaString| {
+        use mare_shared::lua::reg;
+        reg::sync_method_mut(methods, "mare.StreamBuffer", "append", |_, this, bytes: mlua::LuaString| {
             this.append(bytes.as_bytes().as_ref());
             Ok(())
         });
-        methods.add_method("snapshot", |lua, this, ()| lua.create_string(this.as_bytes()));
-        methods.add_method("tail", |lua, this, (max_lines, max_bytes): (usize, usize)| {
+        reg::sync_method(methods, "mare.StreamBuffer", "snapshot", |lua, this, ()| lua.create_string(this.as_bytes()));
+        reg::sync_method(methods, "mare.StreamBuffer", "tail", |lua, this, (max_lines, max_bytes): (usize, usize)| {
             lua.create_string(this.tail(max_lines, max_bytes))
         });
-        methods.add_method_mut("clear", |_, this, ()| {
+        reg::sync_method_mut(methods, "mare.StreamBuffer", "clear", |_, this, ()| {
             this.clear();
             Ok(())
         });
-        methods.add_method("len", |_, this, ()| Ok(this.len()));
+        reg::sync_method(methods, "mare.StreamBuffer", "len", |_, this, ()| Ok(this.len()));
     }
+}
+
+pub(crate) fn register_userdata(lua: &mlua::Lua) -> mlua::Result<()> {
+    mare_shared::lua::reg::register_userdata::<TextBuffer>(lua)?;
+    mare_shared::lua::reg::register_userdata::<LuaCoalescer>(lua)
 }
 
 /// Public VM-local stream values; providers decide when to materialize complete strings.
 pub fn install(lua: &mlua::Lua, mare: &mlua::Table) -> mlua::Result<()> {
+    use mare_shared::lua::reg;
     let stream = lua.create_table()?;
-    stream.set("buffer", lua.create_function(|_, ()| Ok(TextBuffer::new()))?)?;
-    stream.set("coalescer", lua.create_function(|_, ()| Ok(LuaCoalescer::default()))?)?;
+    reg::set_sync_fn(lua, &stream, "mare.stream", "buffer", |_, ()| Ok(TextBuffer::new()))?;
+    reg::set_sync_fn(lua, &stream, "mare.stream", "coalescer", |_, ()| Ok(LuaCoalescer::default()))?;
     mare.set("stream", stream)
 }
 
@@ -233,7 +240,10 @@ fn lua_kind(kind: &str) -> mlua::Result<DeltaKind> {
 
 impl mlua::UserData for LuaCoalescer {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method_mut(
+        use mare_shared::lua::reg;
+        reg::sync_method_mut(
+            methods,
+            "mare.StreamCoalescer",
             "append",
             |_, this, (kind, id, bytes): (String, Option<mlua::LuaString>, mlua::LuaString)| {
                 let kind = lua_kind(&kind)?;
@@ -241,7 +251,9 @@ impl mlua::UserData for LuaCoalescer {
                 Ok(this.0.append(kind, id, bytes.as_bytes().as_ref()).is_ok())
             },
         );
-        methods.add_method_mut(
+        reg::sync_method_mut(
+            methods,
+            "mare.StreamCoalescer",
             "append_after_flush",
             |_, this, (kind, id, bytes): (String, Option<mlua::LuaString>, mlua::LuaString)| {
                 this.0.append_after_flush(
@@ -252,17 +264,17 @@ impl mlua::UserData for LuaCoalescer {
                 Ok(())
             },
         );
-        methods.add_method("has_pending", |_, this, ()| Ok(this.0.has_pending()));
-        methods.add_method("due", |_, this, now_ms: f64| Ok(this.0.due(now_ms)));
-        methods.add_method_mut("mark_emitted", |_, this, now_ms: f64| {
+        reg::sync_method(methods, "mare.StreamCoalescer", "has_pending", |_, this, ()| Ok(this.0.has_pending()));
+        reg::sync_method(methods, "mare.StreamCoalescer", "due", |_, this, now_ms: f64| Ok(this.0.due(now_ms)));
+        reg::sync_method_mut(methods, "mare.StreamCoalescer", "mark_emitted", |_, this, now_ms: f64| {
             this.0.mark_emitted(now_ms);
             Ok(())
         });
-        methods.add_method_mut("flush", |lua, this, now_ms: f64| {
+        reg::sync_method_mut(methods, "mare.StreamCoalescer", "flush", |lua, this, now_ms: f64| {
             let Some(delta) = this.0.flush(|| now_ms) else { return Ok(None) };
             Ok(Some(lua_delta(lua, delta)?))
         });
-        methods.add_method_mut("take_pending", |lua, this, ()| {
+        reg::sync_method_mut(methods, "mare.StreamCoalescer", "take_pending", |lua, this, ()| {
             this.0.take_pending().map(|delta| lua_delta(lua, delta)).transpose()
         });
     }

@@ -165,16 +165,20 @@ impl View {
         let start = end.saturating_sub(count);
         let mut text = lines[start..end].join("\n");
         let mut truncated = self.parser.callbacks().dropped;
+        let mut byte_truncated = false;
         if text.len() > max_bytes {
             let cut = text.ceil_char_boundary(text.len() - max_bytes);
             text.drain(..cut);
             truncated = true;
+            byte_truncated = true;
         }
+        let returned_lines =
+            if start == end || (byte_truncated && text.is_empty()) { 0 } else { text.split('\n').count() };
         let out = lua.create_table()?;
         out.set("text", text.as_str())?;
         out.set("total_lines", total)?;
         out.set("line_begin", offset)?;
-        out.set("line_end", offset.saturating_add(if text.is_empty() { 0 } else { text.lines().count() }))?;
+        out.set("line_end", offset.saturating_add(returned_lines))?;
         out.set("truncated", truncated)?;
         Ok(out)
     }
@@ -256,5 +260,41 @@ mod tests {
         assert_eq!(v.parser.callbacks().generation, 0);
         assert!(v.parser.screen().contents().ends_with("safe"));
         assert_eq!(v.feed(&b"\x1b[6n".repeat(1000)).len(), 16);
+    }
+
+    #[test]
+    fn pagination_preserves_offsets_across_empty_lines() {
+        let lua = mlua::Lua::new();
+        let mut v = View::new(2, 20).unwrap();
+        v.feed(b"first\r\n\r\n\r\nmiddle\r\n\r\nlast");
+        let full = v.page(&lua, 0, 50, 4096).unwrap();
+        let total = full.get::<usize>("total_lines").unwrap();
+        assert_eq!(full.get::<String>("text").unwrap(), "first\n\n\nmiddle\n\nlast");
+        assert_eq!(total, 6);
+        assert_eq!(full.get::<usize>("line_begin").unwrap(), 0);
+        assert_eq!(full.get::<usize>("line_end").unwrap(), 6);
+
+        // Single-line reverse pagination must step across every empty logical line without stalling.
+        let mut collected = Vec::new();
+        let mut offset = 0;
+        while offset < total {
+            let page = v.page(&lua, offset, 1, 4096).unwrap();
+            let begin = page.get::<usize>("line_begin").unwrap();
+            let end = page.get::<usize>("line_end").unwrap();
+            assert_eq!(begin, offset);
+            assert_eq!(end, offset + 1, "single-line page at offset={offset} must advance by 1: {end}");
+            collected.push(page.get::<String>("text").unwrap());
+            offset = end;
+        }
+        assert_eq!(collected, vec!["last", "", "middle", "", "", "first"]);
+
+        // Two-line page ending with an empty line ("middle\n") and a page of two empty lines ("\n").
+        let p_trailing_empty = v.page(&lua, 1, 2, 4096).unwrap();
+        assert_eq!(p_trailing_empty.get::<String>("text").unwrap(), "middle\n");
+        assert_eq!(p_trailing_empty.get::<usize>("line_end").unwrap(), 3);
+
+        let p_two_empty = v.page(&lua, 3, 2, 4096).unwrap();
+        assert_eq!(p_two_empty.get::<String>("text").unwrap(), "\n");
+        assert_eq!(p_two_empty.get::<usize>("line_end").unwrap(), 5);
     }
 }

@@ -8,9 +8,8 @@ use serde_json::json;
 /// waiting caller while the turn is parked inside a `turn/started` listener must not strand
 /// `busy`: the turn still ends and the agent accepts the next prompt. Without the separate task
 /// the abort drops the turn mid-listener and `busy` stays true forever.
-/// Reference tests: Kimi packages/agent-core-v2/test/agent/loop/loop.test.ts:1551 (the waiter of
-/// a turn settles independently of the turn); reference implementation (a
-/// cancelled prompt in admission leaves no late follow-up and the slot is released).
+/// Waiters of a turn settle independently of the turn, and a cancelled prompt in admission
+/// leaves no late follow-up and releases the slot.
 #[tokio::test]
 async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
     local(async {
@@ -63,11 +62,9 @@ async fn aborting_the_prompt_caller_before_agent_start_finishes_the_turn() {
 /// b1-1520 ADMIT #3: a woken notification deferred because compaction was busy runs once a
 /// `summarize_only` compaction (the `/tree` branch summary) releases — on success and on
 /// failure. That path emits no `compact/after`, so the wake-up must follow the release itself.
-/// Reference tests: reference implementation (a wake latched behind
-/// maintenance is replayed at convergence); Kimi packages/agent-core-v2/test/agent/
-/// fullCompaction/fullCompaction.test.ts:3883 and :3934 (input deferred mid-compaction replays
-/// after completion and after failure); Codex core/tests/suite/pending_input.rs:2236 (gated
-/// compaction, the steer is sent after it). The summarizer is a gated mock, not a timed one.
+/// A wake latched behind maintenance is replayed at convergence, input deferred mid-compaction
+/// replays after completion and after failure, and gated compaction sends steer after it.
+/// The summarizer is a gated mock, not a timed one.
 #[tokio::test]
 async fn wake_notification_deferred_by_summarize_only_runs_after_it_releases() {
     for fail in [false, true] {

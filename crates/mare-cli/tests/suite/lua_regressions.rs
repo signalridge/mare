@@ -190,34 +190,40 @@ return {
 			local notices = {}
 			mare.ui.notify = function(msg) notices[#notices + 1] = tostring(msg) end
 			local orig_open = mare.store.open
-			mare.store.open = function(path, opts)
-				local f = orig_open(path, opts)
-				if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
-					return setmetatable({}, {
-						__index = function(_, k)
-							if k == "append" then
-								return function(_, entry, append_opts)
-									if type(entry) == "table" and entry.type == "archive" then
-										return nil, "injected archive write failure"
+			local orig_open_async = mare.store.open_async
+			local function wrap_open(open_fn)
+				return function(path, opts)
+					local f = open_fn(path, opts)
+					if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
+						return setmetatable({}, {
+							__index = function(_, k)
+								if k == "append" then
+									return function(_, entry, append_opts)
+										if type(entry) == "table" and entry.type == "archive" then
+											return nil, "injected archive write failure"
+										end
+										return f:append(entry, append_opts)
 									end
-									return f:append(entry, append_opts)
 								end
-							end
-							local v = f[k]
-							if type(v) == "function" then
-								return function(_, ...)
-									return v(f, ...)
+								local v = f[k]
+								if type(v) == "function" then
+									return function(_, ...)
+										return v(f, ...)
+									end
 								end
-							end
-							return v
-						end,
-					})
+								return v
+							end,
+						})
+					end
+					return f
 				end
-				return f
 			end
+			mare.store.open = wrap_open(orig_open)
+			mare.store.open_async = wrap_open(orig_open_async)
 			local started = ctx.agent:prompt("hello before archive", {})
 			local p = ctx.agent:wait(started.turn_id)
 			mare.store.open = orig_open
+			mare.store.open_async = orig_open_async
 			assert(not p.error, tostring(p.error))
 			local before = ctx.session:info()
 			ctx.commands:run("/archive")
@@ -250,34 +256,40 @@ return {
 			local notices = {}
 			mare.ui.notify = function(msg) notices[#notices + 1] = tostring(msg) end
 			local orig_open = mare.store.open
-			mare.store.open = function(path, opts)
-				local f = orig_open(path, opts)
-				if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
-					return setmetatable({}, {
-						__index = function(_, k)
-							if k == "append" then
-								return function(_, entry, append_opts)
-									if type(entry) == "table" and entry.type == "archive" then
-										return nil, "injected archive write failure"
+			local orig_open_async = mare.store.open_async
+			local function wrap_open(open_fn)
+				return function(path, opts)
+					local f = open_fn(path, opts)
+					if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
+						return setmetatable({}, {
+							__index = function(_, k)
+								if k == "append" then
+									return function(_, entry, append_opts)
+										if type(entry) == "table" and entry.type == "archive" then
+											return nil, "injected archive write failure"
+										end
+										return f:append(entry, append_opts)
 									end
-									return f:append(entry, append_opts)
 								end
-							end
-							local v = f[k]
-							if type(v) == "function" then
-								return function(_, ...)
-									return v(f, ...)
+								local v = f[k]
+								if type(v) == "function" then
+									return function(_, ...)
+										return v(f, ...)
+									end
 								end
-							end
-							return v
-						end,
-					})
+								return v
+							end,
+						})
+					end
+					return f
 				end
-				return f
 			end
+			mare.store.open = wrap_open(orig_open)
+			mare.store.open_async = wrap_open(orig_open_async)
 			local started = ctx.agent:prompt("hello before archive", {})
 			local p = ctx.agent:wait(started.turn_id)
 			mare.store.open = orig_open
+			mare.store.open_async = orig_open_async
 			assert(not p.error, tostring(p.error))
 			local before = ctx.session:info()
 			ctx.policy:voter("session/before-switch", function(ev)

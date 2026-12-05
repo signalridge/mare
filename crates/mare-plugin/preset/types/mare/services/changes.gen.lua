@@ -9,10 +9,10 @@ local M = {}
 ---@return mare.ChangeTurn[]
 function M:diffs() end
 
---- Restore workspace files to their snapshot before `turn`.
+--- Restore workspace files to their snapshot before `turn`. Files whose changes interleave with another turn are reported in `interleaved` and are not restored.
 ---@param turn string
 ---@param opts? {force?: boolean}
----@return table<string, any>|nil
+---@return {conflicts?: string[], failed?: table<string, any>[], interleaved?: string[], missing?: string[], refused?: string[], restored?: string[], [string]: any}|nil
 function M:rewind(turn, opts) end
 
 --- Recorded journal turns with modified files, oldest first.

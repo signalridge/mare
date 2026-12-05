@@ -192,35 +192,41 @@ async fn archive_close_entry_write_failure_poisons_and_leaves_zero_archive_recor
             &h,
             r#"
             local orig_open = mare.store.open
-            mare.store.open = function(path, opts)
-                local f = orig_open(path, opts)
-                if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
-                    return setmetatable({}, {
-                        __index = function(_, k)
-                            if k == 'append' then
-                                return function(_, entry, append_opts)
-                                    if type(entry) == 'table' and entry.type == 'archive' then
-                                        return nil, 'injected archive write failure'
+            local orig_open_async = mare.store.open_async
+            local function wrap_open(open_fn)
+                return function(path, opts)
+                    local f = open_fn(path, opts)
+                    if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
+                        return setmetatable({}, {
+                            __index = function(_, k)
+                                if k == 'append' then
+                                    return function(_, entry, append_opts)
+                                        if type(entry) == 'table' and entry.type == 'archive' then
+                                            return nil, 'injected archive write failure'
+                                        end
+                                        return f:append(entry, append_opts)
                                     end
-                                    return f:append(entry, append_opts)
                                 end
-                            end
-                            local v = f[k]
-                            if type(v) == 'function' then
-                                return function(_, ...)
-                                    return v(f, ...)
+                                local v = f[k]
+                                if type(v) == 'function' then
+                                    return function(_, ...)
+                                        return v(f, ...)
+                                    end
                                 end
-                            end
-                            return v
-                        end,
-                    })
+                                return v
+                            end,
+                        })
+                    end
+                    return f
                 end
-                return f
             end
+            mare.store.open = wrap_open(orig_open)
+            mare.store.open_async = wrap_open(orig_open_async)
 
             local ag = C.cordis:get("agent")
             local r = ag:wait(ag:prompt('keep me before write failure', {}).turn_id)
             mare.store.open = orig_open
+            mare.store.open_async = orig_open_async
             assert(not r.error, tostring(r.error))
             local before = C.cordis:get("session"):info()
 
@@ -355,12 +361,17 @@ async fn archive_and_unarchive_report_partial_failure_when_child_fails() {
             local norm_fail = string.gsub(fail_path, "\\", "/")
 
             local orig_open = mare.store.open
-            mare.store.open = function(path, opts)
-                if string.gsub(tostring(path), "\\", "/") == norm_fail and type(opts) == "table" and opts.auxiliary then
-                    error("injected child archive failure")
+            local orig_open_async = mare.store.open_async
+            local function wrap_open(open_fn)
+                return function(path, opts)
+                    if string.gsub(tostring(path), "\\", "/") == norm_fail and type(opts) == "table" and opts.auxiliary then
+                        error("injected child archive failure")
+                    end
+                    return open_fn(path, opts)
                 end
-                return orig_open(path, opts)
             end
+            mare.store.open = wrap_open(orig_open)
+            mare.store.open_async = wrap_open(orig_open_async)
 
             local sess = C.cordis:get("session")
             sess:create()
@@ -370,6 +381,7 @@ async fn archive_and_unarchive_report_partial_failure_when_child_fails() {
 
             local ok_u, uerr = pcall(sess.unarchive, sess, s.session_id)
             mare.store.open = orig_open
+            mare.store.open_async = orig_open_async
             assert(not ok_u and type(uerr) == "table" and uerr.code == "session.partial_failure", tostring(uerr))
             local ok_unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", session_id = "child-ok", archived = false })
 

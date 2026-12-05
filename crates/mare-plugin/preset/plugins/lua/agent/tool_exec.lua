@@ -106,7 +106,7 @@ return function(D)
 			if text:sub(-#suffix) == suffix then
 				text = text:sub(1, -#suffix - 1):gsub("\n$", "")
 			end
-			res.content = mare.text.retain(text, { max_bytes = max_bytes, max_lines = 1000000000, suffix = suffix })
+			res.content = require("mare_lib").retain_with_notice(text, max_bytes, 1000000000, suffix)
 			return res
 		end
 		local function cut(text)
@@ -305,6 +305,8 @@ return function(D)
 		if res.refused then
 			-- never started (denied, invalid, blocked): no tool/after, no truncation
 			res.refused = nil
+			res.details = type(res.details) == "table" and res.details or {}
+			res.details.denied = true
 			res._mare_result_status = "denied"
 			return res
 		end

@@ -122,7 +122,7 @@ async fn spawned_commands_lead_their_own_session() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["jobs"]).no_session().build().await;
-        // setsid (Codex detach_from_tty): the shell is a session leader, so a terminal hangup or
+        // setsid: the shell is a session leader, so a terminal hangup or
         // signal to mare's group doesn't reach it, and stop_tree's group signals cover its tree
         let out: String = eval(
             &h,
@@ -142,7 +142,7 @@ async fn spawned_commands_get_the_parent_death_signal() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["jobs"]).no_session().build().await;
-        // PR_SET_PDEATHSIG (Codex process_group.rs): the child gets SIGTERM if mare dies
+        // PR_SET_PDEATHSIG: the child gets SIGTERM if mare dies
         let out: String = eval(
             &h,
             r#"local r = mare.proc.run({ cmd = "python3", args = { "-c",
@@ -162,8 +162,8 @@ async fn command_output_is_decoded_not_mangled() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["jobs"]).no_session().build().await;
-        // non-UTF-8 output is decoded (Codex guess: Windows-1252 smart quotes, not Cyrillic),
-        // UTF-8 stays whole (pi-rust output_decode)
+        // non-UTF-8 output is decoded (Windows-1252 smart quotes, not Cyrillic),
+        // UTF-8 stays whole
         let out: String = eval(
             &h,
             r#"local r = mare.proc.run({ cmd = "sh", args = { "-c", "printf '\\223test\\224\\n'; printf '\\344\\270\\255\\346\\226\\207\\n'" } })
@@ -182,7 +182,7 @@ async fn a_shell_that_exits_with_background_children_returns_promptly() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["jobs"]).no_session().build().await;
-        // the background sleep keeps the pipes open; run returns once the shell exits (pi bash.ts)
+        // the background sleep keeps the pipes open; run returns once the shell exits
         let (out, bg, ms): (String, bool, f64) = eval(
             &h,
             r#"local t0 = mare.task.clock()
@@ -203,7 +203,7 @@ async fn an_interrupt_is_sigint_before_the_hard_stop() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["jobs"]).no_session().build().await;
-        // the command's INT handler runs (Codex: interrupt first, then terminate the group)
+        // the command's INT handler runs (interrupt first, then terminate the group)
         let out: String = eval(
             &h,
             r#"local tok = mare.task.token()
@@ -221,8 +221,7 @@ async fn an_interrupt_is_sigint_before_the_hard_stop() {
 // A headless tool creates a real process group with a signal-aware process and a
 // stubborn descendant. The socket is the readiness/interrupt barrier; the pid
 // file lets the guard clean up even if an assertion fails before that barrier.
-// Adapted from reference implementation
-// (armed-signal readiness and cleanup) and Codex unified_exec.rs:2556-2573.
+// Adapted for armed-signal readiness and cleanup.
 #[cfg(unix)]
 struct HeadlessTreeGuard {
     child: tokio::process::Child,
@@ -434,7 +433,7 @@ async fn stopping_a_pty_sends_the_interrupt_character_first() {
 }
 
 /// writing to a terminal whose program isn't reading must not stall the (single-threaded)
-/// runtime: input goes through a writer thread (Codex utils/pty), timers keep running
+/// runtime: input goes through a writer thread, timers keep running
 #[cfg(unix)]
 #[tokio::test]
 async fn pty_write_does_not_block_the_runtime() {

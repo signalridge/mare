@@ -325,6 +325,31 @@ fn setsid_eperm_falls_back_to_setpgid_and_other_errors_fail() {
     assert_eq!(pgid_calls, 1, "non-EPERM error must not fall back to setpgid");
 }
 
+fn short_socket_parent_for(candidate: &std::path::Path, sock_name: &str) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    // `sockaddr_un.sun_path` is 104 bytes on macOS/BSD and 108 on Linux (including NUL).
+    const SUN_PATH_SAFE: usize = 103;
+    let sample = candidate.join("mare-sig-XXXXXX").join(sock_name);
+    if candidate.is_absolute() && sample.as_os_str().as_bytes().len() <= SUN_PATH_SAFE {
+        candidate.to_path_buf()
+    } else {
+        std::path::PathBuf::from("/tmp")
+    }
+}
+
+fn short_socket_tempdir(sock_name: &str) -> tempfile::TempDir {
+    let parent = short_socket_parent_for(&std::env::temp_dir(), sock_name);
+    tempfile::Builder::new().prefix("mare-sig-").tempdir_in(parent).unwrap()
+}
+
+#[test]
+fn short_socket_parent_ignores_overlong_tmpdir() {
+    let overlong = std::path::PathBuf::from(format!("/tmp/{}", "nested/".repeat(20)));
+    assert_eq!(short_socket_parent_for(&overlong, "sig.sock"), std::path::Path::new("/tmp"));
+    let short = std::path::Path::new("/tmp");
+    assert_eq!(short_socket_parent_for(short, "sig.sock"), short);
+}
+
 #[test]
 fn signal_tree_delivers_polite_signal_once_to_leader_and_other_session_group() {
     use std::io::BufRead;
@@ -352,7 +377,7 @@ fn signal_tree_delivers_polite_signal_once_to_leader_and_other_session_group() {
         }
     }
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = short_socket_tempdir("sig.sock");
     let sock_path = dir.path().join("sig.sock");
     let other_pgid_file = dir.path().join("other.pgid");
     let listener = UnixListener::bind(&sock_path).unwrap();

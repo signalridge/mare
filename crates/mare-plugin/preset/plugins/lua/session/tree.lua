@@ -55,7 +55,28 @@ return function(D)
 			return (string.gsub(t or "", "%s+", " "))
 		end
 		if e.type == "compaction" then
-			return "▣ compacted" .. (e.tokens_before and (" (" .. e.tokens_before .. " tokens before)") or "")
+			if not e.tokens_before then
+				return "▣ compacted"
+			end
+			if e.token_basis == "context_estimated" then
+				if e.tokens_after then
+					return ("▣ compacted (~%d → ~%d est. tokens, incl. system/tools)"):format(
+						e.tokens_before,
+						e.tokens_after
+					)
+				end
+				return ("▣ compacted (~%d est. tokens before, incl. system/tools)"):format(e.tokens_before)
+			elseif e.token_basis == "context_measured_before" then
+				if e.tokens_after then
+					return ("▣ compacted (%d measured → ~%d est. tokens, incl. system/tools)"):format(
+						e.tokens_before,
+						e.tokens_after
+					)
+				end
+				return ("▣ compacted (%d measured tokens before, incl. system/tools)"):format(e.tokens_before)
+			end
+			-- Legacy compaction records without `token_basis` recorded a message-only estimate.
+			return ("▣ compacted (~%d est. message tokens before)"):format(e.tokens_before)
 		elseif e.type == "branch_summary" then
 			return "◇ branch summary: " .. one(e.summary)
 		elseif not m then
@@ -288,7 +309,9 @@ return function(D)
 			local we = S.entries[want]
 			want = we and we.parent_entry_id
 		end
-		local items, sel = {}, #rows
+		---@type mare.SelectItem[]
+		local items = {}
+		local sel = #rows
 		for i, r in ipairs(rows) do
 			local e = r.e
 			local mark = e.entry_id == S.leaf and "◉ " or (on_path[e.entry_id] and "● " or "○ ")
@@ -373,7 +396,10 @@ return function(D)
 			local user = m and own_prompt(m)
 			-- your message: go to just before it, its text to the input; any
 			-- other node: go to it, the input stays as it is
-			local target = user and e.parent_entry_id or e.entry_id
+			local target = e.entry_id
+			if user then
+				target = e.parent_entry_id
+			end
 			if target == S.leaf then
 				if user then
 					ui.set_editor(user_text(m), { keep_draft = true })

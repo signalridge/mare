@@ -38,6 +38,7 @@
 ---@field query mare.QueryService
 ---@field ui mare.UiService
 ---@field status mare.StatusService
+---@field tasks mare.TasksService
 ---@field subagent mare.SubagentService
 ---@field cells mare.CellsService
 ---@field mcp mare.McpService
@@ -91,6 +92,7 @@ function Ctx:spawn(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "cells"): mare.CellsService|nil
 ---@overload fun(self: mare.Ctx, name: "session"): mare.SessionService|nil
 ---@overload fun(self: mare.Ctx, name: "status"): mare.StatusService|nil
+---@overload fun(self: mare.Ctx, name: "tasks"): mare.TasksService|nil
 ---@overload fun(self: mare.Ctx, name: "subagent"): mare.SubagentService|nil
 ---@overload fun(self: mare.Ctx, name: "terminal"): mare.TerminalService|nil
 ---@overload fun(self: mare.Ctx, name: "theme"): mare.ThemeService|nil
@@ -110,9 +112,9 @@ function Ctx:get(name) end
 --- Closed marker type for a service name `ctx:get` does not know: its methods are not an API.
 --- Custom services declare a caller-visible class extension and a service contract; unresolved
 --- service fields must not silently become an untyped API.
----@class mare.InjectedService
+---@class (exact) mare.InjectedService
 
----@class mare.PolicyVote
+---@class (exact) mare.PolicyVote
 ---@field decision "allow"|"deny"|"ask"
 ---@field categories? string[] with ask: additional required approval categories
 ---@field category? string with ask: independent approval policy category (default tool)
@@ -127,7 +129,7 @@ function Ctx:get(name) end
 ---@field sandbox? table|string a per-call restriction, intersected with all other restrictions
 ---@field sandbox_constraints? (table|string)[] additional per-call restrictions
 ---@field sandbox_grant? table|string explicit escalation candidate (tool/before only; one per dispatch)
----@class mare.ServiceMethodSpec
+---@class (exact) mare.ServiceMethodSpec
 ---@field doc string required on every contract method
 ---@field params? table JSON Schema with object root (default: no parameters)
 ---@field order? string[] positional Lua arguments; a trailing "..." collects the rest into opts
@@ -149,17 +151,19 @@ function Ctx:get(name) end
 ---@field lua_unchecked? boolean skip JSON-schema guard checks for Lua-only callers
 ---@field history_result? boolean allow the finite history result budget on a Lua-only method
 ---@field lua_kind_errors? boolean pass raised tables with a string `kind` field through to Lua callers without settling into `internal`
----@class mare.ServiceContract
+---@field async? boolean mark the generated LuaLS method signature as `---@async`
+---@field lua_sync? boolean run Lua-only method synchronously on the caller's exact coroutine (`enter_sync`) without spawning an async wrapper
+---@class (exact) mare.ServiceContract
 ---@field doc? string
 ---@field essential? boolean true on a built-in service whose failure blocks requests
 ---@field methods table<string,mare.ServiceMethodSpec>
 ---@field errors? table<string,{doc: string, data?: table}> the service's own errors, name -> meaning and the JSON Schema of their data; raised as `<service>.<name>`
----@class mare.ServiceProvideOptions
+---@class (exact) mare.ServiceProvideOptions
 ---@field contract? mare.ServiceContract explicit contract for a new runtime service
 
 ---@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, tool_call_id: string, idempotency_key: string, declared_tools?: string[], permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
 
----@class mare.ToolDef
+---@class (exact) mare.ToolDef
 ---@field name? string registered tool name (set by `tools:register`, present on `tools:get` / `tools:list` results)
 ---@field description string|fun(model: table, mode: string): string
 ---@field parameters table|fun(model: table, mode: string): table JSON schema
@@ -189,12 +193,12 @@ function Ctx:get(name) end
 ---@field allow_nested? boolean false forbids calling this tool from nested/codemode scripts
 ---@field freeform? {description?: string, syntax?: "lark"|"regex", definition: string} grammar form; providers that support custom tools (OpenAI Responses) declare it instead of `parameters`, the raw input arrives as `args.input`
 
----@class mare.RateLimitWindow
+---@class (exact) mare.RateLimitWindow
 ---@field used_percent number
 ---@field window_minutes? number
 ---@field reset_at_ms? integer unix epoch milliseconds
 
----@class mare.RateLimits event `llm/rate-limits`: {provider: string, limits: mare.RateLimits}
+---@class (exact) mare.RateLimits event `llm/rate-limits`: {provider: string, limits: mare.RateLimits}
 ---@field received_at_ms? integer
 ---@field primary? mare.RateLimitWindow
 ---@field secondary? mare.RateLimitWindow
@@ -203,7 +207,7 @@ function Ctx:get(name) end
 
 ---@alias mare.ConfigApiEntry (fun(config: table, ...: any): any)|table<string, mare.ConfigApiEntry>
 
----@class mare.PluginDef
+---@class (exact) mare.PluginDef
 ---@field name string
 ---@field inject? string[] required services (an optional one is followed: `mare_lib.followers`)
 ---@field provide? string[]
@@ -223,8 +227,8 @@ function Ctx:get(name) end
 ---@field providers? string[]
 --- Declarative CLI flags registered before startup (`mare.flags.get(name)`).
 ---@field flags? table<string, mare.FlagOpts>
---- Declarative static frontend assets (`web = { dir, prefix?, index?, fallback? }`).
----@field web? { dir: string, prefix?: string, index?: string, fallback?: string }
+--- Declarative static frontend assets (`web = { dir, prefix?, index?, fallback?, build_manifest?, panels? }`).
+---@field web? { dir: string, prefix?: string, index?: string, fallback?: string, build_manifest?: string, panels?: mare.PanelSpecV1[] }
 --- true: if this plugin fails to start, every request is refused (with the reason) until a full
 --- `/reload` succeeds — as for any plugin responsible for an essential service (agent, llm,
 --- tools, permissions, session: declared in `provide`, provided at runtime, or inherited from the
@@ -248,10 +252,10 @@ function Ctx:get(name) end
 ---@field M? table
 
 --- One option of a `config_schema`.
----@class mare.ConfigEntry
+---@class (exact) mare.ConfigEntry
 ---@field type "boolean"|"number"|"integer"|"string"|"enum"|"list"|"object"|"map"|"union"|"function"|string[]
 ---@field default? any
----@field desc string
+---@field desc? string
 ---@field choices? string[] the values of an `enum` (or a closed `string`)
 ---@field choices_from? string sibling option name (map keys or list items) extending allowed `choices`
 ---@field nullable? boolean accept `nil` / `mare.json.null` in addition to the declared `type`

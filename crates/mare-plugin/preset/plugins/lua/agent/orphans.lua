@@ -55,6 +55,8 @@ return function(D)
 	--- rejects the request: missing results are synthesized, out-of-place settled results are
 	--- placed next to their owning assistant message, and results without a matching call are
 	--- dropped (remove_orphan_outputs). Request copy only; stored history is untouched.
+	---@param history mare.Message[]
+	---@return mare.Message[]
 	function M.repair(history)
 		return repair_tool_order(history, result)
 	end

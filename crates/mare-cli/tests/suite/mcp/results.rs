@@ -130,7 +130,6 @@ async fn mcp_resource_errors_and_prompt_unregistration() {
 
 /// Real `notifications/progress` from an MCP server reaches both `client:call(..., { progress })`
 /// (matching the LuaLS `mare.McpCallOpts.progress` contract) and `t_ctx.update` on tool execution.
-/// Scenario ref: reference implementation.
 #[tokio::test]
 async fn mcp_progress_notification_forwards_through_progress_option_and_tool_update() {
     local(async {
@@ -266,7 +265,10 @@ async fn mcp_prompt_image_preserves_type_and_reaches_provider_request() {
         assert_eq!(seen_block_type, "image|", "MCP prompt image must carry type = 'image'");
         let reqs = server.requests();
         let req_body = &reqs[0].body;
-        assert!(req_body.contains("iVBORw0KGgo="), "provider request must contain the prompt image: {req_body}");
+        assert!(
+            req_body.contains("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="),
+            "provider request must contain the prompt image: {req_body}"
+        );
         assert!(req_body.contains("input_image"), "openai request must serialize image block as input_image: {req_body}");
         h.shutdown().await;
     })
@@ -561,6 +563,142 @@ return {{
         let valid = by_id("c_valid")["content"].as_array().unwrap();
         assert_eq!(valid[0]["type"], "image", "{valid:?}");
         assert_eq!(valid[0]["mime"], "image/png", "{valid:?}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #490: MCP prompt images must be validated from their actual bytes (sniffing mislabelled
+/// images and rejecting corrupt payloads instead of forwarding untrusted declared MIME).
+#[tokio::test]
+async fn mcp_prompt_validates_image_mime_types_and_rejects_corrupt_images() {
+    local(async {
+        let mut jpg_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1, 1, image::Rgb([12, 34, 56])))
+            .write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpg_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpg_bytes);
+
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "imgp-validate");
+        let entry = with(
+            fake.entry(json!({ "rich": true, "tools": ["echo"], "jpg_b64": jpg_b64 })),
+            json!({ "tier": "direct" }),
+        );
+        let cfg = servers(json!({ "fake": entry }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+        wait_until(15, "img_prompt_mixed command ready", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+
+        let submitted_json: String = eval(
+            &h,
+            r#"
+            local captured = nil
+            local off = C.cordis:on("input/submit", function(ev)
+                captured = { text = ev.text, images = ev.images }
+                ev.handled = true
+            end)
+            assert(C.cordis:get("commands"):run("/mcp__fake__img_prompt_mixed"))
+            off()
+            return mare.json.encode(captured)
+            "#,
+        )
+        .await;
+        let submitted: Value = serde_json::from_str(&submitted_json).unwrap();
+
+        let text = submitted["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains("[image (image/png) omitted:"),
+            "corrupt prompt image must be replaced with an omission placeholder: {submitted}"
+        );
+        let imgs = submitted["images"].as_array().expect("valid images array");
+        assert_eq!(imgs.len(), 2, "corrupt image must be dropped from submitted images: {submitted}");
+        assert_eq!(
+            imgs[0]["mime"], "image/jpeg",
+            "JPEG bytes declared as image/png must be sniffed as image/jpeg: {submitted}"
+        );
+        assert_eq!(imgs[1]["mime"], "image/png", "valid PNG image must keep image/png: {submitted}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #752 A-P1-30: MCP resource image blobs must go through `D.results.validate_image` (`mare.image.validate`),
+/// sniffing mislabelled MIME types and converting corrupt / unsupported payloads into text placeholders.
+#[tokio::test]
+async fn mcp_resource_validates_image_blobs_and_rejects_corrupt_or_svg_blobs() {
+    local(async {
+        let mut jpg_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1, 1, image::Rgb([12, 34, 56])))
+            .write_to(&mut std::io::Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpg_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &jpg_bytes);
+
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "imgr-validate");
+        let entry = with(
+            fake.entry(json!({ "rich": true, "tools": ["echo"], "jpg_b64": jpg_b64 })),
+            json!({ "tier": "direct" }),
+        );
+        let cfg = servers(json!({ "fake": entry }));
+        let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
+        expose(&h);
+        wait_until(15, "read_mcp_resource tool ready", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('read_mcp_resource') ~= nil").await }
+        })
+        .await;
+
+        let res_json: String = eval(
+            &h,
+            r#"
+            local validate_calls = 0
+            local orig_validate = mare.image.validate
+            mare.image.validate = function(...)
+                validate_calls = validate_calls + 1
+                return orig_validate(...)
+            end
+            local res = T:execute({
+                id = "res_img_1",
+                name = "read_mcp_resource",
+                arguments = { server = "fake", uri = "mem://img_blob_mixed" },
+            }, {})
+            mare.image.validate = orig_validate
+            return mare.json.encode({ validate_calls = validate_calls, res = res })
+            "#,
+        )
+        .await;
+        let parsed: Value = serde_json::from_str(&res_json).unwrap();
+        assert_eq!(parsed["validate_calls"], 4, "all 4 image resource blobs must go through validate_image: {parsed}");
+        let parts = parsed["res"]["content"].as_array().expect("resource content array");
+        assert_eq!(parts.len(), 4, "{parsed}");
+
+        assert_eq!(parts[0]["type"], "image", "{parsed}");
+        assert_eq!(
+            parts[0]["mime"], "image/jpeg",
+            "JPEG blob labelled image/png must be sniffed as image/jpeg: {parsed}"
+        );
+
+        assert_eq!(parts[1]["type"], "text", "corrupt image blob must omit to text placeholder: {parsed}");
+        assert!(
+            parts[1]["text"].as_str().unwrap_or("").contains("[image (image/png) omitted:"),
+            "expected omission message for corrupt blob: {parsed}"
+        );
+
+        assert_eq!(parts[2]["type"], "text", "SVG image blob must omit to text placeholder: {parsed}");
+        assert!(
+            parts[2]["text"].as_str().unwrap_or("").contains("[image (image/svg+xml) omitted:"),
+            "expected omission message for SVG blob: {parsed}"
+        );
+
+        assert_eq!(parts[3]["type"], "image", "{parsed}");
+        assert_eq!(parts[3]["mime"], "image/png", "valid PNG blob must retain image/png: {parsed}");
 
         h.shutdown().await;
     })

@@ -62,18 +62,32 @@ pub async fn run(opts: HostOptions, req: Request) -> Result<i32> {
         }
         Request::ModelsRefresh => t.set("action", "models-refresh")?,
     }
+    let broken_pipe = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let say_broken = std::sync::Arc::clone(&broken_pipe);
     t.set(
         "say",
-        lua.create_function(|_, text: String| {
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, text: String| {
             let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{text}");
-            let _ = out.flush();
+            if let Err(e) = writeln!(out, "{text}").and_then(|()| out.flush())
+                && e.kind() == std::io::ErrorKind::BrokenPipe
+            {
+                say_broken.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(())
+        })?,
+    )?;
+    t.set(
+        "say_err",
+        mare_shared::lua::reg::internal_sync_fn(lua, |_, text: String| {
+            let mut err = std::io::stderr().lock();
+            let _ = writeln!(err, "{text}");
+            let _ = err.flush();
             Ok(())
         })?,
     )?;
     t.set(
         "ask",
-        lua.create_async_function(|_, (title, opts): (String, Option<mlua::Table>)| async move {
+        mare_shared::lua::reg::internal_async_fn(lua, |_, (title, opts): (String, Option<mlua::Table>)| async move {
             let secret = opts.as_ref().and_then(|o| o.get::<Option<bool>>("secret").ok().flatten()).unwrap_or(false);
             if secret {
                 // never echo a secret: keys come from stdin with --with-api-key
@@ -109,5 +123,8 @@ pub async fn run(opts: HostOptions, req: Request) -> Result<i32> {
         }
     };
     host.shutdown().await;
+    if broken_pipe.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(crate::signals::STDOUT_CLOSED_CODE);
+    }
     Ok(code)
 }

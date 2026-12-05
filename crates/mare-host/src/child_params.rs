@@ -6,10 +6,50 @@
 //! only selections cross as values.
 
 use mare_shared::carry::Carried;
-use mare_shared::lua::{json_to_lua, lua_to_json};
+use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
 use mlua::{Function, Lua, Table, Value};
 
 use crate::agent::ParentHost;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConfigRuleLayer {
+    User,
+    Project,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ParamRuleSource {
+    pub(crate) layer: ConfigRuleLayer,
+    #[serde(rename = "where", skip_serializing_if = "Option::is_none")]
+    pub(crate) location: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ConfiguredParamRule<R> {
+    pub(crate) rule: R,
+    pub(crate) source: ParamRuleSource,
+}
+
+fn read_rule_source(value: Value) -> Result<ParamRuleSource, &'static str> {
+    let Value::Table(source) = value else {
+        return Err("entry.source must be a table");
+    };
+    let layer = match source.get::<Value>("layer").map_err(|_| "entry.source.layer must be a string")? {
+        Value::String(s) => match s.to_str().map_err(|_| "entry.source.layer must be valid UTF-8")?.as_ref() {
+            "user" => ConfigRuleLayer::User,
+            "project" => ConfigRuleLayer::Project,
+            _ => return Err("entry.source.layer must be \"user\" or \"project\""),
+        },
+        _ => return Err("entry.source.layer must be \"user\" or \"project\""),
+    };
+    let location = match source.get::<Value>("where").map_err(|_| "entry.source.where must be a string")? {
+        Value::Nil => None,
+        Value::String(s) => Some(s.to_str().map_err(|_| "entry.source.where must be valid UTF-8")?.to_owned()),
+        _ => return Err("entry.source.where must be a string"),
+    };
+    Ok(ParamRuleSource { layer, location })
+}
 
 /// Replace the JSON copies of `param_rules` and `models.*.params` (functions dropped) with ones
 /// whose functions are carried to the child; [`Carried::install`] rebuilds them there. A function
@@ -29,15 +69,30 @@ pub(crate) fn carry_param_rules(
     };
     if let Value::Table(rules) = c.get::<Value>("param_rules")? {
         let mut out = vec![];
-        for (i, rule) in rules.sequence_values::<Value>().enumerate() {
-            let rule = rule?;
-            let at = match &rule {
-                Value::Table(r) => r.get::<Option<String>>("_where")?,
-                _ => None,
+        for (i, entry) in rules.sequence_values::<Value>().enumerate() {
+            let entry = entry?;
+            let Value::Table(entry_table) = entry else {
+                carried.problems.push(format!("mare.params (#{}): entry must be a {{ rule, source }} record", i + 1));
+                continue;
+            };
+            let rule = entry_table.get::<Value>("rule")?;
+            if !matches!(rule, Value::Table(_)) {
+                carried.problems.push(format!("mare.params (#{}): entry.rule must be a table", i + 1));
+                continue;
+            }
+            let source = match read_rule_source(entry_table.get::<Value>("source")?) {
+                Ok(src) => src,
+                Err(why) => {
+                    carried.problems.push(format!("mare.params (#{}): {why}", i + 1));
+                    continue;
+                }
             };
             let from = carried.problems.len();
-            out.push(carried.config_to_json(lua, rule)?);
+            let carried_rule = carried.config_to_json(lua, rule)?;
+            let at = source.location.as_deref().map(str::to_owned);
             label(&mut carried, from, &format!("mare.params ({})", at.unwrap_or_else(|| format!("#{}", i + 1))));
+            let configured = ConfiguredParamRule { rule: carried_rule, source };
+            out.push(serde_json::to_value(configured).map_err(rt_err)?);
         }
         config["param_rules"] = serde_json::Value::Array(out);
     }
@@ -123,4 +178,84 @@ fn parent_selection(lua: &Lua, model: Option<&serde_json::Value>) -> Option<serd
     let model = model.map(|m| json_to_lua(lua, m)).transpose().ok()?.unwrap_or(Value::Nil);
     let r: Value = f.call((svc, model)).ok()?;
     lua_to_json(lua, r).ok().filter(|v| v.is_object())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carry_param_rules_preserves_configured_rule_source_and_attributes_uncarried_closures() {
+        let lua = Lua::new();
+        let cfg: Table = lua
+            .load(
+                r#"
+                local co = coroutine.create(function() end)
+                return {
+                    param_rules = {
+                        {
+                            rule = {
+                                match = "openai/*",
+                                define = { effort = { wire = { responses = function(req) req.body.ok = true end } } },
+                            },
+                            source = { layer = "project", where = "project/init.lua:4" },
+                        },
+                        {
+                            rule = {
+                                match = "openai/*",
+                                define = { effort = { wire = { responses = function() return co end } } },
+                            },
+                            source = { layer = "user", where = "user/init.lua:9" },
+                        },
+                    },
+                }
+                "#,
+            )
+            .eval()
+            .unwrap();
+        let mut out = serde_json::json!({});
+        let carried = carry_param_rules(&lua, Some(Value::Table(cfg)), &mut out).unwrap();
+        let entries = out["param_rules"].as_array().expect("param_rules array");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["source"], serde_json::json!({ "layer": "project", "where": "project/init.lua:4" }));
+        assert_eq!(entries[1]["source"], serde_json::json!({ "layer": "user", "where": "user/init.lua:9" }));
+        assert!(entries[0].get("_layer").is_none() && entries[0].get("_where").is_none());
+        assert!(entries[0]["rule"].get("_layer").is_none() && entries[0]["rule"].get("_where").is_none());
+        assert!(carried.problems.iter().any(|p| p.contains("mare.params (user/init.lua:9)")), "{:?}", carried.problems);
+    }
+
+    #[test]
+    fn carry_param_rules_fails_closed_on_missing_or_invalid_provenance() {
+        let lua = Lua::new();
+        let cfg: Table = lua
+            .load(
+                r#"
+                return {
+                    param_rules = {
+                        {
+                            rule = { match = "openai/*" },
+                        },
+                        {
+                            rule = { match = "openai/*" },
+                            source = { layer = "untrusted" },
+                        },
+                        {
+                            rule = { match = "openai/*" },
+                            source = { layer = "project", where = 123 },
+                        },
+                        {
+                            source = { layer = "user" },
+                        },
+                    },
+                }
+                "#,
+            )
+            .eval()
+            .unwrap();
+        let mut out = serde_json::json!({});
+        let carried = carry_param_rules(&lua, Some(Value::Table(cfg)), &mut out).unwrap();
+        let entries = out["param_rules"].as_array().expect("param_rules array");
+        assert!(entries.is_empty(), "invalid param_rule entries must fail closed, got {entries:?}");
+        assert_eq!(carried.problems.len(), 4, "{:?}", carried.problems);
+    }
 }

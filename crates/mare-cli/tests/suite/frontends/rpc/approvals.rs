@@ -239,7 +239,7 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
     });
     assert!(first_wait.get("error").is_none(), "{first_wait}");
     assert!(!home.path().join("blocked.txt").exists());
-    // Several edits in one batch (cf. Codex app-server/tests/suite/v2/config_rpc.rs:2489):
+    // Several edits in one batch:
     // sibling leaves under one nested option all land, none overwrites the other
     let nested = rpc.call_raw(
         "options.set",
@@ -397,7 +397,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     rpc.wait_exit();
 }
 
-/// Reference: Codex app-server `serverRequest/resolved` correlation (`turn_start.rs:3191-3206`).
+/// Verifies `approval/resolved` correlation across concurrent prompts and client cancellations.
 /// `approval/requested` is published after the record is written and before waiting for the RPC
 /// `approval.request` callback; `approval/resolved` follows the decision with the same
 /// `approval_id` and `tool_call_id`, and both durable session records hold that `approval_id`.

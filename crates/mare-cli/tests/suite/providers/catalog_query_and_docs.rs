@@ -247,17 +247,15 @@ mare.plugin("provider-openai-compat", {
         .await;
 
         let warnings: Vec<String> = serde_json::from_str(&warnings_json).unwrap();
-        let expected_retired =
-            "plugin `provider-openai-compat` option `endpoints` has been retired; define each endpoint with `mare.provider(name, {...})`";
         assert!(
-            warnings.iter().any(|w| w.contains(expected_retired)),
-            "expected retired endpoints warning without duplicate prefix, got: {warnings:?}"
+            warnings.iter().any(|w| w.contains("plugin `provider-openai-compat` has no option `endpoints`")),
+            "expected standard unknown-option warning for endpoints, got: {warnings:?}"
         );
         assert!(
-            !warnings.iter().any(|w| w.matches("has been retired").count() > 1),
-            "retired warning must not repeat prefix: {warnings:?}"
+            !warnings.iter().any(|w| w.contains("has been retired")),
+            "removed retired special-case wording must not appear: {warnings:?}"
         );
-        assert!(!legacy_registered, "retired endpoints option must register nothing");
+        assert!(!legacy_registered, "unknown endpoints option must register nothing");
 
         let missing_mdev: Vec<String> = serde_json::from_str(&missing_mdev_json).unwrap();
         assert!(
@@ -750,15 +748,15 @@ async fn models_dev_enriches_without_routing_honors_false_and_maps_interleaved()
         assert_ne!(nm["context_window"], 999999, "models_dev = false must not pull limits from models.dev: {nm}");
         assert_eq!(
             nm["shared_name"], "kimi-listed",
-            "models_dev = false must not fall back to cross-provider consensus for shared model ids: {nm}"
+            "models_dev = false must not take metadata from another provider for shared model ids: {nm}"
         );
-        assert_ne!(
-            nm["shared_ctx"], 300000,
-            "models_dev = false must not pull context_window from cross-provider consensus: {nm}"
+        assert_eq!(
+            nm["shared_ctx"], 128_000,
+            "models_dev = false must use the provider default context window, never another provider's: {nm}"
         );
-        assert_ne!(
-            nm["shared_out"], 16000,
-            "models_dev = false must not pull max_output from cross-provider consensus: {nm}"
+        assert_eq!(
+            nm["shared_out"], 16_384,
+            "models_dev = false must use the provider default max output, never another provider's: {nm}"
         );
         assert_eq!(nm["shared_src_ctx"], "default", "{nm}");
 

@@ -346,10 +346,13 @@ impl Editor {
     }
 
     /// Whether Up/Down should browse history instead of moving the cursor:
-    /// empty input, or the untouched recalled entry with the cursor
-    /// at its very start or end.
-    fn history_gate(&self) -> bool {
+    /// empty input, `Up` at the top-start `(0, 0)` boundary of a draft, or the untouched
+    /// recalled entry with the cursor at its very start or end.
+    fn history_gate(&self, dir: i32) -> bool {
         if self.is_empty() {
+            return true;
+        }
+        if dir < 0 && self.row == 0 && self.col == 0 {
             return true;
         }
         let last = self.lines.len() - 1;
@@ -432,6 +435,10 @@ impl Editor {
     /// (logical row, byte column within that row).
     pub fn cursor(&self) -> (usize, usize) {
         (self.row, self.col)
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
     }
 
     pub fn insert_str(&mut self, s: &str) {

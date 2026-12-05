@@ -260,6 +260,234 @@ async fn dangerous_builtins_can_be_turned_off() {
     .await
 }
 
+#[tokio::test]
+async fn destructive_git_commands_ask_in_auto_but_not_full_access() {
+    local(async {
+        let env = TestEnv::new().await;
+
+        // 1. `auto` preset: destructive git commands must ask, non-destructive look-alikes allow.
+        let h_auto = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        exec(&h_auto, VOTE).await;
+        let auto_out: String = eval(
+            &h_auto,
+            r#"
+            local ask_cmds = {
+                "git reset --hard",
+                "git reset --hard HEAD~1",
+                "git reset --h",
+                "git -C repo reset --hard",
+                "git clean -f",
+                "git clean -fd",
+                "git clean -fdx",
+                "git clean --for",
+                "git checkout -- file.txt",
+                "git checkout HEAD -- file.txt",
+                "git restore file.txt",
+                "git restore --worktree file.txt",
+                "git restore --staged --worktree file.txt",
+                "git push --force origin main",
+                "git push --force-with-lease origin main",
+                "git push --force-w origin main",
+                "git push -f origin main",
+                "sudo git reset --hard",
+                "bash -c 'git clean -fd'",
+            }
+            local safe_cmds = {
+                "git status",
+                "git reset --soft HEAD~1",
+                "git reset --mixed HEAD~1",
+                "git reset HEAD file.txt",
+                "git clean -n",
+                "git clean -fdn",
+                "git clean --dry-run -f",
+                "git clean --dry-r -f",
+                "git checkout main",
+                "git checkout -b feat main",
+                "git restore --staged file.txt",
+                "git restore -S file.txt",
+                "git restore --st file.txt",
+                "git push origin main",
+                "git push --dry-run --force origin main",
+                "git push --dry-r --force origin main",
+            }
+            local errs = {}
+            for _, cmd in ipairs(ask_cmds) do
+                local v = VOTE(BASH(cmd))
+                local reason = tostring(v.reason or "")
+                if v.decision ~= "ask" or not reason:find("destructive_git", 1, true) or not reason:find("asks in auto", 1, true) then
+                    errs[#errs + 1] = ("auto ASK fail [%s]: decision=%s reason=%s"):format(cmd, tostring(v.decision), reason)
+                end
+            end
+            for _, cmd in ipairs(safe_cmds) do
+                local v = VOTE(BASH(cmd))
+                if v.decision ~= "allow" then
+                    errs[#errs + 1] = ("auto ALLOW fail [%s]: decision=%s reason=%s"):format(cmd, tostring(v.decision), tostring(v.reason))
+                end
+            end
+            return table.concat(errs, "\n")
+            "#,
+        )
+        .await;
+        assert!(auto_out.is_empty(), "auto preset failures:\n{auto_out}");
+        h_auto.shutdown().await;
+
+        // 2. `full-access` preset: destructive git commands remain allowed, while forced_rm still asks
+        // even when combined with a destructive git command.
+        let h_full = host(&env, true, json!({ "preset": "full-access" }), json!({ "no_session": true })).await;
+        exec(&h_full, VOTE).await;
+        let full_out: String = eval(
+            &h_full,
+            r#"
+            local cmds = {
+                "git reset --hard",
+                "git clean -fd",
+                "git checkout -- file.txt",
+                "git restore file.txt",
+                "git push --force origin main",
+                "git push --force-with-lease origin main",
+            }
+            local errs = {}
+            for _, cmd in ipairs(cmds) do
+                local v = VOTE(BASH(cmd))
+                if v.decision ~= "allow" then
+                    errs[#errs + 1] = ("full-access ALLOW fail [%s]: decision=%s reason=%s"):format(cmd, tostring(v.decision), tostring(v.reason))
+                end
+            end
+            local combo = VOTE(BASH("git reset --hard && rm -rf dist"))
+            if combo.decision ~= "ask" or not tostring(combo.reason or ""):find("forced_rm", 1, true) then
+                errs[#errs + 1] = ("full-access combo fail: decision=%s reason=%s"):format(tostring(combo.decision), tostring(combo.reason))
+            end
+            return table.concat(errs, "\n")
+            "#,
+        )
+        .await;
+        assert!(full_out.is_empty(), "full-access preset failures:\n{full_out}");
+        h_full.shutdown().await;
+
+        // 3. Selective `dangerous.disable` never masks another still-enabled dangerous rule in a
+        // compound command, and an exact allow rule passes the command.
+        let h_off = host(
+            &env,
+            true,
+            json!({ "preset": "auto", "dangerous": { "disable": ["destructive_git"] } }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h_off, VOTE).await;
+        let (git_only, git_and_rm): (String, String) = eval(
+            &h_off,
+            r#"
+            local a = VOTE(BASH("git reset --hard"))
+            local b = VOTE(BASH("git reset --hard && rm -rf dist"))
+            return a.decision, b.decision .. "|" .. tostring(b.reason)
+            "#,
+        )
+        .await;
+        assert_eq!(git_only, "allow", "disabling destructive_git allows it in auto");
+        assert!(
+            git_and_rm.starts_with("ask|") && git_and_rm.contains("forced_rm"),
+            "disabling destructive_git must not mask forced_rm: {git_and_rm}"
+        );
+        h_off.shutdown().await;
+
+        let h_no_rm = host(
+            &env,
+            true,
+            json!({ "preset": "auto", "dangerous": { "disable": ["forced_rm"] } }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h_no_rm, VOTE).await;
+        let (rm_only, rm_and_git, git_then_rm): (String, String, String) = eval(
+            &h_no_rm,
+            r#"
+            local a = VOTE(BASH("rm -rf dist"))
+            local b = VOTE(BASH("rm -rf dist && git clean -fdx"))
+            local c = VOTE(BASH("git reset --hard && rm -rf dist"))
+            return a.decision, b.decision .. "|" .. tostring(b.reason), c.decision .. "|" .. tostring(c.reason)
+            "#,
+        )
+        .await;
+        assert_eq!(rm_only, "allow", "disabling forced_rm allows plain rm -rf");
+        assert!(
+            rm_and_git.starts_with("ask|") && rm_and_git.contains("destructive_git"),
+            "disabling forced_rm must not mask destructive_git (rm first): {rm_and_git}"
+        );
+        assert!(
+            git_then_rm.starts_with("ask|") && git_then_rm.contains("destructive_git"),
+            "disabling forced_rm must not mask destructive_git (git first): {git_then_rm}"
+        );
+        h_no_rm.shutdown().await;
+
+        // 4. Real git repository: single-operand `git checkout <file>` asks while `git checkout <branch>` allows.
+        assert!(
+            fixture_git(&env.cwd).args(["init", "-q", "-b", "main"]).status().expect("git installed").success(),
+            "git init failed"
+        );
+        std::fs::write(env.cwd.join("tracked.txt"), "initial\n").unwrap();
+        for args in [
+            &["add", "tracked.txt"][..],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ][..],
+            &["branch", "feature"][..],
+        ] {
+            assert!(fixture_git(&env.cwd).args(args).status().expect("git installed").success(), "git {args:?} failed");
+        }
+        std::fs::write(env.cwd.join("tracked.txt"), "dirty\n").unwrap();
+
+        let h_repo = host(&env, true, json!({ "preset": "auto" }), json!({ "no_session": true })).await;
+        exec(&h_repo, VOTE).await;
+        let (file_checkout, branch_checkout): (String, String) = eval(
+            &h_repo,
+            r#"
+            local f = VOTE(BASH("git checkout tracked.txt"))
+            local b = VOTE(BASH("git checkout feature"))
+            return f.decision .. "|" .. tostring(f.reason), b.decision
+            "#,
+        )
+        .await;
+        assert!(
+            file_checkout.starts_with("ask|") && file_checkout.contains("destructive_git"),
+            "single-operand git checkout of tracked file must ask in auto: {file_checkout}"
+        );
+        assert_eq!(branch_checkout, "allow", "single-operand git checkout of branch must allow in auto");
+        h_repo.shutdown().await;
+
+        let h_exact = host(
+            &env,
+            true,
+            json!({
+                "preset": "auto",
+                "rules": [{ "argv": ["git", "reset", "--hard"], "decision": "allow" }],
+            }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        exec(&h_exact, VOTE).await;
+        let (exact_ok, other_ask): (String, String) = eval(
+            &h_exact,
+            r#"
+            return VOTE(BASH("git reset --hard")).decision, VOTE(BASH("git reset --hard HEAD~1")).decision
+            "#,
+        )
+        .await;
+        assert_eq!(exact_ok, "allow", "exact allow rule passes destructive git in auto");
+        assert_eq!(other_ask, "ask", "non-exact destructive git still asks in auto");
+        h_exact.shutdown().await;
+    })
+    .await
+}
+
 /// Headless with nobody to answer: a dangerous command is denied even with --yolo.
 #[tokio::test]
 async fn headless_denies_dangerous_commands_even_in_full_access() {

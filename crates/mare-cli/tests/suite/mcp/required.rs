@@ -26,8 +26,8 @@ async fn required_server_failure_blocks_every_request_before_provider() {
 /// The TUI's first prompt, sent before ui/ready (a command-line prompt), gets the required
 /// server's refusal before any request is built: the host is handed out once every plugin has
 /// started, mcp included, so its readiness vote is in for the first request. A TUI-mode host made
-/// directly: nothing here sends its ui/ready. Codex: a required server that cannot start fails the
-/// first request (`exec/tests/suite/mcp_required_exit.rs:38`).
+/// directly: nothing here sends its ui/ready. A required server that cannot start fails the first
+/// request.
 #[tokio::test]
 async fn required_server_failure_blocks_the_first_tui_prompt_before_ui_ready() {
     local(async {

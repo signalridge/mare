@@ -4,7 +4,7 @@
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
-协议版本: **3.1**
+协议版本: **3.2**
 
 ## turn
 
@@ -610,7 +610,9 @@ Context compaction completed (succeeded, cancelled, failed, or stalled).
 | `stalled` | `boolean \| null` |  |  |
 | `status` | `"completed" \| "cancelled" \| "failed" \| "stalled"` | 是 |  |
 | `tokens_after` | `number` | 是 |  |
+| `tokens_after_measured` | `boolean \| null` |  |  |
 | `tokens_before` | `number` | 是 |  |
+| `tokens_before_measured` | `boolean \| null` |  |  |
 
 **示例**
 
@@ -779,6 +781,64 @@ Active session created, resumed, or forked.
 {
   "reason": "new",
   "session_id": "s-1"
+}
+```
+
+## tasks
+
+### `tasks/changed`
+
+Structural task lifecycle change (started, updated metadata, approval state, finished, or session reset).
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 是 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `action` | `string` | 是 |  |
+| `task` | `object` |  |  |
+| `tasks` | `{ data: object[] }` |  |  |
+
+**示例**
+
+```json
+{
+  "action": "started",
+  "task": {
+    "kind": "subagent",
+    "label": "research",
+    "started_at_ms": 1700000000000,
+    "status": "running",
+    "task_id": "subagent-1"
+  }
+}
+```
+
+### `tasks/progress`
+
+Coalesced task progress update (tool count, tokens, last action, or phase).
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `lossy` | 是 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `last_action` | `string` |  |  |
+| `phase` | `string` |  |  |
+| `task_id` | `string` | 是 |  |
+| `tokens` | `integer` |  |  |
+| `tool_count` | `integer` |  |  |
+
+**示例**
+
+```json
+{
+  "last_action": "read src/lib.rs",
+  "task_id": "subagent-1",
+  "tokens": 420,
+  "tool_count": 3
 }
 ```
 

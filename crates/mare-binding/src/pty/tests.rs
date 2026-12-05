@@ -82,7 +82,8 @@ async fn pty_foreground_signal_rejects_shell_kill_and_stops_foreground_command()
     let p: mlua::AnyUserData = lua.globals().get("p").unwrap();
     let p = p.borrow::<Pty>().unwrap();
     assert!(p.foreground(&lua).unwrap().is_some());
-    if let Inner::Native { term, .. } = &p.inner {
+    if let Inner::Native(native) = &p.inner {
+        let term = native.term();
         assert!(term.lock().unwrap().signal_foreground("SIGKILL", None).is_err());
         assert!(term.lock().unwrap().signal_foreground("NOT_A_SIGNAL", None).is_err());
         term.lock().unwrap().signal_foreground("SIGTERM", None).unwrap();
@@ -260,4 +261,126 @@ async fn proc_start_interactive_tty_and_stdin_jobs_are_policy_fenced_and_reject_
     .exec_async()
     .await
     .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn finished_confined_tty_job_retains_sandbox_report_after_pty_release() {
+    let lua = setup();
+    let backend = crate::ossandbox::backend();
+    if matches!(backend, crate::ossandbox::Backend::None) {
+        return;
+    }
+    let level: String = lua
+        .load(
+            r#"
+        local j = mare.proc.start({
+            cmd = 'sh',
+            args = { '-c', 'echo sandboxed-tty' },
+            tty = true,
+            sandbox = { level = 'read-only', network = false, accept_partial = { 'fs_protect', 'fs_read', 'fs_write', 'net_block', 'unix_socket' } },
+        })
+        local st = j:wait({ timeout_ms = 5000 })
+        assert(st.state == 'exited', 'expected exited, got: ' .. tostring(st.state))
+        local r = j:read({ max_bytes = 1024 })
+        assert(r.text:find('sandboxed-tty', 1, true), 'missing output: ' .. tostring(r.text))
+        local sb = assert(j:sandbox(), 'sandbox report must remain available after PTY release')
+        return sb.level
+    "#,
+        )
+        .eval_async()
+        .await
+        .unwrap();
+    assert_eq!(level, "read-only");
+}
+
+#[tokio::test]
+async fn pty_kill_with_mismatched_identity_does_not_signal_unrelated_process() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+
+    let lua = setup();
+    lua.load("p = mare.pty.spawn { cmd = 'sh', args = { '-c', 'exit 0' } }").exec_async().await.unwrap();
+    let p_ud = lua.globals().get::<mlua::AnyUserData>("p").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while p_ud.borrow::<Pty>().unwrap().try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < deadline, "pty did not exit");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "echo READY; while IFS= read -r line; do echo \"ACK:$line\"; done"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    let mut unrelated = cmd.spawn().unwrap();
+    let pid = unrelated.id();
+    let mut stdin = unrelated.stdin.take().unwrap();
+    let mut stdout = BufReader::new(unrelated.stdout.take().unwrap());
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim_end(), "READY");
+
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut guard = KillOnDrop(unrelated);
+
+    let actual_start = crate::peers::start_time(pid).expect("responsive child start_time");
+    let stale = crate::trees::TreeIdentity::with_start_time_for_test(pid, Some(actual_start.wrapping_add(1)));
+    {
+        let mut pty = p_ud.borrow_mut::<Pty>().unwrap();
+        if let Inner::Native(native) = &pty.inner {
+            native.term().lock().unwrap().set_pid_for_test(pid);
+        }
+        pty.tree_id = Some(stale);
+        pty.kill().unwrap();
+    }
+    assert!(guard.0.try_wait().unwrap().is_none(), "Pty::kill terminated unrelated process");
+    writeln!(stdin, "PING").unwrap();
+    stdin.flush().unwrap();
+    let mut ack = String::new();
+    stdout.read_line(&mut ack).unwrap();
+    assert_eq!(ack.trim_end(), "ACK:PING", "Pty::kill must not signal recycled PID");
+}
+
+#[tokio::test]
+async fn pty_accept_chunk_preserves_bytes_when_emulate_reply_write_or_lease_fails() {
+    let lua = setup();
+    lua.load("p = mare.pty.spawn { cmd = 'tail', args = { '-f', '/dev/null' }, emulate = true }")
+        .exec_async()
+        .await
+        .unwrap();
+    let p_ud = lua.globals().get::<mlua::AnyUserData>("p").unwrap();
+    {
+        let pty = p_ud.borrow::<Pty>().unwrap();
+        // 1) Simulate closed input channel / stopped PTY so self.write(&reply) fails on DSR query.
+        pty.closed.store(true, Ordering::Release);
+        let out = pty.accept_chunk(&lua, Some(b"before\x1b[6nafter".to_vec())).unwrap();
+        assert_eq!(out.as_deref(), Some(b"before\x1b[6nafter".as_slice()));
+        pty.closed.store(false, Ordering::Release);
+    }
+    // 2) Entering an exec_ctx with a different policy triggers lease.check failure during reply;
+    //    read bytes must still be returned.
+    {
+        let p_ud_ref = p_ud.clone();
+        let exec_fn = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, ()| {
+            let pty = p_ud_ref.borrow::<Pty>().unwrap();
+            let out = pty.accept_chunk(lua, Some(b"still-here\x1b[6n".to_vec()))?;
+            assert_eq!(out.as_deref(), Some(b"still-here\x1b[6n".as_slice()));
+            Ok(())
+        })
+        .unwrap();
+        lua.globals().set("test_exec", exec_fn).unwrap();
+    }
+    lua.load("mare.exec.run({ tool = 'test', sandbox = { level = 'read-only' } }, test_exec)")
+        .exec_async()
+        .await
+        .unwrap();
+    lua.load("p:stop { grace_ms = 0 }").exec_async().await.unwrap();
 }

@@ -38,6 +38,7 @@ return {
 			if #list == 0 then
 				return nil
 			end
+			---@type mare.SelectItem[]
 			local items = {}
 			for i, p in ipairs(list) do
 				items[i] = { label = p.name, detail = p.login_label }
@@ -90,6 +91,7 @@ return {
 			if #models == 1 then
 				ref = models[1].ref
 			elseif #models > 1 then
+				---@type mare.SelectItem[]
 				local mi = {}
 				for k, m in ipairs(models) do
 					mi[k] = { label = m.id, detail = m.name }

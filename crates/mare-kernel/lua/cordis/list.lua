@@ -23,7 +23,7 @@ function DisposableList.new()
 end
 
 function DisposableList.is(x)
-  return getmetatable(x) == DisposableList
+  return rawequal(getmetatable(x), DisposableList)
 end
 
 function DisposableList:length()
@@ -31,18 +31,21 @@ function DisposableList:length()
   return (head and head._size or 0) + self.tail._size
 end
 
-function DisposableList:push(value)
+function DisposableList:push(value, key)
   self.sn = self.sn + 1
   local sn = self.sn
   local tail = self.tail
   tail:set(sn, value)
   self.weak[value] = sn
+  if key ~= nil and not rawequal(key, value) then
+    self.weak[key] = sn
+  end
   return function()
     return tail:delete(sn)
   end
 end
 
-function DisposableList:unshift(value)
+function DisposableList:unshift(value, key)
   self.sn = self.sn + 1
   local sn = -self.sn
   local head = self.head
@@ -52,6 +55,9 @@ function DisposableList:unshift(value)
   end
   head:set(sn, value)
   self.weak[value] = sn
+  if key ~= nil and not rawequal(key, value) then
+    self.weak[key] = sn
+  end
   return function()
     return head:delete(sn)
   end

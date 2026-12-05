@@ -255,7 +255,7 @@ impl Host {
         req.set("port", port)?;
         let policy = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (policy_kernel, policy_action, captured_policy) = (self.kernel.clone(), req.clone(), policy.clone());
-        let check_policy = lua.create_async_function(move |lua, ()| {
+        let check_policy = mare_shared::lua::reg::internal_async_fn(lua, move |lua, ()| {
             let (kernel, action, captured) = (policy_kernel.clone(), policy_action.clone(), captured_policy.clone());
             mare_kernel::as_host(async move {
                 let vote = if kernel.voter_count("net/approval") > 0 {
@@ -282,7 +282,7 @@ impl Host {
             })
         })?;
         let (kernel, host_owned) = (self.kernel.clone(), host.to_string());
-        let answer = lua.create_async_function(move |lua, binding: Option<mlua::Table>| {
+        let answer = mare_shared::lua::reg::internal_async_fn(lua, move |lua, binding: Option<mlua::Table>| {
             let kernel = kernel.clone();
             let policy = policy.borrow().clone();
             // The answerer gets its own request table: the binding must not leak into the
@@ -490,32 +490,28 @@ mod tests {
                 let asked2 = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
 
                 let a1 = asked1.clone();
-                let f1 = p1
-                    .lua()
-                    .create_function(move |lua, req: mlua::Table| {
-                        let host: String = req.get("host")?;
-                        a1.lock().unwrap().push(host);
-                        let res = lua.create_table()?;
-                        res.set("decision", "allow")?;
-                        res.set("grant", "allow")?;
-                        Ok(res)
-                    })
-                    .unwrap();
+                let f1 = mare_shared::lua::reg::test_sync_fn(p1.lua(), move |lua, req: mlua::Table| {
+                    let host: String = req.get("host")?;
+                    a1.lock().unwrap().push(host);
+                    let res = lua.create_table()?;
+                    res.set("decision", "allow")?;
+                    res.set("grant", "allow")?;
+                    Ok(res)
+                })
+                .unwrap();
                 // a voter of the host's fiber
                 let (c1, o1) = (p1.kernel.host_ctx().unwrap(), p1.kernel.host_owner().unwrap());
                 p1.kernel.host_voter(&c1, o1, "net/approval", f1, mare_kernel::HostVoter::default()).unwrap();
 
                 let a2 = asked2.clone();
-                let f2 = p2
-                    .lua()
-                    .create_function(move |lua, req: mlua::Table| {
-                        let host: String = req.get("host")?;
-                        a2.lock().unwrap().push(host);
-                        let res = lua.create_table()?;
-                        res.set("decision", "deny")?;
-                        Ok(res)
-                    })
-                    .unwrap();
+                let f2 = mare_shared::lua::reg::test_sync_fn(p2.lua(), move |lua, req: mlua::Table| {
+                    let host: String = req.get("host")?;
+                    a2.lock().unwrap().push(host);
+                    let res = lua.create_table()?;
+                    res.set("decision", "deny")?;
+                    Ok(res)
+                })
+                .unwrap();
                 let (c2, o2) = (p2.kernel.host_ctx().unwrap(), p2.kernel.host_owner().unwrap());
                 p2.kernel.host_voter(&c2, o2, "net/approval", f2, mare_kernel::HostVoter::default()).unwrap();
 
@@ -596,38 +592,36 @@ mod tests {
                 // voters of the host's fiber
                 let (hc, ho) = (h.kernel.host_ctx().unwrap(), h.kernel.host_owner().unwrap());
                 let (resolved_tx, mut resolved_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-                let on_resolved = lua
-                    .create_function(move |_, event: mlua::Table| {
-                        let result: mlua::Table = event.get("result")?;
-                        let _ = resolved_tx.send(result.get("decision")?);
-                        Ok(())
-                    })
-                    .unwrap();
+                let on_resolved = mare_shared::lua::reg::test_sync_fn(lua, move |_, event: mlua::Table| {
+                    let result: mlua::Table = event.get("result")?;
+                    let _ = resolved_tx.send(result.get("decision")?);
+                    Ok(())
+                })
+                .unwrap();
                 h.kernel.host_on(&hc, ho, "approval/resolved", on_resolved, mare_kernel::HostOn::default()).unwrap();
                 let c_calls = calls.clone();
-                let f = lua
-                    .create_async_function(move |lua, ()| {
-                        let c_calls = c_calls.clone();
-                        let entered_tx = entered_tx.clone();
-                        let release_rx = release_rx.clone();
-                        async move {
-                            let n = c_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            // 1st + 2nd calls populate cache (pre-check + post-check); 3rd call is cache-hit recheck.
-                            if n == 2 {
-                                if let Some(tx) = entered_tx.lock().unwrap().take() {
-                                    let _ = tx.send(());
-                                }
-                                if let Some(rx) = release_rx.lock().await.take() {
-                                    let _ = rx.await;
-                                }
+                let f = mare_shared::lua::reg::test_async_fn(lua, move |lua, ()| {
+                    let c_calls = c_calls.clone();
+                    let entered_tx = entered_tx.clone();
+                    let release_rx = release_rx.clone();
+                    async move {
+                        let n = c_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // 1st + 2nd calls populate cache (pre-check + post-check); 3rd call is cache-hit recheck.
+                        if n == 2 {
+                            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
                             }
-                            let t = lua.create_table()?;
-                            t.set("decision", "allow")?;
-                            t.set("grant", "allow_session")?;
-                            Ok(t)
+                            if let Some(rx) = release_rx.lock().await.take() {
+                                let _ = rx.await;
+                            }
                         }
-                    })
-                    .unwrap();
+                        let t = lua.create_table()?;
+                        t.set("decision", "allow")?;
+                        t.set("grant", "allow_session")?;
+                        Ok(t)
+                    }
+                })
+                .unwrap();
                 h.kernel.host_voter(&hc, ho, "net/approval", f, mare_kernel::HostVoter::default()).unwrap();
 
                 let _resolver = ResolverGuard::acquire(std::collections::HashMap::from([(
@@ -656,38 +650,36 @@ mod tests {
                 }
 
                 // Register a new net/approval deny listener while the cache-hit recheck is yielding.
-                let deny_fn = lua
-                    .create_function(|lua, ()| {
-                        let t = lua.create_table()?;
-                        t.set("decision", "deny")?;
-                        t.set("reason", "late deny listener")?;
-                        Ok(t)
-                    })
-                    .unwrap();
+                let deny_fn = mare_shared::lua::reg::test_sync_fn(lua, |lua, ()| {
+                    let t = lua.create_table()?;
+                    t.set("decision", "deny")?;
+                    t.set("reason", "late deny listener")?;
+                    Ok(t)
+                })
+                .unwrap();
                 h.kernel.host_voter(&hc, ho, "net/approval", deny_fn, mare_kernel::HostVoter::default()).unwrap();
                 let (audit_entered_tx, audit_entered_rx) = tokio::sync::oneshot::channel::<()>();
                 let (audit_release_tx, audit_release_rx) = tokio::sync::oneshot::channel::<()>();
                 let audit_entered_tx = Arc::new(std::sync::Mutex::new(Some(audit_entered_tx)));
                 let audit_release_rx = Arc::new(tokio::sync::Mutex::new(Some(audit_release_rx)));
-                let on_denial_resolved = lua
-                    .create_async_function(move |_, event: mlua::Table| {
-                        let entered = audit_entered_tx.clone();
-                        let release = audit_release_rx.clone();
-                        async move {
-                            let result: mlua::Table = event.get("result")?;
-                            if result.get::<String>("decision")? != "deny" {
-                                return Err(mlua::Error::runtime("expected resolved denial"));
-                            }
-                            if let Some(tx) = entered.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                            if let Some(rx) = release.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            Ok(())
+                let on_denial_resolved = mare_shared::lua::reg::test_async_fn(lua, move |_, event: mlua::Table| {
+                    let entered = audit_entered_tx.clone();
+                    let release = audit_release_rx.clone();
+                    async move {
+                        let result: mlua::Table = event.get("result")?;
+                        if result.get::<String>("decision")? != "deny" {
+                            return Err(mlua::Error::runtime("expected resolved denial"));
                         }
-                    })
-                    .unwrap();
+                        if let Some(tx) = entered.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap();
                 h.kernel
                     .host_on(&hc, ho, "approval/resolved", on_denial_resolved, mare_kernel::HostOn::default())
                     .unwrap();
@@ -733,29 +725,27 @@ mod tests {
                 .unwrap();
                 h.apply_session_identity(Some("s1".into()), true).unwrap();
 
-                let voter = lua
-                    .create_function(|lua, ()| {
-                        let n: i64 = lua.globals().get("VOTES")?;
-                        lua.globals().set("VOTES", n + 1)?;
-                        let t = lua.create_table()?;
-                        t.set("decision", "allow")?;
-                        t.set("grant", "allow_session")?;
-                        Ok(t)
-                    })
-                    .unwrap();
+                let voter = mare_shared::lua::reg::test_sync_fn(lua, |lua, ()| {
+                    let n: i64 = lua.globals().get("VOTES")?;
+                    lua.globals().set("VOTES", n + 1)?;
+                    let t = lua.create_table()?;
+                    t.set("decision", "allow")?;
+                    t.set("grant", "allow_session")?;
+                    Ok(t)
+                })
+                .unwrap();
                 h.kernel.host_voter(&hc, ho, "net/approval", voter, mare_kernel::HostVoter::default()).unwrap();
 
-                let on_res = lua
-                    .create_function(|lua, ev: mlua::Table| {
-                        let resolved: mlua::Table = lua.globals().get("RESOLVED")?;
-                        let res_tbl: mlua::Table = ev.get("result")?;
-                        let entry = lua.create_table()?;
-                        entry.set("decision", res_tbl.get::<String>("decision")?)?;
-                        entry.set("source", res_tbl.get::<String>("source")?)?;
-                        resolved.set(resolved.raw_len() + 1, entry)?;
-                        Ok(())
-                    })
-                    .unwrap();
+                let on_res = mare_shared::lua::reg::test_sync_fn(lua, |lua, ev: mlua::Table| {
+                    let resolved: mlua::Table = lua.globals().get("RESOLVED")?;
+                    let res_tbl: mlua::Table = ev.get("result")?;
+                    let entry = lua.create_table()?;
+                    entry.set("decision", res_tbl.get::<String>("decision")?)?;
+                    entry.set("source", res_tbl.get::<String>("source")?)?;
+                    resolved.set(resolved.raw_len() + 1, entry)?;
+                    Ok(())
+                })
+                .unwrap();
                 h.kernel.host_on(&hc, ho, "approval/resolved", on_res, mare_kernel::HostOn::default()).unwrap();
 
                 let ap_s1 = mare_binding::netproxy::approver(lua).unwrap();
@@ -809,24 +799,23 @@ mod tests {
                 let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
                 let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
                 let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
-                let voter = lua
-                    .create_async_function(move |lua, ()| {
-                        let entered_tx = entered_tx.clone();
-                        let release_rx = release_rx.clone();
-                        async move {
-                            if let Some(tx) = entered_tx.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                            if let Some(rx) = release_rx.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            let t = lua.create_table()?;
-                            t.set("decision", "allow")?;
-                            t.set("grant", "allow_session")?;
-                            Ok(t)
+                let voter = mare_shared::lua::reg::test_async_fn(lua, move |lua, ()| {
+                    let entered_tx = entered_tx.clone();
+                    let release_rx = release_rx.clone();
+                    async move {
+                        if let Some(tx) = entered_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
                         }
-                    })
-                    .unwrap();
+                        if let Some(rx) = release_rx.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                        let t = lua.create_table()?;
+                        t.set("decision", "allow")?;
+                        t.set("grant", "allow_session")?;
+                        Ok(t)
+                    }
+                })
+                .unwrap();
                 h.kernel.host_voter(&hc, ho, "net/approval", voter, mare_kernel::HostVoter::default()).unwrap();
 
                 let ap_s1 = mare_binding::netproxy::approver(lua).unwrap();
@@ -887,28 +876,27 @@ mod tests {
                 let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
                 let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let c_calls = calls.clone();
-                let voter = lua
-                    .create_async_function(move |lua, ()| {
-                        let n = c_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let entered_tx = entered_tx.clone();
-                        let release_rx = release_rx.clone();
-                        async move {
-                            // 1st+2nd calls populate s1 cache; 3rd call enters cached recheck_net_policy.
-                            if n == 2 {
-                                if let Some(tx) = entered_tx.lock().unwrap().take() {
-                                    let _ = tx.send(());
-                                }
-                                if let Some(rx) = release_rx.lock().await.take() {
-                                    let _ = rx.await;
-                                }
+                let voter = mare_shared::lua::reg::test_async_fn(lua, move |lua, ()| {
+                    let n = c_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let entered_tx = entered_tx.clone();
+                    let release_rx = release_rx.clone();
+                    async move {
+                        // 1st+2nd calls populate s1 cache; 3rd call enters cached recheck_net_policy.
+                        if n == 2 {
+                            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
                             }
-                            let t = lua.create_table()?;
-                            t.set("decision", "allow")?;
-                            t.set("grant", "allow_session")?;
-                            Ok(t)
+                            if let Some(rx) = release_rx.lock().await.take() {
+                                let _ = rx.await;
+                            }
                         }
-                    })
-                    .unwrap();
+                        let t = lua.create_table()?;
+                        t.set("decision", "allow")?;
+                        t.set("grant", "allow_session")?;
+                        Ok(t)
+                    }
+                })
+                .unwrap();
                 parent.kernel.host_voter(&hc, ho, "net/approval", voter, mare_kernel::HostVoter::default()).unwrap();
 
                 let _resolver = ResolverGuard::acquire(std::collections::HashMap::from([(
@@ -987,9 +975,8 @@ mod tests {
 
                 let active = tokio_util::sync::CancellationToken::new();
                 let (hc, ho) = (host.kernel.host_ctx().unwrap(), host.kernel.host_owner().unwrap());
-                let err_voter = host
-                    .lua()
-                    .create_function(|_, _: mlua::MultiValue| -> mlua::Result<Value> {
+                let err_voter =
+                    mare_shared::lua::reg::test_sync_fn(host.lua(), |_, _: mlua::MultiValue| -> mlua::Result<Value> {
                         Err(mlua::Error::runtime("voter boom"))
                     })
                     .unwrap();
@@ -1014,15 +1001,14 @@ mod tests {
 
                 let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let c_calls = calls.clone();
-                let voter = lua
-                    .create_function(move |lua, ()| {
-                        c_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let t = lua.create_table()?;
-                        t.set("decision", "allow")?;
-                        t.set("grant", "allow_session")?;
-                        Ok(t)
-                    })
-                    .unwrap();
+                let voter = mare_shared::lua::reg::test_sync_fn(lua, move |lua, ()| {
+                    c_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let t = lua.create_table()?;
+                    t.set("decision", "allow")?;
+                    t.set("grant", "allow_session")?;
+                    Ok(t)
+                })
+                .unwrap();
                 host.kernel.host_voter(&hc, ho, "net/approval", voter, mare_kernel::HostVoter::default()).unwrap();
 
                 let ap = approver(lua).unwrap();

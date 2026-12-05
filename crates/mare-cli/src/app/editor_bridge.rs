@@ -41,11 +41,35 @@ pub(in crate::app) struct SyncedEditorState {
 #[derive(Clone)]
 pub(in crate::app) struct SharedEditor {
     editor: Arc<Mutex<Editor>>,
+    attachments: Arc<Mutex<Vec<(u64, String, serde_json::Value)>>>,
     tracker: Arc<Mutex<SharedEditorTracker>>,
     external_editor_active: Arc<AtomicBool>,
     /// Bumped when the whole draft is replaced (not on inserts, replacements, or cursor moves),
     /// shared with `App` so asynchronous paste results for the old draft are dropped immediately.
     draft_generation: Arc<AtomicU64>,
+}
+
+pub(in crate::app) fn extract_images_and_markers(
+    elements: &[mare_tui::editor::TextElementSnapshot],
+    attachments: &[(u64, String, serde_json::Value)],
+) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let mut selected: Vec<_> = elements
+        .iter()
+        .filter_map(|elem| {
+            attachments
+                .iter()
+                .find(|(id, _, _)| *id == elem.id)
+                .map(|(_, token, image)| (elem.range.start, token.clone(), image.clone()))
+        })
+        .collect();
+    selected.sort_by_key(|(position, _, _)| *position);
+    let mut images = Vec::new();
+    let mut markers = Vec::new();
+    for (position, token, image) in selected {
+        images.push(image);
+        markers.push(serde_json::json!({ "text": token, "offset": position }));
+    }
+    (images, markers)
 }
 
 impl Default for SharedEditor {
@@ -58,9 +82,17 @@ impl SharedEditor {
     pub(in crate::app) fn new(editor: Editor) -> Self {
         Self {
             editor: Arc::new(Mutex::new(editor)),
+            attachments: Arc::new(Mutex::new(Vec::new())),
             tracker: Arc::new(Mutex::new(SharedEditorTracker::default())),
             external_editor_active: Arc::new(AtomicBool::new(false)),
             draft_generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub(in crate::app) fn sync_attachments(&self, attachments: &[(u64, String, serde_json::Value)]) {
+        let mut cur = self.attachments.lock().unwrap();
+        if *cur != attachments {
+            *cur = attachments.to_vec();
         }
     }
 
@@ -143,6 +175,11 @@ impl SharedEditor {
     fn build_snapshot(&self, editor: &Editor, mark_lua_change: bool) -> EditorStateSnapshot {
         let mut tracker = self.tracker.lock().unwrap();
         let (cursor, selection, endpoints, _) = Self::refresh_tracker(&mut tracker, editor, mark_lua_change);
+        let (_, elements) = editor.text_with_elements();
+        let (images, image_markers) = {
+            let atts = self.attachments.lock().unwrap();
+            extract_images_and_markers(&elements, &atts)
+        };
         EditorStateSnapshot {
             text: tracker.published_text.as_ref().clone(),
             cursor,
@@ -150,8 +187,10 @@ impl SharedEditor {
             anchor: endpoints.map(|x| x.0),
             head: endpoints.map(|x| x.1),
             selected_text: editor.selected_text(),
-            empty: editor.is_empty(),
+            empty: editor.is_empty() && images.is_empty(),
             revision: tracker.revision,
+            images,
+            image_markers,
         }
     }
 
@@ -162,6 +201,11 @@ impl SharedEditor {
     ) -> Option<SyncedEditorState> {
         let editor = self.editor.lock().unwrap();
         let shell_level = editor.shell_level();
+        let (_, elements) = editor.text_with_elements();
+        let (images, image_markers) = {
+            let atts = self.attachments.lock().unwrap();
+            extract_images_and_markers(&elements, &atts)
+        };
         let mut tracker = self.tracker.lock().unwrap();
         let (cursor, selection, endpoints, _) = Self::refresh_tracker(&mut tracker, &editor, false);
         let revision = tracker.revision;
@@ -173,6 +217,8 @@ impl SharedEditor {
                 && cur.cursor == cursor
                 && cur.selection == selection
                 && (same_text_as_synced || cur.text == *tracker.published_text)
+                && cur.images == images
+                && cur.image_markers == image_markers
         };
         if ui_matches && revision == last_revision && !changed_from_lua {
             return None;
@@ -180,7 +226,7 @@ impl SharedEditor {
         let anchor = endpoints.map(|x| x.0);
         let head = endpoints.map(|x| x.1);
         let selected_text = editor.selected_text();
-        let empty = editor.is_empty();
+        let empty = editor.is_empty() && images.is_empty();
         if !ui_matches {
             let mut cur = ui_snap.write().unwrap();
             if cur.revision == last_revision && last_revision != 0 && same_text_as_synced {
@@ -191,6 +237,8 @@ impl SharedEditor {
                 cur.selected_text = selected_text.clone();
                 cur.empty = empty;
                 cur.revision = revision;
+                cur.images = images;
+                cur.image_markers = image_markers;
             } else {
                 *cur = EditorStateSnapshot {
                     text: tracker.published_text.as_ref().clone(),
@@ -201,6 +249,8 @@ impl SharedEditor {
                     selected_text: selected_text.clone(),
                     empty,
                     revision,
+                    images,
+                    image_markers,
                 };
             }
         }
