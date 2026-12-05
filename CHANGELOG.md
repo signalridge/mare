@@ -2,6 +2,15 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.1.1](https://github.com/signalridge/mare/compare/v1.1.0...v1.1.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **plugins:** skip sensitive reminders for full-access explore subagents and improve tasks dock folding ([#806](https://github.com/signalridge/mare/issues/806)) ([335d378](https://github.com/signalridge/mare/commit/335d378b08abd9b10f39884510b6cde8d7bd1ece))
+* subagent sensitive inheritance, dock bindings, detached spawn, Anthropic iterations, and modal cursor ([#238](https://github.com/signalridge/mare/issues/238), [#399](https://github.com/signalridge/mare/issues/399), [#770](https://github.com/signalridge/mare/issues/770)) ([#808](https://github.com/signalridge/mare/issues/808)) ([1a9ee29](https://github.com/signalridge/mare/commit/1a9ee291740c1653e6e5d80f4985dc54373a1688))
+* **tui:** keep live area bottom-anchored when shrinking on a full screen ([#805](https://github.com/signalridge/mare/issues/805)) ([4b4e794](https://github.com/signalridge/mare/commit/4b4e79487759e98ef3c5e8a799372f6e0f59a1e9)), closes [#801](https://github.com/signalridge/mare/issues/801)
+
 ## [1.1.0](https://github.com/signalridge/mare/compare/v1.0.0...v1.1.0) (2026-12-05)
 
 
