@@ -1310,3 +1310,80 @@ async fn default_order_keeps_status_row_constant_above_tasks_dock_across_agent_l
     })
     .await;
 }
+
+/// Workflow folding UX: `<Left>` from a child row or workflow row collapses the workflow (showing
+/// folded child count), `<Right>` and `<Tab>` expand it, and `<Space>` from a child row collapses
+/// its parent workflow and focuses the workflow row.
+#[tokio::test]
+async fn dock_workflow_fold_left_right_tab_and_child_collapse() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 26, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "wf-fold-ux", kind = "workflow", label = "wf-fold-ux", phase = "running" })
+            ts:register({ task_id = "sub-c1", kind = "subagent", label = "child-alpha", parent_id = "wf-fold-ux" })
+            ts:register({ task_id = "sub-c2", kind = "subagent", label = "child-beta", parent_id = "wf-fold-ux" })
+            "#,
+        )
+        .await;
+        t.until("workflow and children render in dock", |s| {
+            s.contains("▾ wf-fold-ux")
+                && s.contains("child-alpha")
+                && s.contains("child-beta")
+                && s.contains("Space/←→ fold")
+        })
+        .await;
+
+        // Focus dock -> move down onto the second child row -> <Left> collapses workflow & focuses it.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focused on wf-fold-ux", |s| s.contains("▸ ▾ wf-fold-ux") && s.contains("Esc")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("selected child-beta", |s| s.lines().any(|l| l.contains("▸") && l.contains("child-beta"))).await;
+
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("Left on child collapses parent workflow and shows count", |s| {
+            s.contains("▸ ▸ wf-fold-ux")
+                && s.contains("2 agents")
+                && !s.contains("child-alpha")
+                && !s.contains("child-beta")
+        })
+        .await;
+
+        // <Right> on collapsed workflow expands children back out.
+        t.key(KeyCode::Right, Modifiers::NONE);
+        t.until("Right re-expands workflow children", |s| {
+            s.contains("▸ ▾ wf-fold-ux") && s.contains("child-alpha") && s.contains("child-beta")
+        })
+        .await;
+
+        // <Left> directly on expanded workflow row collapses it again.
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("Left on workflow row collapses it", |s| {
+            s.contains("▸ ▸ wf-fold-ux") && s.contains("2 agents") && !s.contains("child-alpha")
+        })
+        .await;
+
+        // <Tab> toggles collapsed workflow open again, and <Space> on a child row collapses parent.
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("Tab expands collapsed workflow", |s| {
+            s.contains("▸ ▾ wf-fold-ux") && s.contains("child-alpha") && s.contains("child-beta")
+        })
+        .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("selected child-alpha", |s| s.lines().any(|l| l.contains("▸") && l.contains("child-alpha"))).await;
+        t.key(KeyCode::Char(' '), Modifiers::NONE);
+        t.until("Space on child row collapses parent workflow and focuses it", |s| {
+            s.contains("▸ ▸ wf-fold-ux") && s.contains("2 agents") && !s.contains("child-alpha")
+        })
+        .await;
+    })
+    .await;
+}

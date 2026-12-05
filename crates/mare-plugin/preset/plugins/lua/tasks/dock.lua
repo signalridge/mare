@@ -41,7 +41,11 @@ return function(ctx, cfg, store, view, svc)
 		local by_id = {}
 		for _, t in ipairs(all) do
 			by_id[t.id] = t
-			if t.parent_id and by_id[t.parent_id] then
+		end
+		-- Two-pass grouping ensures children registered before their workflow parent still nest under it.
+		for _, t in ipairs(all) do
+			local parent = t.parent_id and t.parent_id ~= t.id and by_id[t.parent_id] or nil
+			if parent and not store.is_terminal(parent.status) then
 				local list = children_of[t.parent_id]
 				if not list then
 					list = {}
@@ -65,6 +69,16 @@ return function(ctx, cfg, store, view, svc)
 			roots[#roots + 1] = r
 		end
 
+		local function active_children_of(id)
+			local active = {}
+			for _, c in ipairs(children_of[id] or {}) do
+				if not store.is_terminal(c.status) then
+					active[#active + 1] = c
+				end
+			end
+			return active
+		end
+
 		local function has_waiting_descendant(t)
 			for _, c in ipairs(children_of[t.id] or {}) do
 				if not store.is_terminal(c.status) and (c.waiting or has_waiting_descendant(c)) then
@@ -83,12 +97,13 @@ return function(ctx, cfg, store, view, svc)
 				if not store.is_terminal(c.status) then
 					if c.waiting and not pinned_seen[c.id] then
 						pinned_seen[c.id] = true
-						local children = children_of[c.id] or {}
+						local active_c = active_children_of(c.id)
 						pinned[#pinned + 1] = {
 							task = c,
 							depth = 0,
-							has_children = #children > 0,
-							collapsed = collapsed[c.id] == true and #children > 0,
+							has_children = #active_c > 0,
+							child_count = #active_c,
+							collapsed = collapsed[c.id] == true and #active_c > 0,
 							waiting = true,
 						}
 					end
@@ -101,18 +116,13 @@ return function(ctx, cfg, store, view, svc)
 			if store.is_terminal(t.status) then
 				return
 			end
-			local children = children_of[t.id] or {}
-			local active_children = {}
-			for _, c in ipairs(children) do
-				if not store.is_terminal(c.status) then
-					active_children[#active_children + 1] = c
-				end
-			end
+			local active_children = active_children_of(t.id)
 			local is_collapsed = collapsed[t.id] == true and #active_children > 0
 			local row = {
 				task = t,
 				depth = depth,
 				has_children = #active_children > 0,
+				child_count = #active_children,
 				collapsed = is_collapsed,
 				waiting = t.waiting == true,
 				protect_parent = is_collapsed and has_waiting_descendant(t),
@@ -286,6 +296,10 @@ return function(ctx, cfg, store, view, svc)
 		elseif t.description and t.description ~= t.label then
 			detail = t.description
 		end
+		if r.collapsed and (r.child_count or 0) > 0 then
+			local count_label = ("%d %s"):format(r.child_count, r.child_count == 1 and "agent" or "agents")
+			detail = detail and (count_label .. " · " .. detail) or count_label
+		end
 		if detail and w > 48 then
 			local detail_budget = math.max(8, w - max_lbl - mare.text.width(right_txt) - 24 - (r.depth * 2))
 			spans[#spans + 1] = ui.Span(" · " .. mare.text.trunc_width(detail, detail_budget))
@@ -349,7 +363,7 @@ return function(ctx, cfg, store, view, svc)
 				end
 			elseif reachable and #reachable > 0 then
 				parts[#parts + 1] = "↓ focus"
-				local any_open, any_cancel = false, false
+				local any_open, any_cancel, any_foldable = false, false, false
 				for _, r in ipairs(reachable) do
 					if can_open_row(r) then
 						any_open = true
@@ -357,12 +371,18 @@ return function(ctx, cfg, store, view, svc)
 					if store.can_cancel(r.task) then
 						any_cancel = true
 					end
+					if r.has_children then
+						any_foldable = true
+					end
 				end
 				if any_open then
 					parts[#parts + 1] = "Enter view"
 				end
 				if any_cancel then
 					parts[#parts + 1] = "x stop"
+				end
+				if any_foldable then
+					parts[#parts + 1] = "Space/←→ fold"
 				end
 			end
 		else
@@ -378,8 +398,8 @@ return function(ctx, cfg, store, view, svc)
 			if sel_row and store.can_cancel(sel_row.task) then
 				parts[#parts + 1] = "x to stop"
 			end
-			if sel_row and sel_row.has_children then
-				parts[#parts + 1] = "Space to fold"
+			if sel_row and (sel_row.has_children or (sel_row.depth or 0) > 0) then
+				parts[#parts + 1] = "Space/←→ fold"
 			end
 			parts[#parts + 1] = "Esc"
 		end
@@ -793,6 +813,19 @@ return function(ctx, cfg, store, view, svc)
 		return true
 	end
 
+	local function sync_scroll_to_selected(st)
+		local sidx = find_row_by_id(st.scrollable, selected_id)
+		if sidx and st.scroll_cap > 0 then
+			local max_offset = math.max(0, #st.scrollable - st.scroll_cap)
+			if sidx <= scroll_offset then
+				scroll_offset = sidx - 1
+			elseif sidx > scroll_offset + st.scroll_cap then
+				scroll_offset = sidx - st.scroll_cap
+			end
+			scroll_offset = math.max(0, math.min(scroll_offset, max_offset))
+		end
+	end
+
 	function M.move(delta)
 		local st = dock_window_state()
 		if not focused or #st.reachable == 0 then
@@ -806,15 +839,7 @@ return function(ctx, cfg, store, view, svc)
 		end
 		local next_idx = math.max(1, math.min(#st.reachable, idx + delta))
 		selected_id = st.reachable[next_idx].task.id
-		local sidx = find_row_by_id(st.scrollable, selected_id)
-		if sidx and st.scroll_cap > 0 then
-			if sidx <= scroll_offset then
-				scroll_offset = sidx - 1
-			elseif sidx > scroll_offset + st.scroll_cap then
-				scroll_offset = sidx - st.scroll_cap
-			end
-			scroll_offset = math.max(0, math.min(scroll_offset, math.max(0, #st.scrollable - st.scroll_cap)))
-		end
+		sync_scroll_to_selected(st)
 		schedule_draw({ immediate = true })
 		return true
 	end
@@ -830,11 +855,68 @@ return function(ctx, cfg, store, view, svc)
 			schedule_draw({ immediate = true })
 			return false
 		end
-		if not target.has_children then
+		if target.has_children then
+			collapsed[target.task.id] = not collapsed[target.task.id]
+			schedule_draw({ immediate = true })
 			return true
 		end
-		collapsed[target.task.id] = not collapsed[target.task.id]
-		schedule_draw({ immediate = true })
+		if target.task.parent_id then
+			local _, parent_row = find_row_by_id(st.reachable, target.task.parent_id)
+			if parent_row and parent_row.has_children then
+				collapsed[parent_row.task.id] = not collapsed[parent_row.task.id]
+				selected_id = parent_row.task.id
+				sync_scroll_to_selected(dock_window_state())
+				schedule_draw({ immediate = true })
+				return true
+			end
+		end
+		return true
+	end
+
+	function M.collapse()
+		local st = dock_window_state()
+		if not focused or #st.reachable == 0 then
+			return false
+		end
+		local _, target = find_row_by_id(st.reachable, selected_id)
+		if not target then
+			set_focus(false)
+			schedule_draw({ immediate = true })
+			return false
+		end
+		if target.has_children and not target.collapsed then
+			collapsed[target.task.id] = true
+			schedule_draw({ immediate = true })
+			return true
+		end
+		if target.task.parent_id then
+			local _, parent_row = find_row_by_id(st.reachable, target.task.parent_id)
+			if parent_row and parent_row.has_children then
+				collapsed[parent_row.task.id] = true
+				selected_id = parent_row.task.id
+				sync_scroll_to_selected(dock_window_state())
+				schedule_draw({ immediate = true })
+				return true
+			end
+		end
+		return true
+	end
+
+	function M.expand()
+		local st = dock_window_state()
+		if not focused or #st.reachable == 0 then
+			return false
+		end
+		local _, target = find_row_by_id(st.reachable, selected_id)
+		if not target then
+			set_focus(false)
+			schedule_draw({ immediate = true })
+			return false
+		end
+		if target.has_children and target.collapsed then
+			collapsed[target.task.id] = false
+			schedule_draw({ immediate = true })
+		end
 		return true
 	end
 
@@ -857,16 +939,7 @@ return function(ctx, cfg, store, view, svc)
 			selected_id = st.reachable[1].task.id
 			scroll_offset = 0
 		end
-		local sidx = find_row_by_id(st.scrollable, selected_id)
-		if sidx and st.scroll_cap > 0 then
-			local max_offset = math.max(0, #st.scrollable - st.scroll_cap)
-			if sidx <= scroll_offset then
-				scroll_offset = sidx - 1
-			elseif sidx > scroll_offset + st.scroll_cap then
-				scroll_offset = sidx - st.scroll_cap
-			end
-			scroll_offset = math.max(0, math.min(scroll_offset, max_offset))
-		end
+		sync_scroll_to_selected(st)
 		set_focus(true)
 		schedule_draw({ immediate = true })
 		return true

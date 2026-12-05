@@ -1513,3 +1513,141 @@ async fn nested_pinned_read_only_grandchild_through_general_child_prompts_full_r
     })
     .await
 }
+
+/// Built-in read-only subagents (`explore`) inherit disabled credential-path reminders when the
+/// parent session is `full-access` (so read-only `ls ~/.ssh` / `read .env` do not pop up approval
+/// modals), while still keeping the `read-only` write ceiling and keeping reminders active when
+/// the parent is `auto`.
+#[tokio::test]
+async fn explore_subagent_under_full_access_parent_skips_sensitive_reminders_but_keeps_read_only_ceiling() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let home = env.home.path().to_path_buf();
+        env.set_var("HOME", &home);
+        env.set_var("USERPROFILE", &home);
+        let ssh_dir = home.join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        std::fs::write(ssh_dir.join("config"), "Host example\n").unwrap();
+        std::fs::write(env.cwd.join(".env"), "TOKEN=test\n").unwrap();
+        let ro_target = env.cwd.join("explore-ro-should-not-exist.txt");
+
+        let read_script = json!([
+            { "tool_calls": [
+                { "name": "ls", "arguments": { "path": ssh_dir } },
+                { "name": "read", "arguments": { "path": ".env" } }
+            ] },
+            { "text": "explore-read-done" }
+        ]);
+        let escalate_script = json!([
+            { "tool_calls": [{
+                "name": "bash",
+                "arguments": {
+                    "command": format!("printf blocked > {}", ro_target.display()),
+                    "sandbox_permissions": "all",
+                    "justification": "attempt write under explore"
+                }
+            }] },
+            { "text": "explore-write-done" }
+        ]);
+
+        let build_host = |preset: &str| {
+            let env_ref = &env;
+            let read_script_clone = read_script.clone();
+            let preset_owned = preset.to_string();
+            let home_str = home.to_string_lossy().to_string();
+            async move {
+                let mut b = env_ref
+                    .host()
+                    .builtins(SUBAGENT_BUILTINS)
+                    .faux(read_script_clone)
+                    .config(json!({
+                        "plugins": { "permissions": { "enabled": true, "preset": preset_owned } }
+                    }))
+                    .args(json!({ "no_session": true }));
+                b.opts.project_trusted = true;
+                let h = b.build().await;
+                expose(&h);
+                global(&h, "TEST_HOME", home_str);
+                exec(
+                    &h,
+                    r#"
+                    mare.fs.home = TEST_HOME
+                    ASKS = {}
+                    mare.ui.connected = function() return true end
+                    mare.ui.approve = function(o)
+                        ASKS[#ASKS + 1] = {
+                            title = tostring(o and o.wait_title or ""),
+                            reason = tostring(o and o.reason or ""),
+                        }
+                        return "deny"
+                    end
+                    mare.ui.input = function() return nil end
+                    "#,
+                )
+                .await;
+                h
+            }
+        };
+
+        // 1. Under `full-access` parent: read-only `explore` runs `ls ~/.ssh` + `read .env` with
+        //    zero credential-path reminder popups, while write escalation still prompts & stays blocked.
+        let h_full = build_host("full-access").await;
+        global(&h_full, "ESCALATE_SCRIPT", serde_json::to_string(&escalate_script).unwrap());
+        let (read_status, full_read_asks, esc_status, full_esc_asks): (String, String, String, String) = eval(
+            &h_full,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local c1 = svc:start({ type = "explore", prompt = "inspect ssh and env" })
+            local r1 = svc:wait(c1.subagent_id, { timeout_ms = 15000 })
+            local read_asks_json = mare.json.encode(mare.json.array(ASKS))
+            ASKS = {}
+            local c2 = svc:start({
+                type = "explore",
+                prompt = "attempt escalated write",
+                config = { plugins = { ["provider-faux"] = { script_json = ESCALATE_SCRIPT } } },
+            })
+            local r2 = svc:wait(c2.subagent_id, { timeout_ms = 15000 })
+            local esc_asks_json = mare.json.encode(mare.json.array(ASKS))
+            return tostring(r1.status), read_asks_json, tostring(r2.status), esc_asks_json
+            "#,
+        )
+        .await;
+        assert_eq!(read_status, "completed");
+        assert_eq!(esc_status, "completed");
+        let full_read_v: Vec<Value> = serde_json::from_str(&full_read_asks).unwrap();
+        assert!(full_read_v.is_empty(), "explore under full-access must not prompt on ls/read: {full_read_v:?}");
+        let full_esc_v: Vec<Value> = serde_json::from_str(&full_esc_asks).unwrap();
+        assert_eq!(full_esc_v.len(), 1, "explore write escalation must still prompt under full-access: {full_esc_v:?}");
+        assert!(
+            !full_esc_v[0]["reason"].as_str().unwrap_or("").contains("credential path reminder"),
+            "unexpected credential reminder on write escalation: {full_esc_v:?}"
+        );
+        assert!(!ro_target.exists(), "explore under full-access must remain read-only");
+        h_full.shutdown().await;
+
+        // 2. Under `auto` parent: credential path reminders stay active for `explore`.
+        let h_auto = build_host("auto").await;
+        let (auto_status, auto_asks): (String, String) = eval(
+            &h_auto,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local c = svc:start({ type = "explore", prompt = "inspect ssh and env" })
+            local r = svc:wait(c.subagent_id, { timeout_ms = 15000 })
+            return tostring(r.status), mare.json.encode(mare.json.array(ASKS))
+            "#,
+        )
+        .await;
+        assert_eq!(auto_status, "completed");
+        let auto_asks_v: Vec<Value> = serde_json::from_str(&auto_asks).unwrap();
+        assert_eq!(
+            auto_asks_v
+                .iter()
+                .filter(|a| a["reason"].as_str().unwrap_or("").contains("credential path reminder"))
+                .count(),
+            2,
+            "explore under auto must still trigger credential path reminders: {auto_asks_v:?}"
+        );
+        h_auto.shutdown().await;
+    })
+    .await
+}
