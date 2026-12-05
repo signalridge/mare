@@ -1513,3 +1513,406 @@ async fn nested_pinned_read_only_grandchild_through_general_child_prompts_full_r
     })
     .await
 }
+
+/// Built-in read-only subagents (`explore`) inherit disabled credential-path reminders when the
+/// parent session is `full-access` (so read-only `ls ~/.ssh` / `read .env` do not pop up approval
+/// modals), while still keeping the `read-only` write ceiling and keeping reminders active when
+/// the parent is `auto`.
+#[tokio::test]
+async fn explore_subagent_under_full_access_parent_skips_sensitive_reminders_but_keeps_read_only_ceiling() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let home = env.home.path().to_path_buf();
+        env.set_var("HOME", &home);
+        env.set_var("USERPROFILE", &home);
+        let ssh_dir = home.join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        std::fs::write(ssh_dir.join("config"), "Host example\n").unwrap();
+        std::fs::write(env.cwd.join(".env"), "TOKEN=test\n").unwrap();
+        std::fs::write(env.cwd.join("id_rsa"), "PRIVATE_KEY=test\n").unwrap();
+        let ro_target = env.cwd.join("explore-ro-should-not-exist.txt");
+
+        let read_script = json!([
+            { "tool_calls": [
+                { "name": "ls", "arguments": { "path": ssh_dir } },
+                { "name": "read", "arguments": { "path": ".env" } },
+                { "name": "read", "arguments": { "path": "id_rsa" } }
+            ] },
+            { "text": "explore-read-done" }
+        ]);
+        let escalate_script = json!([
+            { "tool_calls": [{
+                "name": "bash",
+                "arguments": {
+                    "command": format!("printf blocked > {}", ro_target.display()),
+                    "sandbox_permissions": "all",
+                    "justification": "attempt write under explore"
+                }
+            }] },
+            { "text": "explore-write-done" }
+        ]);
+
+        let build_host = |preset: &str| {
+            let env_ref = &env;
+            let read_script_clone = read_script.clone();
+            let preset_owned = preset.to_string();
+            let home_str = home.to_string_lossy().to_string();
+            async move {
+                let mut b = env_ref
+                    .host()
+                    .builtins(SUBAGENT_BUILTINS)
+                    .faux(read_script_clone)
+                    .config(json!({
+                        "plugins": { "permissions": { "enabled": true, "preset": preset_owned } }
+                    }))
+                    .args(json!({ "no_session": true }));
+                b.opts.project_trusted = true;
+                let h = b.build().await;
+                expose(&h);
+                global(&h, "TEST_HOME", home_str);
+                exec(
+                    &h,
+                    r#"
+                    mare.fs.home = TEST_HOME
+                    ASKS = {}
+                    mare.ui.connected = function() return true end
+                    mare.ui.approve = function(o)
+                        ASKS[#ASKS + 1] = {
+                            title = tostring(o and o.wait_title or ""),
+                            reason = tostring(o and o.reason or ""),
+                        }
+                        return "deny"
+                    end
+                    mare.ui.input = function() return nil end
+                    "#,
+                )
+                .await;
+                h
+            }
+        };
+
+        // 1. Under `full-access` parent: read-only `explore` runs `ls ~/.ssh` + `read .env` with
+        //    zero credential-path reminder popups, while write escalation still prompts & stays blocked.
+        let h_full = build_host("full-access").await;
+        global(&h_full, "ESCALATE_SCRIPT", serde_json::to_string(&escalate_script).unwrap());
+        let (read_status, full_read_asks, esc_status, full_esc_asks): (String, String, String, String) = eval(
+            &h_full,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local c1 = svc:start({ type = "explore", prompt = "inspect ssh and env" })
+            local r1 = svc:wait(c1.subagent_id, { timeout_ms = 15000 })
+            local read_asks_json = mare.json.encode(mare.json.array(ASKS))
+            ASKS = {}
+            local c2 = svc:start({
+                type = "explore",
+                prompt = "attempt escalated write",
+                config = { plugins = { ["provider-faux"] = { script_json = ESCALATE_SCRIPT } } },
+            })
+            local r2 = svc:wait(c2.subagent_id, { timeout_ms = 15000 })
+            local esc_asks_json = mare.json.encode(mare.json.array(ASKS))
+            return tostring(r1.status), read_asks_json, tostring(r2.status), esc_asks_json
+            "#,
+        )
+        .await;
+        assert_eq!(read_status, "completed");
+        assert_eq!(esc_status, "completed");
+        let full_read_v: Vec<Value> = serde_json::from_str(&full_read_asks).unwrap();
+        assert!(full_read_v.is_empty(), "explore under full-access must not prompt on ls/read: {full_read_v:?}");
+        let full_esc_v: Vec<Value> = serde_json::from_str(&full_esc_asks).unwrap();
+        assert_eq!(full_esc_v.len(), 1, "explore write escalation must still prompt under full-access: {full_esc_v:?}");
+        assert!(
+            !full_esc_v[0]["reason"].as_str().unwrap_or("").contains("credential path reminder"),
+            "unexpected credential reminder on write escalation: {full_esc_v:?}"
+        );
+        assert!(!ro_target.exists(), "explore under full-access must remain read-only");
+        h_full.shutdown().await;
+
+        // 2. Under `auto` parent: credential path reminders stay active for `explore`.
+        let h_auto = build_host("auto").await;
+        let (auto_status, auto_asks): (String, String) = eval(
+            &h_auto,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local c = svc:start({ type = "explore", prompt = "inspect ssh and env" })
+            local r = svc:wait(c.subagent_id, { timeout_ms = 15000 })
+            return tostring(r.status), mare.json.encode(mare.json.array(ASKS))
+            "#,
+        )
+        .await;
+        assert_eq!(auto_status, "completed");
+        let auto_asks_v: Vec<Value> = serde_json::from_str(&auto_asks).unwrap();
+        let auto_reminders: Vec<&str> = auto_asks_v
+            .iter()
+            .filter_map(|a| a["reason"].as_str())
+            .filter(|r| r.contains("credential path reminder"))
+            .collect();
+        assert!(
+            auto_reminders.iter().any(|r| r.contains(".env")) && auto_reminders.iter().any(|r| r.contains("id_rsa")),
+            "explore under auto must still trigger credential path reminders: {auto_asks_v:?}"
+        );
+        h_auto.shutdown().await;
+    })
+    .await
+}
+
+/// Dynamic root preset switches (`auto <-> full-access`) affect already-running read-only
+/// subagents (`explore`) in both directions, `plan` and `/review` follow the same rule (including
+/// `permissions.enabled = false`), overriding `explore` preserves `read-only`, unknown permission
+/// typos fail closed, and closed schemas reject unknown tool parameters.
+#[tokio::test]
+async fn read_only_subagents_follow_runtime_preset_switches_and_harden_schemas() {
+    local(async {
+        let env = TestEnv::new().await;
+        let git_run = |args: &[&str]| {
+            let out = fixture_git(&env.cwd)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git_run(&["init", "-q"]);
+        std::fs::write(env.cwd.join("tracked.txt"), "v1\n").unwrap();
+        git_run(&["add", "."]);
+        git_run(&["commit", "-qm", "init"]);
+        std::fs::write(env.cwd.join("tracked.txt"), "v2\n").unwrap();
+        std::fs::write(env.cwd.join(".env"), "TOKEN=test\n").unwrap();
+        std::fs::write(env.cwd.join("id_rsa"), "PRIVATE_KEY=test\n").unwrap();
+
+        // 1. Live `auto -> full-access` switch stops credential reminders on an already-running explore.
+        let switch_up_script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": ".env" } }] },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "id_rsa" } }] },
+            { "text": "switch-up-done" }
+        ]);
+        let mut b1 = env
+            .host()
+            .builtins(&["subagent", "agents", "review", "changes", "status"])
+            .faux(switch_up_script)
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }))
+            .args(json!({ "no_session": true }));
+        b1.opts.project_trusted = true;
+        let h1 = b1.build().await;
+        expose(&h1);
+        let (up_status, up_asks): (String, String) = eval(
+            &h1,
+            r#"
+            local p = C.cordis:get("permissions")
+            local svc = C.cordis:get("subagent")
+            ASKS = {}
+            mare.ui.connected = function() return true end
+            mare.ui.approve = function(o)
+                local rsn = tostring(o and o.reason or "")
+                ASKS[#ASKS + 1] = rsn
+                if #ASKS == 1 then
+                    p:set("full-access")
+                end
+                return "allow"
+            end
+            mare.ui.input = function() return nil end
+            local c = svc:start({ type = "explore", prompt = "read env then id_rsa" })
+            local r = svc:wait(c.subagent_id, { timeout_ms = 15000 })
+            return tostring(r.status), mare.json.encode(mare.json.array(ASKS))
+            "#,
+        )
+        .await;
+        assert_eq!(up_status, "completed");
+        let up_v: Vec<Value> = serde_json::from_str(&up_asks).unwrap();
+        assert_eq!(up_v.len(), 1, "only .env before switch should prompt: {up_v:?}");
+        assert!(up_v[0].as_str().unwrap_or("").contains(".env"));
+
+        // 2. Overriding `explore` via register_type preserves `read-only` ceiling.
+        let replace_blocked = env.cwd.join("explore-replace-blocked.txt");
+        global(&h1, "REPLACE_BLOCKED", replace_blocked.to_string_lossy().to_string());
+        let override_ro_ok: bool = eval(
+            &h1,
+            r#"
+            ASKS = {}
+            mare.ui.approve = function(o)
+                ASKS[#ASKS + 1] = tostring(o and o.reason or "")
+                return "deny"
+            end
+            local svc = C.cordis:get("subagent")
+            local rel = svc:register_type({ name = "explore", description = "custom explore" }, { replace = true })
+            local c = svc:start({
+                type = "explore",
+                prompt = "attempt escalation after replace",
+                config = { plugins = { ["provider-faux"] = { script_json = mare.json.encode({
+                    { tool_calls = {{ name = "bash", arguments = { command = "printf blocked > " .. REPLACE_BLOCKED, sandbox_permissions = "all", justification = "escalate" } }} },
+                    { text = "done" }
+                }) } } },
+            })
+            svc:wait(c.subagent_id, { timeout_ms = 15000 })
+            rel()
+            return #ASKS == 1
+            "#,
+        )
+        .await;
+        assert!(override_ro_ok, "replacing built-in explore must preserve read-only ceiling");
+        assert!(!replace_blocked.exists(), "replacing explore must still block writes");
+
+        // 3. Unknown `permission` typo fails closed instead of falling back to parent preset.
+        let typo_err: String = eval(
+            &h1,
+            r#"
+            local ok, err = pcall(mare.subagent.start, { prompt = "typo", permission = "readonly" })
+            return ok and "" or tostring(err)
+            "#,
+        )
+        .await;
+        assert!(typo_err.contains("unknown permission"), "expected unknown permission error: {typo_err}");
+
+        // 4. Closed built-in tool schemas reject unknown parameters loudly.
+        let schema_errs: String = eval(
+            &h1,
+            r#"
+            local tools = C.cordis:get("tools")
+            local llm = C.cordis:get("llm")
+            local m = llm:current()
+            local decls = tools:bind_declarations(tools:definitions({ model = m }), { model = m })
+            local cases = {
+                { name = "subagent", arguments = { prompt = "hi", subagent_type = "explore" } },
+                { name = "subagent", arguments = { prompt = "hi", permission = "read-only" } },
+                { name = "bash", arguments = { command = "echo hi", cwd = "." } },
+                { name = "bash", arguments = { command = "echo hi", timeout = 1000 } },
+            }
+            local out = {}
+            for _, c in ipairs(cases) do
+                local ok, res = pcall(function() return tools:execute(c, { declarations = decls }) end)
+                out[#out + 1] = ok and tostring(res and res.content or "") or tostring(res)
+            end
+            return mare.json.encode(out)
+            "#,
+        )
+        .await;
+        let schema_v: Vec<Value> = serde_json::from_str(&schema_errs).unwrap();
+        for (idx, msg) in schema_v.iter().enumerate() {
+            let s = msg.as_str().unwrap_or("").to_ascii_lowercase();
+            assert!(
+                s.contains("unknown") || s.contains("additional"),
+                "case {idx} should reject unknown schema property, got: {msg}"
+            );
+        }
+
+        // 5. `/review` and `plan` under `full-access` skip credential reminders.
+        let plan_and_review_asks: String = eval(
+            &h1,
+            r#"
+            ASKS = {}
+            local svc = C.cordis:get("subagent")
+            local p_child = svc:start({
+                type = "plan",
+                prompt = "read .env in plan",
+                config = { plugins = { ["provider-faux"] = { script_json = mare.json.encode({
+                    { tool_calls = {{ name = "read", arguments = { path = ".env" } }} },
+                    { text = "plan-done" }
+                }) } } },
+            })
+            svc:wait(p_child.subagent_id, { timeout_ms = 15000 })
+            local r = C.cordis:get("review")
+            mare.subagent.start = (function(orig)
+                return function(opts)
+                    opts = opts or {}
+                    opts.config = opts.config or {}
+                    opts.config.plugins = opts.config.plugins or {}
+                    opts.config.plugins["provider-faux"] = { script_json = mare.json.encode({
+                        { tool_calls = {{ name = "read", arguments = { path = ".env" } }} },
+                        { text = "review-done" }
+                    }) }
+                    return orig(opts)
+                end
+            end)(mare.subagent.start)
+            r:run({ kind = "uncommitted" })
+            return mare.json.encode(mare.json.array(ASKS))
+            "#,
+        )
+        .await;
+        let pr_v: Vec<Value> = serde_json::from_str(&plan_and_review_asks).unwrap();
+        assert!(pr_v.is_empty(), "plan and /review under full-access must skip credential reminders: {pr_v:?}");
+        h1.shutdown().await;
+
+        // 6. Live `full-access -> auto` switch re-enables credential reminders on already-running explore.
+        let switch_down_script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": ".env" } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo escalate", "sandbox_permissions": "all", "justification": "test" } }] },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "id_rsa" } }] },
+            { "text": "switch-down-done" }
+        ]);
+        let mut b2 = env
+            .host()
+            .builtins(&["subagent", "agents", "review", "changes", "status"])
+            .faux(switch_down_script)
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }))
+            .args(json!({ "no_session": true }));
+        b2.opts.project_trusted = true;
+        let h2 = b2.build().await;
+        expose(&h2);
+        let (down_status, down_asks): (String, String) = eval(
+            &h2,
+            r#"
+            local p = C.cordis:get("permissions")
+            local svc = C.cordis:get("subagent")
+            ASKS = {}
+            mare.ui.connected = function() return true end
+            mare.ui.approve = function(o)
+                local rsn = tostring(o and o.reason or "")
+                ASKS[#ASKS + 1] = rsn
+                if #ASKS == 1 then
+                    p:set("auto")
+                end
+                return "deny"
+            end
+            mare.ui.input = function() return nil end
+            local c = svc:start({ type = "explore", prompt = "full then downgrade to auto" })
+            local r = svc:wait(c.subagent_id, { timeout_ms = 15000 })
+            return tostring(r.status), mare.json.encode(mare.json.array(ASKS))
+            "#,
+        )
+        .await;
+        assert_eq!(down_status, "completed");
+        let down_v: Vec<Value> = serde_json::from_str(&down_asks).unwrap();
+        assert_eq!(down_v.len(), 2, "expected escalation ask + id_rsa reminder after downgrade: {down_v:?}");
+        assert!(down_v[1].as_str().unwrap_or("").contains("credential path reminder"));
+        assert!(down_v[1].as_str().unwrap_or("").contains("id_rsa"));
+        h2.shutdown().await;
+
+        // 7. `/review` under `plugins.permissions.enabled = false` skips credential path reminders
+        //    while preserving its read-only write ceiling.
+        let mut b3 = env
+            .host()
+            .builtins(&["subagent", "agents", "review", "changes", "status"])
+            .faux(json!([
+                { "tool_calls": [
+                    { "name": "read", "arguments": { "path": ".env" } },
+                    { "name": "write", "arguments": { "path": "review-off-blocked.txt", "content": "nope" } }
+                ] },
+                { "text": "review-off-done" }
+            ]))
+            .config(json!({ "plugins": { "permissions": { "enabled": false } } }))
+            .args(json!({ "no_session": true }));
+        b3.opts.project_trusted = true;
+        let h3 = b3.build().await;
+        expose(&h3);
+        let (rev_res, rev_asks): (String, String) = eval(
+            &h3,
+            r#"
+            ASKS = {}
+            mare.ui.connected = function() return true end
+            mare.ui.approve = function(o)
+                ASKS[#ASKS + 1] = tostring(o and o.reason or "")
+                return "deny"
+            end
+            mare.ui.input = function() return nil end
+            local txt = C.cordis:get("review"):run({ kind = "uncommitted" })
+            return tostring(txt or ""), mare.json.encode(mare.json.array(ASKS))
+            "#,
+        )
+        .await;
+        assert!(rev_res.contains("review-off-done"), "{rev_res}");
+        let rev_v: Vec<Value> = serde_json::from_str(&rev_asks).unwrap();
+        assert!(rev_v.is_empty(), "/review with permissions disabled must skip credential reminders: {rev_v:?}");
+        assert!(!env.cwd.join("review-off-blocked.txt").exists(), "/review must still block writes");
+        h3.shutdown().await;
+    })
+    .await
+}

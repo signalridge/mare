@@ -32,7 +32,15 @@ pub enum ChildEvent {
     /// A call the child's own vote allowed with a per-call sandbox: do the parent's rules allow
     /// it too (a shared rule escalates every child, see [`crate::approvals::shared_rule`])?
     RuleCheck(Box<crate::approvals::shared_rule::RuleCheck>),
+    /// Query whether the root session currently suppresses credential path reminders (e.g.
+    /// `full-access` preset or explicitly disabled `permissions`), while keeping child ceilings.
+    SensitiveSuppressed(oneshot::Sender<bool>),
 }
+
+/// Parent `ChildEvent` sender stored in a child host's Lua app-data so nested children can
+/// forward queries such as [`ChildEvent::SensitiveSuppressed`] all the way to the root session.
+#[derive(Clone)]
+pub struct ParentChildEventTx(pub mpsc::UnboundedSender<ChildEvent>);
 
 pub struct ChildEnd {
     pub subagent_id: String,

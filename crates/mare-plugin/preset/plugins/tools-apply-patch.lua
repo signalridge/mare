@@ -257,6 +257,7 @@ return {
 			},
 			parameters = {
 				type = "object",
+				additionalProperties = false,
 				properties = {
 					input = { type = "string", description = "The entire patch, from *** Begin Patch to *** End Patch" },
 				},

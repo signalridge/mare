@@ -1424,6 +1424,7 @@ Defined in `types/mare/subagent.lua`.
 | `mare.subagent.uncarried(value)` | What of a config value would not reach a sub-agent's VM: "&lt;function site&gt;: &lt;reason&gt;" for each function inside it that can't be carried (it captures a userdata, a thread or a built-in the globals don't reach). `mare doctor` uses it for the parameter rules. |
 | `mare.subagent.take_rule(token)` | The sub-agent rule the parent's approval dialog showed and the user chose to remember, once, by the `rule_token` of its `pipeline/approval-decided` event (the permissions plugin persists it). |
 | `mare.subagent.rule_lift(call, info)` | In a sub-agent sharing its parent's permission configuration (the tools service calls it): lift the inherited ceiling for this allowed call when the parent's rules allow it too. |
+| `mare.subagent.sensitive_suppressed()` | In a sub-agent (used by `permissions.sensitive`): returns whether the root session currently suppresses credential path reminders (`full-access` preset or disabled `permissions`). |
 | `mare.subagent.permission_lift(call)` | Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted. |
 | `mare.subagent.permission_commit(call, permissions, scope)` | Commit the intersection of a pending host approval and the effective permissions. No matching pending approval means no grant; turn/session lifetime remains host-owned. |
 

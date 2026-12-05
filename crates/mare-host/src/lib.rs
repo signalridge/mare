@@ -416,6 +416,7 @@ pub fn register_public_host_apis(lua: &mlua::Lua) -> mlua::Result<()> {
     mare_shared::lua::reg::register_userdata::<agent::AgentHandle>(lua)?;
     mare_shared::lua::reg::register_userdata::<agent::SubagentTranscriptReader>(lua)?;
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    approvals::shared_rule::install(lua, tx)?;
+    approvals::shared_rule::install(lua, tx.clone())?;
+    approvals::shared_rule::install_sensitive_suppressed(lua, tx)?;
     Ok(())
 }

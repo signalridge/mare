@@ -142,6 +142,21 @@ pub(super) fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inher
     let sandbox = builtin_rank(inherited).unwrap_or((1, 1));
     let parent = svc.as_ref().and_then(|p| rank(&p.preset).map(|r| (p.preset.clone(), r)));
     let top = parent.as_ref().map_or(sandbox, |(_, r)| (sandbox.0.min(r.0), r.1));
+    let validate_known = |key: &str| -> mlua::Result<()> {
+        if let Some(val) = spec.get(key)
+            && !val.is_null()
+        {
+            let Some(name) = val.as_str() else {
+                return Err(rt_err(format!("{key} must be a string")));
+            };
+            if rank(name).is_none() {
+                return Err(rt_err(format!("unknown {key}: {name}")));
+            }
+        }
+        Ok(())
+    };
+    validate_known("permission_ceiling")?;
+    validate_known("permission")?;
     let narrower = |key: &str, limit: PermissionRank| -> Option<(String, PermissionRank)> {
         let name = spec.get(key)?.as_str()?.to_string();
         let r = rank(&name)?;

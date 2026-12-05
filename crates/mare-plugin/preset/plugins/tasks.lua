@@ -124,7 +124,32 @@ return {
 				return d and d.toggle() or false
 			end, {
 				desc = "expand or collapse selected workflow in dock",
-				keys = { ["editor.tasks"] = { key = "<Space>", when = { "!paste_burst" } } },
+				keys = {
+					["editor.tasks"] = {
+						{ key = "<Space>", when = { "!paste_burst" } },
+						"<Tab>",
+					},
+				},
+			})
+			ui_ctx.ui:action("tasks.collapse", function(ev)
+				local d = get_dock()
+				if d and d.sync_budget then
+					d.sync_budget(ev and ev.tasks_max_height, ev and ev.tasks_budget_synced)
+				end
+				return d and d.collapse() or false
+			end, {
+				desc = "collapse selected workflow (or parent workflow) in dock",
+				keys = { ["editor.tasks"] = "<Left>" },
+			})
+			ui_ctx.ui:action("tasks.expand", function(ev)
+				local d = get_dock()
+				if d and d.sync_budget then
+					d.sync_budget(ev and ev.tasks_max_height, ev and ev.tasks_budget_synced)
+				end
+				return d and d.expand() or false
+			end, {
+				desc = "expand selected workflow in dock",
+				keys = { ["editor.tasks"] = "<Right>" },
 			})
 			ui_ctx.ui:action("tasks.open", function(ev)
 				local d = get_dock()
@@ -136,12 +161,15 @@ return {
 				desc = "open selected task or subagent session",
 				keys = { ["editor.tasks"] = "<CR>" },
 			})
-			ui_ctx.ui:action("tasks.unfocus", function()
+			ui_ctx.ui:action("tasks.unfocus", function(ev)
 				local d = get_dock()
+				if d and d.sync_budget then
+					d.sync_budget(ev and ev.tasks_max_height, ev and ev.tasks_budget_synced)
+				end
 				return d and d.unfocus() or false
 			end, {
 				desc = "return focus from task dock to editor",
-				keys = { ["editor.tasks"] = "<Esc>" },
+				keys = { ["editor.tasks"] = { "<Esc>", "<C-[>" } },
 			})
 			ui_ctx.ui:action("tasks.cancel", function(ev)
 				local d = get_dock()

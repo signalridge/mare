@@ -178,6 +178,11 @@ function mare.subagent.take_rule(token) end
 ---@param info table
 ---@return boolean lifted
 function mare.subagent.rule_lift(call, info) end
+--- In a sub-agent (used by `permissions.sensitive`): returns whether the root session
+--- currently suppresses credential path reminders (`full-access` preset or disabled `permissions`).
+---@async
+---@return boolean suppressed
+function mare.subagent.sensitive_suppressed() end
 --- Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted.
 ---@param call table
 ---@return boolean lifted

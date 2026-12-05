@@ -1003,8 +1003,9 @@ return {
 				resolved.config.plugins.permissions = type(resolved.config.plugins.permissions) == "table"
 						and resolved.config.plugins.permissions
 					or {}
-				resolved.config.plugins.permissions.enabled = true
-				resolved.config.plugins.permissions.preset = "read-only"
+				local perm_cfg = resolved.config.plugins.permissions
+				perm_cfg.enabled = true
+				perm_cfg.preset = "read-only"
 			end
 			local wanted, parent_names = resolved.tools, tool_context and tool_context.declared_tools
 			local llm = svc.llm and ctx:get("llm") or nil
@@ -1583,6 +1584,7 @@ return {
 							description = "Wait for completion before returning (default false)",
 						},
 					},
+					additionalProperties = false,
 					required = { "prompt" },
 				}
 			end,
@@ -1705,6 +1707,7 @@ return {
 			description = "Wait for a subagent by id or name to finish, or return early on timeout.",
 			parameters = {
 				type = "object",
+				additionalProperties = false,
 				properties = {
 					id = { type = "string", description = "Subagent id or unique name" },
 					timeout_ms = { type = "integer", description = "Optional timeout in milliseconds" },
@@ -1777,6 +1780,7 @@ return {
 			description = "Deliver a steering message to a currently running subagent by id or name.",
 			parameters = {
 				type = "object",
+				additionalProperties = false,
 				properties = {
 					id = { type = "string", description = "Subagent id or name" },
 					message = { type = "string", description = "Steering message" },
@@ -1813,6 +1817,7 @@ return {
 			description = "Request cancellation of a subagent and its descendants by id or name.",
 			parameters = {
 				type = "object",
+				additionalProperties = false,
 				properties = {
 					id = { type = "string", description = "Subagent id or name" },
 				},
@@ -1847,7 +1852,7 @@ return {
 		ctx.tools:register("subagent_list", {
 			snippet = "List subagents",
 			description = "List subagents spawned in this session with their id, name, status, and task.",
-			parameters = { type = "object", properties = {} },
+			parameters = { type = "object", additionalProperties = false, properties = {} },
 			side_effect = "read",
 			summary = function()
 				return "SubagentList"

@@ -271,3 +271,55 @@ pub(crate) fn install(lua: &Lua, tx: mpsc::UnboundedSender<ChildEvent>) -> mlua:
         })?;
     crate::agent::subagent_table(lua)?.set("rule_lift", f)
 }
+
+/// Child side: `mare.subagent.sensitive_suppressed() -> bool`, called by `permissions.sensitive`
+/// inside child VMs so read-only subagents (like `explore`, `plan`, `/review`) dynamically follow
+/// the root session's live preset (`full-access` or explicitly disabled `permissions`) while
+/// keeping their own read-only sandbox and write/danger/rule prompts intact.
+pub(crate) fn install_sensitive_suppressed(lua: &Lua, tx: mpsc::UnboundedSender<ChildEvent>) -> mlua::Result<()> {
+    let f = mare_shared::lua::reg::async_fn(lua, "mare.subagent.sensitive_suppressed", move |_, ()| {
+        let tx = tx.clone();
+        async move {
+            let (reply, rx) = oneshot::channel();
+            if tx.send(ChildEvent::SensitiveSuppressed(reply)).is_err() {
+                return Ok(false);
+            }
+            Ok(matches!(rx.await, Ok(true)))
+        }
+    })?;
+    crate::agent::subagent_table(lua)?.set("sensitive_suppressed", f)
+}
+
+/// Root side: returns `true` when the root session currently suppresses credential path reminders
+/// (live `full-access` preset or `like = "full-access"` custom preset, or `permissions` explicitly
+/// disabled in config with no active host OS sandbox). Fails closed (`false`) on error or reload.
+pub(crate) async fn root_sensitive_suppressed(host: &Host) -> bool {
+    if let Some(svc) = permissions_service(&host.kernel) {
+        let Ok(preset_fn) = svc.get::<Function>("preset") else {
+            return false;
+        };
+        let Ok(preset) = preset_fn.call_async::<String>(svc.clone()).await else {
+            return false;
+        };
+        if preset == "full-access" {
+            return true;
+        }
+        if let Ok(describe_fn) = svc.get::<Function>("describe")
+            && let Ok(Value::Table(desc)) = describe_fn.call_async::<Value>((svc, preset)).await
+            && desc.get::<Option<String>>("like").ok().flatten().as_deref() == Some("full-access")
+        {
+            return true;
+        }
+        return false;
+    }
+    let explicit_disabled = host
+        .lua()
+        .globals()
+        .get::<Table>("mare")
+        .and_then(|m| m.get::<Table>("config"))
+        .and_then(|c| c.get::<Table>(mare_shared::PLUGINS_KEY))
+        .and_then(|p| p.get::<Table>(mare_shared::PERMISSIONS_SERVICE_NAME))
+        .and_then(|perm| perm.get::<Option<bool>>("enabled"))
+        .is_ok_and(|v| v == Some(false));
+    explicit_disabled && mare_binding::ossandbox::current(host.lua()).is_none()
+}

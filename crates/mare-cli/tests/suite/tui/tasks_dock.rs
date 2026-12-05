@@ -1310,3 +1310,190 @@ async fn default_order_keeps_status_row_constant_above_tasks_dock_across_agent_l
     })
     .await;
 }
+
+/// Workflow folding UX: `<Left>` from a child row or workflow row collapses the workflow (showing
+/// folded child count), `<Right>` and `<Tab>` expand it, and `<Space>` from a child row collapses
+/// its parent workflow and focuses the workflow row.
+#[tokio::test]
+async fn dock_workflow_fold_left_right_tab_and_child_collapse() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 26, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "wf-fold-ux", kind = "workflow", label = "wf-fold-ux", phase = "running" })
+            ts:register({ task_id = "sub-c1", kind = "subagent", label = "child-alpha", parent_id = "wf-fold-ux" })
+            ts:register({ task_id = "sub-c2", kind = "subagent", label = "child-beta", parent_id = "wf-fold-ux" })
+            "#,
+        )
+        .await;
+        t.until("workflow and children render in dock", |s| {
+            s.contains("▾ wf-fold-ux")
+                && s.contains("child-alpha")
+                && s.contains("child-beta")
+                && s.contains("↓ focus")
+                && !s.contains("Space/←→ fold")
+        })
+        .await;
+
+        // Focus dock -> move down onto the second child row -> <Left> collapses workflow & focuses it.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focused on wf-fold-ux", |s| {
+            s.contains("▸ ▾ wf-fold-ux") && s.contains("Space/←→ fold") && s.contains("Esc")
+        })
+        .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("selected child-beta", |s| s.lines().any(|l| l.contains("▸") && l.contains("child-beta"))).await;
+
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("Left on child collapses parent workflow and shows count", |s| {
+            s.contains("▸ ▸ wf-fold-ux")
+                && s.contains("2 agents")
+                && !s.contains("child-alpha")
+                && !s.contains("child-beta")
+        })
+        .await;
+
+        // <Right> on collapsed workflow expands children back out.
+        t.key(KeyCode::Right, Modifiers::NONE);
+        t.until("Right re-expands workflow children", |s| {
+            s.contains("▸ ▾ wf-fold-ux") && s.contains("child-alpha") && s.contains("child-beta")
+        })
+        .await;
+
+        // <Left> directly on expanded workflow row collapses it again.
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("Left on workflow row collapses it", |s| {
+            s.contains("▸ ▸ wf-fold-ux") && s.contains("2 agents") && !s.contains("child-alpha")
+        })
+        .await;
+
+        // <Tab> toggles collapsed workflow open again, and <Space> on a child row collapses parent.
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("Tab expands collapsed workflow", |s| {
+            s.contains("▸ ▾ wf-fold-ux") && s.contains("child-alpha") && s.contains("child-beta")
+        })
+        .await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("selected child-alpha", |s| s.lines().any(|l| l.contains("▸") && l.contains("child-alpha"))).await;
+        t.key(KeyCode::Char(' '), Modifiers::NONE);
+        t.until("Space on child row collapses parent workflow and focuses it", |s| {
+            s.contains("▸ ▸ wf-fold-ux") && s.contains("2 agents") && !s.contains("child-alpha")
+        })
+        .await;
+
+        // <C-[> unfocuses the dock without triggering interrupt or opening agents.
+        t.key(KeyCode::Char('['), Modifiers::CONTROL);
+        t.until("<C-[> blurs dock back to editor", |s| {
+            s.contains("▸ wf-fold-ux") && !s.contains("▸ ▸ wf-fold-ux") && !s.contains("Space/←→ fold")
+        })
+        .await;
+
+        // Standalone leaf row: <Left> is NOT swallowed and opens agents; `subagent/started` with
+        // `run_id` automatically nests under matching active workflow.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "solo-leaf", kind = "subagent", label = "solo-leaf" })
+            ts:register({ task_id = "wf-auto", kind = "workflow", label = "wf-auto", run_id = "run-nest-1", phase = "running" })
+            C.cordis:get("bus"):emit("subagent/started", {
+                subagent_id = "sid-nest-1",
+                label = "nested-by-run-id",
+                run_id = "run-nest-1",
+                seq = 1,
+            })
+            "#,
+        )
+        .await;
+        t.until("auto-nested subagent and standalone leaf render", |s| {
+            s.contains("nested-by-run-id") && s.contains("solo-leaf")
+        })
+        .await;
+        let auto_nested_ok: bool = eval(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            for _, item in ipairs(ts:list().data) do
+                if item.subagent_id == "sid-nest-1" then
+                    return item.parent_id == "wf-auto"
+                end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(auto_nested_ok, "subagent/started with run_id must auto-nest under active workflow");
+
+        // Navigate onto standalone leaf `solo-leaf` and press <Left> -> opens Agents overlay.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focus dock for leaf check", |s| s.contains("▸ ") && s.contains("Esc")).await;
+        for _ in 0..8 {
+            if t.screen().lines().any(|l| l.contains("▸") && l.contains("solo-leaf")) {
+                break;
+            }
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        t.until("selected solo-leaf", |s| s.lines().any(|l| l.contains("▸") && l.contains("solo-leaf"))).await;
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("Left on standalone leaf falls through to Agents selector", |s| {
+            s.contains("Agents") && !s.contains("Cancel task")
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Closing completion (or shrinking chrome) while Live fills the remaining viewport must relax
+/// `reconcile_tasks_dock_clip` from a clipped `Some(1)` budget so the dock leaves `summary_only`
+/// and `<Down>` can focus it again.
+#[tokio::test]
+async fn dock_budget_recovers_from_completion_shrink_while_live_fills_viewport() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 18, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "rec-1", kind = "subagent", label = "rec-alpha" })
+            ts:register({ task_id = "rec-2", kind = "subagent", label = "rec-beta" })
+            local lines = {}
+            for i = 1, 20 do
+                lines[i] = ui.Line({ ui.Span("live fill row " .. tostring(i)) })
+            end
+            mare.ui.push("info", { node = ui.Lines(lines) })
+            "#,
+        )
+        .await;
+        t.until("both dock tasks render initially", |s| s.contains("rec-alpha") && s.contains("rec-beta")).await;
+
+        // Open `/` command completion popup -> clips dock to summary_only (`● 2 agents`).
+        t.key(KeyCode::Char('/'), Modifiers::NONE);
+        t.until("completion clips dock to 1-line summary", |s| s.contains("● 2 agents") && !s.contains("rec-alpha"))
+            .await;
+
+        // Clear `/` to close completion while Live still fills the remaining rows.
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.until("dock recovers from summary_only after completion closes", |s| {
+            s.contains("rec-alpha") && s.contains("rec-beta")
+        })
+        .await;
+
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down enters recovered dock", |s| s.contains("▸") && s.contains("rec-alpha") && s.contains("Esc"))
+            .await;
+    })
+    .await;
+}

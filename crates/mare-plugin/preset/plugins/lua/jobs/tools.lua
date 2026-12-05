@@ -39,6 +39,7 @@ return function(D)
 			.. "the next call still returns everything new). max_bytes limits how much one call returns.",
 		parameters = {
 			type = "object",
+			additionalProperties = false,
 			properties = {
 				job_id = { type = "string", description = "Job id, e.g. bash-3f9c0a1b2c3d4e5f" },
 				wait = { type = "boolean", description = "Block until the job finishes (default false)" },
@@ -182,7 +183,7 @@ return function(D)
 	ctx.tools:register("job_list", {
 		snippet = "List background jobs",
 		description = "List your background jobs, one per line: <id> [<kind>] <status> — <description>.",
-		parameters = { type = "object", properties = {} },
+		parameters = { type = "object", additionalProperties = false, properties = {} },
 		side_effect = "read",
 		summary = function()
 			return "JobList"
@@ -205,6 +206,7 @@ return function(D)
 			.. "The job must have been started with stdin = true or tty = true.",
 		parameters = {
 			type = "object",
+			additionalProperties = false,
 			properties = {
 				job_id = { type = "string", description = "Job id, e.g. bash-3f9c0a1b2c3d4e5f" },
 				input = {
@@ -287,6 +289,7 @@ return function(D)
 			.. "The status becomes killed once the process has really stopped.",
 		parameters = {
 			type = "object",
+			additionalProperties = false,
 			properties = {
 				job_id = { type = "string", description = "Job id" },
 				reason = { type = "string", description = "Why it is being stopped" },

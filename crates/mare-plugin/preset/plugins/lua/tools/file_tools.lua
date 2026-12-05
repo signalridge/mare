@@ -145,6 +145,7 @@ return function(D)
 		end,
 		parameters = {
 			type = "object",
+			additionalProperties = false,
 			properties = {
 				path = { type = "string", description = "Path to the file (relative or absolute)" },
 				offset = { type = "integer", description = "Line to start from (1-indexed)" },
@@ -323,6 +324,7 @@ return function(D)
 			.. " `content` is written exactly as given — always the complete file, never a placeholder or an excerpt.",
 		parameters = {
 			type = "object",
+			additionalProperties = false,
 			properties = {
 				path = { type = "string", description = "File path" },
 				content = { type = "string", description = "The complete file content." },
@@ -401,6 +403,7 @@ return function(D)
 
 	local replace_params = {
 		type = "object",
+		additionalProperties = false,
 		properties = {
 			path = { type = "string", description = "Path to the file to edit" },
 			old_string = {
@@ -511,6 +514,7 @@ return function(D)
 				.. " entries by default.",
 			parameters = {
 				type = "object",
+				additionalProperties = false,
 				properties = {
 					path = { type = "string", description = "Directory (default: cwd)" },
 					limit = { type = "integer", description = "Maximum entries (default " .. cfg.ls_limit .. ")" },

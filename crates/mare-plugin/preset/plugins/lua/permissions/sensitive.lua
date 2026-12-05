@@ -907,6 +907,14 @@ return function(D)
 		if cfg.enabled == false or info.unconfined or (D.presets.LIKE[D.P.preset] or D.P.preset) == "full-access" then
 			return nil
 		end
+		if
+			D.child
+			and mare.subagent
+			and mare.subagent.sensitive_suppressed
+			and mare.subagent.sensitive_suppressed()
+		then
+			return nil
+		end
 		local home, state, auth = roots(mare.fs.home), roots(mare.paths.state), roots(mare.paths.auth)
 		local found = {}
 		local function consider(item, unresolved)

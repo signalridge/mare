@@ -352,6 +352,22 @@ return function(ctx, svc)
 			end
 			return t
 		end
+		local run_id = trim_non_empty(ev.run_id)
+		local parent_id
+		if run_id then
+			for _, id in ipairs(order) do
+				local existing = tasks_by_id[id]
+				if
+					existing
+					and existing.kind == "workflow"
+					and existing.run_id == run_id
+					and not is_terminal(existing.status)
+				then
+					parent_id = existing.id
+					break
+				end
+			end
+		end
 		local id = "subagent:" .. sid
 		local label = trim_non_empty(ev.label)
 			or trim_non_empty(ev.name)
@@ -360,12 +376,13 @@ return function(ctx, svc)
 			or sid
 		local t = {
 			id = id,
+			parent_id = parent_id,
 			kind = "subagent",
 			type = trim_non_empty(ev.type),
 			label = label,
 			description = trim_non_empty(ev.task),
 			status = "running",
-			run_id = trim_non_empty(ev.run_id),
+			run_id = run_id,
 			seq = ev.seq,
 			subagent_id = sid,
 			session_id = sid,

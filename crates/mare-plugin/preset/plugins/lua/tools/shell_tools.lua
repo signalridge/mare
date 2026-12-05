@@ -85,6 +85,7 @@ return function(D)
 		end
 		return {
 			type = "object",
+			additionalProperties = false,
 			properties = props,
 			required = { "command" },
 		}
