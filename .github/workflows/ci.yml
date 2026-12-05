@@ -74,7 +74,7 @@ jobs:
               flags = {k: False for k in GROUPS}
               for path in files:
                   matched = False
-                  if path in (".release-please-manifest.json", ".github/workflows/ci.yml"):
+                  if path in (".release-please-manifest.json", ".github/workflows/ci.yml", "crates/mare-plugin/preset/NEWS.md"):
                       return {k: True for k in GROUPS}
                   if path.endswith((".yml", ".yaml")) or path in (".yamllint.yaml", ".python-version"):
                       flags["yaml"] = True
