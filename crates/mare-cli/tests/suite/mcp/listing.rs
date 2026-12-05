@@ -1995,7 +1995,7 @@ async fn mcp_cached_colliding_servers_reconcile_names_across_disable_restart_and
             &h1,
             &format!(
                 r#"
-                T:execute({{ id = "1", name = "tool_search", arguments = {{ query = "mcp", limit = 20 }} }})
+                T:execute({{ id = "1", name = "tool_search", arguments = {{ query = "mcp", max_results = 20 }} }})
                 {list_mcp_names}
                 "#
             ),
@@ -2116,7 +2116,7 @@ return {{
                         role = "assistant",
                         stop_reason = "tool_use",
                         content = {{
-                            {{ type = "tool_call", id = "c1", name = "tool_search", arguments = {{ query = "c", limit = 20 }} }},
+                            {{ type = "tool_call", id = "c1", name = "tool_search", arguments = {{ query = "c", max_results = 20 }} }},
                         }},
                     }}
                 end

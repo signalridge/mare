@@ -998,7 +998,7 @@ async fn bash_and_file_guard_handle_timeout_background_children_and_stale_edits(
             assert(timed_text:find("moved to background job", 1, true), timed_text)
             local timed_job = (timed.details and timed.details.job_id) or timed_text:match("background job ([%w_%-]+)")
             assert(timed_job, "expected background job id in: " .. timed_text)
-            local jout = T:execute({ id = "b_to_out", name = "job_output", arguments = { job_id = timed_job, offset = 0, max_bytes = 128 } }, {})
+            local jout = T:execute({ id = "b_to_out", name = "job_output", arguments = { job_id = timed_job, max_bytes = 128 } }, {})
             assert(not jout.is_error, tostring(jout.content))
             local jsvc = C.cordis:get("jobs")
             if jsvc and jsvc.wait then
@@ -1079,7 +1079,7 @@ async fn fresh_bash_reports_timeout_abort_and_surviving_background_child() {
             assert(bad_to.is_error and tostring(bad_to.content):find("timeout_ms", 1, true), tostring(bad_to.content))
 
             local no_bg = T:execute({ id = "fb0b", name = "bash", arguments = { command = "echo hi", run_in_background = true } }, {})
-            assert(no_bg.is_error and tostring(no_bg.content):find("jobs service is not loaded", 1, true), tostring(no_bg.content))
+            assert(no_bg.is_error and tostring(no_bg.content):find("run_in_background", 1, true), tostring(no_bg.content))
 
             local to = T:execute({ id = "fb1", name = "bash", arguments = { command = "sleep 5", timeout_ms = 80 } }, {})
             assert(tostring(to.content):find("command timed out", 1, true), tostring(to.content))

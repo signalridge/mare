@@ -259,6 +259,7 @@ return function(D)
 		end,
 		parameters = {
 			type = "object",
+			additionalProperties = false,
 			properties = {
 				query = { type = "string", description = 'Keywords, or "select:name1,name2"' },
 				max_results = { type = "integer", description = "Maximum tools to load (default 5)" },

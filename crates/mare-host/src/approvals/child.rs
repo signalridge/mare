@@ -238,6 +238,21 @@ impl Host {
                             let _ = r.reply.send(reply);
                         });
                     }
+                    child_events::ChildEvent::SensitiveSuppressed(reply) => {
+                        let parent_tx = h.lua().app_data_ref::<child_events::ParentChildEventTx>().map(|t| t.0.clone());
+                        if let Some(tx) = parent_tx {
+                            if let Err(err) = tx.send(child_events::ChildEvent::SensitiveSuppressed(reply))
+                                && let child_events::ChildEvent::SensitiveSuppressed(reply) = err.0
+                            {
+                                let _ = reply.send(false);
+                            }
+                        } else {
+                            tokio::task::spawn_local(async move {
+                                let suppressed = shared_rule::root_sensitive_suppressed(&h).await;
+                                let _ = reply.send(suppressed);
+                            });
+                        }
+                    }
                     child_events::ChildEvent::Approval(a) => {
                         // announced before it can be dequeued: the answering side's removal is
                         // always the later event

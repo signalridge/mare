@@ -161,12 +161,15 @@ return {
 				desc = "open selected task or subagent session",
 				keys = { ["editor.tasks"] = "<CR>" },
 			})
-			ui_ctx.ui:action("tasks.unfocus", function()
+			ui_ctx.ui:action("tasks.unfocus", function(ev)
 				local d = get_dock()
+				if d and d.sync_budget then
+					d.sync_budget(ev and ev.tasks_max_height, ev and ev.tasks_budget_synced)
+				end
 				return d and d.unfocus() or false
 			end, {
 				desc = "return focus from task dock to editor",
-				keys = { ["editor.tasks"] = "<Esc>" },
+				keys = { ["editor.tasks"] = { "<Esc>", "<C-[>" } },
 			})
 			ui_ctx.ui:action("tasks.cancel", function(ev)
 				local d = get_dock()

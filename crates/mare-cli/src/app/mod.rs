@@ -109,6 +109,7 @@ pub(in crate::app) struct TasksDockClipState {
     pub(in crate::app) below_hidden: bool,
     pub(in crate::app) other_submitted: usize,
     pub(in crate::app) other_priority_sig: u64,
+    pub(in crate::app) chrome_rows: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -766,6 +766,7 @@ const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
     ("mare.subagent.permission_commit", "installed by the host approval path"),
     ("mare.subagent.permission_lift", "installed by the host approval path"),
     ("mare.subagent.rule_lift", "installed by the host approval path"),
+    ("mare.subagent.sensitive_suppressed", "installed by the host approval path"),
     // installed when a frontend is attached
     ("ui.approve", "installed with a frontend"),
     ("ui.confirm", "installed with a frontend"),

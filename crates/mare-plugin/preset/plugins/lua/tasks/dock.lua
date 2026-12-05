@@ -42,7 +42,8 @@ return function(ctx, cfg, store, view, svc)
 		for _, t in ipairs(all) do
 			by_id[t.id] = t
 		end
-		-- Two-pass grouping ensures children registered before their workflow parent still nest under it.
+		-- Two-pass indexing groups active children under active parents regardless of table order
+		-- and promotes active children of finished parents to top-level rows.
 		for _, t in ipairs(all) do
 			local parent = t.parent_id and t.parent_id ~= t.id and by_id[t.parent_id] or nil
 			if parent and not store.is_terminal(parent.status) then
@@ -253,6 +254,9 @@ return function(ctx, cfg, store, view, svc)
 				local badge = " [" .. mare.text.trunc_width(t.type, 10) .. "]"
 				spans[#spans + 1] = ui.Span(badge):hl("MareDim")
 			end
+			if r.collapsed and (r.child_count or 0) > 0 then
+				spans[#spans + 1] = ui.Span((" (+%d)"):format(r.child_count)):hl("MareMuted")
+			end
 			---@type mare.Node[]
 			local items = {
 				ui.Line(spans),
@@ -283,6 +287,9 @@ return function(ctx, cfg, store, view, svc)
 		}
 		if t.type then
 			spans[#spans + 1] = ui.Span(" [" .. mare.text.trunc_width(t.type, 16) .. "]"):hl("MareDim")
+		end
+		if r.collapsed and (r.child_count or 0) > 0 and w <= 48 then
+			spans[#spans + 1] = ui.Span((" (+%d)"):format(r.child_count)):hl("MareMuted")
 		end
 		local detail
 		if t._cancelling then
@@ -363,7 +370,7 @@ return function(ctx, cfg, store, view, svc)
 				end
 			elseif reachable and #reachable > 0 then
 				parts[#parts + 1] = "↓ focus"
-				local any_open, any_cancel, any_foldable = false, false, false
+				local any_open, any_cancel = false, false
 				for _, r in ipairs(reachable) do
 					if can_open_row(r) then
 						any_open = true
@@ -371,18 +378,12 @@ return function(ctx, cfg, store, view, svc)
 					if store.can_cancel(r.task) then
 						any_cancel = true
 					end
-					if r.has_children then
-						any_foldable = true
-					end
 				end
 				if any_open then
 					parts[#parts + 1] = "Enter view"
 				end
 				if any_cancel then
 					parts[#parts + 1] = "x stop"
-				end
-				if any_foldable then
-					parts[#parts + 1] = "Space/←→ fold"
 				end
 			end
 		else
@@ -851,21 +852,27 @@ return function(ctx, cfg, store, view, svc)
 		end
 		local _, target = find_row_by_id(st.reachable, selected_id)
 		if not target then
-			set_focus(false)
+			selected_id = st.reachable[1].task.id
+			sync_scroll_to_selected(st)
 			schedule_draw({ immediate = true })
-			return false
+			return true
 		end
 		if target.has_children then
 			collapsed[target.task.id] = not collapsed[target.task.id]
 			schedule_draw({ immediate = true })
 			return true
 		end
-		if target.task.parent_id then
-			local _, parent_row = find_row_by_id(st.reachable, target.task.parent_id)
+		if (target.depth or 0) > 0 and target.task.parent_id then
+			local _, parent_row = find_row_by_id(st.nav_rows, target.task.parent_id)
 			if parent_row and parent_row.has_children then
 				collapsed[parent_row.task.id] = not collapsed[parent_row.task.id]
-				selected_id = parent_row.task.id
-				sync_scroll_to_selected(dock_window_state())
+				local st_after = dock_window_state()
+				if find_row_by_id(st_after.reachable, parent_row.task.id) then
+					selected_id = parent_row.task.id
+				elseif #st_after.reachable > 0 then
+					selected_id = st_after.reachable[1].task.id
+				end
+				sync_scroll_to_selected(st_after)
 				schedule_draw({ immediate = true })
 				return true
 			end
@@ -880,26 +887,32 @@ return function(ctx, cfg, store, view, svc)
 		end
 		local _, target = find_row_by_id(st.reachable, selected_id)
 		if not target then
-			set_focus(false)
+			selected_id = st.reachable[1].task.id
+			sync_scroll_to_selected(st)
 			schedule_draw({ immediate = true })
-			return false
+			return true
 		end
 		if target.has_children and not target.collapsed then
 			collapsed[target.task.id] = true
 			schedule_draw({ immediate = true })
 			return true
 		end
-		if target.task.parent_id then
-			local _, parent_row = find_row_by_id(st.reachable, target.task.parent_id)
+		if (target.depth or 0) > 0 and target.task.parent_id then
+			local _, parent_row = find_row_by_id(st.nav_rows, target.task.parent_id)
 			if parent_row and parent_row.has_children then
 				collapsed[parent_row.task.id] = true
-				selected_id = parent_row.task.id
-				sync_scroll_to_selected(dock_window_state())
+				local st_after = dock_window_state()
+				if find_row_by_id(st_after.reachable, parent_row.task.id) then
+					selected_id = parent_row.task.id
+				elseif #st_after.reachable > 0 then
+					selected_id = st_after.reachable[1].task.id
+				end
+				sync_scroll_to_selected(st_after)
 				schedule_draw({ immediate = true })
 				return true
 			end
 		end
-		return true
+		return false
 	end
 
 	function M.expand()
@@ -909,9 +922,10 @@ return function(ctx, cfg, store, view, svc)
 		end
 		local _, target = find_row_by_id(st.reachable, selected_id)
 		if not target then
-			set_focus(false)
+			selected_id = st.reachable[1].task.id
+			sync_scroll_to_selected(st)
 			schedule_draw({ immediate = true })
-			return false
+			return true
 		end
 		if target.has_children and target.collapsed then
 			collapsed[target.task.id] = false

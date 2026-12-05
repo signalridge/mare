@@ -48,9 +48,11 @@ pub(super) fn bridge_approvals(
         })
         .unwrap_or(false);
     let permission_grants = crate::approvals::permission_grants::install(lua, &host.kernel)?;
+    lua.set_app_data(crate::approvals::child_events::ParentChildEventTx(tx.clone()));
     if shares_rules {
         crate::approvals::shared_rule::install(lua, tx.clone())?;
     }
+    crate::approvals::shared_rule::install_sensitive_suppressed(lua, tx.clone())?;
     let kernel = host.kernel.clone();
     let f = mare_shared::lua::reg::internal_async_fn(lua, move |lua, args: MultiValue| {
         let tx = tx.clone();

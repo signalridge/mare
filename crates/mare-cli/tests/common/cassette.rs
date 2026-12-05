@@ -278,6 +278,50 @@ fn strip_subagent_effort_enum(tool: &mut Value) {
     }
 }
 
+const CLOSED_SCHEMA_BUILTINS: &[&str] = &[
+    "read",
+    "write",
+    "edit",
+    "ls",
+    "grep",
+    "find",
+    "bash",
+    "powershell",
+    "apply_patch",
+    "job_output",
+    "job_list",
+    "job_write",
+    "job_kill",
+    "subagent",
+    "subagent_wait",
+    "subagent_steer",
+    "subagent_cancel",
+    "subagent_list",
+];
+
+fn strip_builtin_additional_properties(tool: &mut Value) {
+    let Some(obj) = tool.as_object_mut() else { return };
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("function").and_then(|f| f.get("name")).and_then(Value::as_str));
+    if !name.is_some_and(|n| CLOSED_SCHEMA_BUILTINS.contains(&n)) {
+        return;
+    }
+    for schema_key in ["parameters", "input_schema"] {
+        if let Some(schema) = obj.get_mut(schema_key).and_then(Value::as_object_mut)
+            && schema.get("additionalProperties") == Some(&Value::Bool(false))
+        {
+            schema.remove("additionalProperties");
+        }
+    }
+    if let Some(schema) = obj.get_mut("function").and_then(|f| f.get_mut("parameters")).and_then(Value::as_object_mut)
+        && schema.get("additionalProperties") == Some(&Value::Bool(false))
+    {
+        schema.remove("additionalProperties");
+    }
+}
+
 fn normalize(v: &Value) -> Value {
     normalize_at(v, true)
 }
@@ -304,6 +348,7 @@ fn normalize_at(v: &Value, top: bool) -> Value {
                             .map(|item| {
                                 let mut n = normalize_at(item, false);
                                 strip_subagent_effort_enum(&mut n);
+                                strip_builtin_additional_properties(&mut n);
                                 n
                             })
                             .collect();

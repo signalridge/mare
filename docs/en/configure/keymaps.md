@@ -430,6 +430,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor.completion` | `PageDown` | `completion.page_down` |  | page down |
 | `editor.completion` | `PageUp` | `completion.page_up` |  | page up |
 | `editor.side` | `Ctrl+D` | `conversations.back` | `editor_empty`, `!completion_open` | close the side conversation and return |
+| `editor.tasks` | `Ctrl+[` | `tasks.unfocus` |  | return focus from task dock to editor |
 | `editor.tasks` | `↓` | `tasks.down` |  | select next task in dock |
 | `editor.tasks` | `Enter` | `tasks.open` |  | open selected task or subagent session |
 | `editor.tasks` | `Esc` | `tasks.unfocus` |  | return focus from task dock to editor |

@@ -89,6 +89,11 @@ impl App {
     ) {
         let final_below_len = regions.iter().find(|r| r.kind == StackRegion::BelowEditor).map_or(0, |r| r.lines.len());
         let total_final_rows: usize = regions.iter().map(|r| r.lines.len()).sum();
+        let chrome_rows: usize = regions
+            .iter()
+            .filter(|r| !matches!(r.kind, StackRegion::Live | StackRegion::BelowEditor))
+            .map(|r| r.lines.len())
+            .sum();
         let (tasks_kept, has_selected_after_clip) = if below_pre_global_lines.len() > final_below_len {
             let kept =
                 mare_shared::layout::kept_indices_preserving_priority(below_pre_global_lines, final_below_len, false);
@@ -134,6 +139,7 @@ impl App {
                 || below_hidden != prev.below_hidden
                 || other_submitted < prev.other_submitted
                 || other_priority_sig != prev.other_priority_sig
+                || chrome_rows < prev.chrome_rows
                 || (tasks_kept == tasks_submitted
                     && total_final_rows < max_h
                     && layout_mh.is_none_or(|m| final_below_len < m)
@@ -160,6 +166,7 @@ impl App {
             below_hidden,
             other_submitted,
             other_priority_sig,
+            chrome_rows,
         };
         if next_budget != prev_budget || (self.tasks_dock_clip.is_none() && next_budget.is_some()) {
             self.tasks_dock_clip = Some(next_state);

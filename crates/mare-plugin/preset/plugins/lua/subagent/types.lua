@@ -265,8 +265,19 @@ return function(ctx, lib)
 		end,
 		is_read_only = function(name)
 			local stack = stacks[name]
-			local entry = stack and visible(stack, scope())
-			return entry ~= nil and entry.read_only == true
+			if not stack then
+				return false
+			end
+			local entry = visible(stack, scope())
+			if entry and entry.read_only == true then
+				return true
+			end
+			for _, item in ipairs(stack) do
+				if item.builtin and item.read_only == true then
+					return true
+				end
+			end
+			return false
 		end,
 		list = function()
 			local names, data = {}, mare.json.array()

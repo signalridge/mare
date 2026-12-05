@@ -490,11 +490,15 @@ return {
 				workflows = {}
 				local wf_counts = {}
 				for _, t in ipairs(list or {}) do
-					if t.kind == "workflow" and not is_terminal_task(t.status) then
+					if t.kind == "workflow" then
 						local tid = t.task_id
-						local total = type(t.meta) == "table" and tonumber(t.meta.total) or nil
-						workflows[tid] = { done = 0, total = total or 0, name = t.label, explicit_total = total ~= nil }
-						wf_counts[tid] = { total = 0, done = 0 }
+						legacy_workflows[tid] = nil
+						if not is_terminal_task(t.status) then
+							local total = type(t.meta) == "table" and tonumber(t.meta.total) or nil
+							workflows[tid] =
+								{ done = 0, total = total or 0, name = t.label, explicit_total = total ~= nil }
+							wf_counts[tid] = { total = 0, done = 0 }
+						end
 					end
 				end
 				for _, t in ipairs(list or {}) do
@@ -550,6 +554,9 @@ return {
 		end
 		ctx:on("workflow/started", function(ev)
 			local k = wf_key(ev)
+			if workflows[k] then
+				return
+			end
 			legacy_workflows[k] = {
 				done = 0,
 				total = type(ev) == "table" and tonumber(ev.total) or nil,
@@ -558,7 +565,12 @@ return {
 			publish()
 		end)
 		ctx:on("workflow/agent-started", function(ev)
-			local w = legacy_workflows[wf_key(ev)]
+			local k = wf_key(ev)
+			if workflows[k] then
+				legacy_workflows[k] = nil
+				return
+			end
+			local w = legacy_workflows[k]
 			if w and type(ev) == "table" and tonumber(ev.total) then
 				w.total = tonumber(ev.total)
 			end
@@ -566,8 +578,14 @@ return {
 		end)
 		ctx:on("workflow/agent-completed", function(ev)
 			local k = wf_key(ev)
-			local w = legacy_workflows[k] or { done = 0 }
-			legacy_workflows[k] = w
+			if workflows[k] then
+				legacy_workflows[k] = nil
+				return
+			end
+			local w = legacy_workflows[k]
+			if not w then
+				return
+			end
 			w.done = (w.done or 0) + 1
 			if type(ev) == "table" and tonumber(ev.total) then
 				w.total = tonumber(ev.total)
@@ -575,7 +593,11 @@ return {
 			publish()
 		end)
 		ctx:on("workflow/completed", function(ev)
-			legacy_workflows[wf_key(ev)] = nil
+			local k = wf_key(ev)
+			legacy_workflows[k] = nil
+			if workflows[k] then
+				return
+			end
 			publish()
 		end)
 		ctx:on("jobs/changed", function(ev)
@@ -596,6 +618,8 @@ return {
 				local changed = ev.session_id ~= session.id
 				if changed then
 					compacting = false
+					legacy_workflows = {}
+					children = {}
 				end
 				session.id, session.path = ev.session_id, ev.path or session.path
 				publish_session()
