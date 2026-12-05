@@ -538,6 +538,28 @@ impl PtySession {
         }
     }
 
+    /// Like [`Self::prompt`], but evaluates `sent` against the rendered VT screen (`self.screen()`)
+    /// rather than raw PTY ANSI bytes, which may be split across differential redraw cursor moves.
+    pub fn prompt_screen(&mut self, text: &str, what: &str, sent: impl Fn(&str) -> bool) {
+        self.send(text.as_bytes());
+        if cfg!(windows) && !text.is_empty() {
+            // sleep-ok: separates synthetic keystroke input from Enter past the PasteBurst window
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let end = Instant::now() + Duration::from_secs(WAIT_SECS);
+        loop {
+            self.send(b"\r");
+            let retry = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < retry {
+                if sent(&self.screen()) {
+                    return;
+                }
+                std::thread::sleep(POLL_INTERVAL); // sleep-ok: poll interval waiting for prompt submission
+            }
+            assert!(Instant::now() < end, "timed out waiting for {what}; screen:\n{}", self.screen());
+        }
+    }
+
     pub fn send(&mut self, bytes: &[u8]) {
         let mut guard = self.writer.lock().unwrap();
         let w = guard.as_mut().expect("terminal still open");

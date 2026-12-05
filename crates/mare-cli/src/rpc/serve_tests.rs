@@ -3711,8 +3711,23 @@ async fn attached_peer_disconnect_cleans_up_orchestrator_ext_and_rekey_hooks() {
 /// Table-driven authorization matrix across local owner, remote non-admin owner, ungranted peer,
 /// and granted peer (exact full-name match, no wildcards, primary-only non-grantable), checking
 /// both direct invocation and `initialize.capabilities.methods` parity.
-#[tokio::test]
-async fn principal_authorization_matrix_for_primary_peer_and_remote_non_admin() {
+#[test]
+fn principal_authorization_matrix_for_primary_peer_and_remote_non_admin() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(principal_authorization_matrix_for_primary_peer_and_remote_non_admin_impl());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn principal_authorization_matrix_for_primary_peer_and_remote_non_admin_impl() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;

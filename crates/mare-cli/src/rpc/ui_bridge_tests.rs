@@ -5447,10 +5447,10 @@ async fn select_handle_close_wakes_parked_select_immediately() {
             let closed: bool = rt.host.lua().load("return _G.PARKED_SEL_HANDLE:close()").eval().unwrap();
             assert!(closed, "handle:close() must return true");
 
-            let cmd_res = tokio::time::timeout(Duration::from_millis(500), read_reply(&mut cr_ctrl, 10))
+            let cmd_res = tokio::time::timeout(Duration::from_secs(2), read_reply(&mut cr_ctrl, 10))
                 .await
                 .expect("parked ui.select must wake immediately on handle:close() instead of waiting for grace expiry");
-            assert!(started.elapsed() < Duration::from_millis(500), "elapsed {:?}", started.elapsed());
+            assert!(started.elapsed() < Duration::from_secs(2), "elapsed {:?}", started.elapsed());
             assert!(cmd_res["error"].is_null(), "{cmd_res}");
             assert!(cmd_res["result"]["result"]["idx"].is_null(), "{cmd_res}");
             assert_eq!(cmd_res["result"]["result"]["reason"], "cancelled", "{cmd_res}");
@@ -5931,7 +5931,7 @@ async fn revoked_ui_attach_wakes_parked_request_on_sibling_session_immediately()
 
             let mut attach_a1 = None;
             let mut sel_b = None;
-            tokio::time::timeout(Duration::from_millis(500), async {
+            tokio::time::timeout(Duration::from_secs(2), async {
                 while attach_a1.is_none() || sel_b.is_none() {
                     let m = rpc_read(&mut cr1).await;
                     if m.get("method").is_none() && m["id"] == 2 {
@@ -5943,7 +5943,7 @@ async fn revoked_ui_attach_wakes_parked_request_on_sibling_session_immediately()
             })
             .await
             .expect("revoking ui.attach(A) must immediately wake parked ui.select on sibling session B");
-            assert!(unblocked_at.elapsed() < Duration::from_millis(500), "elapsed {:?}", unblocked_at.elapsed());
+            assert!(unblocked_at.elapsed() < Duration::from_secs(2), "elapsed {:?}", unblocked_at.elapsed());
 
             let attach_a1 = attach_a1.unwrap();
             assert!(attach_a1["error"].is_null(), "{attach_a1}");

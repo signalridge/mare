@@ -170,16 +170,27 @@ unsafe fn cloexec_from_fd_dir() -> bool {
     ok
 }
 
+const MAX_SWEEP_FDS: libc::rlim_t = 65_536;
+
+fn fallback_fd_limit(rlimit_ok: bool, rlim_cur: libc::rlim_t, rlim_max: libc::rlim_t) -> RawFd {
+    const OPEN_MAX_FALLBACK: RawFd = 10_240;
+    if !rlimit_ok {
+        return OPEN_MAX_FALLBACK;
+    }
+    if rlim_cur != libc::RLIM_INFINITY {
+        rlim_cur.min(MAX_SWEEP_FDS) as RawFd
+    } else if rlim_max != libc::RLIM_INFINITY {
+        rlim_max.min(MAX_SWEEP_FDS) as RawFd
+    } else {
+        MAX_SWEEP_FDS as RawFd
+    }
+}
+
 /// Async-signal-safe fallback sweep when neither `close_range` nor `/proc/self/fd` is available.
 unsafe fn cloexec_rlimit_fallback() {
-    const MAX_SWEEP_FDS: libc::rlim_t = 65_536;
     let mut rlim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    let limit =
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } == 0 && rlim.rlim_cur != libc::RLIM_INFINITY {
-            rlim.rlim_cur.min(MAX_SWEEP_FDS) as RawFd
-        } else {
-            1024
-        };
+    let ok = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } == 0;
+    let limit = fallback_fd_limit(ok, rlim.rlim_cur, rlim.rlim_max);
     for fd in 3..limit {
         unsafe { set_fd_cloexec(fd) };
     }
@@ -646,5 +657,11 @@ mod failure_tests {
         unsafe { cloexec_rlimit_fallback() };
         assert_ne!(unsafe { libc::fcntl(r2.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
         assert_ne!(unsafe { libc::fcntl(w2.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+
+        assert_eq!(fallback_fd_limit(false, 0, 0), 10_240);
+        assert_eq!(fallback_fd_limit(true, 4096, 8192), 4096);
+        assert_eq!(fallback_fd_limit(true, libc::RLIM_INFINITY, 32_768), 32_768);
+        assert_eq!(fallback_fd_limit(true, libc::RLIM_INFINITY, libc::RLIM_INFINITY), 65_536);
+        assert_eq!(fallback_fd_limit(true, 200_000, libc::RLIM_INFINITY), 65_536);
     }
 }

@@ -1107,8 +1107,18 @@ async fn matrix_info_and_picker_slash_commands_across_states() {
                     drop(t);
                     t = setup_state(state, &[], json!({})).await;
                 }
-                let snap = CommandSnapshot::capture(&mut t);
-                run_slash_until(&mut t, cmd, |t| command_settled(cmd, state, &snap, t)).await;
+                let mut snap = CommandSnapshot::capture(&mut t);
+                for attempt in 0..5 {
+                    let ended = |t: &mut Term| state == SessionState::MidStream && !t.vt.busy();
+                    run_slash_until(&mut t, cmd, |t| ended(t) || command_settled(cmd, state, &snap, t)).await;
+                    if !ended(&mut t) {
+                        break;
+                    }
+                    assert!(attempt < 4, "{cmd} mid-stream turn ended before command settled across 5 attempts");
+                    drop(t);
+                    t = setup_state(state, &[], json!({})).await;
+                    snap = CommandSnapshot::capture(&mut t);
+                }
                 let outcome = check_command_outcome(cmd, state, &snap, &mut t).await;
                 let res = check_standard_cell(&mut t, false, |_| outcome).await;
                 assert_matrix_cell(cmd, state, res);

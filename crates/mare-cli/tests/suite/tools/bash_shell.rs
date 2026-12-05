@@ -1714,6 +1714,7 @@ async fn bash_spill_cleans_up_own_secret_files_on_shutdown() {
     .await
 }
 
+#[cfg(unix)]
 fn read_live_bash_spills(spill_dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
     let mut out = Vec::new();
     if !spill_dir.exists() {

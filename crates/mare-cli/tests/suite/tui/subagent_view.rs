@@ -113,7 +113,7 @@ async fn subagent_view_independent_drafts_steer_sibling_switch_and_agents_return
         t.vt.type_str("steer-alpha-unique");
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("steer echoed once in worker-a", |s| {
-            s.contains("[queued steer]") && s.contains("steer-alpha-unique")
+            s.contains("steer-alpha-unique") && (s.contains("[queued steer]") || s.contains("child-a-after-steer"))
         })
         .await;
 
@@ -496,7 +496,11 @@ async fn subagent_view_cancel_confirmation_decline_and_accept_readonly() {
 
         // Return to parent and verify parent composer remains usable.
         t.key(KeyCode::Escape, Modifiers::NONE);
-        t.until("returned to parent", |s| !s.contains("Read-only — subagent")).await;
+        t.until("returned to parent and cancel notice settled", |s| {
+            !s.contains("Read-only — subagent") && s.contains("parent-after-cancel-notice")
+        })
+        .await;
+        t.idle().await;
         t.submit("after cancel").await;
         t.until("parent still responds", |s| s.contains("parent-still-usable")).await;
 

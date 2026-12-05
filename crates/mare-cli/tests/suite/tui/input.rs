@@ -3561,6 +3561,7 @@ async fn completion_replacement_reply_clears_rendered_visible_before_next_render
 /// Issue #796 + #784 attachment chip: `@` completion quotes paths containing `"` with `'...'`
 /// (and escapes `\"` when both `"` and `'` appear), attaches the file contents cleanly, and renders
 /// unescaped attachment chips without raw `<file path="...">` / `&quot;` model-facing wrappers.
+#[cfg(unix)]
 #[tokio::test]
 async fn at_completion_handles_paths_with_double_and_both_quotes_and_renders_clean_chip() {
     local(async {

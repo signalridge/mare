@@ -8,10 +8,11 @@ pub async fn run_manager(rpc: Rc<RpcRuntime>) -> Result<i32> {
     // with --peer the stdio session is also reachable over its socket
     // SIGTERM / SIGHUP and SIGINT (Ctrl+C in the host's terminal) all stop the running turn and
     // shut down normally, so plugins still see app/shutdown (headless does the same, headless.rs)
-    let stop = async {
+    let mut sigint = crate::signals::Interrupts::listen(true);
+    let stop = async move {
         tokio::select! {
             _ = crate::signals::terminate() => {}
-            _ = tokio::signal::ctrl_c() => {}
+            _ = sigint.recv() => {}
         }
     };
     let stdout = tokio::fs::File::from_std(crate::clone_protocol_stdout()?);

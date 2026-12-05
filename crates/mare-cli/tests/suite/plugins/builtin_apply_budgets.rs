@@ -399,7 +399,21 @@ async fn custom_theme_applies_by_first_tui_frame_without_sync_dir_scan() {
             "TUI startup with populated custom theme must keep all apply() sync: {yielded_builtins:?}"
         );
 
-        exec(&vt.host, r#"mare.state.set("permissions_intro_shown", true)"#).await;
+        exec(
+            &vt.host,
+            r#"
+            mare.state.set("permissions_intro_shown", true)
+            mare.state.set("sandbox_setup_hint_shown", true)
+            local orig_notify = mare.ui.notify
+            mare.ui.notify = function(msg, lvl)
+                if tostring(msg):find("Sandbox file protection is PARTIAL", 1, true) then
+                    return
+                end
+                return orig_notify(msg, lvl)
+            end
+            "#,
+        )
+        .await;
         let mut parser = vt100::Parser::new(NonZeroU16::new(16).unwrap(), NonZeroU16::new(120).unwrap(), 2000);
         vt.first_frame().await;
         parser.process(&vt.output());

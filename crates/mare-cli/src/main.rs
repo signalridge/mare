@@ -687,9 +687,10 @@ async fn run_mode(
             let code = if run_stdio {
                 crate::rpc::run_manager(rpc.clone()).await?
             } else {
+                let mut sigint = crate::signals::Interrupts::listen(true);
                 tokio::select! {
                     _ = crate::signals::terminate() => {}
-                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigint.recv() => {}
                 }
                 let _ = rpc.manager.shutdown_all_report().await;
                 0

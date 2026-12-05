@@ -41,7 +41,7 @@ pub(crate) const WSL_POWERSHELL_FALLBACK_EXE: &str = "/mnt/c/Windows/System32/Wi
 /// Maximum time for native clipboard initialization and copy (`arboard::Clipboard::new` +
 /// `set_text`) on WSL before timing out so an unresponsive WSLg X11 display cannot prevent
 /// fallback.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(crate) const WSL_NATIVE_INIT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Which path put the text on a clipboard.
@@ -2780,16 +2780,22 @@ mod tests {
 
     #[test]
     fn wsl_native_copy_bounds_slow_set_text_and_discards_late_completion() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         static TEST_COPY_SLOT: BoundedNativeSlot =
             BoundedNativeSlot::new("native clipboard copy", "mare-test-wsl-clip-copy");
+        let worker_done = Arc::new(AtomicBool::new(false));
+        let worker_done_bg = Arc::clone(&worker_done);
         let started = Instant::now();
-        let err = wsl_native_copy_with(&TEST_COPY_SLOT, Duration::from_millis(60), "hello", |_| {
-            std::thread::sleep(Duration::from_millis(220));
+        let err = wsl_native_copy_with(&TEST_COPY_SLOT, Duration::from_millis(60), "hello", move |_| {
+            std::thread::sleep(Duration::from_millis(500));
+            worker_done_bg.store(true, Ordering::Release);
             Ok::<_, String>(99usize)
         })
         .unwrap_err();
         assert!(err.contains("timed out"), "unexpected timeout err: {err}");
-        assert!(started.elapsed() < Duration::from_millis(200), "stalled set_text must time out promptly");
+        assert!(!worker_done.load(Ordering::Acquire), "timed-out call returned after slow worker finished");
+        assert!(started.elapsed() < Duration::from_millis(450), "stalled set_text must time out promptly");
 
         // Second caller starts immediately within a short timeout: must bound cleanly and not hang
         // behind a held mutex, then once the slow worker exits the slot recovers cleanly.
@@ -2797,7 +2803,11 @@ mod tests {
             wsl_native_copy_with(&TEST_COPY_SLOT, Duration::from_millis(30), "second", |_| Ok(1usize)).unwrap_err();
         assert!(busy_err.contains("timed out"), "second caller must bound cleanly: {busy_err}");
 
-        std::thread::sleep(Duration::from_millis(240));
+        let wait_started = Instant::now();
+        while !worker_done.load(Ordering::Acquire) {
+            assert!(wait_started.elapsed() < Duration::from_secs(2), "slow worker did not exit in time");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let ok =
             wsl_native_copy_with(&TEST_COPY_SLOT, Duration::from_millis(200), "recovered", |_| Ok(42usize)).unwrap();
         assert_eq!(ok, 42, "late 99 result must be discarded and recovered call must return 42");

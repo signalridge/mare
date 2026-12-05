@@ -422,11 +422,14 @@ mod tests {
         std::fs::write(&secret_b, "b").unwrap();
 
         let cfg_a = serde_json::json!({ "plugins": { "permissions": { "deny_read": ["a.txt"] } } });
-        let (non_win_lines, _) = status_lines(&dir, &ws, &cfg_a, &Gate::NotConfigured, false, false);
+        let (expected_native_lines, expected_native_code) = native_status_lines(false);
+        let (non_win_lines, non_win_code) = status_lines(&dir, &ws, &cfg_a, &Gate::NotConfigured, false, false);
+        assert_eq!((&non_win_lines, non_win_code), (&expected_native_lines, expected_native_code));
         assert!(
             !non_win_lines.iter().any(|l| l.contains("deny-read mismatch")
-                || l.contains("mare sandbox setup")
-                || l.contains("enforcement: partial")),
+                || l.starts_with("setup:")
+                || l.contains("enforcement: partial")
+                || (!cfg!(windows) && l.contains("mare sandbox setup"))),
             "non-Windows status must report native sandbox without Windows setup/partial warnings: {non_win_lines:?}"
         );
 
@@ -448,12 +451,15 @@ mod tests {
         );
 
         let cfg_b = serde_json::json!({ "plugins": { "permissions": { "deny_read": ["b.txt"] } } });
-        let (non_win_state_lines, _) = status_lines(&dir, &ws, &cfg_b, &Gate::NotConfigured, false, false);
+        let (non_win_state_lines, non_win_state_code) =
+            status_lines(&dir, &ws, &cfg_b, &Gate::NotConfigured, false, false);
+        assert_eq!((&non_win_state_lines, non_win_state_code), (&expected_native_lines, expected_native_code));
         assert!(
             !non_win_state_lines.iter().any(|l| l.contains("deny-read mismatch")
-                || l.contains("mare sandbox setup")
-                || l.contains("enforcement: partial")),
-            "non-Windows status must not report ACL mismatch or Windows messages: {non_win_state_lines:?}"
+                || l.starts_with("setup:")
+                || l.contains("enforcement: partial")
+                || (!cfg!(windows) && l.contains("mare sandbox setup"))),
+            "non-Windows status must not report ACL mismatch or Windows setup/partial warnings: {non_win_state_lines:?}"
         );
 
         let (mismatch_lines, _) = status_lines(&dir, &ws, &cfg_b, &Gate::NotConfigured, false, true);
