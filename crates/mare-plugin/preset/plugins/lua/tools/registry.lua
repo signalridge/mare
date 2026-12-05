@@ -348,6 +348,9 @@ return function(D)
 		generation = generation + 1
 		def._version = def_seq -- the snapshot binds approvals to this exact definition
 		def._running = {} -- cancel tokens of calls in flight (cancelled when the owner goes away)
+		if not parent and ctx.bus then
+			ctx.bus:emit("tools/changed", { name = name })
+		end
 		-- remove this definition (hot reload / unload, or the owner withdrawing one tool, e.g.
 		-- an MCP server's tools/list_changed): calls of it still running are cancelled
 		local function remove()
@@ -383,6 +386,9 @@ return function(D)
 				placed[name] = nil
 			end
 			generation = generation + 1
+			if not parent and ctx.bus then
+				ctx.bus:emit("tools/changed", { name = name })
+			end
 		end
 		remove = owned(caller, remove, "tool " .. name)
 		def._remove = remove

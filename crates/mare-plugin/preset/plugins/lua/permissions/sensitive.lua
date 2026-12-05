@@ -903,16 +903,16 @@ return function(D)
 		end
 		return out
 	end
+	local function explicit_sensitive_enabled()
+		if cfg.enabled ~= true then
+			return false
+		end
+		local sources = mare.config_sources and mare.config_sources()
+		local src = type(sources) == "table" and sources["plugins.permissions.sensitive.enabled"] or nil
+		return type(src) == "table" and src.layer ~= "default"
+	end
 	local function collect(call, info, repr, parsed)
 		if cfg.enabled == false or info.unconfined or (D.presets.LIKE[D.P.preset] or D.P.preset) == "full-access" then
-			return nil
-		end
-		if
-			D.child
-			and mare.subagent
-			and mare.subagent.sensitive_suppressed
-			and mare.subagent.sensitive_suppressed()
-		then
 			return nil
 		end
 		local home, state, auth = roots(mare.fs.home), roots(mare.paths.state), roots(mare.paths.auth)
@@ -1008,7 +1008,21 @@ return function(D)
 				end
 			end
 		end
-		return #found > 0 and found or nil
+		if #found == 0 then
+			return nil
+		end
+		local like = D.presets.LIKE[D.P.preset] or D.P.preset
+		if
+			D.child
+			and like == "read-only"
+			and not explicit_sensitive_enabled()
+			and mare.subagent
+			and mare.subagent.sensitive_suppressed
+			and mare.subagent.sensitive_suppressed()
+		then
+			return nil
+		end
+		return found
 	end
 	return { collect = collect }
 end

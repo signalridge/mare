@@ -127,7 +127,7 @@ return {
 				keys = {
 					["editor.tasks"] = {
 						{ key = "<Space>", when = { "!paste_burst" } },
-						"<Tab>",
+						{ key = "<Tab>", when = { "!paste_burst" } },
 					},
 				},
 			})

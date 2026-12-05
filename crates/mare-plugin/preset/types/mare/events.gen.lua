@@ -1154,6 +1154,11 @@
 ---@field call table<string, any>
 ---@field reason string
 
+--- Base tool definitions were registered, replaced, or removed.
+--- `tools/changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
+---@class (exact) mare.event.tools__changed
+---@field name string
+
 --- Registered tool executor backends changed.
 --- `tools/executors-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class (exact) mare.event.tools__executors_changed
@@ -1583,6 +1588,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "tool/program-result", listener: (fun(data: mare.event.tool__program_result, ev: mare.EventEnvelope): ({result?: table<string, any>, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "tool/result", listener: (fun(data: mare.event.tool__result, ev: mare.EventEnvelope): ({result?: table<string, any>, [string]: any}|nil)), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "tool/snapshot-void", listener: (fun(data: mare.event.tool__snapshot_void, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "tools/changed", listener: (fun(data: mare.event.tools__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "tools/executors-changed", listener: (fun(data: mare.event.tools__executors_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "tools/loaded", listener: (fun(data: mare.event.tools__loaded, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "trust/changed", listener: (fun(data: mare.event.trust__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

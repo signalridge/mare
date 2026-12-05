@@ -31,6 +31,7 @@ impl Drop for FinishOnDrop {
 
 pub struct TaskHandle {
     pub(super) abort: tokio::task::AbortHandle,
+    detached_cancel: Option<tokio_util::sync::CancellationToken>,
     outcome: Rc<TaskOutcome>,
 }
 
@@ -53,7 +54,7 @@ impl TaskHandle {
             guard.completed = true;
             guard.outcome.done.notify_waiters();
         });
-        Self::finish(lua, Self { abort: abort.clone(), outcome }, &abort)
+        Self::finish(lua, Self { abort: abort.clone(), detached_cancel: None, outcome }, &abort)
     }
 
     // the one allocation boundary of both paths: dropping a JoinHandle detaches its task, so if
@@ -77,8 +78,21 @@ impl TaskHandle {
     }
 
     pub fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<AnyUserData> {
-        // work spawned from a tool call stays inside its execution context
-        let inherited = match crate::exec_ctx::current(lua) {
+        let ectx = crate::exec_ctx::current(lua);
+        Self::spawn_in_exec_ctx(lua, ectx, f, args, None)
+    }
+
+    pub fn spawn_in_exec_ctx(
+        lua: &Lua,
+        ectx: Option<mlua::Table>,
+        f: Function,
+        args: MultiValue,
+        detached_cancel: Option<tokio_util::sync::CancellationToken>,
+    ) -> mlua::Result<AnyUserData> {
+        // work spawned from a tool call stays inside its execution context (unless caller opted
+        // into `spawn_detached`, which keeps the frozen sandbox/owner context while replacing only
+        // per-invocation cancellation tokens).
+        let inherited = match ectx {
             Some(ctx) => Some(crate::exec_ctx::scoped_call(lua, Some(ctx), f.clone(), args.clone())?),
             None => None,
         };
@@ -98,7 +112,7 @@ impl TaskHandle {
         });
         let abort = h.abort_handle();
         // the cordis tree's `ctx:spawn` comes here through `mare.task.spawn`
-        Self::finish(lua, Self { abort: abort.clone(), outcome }, &abort)
+        Self::finish(lua, Self { abort: abort.clone(), detached_cancel, outcome }, &abort)
     }
 }
 
@@ -123,6 +137,9 @@ impl UserData for TaskHandle {
             }
         });
         super::reg::sync_method(m, "mare.Task", "abort", |_, this, ()| {
+            if let Some(tok) = &this.detached_cancel {
+                tok.cancel();
+            }
             this.abort.abort();
             Ok(())
         });

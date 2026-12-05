@@ -283,8 +283,7 @@ const CLOSED_SCHEMA_BUILTINS: &[&str] = &[
     "write",
     "edit",
     "ls",
-    "grep",
-    "find",
+    "tool_search",
     "bash",
     "powershell",
     "apply_patch",
@@ -299,8 +298,30 @@ const CLOSED_SCHEMA_BUILTINS: &[&str] = &[
     "subagent_list",
 ];
 
+fn strip_additional_properties_key(schema: &mut Value) {
+    if let Some(obj) = schema.as_object_mut()
+        && obj.get("additionalProperties") == Some(&Value::Bool(false))
+    {
+        obj.remove("additionalProperties");
+    }
+}
+
 fn strip_builtin_additional_properties(tool: &mut Value) {
     let Some(obj) = tool.as_object_mut() else { return };
+    if let Some(decls) = obj.get_mut("functionDeclarations").and_then(Value::as_array_mut) {
+        for decl in decls {
+            let Some(dobj) = decl.as_object_mut() else { continue };
+            if !dobj.get("name").and_then(Value::as_str).is_some_and(|n| CLOSED_SCHEMA_BUILTINS.contains(&n)) {
+                continue;
+            }
+            for schema_key in ["parameters", "parametersJsonSchema"] {
+                if let Some(schema) = dobj.get_mut(schema_key) {
+                    strip_additional_properties_key(schema);
+                }
+            }
+        }
+        return;
+    }
     let name = obj
         .get("name")
         .and_then(Value::as_str)
@@ -309,16 +330,12 @@ fn strip_builtin_additional_properties(tool: &mut Value) {
         return;
     }
     for schema_key in ["parameters", "input_schema"] {
-        if let Some(schema) = obj.get_mut(schema_key).and_then(Value::as_object_mut)
-            && schema.get("additionalProperties") == Some(&Value::Bool(false))
-        {
-            schema.remove("additionalProperties");
+        if let Some(schema) = obj.get_mut(schema_key) {
+            strip_additional_properties_key(schema);
         }
     }
-    if let Some(schema) = obj.get_mut("function").and_then(|f| f.get_mut("parameters")).and_then(Value::as_object_mut)
-        && schema.get("additionalProperties") == Some(&Value::Bool(false))
-    {
-        schema.remove("additionalProperties");
+    if let Some(schema) = obj.get_mut("function").and_then(|f| f.get_mut("parameters")) {
+        strip_additional_properties_key(schema);
     }
 }
 

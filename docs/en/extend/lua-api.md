@@ -15,6 +15,7 @@ Defined in `types/mare/events.gen.lua`, `types/mare/services/ctx.lua`.
 | `ctx:after(ms, fn)` | Run `fn` once after `ms`; cancelled when the plugin is disposed. Errors are shown in the UI. |
 | `ctx:every(ms, fn)` | Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the UI (the timer keeps going). |
 | `ctx:spawn(fn, ...)` | Run `fn(...)` as a task of this plugin, cancelled when the plugin is disposed. |
+| `ctx:spawn_detached(fn, ...)` | Like `ctx:spawn`, but inside a tool `exec_ctx` detaches only per-invocation `cancel` and `run_cancel` tokens while retaining plugin-unload abort, frozen sandbox policy, and owner attribution; raises on `lifetime`-scoped execution contexts. |
 | `ctx:get(name)` | The service `name` as this context reads it, or nil when it is not up (Cordis `get`: for an optional service the definition does not inject). |
 
 ## ctx.agent
@@ -1435,6 +1436,7 @@ Defined in `types/mare/task.lua`.
 | | |
 |---|---|
 | `mare.task.spawn(fn, ...)` |  |
+| `mare.task.spawn_detached(fn, ...)` | Like `mare.task.spawn`, but inside a tool `exec_ctx` detaches only per-invocation `cancel` and `run_cancel` tokens while keeping the frozen sandbox policy, cwd, and owner attribution intact. Raises inside `lifetime`-scoped execution contexts. |
 | `mare.task.sleep(ms, cancel)` |  |
 | `mare.task.channel(capacity)` |  |
 | `mare.task.token()` |  |

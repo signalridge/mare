@@ -49,6 +49,11 @@ function Task:every(ms, fn) end
 ---@param fn fun(...)
 ---@return mare.Task
 function Task:spawn(fn, ...) end
+--- Like `Task:spawn`, detaching only per-invocation cancellation tokens inside a tool `exec_ctx`
+--- while keeping sandbox restrictions and fiber-unload abort; rejects `lifetime`-scoped contexts.
+---@param fn fun(...)
+---@return mare.Task
+function Task:spawn_detached(fn, ...) end
 
 --- Exclusive per-host request/reload lease returned by `kernel:request_lease`.
 --- Released by `:release()`, `<close>`, cancellation of the caller owner / request token / session,

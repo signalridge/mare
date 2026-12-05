@@ -135,7 +135,8 @@ return {
 		-- sub-agents (mare.subagent: agent/child-start/end) and workflow runs (workflow/* events)
 		-- also mean working
 		local children = {} -- id -> label
-		local workflows = {} -- run id -> {done, total, name}
+		local workflows = {} -- task_id -> {done, total, name}
+		local workflow_run_ids = {} -- run_id -> true for tasks-managed workflows
 		local legacy_workflows = {} -- direct workflow/* fallback events
 		local function child_summary()
 			local n, label = 0, nil
@@ -488,16 +489,23 @@ return {
 				end
 				children = {}
 				workflows = {}
+				workflow_run_ids = {}
 				local wf_counts = {}
 				for _, t in ipairs(list or {}) do
 					if t.kind == "workflow" then
 						local tid = t.task_id
 						legacy_workflows[tid] = nil
+						if type(t.run_id) == "string" and t.run_id ~= "" then
+							legacy_workflows[t.run_id] = nil
+						end
 						if not is_terminal_task(t.status) then
 							local total = type(t.meta) == "table" and tonumber(t.meta.total) or nil
 							workflows[tid] =
 								{ done = 0, total = total or 0, name = t.label, explicit_total = total ~= nil }
 							wf_counts[tid] = { total = 0, done = 0 }
+							if type(t.run_id) == "string" and t.run_id ~= "" then
+								workflow_run_ids[t.run_id] = true
+							end
 						end
 					end
 				end
@@ -528,6 +536,10 @@ return {
 			c:on("tasks/changed", sync_from_tasks)
 			return function()
 				has_tasks = false
+				workflows = {}
+				workflow_run_ids = {}
+				children = {}
+				publish()
 			end
 		end)
 		-- Fallbacks only for stripped test hosts where `tasks` is not loaded.
@@ -554,7 +566,7 @@ return {
 		end
 		ctx:on("workflow/started", function(ev)
 			local k = wf_key(ev)
-			if workflows[k] then
+			if workflows[k] or workflow_run_ids[k] then
 				return
 			end
 			legacy_workflows[k] = {
@@ -566,7 +578,7 @@ return {
 		end)
 		ctx:on("workflow/agent-started", function(ev)
 			local k = wf_key(ev)
-			if workflows[k] then
+			if workflows[k] or workflow_run_ids[k] then
 				legacy_workflows[k] = nil
 				return
 			end
@@ -578,7 +590,7 @@ return {
 		end)
 		ctx:on("workflow/agent-completed", function(ev)
 			local k = wf_key(ev)
-			if workflows[k] then
+			if workflows[k] or workflow_run_ids[k] then
 				legacy_workflows[k] = nil
 				return
 			end
@@ -595,7 +607,7 @@ return {
 		ctx:on("workflow/completed", function(ev)
 			local k = wf_key(ev)
 			legacy_workflows[k] = nil
-			if workflows[k] then
+			if workflows[k] or workflow_run_ids[k] then
 				return
 			end
 			publish()
@@ -616,12 +628,17 @@ return {
 		local function on_session(ev)
 			if ev and ev.session_id then
 				local changed = ev.session_id ~= session.id
+					or (ev.session_epoch ~= nil and ev.session_epoch ~= session.epoch)
 				if changed then
 					compacting = false
 					legacy_workflows = {}
+					workflows = {}
+					workflow_run_ids = {}
 					children = {}
 				end
-				session.id, session.path = ev.session_id, ev.path or session.path
+				session.id = ev.session_id
+				session.path = ev.path or session.path
+				session.epoch = ev.session_epoch or session.epoch
 				publish_session()
 				if changed then
 					publish()

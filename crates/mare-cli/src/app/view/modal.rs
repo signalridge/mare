@@ -436,6 +436,36 @@ impl App {
                 (std::borrow::Cow::Borrowed(it.label.as_str()), it.detail.as_deref().map(std::borrow::Cow::Borrowed))
             }
         }
+        fn confirm_btn_label(s: &str) -> String {
+            match s.chars().next() {
+                Some(c) => format!("[{}]{}", c.to_uppercase(), &s[c.len_utf8()..]),
+                None => String::new(),
+            }
+        }
+        fn confirm_button_cursor(boxed: &[Line], yes: &str, no: &str, selected: usize) -> Option<(usize, usize)> {
+            let b0 = confirm_btn_label(yes);
+            let b1 = confirm_btn_label(no);
+            if b0.is_empty() || b1.is_empty() {
+                return None;
+            }
+            for row_idx in (1..boxed.len().saturating_sub(1)).rev() {
+                let mut plain = String::new();
+                for sp in &boxed[row_idx].spans {
+                    plain.push_str(&sp.text);
+                }
+                let Some(idx0) = plain.find(&b0) else {
+                    continue;
+                };
+                let rest = &plain[idx0 + b0.len()..];
+                let Some(rel1) = rest.find(&b1) else {
+                    continue;
+                };
+                let byte_idx = if selected == 0 { idx0 } else { idx0 + b0.len() + rel1 };
+                let abs_col = mare_shared::style::str_width(&plain[..byte_idx]);
+                return Some((row_idx - 1, abs_col.saturating_sub(2)));
+            }
+            None
+        }
         let render_list = |items: &[SelectItem],
                            visible: &[usize],
                            filter: &str,
@@ -444,7 +474,7 @@ impl App {
                            cap_h: usize,
                            multi: bool,
                            approval: bool|
-         -> (Vec<Line>, frame::Scroll, usize) {
+         -> (Vec<Line>, frame::Scroll, usize, Option<usize>) {
             let n = visible.len();
             let hl = theme.style("MareAccent").bold();
             let build_item = |vis_idx: usize, i: usize, use_lua: bool| -> (Vec<Line>, bool) {
@@ -581,7 +611,9 @@ impl App {
                         .take(vis_h)
                         .map(|(l, vis_idx)| frame::list_row(l, highlighted == Some(vis_idx), true, inner, theme))
                         .collect();
-                    return (list, frame::Scroll { top: start, visible: vis_h, total }, n);
+                    let selected_row =
+                        highlighted.map(|vis_idx| starts[vis_idx].saturating_sub(start)).filter(|&r| r < vis_h);
+                    return (list, frame::Scroll { top: start, visible: vis_h, total }, n, selected_row);
                 }
             }
             // Fallback for custom multi-line SelectRow or empty lists.
@@ -590,7 +622,11 @@ impl App {
             let total: usize = rows.iter().map(|r| r.len()).sum();
             let highlighted = visible.get(selected).filter(|&&i| items[i].is_selectable()).map(|_| selected);
             let (list, scroll) = frame::list_items(&rows, highlighted, true, cap_h.min(total.max(1)), inner, theme);
-            (list, scroll, n)
+            let selected_row = highlighted.and_then(|vis_idx| {
+                let row_start: usize = rows[..vis_idx].iter().map(|r| r.len().max(1)).sum();
+                row_start.checked_sub(scroll.top).filter(|&r| r < scroll.visible)
+            });
+            (list, scroll, n, selected_row)
         };
         let decode_frame = |comp: &str, title: &str, v: mlua::Value| -> Option<super::lua_components::ModalFrameSpec> {
             let mlua::Value::Table(t) = v else {
@@ -693,6 +729,7 @@ impl App {
                         boxed = frame::boxed(&content, pop_w, &o);
                     }
                 }
+                pop_cursor = confirm_button_cursor(&boxed, yes, no, *selected);
             }
             Some(Modal::Select {
                 title,
@@ -786,7 +823,7 @@ impl App {
                 } else {
                     (default_list_h.min(max_h.saturating_sub(chrome).max(1)), 0)
                 };
-                let (mut rows, scroll, n) = render_list(
+                let (mut rows, scroll, n, selected_row) = render_list(
                     items,
                     &visible,
                     filter_str,
@@ -826,6 +863,8 @@ impl App {
                     );
                     rows.insert(0, l);
                     pop_cursor = Some((head_len, col));
+                } else if let Some(sr) = selected_row {
+                    pop_cursor = Some((head_len + sr, 0));
                 }
                 if n == 0 {
                     rows.push(fr.empty.clone());
@@ -896,7 +935,7 @@ impl App {
                 let cap_h = default_list_h.min(max_h.saturating_sub(3).max(1));
                 let filter_str = filter.current_line_str();
                 let visible = filter_items(items, filter_str);
-                let (mut rows, scroll, n) = render_list(
+                let (mut rows, scroll, n, _) = render_list(
                     items,
                     &visible,
                     filter_str,

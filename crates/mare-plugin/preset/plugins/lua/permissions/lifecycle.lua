@@ -55,6 +55,9 @@ return function(D)
 		sub:on("kernel/reloaded", function()
 			augment(sub.tools)
 		end)
+		sub:on("tools/changed", function()
+			augment(sub.tools)
+		end)
 	end)
 
 	---------------------------------------------------------------------------

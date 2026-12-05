@@ -240,18 +240,33 @@ impl Host {
                     }
                     child_events::ChildEvent::SensitiveSuppressed(reply) => {
                         let parent_tx = h.lua().app_data_ref::<child_events::ParentChildEventTx>().map(|t| t.0.clone());
-                        if let Some(tx) = parent_tx {
-                            if let Err(err) = tx.send(child_events::ChildEvent::SensitiveSuppressed(reply))
-                                && let child_events::ChildEvent::SensitiveSuppressed(reply) = err.0
-                            {
-                                let _ = reply.send(false);
-                            }
-                        } else {
-                            tokio::task::spawn_local(async move {
+                        let h = h.clone();
+                        tokio::task::spawn_local(async move {
+                            if let Some(tx) = parent_tx {
+                                if !shared_rule::intermediate_sensitive_suppression_allowed(&h).await {
+                                    let _ = reply.send(false);
+                                    return;
+                                }
+                                if let Err(err) = tx.send(child_events::ChildEvent::SensitiveSuppressed(reply))
+                                    && let child_events::ChildEvent::SensitiveSuppressed(reply) = err.0
+                                {
+                                    let _ = reply.send(false);
+                                }
+                            } else {
+                                let is_child_host = h
+                                    .lua()
+                                    .globals()
+                                    .get::<mlua::Table>("mare")
+                                    .and_then(|m| m.get::<String>("mode"))
+                                    .is_ok_and(|m| m == "child");
+                                if is_child_host {
+                                    let _ = reply.send(false);
+                                    return;
+                                }
                                 let suppressed = shared_rule::root_sensitive_suppressed(&h).await;
                                 let _ = reply.send(suppressed);
-                            });
-                        }
+                            }
+                        });
                     }
                     child_events::ChildEvent::Approval(a) => {
                         // announced before it can be dequeued: the answering side's removal is

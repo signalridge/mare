@@ -143,6 +143,17 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.task", "spawn", |lua, (f, args): (Function, MultiValue)| {
         TaskHandle::spawn(lua, f, args)
     })?;
+    mare_shared::lua::reg::set_sync_fn(
+        lua,
+        &t,
+        "mare.task",
+        "spawn_detached",
+        |lua, (f, args): (Function, MultiValue)| {
+            let tok = CancellationToken::new();
+            let ectx = crate::exec_ctx::detach_cancellations(lua, tok.clone())?;
+            TaskHandle::spawn_in_exec_ctx(lua, ectx, f, args, Some(tok))
+        },
+    )?;
     // Public synchronous boundary: a synchronous Lua call cannot suspend across this Rust
     // frame. Used where yielding would expose half-published state.
     mare_shared::lua::reg::set_sync_fn(lua, &t, "mare.task", "call_sync", |_, (f, args): (Function, MultiValue)| {
@@ -495,6 +506,63 @@ mod tests {
                     let completed = handle.await.unwrap();
                     assert!(!completed, "iteration {i}: sleep reported elapsed despite simultaneous cancel");
                 }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn spawn_detached_detaches_cancel_preserves_sandbox_and_rejects_lifetime() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let lua = mlua::Lua::new();
+                let mare = lua.create_table().unwrap();
+                mare.set("cwd", "/tmp").unwrap();
+                super::install(&lua, &mare).unwrap();
+                crate::exec_ctx::install(&lua, &mare).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let (detached_done, fg_cancelled, still_sandboxed, lifetime_err): (bool, bool, bool, String) = lua
+                    .load(
+                        r#"
+                        local fg_tok = mare.task.token()
+                        local finished, saw_sandbox = false, false
+                        local bg
+                        local ok = mare.exec.run({
+                            cwd = "/tmp",
+                            sandbox = { level = "workspace-write", network = false },
+                            cancel = fg_tok,
+                        }, function()
+                            bg = mare.task.spawn_detached(function()
+                                local cur = mare.exec.current()
+                                saw_sandbox = cur ~= nil and cur.sandbox ~= nil and cur.sandbox.level == "workspace-write"
+                                mare.task.sleep(30)
+                                finished = true
+                            end)
+                            return true
+                        end)
+                        assert(ok)
+                        fg_tok:cancel()
+                        bg:wait()
+                        local l_ok, l_err = pcall(mare.exec.run, {
+                            lifetime = "ephemeral-read-only",
+                            sandbox = { level = "read-only", network = false },
+                        }, function()
+                            return mare.task.spawn_detached(function() end)
+                        end)
+                        return finished, fg_tok:is_cancelled(), saw_sandbox, l_ok and "" or tostring(l_err)
+                        "#,
+                    )
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!(detached_done, "spawn_detached must complete after foreground cancel");
+                assert!(fg_cancelled);
+                assert!(still_sandboxed, "spawn_detached must keep frozen sandbox policy");
+                assert!(
+                    lifetime_err.contains("EXEC_DETACH_INVALID"),
+                    "spawn_detached must reject lifetime context: {lifetime_err}"
+                );
             })
             .await;
     }

@@ -18,12 +18,12 @@ end
 -- waits for it), and a normal end never aborts the task it ends. The task acts for the owner its
 -- caller acts for (prims.owner.current(): a service it creates, an event it emits is
 -- attributed to that plugin), on top of the grant and tool context mare.task.spawn carries.
-local function owned(current_owner, enter_owner, ctx, body)
+local function owned_with(spawner, current_owner, enter_owner, ctx, body)
 	local owner = current_owner()
 	local handle, dispose
 	local ended = false
 	dispose = ctx:effect(function()
-		handle = mare.task.spawn(function()
+		handle = spawner(function()
 			if owner then
 				return enter_owner(owner, body)
 			end
@@ -41,6 +41,14 @@ local function owned(current_owner, enter_owner, ctx, body)
 		end
 	end, "ctx.task()")
 	return handle
+end
+
+local function owned(current_owner, enter_owner, ctx, body)
+	return owned_with(mare.task.spawn, current_owner, enter_owner, ctx, body)
+end
+
+local function owned_detached(current_owner, enter_owner, ctx, body)
+	return owned_with(mare.task.spawn_detached or mare.task.spawn, current_owner, enter_owner, ctx, body)
 end
 
 ---Run `fn` once after `ms`; returns the mare.Task (`:abort()` cancels it early).
@@ -85,6 +93,22 @@ local function spawn(current_owner, enter_owner, self, fn, ...)
 	end)
 end
 
+---Start `fn(...)` as a task owned by the caller's fiber, detaching only per-call cancellation
+---tokens while preserving the frozen sandbox policy, owner attribution, and unload abort;
+---rejects `lifetime`-scoped execution contexts.
+local function spawn_detached(current_owner, enter_owner, self, fn, ...)
+	local args = table.pack(...)
+	local ctx = self.ctx
+	return owned_detached(current_owner, enter_owner, ctx, function()
+		local r = table.pack(pcall(fn, table.unpack(args, 1, args.n)))
+		if not r[1] then
+			report(ctx, r[2])
+			error(r[2], 0)
+		end
+		return table.unpack(r, 2, r.n)
+	end)
+end
+
 function TaskService:constructor(ctx, config)
 	cordis.Service.constructor(self, ctx, "task")
 	local current_owner, enter_owner = config.prims.owner.current, config.prims.owner.enter
@@ -97,7 +121,10 @@ function TaskService:constructor(ctx, config)
 	rawset(self, "spawn", function(service, fn, ...)
 		return spawn(current_owner, enter_owner, service, fn, ...)
 	end)
-	ctx:mixin("task", { "after", "every", "spawn" })
+	rawset(self, "spawn_detached", function(service, fn, ...)
+		return spawn_detached(current_owner, enter_owner, service, fn, ...)
+	end)
+	ctx:mixin("task", { "after", "every", "spawn", "spawn_detached" })
 end
 
 return TaskService

@@ -284,7 +284,8 @@ pub(crate) fn install_sensitive_suppressed(lua: &Lua, tx: mpsc::UnboundedSender<
             if tx.send(ChildEvent::SensitiveSuppressed(reply)).is_err() {
                 return Ok(false);
             }
-            Ok(matches!(rx.await, Ok(true)))
+            let suppressed = tokio::time::timeout(std::time::Duration::from_secs(2), rx).await;
+            Ok(matches!(suppressed, Ok(Ok(true))))
         }
     })?;
     crate::agent::subagent_table(lua)?.set("sensitive_suppressed", f)
@@ -322,4 +323,56 @@ pub(crate) async fn root_sensitive_suppressed(host: &Host) -> bool {
         .and_then(|perm| perm.get::<Option<bool>>("enabled"))
         .is_ok_and(|v| v == Some(false));
     explicit_disabled && mare_binding::ossandbox::current(host.lua()).is_none()
+}
+
+/// Intermediate child side: returns `true` only if this child may forward a grandchild's
+/// `SensitiveSuppressed` query to its parent (`full-access`/`read-only` preset without an explicit
+/// `sensitive.enabled = true`, or explicitly disabled `permissions` with no active host OS sandbox).
+/// Any intermediate child narrowed to `"auto"`, `"custom"`, etc. stops inheritance here (`false`).
+pub(crate) async fn intermediate_sensitive_suppression_allowed(host: &Host) -> bool {
+    let lua = host.lua();
+    if let Ok(mare) = lua.globals().get::<Table>("mare") {
+        let explicit_enabled = mare
+            .get::<Table>("config")
+            .and_then(|c| c.get::<Table>(mare_shared::PLUGINS_KEY))
+            .and_then(|p| p.get::<Table>(mare_shared::PERMISSIONS_SERVICE_NAME))
+            .and_then(|perm| perm.get::<Table>("sensitive"))
+            .and_then(|sens| sens.get::<Option<bool>>("enabled"))
+            .is_ok_and(|v| v == Some(true));
+        if explicit_enabled
+            && let Ok(srcs_fn) = mare.get::<Function>("config_sources")
+            && let Ok(srcs) = srcs_fn.call::<Table>(())
+            && let Ok(Some(src)) = srcs.get::<Option<Table>>("plugins.permissions.sensitive.enabled")
+            && src.get::<Option<String>>("layer").ok().flatten().as_deref() != Some("default")
+        {
+            return false;
+        }
+    }
+    if let Some(svc) = permissions_service(&host.kernel) {
+        let Ok(preset_fn) = svc.get::<Function>("preset") else {
+            return false;
+        };
+        let Ok(preset) = preset_fn.call_async::<String>(svc.clone()).await else {
+            return false;
+        };
+        if matches!(preset.as_str(), "full-access" | "read-only") {
+            return true;
+        }
+        if let Ok(describe_fn) = svc.get::<Function>("describe")
+            && let Ok(Value::Table(desc)) = describe_fn.call_async::<Value>((svc, preset)).await
+            && matches!(desc.get::<Option<String>>("like").ok().flatten().as_deref(), Some("full-access" | "read-only"))
+        {
+            return true;
+        }
+        return false;
+    }
+    let explicit_disabled = lua
+        .globals()
+        .get::<Table>("mare")
+        .and_then(|m| m.get::<Table>("config"))
+        .and_then(|c| c.get::<Table>(mare_shared::PLUGINS_KEY))
+        .and_then(|p| p.get::<Table>(mare_shared::PERMISSIONS_SERVICE_NAME))
+        .and_then(|perm| perm.get::<Option<bool>>("enabled"))
+        .is_ok_and(|v| v == Some(false));
+    explicit_disabled && mare_binding::ossandbox::current(lua).is_none()
 }

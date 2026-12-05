@@ -33,6 +33,12 @@ mare.task = {}
 ---@param fn async fun(...): any
 ---@return mare.Task
 function mare.task.spawn(fn, ...) end
+--- Like `mare.task.spawn`, but inside a tool `exec_ctx` detaches only per-invocation `cancel` and
+--- `run_cancel` tokens while keeping the frozen sandbox policy, cwd, and owner attribution intact.
+--- Raises inside `lifetime`-scoped execution contexts.
+---@param fn async fun(...): any
+---@return mare.Task
+function mare.task.spawn_detached(fn, ...) end
 ---@async
 ---@param ms number
 ---@param cancel? mare.Token
