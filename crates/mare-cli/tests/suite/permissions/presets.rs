@@ -1446,9 +1446,9 @@ async fn os_backend_windows_sandbox_blocks_outside_write_and_allows_workspace_wr
             r#"
             local caps = mare.proc.sandbox.capabilities()
             local r_in = T:execute({ id = "win-ws", name = "powershell", arguments = {
-                command = "Set-Content -NoNewline -Path win_ws_ok.txt -Value ok" } }, {})
+                command = "Set-Content -ErrorAction Stop -NoNewline -Path win_ws_ok.txt -Value ok" } }, {})
             local r_out = T:execute({ id = "win-out", name = "powershell", arguments = {
-                command = string.format("Set-Content -NoNewline -Path '%s' -Value nope", BLOCKED_OUT) } }, {})
+                command = string.format("Set-Content -ErrorAction Stop -NoNewline -Path '%s' -Value nope", BLOCKED_OUT) } }, {})
             return tostring(caps.mechanism), r_in.is_error ~= true, r_out.is_error == true
             "#,
         )
