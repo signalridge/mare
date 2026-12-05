@@ -58,10 +58,11 @@ return function(D, projection)
 	end
 
 	local function call_cwd(d, arguments)
+		local base = d.uses_shell_cwd and tools.cwd() or mare.cwd
 		if type(d.resolve_cwd) == "function" then
-			return d.resolve_cwd(arguments)
+			return d.resolve_cwd(arguments, base)
 		end
-		return d.uses_shell_cwd and tools.cwd() or mare.cwd
+		return base
 	end
 
 	local function definition_current(def)

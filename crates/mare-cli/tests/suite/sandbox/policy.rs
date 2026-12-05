@@ -261,3 +261,152 @@ async fn paths_resolve_like_the_kernel_and_protected_names_hold() {
     })
     .await
 }
+
+/// Issue #770: `ctx:spawn_detached` detaches only `cancel`/`run_cancel` from the triggering tool
+/// call so background work outlives call cancellation, while still enforcing frozen sandbox limits,
+/// rejecting `lifetime`-scoped contexts, and aborting on plugin unload.
+#[tokio::test]
+async fn issue_770_spawn_detached_preserves_sandbox_rejects_lifetime_and_aborts_on_unload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let out_file = outside.path().join("escaped.txt");
+        let plugin_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("detached_probe.lua"),
+            r#"
+return {
+    name = "detached_probe",
+    inject = { "task", "tools" },
+    apply = function(ctx)
+        mare.g.detach_outlive_done = false
+        mare.g.detach_sandbox_blocked = false
+        mare.g.detach_write_err = ""
+        mare.g.detach_has_sandbox = false
+        mare.g.detach_ticks = 0
+        mare.g.detach_lifetime_err = ""
+        mare.g.detach_err = ""
+        ctx.tools:register("probe_detach", {
+            description = "probe detached spawn",
+            parameters = { type = "object", properties = {} },
+            side_effect = "read",
+            execute = function()
+                ctx:spawn_detached(function()
+                    local ok_run, err = pcall(function()
+                        local cur = mare.exec.current()
+                        local ok_w, w_err = pcall(mare.fs.write, OUT_PATH, "nope")
+                        mare.g.detach_sandbox_blocked = not ok_w
+                        mare.g.detach_write_err = (not ok_w) and tostring(w_err) or ""
+                        mare.g.detach_has_sandbox = cur ~= nil and cur.sandbox ~= nil
+                        mare.task.sleep(60)
+                        mare.g.detach_outlive_done = true
+                    end)
+                    if not ok_run then
+                        mare.g.detach_err = tostring(err)
+                    end
+                end)
+                return "ok"
+            end,
+        })
+        ctx.tools:register("probe_lifetime_reject", {
+            description = "probe lifetime rejection",
+            parameters = { type = "object", properties = {} },
+            side_effect = "read",
+            execute = function()
+                local ok, e = pcall(mare.exec.run, { lifetime = "ephemeral-read-only", sandbox = { level = "read-only", network = false } }, function()
+                    return ctx:spawn_detached(function() end)
+                end)
+                mare.g.detach_lifetime_err = (not ok) and tostring(e) or ""
+                return "checked"
+            end,
+        })
+        ctx.tools:register("probe_unload_abort", {
+            description = "probe unload abort",
+            parameters = { type = "object", properties = {} },
+            side_effect = "read",
+            execute = function()
+                ctx:spawn_detached(function()
+                    while true do
+                        mare.g.detach_ticks = mare.g.detach_ticks + 1
+                        if not mare.task.sleep(10) then
+                            return
+                        end
+                    end
+                end)
+                return "started"
+            end,
+        })
+    end,
+}
+"#,
+        )
+        .unwrap();
+
+        let h = env.host().user_plugins().no_session().build().await;
+        global(&h, "OUT_PATH", out_file.to_string_lossy().to_string());
+        expose(&h);
+        let (outlive_done, sandbox_blocked, write_err, has_sandbox, lifetime_err, bg_err): (
+            bool,
+            bool,
+            String,
+            bool,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local fg_tok = mare.task.token()
+            local r1
+            local ok1 = mare.exec.run({ cwd = mare.cwd, sandbox = { level = "workspace-write", network = false }, cancel = fg_tok }, function()
+                r1 = T:execute({ id = "d1", name = "probe_detach", arguments = {} }, {})
+                return true
+            end)
+            assert(ok1 and r1 and r1.is_error ~= true, tostring(r1 and r1.content))
+            fg_tok:cancel()
+            -- Wait past foreground tool completion & cancel: detached task must complete and still stay sandboxed.
+            mare.task.sleep(150)
+            local r2 = T:execute({ id = "d2", name = "probe_lifetime_reject", arguments = {} }, {})
+            assert(r2 and r2.is_error ~= true, tostring(r2 and r2.content))
+            local r3 = T:execute({ id = "d3", name = "probe_unload_abort", arguments = {} }, {})
+            assert(r3 and r3.is_error ~= true, tostring(r3 and r3.content))
+            mare.task.sleep(45)
+            return mare.g.detach_outlive_done == true,
+                   mare.g.detach_sandbox_blocked == true,
+                   tostring(mare.g.detach_write_err or ""),
+                   mare.g.detach_has_sandbox == true,
+                   tostring(mare.g.detach_lifetime_err or ""),
+                   tostring(mare.g.detach_err or "")
+            "#,
+        )
+        .await;
+        assert!(crate::common::plugin_active(&h.kernel, "detached_probe"));
+        crate::common::unload_plugin(&h.kernel, "detached_probe").await;
+        let unload_aborted = !crate::common::plugin_active(&h.kernel, "detached_probe");
+        let (ticks_at_unload, ticks_after): (i64, i64) = eval(
+            &h,
+            "local t0 = mare.g.detach_ticks; mare.task.sleep(60); return t0, mare.g.detach_ticks",
+        )
+        .await;
+        h.shutdown().await;
+        assert!(bg_err.is_empty(), "detached task error: {bg_err}");
+        assert!(
+            outlive_done,
+            "ctx:spawn_detached must outlive triggering tool call: sandbox_blocked={sandbox_blocked} write_err={write_err} has_sandbox={has_sandbox} lifetime_err={lifetime_err}"
+        );
+        assert!(
+            sandbox_blocked && has_sandbox && (write_err.contains("sandbox") || write_err.contains("permission") || write_err.contains("denied") || write_err.contains("SANDBOX")),
+            "ctx:spawn_detached must preserve frozen sandbox policy: sandbox_blocked={sandbox_blocked} has_sandbox={has_sandbox} write_err={write_err}"
+        );
+        assert!(!out_file.exists(), "detached task must not escape sandbox write restrictions");
+        assert!(
+            lifetime_err.contains("EXEC_DETACH_INVALID"),
+            "spawn_detached must reject lifetime-scoped exec_ctx: {lifetime_err}"
+        );
+        assert!(
+            unload_aborted && ticks_at_unload >= 1 && ticks_after == ticks_at_unload,
+            "plugin unload must abort detached task: unload_aborted={unload_aborted} ticks_at_unload={ticks_at_unload} ticks_after={ticks_after}"
+        );
+    })
+    .await
+}

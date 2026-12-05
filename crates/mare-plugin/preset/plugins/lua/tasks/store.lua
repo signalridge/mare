@@ -326,6 +326,24 @@ return function(ctx, svc)
 		end
 	end)
 
+	local function workflow_parent_by_run(run_id)
+		if not run_id then
+			return nil
+		end
+		for _, id in ipairs(order) do
+			local existing = tasks_by_id[id]
+			if
+				existing
+				and existing.kind == "workflow"
+				and existing.run_id == run_id
+				and not is_terminal(existing.status)
+			then
+				return existing.id
+			end
+		end
+		return nil
+	end
+
 	local function upsert_running_subagent(ev, emit_events)
 		if type(ev) ~= "table" or type(ev.subagent_id) ~= "string" or ev.subagent_id == "" then
 			return nil
@@ -346,6 +364,9 @@ return function(ctx, svc)
 			if ev.seq and not t.seq then
 				t.seq = ev.seq
 			end
+			if t.parent_id == nil and t.run_id then
+				t.parent_id = workflow_parent_by_run(t.run_id)
+			end
 			if emit_events then
 				recompute_approvals()
 				emit_changed("updated", t)
@@ -353,21 +374,7 @@ return function(ctx, svc)
 			return t
 		end
 		local run_id = trim_non_empty(ev.run_id)
-		local parent_id
-		if run_id then
-			for _, id in ipairs(order) do
-				local existing = tasks_by_id[id]
-				if
-					existing
-					and existing.kind == "workflow"
-					and existing.run_id == run_id
-					and not is_terminal(existing.status)
-				then
-					parent_id = existing.id
-					break
-				end
-			end
-		end
+		local parent_id = workflow_parent_by_run(run_id)
 		local id = "subagent:" .. sid
 		local label = trim_non_empty(ev.label)
 			or trim_non_empty(ev.name)
@@ -594,6 +601,14 @@ return function(ctx, svc)
 		order[#order + 1] = id
 		if type(spec.subagent_id) == "string" and spec.subagent_id ~= "" then
 			bind_subagent_locked(t, spec.subagent_id)
+		end
+		if t.kind == "workflow" and t.run_id then
+			for _, child_id in ipairs(order) do
+				local child = tasks_by_id[child_id]
+				if child and child.id ~= id and child.parent_id == nil and child.run_id == t.run_id then
+					child.parent_id = id
+				end
+			end
 		end
 		recompute_approvals()
 		emit_changed("started", t)

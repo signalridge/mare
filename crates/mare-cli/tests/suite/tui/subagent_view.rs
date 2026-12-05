@@ -1281,10 +1281,14 @@ async fn subagent_view_composer_cursor_movement_and_modal_cursor_suppression() {
         let (r_right, c_right) = t.parser.screen().cursor_position();
         assert_eq!((r_right, c_right), (r0, c0 - 1), "Right arrow must move terminal cursor right");
 
-        // Opening a non-input Confirm modal (`Alt+x`) must hide composer cursor underneath it.
+        // Opening a non-input Confirm modal (`Alt+x`) focuses the selected button instead of
+        // leaking the composer cursor position.
         t.key(KeyCode::Char('x'), Modifiers::ALT);
         t.until("cancel confirm modal opens", |s| s.contains("Cancel task?")).await;
-        assert!(t.parser.screen().hide_cursor(), "non-input Confirm modal must hide terminal cursor instead of leaking composer cursor");
+        assert!(
+            !t.parser.screen().hide_cursor() && t.parser.screen().cursor_position() != (r_right, c_right),
+            "Confirm modal must focus the selected button rather than leaking composer cursor"
+        );
 
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("modal dismissed", |s| !s.contains("Cancel task?")).await;

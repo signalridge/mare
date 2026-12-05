@@ -549,14 +549,16 @@ impl App {
     /// a bracketed paste is dropped. Timed by arrival timestamp (`now`), not processing time.
     fn handle_paste_burst_key(&mut self, key: KeyEvent, now: Instant) -> bool {
         let printable = mare_tui::keys::printable_char(&key).is_some();
-        let is_approval = self.is_approval_modal();
+        let is_approval_or_confirm =
+            self.is_approval_modal() || matches!(&self.modal, Some(Modal::Select { kind, .. }) if kind == "confirm");
         match key.code {
             KeyCode::Enter if key.modifiers.is_empty() => {
                 if self.paste_guard.swallow_enter(now) {
                     return true;
                 }
                 if self.burst_enabled
-                    && (self.burst.enter_is_newline(now) || (is_approval && self.burst.in_burst_sequence(now)))
+                    && (self.burst.enter_is_newline(now)
+                        || (is_approval_or_confirm && self.burst.in_burst_sequence(now)))
                 {
                     if self.modal.is_none() {
                         self.ed().insert_str("\n");
@@ -568,7 +570,7 @@ impl App {
             KeyCode::Tab if key.modifiers.is_empty() => {
                 self.paste_guard.clear();
                 if self.burst_enabled
-                    && (self.burst.tab_is_literal(now) || (is_approval && self.burst.in_burst_sequence(now)))
+                    && (self.burst.tab_is_literal(now) || (is_approval_or_confirm && self.burst.in_burst_sequence(now)))
                 {
                     if self.modal.is_none() {
                         self.completion.invalidate();
@@ -583,7 +585,7 @@ impl App {
             KeyCode::Char(_) if printable => {
                 self.burst.on_char(now);
                 self.paste_guard.clear();
-                if self.burst_enabled && is_approval && self.burst.in_burst_sequence(now) {
+                if self.burst_enabled && is_approval_or_confirm && self.burst.in_burst_sequence(now) {
                     return true;
                 }
             }

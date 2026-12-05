@@ -1573,3 +1573,54 @@ async fn denied_tool_call_renders_denied_row_live_and_rebuilds_cleanly_after_ret
     })
     .await
 }
+
+/// Issue #238: confirmation dialogs and non-search selection modals expose the native terminal
+/// cursor on the focused button (`[Y]es` / `[N]o`) and highlighted item row respectively.
+#[tokio::test]
+async fn native_cursor_tracks_focus_in_confirm_and_non_search_select_modals() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup settled", |t| t.vt.startup_finished()).await;
+        expose(&t.vt.host);
+
+        // 1. Confirm modal: cursor sits on [Y]es initially and moves right onto [N]o on <Right>.
+        exec(&t.vt.host, r#"mare.task.spawn(function() mare.ui.confirm("Proceed with action?") end)"#).await;
+        t.until("confirm open", |s| s.contains("Proceed with action?")).await;
+        assert!(!t.parser.screen().hide_cursor(), "confirm modal must show native terminal cursor");
+        let (cr_yes, cc_yes) = t.parser.screen().cursor_position();
+        let yes_line = t.screen().lines().nth(cr_yes as usize).unwrap_or("").to_string();
+        assert!(yes_line.contains("[Y]es") && yes_line.contains("[N]o"), "confirm row {cr_yes}: {yes_line:?}");
+        t.key(KeyCode::Right, Modifiers::NONE);
+        t.step().await;
+        assert!(!t.parser.screen().hide_cursor());
+        let (cr_no, cc_no) = t.parser.screen().cursor_position();
+        assert_eq!(cr_no, cr_yes, "toggling confirm choice keeps same row");
+        assert!(cc_no > cc_yes, "toggling to No must move cursor right: yes={cc_yes} no={cc_no}");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("confirm closed", |s| !s.contains("Proceed with action?")).await;
+
+        // 2. Non-search select modal: cursor sits on highlighted item row and tracks <Down>/<Up>.
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                 mare.ui.select({ title = "PickOne", allow_search = false, items = { "alpha", "beta", "gamma" } })
+               end)"#,
+        )
+        .await;
+        t.until("non-search select open", |s| s.contains("PickOne") && s.contains("alpha")).await;
+        assert!(!t.parser.screen().hide_cursor(), "non-search select must show native cursor");
+        let (sr0, _sc0) = t.parser.screen().cursor_position();
+        let row0_text = t.screen().lines().nth(sr0 as usize).unwrap_or("").to_string();
+        assert!(row0_text.contains("alpha"), "row {sr0} should contain alpha: {row0_text:?}");
+
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        let (sr1, _sc1) = t.parser.screen().cursor_position();
+        let row1_text = t.screen().lines().nth(sr1 as usize).unwrap_or("").to_string();
+        assert!(sr1 > sr0, "Down must move native cursor down: sr0={sr0} sr1={sr1}");
+        assert!(row1_text.contains("beta"), "row {sr1} should contain beta: {row1_text:?}");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("select closed", |s| !s.contains("PickOne")).await;
+    })
+    .await
+}

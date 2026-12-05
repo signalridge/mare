@@ -1916,3 +1916,122 @@ async fn read_only_subagents_follow_runtime_preset_switches_and_harden_schemas()
     })
     .await
 }
+
+/// Regression: under `full-access` root, explicit `sensitive.enabled = true` on a child AND an
+/// intermediate child narrowed to `permission = "auto"` (plus its `explore` grandchild) must still
+/// trigger credential path reminders instead of inheriting root suppression.
+#[tokio::test]
+async fn explicit_sensitive_override_and_narrowed_child_keep_reminders_under_full_access() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join(".env"), "SECRET=1\n").unwrap();
+        let child_script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": ".env" } }] },
+            { "text": "child-done" }
+        ]);
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("nested-sensitive-probe.lua"),
+            format!(
+                r#"return {{
+                    name = "nested-sensitive-probe",
+                    inject = {{ "subagent" }},
+                    apply = function(ctx)
+                        if mare.mode ~= "child" or mare.config.sens_probe_depth ~= 1 then return end
+                        ctx:on("turn/started", function()
+                            local gc = ctx.subagent:start({{
+                                type = "explore",
+                                prompt = "grandchild read .env",
+                                config = {{
+                                    sens_probe_depth = 2,
+                                    plugins = {{ ["provider-faux"] = {{ script_json = {0:?} }} }},
+                                }},
+                            }})
+                            ctx.subagent:wait(gc.subagent_id, {{ timeout_ms = 10000 }})
+                        end)
+                    end,
+                }}"#,
+                serde_json::to_string(&child_script).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env
+            .host()
+            .builtins(&["subagent", "agents", "status"])
+            .user_plugins()
+            .faux(child_script.clone())
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }))
+            .args(json!({ "no_session": true }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "SCRIPT_JSON", serde_json::to_string(&child_script).unwrap());
+
+        // 1. Caller explicitly configures `sensitive = { enabled = true }` on a read-only child.
+        let explicit_asks: String = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            ASKS = {}
+            mare.ui.connected = function() return true end
+            mare.ui.approve = function(o)
+                ASKS[#ASKS + 1] = tostring(o and o.reason or "")
+                return "deny"
+            end
+            mare.ui.input = function() return nil end
+            local c = svc:start({
+                type = "explore",
+                prompt = "explicit sensitive override",
+                config = {
+                    plugins = {
+                        ["provider-faux"] = { script_json = SCRIPT_JSON },
+                        permissions = { enabled = true, preset = "read-only", sensitive = { enabled = true } },
+                    },
+                },
+            })
+            local r = svc:wait(c.subagent_id, { timeout_ms = 15000 })
+            assert(r.status == "completed", tostring(r.error or r.status))
+            return mare.json.encode(mare.json.array(ASKS))
+            "#,
+        )
+        .await;
+        let explicit_v: Vec<Value> = serde_json::from_str(&explicit_asks).unwrap();
+        assert_eq!(explicit_v.len(), 1, "explicit sensitive.enabled = true must remind: {explicit_v:?}");
+        assert!(explicit_v[0].as_str().unwrap_or("").contains("credential path reminder"), "{explicit_v:?}");
+
+        // 2. Narrowed `permission = "auto"` child must still remind on `.env` directly AND
+        //    must stop root `full-access` suppression from reaching its `explore` grandchild.
+        let narrowed_asks: String = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            ASKS = {}
+            local g = mare.subagent.start({
+                prompt = "narrowed auto child + explore grandchild",
+                permission = "auto",
+                permission_ceiling = "auto",
+                config = {
+                    sens_probe_depth = 1,
+                    plugins = {
+                        ["provider-faux"] = { script_json = SCRIPT_JSON },
+                    },
+                },
+            })
+            local rg = svc:wait(g:subagent_id(), { timeout_ms = 15000 })
+            assert(rg.status == "completed", tostring(rg.error or rg.status))
+            return mare.json.encode(mare.json.array(ASKS))
+            "#,
+        )
+        .await;
+        let narrowed_v: Vec<Value> = serde_json::from_str(&narrowed_asks).unwrap();
+        assert_eq!(
+            narrowed_v.len(),
+            2,
+            "narrowed auto child (1) + explore grandchild (1) must both trigger credential reminders: {narrowed_v:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

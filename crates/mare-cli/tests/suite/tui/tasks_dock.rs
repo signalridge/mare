@@ -1497,3 +1497,121 @@ async fn dock_budget_recovers_from_completion_shrink_while_live_fills_viewport()
     })
     .await;
 }
+
+/// Dock fold/focus/cancellation regression checks:
+/// - Rapid `"xy"` / `"x\n"` burst on a focused cancellable dock task must not auto-confirm stop.
+/// - `<Space>` on a standalone leaf row unfocuses and types space into the editor.
+/// - Double `<Left>` on an already-collapsed workflow keeps dock focus; `<Left>` on leaf opens Agents.
+/// - `tasks.register` of a workflow after `subagent/started` backfills child `parent_id`.
+#[tokio::test]
+async fn dock_burst_cancel_guard_leaf_space_collapsed_left_and_parent_backfill() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            local bus = C.cordis:get("bus")
+            -- Emit subagent/started BEFORE registering workflow with matching run_id -> backfill check.
+            bus:emit("subagent/started", { subagent_id = "sid-bf-1", run_id = "run-bf-1", label = "bf-child" })
+            mare.task.sleep(30)
+            ts:register({ task_id = "wf-bf", kind = "workflow", run_id = "run-bf-1", label = "bf-wf", cancellable = true })
+            ts:register({ task_id = "leaf-solo", kind = "subagent", label = "leaf-solo", subagent_id = "sid-solo", cancellable = true })
+            "#,
+        )
+        .await;
+        t.until("backfilled workflow renders", |s| s.contains("bf-wf") && s.contains("leaf-solo")).await;
+        let bf_ok: bool = eval(
+            &t.vt.host,
+            r#"
+            for _, item in ipairs(C.cordis:get("tasks"):list().data) do
+                if item.subagent_id == "sid-bf-1" then
+                    return item.parent_id == "wf-bf"
+                end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(bf_ok, "registering workflow after subagent/started must backfill child parent_id");
+
+        // Enter dock onto `bf-wf`, collapse it twice with `<Left>`: second `<Left>` stays in dock (not Agents).
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focused bf-wf", |s| s.contains("▸ ▾ bf-wf") && s.contains("Esc")).await;
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("bf-wf collapsed", |s| s.contains("▸ ▸ bf-wf")).await;
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.step().await;
+        assert!(
+            !t.screen().contains("Agents") && t.screen().contains("▸ ▸ bf-wf"),
+            "second Left on already-collapsed workflow must stay on dock:\n{}",
+            t.screen()
+        );
+
+        // Move to standalone `leaf-solo`, test rapid `"x\n"` and `"xy"` do not confirm stop!
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focused leaf-solo", |s| s.lines().any(|l| l.contains("▸") && l.contains("leaf-solo"))).await;
+        t.key(KeyCode::Char('x'), Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("confirm dialog opened", |s| s.contains("Cancel task?")).await;
+        let still_running_after_xn: bool = eval(
+            &t.vt.host,
+            r#"return C.cordis:get("tasks"):get("leaf-solo").status == "running""#,
+        )
+        .await;
+        assert!(still_running_after_xn, "rapid x + Enter burst must not stop running task");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("confirm closed", |s| !s.contains("Cancel task?")).await;
+
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("refocused dock", |s| s.contains("▸ ") && s.contains("Esc")).await;
+        while !t.screen().lines().any(|l| l.contains("▸") && l.contains("leaf-solo")) {
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        t.key(KeyCode::Char('x'), Modifiers::NONE);
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("confirm opened without accepting y", |s| s.contains("Cancel task?")).await;
+        let still_running_after_xy: bool = eval(
+            &t.vt.host,
+            r#"return C.cordis:get("tasks"):get("leaf-solo").status == "running""#,
+        )
+        .await;
+        assert!(still_running_after_xy, "rapid xy burst must not stop running task");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("confirm closed again", |s| !s.contains("Cancel task?")).await;
+        // Clear any stray character typed while confirm was opening, then verify `<Space>` on leaf.
+        if !t.vt.editor_text().is_empty() {
+            t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+            t.step().await;
+        }
+
+        // `<Space>` on standalone leaf passes through to editor instead of being swallowed.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        while !t.screen().lines().any(|l| l.contains("▸") && l.contains("leaf-solo")) {
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        t.key(KeyCode::Char(' '), Modifiers::NONE);
+        t.until("Space on leaf unfocuses dock", |s| !s.contains("x to stop")).await;
+        assert_eq!(t.vt.editor_text(), " ", "Space on standalone leaf must insert space into editor");
+
+        // Clear space, refocus leaf, `<Left>` opens Agents selector.
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+        while !t.screen().lines().any(|l| l.contains("▸") && l.contains("leaf-solo")) {
+            t.key(KeyCode::Down, Modifiers::NONE);
+            t.step().await;
+        }
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("Left on standalone leaf opens Agents", |s| s.contains("Agents")).await;
+    })
+    .await;
+}

@@ -11,6 +11,7 @@ return function(ctx, cfg, store, view, svc)
 	local unsub_redraw = nil
 	local collapsed = {} -- task id -> true
 	local printed_starts = {} -- id -> true (plain line-oriented dedup)
+	local cancelling_pending = false
 
 	local dock_ctx = ctx.ui:context("editor.tasks", {
 		parent = "editor",
@@ -877,7 +878,7 @@ return function(ctx, cfg, store, view, svc)
 				return true
 			end
 		end
-		return true
+		return false
 	end
 
 	function M.collapse()
@@ -892,9 +893,11 @@ return function(ctx, cfg, store, view, svc)
 			schedule_draw({ immediate = true })
 			return true
 		end
-		if target.has_children and not target.collapsed then
-			collapsed[target.task.id] = true
-			schedule_draw({ immediate = true })
+		if target.has_children then
+			if not target.collapsed then
+				collapsed[target.task.id] = true
+				schedule_draw({ immediate = true })
+			end
 			return true
 		end
 		if (target.depth or 0) > 0 and target.task.parent_id then
@@ -960,6 +963,9 @@ return function(ctx, cfg, store, view, svc)
 	end
 
 	function M.open_selected()
+		if cancelling_pending then
+			return true
+		end
 		local st = dock_window_state()
 		if not focused or #st.reachable == 0 then
 			return false
@@ -982,6 +988,9 @@ return function(ctx, cfg, store, view, svc)
 	end
 
 	function M.cancel_selected()
+		if cancelling_pending then
+			return true
+		end
 		local st = dock_window_state()
 		if not focused or #st.reachable == 0 then
 			return false
@@ -999,8 +1008,13 @@ return function(ctx, cfg, store, view, svc)
 			return true
 		end
 		local id = target.task.id
+		cancelling_pending = true
 		ctx:spawn(function()
-			view.cancel(id)
+			local ok, err = pcall(view.cancel, id)
+			cancelling_pending = false
+			if not ok then
+				error(err, 0)
+			end
 		end)
 		return true
 	end

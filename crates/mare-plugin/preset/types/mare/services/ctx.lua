@@ -64,6 +64,12 @@ function Ctx:every(ms, fn) end
 ---@param fn async fun(...)
 ---@return mare.Task
 function Ctx:spawn(fn, ...) end
+--- Like `ctx:spawn`, but inside a tool `exec_ctx` detaches only per-invocation `cancel` and
+--- `run_cancel` tokens while retaining plugin-unload abort, frozen sandbox policy, and owner
+--- attribution; raises on `lifetime`-scoped execution contexts.
+---@param fn async fun(...)
+---@return mare.Task
+function Ctx:spawn_detached(fn, ...) end
 ---@overload fun(self: mare.Ctx, name: "agent"): mare.AgentService|nil
 ---@overload fun(self: mare.Ctx, name: "approvals"): mare.ApprovalsService|nil
 ---@overload fun(self: mare.Ctx, name: "bus"): mare.BusService|nil
@@ -174,6 +180,7 @@ function Ctx:get(name) end
 ---@field command? {shell: string, arg: string}|{argv: string[], defaults?: table<string, string|number|boolean>}|fun(args: table, ctx: {cwd: string}): ({shell: string, arg: string}|{argv: string[]}|nil) analyzable command representation (shell kind + string argument name, static argv template + optional parameter defaults, or per-call resolver returning a shell spec, a literal argv list, or nil; defaults apply only to static declarations)
 ---@field permission_request? boolean generic structured permission-request tool; arguments.additional_permissions + justification + scope use the ordinary policy pipeline
 ---@field access? fun(args: table, ctx: {cwd: string}): {kind: 'file', op: 'read'|'write'|'create'|'delete', path: string, recursive: boolean}[] complete file accesses; omission means unknown
+---@field resolve_cwd? fun(args: table, base_cwd?: string): string resolve effective working directory for this call (defaults to session/shell cwd)
 ---@field idempotent? boolean safe to run twice (default: true only for read); a side-effecting non-idempotent call that crashed mid-way resumes as outcome_unknown, never replayed
 --- Hidden-value restoration is opt-in. These top-level fields (including nested values) must
 --- be consumed strictly as data, never shell/program text or unprotected model context. Unknown

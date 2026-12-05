@@ -313,7 +313,7 @@ pub(super) fn merge_child_config(
             .and_then(|m| m.get::<Function>("config_sources"))
             .and_then(|f| f.call::<Table>(()))
             .ok();
-        if let Some(sources) = sources {
+        if let Some(sources) = &sources {
             let state_only_keys: Vec<String> = obj
                 .keys()
                 .filter(|key| {
@@ -331,6 +331,29 @@ pub(super) fn merge_child_config(
                 .collect();
             for key in state_only_keys {
                 obj.remove(&key);
+            }
+        }
+        // Only propagate `plugins.permissions.sensitive.enabled` when explicitly configured by the
+        // parent or caller; schema-defaulted `true` must stay default-sourced on children so callers
+        // can distinguish explicit `sensitive.enabled = true` from the inherited default.
+        let explicit_sensitive = sources.as_ref().is_some_and(|s| {
+            s.get::<Option<Table>>("plugins.permissions.sensitive.enabled")
+                .ok()
+                .flatten()
+                .and_then(|src| src.get::<Option<String>>("layer").ok().flatten())
+                .is_some_and(|layer| layer != "default")
+        });
+        if !explicit_sensitive
+            && let Some(perm) = obj
+                .get_mut(mare_shared::PLUGINS_KEY)
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|p| p.get_mut(PERMISSIONS_PLUGIN))
+                .and_then(serde_json::Value::as_object_mut)
+            && let Some(sens) = perm.get_mut("sensitive").and_then(serde_json::Value::as_object_mut)
+        {
+            sens.remove("enabled");
+            if sens.is_empty() {
+                perm.remove("sensitive");
             }
         }
     }
@@ -356,7 +379,11 @@ pub(super) fn merge_child_config(
         }
     }
     if let Some(preset) = spec.get("permission").filter(|v| !v.is_null()) {
-        set_plugin_config_leaf(&mut config, PERMISSIONS_PLUGIN, "preset", preset.clone());
+        let normalized = match preset.as_str() {
+            Some("yolo") => serde_json::Value::String("full-access".into()),
+            _ => preset.clone(),
+        };
+        set_plugin_config_leaf(&mut config, PERMISSIONS_PLUGIN, "preset", normalized);
     }
     let requested_policy = spec
         .get("approval_policy")

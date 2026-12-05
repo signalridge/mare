@@ -409,3 +409,52 @@ async fn a_total_that_grew_past_its_breakdown_is_unknown() {
     let delta = json!({"output_tokens": 0, "cache_creation_input_tokens": 1_200_000});
     local(check(start, &[delta], 1_200_000, Some(400_000), None)).await
 }
+
+/// Issue #399: split `output_tokens` and `iterations` frames must yield identical billing/window
+/// regardless of arrival order, and output-only iterations must be counted in prior output sums.
+#[tokio::test]
+async fn issue_399_iterations_frame_order_and_output_only_round() {
+    local(async {
+        let start = json!({"input_tokens": 0, "output_tokens": 0});
+
+        let run_case = |deltas: Vec<Value>| {
+            let start = start.clone();
+            async move {
+                let mut env = TestEnv::new().await;
+                let server = MockServer::start().await;
+                server.route("/anthropic", vec![Resp::sse(sse(start, &deltas))]);
+                let h = provider_host(&mut env, &server, json!({})).await;
+                let msg = ask(&h, "anthropic/claude-sonnet-5-5").await;
+                h.shutdown().await;
+                msg
+            }
+        };
+
+        let iters = json!([
+            {"input_tokens": 100, "output_tokens": 40},
+            {"input_tokens": 200}
+        ]);
+        let msg_a = run_case(vec![out(70), json!({"iterations": iters})]).await;
+        let msg_b = run_case(vec![json!({"iterations": iters}), out(70)]).await;
+        for (label, msg) in [("total_first", &msg_a), ("iters_first", &msg_b)] {
+            assert_eq!(msg["usage"]["output"].as_i64(), Some(70), "{label}: {msg}");
+            assert_eq!(msg["usage"]["context_input"].as_i64(), Some(200), "{label}: {msg}");
+            assert_eq!(msg["usage"]["context_output"].as_i64(), Some(30), "{label}: {msg}");
+            assert_eq!(msg["usage"]["context_tokens"].as_i64(), Some(230), "{label}: {msg}");
+        }
+
+        // Output-only earlier round (40) followed by input-only round (12) with total 70 -> window 42.
+        let msg_c = run_case(vec![json!({
+            "output_tokens": 70,
+            "iterations": [
+                {"output_tokens": 40},
+                {"input_tokens": 12}
+            ]
+        })])
+        .await;
+        assert_eq!(msg_c["usage"]["context_input"].as_i64(), Some(12), "output_only: {msg_c}");
+        assert_eq!(msg_c["usage"]["context_output"].as_i64(), Some(30), "output_only: {msg_c}");
+        assert_eq!(msg_c["usage"]["context_tokens"].as_i64(), Some(42), "output_only: {msg_c}");
+    })
+    .await
+}

@@ -155,6 +155,11 @@ return function(D)
 	local function ps_command(ps, cmd)
 		return D.shell_env.script_command(ps, cmd)
 	end
+	-- Assume `jobs` is active during initial registration so normal boot preserves canonical tool
+	-- ordering (avoiding re-registration churn before `jobs` finishes loading); sync down at
+	-- `app/ready` if `jobs` never came up, and track `jobs` dynamically afterward via `ctx:inject`.
+	local jobs_active = true
+	local sync_ps, sync_bash
 	if ps_cfg then
 		local function ps_def(has_jobs)
 			return {
@@ -167,7 +172,7 @@ return function(D)
 				snippet = "Execute PowerShell commands (Get-ChildItem, Select-String, etc.)",
 				guidelines = function()
 					local g = { "Use PowerShell syntax and cmdlets in the powershell tool." }
-					if D.svc.jobs ~= nil then
+					if jobs_active then
 						g[#g + 1] =
 							"Use run_in_background for long-running commands; you are notified when they finish."
 					end
@@ -176,7 +181,7 @@ return function(D)
 				description = function()
 					local ps = ps_program() or ps_cfg
 					local base = "Execute a PowerShell command in the working directory (" .. ps.path .. "). "
-					if D.svc.jobs ~= nil then
+					if jobs_active then
 						return base .. "Same output limits, timeout_ms and run_in_background behaviour as bash."
 					end
 					return base .. "Same output limits and timeout_ms behaviour as bash."
@@ -209,15 +214,18 @@ return function(D)
 				end,
 			}
 		end
-		local remove_ps = tools.register(tools, ctx, "powershell", ps_def(true))
-		ctx:on("app/ready", function()
-			if D.svc.jobs == nil then
-				if require("mare_lib").callable(remove_ps) then
-					pcall(remove_ps)
-				end
-				remove_ps = tools.register(tools, ctx, "powershell", ps_def(false))
+		local ps_has_jobs = jobs_active
+		local remove_ps = tools.register(tools, ctx, "powershell", ps_def(ps_has_jobs))
+		sync_ps = function(has_jobs)
+			if has_jobs == ps_has_jobs then
+				return
 			end
-		end)
+			if require("mare_lib").callable(remove_ps) then
+				pcall(remove_ps)
+			end
+			ps_has_jobs = has_jobs
+			remove_ps = tools.register(tools, ctx, "powershell", ps_def(has_jobs))
+		end
 	end
 	if cfg.powershell ~= "replace" or not ps_cfg then
 		local function bash_def(has_jobs)
@@ -234,7 +242,7 @@ return function(D)
 						"Use bash for searching (rg, fd) and running builds, tests, or git; use read and ls instead"
 							.. " of cat, sed, or raw ls. If you already know a file path, call read directly.",
 					}
-					if D.svc.jobs ~= nil then
+					if jobs_active then
 						g[#g + 1] = "Use run_in_background for long-running commands (servers, watchers, long builds);"
 							.. " you are notified when they finish. Do not busy-wait with shell sleep to poll background"
 							.. " jobs; use job_output with wait = true or until when blocked."
@@ -253,7 +261,7 @@ return function(D)
 						.. ", max "
 						.. cfg.bash_max_timeout_ms
 						.. "); "
-					if D.svc.jobs ~= nil then
+					if jobs_active then
 						return head
 							.. "a command still running then keeps running as a background job. "
 							.. "run_in_background = true returns a job id at once (read output with job_output, write input with job_write). "
@@ -299,14 +307,46 @@ return function(D)
 				end,
 			}
 		end
-		local remove_bash = tools.register(tools, ctx, "bash", bash_def(true))
-		ctx:on("app/ready", function()
-			if D.svc.jobs == nil then
-				if require("mare_lib").callable(remove_bash) then
-					pcall(remove_bash)
-				end
-				remove_bash = tools.register(tools, ctx, "bash", bash_def(false))
+		local bash_has_jobs = jobs_active
+		local remove_bash = tools.register(tools, ctx, "bash", bash_def(bash_has_jobs))
+		sync_bash = function(has_jobs)
+			if has_jobs == bash_has_jobs then
+				return
 			end
-		end)
+			if require("mare_lib").callable(remove_bash) then
+				pcall(remove_bash)
+			end
+			bash_has_jobs = has_jobs
+			remove_bash = tools.register(tools, ctx, "bash", bash_def(has_jobs))
+		end
 	end
+	ctx:on("app/ready", function()
+		if D.svc.jobs == nil then
+			jobs_active = false
+			if sync_ps then
+				sync_ps(false)
+			end
+			if sync_bash then
+				sync_bash(false)
+			end
+		end
+	end)
+	ctx:inject({ "jobs" }, function()
+		jobs_active = true
+		if sync_ps then
+			sync_ps(true)
+		end
+		if sync_bash then
+			sync_bash(true)
+		end
+		return function()
+			jobs_active = false
+			if sync_ps then
+				sync_ps(false)
+			end
+			if sync_bash then
+				sync_bash(false)
+			end
+		end
+	end)
 end

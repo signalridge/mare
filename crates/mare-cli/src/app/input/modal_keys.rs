@@ -381,12 +381,18 @@ impl App {
         if !matches!(op, "yes" | "no" | "toggle" | "accept" | "cancel") && !is_scroll_op(op) {
             return None;
         }
-        let Some(Modal::Select { kind, selected, body_scroll, body_scroll_max, reply, .. }) = &mut self.modal else {
+        let Some(Modal::Select { kind, selected, body_scroll, body_scroll_max, reply, drawn, .. }) = &mut self.modal
+        else {
             return Some(false);
         };
         let body_max = *body_scroll_max;
         if kind != "confirm" {
             return Some(false);
+        }
+        // Ignore decision keys arriving before the confirmation dialog has been drawn at least once
+        // (protects against rapid multi-character IME/unbracketed bursts right after trigger keys).
+        if !*drawn && matches!(op, "yes" | "no" | "accept") {
+            return Some(true);
         }
         let send = |r: &mut Option<oneshot::Sender<Result<SelectReply, Dismissed>>>, i: Option<usize>| {
             if let Some(r) = r.take() {

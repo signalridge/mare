@@ -1423,6 +1423,48 @@ async fn os_backend_deny_read_blocks_child_shell_and_allows_workspace_read() {
     .await
 }
 
+/// Issue #426: native Windows sandbox evidence — child shell runs inside native Windows sandbox
+/// (`windows-acl` / `windows-user`) and blocks outside-workspace writes while allowing workspace writes.
+#[cfg(windows)]
+#[tokio::test]
+async fn os_backend_windows_sandbox_blocks_outside_write_and_allows_workspace_write() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_HELPER", sandbox_helper_bin());
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let blocked_out = outside.path().join("blocked-win-outside.txt");
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "auto", "accept_partial": ["fs_protect", "network"] }),
+            json!({ "no_session": true }),
+        )
+        .await;
+        global(&h, "BLOCKED_OUT", blocked_out.to_string_lossy().to_string());
+        let (mech, in_ok, out_err): (String, bool, bool) = eval(
+            &h,
+            r#"
+            local caps = mare.proc.sandbox.capabilities()
+            local r_in = T:execute({ id = "win-ws", name = "powershell", arguments = {
+                command = "Set-Content -ErrorAction Stop -NoNewline -Path win_ws_ok.txt -Value ok" } }, {})
+            local r_out = T:execute({ id = "win-out", name = "powershell", arguments = {
+                command = string.format("Set-Content -ErrorAction Stop -NoNewline -Path '%s' -Value nope", BLOCKED_OUT) } }, {})
+            return tostring(caps.mechanism), r_in.is_error ~= true, r_out.is_error == true
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(
+            mech == "windows-acl" || mech == "windows-user",
+            "expected native Windows sandbox mechanism, got {mech}"
+        );
+        assert!(in_ok, "workspace write must succeed under Windows sandbox");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("win_ws_ok.txt")).ok().as_deref(), Some("ok"));
+        assert!(out_err && !blocked_out.exists(), "Windows sandbox must block outside-workspace write");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn repro_412_reselecting_current_preset_in_picker_keeps_session_grants() {
     local(async {

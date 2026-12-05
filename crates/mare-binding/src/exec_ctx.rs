@@ -160,6 +160,32 @@ fn freeze(lua: &Lua, ctx: Table) -> mlua::Result<Table> {
     freeze_policy(lua, ctx, cwd, policy, None)
 }
 
+/// Build a child execution context for `spawn_detached`: rejects `lifetime`-scoped contexts,
+/// preserves the frozen sandbox policy (`FROZEN_KEY`), owner/source links, `cwd`, and tool
+/// metadata, and replaces ONLY `cancel` and `run_cancel` with `detached_cancel`.
+pub fn detach_cancellations(
+    lua: &Lua,
+    detached_cancel: tokio_util::sync::CancellationToken,
+) -> mlua::Result<Option<Table>> {
+    let Some(ctx) = exec_ctx::current(lua) else {
+        return Ok(None);
+    };
+    if !exec_ctx::field(&ctx, "lifetime").is_nil() || !ctx.raw_get::<Value>("lifetime")?.is_nil() {
+        return Err(rt_err("EXEC_DETACH_INVALID: lifetime-scoped execution context cannot spawn detached tasks"));
+    }
+    let source = if ctx.raw_get::<Value>(FROZEN_KEY)?.is_nil() { freeze(lua, ctx)? } else { ctx };
+    let detached = lua.create_table()?;
+    for pair in source.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        detached.raw_set(key, value)?;
+    }
+    let cancel_ud = lua.create_userdata(crate::task::Token(detached_cancel.clone()))?;
+    let run_cancel_ud = lua.create_userdata(crate::task::Token(detached_cancel))?;
+    detached.raw_set("cancel", cancel_ud)?;
+    detached.raw_set("run_cancel", run_cancel_ud)?;
+    Ok(Some(detached))
+}
+
 /// Freeze a host-query context for `cwd` honoring the session's active sandbox policy
 /// (including `deny_read`) and verifying the session is not poisoned.
 fn freeze_host_query(lua: &Lua, cwd: &std::path::Path) -> mlua::Result<Table> {

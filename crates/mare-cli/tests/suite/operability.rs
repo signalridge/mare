@@ -407,6 +407,79 @@ async fn status_is_working_while_sub_agents_and_workflows_run() {
     .await
 }
 
+/// Regression check: `status.lua` tracks `workflow_run_ids` (`task_id != run_id`) and clears state
+/// on `tasks` unload; toggling `jobs` dynamically syncs `bash` schema (`run_in_background`) and
+/// `permissions` escalation parameters (`sandbox_permissions` / `justification`).
+#[tokio::test]
+async fn status_workflow_run_id_and_reactive_jobs_tool_sync() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["tasks", "jobs", "status", "permissions"])
+            .faux(json!([]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+
+        let (before_bg, before_sp): (bool, bool) = eval(
+            &h,
+            r#"
+            local d = T:get("bash")
+            local p = d and d.parameters and d.parameters.properties or {}
+            return p.run_in_background ~= nil, p.sandbox_permissions ~= nil
+            "#,
+        )
+        .await;
+        let orig_defs: Vec<_> = h.kernel.def_names().into_iter().filter_map(|n| h.kernel.def(&n)).collect();
+        crate::common::unload_plugin(&h.kernel, "jobs").await;
+        let (after_disable_bg, after_disable_sp): (bool, bool) = eval(
+            &h,
+            r#"
+            local d = T:get("bash")
+            local p = d and d.parameters and d.parameters.properties or {}
+            return p.run_in_background ~= nil, p.sandbox_permissions ~= nil
+            "#,
+        )
+        .await;
+        h.kernel.sync_defs(orig_defs).await;
+        h.kernel.apply_rows_report().await.unwrap();
+        let (after_enable_bg, after_enable_sp, status_idle): (bool, bool, String) = eval(
+            &h,
+            r#"
+            local d = T:get("bash")
+            local p = d and d.parameters and d.parameters.properties or {}
+            local last_state = "unknown"
+            C.cordis:on("status/changed", function(s) last_state = s.state end)
+            local ts = C.cordis:get("tasks")
+            local bus = C.cordis:get("bus")
+            local rel = ts:register({ task_id = "wf-task-1", kind = "workflow", run_id = "run-key-99", label = "wf" })
+            bus:emit("workflow/started", { run_id = "run-key-99", total = 2, name = "wf" })
+            mare.task.sleep(20)
+            assert(last_state == "working", "expected working before task end, got " .. tostring(last_state))
+            rel() -- ends task without emitting workflow/completed
+            mare.task.sleep(30)
+            return p.run_in_background ~= nil, p.sandbox_permissions ~= nil, last_state
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(before_bg && before_sp, "initial bash must expose run_in_background + sandbox_permissions");
+        assert!(
+            !after_disable_bg && after_disable_sp,
+            "disabling jobs must drop run_in_background while keeping sandbox_permissions"
+        );
+        assert!(
+            after_enable_bg && after_enable_sp,
+            "re-enabling jobs must restore run_in_background + sandbox_permissions"
+        );
+        assert_eq!(status_idle, "idle", "ending workflow task with separate run_id must return status to idle");
+    })
+    .await
+}
+
 /// A change to the tool table between requests is recorded for /profile.
 #[tokio::test]
 async fn tool_table_changes_are_recorded_for_profile() {
