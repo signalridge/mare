@@ -3372,8 +3372,23 @@ async fn multi_session_side_isolation_turn_cancel_idempotency_continue_and_missi
         .await;
 }
 
-#[tokio::test]
-async fn peer_session_single_host_five_restrictions() {
+#[test]
+fn peer_session_single_host_five_restrictions() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(peer_session_single_host_five_restrictions_impl());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn peer_session_single_host_five_restrictions_impl() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let host_guard = HOST_LOCK.lock().await;

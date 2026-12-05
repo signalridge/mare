@@ -2410,9 +2410,9 @@ return {
     p.wait_screen("startup UI", |s| s.contains(INPUT_BOX));
 
     // 1) Unreported reasoning stays omitted in `/usage` with fixed cost $0.0002.
-    p.prompt("turn1", "reas turn 1 usage", |t| t.contains("150/100k"));
+    p.prompt_screen("turn1", "reas turn 1 usage", |t| t.contains("150/100k"));
     p.wait_screen("turn 1 settled", |s| s.contains("PTY_REAS_OMIT_444") && s.contains("Ask mare anything"));
-    p.prompt("/usage", "/usage omits unreported reasoning", |t| t.contains("$0.0002"));
+    p.prompt_screen("/usage", "/usage omits unreported reasoning", |t| t.contains("$0.0002"));
     p.wait_screen("/usage omits unreported reasoning", |s| {
         s.contains("Usage") && s.contains("$0.0002") && s.contains("output")
     });
@@ -2422,9 +2422,9 @@ return {
     p.wait_screen("Usage overlay 1 closed", |s| !s.contains("$0.0002") && s.contains(INPUT_BOX));
 
     // 2) Explicit 0 reasoning appears as `100 (0 reasoning)` with fixed cost $0.0004.
-    p.prompt("turn2", "reas turn 2 usage", |t| t.contains("150/100k") && t.contains("PTY_REAS_ZERO_444"));
+    p.prompt_screen("turn2", "reas turn 2 usage", |t| t.contains("150/100k") && t.contains("PTY_REAS_ZERO_444"));
     p.wait_screen("turn 2 settled", |s| s.contains("PTY_REAS_ZERO_444") && s.contains("Ask mare anything"));
-    p.prompt("/usage", "/usage shows explicit zero reasoning", |t| t.contains("100 (0 reasoning)"));
+    p.prompt_screen("/usage", "/usage shows explicit zero reasoning", |t| t.contains("100 (0 reasoning)"));
     p.wait_screen("/usage shows explicit zero reasoning", |s| {
         s.contains("Usage") && s.contains("100 (0 reasoning)") && s.contains("$0.0004")
     });
@@ -2432,9 +2432,9 @@ return {
     p.wait_screen("Usage overlay 2 closed", |s| !s.contains("100 (0 reasoning)") && s.contains(INPUT_BOX));
 
     // 3) Positive reasoning accumulates to `150 (30 reasoning)` with fixed cost $0.0006.
-    p.prompt("turn3", "reas turn 3 usage", |t| t.contains("PTY_REAS_POS_444"));
+    p.prompt_screen("turn3", "reas turn 3 usage", |t| t.contains("PTY_REAS_POS_444"));
     p.wait_screen("turn 3 settled", |s| s.contains("PTY_REAS_POS_444") && s.contains("Ask mare anything"));
-    p.prompt("/usage", "/usage shows positive reasoning and fixed cost", |t| t.contains("150 (30 reasoning)"));
+    p.prompt_screen("/usage", "/usage shows positive reasoning and fixed cost", |t| t.contains("150 (30 reasoning)"));
     p.wait_screen("/usage shows positive reasoning and fixed cost", |s| {
         s.contains("Usage") && s.contains("150 (30 reasoning)") && s.contains("$0.0006")
     });
@@ -2587,7 +2587,7 @@ fn issue446_empty_session_btw_and_compact_side_pty() {
     p.wait_screen("startup UI", |s| s.contains(INPUT_BOX));
 
     // 1. Brand-new empty session `/btw` succeeds and exits back cleanly on Esc.
-    p.prompt("/btw hello from empty", "empty-session /btw rendered", |t| t.contains("EMPTY_BTW_PTY_446"));
+    p.prompt_screen("/btw hello from empty", "empty-session /btw rendered", |t| t.contains("EMPTY_BTW_PTY_446"));
     p.wait_screen("empty-session /btw header settled", |s| {
         s.contains("SIDE · Esc / /side back") && s.contains("EMPTY_BTW_PTY_446")
     });
@@ -2595,15 +2595,17 @@ fn issue446_empty_session_btw_and_compact_side_pty() {
     p.wait_screen("side view closed after /btw", |s| !s.contains("SIDE · Esc"));
 
     // 2. Two main turns + `/compact`, then `/side` renders its answer once.
-    p.prompt("first long turn", "first main reply", |s| s.contains("compacted turn one"));
+    p.prompt_screen("first long turn", "first main reply", |s| s.contains("work work work") && s.contains("1k/100k"));
     p.wait_screen("first turn settled", |s| s.contains("Ask mare anything"));
-    p.prompt(&long_u2, "second main reply", |s| s.contains("MAIN_TWO_PTY_446"));
+    p.prompt_screen(&long_u2, "second main reply", |s| s.contains("MAIN_TWO_PTY_446"));
     p.wait_screen("second turn settled", |s| s.contains("MAIN_TWO_PTY_446") && s.contains("Ask mare anything"));
 
-    p.prompt("/compact", "compaction completed", |t| t.contains("Compacted"));
-    p.wait_screen("compaction completed", |s| s.contains("Compacted"));
+    p.prompt_screen("/compact", "compaction completed", |t| t.contains("Compacted"));
+    p.wait_screen("compaction completed", |s| s.contains("Compacted") && s.contains(INPUT_BOX));
 
-    p.prompt("/side What happened?", "/side after compact rendered", |t| t.contains("SIDE_AFTER_COMPACT_PTY_446"));
+    p.prompt_screen("/side What happened?", "/side after compact rendered", |t| {
+        t.contains("SIDE_AFTER_COMPACT_PTY_446")
+    });
     p.wait_screen("/side after compact rendered", |s| {
         s.contains("SIDE · Esc / /side back") && s.contains("SIDE_AFTER_COMPACT_PTY_446")
     });
