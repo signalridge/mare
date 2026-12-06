@@ -173,7 +173,7 @@ return {
 					type = "boolean",
 					default = true,
 					on_invalid = "fail",
-					desc = "Warn when tool arguments reference credential-looking paths (best-effort static heuristic; use `deny_read` for OS-level enforcement).",
+					desc = "Ask before tool calls whose arguments reference credential-looking paths (best-effort static heuristic; use `deny_read` for OS-level enforcement).",
 				},
 				disable = {
 					type = "list",

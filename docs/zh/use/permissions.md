@@ -85,13 +85,13 @@ mare --approval-policy never    # reject every request without prompting
 
 ### 危险命令
 
-有些命令在所有预设下都会询问，包括 `full-access`：静态扫描脚本任意位置或经过包装器（`sudo`、`env` 含 `env -S`、`setsid`、`flock`、`ionice`、`taskset`、`chrt`、`watch`、`unshare`、`systemd-run`、`parallel`、`script -c`、`su -c` 等）识别到的 `rm -f` / `--force`（包括 GNU 唯一前缀缩写，如 `--rec --forc`）和 `find -delete`，以及跨平台 / Windows 上的 `pwsh` / `powershell` `Remove-Item -Force`（包括嵌套 `-Command` / `-c` 与 Unicode 短横线参数前缀）、`del /f` 和 `rd /s /q`。
+有些命令在所有预设下都会询问，包括 `full-access`：静态扫描脚本任意位置或经过常见执行包装器（`sudo`、`env` 含 `env -S`、`builtin`、`coproc`、`setsid`、`flock`、`ionice`、`taskset`、`chrt`、`watch`、`unshare`、`systemd-run`、`parallel`、`script -c`、`su -c`、`runuser`、`sg -c`、`prlimit`、`setarch`、`setpriv`、`pkexec`、`strace`、`nsenter`、`bwrap`、`ip netns exec` 等）识别到的 `rm -f` / `--force`（包括 GNU 唯一前缀缩写，如 `--rec --forc`）和 `find -delete`，以及跨平台 / Windows 上的 `pwsh` / `powershell` `Remove-Item -Force`（包括嵌套 `-Command` / `-c` 与 Unicode 短横线参数前缀）、`del /f` 和 `rd /s /q`。
 
-由于危险命令分类基于字面量命令和已知包装器的静态分析，运行时的 shell 间接执行——例如通过管道传入裸 shell（`... | sh`）、变量展开命令名（`x=rm; $x -f`）、动态命令替换（`$(...) -f`）以及喂给 shell 的未加引号 heredoc——无法被静态解析为显式危险命令匹配（但 `allow` 规则仍会拒绝无法分析的命令）。在可能运行不受信任脚本的场景中，请依赖操作系统沙箱与显式限制性规则。
+由于危险命令分类基于字面量命令与常见执行包装器的静态分析——而不涵盖任意解释器、远程 shell（如 `ssh`）或工具特定的别名配置（如 `git -c alias.*`）——运行时的 shell 间接执行（例如通过管道传入裸 shell `... | sh`、变量展开命令名 `x=rm; $x -f`、动态命令替换 `$(...) -f` 以及喂给 shell 的未加引号 heredoc）无法被静态解析为显式危险命令匹配（但 `allow` 规则仍会拒绝无法分析的命令）。在可能运行不受信任脚本的场景中，操作系统沙箱才是强制执行边界。
 
 ### 凭据路径提醒
 
-默认情况下（`plugins.permissions.sensitive`），当工具调用的参数引用字面量凭据路径（例如除 `.env.example`、`.env.sample` 和 `.env.template` 之外的 `.env*`、SSH 私钥、`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc`，或云平台与 CLI 凭据目录）时，mare 会提前询问。可通过 `sensitive.enabled`、`sensitive.disable` 和 `sensitive.patterns` 调整此行为。
+默认情况下（`plugins.permissions.sensitive`），当工具调用的参数引用字面量凭据路径（例如 `.env` 和 `.env.*`——其中已排除 `.env.example`、`.env.sample` 和 `.env.template`，且不匹配 `.envrc`——以及 SSH 私钥、`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc` 或云平台与 CLI 凭据目录）时，mare 会提前询问。可通过 `sensitive.enabled`、`sensitive.disable` 和 `sensitive.patterns` 调整此行为。
 
 凭据路径提醒只是基于工具参数的尽力而为的静态/字面量启发式检查：动态路径拼接、变量展开、通配符 glob（例如 `.e*`）、目录搜索工具（例如 `grep -r`）或不透明脚本中的间接读取可能不会触发提醒。需要硬隔离时，请配置 `deny_read`（配合 `accept_partial = { "fs_deny_read" }`，或在 Windows 上运行 `mare sandbox setup`），让操作系统沙箱直接拒绝读取。
 

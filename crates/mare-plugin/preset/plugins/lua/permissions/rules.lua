@@ -909,24 +909,802 @@ return function(D)
 		nohup = { bool_long = { help = 1, version = 1 } },
 		chronic = {},
 		busybox = {},
-		strace = { val_short = { e = 1, o = 1, p = 1, s = 1, u = 1 } },
-		ltrace = { val_short = { e = 1, o = 1, p = 1, s = 1, u = 1 } },
-		nsenter = { val_short = { t = 1, S = 1, G = 1, r = 1, w = 1 } },
-		rlwrap = {},
+		builtin = {},
+		coproc = {},
+		eatmydata = {},
+		strace = {
+			val_short = {
+				a = 1,
+				b = 1,
+				e = 1,
+				E = 1,
+				I = 1,
+				O = 1,
+				o = 1,
+				p = 1,
+				P = 1,
+				s = 1,
+				S = 1,
+				u = 1,
+				U = 1,
+				X = 1,
+			},
+			val_long = {
+				attach = 1,
+				columns = 1,
+				["const-print-style"] = 1,
+				["detach-on"] = 1,
+				env = 1,
+				fault = 1,
+				inject = 1,
+				interruptible = 1,
+				output = 1,
+				signal = 1,
+				status = 1,
+				["string-limit"] = 1,
+				["summary-columns"] = 1,
+				["summary-sort-by"] = 1,
+				["summary-syscall-overhead"] = 1,
+				trace = 1,
+				["trace-path"] = 1,
+				user = 1,
+			},
+			bool_short = {
+				A = 1,
+				c = 1,
+				C = 1,
+				d = 1,
+				D = 1,
+				f = 1,
+				h = 1,
+				i = 1,
+				k = 1,
+				n = 1,
+				q = 1,
+				r = 1,
+				t = 1,
+				T = 1,
+				v = 1,
+				V = 1,
+				w = 1,
+				x = 1,
+				y = 1,
+				Y = 1,
+				z = 1,
+				Z = 1,
+			},
+			bool_long = {
+				["absolute-timestamps"] = 1,
+				daemonize = 1,
+				debug = 1,
+				["decode-fds"] = 1,
+				["decode-pids"] = 1,
+				["failed-only"] = 1,
+				["follow-forks"] = 1,
+				help = 1,
+				["instruction-pointer"] = 1,
+				["no-abbrev"] = 1,
+				["output-append-mode"] = 1,
+				["output-separately"] = 1,
+				quiet = 1,
+				["relative-timestamps"] = 1,
+				["seccomp-bpf"] = 1,
+				["stack-traces"] = 1,
+				["strings-in-hex"] = 1,
+				["successful-only"] = 1,
+				summary = 1,
+				["summary-only"] = 1,
+				["summary-wall-clock"] = 1,
+				["syscall-number"] = 1,
+				["syscall-times"] = 1,
+				version = 1,
+			},
+		},
+		ltrace = {
+			val_short = { a = 1, A = 1, D = 1, e = 1, F = 1, l = 1, n = 1, o = 1, p = 1, s = 1, u = 1, w = 1, x = 1 },
+			val_long = {
+				align = 1,
+				arraylen = 1,
+				config = 1,
+				debug = 1,
+				expr = 1,
+				filter = 1,
+				indent = 1,
+				library = 1,
+				output = 1,
+				pid = 1,
+				strsize = 1,
+				username = 1,
+				where = 1,
+			},
+			bool_short = { b = 1, c = 1, C = 1, f = 1, h = 1, i = 1, L = 1, r = 1, S = 1, t = 1, T = 1, V = 1 },
+			bool_long = {
+				demangle = 1,
+				help = 1,
+				["instruction-pointer"] = 1,
+				["no-signals"] = 1,
+				syscalls = 1,
+				version = 1,
+			},
+		},
+		nsenter = {
+			val_short = { t = 1, S = 1, G = 1 },
+			val_long = { target = 1, setuid = 1, setgid = 1 },
+			bool_short = {
+				a = 1,
+				m = 1,
+				u = 1,
+				i = 1,
+				n = 1,
+				p = 1,
+				C = 1,
+				U = 1,
+				T = 1,
+				r = 1,
+				w = 1,
+				F = 1,
+				Z = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				all = 1,
+				cgroup = 1,
+				["follow-context"] = 1,
+				help = 1,
+				ipc = 1,
+				mount = 1,
+				net = 1,
+				["no-fork"] = 1,
+				pid = 1,
+				["preserve-credentials"] = 1,
+				root = 1,
+				time = 1,
+				user = 1,
+				uts = 1,
+				version = 1,
+				wd = 1,
+			},
+		},
+		rlwrap = {
+			val_short = {
+				b = 1,
+				C = 1,
+				D = 1,
+				f = 1,
+				g = 1,
+				H = 1,
+				l = 1,
+				M = 1,
+				O = 1,
+				P = 1,
+				q = 1,
+				s = 1,
+				S = 1,
+				t = 1,
+				w = 1,
+				z = 1,
+			},
+			val_long = {
+				["break-chars"] = 1,
+				["command-name"] = 1,
+				file = 1,
+				filter = 1,
+				["forget-matching"] = 1,
+				histsize = 1,
+				["history-filename"] = 1,
+				["history-no-dupes"] = 1,
+				logfile = 1,
+				["multi-line-ext"] = 1,
+				["only-cook"] = 1,
+				["pre-given"] = 1,
+				["prompt-colour"] = 1,
+				["quote-characters"] = 1,
+				["set-term-name"] = 1,
+				["substitute-prompt"] = 1,
+				["wait-before-prompt"] = 1,
+			},
+			bool_short = {
+				a = 1,
+				A = 1,
+				c = 1,
+				h = 1,
+				i = 1,
+				I = 1,
+				m = 1,
+				n = 1,
+				N = 1,
+				o = 1,
+				p = 1,
+				r = 1,
+				R = 1,
+				v = 1,
+				W = 1,
+			},
+			bool_long = {
+				["always-readline"] = 1,
+				["ansi-color-aware"] = 1,
+				["case-insensitive"] = 1,
+				["complete-filenames"] = 1,
+				help = 1,
+				["multi-line"] = 1,
+				["no-children"] = 1,
+				["no-warnings"] = 1,
+				["one-shot"] = 1,
+				["pass-sigint-as-sigterm"] = 1,
+				polling = 1,
+				remember = 1,
+				renice = 1,
+				version = 1,
+			},
+		},
+		prlimit = {
+			val_short = { p = 1, o = 1 },
+			val_long = { pid = 1, output = 1 },
+			bool_short = {
+				c = 1,
+				d = 1,
+				e = 1,
+				f = 1,
+				i = 1,
+				l = 1,
+				m = 1,
+				n = 1,
+				q = 1,
+				r = 1,
+				s = 1,
+				t = 1,
+				u = 1,
+				v = 1,
+				x = 1,
+				y = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				as = 1,
+				core = 1,
+				cpu = 1,
+				data = 1,
+				fsize = 1,
+				help = 1,
+				locks = 1,
+				memlock = 1,
+				msgqueue = 1,
+				nice = 1,
+				nofile = 1,
+				noheadings = 1,
+				nproc = 1,
+				raw = 1,
+				rss = 1,
+				rtprio = 1,
+				rttime = 1,
+				sigpending = 1,
+				stack = 1,
+				verbose = 1,
+				version = 1,
+			},
+			abort_short = { p = 1 },
+			abort_long = { pid = 1 },
+		},
+		setarch = {
+			bool_short = {
+				B = 1,
+				F = 1,
+				I = 1,
+				L = 1,
+				R = 1,
+				S = 1,
+				T = 1,
+				X = 1,
+				Z = 1,
+				["3"] = 1,
+				v = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				["32bit"] = 1,
+				["3gb"] = 1,
+				["4gb"] = 1,
+				["addr-compat-layout"] = 1,
+				["addr-no-randomize"] = 1,
+				["fdpic-funcptrs"] = 1,
+				help = 1,
+				list = 1,
+				["mmap-page-zero"] = 1,
+				["read-implies-exec"] = 1,
+				["short-inode"] = 1,
+				["sticky-timeouts"] = 1,
+				["uname-2.6"] = 1,
+				verbose = 1,
+				version = 1,
+				["whole-seconds"] = 1,
+			},
+			abort_long = { list = 1 },
+			pos_skip = 1,
+		},
+		linux64 = {
+			bool_short = {
+				B = 1,
+				F = 1,
+				I = 1,
+				L = 1,
+				R = 1,
+				S = 1,
+				T = 1,
+				X = 1,
+				Z = 1,
+				["3"] = 1,
+				v = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				["32bit"] = 1,
+				["3gb"] = 1,
+				["4gb"] = 1,
+				["addr-compat-layout"] = 1,
+				["addr-no-randomize"] = 1,
+				["fdpic-funcptrs"] = 1,
+				help = 1,
+				list = 1,
+				["mmap-page-zero"] = 1,
+				["read-implies-exec"] = 1,
+				["short-inode"] = 1,
+				["sticky-timeouts"] = 1,
+				["uname-2.6"] = 1,
+				verbose = 1,
+				version = 1,
+				["whole-seconds"] = 1,
+			},
+			abort_long = { list = 1 },
+		},
+		linux32 = {
+			bool_short = {
+				B = 1,
+				F = 1,
+				I = 1,
+				L = 1,
+				R = 1,
+				S = 1,
+				T = 1,
+				X = 1,
+				Z = 1,
+				["3"] = 1,
+				v = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				["32bit"] = 1,
+				["3gb"] = 1,
+				["4gb"] = 1,
+				["addr-compat-layout"] = 1,
+				["addr-no-randomize"] = 1,
+				["fdpic-funcptrs"] = 1,
+				help = 1,
+				list = 1,
+				["mmap-page-zero"] = 1,
+				["read-implies-exec"] = 1,
+				["short-inode"] = 1,
+				["sticky-timeouts"] = 1,
+				["uname-2.6"] = 1,
+				verbose = 1,
+				version = 1,
+				["whole-seconds"] = 1,
+			},
+			abort_long = { list = 1 },
+		},
+		setpriv = {
+			val_long = {
+				["ambient-caps"] = 1,
+				["apparmor-profile"] = 1,
+				["bounding-set"] = 1,
+				egid = 1,
+				euid = 1,
+				groups = 1,
+				["inh-caps"] = 1,
+				pdeathsig = 1,
+				regid = 1,
+				reuid = 1,
+				rgid = 1,
+				ruid = 1,
+				securebits = 1,
+				["selinux-label"] = 1,
+			},
+			bool_short = { d = 1, h = 1, V = 1 },
+			bool_long = {
+				["clear-groups"] = 1,
+				dump = 1,
+				help = 1,
+				["init-groups"] = 1,
+				["keep-groups"] = 1,
+				nnp = 1,
+				["no-new-privs"] = 1,
+				["reset-env"] = 1,
+				version = 1,
+			},
+			abort_short = { d = 1 },
+			abort_long = { dump = 1 },
+		},
+		runuser = {
+			val_short = { c = 1, g = 1, G = 1, s = 1, u = 1, w = 1 },
+			val_long = {
+				command = 1,
+				group = 1,
+				["session-command"] = 1,
+				shell = 1,
+				["supp-group"] = 1,
+				user = 1,
+				["whitelist-environment"] = 1,
+			},
+			bool_short = { f = 1, h = 1, l = 1, m = 1, p = 1, P = 1, V = 1 },
+			bool_long = {
+				fast = 1,
+				help = 1,
+				login = 1,
+				["preserve-environment"] = 1,
+				pty = 1,
+				version = 1,
+			},
+			abort_short = { c = 1 },
+			abort_long = { command = 1, ["session-command"] = 1 },
+			abort_strict = true,
+			allow_bare_dash = true,
+		},
+		pkexec = {
+			val_long = { user = 1 },
+			bool_short = { h = 1 },
+			bool_long = { ["disable-internal-agent"] = 1, help = 1, ["keep-cwd"] = 1, version = 1 },
+		},
+		sg = {
+			val_short = { c = 1 },
+			abort_short = { c = 1 },
+			abort_strict = true,
+			allow_bare_dash = true,
+			pos_skip = 1,
+		},
+		firejail = {
+			bool_long = {
+				["allow-debuggers"] = 1,
+				allusers = 1,
+				apparmor = 1,
+				caps = 1,
+				["dbus-system"] = 1,
+				["dbus-user"] = 1,
+				debug = 1,
+				["deterministic-exit-code"] = 1,
+				["disable-mnt"] = 1,
+				help = 1,
+				ignore = 1,
+				["ipc-namespace"] = 1,
+				["machine-id"] = 1,
+				["memory-deny-write-execute"] = 1,
+				netfilter = 1,
+				no3d = 1,
+				noblacklist = 1,
+				nodbus = 1,
+				nodvd = 1,
+				nogroups = 1,
+				nonewprivs = 1,
+				noprofile = 1,
+				noroot = 1,
+				nosound = 1,
+				notv = 1,
+				nou2f = 1,
+				novideo = 1,
+				nowheel = 1,
+				overlay = 1,
+				["overlay-tmpfs"] = 1,
+				private = 1,
+				["private-bin"] = 1,
+				["private-cwd"] = 1,
+				["private-dev"] = 1,
+				["private-etc"] = 1,
+				["private-home"] = 1,
+				["private-lib"] = 1,
+				["private-opt"] = 1,
+				["private-srv"] = 1,
+				["private-tmp"] = 1,
+				quiet = 1,
+				["read-only"] = 1,
+				["read-write"] = 1,
+				seccomp = 1,
+				shell = 1,
+				tracelog = 1,
+				version = 1,
+				["writable-etc"] = 1,
+				["writable-run-user"] = 1,
+				["writable-var"] = 1,
+				["writable-var-log"] = 1,
+				x11 = 1,
+			},
+		},
+		bwrap = {
+			val_long = {
+				["add-seccomp"] = 1,
+				args = 1,
+				["block-fd"] = 1,
+				["cap-add"] = 1,
+				["cap-drop"] = 1,
+				chdir = 1,
+				dev = 1,
+				dir = 1,
+				["exec-label"] = 1,
+				["file-label"] = 1,
+				gid = 1,
+				hostname = 1,
+				["info-fd"] = 1,
+				["json-status-fd"] = 1,
+				["lock-file"] = 1,
+				mqueue = 1,
+				perms = 1,
+				pidns = 1,
+				proc = 1,
+				["remount-ro"] = 1,
+				seccomp = 1,
+				["sync-fd"] = 1,
+				tmpfs = 1,
+				uid = 1,
+				unsetenv = 1,
+				userns = 1,
+				["userns-block-fd"] = 1,
+				userns2 = 1,
+			},
+			val2_long = {
+				bind = 1,
+				["bind-data"] = 1,
+				["bind-fd"] = 1,
+				["bind-try"] = 1,
+				chmod = 1,
+				["dev-bind"] = 1,
+				["dev-bind-try"] = 1,
+				file = 1,
+				["ro-bind"] = 1,
+				["ro-bind-data"] = 1,
+				["ro-bind-fd"] = 1,
+				["ro-bind-try"] = 1,
+				setenv = 1,
+				symlink = 1,
+			},
+			bool_long = {
+				["as-pid-1"] = 1,
+				clearenv = 1,
+				["die-with-parent"] = 1,
+				help = 1,
+				["new-session"] = 1,
+				["share-net"] = 1,
+				["unshare-all"] = 1,
+				["unshare-cgroup"] = 1,
+				["unshare-cgroup-try"] = 1,
+				["unshare-ipc"] = 1,
+				["unshare-net"] = 1,
+				["unshare-pid"] = 1,
+				["unshare-user"] = 1,
+				["unshare-user-try"] = 1,
+				["unshare-uts"] = 1,
+				version = 1,
+			},
+		},
+		numactl = {
+			val_short = { C = 1, N = 1, i = 1, m = 1, p = 1 },
+			val_long = {
+				cpunodebind = 1,
+				file = 1,
+				interleave = 1,
+				length = 1,
+				membind = 1,
+				offset = 1,
+				physcpubind = 1,
+				preferred = 1,
+				shm = 1,
+			},
+			bool_short = { a = 1, H = 1, l = 1, s = 1, h = 1, V = 1 },
+			bool_long = {
+				all = 1,
+				balancing = 1,
+				dump = 1,
+				["dump-nodes"] = 1,
+				hardware = 1,
+				help = 1,
+				huge = 1,
+				localalloc = 1,
+				show = 1,
+				strict = 1,
+				touch = 1,
+				verify = 1,
+				version = 1,
+			},
+			abort_short = { H = 1, s = 1 },
+			abort_long = { hardware = 1, show = 1 },
+		},
+		fakeroot = {
+			val_short = { l = 1, f = 1, i = 1, s = 1, b = 1 },
+			val_long = { faked = 1, ["fd-base"] = 1, lib = 1 },
+			bool_short = { u = 1, h = 1, v = 1 },
+			bool_long = { help = 1, ["unknown-is-real"] = 1, version = 1 },
+		},
+		["dbus-run-session"] = {
+			val_long = { ["config-file"] = 1, ["dbus-daemon"] = 1 },
+			bool_long = { help = 1, version = 1 },
+		},
+		["xvfb-run"] = {
+			val_short = { e = 1, f = 1, n = 1, p = 1, s = 1, w = 1 },
+			val_long = {
+				["auth-file"] = 1,
+				["error-file"] = 1,
+				["server-args"] = 1,
+				["server-num"] = 1,
+				wait = 1,
+				["xauth-protocol"] = 1,
+			},
+			bool_short = { a = 1, d = 1, h = 1, l = 1 },
+			bool_long = { ["auto-display"] = 1, ["auto-servernum"] = 1, help = 1, ["listen-tcp"] = 1 },
+		},
+		caffeinate = {
+			val_short = { t = 1, w = 1 },
+			bool_short = { d = 1, i = 1, m = 1, s = 1, u = 1 },
+		},
+		cpulimit = {
+			val_short = { l = 1, p = 1, e = 1, P = 1, c = 1 },
+			val_long = { cpu = 1, exe = 1, limit = 1, path = 1, pid = 1 },
+			bool_short = { v = 1, z = 1, q = 1, b = 1, i = 1, m = 1, h = 1 },
+			bool_long = {
+				background = 1,
+				help = 1,
+				["include-children"] = 1,
+				lazy = 1,
+				["monitor-forks"] = 1,
+				quiet = 1,
+				verbose = 1,
+			},
+			abort_short = { p = 1, e = 1, P = 1 },
+			abort_long = { exe = 1, path = 1, pid = 1 },
+		},
+		faketime = {
+			bool_short = { f = 1, m = 1, v = 1 },
+			bool_long = {
+				["exclude-monotonic"] = 1,
+				["follow-clock"] = 1,
+				help = 1,
+				multithreading = 1,
+				verbose = 1,
+				version = 1,
+			},
+			pos_skip = 1,
+		},
+		proxychains = { val_short = { f = 1 }, bool_short = { q = 1 } },
+		proxychains4 = { val_short = { f = 1 }, bool_short = { q = 1 } },
+		torsocks = {
+			val_short = { u = 1, p = 1, a = 1, P = 1, c = 1 },
+			val_long = { address = 1, config = 1, pass = 1, port = 1, user = 1 },
+			bool_short = { h = 1, d = 1, i = 1 },
+			bool_long = { debug = 1, help = 1, isolate = 1, shell = 1, version = 1 },
+		},
+		valgrind = {
+			bool_short = { h = 1, v = 1, q = 1, d = 1, s = 1 },
+			bool_long = {
+				["error-exitcode"] = 1,
+				["fair-sched"] = 1,
+				help = 1,
+				["help-debug"] = 1,
+				["help-dyn-options"] = 1,
+				["leak-check"] = 1,
+				quiet = 1,
+				["show-leak-kinds"] = 1,
+				["time-stamp"] = 1,
+				["trace-children"] = 1,
+				["track-fds"] = 1,
+				["track-origins"] = 1,
+				["undef-value-errors"] = 1,
+				verbose = 1,
+				version = 1,
+			},
+		},
+		cgexec = {
+			val_short = { g = 1 },
+			bool_short = { h = 1 },
+			bool_long = { ["cancel-sticky"] = 1, help = 1, sticky = 1 },
+		},
+		ip = {},
 	}
 	local WRAPPER_BINS = {}
 	for k in pairs(WRAPPER_SPECS) do
 		WRAPPER_BINS[k] = true
 	end
+	local IP_BOOL_FLAGS = {
+		V = true,
+		Version = true,
+		s = true,
+		statistics = true,
+		d = true,
+		details = true,
+		r = true,
+		resolve = true,
+		h = true,
+		human = true,
+		["human-readable"] = true,
+		iec = true,
+		j = true,
+		json = true,
+		p = true,
+		pretty = true,
+		["4"] = true,
+		["6"] = true,
+		M = true,
+		B = true,
+		["0"] = true,
+		br = true,
+		brief = true,
+		o = true,
+		oneline = true,
+		t = true,
+		timestamp = true,
+		ts = true,
+		tshort = true,
+		N = true,
+		Numeric = true,
+		a = true,
+		all = true,
+		c = true,
+		color = true,
+	}
+	local IP_VALUED_FLAGS = {
+		f = true,
+		family = true,
+		l = true,
+		loops = true,
+		b = true,
+		batch = true,
+		rc = true,
+		rcvbuf = true,
+		n = true,
+		netns = true,
+	}
+	local function advance_ip_netns_exec(argv, start_idx)
+		local i = start_idx
+		while i <= #argv do
+			local tok = argv[i]
+			if type(tok) ~= "string" then
+				return nil, true
+			end
+			if tok == "--" then
+				i = i + 1
+				break
+			end
+			local raw = tok:match("^%-%-(.+)$") or tok:match("^%-(.+)$")
+			if not raw then
+				break
+			end
+			local flag, eq = raw:match("^([^=]+)=(.*)$")
+			flag = flag or raw
+			if IP_VALUED_FLAGS[flag] then
+				i = i + (eq ~= nil and 1 or 2)
+			elseif IP_BOOL_FLAGS[flag] then
+				i = i + 1
+			else
+				return nil, true
+			end
+		end
+		if argv[i] == "netns" and argv[i + 1] == "exec" and type(argv[i + 2]) == "string" and argv[i + 3] ~= nil then
+			return i + 3, false
+		end
+		return nil, false
+	end
 	local function gnu_long_resolve(spec, spelled)
 		if not spelled or spelled == "" then
 			return nil
 		end
-		if (spec.val_long and spec.val_long[spelled]) or (spec.bool_long and spec.bool_long[spelled]) then
+		if
+			(spec.val_long and spec.val_long[spelled])
+			or (spec.val2_long and spec.val2_long[spelled])
+			or (spec.bool_long and spec.bool_long[spelled])
+		then
 			return spelled
 		end
 		local hit, count = nil, 0
-		for _, tbl in ipairs({ spec.val_long, spec.bool_long }) do
+		for _, tbl in ipairs({ spec.val_long, spec.val2_long, spec.bool_long }) do
 			if tbl then
 				for k in pairs(tbl) do
 					if k:sub(1, #spelled) == spelled then
@@ -949,6 +1727,18 @@ return function(D)
 		return tok == "-S" or tok:match("^%-S.") or (long_flag and env_long_flag_matches(long_flag, "--split-string"))
 	end
 	local function advance_wrapper_args(argv, start_idx, exe, strict)
+		if exe == "coproc" then
+			if argv[start_idx] == "{" then
+				return start_idx + 1, false
+			elseif argv[start_idx + 1] == "{" then
+				return start_idx + 2, false
+			end
+			return start_idx, false
+		end
+		if exe == "ip" then
+			local next_i, uncertain = advance_ip_netns_exec(argv, start_idx)
+			return next_i or start_idx, (uncertain or next_i == nil)
+		end
 		local spec = WRAPPER_SPECS[exe] or {}
 		if strict and spec.abort_strict then
 			return start_idx, true
@@ -984,7 +1774,9 @@ return function(D)
 					if strict and fn and spec.abort_long and spec.abort_long[fn] then
 						return i, true
 					end
-					if fn and spec.val_long and spec.val_long[fn] then
+					if fn and spec.val2_long and spec.val2_long[fn] then
+						i = i + (has_eq and 1 or 3)
+					elseif fn and spec.val_long and spec.val_long[fn] then
 						i = i + (has_eq and 1 or 2)
 					elseif fn and spec.bool_long and spec.bool_long[fn] then
 						i = i + 1
@@ -1048,10 +1840,18 @@ return function(D)
 				break
 			end
 			hops = hops + 1
-			local next_i, stopped = advance_wrapper_args(argv, i + 1, exe, false)
-			i = next_i
-			if stopped then
-				break
+			if exe == "ip" then
+				local next_i = advance_ip_netns_exec(argv, i + 1)
+				if not next_i then
+					break
+				end
+				i = next_i
+			else
+				local next_i, stopped = advance_wrapper_args(argv, i + 1, exe, false)
+				i = next_i
+				if stopped then
+					break
+				end
 			end
 		end
 		return mare.os == "windows" and "powershell" or "bash"
@@ -1642,10 +2442,21 @@ return function(D)
 					return i, k or "", (k == nil or k == "")
 				end
 				hops = hops + 1
-				local next_i, uncertain = advance_wrapper_args(argv, i + 1, k, true)
-				i = next_i
-				if uncertain then
-					return i, "", true
+				if k == "ip" then
+					local next_i, uncertain = advance_ip_netns_exec(argv, i + 1)
+					if uncertain then
+						return i, "", true
+					end
+					if not next_i then
+						return i, k, false
+					end
+					i = next_i
+				else
+					local next_i, uncertain = advance_wrapper_args(argv, i + 1, k, true)
+					i = next_i
+					if uncertain then
+						return i, "", true
+					end
 				end
 			end
 		end

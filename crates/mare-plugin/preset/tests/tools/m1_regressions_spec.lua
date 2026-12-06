@@ -24,11 +24,18 @@ describe("tools and jobs M1 regressions", function()
 			end,
 		}
 
-		for _, bad in ipairs({ 0, -1 }) do
+		for _, bad in ipairs({ 0, -1, 1e300 }) do
 			local ls_res =
 				tools:execute({ id = "ls-" .. bad, name = "ls", arguments = { path = work, limit = bad } }, ok_exec)
 			expect.truthy(ls_res.is_error, "ls limit=" .. bad .. " must fail")
 			expect.match(tostring(ls_res.content), "positive integer")
+
+			local read_res = tools:execute(
+				{ id = "read-" .. bad, name = "read", arguments = { path = two_lines, offset = bad } },
+				ok_exec
+			)
+			expect.truthy(read_res.is_error, "read offset=" .. bad .. " must fail")
+			expect.match(tostring(read_res.content), "positive integer")
 		end
 
 		local eof =
@@ -56,7 +63,7 @@ describe("tools and jobs M1 regressions", function()
 			kind = "bash",
 			description = "tail bounds probe",
 		}))
-		for _, bad in ipairs({ 0, -1 }) do
+		for _, bad in ipairs({ 0, -1, 1e300 }) do
 			local missing_jres = tools:execute({
 				id = "job-missing-tail-" .. bad,
 				name = "job_output",

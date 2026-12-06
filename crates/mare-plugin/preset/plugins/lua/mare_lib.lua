@@ -3136,7 +3136,7 @@ function M.validate_positive_int(tool, field, val)
 	if val == nil then
 		return nil
 	end
-	if type(val) ~= "number" or val < 1 or val ~= val or val == math.huge or math.floor(val) ~= val then
+	if type(val) ~= "number" or math.tointeger(val) == nil or val < 1 then
 		return { content = ("%s: %s must be a positive integer (>= 1)"):format(tool, field), is_error = true }
 	end
 	return nil

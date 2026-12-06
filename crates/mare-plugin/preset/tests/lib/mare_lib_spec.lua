@@ -112,7 +112,7 @@ describe("mare_lib", function()
 			expect.eq(lib.validate_positive_int("read", "offset", nil), nil)
 			expect.eq(lib.validate_positive_int("read", "offset", 1), nil)
 			expect.eq(lib.validate_positive_int("ls", "limit", 50), nil)
-			for _, bad in ipairs({ 0, -1, 1.5, "10", math.huge, 0 / 0 }) do
+			for _, bad in ipairs({ 0, -1, 1.5, "10", math.huge, -math.huge, 0 / 0, 1e20, 1e300, -1e300 }) do
 				local res = lib.validate_positive_int("ls", "limit", bad)
 				expect.truthy(type(res) == "table" and res.is_error == true)
 				expect.match(tostring(res.content), "positive integer")

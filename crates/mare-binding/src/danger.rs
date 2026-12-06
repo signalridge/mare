@@ -1040,35 +1040,66 @@ fn exec_match_inner(argv: &[String], depth: usize, opts: Options<'_>, fail_on_de
 }
 
 /// Wrappers shared by dangerous-command analysis and permission rule parsing.
+pub(crate) const WRAPPER_NAMES: &[&str] = &[
+    "sudo",
+    "doas",
+    "env",
+    "command",
+    "exec",
+    "builtin",
+    "coproc",
+    "nohup",
+    "nice",
+    "timeout",
+    "xargs",
+    "time",
+    "stdbuf",
+    "chronic",
+    "busybox",
+    "setsid",
+    "flock",
+    "ionice",
+    "taskset",
+    "chrt",
+    "watch",
+    "unshare",
+    "systemd-run",
+    "parallel",
+    "script",
+    "su",
+    "chroot",
+    "strace",
+    "ltrace",
+    "nsenter",
+    "rlwrap",
+    "prlimit",
+    "setarch",
+    "linux64",
+    "linux32",
+    "setpriv",
+    "runuser",
+    "pkexec",
+    "sg",
+    "firejail",
+    "bwrap",
+    "numactl",
+    "fakeroot",
+    "eatmydata",
+    "dbus-run-session",
+    "xvfb-run",
+    "caffeinate",
+    "cpulimit",
+    "faketime",
+    "proxychains",
+    "proxychains4",
+    "torsocks",
+    "valgrind",
+    "cgexec",
+    "ip",
+];
+
 pub(crate) fn is_wrapper(cmd: &str) -> bool {
-    matches!(
-        cmd,
-        "sudo"
-            | "doas"
-            | "env"
-            | "command"
-            | "exec"
-            | "nohup"
-            | "nice"
-            | "timeout"
-            | "xargs"
-            | "time"
-            | "stdbuf"
-            | "chronic"
-            | "busybox"
-            | "setsid"
-            | "flock"
-            | "ionice"
-            | "taskset"
-            | "chrt"
-            | "watch"
-            | "unshare"
-            | "systemd-run"
-            | "parallel"
-            | "script"
-            | "su"
-            | "chroot"
-    )
+    WRAPPER_NAMES.contains(&cmd)
 }
 
 enum WrappedTarget<'a> {
@@ -1206,6 +1237,7 @@ fn env_long_flag_takes_value(flag: &str) -> bool {
 struct WrapperSpec<'a> {
     short_valued: &'a [char],
     long_valued: &'a [&'a str],
+    long_valued_2: &'a [&'a str],
     long_all: &'a [&'a str],
     env_assignments: bool,
     allow_bare_dash: bool,
@@ -1222,6 +1254,7 @@ impl<'a> WrapperSpec<'a> {
         Self {
             short_valued: &[],
             long_valued: &[],
+            long_valued_2: &[],
             long_all: &[],
             env_assignments: false,
             allow_bare_dash: false,
@@ -1242,7 +1275,12 @@ struct ScanResult {
     unrecognized_long: bool,
 }
 
-fn resolve_long_flag(raw_flag: &str, long_all: &[&str], long_valued: &[&str]) -> (Option<String>, bool) {
+fn resolve_long_flag(
+    raw_flag: &str,
+    long_all: &[&str],
+    long_valued: &[&str],
+    long_valued_2: &[&str],
+) -> (Option<String>, bool) {
     let Some(name) = raw_flag.strip_prefix("--") else {
         return (None, false);
     };
@@ -1252,7 +1290,7 @@ fn resolve_long_flag(raw_flag: &str, long_all: &[&str], long_valued: &[&str]) ->
             None => (None, false),
         };
     }
-    if long_valued.contains(&name) {
+    if long_valued.contains(&name) || long_valued_2.contains(&name) {
         return (Some(name.to_string()), true);
     }
     (None, false)
@@ -1287,7 +1325,8 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
                     None => (long, None),
                 };
                 let full_flag = format!("--{flag_part}");
-                let (resolved, known_long) = resolve_long_flag(&full_flag, spec.long_all, spec.long_valued);
+                let (resolved, known_long) =
+                    resolve_long_flag(&full_flag, spec.long_all, spec.long_valued, spec.long_valued_2);
                 let name = resolved.as_deref().unwrap_or(flag_part);
                 if inline.is_none() && !known_long {
                     unrecognized_long = true;
@@ -1298,7 +1337,9 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
                 if spec.record_long.contains(&name) {
                     recorded = true;
                 }
-                if inline.is_none() && spec.long_valued.contains(&name) {
+                if inline.is_none() && spec.long_valued_2.contains(&name) {
+                    i += 3;
+                } else if inline.is_none() && spec.long_valued.contains(&name) {
                     i += 2;
                 } else {
                     i += 1;
@@ -1482,6 +1523,22 @@ const SU_LONG: &[&str] = &[
     "version",
 ];
 
+const RUNUSER_LONG: &[&str] = &[
+    "user",
+    "preserve-environment",
+    "whitelist-environment",
+    "group",
+    "supp-group",
+    "login",
+    "command",
+    "session-command",
+    "fast",
+    "shell",
+    "pty",
+    "help",
+    "version",
+];
+
 fn shell_option_spec(wrapper: &str) -> Option<ShellOptionSpec<'static>> {
     match wrapper {
         "flock" => Some(ShellOptionSpec {
@@ -1520,13 +1577,39 @@ fn shell_option_spec(wrapper: &str) -> Option<ShellOptionSpec<'static>> {
             allow_one_positional_before_cmd: true,
             forward_shell_after_dd: true,
         }),
+        "runuser" => Some(ShellOptionSpec {
+            short_valued: &['u', 'w', 'g', 'G', 'c', 's'],
+            long_valued: &[
+                "user",
+                "whitelist-environment",
+                "group",
+                "supp-group",
+                "command",
+                "session-command",
+                "shell",
+            ],
+            long_all: RUNUSER_LONG,
+            cmd_shorts: &['c'],
+            cmd_longs: &["command", "session-command"],
+            allow_one_positional_before_cmd: true,
+            forward_shell_after_dd: true,
+        }),
+        "sg" => Some(ShellOptionSpec {
+            short_valued: &['c'],
+            long_valued: &[],
+            long_all: &[],
+            cmd_shorts: &['c'],
+            cmd_longs: &[],
+            allow_one_positional_before_cmd: true,
+            forward_shell_after_dd: false,
+        }),
         _ => None,
     }
 }
 
 fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
     match wrapper {
-        "command" | "chronic" | "busybox" => Some(WrapperSpec::empty()),
+        "command" | "chronic" | "busybox" | "builtin" | "coproc" | "eatmydata" => Some(WrapperSpec::empty()),
         "nohup" => Some(WrapperSpec { long_all: &["help", "version"], ..WrapperSpec::empty() }),
         "setsid" => {
             Some(WrapperSpec { long_all: &["ctty", "fork", "help", "version", "wait"], ..WrapperSpec::empty() })
@@ -1949,8 +2032,684 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
             stop_tokens: &[":::", "::::"],
             ..WrapperSpec::empty()
         }),
+        "strace" => Some(WrapperSpec {
+            short_valued: &['a', 'b', 'e', 'E', 'I', 'O', 'o', 'p', 'P', 's', 'S', 'u', 'U', 'X'],
+            long_valued: &[
+                "attach",
+                "columns",
+                "const-print-style",
+                "detach-on",
+                "env",
+                "fault",
+                "inject",
+                "interruptible",
+                "output",
+                "signal",
+                "status",
+                "string-limit",
+                "summary-columns",
+                "summary-sort-by",
+                "summary-syscall-overhead",
+                "trace",
+                "trace-path",
+                "user",
+            ],
+            long_all: &[
+                "absolute-timestamps",
+                "attach",
+                "columns",
+                "const-print-style",
+                "daemonize",
+                "debug",
+                "decode-fds",
+                "decode-pids",
+                "detach-on",
+                "env",
+                "failed-only",
+                "fault",
+                "follow-forks",
+                "help",
+                "inject",
+                "instruction-pointer",
+                "interruptible",
+                "no-abbrev",
+                "output",
+                "output-append-mode",
+                "output-separately",
+                "quiet",
+                "relative-timestamps",
+                "seccomp-bpf",
+                "signal",
+                "stack-traces",
+                "status",
+                "string-limit",
+                "strings-in-hex",
+                "successful-only",
+                "summary",
+                "summary-columns",
+                "summary-only",
+                "summary-sort-by",
+                "summary-syscall-overhead",
+                "summary-wall-clock",
+                "syscall-number",
+                "syscall-times",
+                "trace",
+                "trace-path",
+                "user",
+                "version",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "ltrace" => Some(WrapperSpec {
+            short_valued: &['a', 'A', 'D', 'e', 'F', 'l', 'n', 'o', 'p', 's', 'u', 'w', 'x'],
+            long_valued: &[
+                "align", "arraylen", "config", "debug", "expr", "filter", "indent", "library", "output", "pid",
+                "strsize", "username", "where",
+            ],
+            long_all: &[
+                "align",
+                "arraylen",
+                "config",
+                "debug",
+                "demangle",
+                "expr",
+                "filter",
+                "help",
+                "indent",
+                "instruction-pointer",
+                "library",
+                "no-signals",
+                "output",
+                "pid",
+                "strsize",
+                "syscalls",
+                "username",
+                "version",
+                "where",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "nsenter" => Some(WrapperSpec {
+            short_valued: &['t', 'S', 'G'],
+            long_valued: &["target", "setuid", "setgid"],
+            long_all: &[
+                "all",
+                "cgroup",
+                "follow-context",
+                "help",
+                "ipc",
+                "mount",
+                "net",
+                "no-fork",
+                "pid",
+                "preserve-credentials",
+                "root",
+                "setgid",
+                "setuid",
+                "target",
+                "time",
+                "user",
+                "uts",
+                "version",
+                "wd",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "rlwrap" => Some(WrapperSpec {
+            short_valued: &['b', 'C', 'D', 'f', 'g', 'H', 'l', 'M', 'O', 'P', 'q', 's', 'S', 't', 'w', 'z'],
+            long_valued: &[
+                "break-chars",
+                "command-name",
+                "file",
+                "filter",
+                "forget-matching",
+                "histsize",
+                "history-filename",
+                "history-no-dupes",
+                "logfile",
+                "multi-line-ext",
+                "only-cook",
+                "pre-given",
+                "prompt-colour",
+                "quote-characters",
+                "set-term-name",
+                "substitute-prompt",
+                "wait-before-prompt",
+            ],
+            long_all: &[
+                "always-readline",
+                "ansi-color-aware",
+                "break-chars",
+                "case-insensitive",
+                "command-name",
+                "complete-filenames",
+                "file",
+                "filter",
+                "forget-matching",
+                "help",
+                "histsize",
+                "history-filename",
+                "history-no-dupes",
+                "logfile",
+                "multi-line",
+                "multi-line-ext",
+                "no-children",
+                "no-warnings",
+                "one-shot",
+                "only-cook",
+                "pass-sigint-as-sigterm",
+                "polling",
+                "pre-given",
+                "prompt-colour",
+                "quote-characters",
+                "remember",
+                "renice",
+                "set-term-name",
+                "substitute-prompt",
+                "version",
+                "wait-before-prompt",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "prlimit" => Some(WrapperSpec {
+            short_valued: &['p', 'o'],
+            long_valued: &["pid", "output"],
+            long_all: &[
+                "as",
+                "core",
+                "cpu",
+                "data",
+                "fsize",
+                "help",
+                "locks",
+                "memlock",
+                "msgqueue",
+                "nice",
+                "nofile",
+                "noheadings",
+                "nproc",
+                "output",
+                "pid",
+                "raw",
+                "rss",
+                "rtprio",
+                "rttime",
+                "sigpending",
+                "stack",
+                "verbose",
+                "version",
+            ],
+            abort_on_short: &['p'],
+            abort_on_long: &["pid"],
+            ..WrapperSpec::empty()
+        }),
+        "setarch" | "linux64" | "linux32" => Some(WrapperSpec {
+            long_all: &[
+                "32bit",
+                "3gb",
+                "4gb",
+                "addr-compat-layout",
+                "addr-no-randomize",
+                "fdpic-funcptrs",
+                "help",
+                "list",
+                "mmap-page-zero",
+                "read-implies-exec",
+                "short-inode",
+                "sticky-timeouts",
+                "uname-2.6",
+                "verbose",
+                "version",
+                "whole-seconds",
+            ],
+            abort_on_long: &["list"],
+            positional_skip: usize::from(wrapper == "setarch"),
+            ..WrapperSpec::empty()
+        }),
+        "setpriv" => Some(WrapperSpec {
+            long_valued: &[
+                "ambient-caps",
+                "apparmor-profile",
+                "bounding-set",
+                "egid",
+                "euid",
+                "groups",
+                "inh-caps",
+                "pdeathsig",
+                "regid",
+                "reuid",
+                "rgid",
+                "ruid",
+                "securebits",
+                "selinux-label",
+            ],
+            long_all: &[
+                "ambient-caps",
+                "apparmor-profile",
+                "bounding-set",
+                "clear-groups",
+                "dump",
+                "egid",
+                "euid",
+                "groups",
+                "help",
+                "inh-caps",
+                "init-groups",
+                "keep-groups",
+                "nnp",
+                "no-new-privs",
+                "pdeathsig",
+                "regid",
+                "reset-env",
+                "reuid",
+                "rgid",
+                "ruid",
+                "securebits",
+                "selinux-label",
+                "version",
+            ],
+            abort_on_short: &['d'],
+            abort_on_long: &["dump"],
+            ..WrapperSpec::empty()
+        }),
+        "runuser" => Some(WrapperSpec {
+            short_valued: &['u', 'w', 'g', 'G', 'c', 's'],
+            long_valued: &[
+                "user",
+                "whitelist-environment",
+                "group",
+                "supp-group",
+                "command",
+                "session-command",
+                "shell",
+            ],
+            long_all: RUNUSER_LONG,
+            allow_bare_dash: true,
+            ..WrapperSpec::empty()
+        }),
+        "pkexec" => Some(WrapperSpec {
+            long_valued: &["user"],
+            long_all: &["disable-internal-agent", "help", "keep-cwd", "user", "version"],
+            ..WrapperSpec::empty()
+        }),
+        "sg" => Some(WrapperSpec {
+            short_valued: &['c'],
+            allow_bare_dash: true,
+            positional_skip: 1,
+            ..WrapperSpec::empty()
+        }),
+        "firejail" => Some(WrapperSpec {
+            long_all: &[
+                "allow-debuggers",
+                "allusers",
+                "apparmor",
+                "caps",
+                "dbus-system",
+                "dbus-user",
+                "debug",
+                "deterministic-exit-code",
+                "disable-mnt",
+                "help",
+                "ignore",
+                "ipc-namespace",
+                "machine-id",
+                "memory-deny-write-execute",
+                "netfilter",
+                "no3d",
+                "noblacklist",
+                "nodbus",
+                "nodvd",
+                "nogroups",
+                "nonewprivs",
+                "noprofile",
+                "noroot",
+                "nosound",
+                "notv",
+                "nou2f",
+                "novideo",
+                "nowheel",
+                "overlay",
+                "overlay-tmpfs",
+                "private",
+                "private-bin",
+                "private-cwd",
+                "private-dev",
+                "private-etc",
+                "private-home",
+                "private-lib",
+                "private-opt",
+                "private-srv",
+                "private-tmp",
+                "quiet",
+                "read-only",
+                "read-write",
+                "seccomp",
+                "shell",
+                "tracelog",
+                "version",
+                "writable-etc",
+                "writable-run-user",
+                "writable-var",
+                "writable-var-log",
+                "x11",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "bwrap" => Some(WrapperSpec {
+            long_valued: &[
+                "add-seccomp",
+                "args",
+                "block-fd",
+                "cap-add",
+                "cap-drop",
+                "chdir",
+                "dev",
+                "dir",
+                "exec-label",
+                "file-label",
+                "gid",
+                "hostname",
+                "info-fd",
+                "json-status-fd",
+                "lock-file",
+                "mqueue",
+                "perms",
+                "pidns",
+                "proc",
+                "remount-ro",
+                "seccomp",
+                "sync-fd",
+                "tmpfs",
+                "uid",
+                "unsetenv",
+                "userns",
+                "userns-block-fd",
+                "userns2",
+            ],
+            long_valued_2: &[
+                "bind",
+                "bind-data",
+                "bind-fd",
+                "bind-try",
+                "chmod",
+                "dev-bind",
+                "dev-bind-try",
+                "file",
+                "ro-bind",
+                "ro-bind-data",
+                "ro-bind-fd",
+                "ro-bind-try",
+                "setenv",
+                "symlink",
+            ],
+            long_all: &[
+                "add-seccomp",
+                "args",
+                "as-pid-1",
+                "bind",
+                "bind-data",
+                "bind-fd",
+                "bind-try",
+                "block-fd",
+                "cap-add",
+                "cap-drop",
+                "chdir",
+                "chmod",
+                "clearenv",
+                "dev",
+                "dev-bind",
+                "dev-bind-try",
+                "die-with-parent",
+                "dir",
+                "exec-label",
+                "file",
+                "file-label",
+                "gid",
+                "help",
+                "hostname",
+                "info-fd",
+                "json-status-fd",
+                "lock-file",
+                "mqueue",
+                "new-session",
+                "perms",
+                "pidns",
+                "proc",
+                "remount-ro",
+                "ro-bind",
+                "ro-bind-data",
+                "ro-bind-fd",
+                "ro-bind-try",
+                "seccomp",
+                "setenv",
+                "share-net",
+                "symlink",
+                "sync-fd",
+                "tmpfs",
+                "uid",
+                "unshare-all",
+                "unshare-cgroup",
+                "unshare-cgroup-try",
+                "unshare-ipc",
+                "unshare-net",
+                "unshare-pid",
+                "unshare-user",
+                "unshare-user-try",
+                "unshare-uts",
+                "unsetenv",
+                "userns",
+                "userns-block-fd",
+                "userns2",
+                "version",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "numactl" => Some(WrapperSpec {
+            short_valued: &['C', 'N', 'i', 'm', 'p'],
+            long_valued: &[
+                "cpunodebind",
+                "file",
+                "interleave",
+                "length",
+                "membind",
+                "offset",
+                "physcpubind",
+                "preferred",
+                "shm",
+            ],
+            long_all: &[
+                "all",
+                "balancing",
+                "cpunodebind",
+                "dump",
+                "dump-nodes",
+                "file",
+                "hardware",
+                "help",
+                "huge",
+                "interleave",
+                "length",
+                "localalloc",
+                "membind",
+                "offset",
+                "physcpubind",
+                "preferred",
+                "shm",
+                "show",
+                "strict",
+                "touch",
+                "verify",
+                "version",
+            ],
+            abort_on_short: &['H', 's'],
+            abort_on_long: &["hardware", "show"],
+            ..WrapperSpec::empty()
+        }),
+        "fakeroot" => Some(WrapperSpec {
+            short_valued: &['l', 'f', 'i', 's', 'b'],
+            long_valued: &["faked", "fd-base", "lib"],
+            long_all: &["faked", "fd-base", "help", "lib", "unknown-is-real", "version"],
+            ..WrapperSpec::empty()
+        }),
+        "dbus-run-session" => Some(WrapperSpec {
+            long_valued: &["config-file", "dbus-daemon"],
+            long_all: &["config-file", "dbus-daemon", "help", "version"],
+            ..WrapperSpec::empty()
+        }),
+        "xvfb-run" => Some(WrapperSpec {
+            short_valued: &['e', 'f', 'n', 'p', 's', 'w'],
+            long_valued: &["auth-file", "error-file", "server-args", "server-num", "wait", "xauth-protocol"],
+            long_all: &[
+                "auth-file",
+                "auto-display",
+                "auto-servernum",
+                "error-file",
+                "help",
+                "listen-tcp",
+                "server-args",
+                "server-num",
+                "wait",
+                "xauth-protocol",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "caffeinate" => Some(WrapperSpec { short_valued: &['t', 'w'], ..WrapperSpec::empty() }),
+        "cpulimit" => Some(WrapperSpec {
+            short_valued: &['l', 'p', 'e', 'P', 'c'],
+            long_valued: &["cpu", "exe", "limit", "path", "pid"],
+            long_all: &[
+                "background",
+                "cpu",
+                "exe",
+                "help",
+                "include-children",
+                "lazy",
+                "limit",
+                "monitor-forks",
+                "path",
+                "pid",
+                "quiet",
+                "verbose",
+            ],
+            abort_on_short: &['p', 'e', 'P'],
+            abort_on_long: &["exe", "path", "pid"],
+            ..WrapperSpec::empty()
+        }),
+        "faketime" => Some(WrapperSpec {
+            long_all: &["exclude-monotonic", "follow-clock", "help", "multithreading", "verbose", "version"],
+            positional_skip: 1,
+            ..WrapperSpec::empty()
+        }),
+        "proxychains" | "proxychains4" => Some(WrapperSpec { short_valued: &['f'], ..WrapperSpec::empty() }),
+        "torsocks" => Some(WrapperSpec {
+            short_valued: &['u', 'p', 'a', 'P', 'c'],
+            long_valued: &["address", "config", "pass", "port", "user"],
+            long_all: &["address", "config", "debug", "help", "isolate", "pass", "port", "shell", "user", "version"],
+            ..WrapperSpec::empty()
+        }),
+        "valgrind" => Some(WrapperSpec {
+            long_all: &[
+                "error-exitcode",
+                "fair-sched",
+                "help",
+                "help-debug",
+                "help-dyn-options",
+                "leak-check",
+                "quiet",
+                "show-leak-kinds",
+                "time-stamp",
+                "trace-children",
+                "track-fds",
+                "track-origins",
+                "undef-value-errors",
+                "verbose",
+                "version",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "cgexec" => Some(WrapperSpec {
+            short_valued: &['g'],
+            long_all: &["cancel-sticky", "help", "sticky"],
+            ..WrapperSpec::empty()
+        }),
         _ => None,
     }
+}
+
+/// Skip optional `ip` flags and unwrap `ip [flags] netns exec <ns> <cmd...>`.
+fn analyze_ip_netns_exec(rest: &[String]) -> Result<Option<usize>, &'static str> {
+    const IP_BOOL_FLAGS: &[&str] = &[
+        "V",
+        "Version",
+        "s",
+        "statistics",
+        "d",
+        "details",
+        "r",
+        "resolve",
+        "h",
+        "human",
+        "human-readable",
+        "iec",
+        "j",
+        "json",
+        "p",
+        "pretty",
+        "4",
+        "6",
+        "M",
+        "B",
+        "0",
+        "br",
+        "brief",
+        "o",
+        "oneline",
+        "t",
+        "timestamp",
+        "ts",
+        "tshort",
+        "N",
+        "Numeric",
+        "a",
+        "all",
+        "c",
+        "color",
+    ];
+    const IP_VALUED_FLAGS: &[&str] = &["f", "family", "l", "loops", "b", "batch", "rc", "rcvbuf", "n", "netns"];
+
+    let mut i = 0;
+    while let Some(a) = rest.get(i) {
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        let Some(raw) = a.strip_prefix("--").or_else(|| a.strip_prefix('-')) else {
+            break;
+        };
+        if raw.is_empty() {
+            break;
+        }
+        let (flag, inline) = match raw.split_once('=') {
+            Some((f, v)) => (f, Some(v)),
+            None => (raw, None),
+        };
+        if IP_VALUED_FLAGS.contains(&flag) {
+            i += if inline.is_some() { 1 } else { 2 };
+            continue;
+        }
+        if IP_BOOL_FLAGS.contains(&flag) {
+            i += 1;
+            continue;
+        }
+        return Err("unrecognized wrapper option");
+    }
+    if rest.get(i).is_some_and(|w| w == "netns")
+        && rest.get(i + 1).is_some_and(|w| w == "exec")
+        && rest.get(i + 3).is_some()
+    {
+        return Ok(Some(i + 3));
+    }
+    Ok(None)
 }
 
 fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
@@ -1961,6 +2720,20 @@ fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
             }
             let r = scan_wrapper_args(rest, &WrapperSpec::empty());
             WrappedTarget::Exec(&rest[r.next_index..])
+        }
+        "builtin" => {
+            let tail = if rest.first().is_some_and(|a| a == "--") { &rest[1..] } else { rest };
+            if tail.is_empty() { WrappedTarget::None } else { WrappedTarget::Exec(tail) }
+        }
+        "coproc" => {
+            let tail = if rest.first().is_some_and(|a| a == "{") {
+                &rest[1..]
+            } else if rest.get(1).is_some_and(|a| a == "{") {
+                &rest[2..]
+            } else {
+                rest
+            };
+            if tail.is_empty() { WrappedTarget::None } else { WrappedTarget::Exec(tail) }
         }
         "env" => {
             let spec = env_wrapper_spec();
@@ -1995,12 +2768,12 @@ fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
             }
             WrappedTarget::Exec(&rest[idx.min(rest.len())..])
         }
-        "flock" => {
-            let scan = scan_shell_option(rest, &shell_option_spec("flock").unwrap());
+        "flock" | "runuser" => {
+            let scan = scan_shell_option(rest, &shell_option_spec(wrapper).unwrap());
             if let Some(script) = scan.script {
                 return WrappedTarget::ShellScript(script);
             }
-            let spec = wrapper_spec("flock").unwrap();
+            let spec = wrapper_spec(wrapper).unwrap();
             let r = scan_wrapper_args(rest, &spec);
             WrappedTarget::Exec(&rest[r.next_index..])
         }
@@ -2016,9 +2789,13 @@ fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
                 WrappedTarget::ShellScript(tail.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" "))
             }
         }
-        "script" | "su" => match scan_shell_option(rest, &shell_option_spec(wrapper).unwrap()).script {
+        "script" | "su" | "sg" => match scan_shell_option(rest, &shell_option_spec(wrapper).unwrap()).script {
             Some(script) => WrappedTarget::ShellScript(script),
             None => WrappedTarget::None,
+        },
+        "ip" => match analyze_ip_netns_exec(rest) {
+            Ok(Some(idx)) => WrappedTarget::Exec(&rest[idx..]),
+            Ok(None) | Err(_) => WrappedTarget::None,
         },
         "parallel" => {
             let spec = wrapper_spec("parallel").unwrap();
@@ -2060,12 +2837,19 @@ fn check_wrapper_step(cur: &[String]) -> Result<WrapperStep, &'static str> {
     if !is_wrapper(&cmd) || args.is_empty() {
         return Ok(WrapperStep::Done);
     }
+    if cmd == "ip" {
+        return match analyze_ip_netns_exec(args) {
+            Ok(Some(idx)) => Ok(WrapperStep::Advance(1 + idx)),
+            Ok(None) => Ok(WrapperStep::Done),
+            Err(reason) => Err(reason),
+        };
+    }
     if let Some(sh_spec) = shell_option_spec(&cmd) {
         let scan = scan_shell_option(args, &sh_spec);
         if scan.unrecognized_long {
             return Err("unrecognized wrapper option");
         }
-        if cmd != "flock" || scan.script.is_some() {
+        if !matches!(cmd.as_str(), "flock" | "runuser") || scan.script.is_some() {
             return Ok(WrapperStep::Done);
         }
     } else if let Some(spec) = wrapper_spec(&cmd)
@@ -3950,5 +4734,151 @@ mod tests {
             par_lits.iter().any(|c| c == &vec!["rm", "-rf", "victim"]),
             "expected substituted parallel command in literal_commands: {par_lits:?}"
         );
+    }
+
+    #[test]
+    fn rust_and_lua_wrapper_tables_stay_aligned() {
+        let src = include_str!("../../mare-plugin/preset/plugins/lua/permissions/rules.lua");
+        let start = src.find("local WRAPPER_SPECS = {").expect("WRAPPER_SPECS missing in rules.lua");
+        let body = &src[start + "local WRAPPER_SPECS = {".len()..];
+        let mut depth = 1usize;
+        let mut lua_keys = std::collections::BTreeSet::new();
+        for line in body.lines() {
+            let trimmed = line.trim();
+            if depth == 1 && !trimmed.is_empty() && !trimmed.starts_with("--") && !trimmed.starts_with('}') {
+                let key = if let Some(rest) = trimmed.strip_prefix("[\"") {
+                    rest.split("\"]").next().map(str::to_string)
+                } else {
+                    trimmed.split('=').next().map(|s| s.trim().to_string())
+                };
+                if let Some(k) = key
+                    && !k.is_empty()
+                    && trimmed.contains('=')
+                {
+                    assert!(lua_keys.insert(k.clone()), "duplicate key in Lua WRAPPER_SPECS: {k}");
+                }
+            }
+            let open = line.chars().filter(|&c| c == '{').count();
+            let close = line.chars().filter(|&c| c == '}').count();
+            depth = depth + open - close;
+            if depth == 0 {
+                break;
+            }
+        }
+        assert_eq!(depth, 0, "unclosed WRAPPER_SPECS table in rules.lua");
+
+        let mut rust_keys = std::collections::BTreeSet::new();
+        for &w in WRAPPER_NAMES {
+            assert!(rust_keys.insert(w.to_string()), "duplicate wrapper in Rust WRAPPER_NAMES: {w}");
+            assert!(is_wrapper(w), "is_wrapper({w}) must be true");
+        }
+        assert_eq!(rust_keys, lua_keys, "Rust WRAPPER_NAMES and Lua WRAPPER_SPECS must stay aligned");
+    }
+
+    #[test]
+    fn builtin_coproc_and_unified_wrappers_detect_dangerous_and_extract_literals() {
+        for cmd in [
+            "builtin command rm -rf victim",
+            "builtin exec rm -rf victim",
+            "builtin eval 'rm -rf victim'",
+            "builtin -- eval 'rm -rf victim'",
+            "command builtin exec rm -rf victim",
+            "coproc rm -rf victim",
+            "coproc rm -rf victim; wait",
+            "coproc { rm -rf victim; }",
+            "coproc MYNAME { rm -rf victim; }",
+            "prlimit rm -rf victim",
+            "prlimit --nofile=1024 rm -rf victim",
+            "setarch x86_64 rm -rf victim",
+            "setarch -R x86_64 rm -rf victim",
+            "linux64 rm -rf victim",
+            "linux32 -R rm -rf victim",
+            "setpriv rm -rf victim",
+            "setpriv --no-new-privs rm -rf victim",
+            "runuser -u nobody rm -rf victim",
+            "runuser -u nobody -- rm -rf victim",
+            "runuser -c 'rm -rf victim'",
+            "runuser root -- -c 'rm -rf victim'",
+            "pkexec --user root rm -rf victim",
+            "pkexec --disable-internal-agent rm -rf victim",
+            "sg docker -c 'rm -rf victim'",
+            "sg -c 'rm -rf victim'",
+            "firejail rm -rf victim",
+            "firejail --noprofile --net=none rm -rf victim",
+            "bwrap --ro-bind / / rm -rf victim",
+            "bwrap --ro-bind /usr /usr --bind /tmp /tmp --setenv FOO bar --chmod 0755 /tmp/x -- rm -rf victim",
+            "numactl -C 0 rm -rf victim",
+            "numactl --interleave=all rm -rf victim",
+            "fakeroot rm -rf victim",
+            "fakeroot -l /tmp/lib.so rm -rf victim",
+            "eatmydata rm -rf victim",
+            "dbus-run-session -- rm -rf victim",
+            "dbus-run-session --config-file=/tmp/d.conf rm -rf victim",
+            "xvfb-run -a rm -rf victim",
+            "caffeinate -d -t 5 rm -rf victim",
+            "cpulimit -l 50 rm -rf victim",
+            "cpulimit -l 50 -- rm -rf victim",
+            "faketime '2020-01-01 00:00:00' rm -rf victim",
+            "proxychains -q rm -rf victim",
+            "proxychains4 -f /tmp/p.conf rm -rf victim",
+            "torsocks -i rm -rf victim",
+            "valgrind --leak-check=full rm -rf victim",
+            "cgexec -g cpu:grp rm -rf victim",
+            "strace rm -rf victim",
+            "strace -e trace=execve rm -rf victim",
+            "ltrace -o /dev/null rm -rf victim",
+            "nsenter rm -rf victim",
+            "nsenter -t 1 -m -u -i -n rm -rf victim",
+            "rlwrap rm -rf victim",
+            "ip netns exec ns rm -rf victim",
+            "ip -j -4 netns exec ns rm -rf victim",
+        ] {
+            assert_eq!(dangerous(cmd, false, false), Some(Match::ForcedRm), "expected ForcedRm for: {cmd}");
+        }
+
+        for cmd in [
+            "builtin command rm -rf victim",
+            "builtin eval 'rm -rf victim'",
+            "coproc rm -rf victim; wait",
+            "coproc MYNAME { rm -rf victim; }",
+            "bwrap --ro-bind /usr /usr --setenv FOO bar rm -rf victim",
+            "ip netns exec ns rm -rf victim",
+            "sg docker -c 'rm -rf victim'",
+            "runuser -u nobody rm -rf victim",
+            "setarch x86_64 rm -rf victim",
+            "faketime '2020-01-01 00:00:00' rm -rf victim",
+        ] {
+            let lits = literal_commands(cmd);
+            assert!(
+                lits.iter().any(|c| c == &vec!["rm", "-rf", "victim"]),
+                "expected unwrapped rm -rf victim in literal_commands({cmd:?}): {lits:?}"
+            );
+        }
+
+        assert_eq!(
+            unwrap_argv(&["coproc", "MYNAME", "{", "rm", "-rf", "victim"].map(str::to_string)),
+            vec!["rm", "-rf", "victim"]
+        );
+        assert_eq!(
+            unwrap_argv(&["builtin", "command", "exec", "rm", "-rf", "victim"].map(str::to_string)),
+            vec!["rm", "-rf", "victim"]
+        );
+        assert_eq!(
+            unwrap_argv(&["ip", "-j", "netns", "exec", "ns", "rm", "-rf", "victim"].map(str::to_string)),
+            vec!["rm", "-rf", "victim"]
+        );
+
+        // Non-exec forms must not be falsely unwrapped or flagged.
+        assert_eq!(dangerous("ip link show", false, false), None);
+        assert_eq!(dangerous("ip -n ns link show", false, false), None);
+        assert_eq!(unwrap_argv(&["ip", "link", "show"].map(str::to_string)), vec!["ip", "link", "show"]);
+        assert_eq!(
+            unwrap_argv(&["ip", "-n", "ns", "link", "show"].map(str::to_string)),
+            vec!["ip", "-n", "ns", "link", "show"]
+        );
+        assert_eq!(dangerous("setpriv --dump rm -rf victim", false, false), None);
+        assert_eq!(dangerous("prlimit -p 1234", false, false), None);
+        assert_eq!(dangerous("cpulimit -p 1234", false, false), None);
+        assert_eq!(dangerous("setarch --list", false, false), None);
     }
 }

@@ -508,6 +508,12 @@ fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sin
         if matches!(name.as_str(), "eval" | "exec" | "source" | ".") {
             return Parsed::no_with(format!("`{name}` runs arbitrary code"), segments);
         }
+        let unwrapped = crate::danger::unwrap_argv(&s.argv);
+        if let Some(inner) = unwrapped.first().map(|a| shell_name(a))
+            && matches!(inner.as_str(), "eval" | "exec" | "source" | ".")
+        {
+            return Parsed::no_with(format!("`{inner}` runs arbitrary code"), segments);
+        }
         if crate::danger::env_has_split_string(&s.argv) {
             return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
@@ -1476,6 +1482,13 @@ mod tests {
         ] {
             let p = bash(cmd);
             assert!(!p.analyzable, "dynamic parallel or unknown wrapper flag must not be analyzable: {cmd}: {p:?}");
+        }
+        for cmd in ["builtin eval 'rm -rf victim'", "command eval 'echo hi'", "builtin source /tmp/x"] {
+            let p = bash(cmd);
+            assert!(
+                !p.analyzable && p.reason.as_deref().is_some_and(|r| r.contains("runs arbitrary code")),
+                "wrapped eval/source must not be analyzable: {cmd}: {p:?}"
+            );
         }
     }
 }

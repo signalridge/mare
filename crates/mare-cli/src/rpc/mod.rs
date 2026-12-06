@@ -3681,6 +3681,17 @@ mod callback_tests {
         // `SessionIdentity::expected_session` encodes both id and epoch.
         let id = SessionIdentity { id: "s-9".into(), session_epoch: "ep-3".into() };
         assert_eq!(id.expected_session(), Some(json!({ "session_id": "s-9", "session_epoch": "ep-3" })));
+
+        // RPC service error formatting strips Lua `stack traceback:` and internal `.lua:` paths (#820).
+        let raw_lua_err = mlua::Error::RuntimeError(
+            "runtime error: preset/plugins/lua/tools/file_tools.lua:88: rewrite rejected\nstack traceback:\n\tpreset/plugins/lua/tools/file_tools.lua:88: in function 'run'".into(),
+        );
+        let svc_internal = mare_kernel::ServiceCallError::from(raw_lua_err);
+        let rpc_err = services::error(svc_internal);
+        let msg = rpc_err.message();
+        assert!(msg.contains("service call failed"), "expected clean RPC internal error message: {msg}");
+        assert!(!msg.contains("stack traceback"), "RPC error leaked Lua traceback: {msg}");
+        assert!(!msg.contains(".lua:"), "RPC error leaked internal .lua: path: {msg}");
     }
 }
 

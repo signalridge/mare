@@ -50,7 +50,48 @@ describe("permissions M1 regressions", function()
 				"sudo -iu root rm -rf victim",
 				"rm --rec --forc victim",
 				"env -S 'rm\\_-rf\\_victim'",
+				"builtin command rm -rf victim",
+				"builtin exec rm -rf victim",
+				"builtin eval 'rm -rf victim'",
+				"command builtin exec rm -rf victim",
+				"coproc rm -rf victim; wait",
+				"coproc MYNAME { rm -rf victim; }",
+				"prlimit rm -rf victim",
+				"prlimit --nofile=1024 rm -rf victim",
+				"setarch x86_64 rm -rf victim",
+				"linux64 rm -rf victim",
+				"linux32 rm -rf victim",
+				"setpriv rm -rf victim",
+				"runuser -u nobody rm -rf victim",
+				"runuser -c 'rm -rf victim'",
+				"pkexec --user root rm -rf victim",
+				"sg docker -c 'rm -rf victim'",
+				"firejail --noprofile --net=none rm -rf victim",
+				"bwrap --ro-bind /usr /usr --bind /tmp /tmp --setenv FOO bar -- rm -rf victim",
+				"numactl -C 0 rm -rf victim",
+				"fakeroot rm -rf victim",
+				"eatmydata rm -rf victim",
+				"dbus-run-session -- rm -rf victim",
+				"xvfb-run -a rm -rf victim",
+				"caffeinate -d -t 5 rm -rf victim",
+				"cpulimit -l 50 rm -rf victim",
+				"faketime '2020-01-01 00:00:00' rm -rf victim",
+				"proxychains -q rm -rf victim",
+				"proxychains4 -f /tmp/p.conf rm -rf victim",
+				"torsocks -i rm -rf victim",
+				"valgrind --leak-check=full rm -rf victim",
+				"cgexec -g cpu:grp rm -rf victim",
+				"strace rm -rf victim",
+				"ltrace -o /dev/null rm -rf victim",
+				"nsenter rm -rf victim",
+				"rlwrap rm -rf victim",
+				"ip netns exec ns rm -rf victim",
 			}) do
+				expect.eq(
+					mare.text.dangerous(cmd, { shell = "bash" }),
+					"forced_rm",
+					"expected forced_rm from mare.text.dangerous for: " .. cmd
+				)
 				local res = tools:execute({
 					id = "perm-810-" .. cmd,
 					name = "bash",
@@ -67,6 +108,92 @@ describe("permissions M1 regressions", function()
 				expect.truthy(res.refused, "expected refused = true for: " .. cmd)
 				expect.falsy(tostring(res.content):find("on_state", 1, true), tostring(res.content))
 			end
+
+			-- Exercise Lua WRAPPER_SPECS argv_shell unwrapping to powershell for unified wrappers.
+			tools:register("forbid_ps_probe", {
+				description = "Unused placeholder",
+				parameters = { type = "object", properties = {} },
+				execute = function()
+					return { content = "ok" }
+				end,
+			})
+			local ps_host = t.host({
+				builtins = { "permissions", "tools", "approvals" },
+				config = {
+					permissions = {
+						preset = "full-access",
+						rules = {
+							{ argv = { "Remove-Item", "-Force" }, decision = "forbidden" },
+						},
+					},
+				},
+			})
+			expect.settled(ps_host)
+			---@type mare.ToolsService
+			local ps_tools = assert(ps_host:get("tools"))
+			for idx, argv in ipairs({
+				{ "builtin", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "coproc", "MYNAME", "{", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "prlimit", "--nofile=1024", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "setarch", "x86_64", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "linux64", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "linux32", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "setpriv", "--no-new-privs", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "runuser", "-u", "nobody", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "pkexec", "--user", "root", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "firejail", "--noprofile", "--net=none", "pwsh", "-c", "Remove-Item -Force victim" },
+				{
+					"bwrap",
+					"--ro-bind",
+					"/usr",
+					"/usr",
+					"--setenv",
+					"K",
+					"V",
+					"pwsh",
+					"-c",
+					"Remove-Item -Force victim",
+				},
+				{ "numactl", "-C", "0", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "fakeroot", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "eatmydata", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "dbus-run-session", "--", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "xvfb-run", "-a", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "caffeinate", "-d", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "cpulimit", "-l", "50", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "faketime", "2020-01-01", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "proxychains", "-q", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "proxychains4", "-f", "/tmp/p.conf", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "torsocks", "-i", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "valgrind", "--leak-check=full", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "cgexec", "-g", "cpu:g", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "strace", "-e", "trace=execve", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "ltrace", "-o", "/dev/null", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "nsenter", "-t", "1", "-m", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "rlwrap", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "ip", "-j", "netns", "exec", "ns", "pwsh", "-c", "Remove-Item -Force victim" },
+			}) do
+				local tname = "unified_wrap_" .. idx
+				ps_tools:register(tname, {
+					description = "Unified wrapper probe",
+					command_tool = true,
+					command = { argv = argv },
+					parameters = { type = "object", properties = {} },
+					execute = function()
+						return { content = "ok" }
+					end,
+				})
+				local r = ps_tools:execute({ id = "uwrap-" .. idx, name = tname, arguments = {} }, {
+					approve = function()
+						return { decision = "allow", source = "user" }
+					end,
+				})
+				expect.truthy(
+					r.is_error and r.refused,
+					"expected Lua WRAPPER_SPECS to resolve powershell and refuse: " .. table.concat(argv, " ")
+				)
+			end
+			ps_host:dispose()
 
 			host:dispose()
 		end
@@ -258,6 +385,46 @@ describe("permissions M1 regressions", function()
 		})
 		expect.truthy(res.refused)
 		expect.truthy(asked_reason, "expected credential reminder prompt on .env")
+
+		local descs = {}
+		local described = mare.config_describe
+			and mare.config_describe({
+				"plugins.permissions.sensitive.enabled",
+				"plugins.permissions.sensitive.disable",
+				"plugins.permissions.sensitive.patterns",
+			})
+		if
+			type(described) == "table"
+			and type(described["plugins.permissions.sensitive.enabled"]) == "table"
+			and type(described["plugins.permissions.sensitive.enabled"].description) == "string"
+		then
+			descs.enabled = described["plugins.permissions.sensitive.enabled"].description
+			descs.disable = described["plugins.permissions.sensitive.disable"].description
+			descs.patterns = described["plugins.permissions.sensitive.patterns"].description
+		else
+			local ok_src, src = pcall(mare.fs.read, "crates/mare-plugin/preset/plugins/permissions.lua")
+			expect.truthy(ok_src and type(src) == "string", "expected permissions.lua schema source or config_describe")
+			local plugin_def = assert(load(src, "permissions.lua"))()
+			local fields = plugin_def.config_schema.sensitive.fields
+			descs.enabled = fields.enabled.desc
+			descs.disable = fields.disable.desc
+			descs.patterns = fields.patterns.desc
+		end
+		for _, field in ipairs({ "enabled", "disable", "patterns" }) do
+			expect.truthy(
+				type(descs[field]) == "string" and descs[field] ~= "",
+				"expected non-empty desc for sensitive." .. field
+			)
+		end
+		local enabled_lower = descs.enabled:lower()
+		expect.truthy(
+			enabled_lower:find("ask", 1, true) ~= nil,
+			"expected sensitive.enabled desc to state asking, got: " .. descs.enabled
+		)
+		expect.falsy(
+			enabled_lower:find("warn", 1, true) ~= nil,
+			"sensitive.enabled desc must not say warn, got: " .. descs.enabled
+		)
 		host:dispose()
 	end)
 

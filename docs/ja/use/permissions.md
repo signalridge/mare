@@ -85,13 +85,13 @@ mare --approval-policy never    # reject every request without prompting
 
 ### 危険なコマンド
 
-一部のコマンドは `full-access` を含むすべてのプリセットで確認されます。スクリプト内の任意の位置またはラッパー (`sudo`、`env -S` を含む `env`、`setsid`、`flock`、`ionice`、`taskset`、`chrt`、`watch`、`unshare`、`systemd-run`、`parallel`、`script -c`、`su -c` など) 経由で静的に検出された `rm -f` / `--force` (`--rec --forc` のような GNU の一意な前方一致省略形を含む) と `find -delete`、およびクロスプラットフォーム / Windows の `pwsh` / `powershell` `Remove-Item -Force` (入れ子の `-Command` / `-c` や Unicode ダッシュのパラメーター接頭辞を含む)、`del /f`、`rd /s /q` です。
+一部のコマンドは `full-access` を含むすべてのプリセットで確認されます。スクリプト内の任意の位置または一般的な実行ラッパー (`sudo`、`env -S` を含む `env`、`builtin`、`coproc`、`setsid`、`flock`、`ionice`、`taskset`、`chrt`、`watch`、`unshare`、`systemd-run`、`parallel`、`script -c`、`su -c`、`runuser`、`sg -c`、`prlimit`、`setarch`、`setpriv`、`pkexec`、`strace`、`nsenter`、`bwrap`、`ip netns exec` など) 経由で静的に検出された `rm -f` / `--force` (`--rec --forc` のような GNU の一意な前方一致省略形を含む) と `find -delete`、およびクロスプラットフォーム / Windows の `pwsh` / `powershell` `Remove-Item -Force` (入れ子の `-Command` / `-c` や Unicode ダッシュのパラメーター接頭辞を含む)、`del /f`、`rd /s /q` です。
 
-危険なコマンドの分類はリテラルコマンドと既知のラッパーに対する静的解析であるため、実行時のシェル間接呼び出し——素のシェルへのパイプライン (`... | sh`)、変数展開によるコマンド名 (`x=rm; $x -f`)、動的なコマンド置換 (`$(...) -f`)、シェルに渡すクォートなしヒアドキュメントなど——は明示的な危険コマンド一致として静的解決できません (ただし `allow` ルールは引き続き解析不能なコマンドを拒否します)。信頼できないスクリプトが実行されうる場合は、OS サンドボックスと明示的な制限ルールに依拠してください。
+危険なコマンドの分類はリテラルコマンドと一般的な実行ラッパーに対する静的解析であり、任意のインタープリター、リモートシェル (`ssh`)、ツール固有のエイリアス設定 (`git -c alias.*` など) は対象外です。そのため、実行時のシェル間接呼び出し——素のシェルへのパイプライン (`... | sh`)、変数展開によるコマンド名 (`x=rm; $x -f`)、動的なコマンド置換 (`$(...) -f`)、シェルに渡すクォートなしヒアドキュメントなど——は明示的な危険コマンド一致として静的解決できません (ただし `allow` ルールは引き続き解析不能なコマンドを拒否します)。信頼できないスクリプトが実行されうる場合の強制境界は OS サンドボックスです。
 
 ### 認証情報パスの注意喚起
 
-既定では (`plugins.permissions.sensitive`)、ツール引数がリテラルの認証情報パス (`.env.example`・`.env.sample`・`.env.template` を除く `.env*`、SSH 秘密鍵、`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc`、クラウドおよび CLI の認証情報ディレクトリなど) を参照している場合に確認します。この動作は `sensitive.enabled`、`sensitive.disable`、`sensitive.patterns` で調整できます。
+既定では (`plugins.permissions.sensitive`)、ツール引数がリテラルの認証情報パス (`.env` および `.env.*` — `.env.example`・`.env.sample`・`.env.template` は除外され、`.envrc` は一致しません — SSH 秘密鍵、`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc`、クラウドおよび CLI の認証情報ディレクトリなど) を参照している場合に確認します。この動作は `sensitive.enabled`、`sensitive.disable`、`sensitive.patterns` で調整できます。
 
 認証情報パスの注意喚起はツール引数に対するベストエフォートの静的・リテラルヒューリスティックです。動的なパス構築、変数展開、ワイルドカードのグロブ (`.e*` など)、ディレクトリ検索ツール (`grep -r` など)、不透明なスクリプト内の間接的な読み取りは注意喚起を発火しない場合があります。厳格な隔離が必要な場合は、`deny_read` (`accept_partial = { "fs_deny_read" }` を併用、Windows では `mare sandbox setup`) を設定し、OS サンドボックス自体で読み取りを拒否してください。
 

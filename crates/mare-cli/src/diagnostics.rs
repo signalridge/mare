@@ -247,7 +247,7 @@ mod deadlock_tests {
                 .with_ansi(false)
                 .with_writer(writer)
                 .finish();
-            let _dispatch = tracing::subscriber::set_default(subscriber);
+            tracing::subscriber::set_global_default(subscriber).unwrap();
             let _crash = CrashGuard;
             tracing::info!("trigger writer panic");
             unreachable!("writer panic must unwind");
