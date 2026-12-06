@@ -1236,8 +1236,10 @@ fn env_long_flag_takes_value(flag: &str) -> bool {
 
 struct WrapperSpec<'a> {
     short_valued: &'a [char],
+    short_opt_valued: &'a [char],
     long_valued: &'a [&'a str],
     long_valued_2: &'a [&'a str],
+    long_valued_3: &'a [&'a str],
     long_all: &'a [&'a str],
     env_assignments: bool,
     allow_bare_dash: bool,
@@ -1246,6 +1248,7 @@ struct WrapperSpec<'a> {
     record_short: &'a [char],
     record_long: &'a [&'a str],
     positional_skip: usize,
+    positional_skip_pred: Option<fn(&str) -> bool>,
     stop_tokens: &'a [&'a str],
 }
 
@@ -1253,8 +1256,10 @@ impl<'a> WrapperSpec<'a> {
     const fn empty() -> Self {
         Self {
             short_valued: &[],
+            short_opt_valued: &[],
             long_valued: &[],
             long_valued_2: &[],
+            long_valued_3: &[],
             long_all: &[],
             env_assignments: false,
             allow_bare_dash: false,
@@ -1263,6 +1268,7 @@ impl<'a> WrapperSpec<'a> {
             record_short: &[],
             record_long: &[],
             positional_skip: 0,
+            positional_skip_pred: None,
             stop_tokens: &[],
         }
     }
@@ -1280,6 +1286,7 @@ fn resolve_long_flag(
     long_all: &[&str],
     long_valued: &[&str],
     long_valued_2: &[&str],
+    long_valued_3: &[&str],
 ) -> (Option<String>, bool) {
     let Some(name) = raw_flag.strip_prefix("--") else {
         return (None, false);
@@ -1290,10 +1297,54 @@ fn resolve_long_flag(
             None => (None, false),
         };
     }
-    if long_valued.contains(&name) || long_valued_2.contains(&name) {
+    if long_valued.contains(&name) || long_valued_2.contains(&name) || long_valued_3.contains(&name) {
         return (Some(name.to_string()), true);
     }
     (None, false)
+}
+
+fn is_setarch_arch(tok: &str) -> bool {
+    if matches!(
+        tok,
+        "uname26"
+            | "linux32"
+            | "linux64"
+            | "i386"
+            | "i486"
+            | "i586"
+            | "i686"
+            | "athlon"
+            | "x86_64"
+            | "x86"
+            | "ia64"
+            | "m68k"
+            | "generic"
+            | "32bit"
+    ) {
+        return true;
+    }
+    if [
+        "arm",
+        "aarch64",
+        "ppc",
+        "powerpc",
+        "s390",
+        "mips",
+        "sparc",
+        "riscv",
+        "loongarch",
+        "alpha",
+        "parisc",
+        "hppa",
+        "tile",
+    ]
+    .iter()
+    .any(|p| tok.starts_with(p))
+    {
+        return true;
+    }
+    // SuperH domains (`sh2`, `sh3`, `sh4`, `sh4a`, `sh64`, etc.), never bare `sh` or `shred`.
+    tok.strip_prefix("sh").is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
 }
 
 fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
@@ -1325,8 +1376,13 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
                     None => (long, None),
                 };
                 let full_flag = format!("--{flag_part}");
-                let (resolved, known_long) =
-                    resolve_long_flag(&full_flag, spec.long_all, spec.long_valued, spec.long_valued_2);
+                let (resolved, known_long) = resolve_long_flag(
+                    &full_flag,
+                    spec.long_all,
+                    spec.long_valued,
+                    spec.long_valued_2,
+                    spec.long_valued_3,
+                );
                 let name = resolved.as_deref().unwrap_or(flag_part);
                 if inline.is_none() && !known_long {
                     unrecognized_long = true;
@@ -1337,7 +1393,9 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
                 if spec.record_long.contains(&name) {
                     recorded = true;
                 }
-                if inline.is_none() && spec.long_valued_2.contains(&name) {
+                if inline.is_none() && spec.long_valued_3.contains(&name) {
+                    i += 4;
+                } else if inline.is_none() && spec.long_valued_2.contains(&name) {
                     i += 3;
                 } else if inline.is_none() && spec.long_valued.contains(&name) {
                     i += 2;
@@ -1362,6 +1420,10 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
                         }
                         break;
                     }
+                    // Optional attached argument (`-m/proc/1/ns/mnt`, `-n1024`): consume the rest of this token.
+                    if spec.short_opt_valued.contains(&ch) && byte_idx + ch.len_utf8() < short.len() {
+                        break;
+                    }
                 }
                 i += advance;
                 continue;
@@ -1371,7 +1433,7 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
                 continue;
             }
         }
-        if positionals_skipped < spec.positional_skip {
+        if positionals_skipped < spec.positional_skip && spec.positional_skip_pred.is_none_or(|pred| pred(a)) {
             positionals_skipped += 1;
             i += 1;
             continue;
@@ -1593,15 +1655,6 @@ fn shell_option_spec(wrapper: &str) -> Option<ShellOptionSpec<'static>> {
             cmd_longs: &["command", "session-command"],
             allow_one_positional_before_cmd: true,
             forward_shell_after_dd: true,
-        }),
-        "sg" => Some(ShellOptionSpec {
-            short_valued: &['c'],
-            long_valued: &[],
-            long_all: &[],
-            cmd_shorts: &['c'],
-            cmd_longs: &[],
-            allow_one_positional_before_cmd: true,
-            forward_shell_after_dd: false,
         }),
         _ => None,
     }
@@ -2131,6 +2184,7 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
         }),
         "nsenter" => Some(WrapperSpec {
             short_valued: &['t', 'S', 'G'],
+            short_opt_valued: &['m', 'u', 'i', 'n', 'p', 'C', 'U', 'T', 'r', 'w'],
             long_valued: &["target", "setuid", "setgid"],
             long_all: &[
                 "all",
@@ -2213,6 +2267,7 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
         }),
         "prlimit" => Some(WrapperSpec {
             short_valued: &['p', 'o'],
+            short_opt_valued: &['c', 'd', 'e', 'f', 'i', 'l', 'm', 'n', 'q', 'r', 's', 't', 'u', 'v', 'x', 'y'],
             long_valued: &["pid", "output"],
             long_all: &[
                 "as",
@@ -2264,6 +2319,7 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
             ],
             abort_on_long: &["list"],
             positional_skip: usize::from(wrapper == "setarch"),
+            positional_skip_pred: (wrapper == "setarch").then_some(is_setarch_arch as fn(&str) -> bool),
             ..WrapperSpec::empty()
         }),
         "setpriv" => Some(WrapperSpec {
@@ -2330,12 +2386,6 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
         "pkexec" => Some(WrapperSpec {
             long_valued: &["user"],
             long_all: &["disable-internal-agent", "help", "keep-cwd", "user", "version"],
-            ..WrapperSpec::empty()
-        }),
-        "sg" => Some(WrapperSpec {
-            short_valued: &['c'],
-            allow_bare_dash: true,
-            positional_skip: 1,
             ..WrapperSpec::empty()
         }),
         "firejail" => Some(WrapperSpec {
@@ -2413,12 +2463,16 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
                 "json-status-fd",
                 "lock-file",
                 "mqueue",
+                "overlay-src",
                 "perms",
                 "pidns",
                 "proc",
                 "remount-ro",
+                "ro-overlay",
                 "seccomp",
+                "size",
                 "sync-fd",
+                "tmp-overlay",
                 "tmpfs",
                 "uid",
                 "unsetenv",
@@ -2442,10 +2496,12 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
                 "setenv",
                 "symlink",
             ],
+            long_valued_3: &["overlay"],
             long_all: &[
                 "add-seccomp",
                 "args",
                 "as-pid-1",
+                "assert-userns-disabled",
                 "bind",
                 "bind-data",
                 "bind-fd",
@@ -2461,6 +2517,7 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
                 "dev-bind-try",
                 "die-with-parent",
                 "dir",
+                "disable-userns",
                 "exec-label",
                 "file",
                 "file-label",
@@ -2469,9 +2526,12 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
                 "hostname",
                 "info-fd",
                 "json-status-fd",
+                "level-prefix",
                 "lock-file",
                 "mqueue",
                 "new-session",
+                "overlay",
+                "overlay-src",
                 "perms",
                 "pidns",
                 "proc",
@@ -2480,11 +2540,14 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
                 "ro-bind-data",
                 "ro-bind-fd",
                 "ro-bind-try",
+                "ro-overlay",
                 "seccomp",
                 "setenv",
                 "share-net",
+                "size",
                 "symlink",
                 "sync-fd",
+                "tmp-overlay",
                 "tmpfs",
                 "uid",
                 "unshare-all",
@@ -2636,48 +2699,64 @@ fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
     }
 }
 
-/// Skip optional `ip` flags and unwrap `ip [flags] netns exec <ns> <cmd...>`.
-fn analyze_ip_netns_exec(rest: &[String]) -> Result<Option<usize>, &'static str> {
-    const IP_BOOL_FLAGS: &[&str] = &[
-        "V",
-        "Version",
-        "s",
-        "statistics",
-        "d",
-        "details",
-        "r",
-        "resolve",
-        "h",
-        "human",
-        "human-readable",
-        "iec",
-        "j",
-        "json",
-        "p",
-        "pretty",
-        "4",
-        "6",
-        "M",
-        "B",
-        "0",
-        "br",
-        "brief",
-        "o",
-        "oneline",
-        "t",
-        "timestamp",
-        "ts",
-        "tshort",
-        "N",
-        "Numeric",
-        "a",
-        "all",
-        "c",
-        "color",
-    ];
-    const IP_VALUED_FLAGS: &[&str] = &["f", "family", "l", "loops", "b", "batch", "rc", "rcvbuf", "n", "netns"];
+enum IpFlag {
+    Valued,
+    Bool { is_all: bool },
+}
 
+fn ip_flag_kind(flag: &str) -> Option<IpFlag> {
+    if flag.is_empty() {
+        return None;
+    }
+    if matches!(flag, "4" | "6" | "M" | "B" | "0") {
+        return Some(IpFlag::Bool { is_all: false });
+    }
+    if "all".starts_with(flag) {
+        return Some(IpFlag::Bool { is_all: true });
+    }
+    if "netns".starts_with(flag) {
+        return Some(IpFlag::Valued);
+    }
+    if "family".starts_with(flag) || "batch".starts_with(flag) || "loops".starts_with(flag) {
+        return Some(IpFlag::Valued);
+    }
+    if flag.len() >= 2 && "rcvbuf".starts_with(flag) {
+        return Some(IpFlag::Valued);
+    }
+    if "force".starts_with(flag)
+        || "brief".starts_with(flag)
+        || "resolve".starts_with(flag)
+        || (flag.len() >= 2 && "tshort".starts_with(flag))
+        || "timestamp".starts_with(flag)
+        || "Version".starts_with(flag)
+        || "statistics".starts_with(flag)
+        || "stats".starts_with(flag)
+        || "details".starts_with(flag)
+        || "human-readable".starts_with(flag)
+        || "iec".starts_with(flag)
+        || "json".starts_with(flag)
+        || "pretty".starts_with(flag)
+        || "oneline".starts_with(flag)
+        || "Numeric".starts_with(flag)
+        || "color".starts_with(flag)
+    {
+        return Some(IpFlag::Bool { is_all: false });
+    }
+    None
+}
+
+fn is_ip_netns_obj(s: &str) -> bool {
+    matches!(s, "ne" | "net" | "netn" | "netns")
+}
+
+fn is_ip_exec_cmd(s: &str) -> bool {
+    matches!(s, "e" | "ex" | "exe" | "exec")
+}
+
+/// Skip optional `ip` flags and unwrap `ip [flags] netns exec [NAME] <cmd...>`.
+fn analyze_ip_netns_exec(rest: &[String]) -> Result<Option<usize>, &'static str> {
     let mut i = 0;
+    let mut all_ns = false;
     while let Some(a) = rest.get(i) {
         if a == "--" {
             i += 1;
@@ -2693,21 +2772,134 @@ fn analyze_ip_netns_exec(rest: &[String]) -> Result<Option<usize>, &'static str>
             Some((f, v)) => (f, Some(v)),
             None => (raw, None),
         };
-        if IP_VALUED_FLAGS.contains(&flag) {
-            i += if inline.is_some() { 1 } else { 2 };
-            continue;
+        match ip_flag_kind(flag) {
+            Some(IpFlag::Valued) => {
+                i += if inline.is_some() { 1 } else { 2 };
+            }
+            Some(IpFlag::Bool { is_all }) => {
+                if is_all {
+                    all_ns = true;
+                }
+                i += 1;
+            }
+            None => return Err("unrecognized wrapper option"),
         }
-        if IP_BOOL_FLAGS.contains(&flag) {
+    }
+    if rest.get(i).is_some_and(|w| is_ip_netns_obj(w)) && rest.get(i + 1).is_some_and(|w| is_ip_exec_cmd(w)) {
+        let cmd_idx = if all_ns { i + 2 } else { i + 3 };
+        if rest.get(cmd_idx).is_some() {
+            return Ok(Some(cmd_idx));
+        }
+    }
+    Ok(None)
+}
+
+fn is_ast_grep_flag(tok: &str) -> bool {
+    if let Some(long) = tok.strip_prefix("--") {
+        let name = long.split_once('=').map_or(long, |(f, _)| f);
+        return matches!(
+            name,
+            "pattern"
+                | "selector"
+                | "strictness"
+                | "kind"
+                | "rewrite"
+                | "lang"
+                | "debug-query"
+                | "config"
+                | "follow"
+                | "custom-languages"
+                | "no-ignore"
+                | "stdin"
+                | "globs"
+                | "json"
+                | "heading"
+                | "color"
+                | "format"
+                | "report-style"
+                | "rule"
+                | "inline-rules"
+                | "filter"
+                | "interactive"
+                | "update-all"
+                | "context"
+                | "before"
+                | "after"
+                | "threads"
+                | "files"
+                | "skip-snapshot-tests"
+                | "snapshot-dir"
+                | "include-metadata"
+                | "inspect"
+                | "help"
+                | "version"
+        );
+    }
+    if let Some(short) = tok.strip_prefix('-')
+        && let Some(first) = short.chars().next()
+    {
+        return matches!(first, 'p' | 'l' | 'r' | 'k' | 'i' | 'U' | 'A' | 'B' | 'C' | 'h' | 'V');
+    }
+    false
+}
+
+/// Detect `ast-grep` (`sg`) CLI invocations so they are not unwrapped as shadow-utils `sg`.
+pub(crate) fn is_ast_grep_invocation(rest: &[String]) -> bool {
+    let Some(first) = rest.first().map(|s| script_operand(s)) else {
+        return false;
+    };
+    if matches!(first, "run" | "scan" | "test" | "new" | "lsp" | "outline" | "completions" | "help") {
+        return true;
+    }
+    if is_ast_grep_flag(first) {
+        return true;
+    }
+    // `sg <path> --pattern ...` / `sg <path> -p ...` (single positional path before ast-grep flag, never `-c`).
+    if !first.starts_with('-')
+        && let Some(second) = rest.get(1).map(|s| script_operand(s))
+        && is_ast_grep_flag(second)
+    {
+        return true;
+    }
+    false
+}
+
+/// Parse shadow-utils `sg [-] [group [[-c] command]]`, returning `Ok(None)` for `ast-grep` or
+/// interactive subshell forms without a command operand.
+fn analyze_sg(rest: &[String]) -> Result<Option<String>, &'static str> {
+    if is_ast_grep_invocation(rest) {
+        return Ok(None);
+    }
+    let mut i = 0;
+    let mut skipped_group = false;
+    while let Some(raw) = rest.get(i) {
+        let a = script_operand(raw);
+        if a == "-" && !skipped_group {
             i += 1;
             continue;
         }
-        return Err("unrecognized wrapper option");
-    }
-    if rest.get(i).is_some_and(|w| w == "netns")
-        && rest.get(i + 1).is_some_and(|w| w == "exec")
-        && rest.get(i + 3).is_some()
-    {
-        return Ok(Some(i + 3));
+        if a == "-c" {
+            return Ok(rest.get(i + 1).map(|s| script_operand(s).to_string()));
+        }
+        if let Some(inline) = a.strip_prefix("-c")
+            && !inline.is_empty()
+        {
+            return Ok(Some(inline.to_string()));
+        }
+        if a.starts_with("--") {
+            return Err("unrecognized wrapper option");
+        }
+        if a.starts_with('-') && a.len() > 1 {
+            i += 1;
+            continue;
+        }
+        if !skipped_group {
+            skipped_group = true;
+            i += 1;
+            continue;
+        }
+        let joined = rest[i..].iter().map(|s| script_operand(s)).collect::<Vec<_>>().join(" ");
+        return Ok(Some(joined));
     }
     Ok(None)
 }
@@ -2789,9 +2981,13 @@ fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
                 WrappedTarget::ShellScript(tail.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" "))
             }
         }
-        "script" | "su" | "sg" => match scan_shell_option(rest, &shell_option_spec(wrapper).unwrap()).script {
+        "script" | "su" => match scan_shell_option(rest, &shell_option_spec(wrapper).unwrap()).script {
             Some(script) => WrappedTarget::ShellScript(script),
             None => WrappedTarget::None,
+        },
+        "sg" => match analyze_sg(rest) {
+            Ok(Some(script)) => WrappedTarget::ShellScript(script),
+            Ok(None) | Err(_) => WrappedTarget::None,
         },
         "ip" => match analyze_ip_netns_exec(rest) {
             Ok(Some(idx)) => WrappedTarget::Exec(&rest[idx..]),
@@ -2843,6 +3039,9 @@ fn check_wrapper_step(cur: &[String]) -> Result<WrapperStep, &'static str> {
             Ok(None) => Ok(WrapperStep::Done),
             Err(reason) => Err(reason),
         };
+    }
+    if cmd == "sg" {
+        return analyze_sg(args).map(|_| WrapperStep::Done);
     }
     if let Some(sh_spec) = shell_option_spec(&cmd) {
         let scan = scan_shell_option(args, &sh_spec);
@@ -4773,6 +4972,21 @@ mod tests {
             assert!(is_wrapper(w), "is_wrapper({w}) must be true");
         }
         assert_eq!(rust_keys, lua_keys, "Rust WRAPPER_NAMES and Lua WRAPPER_SPECS must stay aligned");
+        assert!(
+            src.contains("for k in pairs(WRAPPER_BINS) do\n\t\tif k ~= \"ip\" then\n\t\t\tNEVER_RULE[k] = true"),
+            "rules.lua must sync NEVER_RULE from WRAPPER_BINS excluding ip"
+        );
+        assert!(
+            src.contains("\"ip\"")
+                && src
+                    .find("local NEEDS_SUBCOMMAND")
+                    .and_then(|s| src[s..].find('\n').and_then(|_| src[s..].find("end")))
+                    .is_some_and(|e| {
+                        let s = src.find("local NEEDS_SUBCOMMAND").unwrap();
+                        src[s..s + e].contains("\"ip\"")
+                    }),
+            "rules.lua NEEDS_SUBCOMMAND must include ip"
+        );
     }
 
     #[test]
@@ -4880,5 +5094,52 @@ mod tests {
         assert_eq!(dangerous("prlimit -p 1234", false, false), None);
         assert_eq!(dangerous("cpulimit -p 1234", false, false), None);
         assert_eq!(dangerous("setarch --list", false, false), None);
+
+        // M1-v4 real-binary wrapper parsing fixes (setarch, nsenter, prlimit, ip, sg, bwrap).
+        for cmd in [
+            "setarch -R rm -rf victim",
+            "setarch --addr-no-randomize rm -rf victim",
+            "setarch -R sh -c 'rm -rf victim'",
+            "setarch x86_64 -R rm -rf victim",
+            "nsenter -m/proc/1/ns/mnt rm -rf victim",
+            "nsenter -w/opt rm -rf victim",
+            "nsenter -am/proc/1/ns/net rm -rf victim",
+            "prlimit -n1024 rm -rf victim",
+            "prlimit -n1024p rm -rf victim",
+            "ip -all netns exec rm -rf victim",
+            "ip -a netns exec rm -rf victim",
+            "ip -al netns exec rm -rf victim",
+            "ip net ex myns rm -rf victim",
+            "ip ne exec myns rm -rf victim",
+            "ip -stats netns exec ns rm -rf victim",
+            "sg docker 'rm -rf victim'",
+            "sg - docker 'rm -rf victim'",
+            "sg docker rm -rf victim",
+            "bwrap --disable-userns --size 1024 --overlay /a /b /c rm -rf victim",
+            "bwrap --overlay-src /a --ro-overlay /b --level-prefix rm -rf victim",
+        ] {
+            assert_eq!(dangerous(cmd, false, false), Some(Match::ForcedRm), "expected ForcedRm for: {cmd}");
+        }
+        assert_eq!(dangerous("sg --pattern 'rm -rf' src", false, false), None);
+        assert_eq!(dangerous("sg scan src", false, false), None);
+        assert_eq!(dangerous("sg docker", false, false), None);
+        assert_eq!(dangerous("ip -stats link show lo", false, false), None);
+        assert_eq!(dangerous("ip -force -br addr", false, false), None);
+        assert_eq!(
+            unwrap_argv(&["setarch", "-R", "rm", "-rf", "victim"].map(str::to_string)),
+            vec!["rm", "-rf", "victim"]
+        );
+        assert_eq!(
+            unwrap_argv(&["nsenter", "-m/proc/1/ns/mnt", "rm", "-rf", "victim"].map(str::to_string)),
+            vec!["rm", "-rf", "victim"]
+        );
+        assert_eq!(
+            unwrap_argv(&["ip", "-all", "netns", "exec", "rm", "-rf", "victim"].map(str::to_string)),
+            vec!["rm", "-rf", "victim"]
+        );
+        assert_eq!(
+            unwrap_argv(&["ip", "net", "ex", "ns", "rm", "-rf", "victim"].map(str::to_string)),
+            vec!["rm", "-rf", "victim"]
+        );
     }
 }

@@ -386,29 +386,31 @@ describe("permissions M1 regressions", function()
 		expect.truthy(res.refused)
 		expect.truthy(asked_reason, "expected credential reminder prompt on .env")
 
+		expect.eq(type(mare.config_describe), "function", "expected mare.config_describe")
+		local described = mare.config_describe({
+			"plugins.permissions.sensitive.enabled",
+			"plugins.permissions.sensitive.disable",
+			"plugins.permissions.sensitive.patterns",
+		})
+		expect.eq(type(described), "table")
 		local descs = {}
-		local described = mare.config_describe
-			and mare.config_describe({
-				"plugins.permissions.sensitive.enabled",
-				"plugins.permissions.sensitive.disable",
-				"plugins.permissions.sensitive.patterns",
-			})
-		if
-			type(described) == "table"
-			and type(described["plugins.permissions.sensitive.enabled"]) == "table"
-			and type(described["plugins.permissions.sensitive.enabled"].description) == "string"
-		then
-			descs.enabled = described["plugins.permissions.sensitive.enabled"].description
-			descs.disable = described["plugins.permissions.sensitive.disable"].description
-			descs.patterns = described["plugins.permissions.sensitive.patterns"].description
+		local enabled_entry = described["plugins.permissions.sensitive.enabled"]
+		if type(enabled_entry) == "table" and type(enabled_entry.description) == "string" then
+			descs.enabled = enabled_entry.description
+			local disable_entry = described["plugins.permissions.sensitive.disable"]
+			local patterns_entry = described["plugins.permissions.sensitive.patterns"]
+			descs.disable = type(disable_entry) == "table" and disable_entry.description or nil
+			descs.patterns = type(patterns_entry) == "table" and patterns_entry.description or nil
 		else
+			-- `mare test --clean` skips plugin schema registration; inspect the preset source statically.
 			local ok_src, src = pcall(mare.fs.read, "crates/mare-plugin/preset/plugins/permissions.lua")
-			expect.truthy(ok_src and type(src) == "string", "expected permissions.lua schema source or config_describe")
-			local plugin_def = assert(load(src, "permissions.lua"))()
-			local fields = plugin_def.config_schema.sensitive.fields
-			descs.enabled = fields.enabled.desc
-			descs.disable = fields.disable.desc
-			descs.patterns = fields.patterns.desc
+			expect.truthy(ok_src and type(src) == "string", "expected permissions.lua schema source")
+			local sensitive_block = tostring(src):match("sensitive%s*=%s*{.-fields%s*=%s*{(.-)\n\t\t}")
+			expect.truthy(type(sensitive_block) == "string", "expected sensitive.fields in permissions.lua")
+			for _, field in ipairs({ "enabled", "disable", "patterns" }) do
+				local block = tostring(sensitive_block):match(field .. "%s*=%s*(%b{})")
+				descs[field] = block and block:match('desc%s*=%s*"([^"]+)"') or nil
+			end
 		end
 		for _, field in ipairs({ "enabled", "disable", "patterns" }) do
 			expect.truthy(
@@ -536,5 +538,172 @@ describe("permissions M1 regressions", function()
 		mare.fs.remove(wt_git)
 		mare.fs.remove(wt_dir)
 		host_wt:dispose()
+	end)
+
+	it("handles real-binary wrapper edge cases, ast-grep/ip analyzability, and NEVER_RULE sync (#810)", function()
+		local host = t.host({
+			builtins = { "permissions", "tools", "approvals" },
+			config = {
+				permissions = {
+					preset = "full-access",
+					rules = {
+						{ argv = { "rm", "-rf" }, decision = "forbidden" },
+					},
+				},
+			},
+		})
+		expect.settled(host)
+		---@type mare.ToolsService
+		local tools = assert(host:get("tools"))
+
+		for _, cmd in ipairs({
+			"setarch -R rm -rf victim",
+			"setarch --addr-no-randomize rm -rf victim",
+			"setarch -R sh -c 'rm -rf victim'",
+			"nsenter -m/proc/1/ns/mnt rm -rf victim",
+			"nsenter -w/opt rm -rf victim",
+			"prlimit -n1024 rm -rf victim",
+			"prlimit -n1024p rm -rf victim",
+			"ip -all netns exec rm -rf victim",
+			"ip -a netns exec rm -rf victim",
+			"ip net ex myns rm -rf victim",
+			"ip ne exec myns rm -rf victim",
+			"sg docker 'rm -rf victim'",
+			"sg - docker 'rm -rf victim'",
+			"sg docker rm -rf victim",
+			"bwrap --disable-userns --size 1024 --overlay /a /b /c rm -rf victim",
+		}) do
+			expect.eq(mare.text.dangerous(cmd, { shell = "bash" }), "forced_rm", "expected forced_rm: " .. cmd)
+			local res = tools:execute({
+				id = "m1v4-deny-" .. cmd,
+				name = "bash",
+				arguments = { command = cmd },
+			}, {
+				on_state = function()
+					return true
+				end,
+				approve = function()
+					return { decision = "allow", source = "user" }
+				end,
+			})
+			expect.truthy(res.is_error and res.refused, "expected forbidden refusal for: " .. cmd)
+		end
+
+		for _, cmd in ipairs({
+			"sg --pattern 'foo($A)' src",
+			"sg scan src",
+			"ip -stats link show lo",
+			"ip -force -br addr",
+		}) do
+			local parsed = mare.text.shell_parse(cmd, { shell = "bash" })
+			expect.truthy(
+				parsed.analyzable,
+				"expected analyzable=true for: " .. cmd .. " (" .. tostring(parsed.reason) .. ")"
+			)
+		end
+
+		local sg_shell = mare.text.shell_parse("sg docker 'echo hi'", { shell = "bash" })
+		expect.falsy(sg_shell.analyzable)
+		host:dispose()
+
+		-- Every wrapper in WRAPPER_BINS (except ip with safe non-netns subcommands) refuses persistent amendments.
+		local rule_host = t.host({
+			builtins = { "permissions", "tools", "approvals" },
+			config = {
+				permissions = { preset = "auto" },
+			},
+		})
+		expect.settled(rule_host)
+		---@type mare.ToolsService
+		local rule_tools = assert(rule_host:get("tools"))
+
+		local function probe_amendment(cmd)
+			local asked = false
+			local captured_amendment
+			rule_tools:execute({
+				id = "amend-" .. cmd,
+				name = "bash",
+				arguments = { command = cmd, sandbox_permissions = "all", justification = "probe" },
+			}, {
+				on_state = function()
+					return true
+				end,
+				approve = function(_, _, verdict)
+					asked = true
+					captured_amendment = verdict and verdict.amendment or nil
+					return { decision = "deny", source = "user" }
+				end,
+			})
+			expect.truthy(asked, "expected approval prompt for: " .. cmd)
+			return captured_amendment
+		end
+
+		for _, cmd in ipairs({
+			"builtin true",
+			"coproc true",
+			"prlimit --nofile=1024 true",
+			"setarch x86_64 true",
+			"linux64 true",
+			"linux32 true",
+			"setpriv --no-new-privs true",
+			"runuser -u nobody true",
+			"pkexec --user root true",
+			"sg --pattern 'foo($A)' src",
+			"firejail --noprofile true",
+			"bwrap --ro-bind / / true",
+			"numactl -C 0 true",
+			"fakeroot -u true",
+			"eatmydata true",
+			"dbus-run-session -- true",
+			"xvfb-run -a true",
+			"caffeinate -d true",
+			"cpulimit -l 50 true",
+			"faketime 2020-01-01 true",
+			"proxychains -q true",
+			"proxychains4 -q true",
+			"torsocks -i true",
+			"valgrind --quiet true",
+			"cgexec -g cpu:g true",
+			"sudo true",
+			"doas true",
+			"env true",
+			"command true",
+			"exec true",
+			"nohup true",
+			"nice true",
+			"timeout 5 true",
+			"xargs true",
+			"time true",
+			"stdbuf -o0 true",
+			"chronic true",
+			"busybox true",
+			"setsid true",
+			"flock /tmp/lk true",
+			"ionice -c 3 true",
+			"taskset -c 0 true",
+			"chrt -b 0 true",
+			"watch -n 1 true",
+			"unshare -r true",
+			"systemd-run --user true",
+			"parallel true ::: a",
+			"script -q -c true /dev/null",
+			"su -c true nobody",
+			"chroot / true",
+			"strace true",
+			"ltrace true",
+			"nsenter -t 1 true",
+			"rlwrap true",
+			"ip netns exec ns1 true",
+			"ip net ex ns1 true",
+			"ip -j addr",
+		}) do
+			local amend = probe_amendment(cmd)
+			expect.eq(amend, nil, "expected nil amendment (NEVER_RULE) for: " .. cmd)
+		end
+
+		local ip_link_amend = probe_amendment("ip link show")
+		expect.truthy(ip_link_amend ~= nil, "expected ip link show to offer an amendment")
+		expect.eq(ip_link_amend and ip_link_amend.argv, { "ip", "link" })
+		rule_host:dispose()
 	end)
 end)

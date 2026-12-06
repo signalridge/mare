@@ -44,6 +44,15 @@ describe("tools and jobs M1 regressions", function()
 		expect.match(tostring(eof.content), "past end of file")
 		expect.match(tostring(eof.content), "2 lines")
 
+		local maxint_read = tools:execute(
+			{ id = "read-maxint", name = "read", arguments = { path = two_lines, offset = 2, limit = math.maxinteger } },
+			ok_exec
+		)
+		expect.falsy(maxint_read.is_error)
+		expect.eq(maxint_read.content, "beta")
+		expect.eq(maxint_read.details and maxint_read.details.lines, 1)
+		expect.falsy(tostring(maxint_read.content):find("lines 2%-", 1, false), tostring(maxint_read.content))
+
 		local empty_ok =
 			tools:execute({ id = "read-empty-1", name = "read", arguments = { path = empty_file } }, ok_exec)
 		expect.falsy(empty_ok.is_error)

@@ -390,6 +390,11 @@ fn is_wrapped_shell(argv: &[String]) -> bool {
     !inner.is_empty() && inner != argv && is_shell_binary(&shell_name(&inner[0]))
 }
 
+fn is_shadow_sg(argv: &[String]) -> bool {
+    let inner = crate::danger::unwrap_argv(argv);
+    inner.first().is_some_and(|a| shell_name(a) == "sg" && !crate::danger::is_ast_grep_invocation(&inner[1..]))
+}
+
 fn shell_name(argv0: &str) -> String {
     let base = argv0.rsplit(['/', '\\']).next().unwrap_or(argv0).to_ascii_lowercase();
     base.strip_suffix(".exe").unwrap_or(&base).to_string()
@@ -539,6 +544,9 @@ fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sin
     // keeping outer segments so a definite `forbidden` segment still denies (PERM-ESCAPE-b)
     if segments.iter().any(|s| is_wrapped_shell(&s.argv)) {
         return Parsed::no_with("shell behind a command wrapper", segments);
+    }
+    if segments.iter().any(|s| is_shadow_sg(&s.argv)) {
+        return Parsed::no_with("nested shell", segments);
     }
     Parsed::yes(segments)
 }
@@ -1031,6 +1039,9 @@ fn finalize_powershell_segments(segments: Vec<Segment>, depth: u8) -> Parsed {
     if segments.iter().any(|s| is_wrapped_shell(&s.argv)) {
         return Parsed::no_with("shell behind a command wrapper", segments);
     }
+    if segments.iter().any(|s| is_shadow_sg(&s.argv)) {
+        return Parsed::no_with("nested shell", segments);
+    }
     Parsed::yes(segments)
 }
 
@@ -1489,6 +1500,16 @@ mod tests {
                 !p.analyzable && p.reason.as_deref().is_some_and(|r| r.contains("runs arbitrary code")),
                 "wrapped eval/source must not be analyzable: {cmd}: {p:?}"
             );
+        }
+
+        // sg (shadow-utils vs ast-grep) and ip global flag prefix parity (#810).
+        for cmd in ["sg --pattern 'foo($A)' src", "sg scan src", "ip -stats link show lo", "ip -force -br addr"] {
+            let p = bash(cmd);
+            assert!(p.analyzable, "ast-grep / read-only ip must stay analyzable: {cmd}: {p:?}");
+        }
+        for cmd in ["sg docker 'rm -rf victim'", "sg -c 'rm -rf victim'", "sg docker -c 'echo hi'", "sg docker"] {
+            let p = bash(cmd);
+            assert!(!p.analyzable, "shadow-utils sg must not be analyzable: {cmd}: {p:?}");
         }
     }
 }

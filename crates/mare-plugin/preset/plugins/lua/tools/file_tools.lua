@@ -214,8 +214,9 @@ return function(D)
 					error_code = result_codes().BINARY_FILE,
 				}
 			end
-			local offset = a.offset or 1
-			local limit = a.limit or MAX_LINES
+			local offset = math.tointeger(a.offset) or 1
+			local limit = math.tointeger(a.limit) or MAX_LINES
+			local window_end = (limit - 1 > math.maxinteger - offset) and math.maxinteger or (offset + (limit - 1))
 			local not_text = {
 				content = ("Cannot read %s: invalid UTF-8 text. read shows UTF-8 text files only; convert it (e.g. iconv) or inspect it with a tool that knows its encoding."):format(
 					a.path
@@ -258,7 +259,7 @@ return function(D)
 				end
 				record(path, (version_of(path, data)))
 				-- only the window's lines become strings
-				sel, total = mare.text.split_lines(data, offset, offset + limit - 1)
+				sel, total = mare.text.split_lines(data, offset, window_end)
 			end
 			local MAX_LINE_BYTES = cfg.read_max_line_bytes
 			for i = 1, #sel do
@@ -273,7 +274,7 @@ return function(D)
 			local body = table.concat(sel, "\n")
 			-- head truncation by bytes too
 			local cut, info = mare.text.truncate(body, { max_lines = limit, max_bytes = MAX_BYTES, keep = "head" })
-			local last = math.min(total, offset + limit - 1)
+			local last = math.min(total, window_end)
 			if info.truncated then
 				if info.shown_lines > 0 then
 					body = string.gsub(cut, "\n%[… %d+ lines omitted …%]$", "")
@@ -304,7 +305,7 @@ return function(D)
 			return {
 				content = body,
 				no_truncate = true,
-				details = { lines = math.max(0, last - offset + 1), total = total },
+				details = { lines = (last >= offset) and (last - offset + 1) or 0, total = total },
 			}
 		end,
 		render = function(a, res)

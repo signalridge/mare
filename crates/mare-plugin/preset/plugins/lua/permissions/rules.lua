@@ -484,6 +484,51 @@ return function(D)
 	end
 	local BASH_BINS = { bash = true, sh = true, zsh = true, dash = true, ksh = true, ash = true }
 	local PS_BINS = { pwsh = true, powershell = true, cmd = true }
+	local SETARCH_EXACT = {
+		uname26 = true,
+		linux32 = true,
+		linux64 = true,
+		i386 = true,
+		i486 = true,
+		i586 = true,
+		i686 = true,
+		athlon = true,
+		x86_64 = true,
+		x86 = true,
+		ia64 = true,
+		m68k = true,
+		generic = true,
+		["32bit"] = true,
+	}
+	local SETARCH_PREFIXES = {
+		"arm",
+		"aarch64",
+		"ppc",
+		"powerpc",
+		"s390",
+		"mips",
+		"sparc",
+		"riscv",
+		"loongarch",
+		"alpha",
+		"parisc",
+		"hppa",
+		"tile",
+	}
+	local function is_setarch_arch(tok)
+		if type(tok) ~= "string" then
+			return false
+		end
+		if SETARCH_EXACT[tok] then
+			return true
+		end
+		for _, p in ipairs(SETARCH_PREFIXES) do
+			if tok:sub(1, #p) == p then
+				return true
+			end
+		end
+		return tok:match("^sh%d") ~= nil
+	end
 	local WRAPPER_SPECS = {
 		sudo = {
 			val_short = { u = 1, g = 1, U = 1, C = 1, D = 1, h = 1, p = 1, r = 1, t = 1, T = 1, R = 1, c = 1 },
@@ -662,7 +707,7 @@ return function(D)
 		},
 		taskset = {
 			bool_short = { a = 1, c = 1, h = 1, V = 1 },
-			bool_long = { ["all-tasks"] = 1, ["cpu-list"] = 1, raw = 1, help = 1, version = 1 },
+			bool_long = { ["all-tasks"] = 1, ["cpu-list"] = 1, pid = 1, raw = 1, help = 1, version = 1 },
 			abort_short = { p = 1 },
 			abort_long = { pid = 1 },
 			pos_skip = 1,
@@ -1029,6 +1074,7 @@ return function(D)
 		},
 		nsenter = {
 			val_short = { t = 1, S = 1, G = 1 },
+			opt_val_short = { m = 1, u = 1, i = 1, n = 1, p = 1, C = 1, U = 1, T = 1, r = 1, w = 1 },
 			val_long = { target = 1, setuid = 1, setgid = 1 },
 			bool_short = {
 				a = 1,
@@ -1140,6 +1186,24 @@ return function(D)
 		},
 		prlimit = {
 			val_short = { p = 1, o = 1 },
+			opt_val_short = {
+				c = 1,
+				d = 1,
+				e = 1,
+				f = 1,
+				i = 1,
+				l = 1,
+				m = 1,
+				n = 1,
+				q = 1,
+				r = 1,
+				s = 1,
+				t = 1,
+				u = 1,
+				v = 1,
+				x = 1,
+				y = 1,
+			},
 			val_long = { pid = 1, output = 1 },
 			bool_short = {
 				c = 1,
@@ -1223,6 +1287,7 @@ return function(D)
 			},
 			abort_long = { list = 1 },
 			pos_skip = 1,
+			pos_skip_pred = is_setarch_arch,
 		},
 		linux64 = {
 			bool_short = {
@@ -1439,12 +1504,16 @@ return function(D)
 				["json-status-fd"] = 1,
 				["lock-file"] = 1,
 				mqueue = 1,
+				["overlay-src"] = 1,
 				perms = 1,
 				pidns = 1,
 				proc = 1,
 				["remount-ro"] = 1,
+				["ro-overlay"] = 1,
 				seccomp = 1,
+				size = 1,
 				["sync-fd"] = 1,
+				["tmp-overlay"] = 1,
 				tmpfs = 1,
 				uid = 1,
 				unsetenv = 1,
@@ -1468,11 +1537,17 @@ return function(D)
 				setenv = 1,
 				symlink = 1,
 			},
+			val3_long = {
+				overlay = 1,
+			},
 			bool_long = {
 				["as-pid-1"] = 1,
+				["assert-userns-disabled"] = 1,
 				clearenv = 1,
 				["die-with-parent"] = 1,
+				["disable-userns"] = 1,
 				help = 1,
+				["level-prefix"] = 1,
 				["new-session"] = 1,
 				["share-net"] = 1,
 				["unshare-all"] = 1,
@@ -1613,57 +1688,57 @@ return function(D)
 	for k in pairs(WRAPPER_SPECS) do
 		WRAPPER_BINS[k] = true
 	end
-	local IP_BOOL_FLAGS = {
-		V = true,
-		Version = true,
-		s = true,
-		statistics = true,
-		d = true,
-		details = true,
-		r = true,
-		resolve = true,
-		h = true,
-		human = true,
-		["human-readable"] = true,
-		iec = true,
-		j = true,
-		json = true,
-		p = true,
-		pretty = true,
-		["4"] = true,
-		["6"] = true,
-		M = true,
-		B = true,
-		["0"] = true,
-		br = true,
-		brief = true,
-		o = true,
-		oneline = true,
-		t = true,
-		timestamp = true,
-		ts = true,
-		tshort = true,
-		N = true,
-		Numeric = true,
-		a = true,
-		all = true,
-		c = true,
-		color = true,
-	}
-	local IP_VALUED_FLAGS = {
-		f = true,
-		family = true,
-		l = true,
-		loops = true,
-		b = true,
-		batch = true,
-		rc = true,
-		rcvbuf = true,
-		n = true,
-		netns = true,
-	}
+	local function starts_with(full, prefix)
+		return prefix ~= "" and full:sub(1, #prefix) == prefix
+	end
+	local function ip_flag_kind(flag)
+		if flag == "" then
+			return nil
+		end
+		if flag == "4" or flag == "6" or flag == "M" or flag == "B" or flag == "0" then
+			return "bool", false
+		end
+		if starts_with("all", flag) then
+			return "bool", true
+		end
+		if
+			starts_with("netns", flag)
+			or starts_with("family", flag)
+			or starts_with("batch", flag)
+			or starts_with("loops", flag)
+		then
+			return "valued", false
+		end
+		if #flag >= 2 and starts_with("rcvbuf", flag) then
+			return "valued", false
+		end
+		if
+			starts_with("force", flag)
+			or starts_with("brief", flag)
+			or starts_with("resolve", flag)
+			or (#flag >= 2 and starts_with("tshort", flag))
+			or starts_with("timestamp", flag)
+			or starts_with("Version", flag)
+			or starts_with("statistics", flag)
+			or starts_with("stats", flag)
+			or starts_with("details", flag)
+			or starts_with("human-readable", flag)
+			or starts_with("iec", flag)
+			or starts_with("json", flag)
+			or starts_with("pretty", flag)
+			or starts_with("oneline", flag)
+			or starts_with("Numeric", flag)
+			or starts_with("color", flag)
+		then
+			return "bool", false
+		end
+		return nil
+	end
+	local IP_NETNS_OBJS = { ne = true, net = true, netn = true, netns = true }
+	local IP_EXEC_CMDS = { e = true, ex = true, exe = true, exec = true }
 	local function advance_ip_netns_exec(argv, start_idx)
 		local i = start_idx
+		local all_ns = false
 		while i <= #argv do
 			local tok = argv[i]
 			if type(tok) ~= "string" then
@@ -1679,18 +1754,110 @@ return function(D)
 			end
 			local flag, eq = raw:match("^([^=]+)=(.*)$")
 			flag = flag or raw
-			if IP_VALUED_FLAGS[flag] then
+			local kind, is_all = ip_flag_kind(flag)
+			if kind == "valued" then
 				i = i + (eq ~= nil and 1 or 2)
-			elseif IP_BOOL_FLAGS[flag] then
+			elseif kind == "bool" then
+				if is_all then
+					all_ns = true
+				end
 				i = i + 1
 			else
 				return nil, true
 			end
 		end
-		if argv[i] == "netns" and argv[i + 1] == "exec" and type(argv[i + 2]) == "string" and argv[i + 3] ~= nil then
-			return i + 3, false
+		if IP_NETNS_OBJS[argv[i]] and IP_EXEC_CMDS[argv[i + 1]] then
+			local cmd_idx = all_ns and (i + 2) or (i + 3)
+			if (all_ns or type(argv[i + 2]) == "string") and argv[cmd_idx] ~= nil then
+				return cmd_idx, false
+			end
 		end
 		return nil, false
+	end
+	local AST_GREP_SUBCMDS = {
+		run = true,
+		scan = true,
+		test = true,
+		new = true,
+		lsp = true,
+		outline = true,
+		completions = true,
+		help = true,
+	}
+	local AST_GREP_LONG_FLAGS = {
+		pattern = true,
+		selector = true,
+		strictness = true,
+		kind = true,
+		rewrite = true,
+		lang = true,
+		["debug-query"] = true,
+		config = true,
+		follow = true,
+		["custom-languages"] = true,
+		["no-ignore"] = true,
+		stdin = true,
+		globs = true,
+		json = true,
+		heading = true,
+		color = true,
+		format = true,
+		["report-style"] = true,
+		rule = true,
+		["inline-rules"] = true,
+		filter = true,
+		interactive = true,
+		["update-all"] = true,
+		context = true,
+		before = true,
+		after = true,
+		threads = true,
+		files = true,
+		["skip-snapshot-tests"] = true,
+		["snapshot-dir"] = true,
+		["include-metadata"] = true,
+		inspect = true,
+		help = true,
+		version = true,
+	}
+	local AST_GREP_SHORT_FLAGS = {
+		p = true,
+		l = true,
+		r = true,
+		k = true,
+		i = true,
+		U = true,
+		A = true,
+		B = true,
+		C = true,
+		h = true,
+		V = true,
+	}
+	local function is_ast_grep_flag(tok)
+		if type(tok) ~= "string" then
+			return false
+		end
+		if tok:sub(1, 2) == "--" then
+			local name = tok:sub(3):match("^([^=]+)")
+			return name ~= nil and AST_GREP_LONG_FLAGS[name] == true
+		end
+		if tok:sub(1, 1) == "-" and #tok > 1 then
+			return AST_GREP_SHORT_FLAGS[tok:sub(2, 2)] == true
+		end
+		return false
+	end
+	local function is_ast_grep_invocation(argv, start_idx)
+		local first = argv[start_idx]
+		if type(first) ~= "string" then
+			return false
+		end
+		if AST_GREP_SUBCMDS[first] or is_ast_grep_flag(first) then
+			return true
+		end
+		if first:sub(1, 1) ~= "-" and is_ast_grep_flag(argv[start_idx + 1]) then
+			return true
+		end
+		return false
 	end
 	local function gnu_long_resolve(spec, spelled)
 		if not spelled or spelled == "" then
@@ -1699,12 +1866,13 @@ return function(D)
 		if
 			(spec.val_long and spec.val_long[spelled])
 			or (spec.val2_long and spec.val2_long[spelled])
+			or (spec.val3_long and spec.val3_long[spelled])
 			or (spec.bool_long and spec.bool_long[spelled])
 		then
 			return spelled
 		end
 		local hit, count = nil, 0
-		for _, tbl in ipairs({ spec.val_long, spec.val2_long, spec.bool_long }) do
+		for _, tbl in ipairs({ spec.val_long, spec.val2_long, spec.val3_long, spec.bool_long }) do
 			if tbl then
 				for k in pairs(tbl) do
 					if k:sub(1, #spelled) == spelled then
@@ -1738,6 +1906,9 @@ return function(D)
 		if exe == "ip" then
 			local next_i, uncertain = advance_ip_netns_exec(argv, start_idx)
 			return next_i or start_idx, (uncertain or next_i == nil)
+		end
+		if exe == "sg" and is_ast_grep_invocation(argv, start_idx) then
+			return start_idx, true
 		end
 		local spec = WRAPPER_SPECS[exe] or {}
 		if strict and spec.abort_strict then
@@ -1774,7 +1945,9 @@ return function(D)
 					if strict and fn and spec.abort_long and spec.abort_long[fn] then
 						return i, true
 					end
-					if fn and spec.val2_long and spec.val2_long[fn] then
+					if fn and spec.val3_long and spec.val3_long[fn] then
+						i = i + (has_eq and 1 or 4)
+					elseif fn and spec.val2_long and spec.val2_long[fn] then
 						i = i + (has_eq and 1 or 3)
 					elseif fn and spec.val_long and spec.val_long[fn] then
 						i = i + (has_eq and 1 or 2)
@@ -1800,6 +1973,11 @@ return function(D)
 						if spec.val_short and spec.val_short[ch] then
 							step = (j < #tok) and 1 or 2
 							break
+						elseif spec.opt_val_short and spec.opt_val_short[ch] then
+							if j < #tok then
+								break
+							end
+							j = j + 1
 						elseif spec.bool_short and spec.bool_short[ch] then
 							j = j + 1
 						else
@@ -1811,13 +1989,13 @@ return function(D)
 						return i, true
 					end
 					i = i + step
-				elseif pos_left > 0 then
+				elseif pos_left > 0 and (not spec.pos_skip_pred or spec.pos_skip_pred(tok)) then
 					pos_left = pos_left - 1
 					i = i + 1
 				else
 					break
 				end
-			elseif pos_left > 0 then
+			elseif pos_left > 0 and (not spec.pos_skip_pred or spec.pos_skip_pred(tok)) then
 				pos_left = pos_left - 1
 				i = i + 1
 			else
@@ -2183,8 +2361,13 @@ return function(D)
 	}) do
 		NEVER_RULE[w] = true
 	end
+	for k in pairs(WRAPPER_BINS) do
+		if k ~= "ip" then
+			NEVER_RULE[k] = true
+		end
+	end
 	local NEEDS_SUBCOMMAND = {}
-	for _, w in ipairs({ "git", "npm", "pnpm", "yarn", "cargo", "go", "make", "uv", "pip", "pip3", "gh", "brew" }) do
+	for _, w in ipairs({ "git", "npm", "pnpm", "yarn", "cargo", "go", "make", "uv", "pip", "pip3", "gh", "brew", "ip" }) do
 		NEEDS_SUBCOMMAND[w] = true
 	end
 	local SECRET_VALUE_FLAGS = {}
@@ -2451,6 +2634,8 @@ return function(D)
 						return i, k, false
 					end
 					i = next_i
+				elseif k == "sg" and is_ast_grep_invocation(argv, i + 1) then
+					return i, k, false
 				else
 					local next_i, uncertain = advance_wrapper_args(argv, i + 1, k, true)
 					i = next_i
@@ -2587,6 +2772,9 @@ return function(D)
 		end
 		local out = { argv[1] }
 		if argv[2] and not tostring(argv[2]):match("^%-") then
+			if key == "ip" and IP_NETNS_OBJS[tostring(argv[2])] then
+				return nil
+			end
 			out[2] = argv[2]
 		elseif NEEDS_SUBCOMMAND[key] then
 			return nil -- `git -c x status`: no safe prefix
