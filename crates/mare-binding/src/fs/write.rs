@@ -10,8 +10,6 @@ mod anchored;
 #[cfg(target_os = "linux")]
 pub(crate) use anchored::open_beneath_fd;
 #[cfg(unix)]
-pub(crate) use anchored::open_parent_dir_from_root;
-#[cfg(unix)]
 use anchored::open_parent_dir_from_root_typed;
 use anchored::write_anchored;
 #[cfg(windows)]
@@ -19,6 +17,8 @@ use anchored::write_anchored_windows;
 #[cfg(unix)]
 use anchored::write_dir_fd;
 pub(crate) use anchored::{anchored_mkdir_all, anchored_remove, anchored_rename};
+#[cfg(unix)]
+pub(crate) use anchored::{open_parent_dir_from_root, openat_nofollow};
 
 /// Writable roots of the calling tool's sandbox: a policy-checked write is
 /// re-anchored to the root it was checked against when it actually happens.
