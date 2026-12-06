@@ -4,7 +4,8 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local now, owner_of, status_text, elapsed = D.format.now, D.format.owner_of, D.format.status_text, D.format.elapsed
 	local notify = D.notify.notify
-	local session_identity = require("mare_lib").session_identity
+	local lib = require("mare_lib")
+	local session_identity = lib.session_identity
 
 	local JOBS_CARRY = "jobs.reload_carry"
 	local carried_jobs = type(mare.g) == "table" and mare.g[JOBS_CARRY] or nil
@@ -295,7 +296,7 @@ return function(D)
 			buffer_bytes = cfg.buffer_bytes,
 		})
 		if not ok then
-			return nil, tostring(handle)
+			return nil, lib.clean_error(handle)
 		end
 		return service.track(self, caller, {
 			kind = spec.kind or "bash",
@@ -497,13 +498,13 @@ return function(D)
 		if has_data then
 			local ok, err = pcall(j.handle.write, j.handle, data, want_eof and { close_stdin = true } or nil)
 			if not ok then
-				return false, tostring(err)
+				return false, lib.clean_error(err)
 			end
 		end
 		if want_eof then
 			local ok, err = pcall(j.handle.close_stdin, j.handle)
 			if not ok then
-				return false, tostring(err)
+				return false, lib.clean_error(err)
 			end
 		end
 		return true

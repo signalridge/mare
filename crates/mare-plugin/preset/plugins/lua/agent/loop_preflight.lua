@@ -324,7 +324,7 @@ return function(D)
 		if not S.run_error and S.compiled_output_schema then
 			local ok_out, parsed = pcall(S.compiled_output_schema.validate_text, S.compiled_output_schema, S.final_text)
 			if not ok_out then
-				S.run_error = "output schema validation failed: " .. tostring(parsed)
+				S.run_error = "output schema validation failed: " .. require("mare_lib").clean_error(parsed)
 				S.error_kind = "invalid_output"
 			else
 				S.structured = parsed

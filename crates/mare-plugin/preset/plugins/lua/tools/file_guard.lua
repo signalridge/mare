@@ -109,6 +109,23 @@ return function(D)
 	-- instead of hashing the file again; weak keys, so it lives as long as the version
 	local hashed = setmetatable({}, { __mode = "k" })
 
+	local function non_regular_target_error(path, tool)
+		local st = mare.fs.stat(path)
+		if not st then
+			return nil
+		end
+		if st.kind == "dir" then
+			return ("%s %s: target is a directory (directories cannot be overwritten as files)"):format(
+				tool,
+				short_path(path)
+			)
+		end
+		if st.kind ~= "file" then
+			return ("%s %s: target is not a regular file"):format(tool, short_path(path))
+		end
+		return nil
+	end
+
 	--- guard(path, verb, tool) -> current {version, data} | nil, error message. verb =
 	--- "edit" (must exist and be observed) | "write" (create, or overwrite an observed file)
 	local function guard(path, verb, tool)
@@ -117,6 +134,11 @@ return function(D)
 		local cur, data, rerr, rkind = version_of(path, nil, verb == "edit" and cfg.edit_max_bytes or nil)
 		if cur then
 			hashed[cur] = data
+		elseif rkind == nil then
+			local kind_err = non_regular_target_error(path, tool)
+			if kind_err then
+				return nil, kind_err
+			end
 		end
 		if rkind == "too_large" then
 			return nil,
@@ -209,12 +231,18 @@ return function(D)
 			{ atomic = not linked, create_new = cur.version == nil, mode = opts and opts.mode or nil }
 		)
 		if not ok then
-			if not cur.version and (kind == "already_exists" or mare.fs.exists(path)) then
-				return nil,
-					("%s %s: the file was created by someone else meanwhile — read it first"):format(
-						tool,
-						short_path(path)
-					)
+			if not cur.version then
+				local kind_err = non_regular_target_error(path, tool)
+				if kind_err then
+					return nil, kind_err
+				end
+				if kind == "already_exists" or mare.fs.exists(path) then
+					return nil,
+						("%s %s: the file was created by someone else meanwhile — read it first"):format(
+							tool,
+							short_path(path)
+						)
+				end
 			end
 			return nil, ("%s %s: %s"):format(tool, short_path(path), tostring(err))
 		end

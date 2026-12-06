@@ -169,11 +169,17 @@ return {
 			on_invalid = "fail",
 			desc = "Credential path reminders.",
 			fields = {
-				enabled = { type = "boolean", default = true, on_invalid = "fail" },
+				enabled = {
+					type = "boolean",
+					default = true,
+					on_invalid = "fail",
+					desc = "Warn when tool arguments reference credential-looking paths (best-effort static heuristic; use `deny_read` for OS-level enforcement).",
+				},
 				disable = {
 					type = "list",
 					default = {},
 					on_invalid = "fail",
+					desc = "Built-in credential path categories to skip (e.g. `env`, `ssh_private_keys`, `ssh_dir`).",
 					items = {
 						type = "enum",
 						on_invalid = "fail",
@@ -203,6 +209,7 @@ return {
 					type = "list",
 					default = {},
 					on_invalid = "fail",
+					desc = "Extra path globs that trigger credential path reminders.",
 					items = { type = "string", on_invalid = "fail" },
 				},
 			},

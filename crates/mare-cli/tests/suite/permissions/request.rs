@@ -1150,3 +1150,89 @@ async fn command_tool_additional_permissions_survives_policy_binding_through_too
     })
     .await
 }
+
+#[tokio::test]
+async fn sandbox_denied_write_tool_hints_request_permissions_instead_of_sandbox_permissions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let outside_dir = dunce::canonicalize(outside.path()).unwrap();
+        let target = outside_dir.join("m1-write-hint.txt");
+        let target_str = target.to_string_lossy().to_string();
+
+        // Simulate `write` failing with sandbox write evidence under `auto` mode, then retry using
+        // `request_permissions` (as hinted) and succeed without passing invalid `sandbox_permissions`.
+        let script = json!([
+            { "tool_calls": [{ "id": "req-822-1", "name": "request_permissions", "arguments": {
+                "additional_permissions": { "write": [outside_dir] },
+                "justification": "allow write to outside directory",
+                "scope": "turn"
+            } }] },
+            { "tool_calls": [{ "id": "write-822-2", "name": "write", "arguments": { "path": target, "content": "ok-822" } }] },
+            { "text": "done" }
+        ]);
+        let h = env
+            .host()
+            .no_session()
+            .faux(script)
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "TARGET_822", target_str);
+        let hint_content: String = eval(
+            &h,
+            r#"
+            local bus = C.cordis:get("bus")
+            local wf = bus:waterfall("tool/after", {
+                call = { id = "w-hint", name = "write", arguments = { path = TARGET_822, content = "x" } },
+                operation = {},
+                result = {
+                    content = "Permission denied",
+                    is_error = true,
+                    sandbox_denials = { { path = TARGET_822, sandbox_denied = "write" } },
+                },
+            })
+            return tostring(wf and wf.result and wf.result.content or "")
+            "#,
+        )
+        .await;
+        assert!(hint_content.contains("request_permissions"), "expected request_permissions hint: {hint_content}");
+        assert!(hint_content.contains("additional_permissions"), "expected additional_permissions payload: {hint_content}");
+        assert!(
+            !hint_content.contains("sandbox_permissions ="),
+            "file tool without sandbox_permissions must never receive sandbox_permissions retry hint: {hint_content}"
+        );
+        let bash_hint: String = eval(
+            &h,
+            r#"
+            local bus = C.cordis:get("bus")
+            local wf = bus:waterfall("tool/after", {
+                call = { id = "b-hint", name = "bash", arguments = { command = "touch " .. TARGET_822 } },
+                operation = {},
+                result = {
+                    content = "Operation not permitted",
+                    is_error = true,
+                    sandbox_denials = { { path = TARGET_822, sandbox_denied = "write" } },
+                },
+            })
+            return tostring(wf and wf.result and wf.result.content or "")
+            "#,
+        )
+        .await;
+        assert!(bash_hint.contains("sandbox_permissions ="), "command tool must keep inline sandbox_permissions hint: {bash_hint}");
+        exec(
+            &h,
+            r#"
+            C.cordis:get("policy"):voter("tool/approval", function()
+                return { decision = "allow", source = "user" }
+            end)
+            "#,
+        )
+        .await;
+        h.prompt("write after request_permissions", json!({})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "ok-822");
+        h.shutdown().await;
+    })
+    .await
+}

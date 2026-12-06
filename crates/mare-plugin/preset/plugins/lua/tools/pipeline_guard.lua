@@ -237,8 +237,8 @@ return function(D, projection)
 				)
 				if not rw_ok then
 					if type(rw_args) == "table" and rw_args.code == "policy.rewrite_refused" then
-						local reason = rw_args.message or tostring(rw_args)
-						return { content = "Tool call blocked: " .. tostring(reason), is_error = true, refused = true }
+						local reason = mare_lib.clean_error(rw_args.message or rw_args)
+						return { content = "Tool call blocked: " .. reason, is_error = true, refused = true }
 					end
 					error({ [PROPAGATE] = true, err = rw_args }, 0)
 				end

@@ -10,8 +10,14 @@ pub const KEEP: usize = 5;
 
 pub type Writer = file_rotate::FileRotate<file_rotate::suffix::AppendCount>;
 
-pub fn writer(dir: &Path, max_bytes: usize, keep: usize) -> Writer {
-    let _ = crate::private::create_dir_all(dir);
+pub fn try_writer(dir: &Path, max_bytes: usize, keep: usize) -> std::io::Result<Writer> {
+    if max_bytes == 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "log max_bytes must be > 0"));
+    }
+    crate::private::create_dir_all(dir)?;
+    if !std::fs::metadata(dir)?.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "log path is not a directory"));
+    }
     let mut open = std::fs::OpenOptions::new();
     open.read(true).create(true).append(true);
     #[cfg(unix)]
@@ -19,42 +25,68 @@ pub fn writer(dir: &Path, max_bytes: usize, keep: usize) -> Writer {
         use std::os::unix::fs::OpenOptionsExt;
         open.mode(0o600);
     }
-    file_rotate::FileRotate::new(
+    // Verify the log file itself can be opened/created before handing off to `FileRotate`, which
+    // panics inside `create_dir_all(...).expect(...)` on unwritable dirs or on rotation when no
+    // file handle could be opened.
+    drop(crate::private::open(&mut open, &dir.join("mare.log"))?);
+    Ok(file_rotate::FileRotate::new(
         dir.join("mare.log"),
         file_rotate::suffix::AppendCount::new(keep),
         file_rotate::ContentLimit::BytesSurpassed(max_bytes),
         file_rotate::compression::Compression::None,
         Some(open),
-    )
+    ))
+}
+
+pub fn writer(dir: &Path, max_bytes: usize, keep: usize) -> Writer {
+    try_writer(dir, max_bytes, keep).expect("open log writer")
+}
+
+enum LazyState {
+    Unopened,
+    Open(Writer),
+    Disabled(std::io::ErrorKind),
 }
 
 /// A log writer that creates the directory and opens the rotating file on the first write, not
-/// at startup (the open scans the directory for rotated files — off the startup path).
+/// at startup (the open scans the directory for rotated files — off the startup path). If the log
+/// directory or file cannot be created/opened, it records the failure and returns an I/O error
+/// instead of panicking.
 pub struct Lazy {
     dir: std::path::PathBuf,
     max_bytes: usize,
     keep: usize,
-    inner: Option<Writer>,
+    state: LazyState,
 }
 
 impl Lazy {
     pub fn new(dir: &Path, max_bytes: usize, keep: usize) -> Self {
-        Self { dir: dir.to_path_buf(), max_bytes, keep, inner: None }
-    }
-    fn get(&mut self) -> &mut Writer {
-        let (dir, max, keep) = (&self.dir, self.max_bytes, self.keep);
-        self.inner.get_or_insert_with(|| writer(dir, max, keep))
+        Self { dir: dir.to_path_buf(), max_bytes, keep, state: LazyState::Unopened }
     }
 }
 
 impl std::io::Write for Lazy {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.get().write(buf)
+        match &mut self.state {
+            LazyState::Open(w) => w.write(buf),
+            LazyState::Disabled(kind) => Err(std::io::Error::new(*kind, "log writer disabled")),
+            LazyState::Unopened => match try_writer(&self.dir, self.max_bytes, self.keep) {
+                Ok(mut w) => {
+                    let res = w.write(buf);
+                    self.state = LazyState::Open(w);
+                    res
+                }
+                Err(e) => {
+                    self.state = LazyState::Disabled(e.kind());
+                    Err(e)
+                }
+            },
+        }
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        match self.inner.as_mut() {
-            Some(w) => w.flush(),
-            None => Ok(()),
+        match &mut self.state {
+            LazyState::Open(w) => w.flush(),
+            LazyState::Unopened | LazyState::Disabled(_) => Ok(()),
         }
     }
 }
@@ -116,5 +148,42 @@ mod tests {
             .unwrap();
         let out = String::from_utf8(w.0).unwrap();
         assert!(!out.contains("abcdefghijklmnopqrstuvwxyz0123") && !out.contains("sk-ABCDEFGH"), "{out}");
+    }
+
+    #[test]
+    fn lazy_writer_returns_error_instead_of_panicking_when_log_dir_cannot_be_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("state_as_file");
+        std::fs::write(&blocker, b"not a dir").unwrap();
+        let blocked_log_dir = blocker.join("log");
+        assert!(super::try_writer(&blocked_log_dir, 1024, 1).is_err());
+
+        let mut lazy = super::Lazy::new(&blocked_log_dir, 1024, 1);
+        assert!(lazy.write_all(b"hello\n").is_err());
+        assert!(lazy.write_all(b"still disabled without panic\n").is_err());
+        assert!(lazy.flush().is_ok());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Read-only parent state dir (`chmod 500`) prevents creating `<state>/log` for non-root users.
+            if unsafe { libc::geteuid() } != 0 {
+                let state = tmp.path().join("ro_state");
+                std::fs::create_dir_all(&state).unwrap();
+                std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500)).unwrap();
+                struct Restore(std::path::PathBuf);
+                impl Drop for Restore {
+                    fn drop(&mut self) {
+                        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+                    }
+                }
+                let _restore = Restore(state.clone());
+                let log_dir = state.join("log");
+                assert!(super::try_writer(&log_dir, 1024, 1).is_err());
+                let mut ro_lazy = super::Lazy::new(&log_dir, 1024, 1);
+                assert!(ro_lazy.write_all(b"first line\n").is_err());
+                assert!(ro_lazy.write_all(b"second line\n").is_err());
+            }
+        }
     }
 }

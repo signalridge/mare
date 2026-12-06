@@ -71,7 +71,7 @@ return function(D)
 					content = out,
 					is_error = r.code ~= 0 and r.code ~= 1,
 					max_line_chars = cfg.max_line_chars,
-					details = { output = out },
+					details = { output = D.bash_output.bound_output(out) },
 				}
 			end,
 			render = function(_, res, expanded)

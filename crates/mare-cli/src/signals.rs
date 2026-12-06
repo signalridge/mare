@@ -15,8 +15,13 @@ static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 static NATIVE_SIGNALS: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static FORCE_REQUESTED: AtomicBool = AtomicBool::new(false);
+static FORCE_EXITING: AtomicBool = AtomicBool::new(false);
 static SIGNAL_EPOCH: AtomicUsize = AtomicUsize::new(0);
 static SHUTDOWN_STAGE: AtomicU8 = AtomicU8::new(0);
+
+pub(crate) fn is_force_exiting() -> bool {
+    FORCE_EXITING.load(Ordering::SeqCst)
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +60,7 @@ fn reset_shutdown_state() {
     EXIT_CODE.store(0, Ordering::SeqCst);
     NATIVE_SIGNALS.store(0, Ordering::SeqCst);
     FORCE_REQUESTED.store(false, Ordering::SeqCst);
+    FORCE_EXITING.store(false, Ordering::SeqCst);
     SIGNAL_EPOCH.store(0, Ordering::SeqCst);
     SHUTDOWN_STAGE.store(ShutdownStage::Running as u8, Ordering::SeqCst);
 }
@@ -208,9 +214,14 @@ pub fn finish_process(code: i32) -> ! {
 /// flushing stdio or waiting for Tokio. Never called in a native signal callback.
 pub fn force_exit_now(code: i32) -> ! {
     const FORCE_TERM_CLEANUP_TIMEOUT: Duration = Duration::from_millis(100);
+    FORCE_EXITING.store(true, Ordering::SeqCst);
     let stage = SHUTDOWN_STAGE.load(Ordering::SeqCst);
     let skipped = skipped_steps_from(stage);
-    tracing::warn!(code, stage, skipped = ?skipped, "forced exit: skipping remaining shutdown steps");
+    // Never invoke tracing when the logging writer mutex is held (e.g., by a panicking or
+    // blocked thread); `LogWriter` also falls back to `try_lock` once `FORCE_EXITING` is set.
+    if !crate::diagnostics::in_log_write() && !crate::diagnostics::is_log_writer_held() {
+        tracing::warn!(code, stage, skipped = ?skipped, "forced exit: skipping remaining shutdown steps");
+    }
     mare_binding::trees::force_cleanup();
     #[cfg(unix)]
     crate::askpass::force_cleanup();
@@ -526,5 +537,71 @@ mod shutdown_tests {
                 .expect_err("ENOSPC must fail");
             assert!(!is_broken_pipe_err(&enospc), "raw ENOSPC must not be misclassified as BrokenPipe: {enospc:#}");
         }
+    }
+
+    #[test]
+    fn force_exit_now_does_not_deadlock_when_log_writer_mutex_is_held() {
+        const CHILD: &str = "MARE_FORCE_EXIT_LOG_HELD_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            use tracing_subscriber::fmt::MakeWriter;
+            struct Sink;
+            impl std::io::Write for Sink {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let writer = crate::diagnostics::LogWriter::new(Sink);
+            let writer_bg = writer.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .with_ansi(false)
+                .with_writer(writer)
+                .finish();
+            let _dispatch = tracing::subscriber::set_default(subscriber);
+            // Hold the same LogWriter guard in another thread (simulating a blocked/panicking writer)
+            // while calling force_exit_now on the current thread.
+            let locked = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let locked_bg = locked.clone();
+            std::thread::spawn(move || {
+                let _guard = writer_bg.make_writer();
+                *locked_bg.0.lock().unwrap() = true;
+                locked_bg.1.notify_one();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            });
+            let mut held = locked.0.lock().unwrap();
+            while !*held {
+                held = locked.1.wait(held).unwrap();
+            }
+            drop(held);
+            force_exit_now(143);
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "signals::shutdown_tests::force_exit_now_does_not_deadlock_when_log_writer_mutex_is_held",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("force_exit_now deadlocked while log writer lock was held");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(143));
     }
 }

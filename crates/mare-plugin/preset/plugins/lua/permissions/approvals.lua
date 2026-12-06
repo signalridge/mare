@@ -434,33 +434,80 @@ return function(D)
 		if not text then
 			return res
 		end
+		local function nearest_existing_dir(path)
+			local s = tostring(path)
+			local dir = s:match("^(.-)[/\\][^/\\]*$") or s
+			if dir == "" and s:match("^[/\\]") then
+				dir = "/"
+			end
+			while dir and dir ~= "" do
+				local st = mare.fs.stat(dir)
+				if st and st.kind == "dir" then
+					return dir
+				end
+				local parent = dir:match("^(.+)[/\\][^/\\]+$")
+				if not parent or parent == dir then
+					break
+				end
+				dir = parent
+			end
+			return s:match("^(.-)[/\\][^/\\]*$") or s
+		end
+		local function supports_inline_sandbox(c)
+			local tools = D.svc and D.svc.tools
+			local def = tools and c and c.name and tools:get(c.name)
+			local props = type(def) == "table" and type(def.parameters) == "table" and def.parameters.properties
+			return type(props) == "table" and props.sandbox_permissions ~= nil and props.justification ~= nil
+		end
 		local hint
 		if type(evidence) == "table" and #evidence > 0 then
 			local d = evidence[1]
-			local scope
-			if d.path and d.sandbox_denied == "read" then
-				hint = ("[sandbox: read of %s denied under %s mode. Request extra read access with request_permissions, additional_permissions = %s, and a justification. This does not override deny_read. The call may have partly run — check the actual state first.]"):format(
-					d.path,
-					LEVEL[P.preset] or "custom",
-					mare.json.encode({ read = { d.path } })
-				)
-			elseif d.host or d.sandbox_denied == "network" then
-				scope = d.host and ("network:" .. d.host) or "network"
-			elseif d.path then
-				-- the parent directory, `/` or `\` separated (Windows paths)
-				local dir = tostring(d.path):match("^(.*)[/\\][^/\\]*$") or d.path
-				scope = "write:" .. dir
-			end
-			-- what was refused, by name: "write to /etc/x", "network access to example.com"
+			local preset_name = LEVEL[P.preset] or "custom"
 			local what = d.host and ("network access to " .. d.host)
 				or d.path and (d.sandbox_denied == "read" and "read of " or "write to ") .. d.path
 				or "access"
-			if scope then
-				hint = ("[sandbox: %s denied under %s mode. To run it with more access, call the tool again with sandbox_permissions = %q and a justification. It may have partly run — check the actual state first.]"):format(
-					what,
-					LEVEL[P.preset] or "custom",
-					scope
+			if d.path and d.sandbox_denied == "read" then
+				hint = ("[sandbox: read of %s denied under %s mode. Request extra read access with request_permissions, additional_permissions = %s, and a justification. This does not override deny_read. The call may have partly run — check the actual state first.]"):format(
+					d.path,
+					preset_name,
+					mare.json.encode({ read = { d.path } })
 				)
+			else
+				local scope
+				local req_kind, req_payload
+				if d.host or d.sandbox_denied == "network" then
+					scope = d.host and ("network:" .. d.host) or "network"
+					req_kind = "network"
+					req_payload = { network = d.host and { d.host } or true }
+				elseif d.path then
+					local dir = tostring(d.path):match("^(.*)[/\\][^/\\]*$") or d.path
+					scope = "write:" .. dir
+					req_kind = "write"
+					req_payload = { write = { nearest_existing_dir(d.path) } }
+				end
+				if scope then
+					if supports_inline_sandbox(call) then
+						hint = ("[sandbox: %s denied under %s mode. To run it with more access, call the tool again with sandbox_permissions = %q and a justification. It may have partly run — check the actual state first.]"):format(
+							what,
+							preset_name,
+							scope
+						)
+					elseif D.svc and D.svc.tools and D.svc.tools:get("request_permissions") ~= nil then
+						hint = ("[sandbox: %s denied under %s mode. Request extra %s access with request_permissions, additional_permissions = %s, and a justification, then retry %s. The call may have partly run — check the actual state first.]"):format(
+							what,
+							preset_name,
+							req_kind,
+							mare.json.encode(req_payload),
+							tostring(call and call.name or "the tool")
+						)
+					else
+						hint = ("[sandbox: %s denied under %s mode. %s does not accept sandbox_permissions and extra access cannot be requested inline. The call may have partly run — check the actual state first.]"):format(
+							what,
+							preset_name,
+							tostring(call and call.name or "This tool")
+						)
+					end
+				end
 			end
 		elseif
 			res.is_error

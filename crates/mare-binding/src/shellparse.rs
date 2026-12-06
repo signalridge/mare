@@ -387,7 +387,7 @@ fn is_shell_binary(name: &str) -> bool {
 
 fn is_wrapped_shell(argv: &[String]) -> bool {
     let inner = crate::danger::unwrap_argv(argv);
-    !inner.is_empty() && inner.len() < argv.len() && is_shell_binary(&shell_name(&inner[0]))
+    !inner.is_empty() && inner != argv && is_shell_binary(&shell_name(&inner[0]))
 }
 
 fn shell_name(argv0: &str) -> String {
@@ -508,9 +508,7 @@ fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sin
         if matches!(name.as_str(), "eval" | "exec" | "source" | ".") {
             return Parsed::no_with(format!("`{name}` runs arbitrary code"), segments);
         }
-        if crate::danger::env_has_split_string(&s.argv)
-            || crate::danger::env_has_split_string(&crate::danger::unwrap_argv(&s.argv))
-        {
+        if crate::danger::env_has_split_string(&s.argv) {
             return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
     }
@@ -979,7 +977,7 @@ fn extract_pwsh_command(argv: &[String]) -> Option<&str> {
     }
     let mut i = 1;
     while i + 1 < argv.len() {
-        let lower = argv[i].to_ascii_lowercase();
+        let lower = crate::danger::normalize_ps_prefix(&argv[i]).to_ascii_lowercase();
         if is_ps_command_flag(&lower) {
             let script = &argv[i + 1];
             return (i + 2 == argv.len() && script != "-").then_some(script.as_str());
@@ -1001,9 +999,7 @@ fn finalize_powershell_segments(segments: Vec<Segment>, depth: u8) -> Parsed {
         if matches!(name.as_str(), "invoke-expression" | "iex" | "invoke-command" | "icm" | "start-process" | ".") {
             return Parsed::no(format!("`{name}` runs arbitrary code"));
         }
-        if crate::danger::env_has_split_string(&s.argv)
-            || crate::danger::env_has_split_string(&crate::danger::unwrap_argv(&s.argv))
-        {
+        if crate::danger::env_has_split_string(&s.argv) {
             return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
     }
@@ -1431,5 +1427,33 @@ mod tests {
             "PowerShell multiline block comment must be skipped: {pwsh_block:?}"
         );
         assert!(pwsh_block.iter().any(|p| p == "notes.txt"), "command after block comment missing: {pwsh_block:?}");
+    }
+
+    #[test]
+    fn expanded_wrappers_env_s_chain_and_powershell_unicode_dashes() {
+        for cmd in [
+            "script -c 'rm -rf /tmp/x' /dev/null",
+            "su -c 'rm -rf /tmp/x' root",
+            "flock -nx /tmp/lk sh -c 'rm -rf /tmp/x'",
+            "setsid -- sh -c 'rm -rf /tmp/x'",
+            "sudo -iu root sh -c 'rm -rf /tmp/x'",
+        ] {
+            let p = bash(cmd);
+            assert!(!p.analyzable && p.reason.as_deref() == Some("shell behind a command wrapper"), "{cmd}: {p:?}");
+        }
+        let wrapped_env_s = bash("sudo env -S 'echo hi'");
+        assert!(
+            !wrapped_env_s.analyzable
+                && wrapped_env_s.reason.as_deref() == Some("`env -S` splits arguments at run time"),
+            "{wrapped_env_s:?}"
+        );
+
+        let ps_unicode = parse("pwsh –NoProfile —Command 'git log -1'", Shell::PowerShell, Budget::default());
+        assert!(ps_unicode.analyzable, "{ps_unicode:?}");
+        assert_eq!(argvs(&ps_unicode), vec![vec!["git", "log", "-1"]]);
+
+        let ps_nested = parse("pwsh –c 'pwsh —Command \"git status\"'", Shell::PowerShell, Budget::default());
+        assert!(!ps_nested.analyzable, "nested pwsh must not stay analyzable: {ps_nested:?}");
+        assert_eq!(ps_nested.reason.as_deref(), Some("nested shell"));
     }
 }

@@ -106,4 +106,17 @@ describe("mare_lib", function()
 			expect.eq(lib.clean_error("src/main.rs:42: expected `;`"), "src/main.rs:42: expected `;`")
 		end)
 	end)
+
+	describe("validate_positive_int", function()
+		it("accepts nil and positive integers while rejecting zero, negatives, floats, and NaN", function()
+			expect.eq(lib.validate_positive_int("read", "offset", nil), nil)
+			expect.eq(lib.validate_positive_int("read", "offset", 1), nil)
+			expect.eq(lib.validate_positive_int("ls", "limit", 50), nil)
+			for _, bad in ipairs({ 0, -1, 1.5, "10", math.huge, 0 / 0 }) do
+				local res = lib.validate_positive_int("ls", "limit", bad)
+				expect.truthy(type(res) == "table" and res.is_error == true)
+				expect.match(tostring(res.content), "positive integer")
+			end
+		end)
+	end)
 end)

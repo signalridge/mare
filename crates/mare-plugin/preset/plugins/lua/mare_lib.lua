@@ -3125,4 +3125,15 @@ function M.retain_with_notice(text, max_bytes, max_lines, suffix)
 	return mare.text.cut(notice, max_bytes)
 end
 
+--- Validate an optional integer argument (>= 1); returns an error tool result table or nil.
+function M.validate_positive_int(tool, field, val)
+	if val == nil then
+		return nil
+	end
+	if type(val) ~= "number" or val < 1 or val ~= val or val == math.huge or math.floor(val) ~= val then
+		return { content = ("%s: %s must be a positive integer (>= 1)"):format(tool, field), is_error = true }
+	end
+	return nil
+end
+
 return M

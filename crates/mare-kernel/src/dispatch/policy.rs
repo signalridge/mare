@@ -762,7 +762,11 @@ impl Kernel {
                 }
                 Err(e) => {
                     self.report(point, &rewriter.owner, &e);
-                    return Ok(Err(format!("rewrite by {} failed: {e}", rewriter.owner)));
+                    return Ok(Err(format!(
+                        "rewrite by {} failed: {}",
+                        rewriter.owner,
+                        mare_shared::errors::internal_message(&e.to_string())
+                    )));
                 }
             }
         }

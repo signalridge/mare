@@ -484,61 +484,290 @@ return function(D)
 	end
 	local BASH_BINS = { bash = true, sh = true, zsh = true, dash = true, ksh = true, ash = true }
 	local PS_BINS = { pwsh = true, powershell = true, cmd = true }
-	local WRAPPER_VAL_OPTS = {
+	local WRAPPER_SPECS = {
 		sudo = {
-			["-u"] = 1,
-			["-g"] = 1,
-			["-U"] = 1,
-			["-C"] = 1,
-			["-D"] = 1,
-			["-h"] = 1,
-			["-p"] = 1,
-			["-r"] = 1,
-			["-t"] = 1,
-			["-T"] = 1,
-			["--user"] = 1,
-			["--group"] = 1,
+			val_short = { u = 1, g = 1, U = 1, C = 1, D = 1, h = 1, p = 1, r = 1, t = 1, T = 1, R = 1, c = 1 },
+			val_long = {
+				user = 1,
+				group = 1,
+				["other-user"] = 1,
+				["close-from"] = 1,
+				chdir = 1,
+				host = 1,
+				prompt = 1,
+				role = 1,
+				type = 1,
+				["command-timeout"] = 1,
+				chroot = 1,
+				["login-class"] = 1,
+			},
+			bool_short = { A = 1, b = 1, E = 1, H = 1, i = 1, k = 1, K = 1, l = 1, n = 1, P = 1, S = 1, s = 1, V = 1, v = 1 },
+			bool_long = {
+				login = 1,
+				shell = 1,
+				["non-interactive"] = 1,
+				["preserve-env"] = 1,
+				["set-home"] = 1,
+				background = 1,
+				["reset-timestamp"] = 1,
+				validate = 1,
+			},
+			env_assign = true,
 		},
-		doas = { ["-u"] = 1, ["-C"] = 1 },
-		env = { ["-u"] = 1, ["--unset"] = 1, ["-C"] = 1, ["--chdir"] = 1 },
-		nice = { ["-n"] = 1, ["--adjustment"] = 1 },
-		timeout = { ["-s"] = 1, ["--signal"] = 1, ["-k"] = 1, ["--kill-after"] = 1 },
+		doas = { val_short = { u = 1, C = 1 }, bool_short = { L = 1, n = 1, s = 1 }, env_assign = true },
+		su = {
+			val_short = { c = 1, g = 1, G = 1, s = 1, u = 1, w = 1 },
+			val_long = {
+				command = 1,
+				group = 1,
+				["supp-group"] = 1,
+				shell = 1,
+				["whitelist-environment"] = 1,
+				["session-command"] = 1,
+			},
+			bool_short = { l = 1, m = 1, p = 1, P = 1 },
+			bool_long = { login = 1, ["preserve-environment"] = 1, pty = 1, fast = 1 },
+			abort_short = { c = 1 },
+			abort_long = { command = 1, ["session-command"] = 1 },
+			abort_strict = true,
+		},
+		env = {
+			val_short = { u = 1, C = 1, P = 1, a = 1 },
+			val_long = { unset = 1, chdir = 1, argv0 = 1 },
+			bool_short = { i = 1, ["0"] = 1, v = 1 },
+			bool_long = { ["ignore-environment"] = 1, null = 1, debug = 1 },
+			env_assign = true,
+		},
+		nice = { val_short = { n = 1 }, val_long = { adjustment = 1 } },
+		timeout = {
+			val_short = { k = 1, s = 1 },
+			val_long = { signal = 1, ["kill-after"] = 1 },
+			bool_short = { v = 1 },
+			bool_long = { ["preserve-status"] = 1, foreground = 1, verbose = 1 },
+			pos_skip = 1,
+		},
+		chroot = { pos_skip = 1 },
+		flock = {
+			val_short = { c = 1, E = 1, w = 1 },
+			val_long = { command = 1, ["conflict-exit-code"] = 1, timeout = 1, wait = 1 },
+			bool_short = { n = 1, s = 1, x = 1, e = 1, u = 1, o = 1 },
+			bool_long = { nonblock = 1, shared = 1, exclusive = 1, unlock = 1, close = 1 },
+			abort_short = { c = 1 },
+			abort_long = { command = 1 },
+			pos_skip = 1,
+		},
 		xargs = {
-			["-I"] = 1,
-			["-L"] = 1,
-			["-n"] = 1,
-			["-P"] = 1,
-			["-s"] = 1,
-			["-d"] = 1,
-			["-E"] = 1,
-			["-a"] = 1,
-			["--delimiter"] = 1,
-			["--max-args"] = 1,
+			val_short = { I = 1, L = 1, n = 1, P = 1, s = 1, d = 1, E = 1, a = 1, i = 1, l = 1, R = 1, S = 1 },
+			val_long = {
+				delimiter = 1,
+				["max-args"] = 1,
+				["max-procs"] = 1,
+				["max-lines"] = 1,
+				["max-chars"] = 1,
+				["arg-file"] = 1,
+				replace = 1,
+				eof = 1,
+			},
+			bool_short = { ["0"] = 1, r = 1, t = 1, x = 1, p = 1 },
+			bool_long = { null = 1, ["no-run-if-empty"] = 1, verbose = 1, exit = 1, interactive = 1 },
 		},
-		exec = { ["-a"] = 1 },
-		stdbuf = { ["-i"] = 1, ["-o"] = 1, ["-e"] = 1 },
+		exec = { val_short = { a = 1 }, bool_short = { c = 1, l = 1 } },
+		stdbuf = {
+			val_short = { i = 1, o = 1, e = 1 },
+			val_long = { input = 1, output = 1, error = 1 },
+		},
+		ionice = {
+			val_short = { c = 1, n = 1, p = 1, P = 1, u = 1 },
+			val_long = { class = 1, classdata = 1, pid = 1, pgid = 1, uid = 1 },
+			bool_short = { t = 1 },
+			bool_long = { ignore = 1 },
+		},
+		taskset = {
+			val_short = { c = 1, p = 1 },
+			val_long = { ["cpu-list"] = 1, pid = 1 },
+			bool_short = { a = 1 },
+			bool_long = { ["all-tasks"] = 1, raw = 1 },
+			pos_skip_unless = { c = 1, p = 1, ["cpu-list"] = 1, pid = 1 },
+		},
+		chrt = {
+			val_short = { p = 1 },
+			val_long = { pid = 1 },
+			bool_short = { a = 1, b = 1, f = 1, i = 1, m = 1, o = 1, r = 1, R = 1, v = 1 },
+			pos_skip_unless = { p = 1, pid = 1 },
+		},
+		setsid = { bool_short = { c = 1, f = 1, w = 1 }, bool_long = { ctty = 1, fork = 1, wait = 1 } },
+		watch = {
+			val_short = { n = 1, d = 1, c = 1 },
+			val_long = { interval = 1, differences = 1 },
+			bool_short = { b = 1, e = 1, g = 1, p = 1, t = 1, x = 1 },
+		},
+		unshare = {
+			val_short = { U = 1, G = 1, S = 1, R = 1, w = 1 },
+			val_long = {
+				user = 1,
+				["map-user"] = 1,
+				["map-group"] = 1,
+				setuid = 1,
+				setgid = 1,
+				propagation = 1,
+				root = 1,
+				wd = 1,
+			},
+			bool_short = { m = 1, u = 1, i = 1, n = 1, p = 1, U = 1, C = 1, T = 1, f = 1, r = 1, k = 1 },
+		},
+		["systemd-run"] = {
+			val_short = { p = 1, u = 1, E = 1 },
+			val_long = {
+				unit = 1,
+				description = 1,
+				slice = 1,
+				["service-type"] = 1,
+				property = 1,
+				setenv = 1,
+				["working-directory"] = 1,
+				uid = 1,
+				gid = 1,
+				machine = 1,
+				host = 1,
+			},
+			bool_short = { r = 1, G = 1, S = 1, q = 1, t = 1, P = 1 },
+			bool_long = {
+				user = 1,
+				system = 1,
+				wait = 1,
+				["remain-after-exit"] = 1,
+				scope = 1,
+				quiet = 1,
+				collect = 1,
+				pipe = 1,
+				pty = 1,
+				shell = 1,
+				["send-sighup"] = 1,
+			},
+		},
+		parallel = {
+			val_short = { j = 1, P = 1, S = 1 },
+			val_long = { jobs = 1, ["max-procs"] = 1, timeout = 1, block = 1 },
+			stop_tokens = { [":::"] = 1, ["::::"] = 1 },
+		},
+		script = {
+			val_short = { c = 1, T = 1, t = 1 },
+			val_long = { command = 1, timing = 1 },
+			bool_short = { a = 1, e = 1, f = 1, q = 1 },
+			abort_short = { c = 1 },
+			abort_long = { command = 1 },
+			pos_skip = 1,
+		},
+		command = { bool_short = { p = 1, v = 1, V = 1 } },
+		time = { bool_short = { p = 1, v = 1 }, bool_long = { portability = 1, verbose = 1 } },
+		nohup = {},
+		chronic = {},
+		busybox = {},
+		strace = { val_short = { e = 1, o = 1, p = 1, s = 1, u = 1 } },
+		ltrace = { val_short = { e = 1, o = 1, p = 1, s = 1, u = 1 } },
+		nsenter = { val_short = { t = 1, S = 1, G = 1, r = 1, w = 1 } },
+		rlwrap = {},
 	}
-	local WRAPPER_BINS = {
-		sudo = true,
-		doas = true,
-		env = true,
-		command = true,
-		exec = true,
-		nohup = true,
-		nice = true,
-		timeout = true,
-		xargs = true,
-		time = true,
-		stdbuf = true,
-		chronic = true,
-		busybox = true,
-	}
+	local WRAPPER_BINS = {}
+	for k in pairs(WRAPPER_SPECS) do
+		WRAPPER_BINS[k] = true
+	end
 	local function env_long_flag_matches(flag, full)
 		return flag:sub(1, 2) == "--" and #flag >= 3 and full:sub(1, #flag) == flag
 	end
+	local function is_env_split_token(tok)
+		local long_flag = tok:match("^(%-%-[^=]+)")
+		return tok == "-S"
+			or tok:match("^%-S.")
+			or (long_flag and env_long_flag_matches(long_flag, "--split-string"))
+	end
+	local function advance_wrapper_args(argv, start_idx, exe, strict)
+		local spec = WRAPPER_SPECS[exe] or {}
+		if strict and spec.abort_strict then
+			return start_idx, true
+		end
+		local i = start_idx
+		local pos_left = spec.pos_skip or (spec.pos_skip_unless and 1) or 0
+		local saw_unless = false
+		local function cancel_pos(flag)
+			if spec.pos_skip_unless and spec.pos_skip_unless[flag] then
+				pos_left = 0
+				saw_unless = true
+			end
+		end
+		while i <= #argv do
+			local tok = argv[i]
+			if type(tok) ~= "string" then
+				return i, true
+			end
+			if spec.stop_tokens and spec.stop_tokens[tok] then
+				return i, strict
+			end
+			if tok == "--" then
+				i = i + 1
+				break
+			elseif spec.env_assign and tok:match("^[A-Za-z_][A-Za-z0-9_]*=") then
+				i = i + 1
+			elseif exe == "env" and is_env_split_token(tok) then
+				return i, strict
+			elseif tok:sub(1, 2) == "--" then
+				local fn = tok:sub(3):match("^([^=]+)")
+				local has_eq = tok:find("=", 1, true) ~= nil
+				if strict and fn and spec.abort_long and spec.abort_long[fn] then
+					return i, true
+				end
+				if fn then
+					cancel_pos(fn)
+				end
+				if fn and spec.val_long and spec.val_long[fn] then
+					i = i + (has_eq and 1 or 2)
+				elseif fn and not has_eq and spec.bool_long and spec.bool_long[fn] then
+					i = i + 1
+				elseif strict then
+					return i, true
+				else
+					i = i + 1
+				end
+			elseif tok:sub(1, 1) == "-" and #tok > 1 then
+				local j = 2
+				local step = 1
+				local matched_all = true
+				while j <= #tok do
+					local ch = tok:sub(j, j)
+					if exe == "env" and ch == "S" then
+						return i, strict
+					end
+					if strict and spec.abort_short and spec.abort_short[ch] then
+						return i, true
+					end
+					cancel_pos(ch)
+					if spec.val_short and spec.val_short[ch] then
+						step = (j < #tok) and 1 or 2
+						break
+					elseif spec.bool_short and spec.bool_short[ch] then
+						j = j + 1
+					else
+						matched_all = false
+						break
+					end
+				end
+				if strict and not matched_all then
+					return i, true
+				end
+				i = i + step
+			elseif pos_left > 0 and not saw_unless then
+				pos_left = pos_left - 1
+				i = i + 1
+			else
+				break
+			end
+		end
+		return i, false
+	end
 	local function argv_shell(argv)
 		local i = 1
-		while i <= #argv do
+		local hops = 0
+		while i <= #argv and hops < 16 do
 			local b = bin_name(argv[i])
 			local exe = b and b:lower():gsub("%.exe$", "") or ""
 			if PS_BINS[exe] then
@@ -548,34 +777,11 @@ return function(D)
 			elseif not WRAPPER_BINS[exe] then
 				break
 			end
-			i = i + 1
-			local takes = WRAPPER_VAL_OPTS[exe]
-			while i <= #argv do
-				local tok = argv[i]
-				local long_flag = type(tok) == "string" and tok:match("^(%-%-[^=]+)") or nil
-				if tok == "--" then
-					i = i + 1
-					break
-				elseif takes and takes[tok] then
-					i = i + 2
-				elseif
-					exe == "env"
-					and type(tok) == "string"
-					and (
-						tok == "-S"
-						or tok:match("^%-S.")
-						or (long_flag and env_long_flag_matches(long_flag, "--split-string"))
-					)
-				then
-					break
-				elseif type(tok) == "string" and (tok:sub(1, 1) == "-" or (exe == "env" and tok:find("^[%w_]+="))) then
-					i = i + 1
-				elseif exe == "timeout" and type(tok) == "string" and tok:match("^%d") then
-					i = i + 1
-					break
-				else
-					break
-				end
+			hops = hops + 1
+			local next_i, stopped = advance_wrapper_args(argv, i + 1, exe, false)
+			i = next_i
+			if stopped then
+				break
 			end
 		end
 		return mare.os == "windows" and "powershell" or "bash"
@@ -734,10 +940,12 @@ return function(D)
 				-- A syntax error or unsupported shell may have no literal parse. Over-reporting
 				-- command-like words is safe for deny/prompt rules; it must never grant an allow.
 				for word in scan_cmd:gmatch("[^%s;&|()<>\"'`]+") do
-					seen[exe_key(word, shell)] = true
-					local val = word:match("^[^=]+=(.+)$")
-					if val then
-						seen[exe_key(val, shell)] = true
+					for part in word:gsub("\\_", " "):gmatch("%S+") do
+						seen[exe_key(part, shell)] = true
+						local val = part:match("^[^=]+=(.+)$")
+						if val then
+							seen[exe_key(val, shell)] = true
+						end
 					end
 				end
 			end
@@ -890,10 +1098,15 @@ return function(D)
 		"ltrace",
 		"watch",
 		"setsid",
+		"flock",
 		"ionice",
 		"taskset",
+		"chrt",
 		"chroot",
 		"unshare",
+		"systemd-run",
+		"parallel",
+		"script",
 		"nsenter",
 		"rlwrap",
 		"expect",
@@ -1131,89 +1344,6 @@ return function(D)
 		end
 		return false
 	end
-	local WRAPPER_BINS = {}
-	for _, w in ipairs({
-		"env",
-		"sudo",
-		"doas",
-		"su",
-		"command",
-		"nohup",
-		"timeout",
-		"nice",
-		"time",
-		"stdbuf",
-		"chronic",
-		"busybox",
-		"strace",
-		"ltrace",
-		"watch",
-		"setsid",
-		"ionice",
-		"taskset",
-		"chroot",
-		"unshare",
-		"nsenter",
-		"rlwrap",
-		"xargs",
-		"exec",
-	}) do
-		WRAPPER_BINS[w] = true
-	end
-	local WRAPPER_VALUE_FLAGS = {
-		env = { u = true, C = true, unset = true, chdir = true },
-		sudo = {
-			u = true,
-			g = true,
-			C = true,
-			D = true,
-			h = true,
-			p = true,
-			r = true,
-			t = true,
-			U = true,
-			user = true,
-			group = true,
-		},
-		timeout = { k = true, s = true, signal = true, ["kill-after"] = true },
-		nice = { n = true, adjustment = true },
-		stdbuf = { i = true, o = true, e = true, input = true, output = true, error = true },
-		ionice = { c = true, n = true, p = true, P = true, u = true },
-		taskset = { c = true, p = true },
-		xargs = { I = true, L = true, n = true, P = true, s = true, d = true, E = true },
-	}
-	local WRAPPER_BOOL_FLAGS = {
-		env = { i = true, ["0"] = true, ["ignore-environment"] = true, null = true },
-		sudo = {
-			n = true,
-			k = true,
-			K = true,
-			b = true,
-			E = true,
-			H = true,
-			P = true,
-			S = true,
-			s = true,
-			A = true,
-			V = true,
-			["non-interactive"] = true,
-			["preserve-env"] = true,
-			["set-home"] = true,
-		},
-		timeout = { ["preserve-status"] = true, foreground = true, v = true, verbose = true },
-		time = { p = true, v = true, portability = true, verbose = true },
-		command = { p = true, v = true, V = true },
-		xargs = {
-			["0"] = true,
-			r = true,
-			t = true,
-			x = true,
-			null = true,
-			["no-run-if-empty"] = true,
-			verbose = true,
-			exit = true,
-		},
-	}
 	local SHELL_BINS = {
 		sh = true,
 		bash = true,
@@ -1242,47 +1372,10 @@ return function(D)
 					return i, k or "", (k == nil or k == "")
 				end
 				hops = hops + 1
-				i = i + 1
-				local vflags = WRAPPER_VALUE_FLAGS[k]
-				local bflags = WRAPPER_BOOL_FLAGS[k]
-				-- Advance past recognized wrapper flags / positional parameters (timeout duration, chroot dir).
-				local took_pos = (k ~= "timeout" and k ~= "chroot")
-				while i <= #argv do
-					local cur = argv[i]
-					if type(cur) ~= "string" then
-						return i, "", true
-					end
-					if cur == "--" then
-						i = i + 1
-						break
-					elseif cur:match("^[A-Za-z_][A-Za-z0-9_]*=") then
-						i = i + 1
-					elseif cur:sub(1, 2) == "--" then
-						local fn = cur:sub(3):match("^([^=]+)")
-						local has_eq = cur:find("=", 1, true) ~= nil
-						if fn and vflags and vflags[fn] then
-							i = i + (has_eq and 1 or 2)
-						elseif fn and not has_eq and bflags and bflags[fn] then
-							i = i + 1
-						else
-							-- Unrecognized wrapper flag: conservatively refuse persistent rule eligibility.
-							return i, "", true
-						end
-					elseif cur:sub(1, 1) == "-" and #cur > 1 then
-						local short = cur:sub(2, 2)
-						if vflags and vflags[short] then
-							i = i + (#cur == 2 and 2 or 1)
-						elseif #cur == 2 and bflags and bflags[short] then
-							i = i + 1
-						else
-							return i, "", true
-						end
-					elseif not took_pos then
-						took_pos = true
-						i = i + 1
-					else
-						break
-					end
+				local next_i, uncertain = advance_wrapper_args(argv, i + 1, k, true)
+				i = next_i
+				if uncertain then
+					return i, "", true
 				end
 			end
 		end

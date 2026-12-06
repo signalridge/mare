@@ -75,6 +75,27 @@ return function(D)
 			return "[sandbox: PARTIAL; unavailable: " .. table.concat(report.unavailable or {}, ", ") .. "]"
 		end
 	end
+	local function bound_output(out, opts)
+		if type(out) ~= "string" or out == "" then
+			return ""
+		end
+		opts = opts or {}
+		local lib = require("mare_lib")
+		local bounded, truncated = lib.truncate_utf8(out, {
+			max_lines = MAX_LINES,
+			max_bytes = MAX_BYTES,
+			keep = "middle",
+		})
+		if truncated then
+			if (opts.dropped or 0) > 0 and not string.find(bounded, "bytes omitted", 1, true) then
+				bounded = bounded .. ("\n[… %d bytes omitted …]"):format(opts.dropped)
+			end
+			if type(opts.spill) == "string" and opts.spill ~= "" and not opts.spill_suppressed then
+				bounded = bounded .. ("\n[full output: %s]"):format(opts.spill)
+			end
+		end
+		return bounded
+	end
 	local function bash_result(a, r, spill)
 		local spill_suppressed = spill == nil or r.spill_suppressed == true
 		local spill_incomplete = r.spill_incomplete == true
@@ -100,7 +121,12 @@ return function(D)
 			if partial then
 				res.content = tostring(res.content) .. "\n" .. partial
 			end
-			res.details = { code = r.code, output = out, job_id = r.job_id, sandbox = r.sandbox }
+			res.details = {
+				code = r.code,
+				output = bound_output(out, { dropped = r.dropped }),
+				job_id = r.job_id,
+				sandbox = r.sandbox,
+			}
 			return res
 		end
 		if r.binary then
@@ -190,7 +216,11 @@ return function(D)
 			is_error = (r.code ~= nil and r.code ~= 0) or r.failed == true,
 			details = {
 				code = r.code,
-				output = out,
+				output = bound_output(out, {
+					dropped = r.dropped,
+					spill = spill,
+					spill_suppressed = spill_suppressed,
+				}),
 				job_id = r.job_id,
 				-- reliable sandbox evidence (seatbelt/bwrap refusal, proxy-denied host) for the
 				-- permissions layer's targeted hints; nil for ordinary failures
@@ -380,6 +410,7 @@ return function(D)
 		project_text = project_text,
 		spill_prefix = SPILL,
 		clean_output = clean_output,
+		bound_output = bound_output,
 		bash_result = bash_result,
 		partial_note = partial_note,
 		input_prompt_hint = input_prompt_hint,
