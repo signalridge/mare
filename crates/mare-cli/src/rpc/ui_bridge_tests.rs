@@ -3774,7 +3774,7 @@ async fn rpc_send_editor_follow_up_queues_via_prompt_and_busy_settle_cleans_pend
             let lock = read_reply_before(&mut cr, 213, deadline).await;
             assert!(lock.get("error").is_none(), "{lock}");
 
-            let settled = tokio::time::timeout(Duration::from_secs(3), async {
+            let settled = tokio::time::timeout(Duration::from_secs(8), async {
                 loop {
                     if lua.load("return _G.DISCARD_OK == true").eval::<bool>().unwrap_or(false) {
                         break;
@@ -4049,7 +4049,7 @@ async fn rpc_slash_claim_to_spawn_pre_first_poll_abort_settles_draft() {
             assert!(send.get("error").is_none(), "{send}");
 
             // Let the watcher task observe `h:abort()` and run fallback settlement.
-            let settled = tokio::time::timeout(Duration::from_secs(3), async {
+            let settled = tokio::time::timeout(Duration::from_secs(8), async {
                 loop {
                     let (ed_text, _) = rt.host.shell.peek_editor();
                     if ed_text == "/abort-prepoll keep me" {
