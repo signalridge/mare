@@ -511,6 +511,9 @@ fn finalize_bash_segments(segments: Vec<Segment>, budget: Budget, depth: u8, sin
         if crate::danger::env_has_split_string(&s.argv) {
             return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
+        if let Some(reason) = crate::danger::wrapper_parse_problem(&s.argv) {
+            return Parsed::no_with(reason, segments);
+        }
     }
     // `bash -lc '<script>'`: parse the inner script once (only when it's the whole command)
     if let Some(script) = nested_script(&segments) {
@@ -1002,6 +1005,9 @@ fn finalize_powershell_segments(segments: Vec<Segment>, depth: u8) -> Parsed {
         if crate::danger::env_has_split_string(&s.argv) {
             return Parsed::no_with("`env -S` splits arguments at run time", segments);
         }
+        if let Some(reason) = crate::danger::wrapper_parse_problem(&s.argv) {
+            return Parsed::no_with(reason, segments);
+        }
     }
     // `pwsh -NoProfile -Command '<script>'`: parse once when only parameterless flags precede `-Command`
     if segments.len() == 1
@@ -1455,5 +1461,21 @@ mod tests {
         let ps_nested = parse("pwsh –c 'pwsh —Command \"git status\"'", Shell::PowerShell, Budget::default());
         assert!(!ps_nested.analyzable, "nested pwsh must not stay analyzable: {ps_nested:?}");
         assert_eq!(ps_nested.reason.as_deref(), Some("nested shell"));
+
+        for cmd in [
+            "parallel -N2 rm '{1}' '{2}' ::: -rf victim",
+            "parallel rm '{}' ::: victim",
+            "parallel rm '{.}' ::: victim",
+            "parallel rm '{/}' ::: victim",
+            "parallel rm '{//}' ::: victim",
+            "parallel rm '{/.}' ::: victim",
+            "parallel rm '{#}' ::: victim",
+            "parallel rm '{%}' ::: victim",
+            "sudo parallel -N2 rm '{1}' '{2}' ::: -rf victim",
+            "stdbuf --unknown-future-opt 0 rm -rf victim",
+        ] {
+            let p = bash(cmd);
+            assert!(!p.analyzable, "dynamic parallel or unknown wrapper flag must not be analyzable: {cmd}: {p:?}");
+        }
     }
 }

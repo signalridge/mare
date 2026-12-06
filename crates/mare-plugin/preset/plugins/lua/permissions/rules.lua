@@ -501,16 +501,43 @@ return function(D)
 				chroot = 1,
 				["login-class"] = 1,
 			},
-			bool_short = { A = 1, b = 1, E = 1, H = 1, i = 1, k = 1, K = 1, l = 1, n = 1, P = 1, S = 1, s = 1, V = 1, v = 1 },
+			bool_short = {
+				A = 1,
+				b = 1,
+				B = 1,
+				E = 1,
+				e = 1,
+				H = 1,
+				h = 1,
+				i = 1,
+				k = 1,
+				K = 1,
+				l = 1,
+				n = 1,
+				P = 1,
+				S = 1,
+				s = 1,
+				V = 1,
+				v = 1,
+			},
 			bool_long = {
+				askpass = 1,
+				background = 1,
+				bell = 1,
+				edit = 1,
+				help = 1,
+				list = 1,
 				login = 1,
-				shell = 1,
 				["non-interactive"] = 1,
 				["preserve-env"] = 1,
-				["set-home"] = 1,
-				background = 1,
+				["preserve-groups"] = 1,
+				["remove-timestamp"] = 1,
 				["reset-timestamp"] = 1,
+				["set-home"] = 1,
+				shell = 1,
+				stdin = 1,
 				validate = 1,
+				version = 1,
 			},
 			env_assign = true,
 		},
@@ -525,8 +552,15 @@ return function(D)
 				["whitelist-environment"] = 1,
 				["session-command"] = 1,
 			},
-			bool_short = { l = 1, m = 1, p = 1, P = 1 },
-			bool_long = { login = 1, ["preserve-environment"] = 1, pty = 1, fast = 1 },
+			bool_short = { f = 1, h = 1, l = 1, m = 1, p = 1, P = 1, V = 1 },
+			bool_long = {
+				fast = 1,
+				help = 1,
+				login = 1,
+				["preserve-environment"] = 1,
+				pty = 1,
+				version = 1,
+			},
 			abort_short = { c = 1 },
 			abort_long = { command = 1, ["session-command"] = 1 },
 			abort_strict = true,
@@ -535,132 +569,344 @@ return function(D)
 			val_short = { u = 1, C = 1, P = 1, a = 1 },
 			val_long = { unset = 1, chdir = 1, argv0 = 1 },
 			bool_short = { i = 1, ["0"] = 1, v = 1 },
-			bool_long = { ["ignore-environment"] = 1, null = 1, debug = 1 },
+			bool_long = {
+				["ignore-environment"] = 1,
+				null = 1,
+				["split-string"] = 1,
+				["block-signal"] = 1,
+				["default-signal"] = 1,
+				["ignore-signal"] = 1,
+				["list-signal-handling"] = 1,
+				debug = 1,
+				help = 1,
+				version = 1,
+			},
 			env_assign = true,
+			allow_bare_dash = true,
 		},
-		nice = { val_short = { n = 1 }, val_long = { adjustment = 1 } },
+		nice = {
+			val_short = { n = 1 },
+			val_long = { adjustment = 1 },
+			bool_long = { help = 1, version = 1 },
+		},
 		timeout = {
 			val_short = { k = 1, s = 1 },
 			val_long = { signal = 1, ["kill-after"] = 1 },
 			bool_short = { v = 1 },
-			bool_long = { ["preserve-status"] = 1, foreground = 1, verbose = 1 },
+			bool_long = { ["preserve-status"] = 1, foreground = 1, verbose = 1, help = 1, version = 1 },
 			pos_skip = 1,
 		},
-		chroot = { pos_skip = 1 },
+		chroot = {
+			val_long = { userspec = 1, groups = 1 },
+			bool_long = { ["skip-chdir"] = 1, help = 1, version = 1 },
+			pos_skip = 1,
+		},
 		flock = {
 			val_short = { c = 1, E = 1, w = 1 },
-			val_long = { command = 1, ["conflict-exit-code"] = 1, timeout = 1, wait = 1 },
-			bool_short = { n = 1, s = 1, x = 1, e = 1, u = 1, o = 1 },
-			bool_long = { nonblock = 1, shared = 1, exclusive = 1, unlock = 1, close = 1 },
+			val_long = { command = 1, ["conflict-exit-code"] = 1, timeout = 1 },
+			bool_short = { n = 1, s = 1, x = 1, e = 1, u = 1, o = 1, F = 1, h = 1, V = 1 },
+			bool_long = {
+				nonblock = 1,
+				shared = 1,
+				exclusive = 1,
+				unlock = 1,
+				close = 1,
+				["no-fork"] = 1,
+				verbose = 1,
+				help = 1,
+				version = 1,
+			},
 			abort_short = { c = 1 },
 			abort_long = { command = 1 },
 			pos_skip = 1,
 		},
 		xargs = {
-			val_short = { I = 1, L = 1, n = 1, P = 1, s = 1, d = 1, E = 1, a = 1, i = 1, l = 1, R = 1, S = 1 },
+			val_short = { I = 1, L = 1, n = 1, P = 1, s = 1, d = 1, E = 1, a = 1 },
 			val_long = {
+				["arg-file"] = 1,
 				delimiter = 1,
 				["max-args"] = 1,
-				["max-procs"] = 1,
-				["max-lines"] = 1,
 				["max-chars"] = 1,
-				["arg-file"] = 1,
-				replace = 1,
-				eof = 1,
+				["max-lines"] = 1,
+				["max-procs"] = 1,
+				["process-slot-var"] = 1,
 			},
-			bool_short = { ["0"] = 1, r = 1, t = 1, x = 1, p = 1 },
-			bool_long = { null = 1, ["no-run-if-empty"] = 1, verbose = 1, exit = 1, interactive = 1 },
+			bool_short = { ["0"] = 1, e = 1, h = 1, i = 1, l = 1, o = 1, p = 1, r = 1, t = 1, V = 1, x = 1 },
+			bool_long = {
+				eof = 1,
+				exit = 1,
+				help = 1,
+				interactive = 1,
+				["no-run-if-empty"] = 1,
+				null = 1,
+				["open-tty"] = 1,
+				replace = 1,
+				["show-limits"] = 1,
+				verbose = 1,
+				version = 1,
+			},
 		},
 		exec = { val_short = { a = 1 }, bool_short = { c = 1, l = 1 } },
 		stdbuf = {
 			val_short = { i = 1, o = 1, e = 1 },
 			val_long = { input = 1, output = 1, error = 1 },
+			bool_long = { help = 1, version = 1 },
 		},
 		ionice = {
 			val_short = { c = 1, n = 1, p = 1, P = 1, u = 1 },
 			val_long = { class = 1, classdata = 1, pid = 1, pgid = 1, uid = 1 },
-			bool_short = { t = 1 },
-			bool_long = { ignore = 1 },
+			bool_short = { t = 1, h = 1, V = 1 },
+			bool_long = { ignore = 1, help = 1, version = 1 },
+			abort_short = { p = 1, P = 1, u = 1 },
+			abort_long = { pid = 1, pgid = 1, uid = 1 },
 		},
 		taskset = {
-			val_short = { c = 1, p = 1 },
-			val_long = { ["cpu-list"] = 1, pid = 1 },
-			bool_short = { a = 1 },
-			bool_long = { ["all-tasks"] = 1, raw = 1 },
-			pos_skip_unless = { c = 1, p = 1, ["cpu-list"] = 1, pid = 1 },
+			bool_short = { a = 1, c = 1, h = 1, V = 1 },
+			bool_long = { ["all-tasks"] = 1, ["cpu-list"] = 1, raw = 1, help = 1, version = 1 },
+			abort_short = { p = 1 },
+			abort_long = { pid = 1 },
+			pos_skip = 1,
 		},
 		chrt = {
-			val_short = { p = 1 },
-			val_long = { pid = 1 },
-			bool_short = { a = 1, b = 1, f = 1, i = 1, m = 1, o = 1, r = 1, R = 1, v = 1 },
-			pos_skip_unless = { p = 1, pid = 1 },
+			val_short = { T = 1, P = 1, D = 1 },
+			val_long = { ["sched-runtime"] = 1, ["sched-period"] = 1, ["sched-deadline"] = 1 },
+			bool_short = { a = 1, b = 1, d = 1, f = 1, h = 1, i = 1, m = 1, o = 1, p = 1, r = 1, R = 1, v = 1, V = 1 },
+			bool_long = {
+				["all-tasks"] = 1,
+				batch = 1,
+				deadline = 1,
+				fifo = 1,
+				help = 1,
+				idle = 1,
+				max = 1,
+				other = 1,
+				pid = 1,
+				["reset-on-fork"] = 1,
+				rr = 1,
+				verbose = 1,
+				version = 1,
+			},
+			abort_short = { p = 1, m = 1 },
+			abort_long = { pid = 1, max = 1 },
+			pos_skip = 1,
 		},
-		setsid = { bool_short = { c = 1, f = 1, w = 1 }, bool_long = { ctty = 1, fork = 1, wait = 1 } },
+		setsid = {
+			bool_short = { c = 1, f = 1, h = 1, V = 1, w = 1 },
+			bool_long = { ctty = 1, fork = 1, help = 1, version = 1, wait = 1 },
+		},
 		watch = {
-			val_short = { n = 1, d = 1, c = 1 },
-			val_long = { interval = 1, differences = 1 },
-			bool_short = { b = 1, e = 1, g = 1, p = 1, t = 1, x = 1 },
+			val_short = { n = 1 },
+			val_long = { interval = 1 },
+			bool_short = { b = 1, c = 1, d = 1, e = 1, g = 1, h = 1, p = 1, t = 1, v = 1, w = 1, x = 1 },
+			bool_long = {
+				beep = 1,
+				chgexit = 1,
+				color = 1,
+				differences = 1,
+				errexit = 1,
+				exec = 1,
+				help = 1,
+				["no-title"] = 1,
+				["no-wrap"] = 1,
+				precise = 1,
+				version = 1,
+			},
 		},
 		unshare = {
-			val_short = { U = 1, G = 1, S = 1, R = 1, w = 1 },
+			val_short = { R = 1, w = 1, S = 1, G = 1 },
 			val_long = {
-				user = 1,
-				["map-user"] = 1,
+				boottime = 1,
 				["map-group"] = 1,
-				setuid = 1,
-				setgid = 1,
+				["map-user"] = 1,
+				monotonic = 1,
 				propagation = 1,
 				root = 1,
+				setgid = 1,
+				setgroups = 1,
+				setuid = 1,
 				wd = 1,
 			},
-			bool_short = { m = 1, u = 1, i = 1, n = 1, p = 1, U = 1, C = 1, T = 1, f = 1, r = 1, k = 1 },
+			bool_short = { m = 1, u = 1, i = 1, n = 1, p = 1, U = 1, C = 1, T = 1, f = 1, r = 1, c = 1, h = 1, V = 1 },
+			bool_long = {
+				cgroup = 1,
+				fork = 1,
+				help = 1,
+				ipc = 1,
+				["keep-caps"] = 1,
+				["kill-child"] = 1,
+				["map-current-user"] = 1,
+				["map-root-user"] = 1,
+				mount = 1,
+				["mount-proc"] = 1,
+				net = 1,
+				pid = 1,
+				time = 1,
+				user = 1,
+				uts = 1,
+				version = 1,
+			},
 		},
 		["systemd-run"] = {
-			val_short = { p = 1, u = 1, E = 1 },
+			val_short = { H = 1, M = 1, u = 1, p = 1, E = 1 },
 			val_long = {
-				unit = 1,
 				description = 1,
-				slice = 1,
-				["service-type"] = 1,
-				property = 1,
-				setenv = 1,
-				["working-directory"] = 1,
-				uid = 1,
 				gid = 1,
-				machine = 1,
 				host = 1,
+				machine = 1,
+				nice = 1,
+				["on-active"] = 1,
+				["on-boot"] = 1,
+				["on-calendar"] = 1,
+				["on-startup"] = 1,
+				["on-unit-active"] = 1,
+				["on-unit-inactive"] = 1,
+				["path-property"] = 1,
+				property = 1,
+				["service-type"] = 1,
+				setenv = 1,
+				slice = 1,
+				["socket-property"] = 1,
+				["timer-property"] = 1,
+				uid = 1,
+				unit = 1,
+				["working-directory"] = 1,
 			},
-			bool_short = { r = 1, G = 1, S = 1, q = 1, t = 1, P = 1 },
+			bool_short = { d = 1, G = 1, h = 1, P = 1, q = 1, r = 1, S = 1, t = 1 },
 			bool_long = {
-				user = 1,
-				system = 1,
-				wait = 1,
-				["remain-after-exit"] = 1,
-				scope = 1,
-				quiet = 1,
 				collect = 1,
+				help = 1,
+				["no-ask-password"] = 1,
+				["no-block"] = 1,
+				["on-clock-change"] = 1,
+				["on-timezone-change"] = 1,
 				pipe = 1,
 				pty = 1,
-				shell = 1,
+				quiet = 1,
+				["remain-after-exit"] = 1,
+				["same-dir"] = 1,
+				scope = 1,
 				["send-sighup"] = 1,
+				shell = 1,
+				["slice-inherit"] = 1,
+				system = 1,
+				user = 1,
+				version = 1,
+				wait = 1,
 			},
 		},
 		parallel = {
-			val_short = { j = 1, P = 1, S = 1 },
-			val_long = { jobs = 1, ["max-procs"] = 1, timeout = 1, block = 1 },
+			val_short = { j = 1, P = 1, n = 1, N = 1, L = 1, I = 1, J = 1, E = 1, S = 1, C = 1, d = 1, a = 1 },
+			val_long = {
+				jobs = 1,
+				["max-procs"] = 1,
+				["max-args"] = 1,
+				["max-lines"] = 1,
+				sshlogin = 1,
+				sshloginfile = 1,
+				slf = 1,
+				workdir = 1,
+				wd = 1,
+				results = 1,
+				res = 1,
+				tagstring = 1,
+				colsep = 1,
+				delimiter = 1,
+				tmux = 1,
+				eta = 1,
+				joblog = 1,
+				retries = 1,
+				delay = 1,
+				timeout = 1,
+				memfree = 1,
+				limit = 1,
+				load = 1,
+				noswap = 1,
+				nice = 1,
+				["arg-file"] = 1,
+				basefile = 1,
+				bf = 1,
+				transferfile = 1,
+				tf = 1,
+				["return"] = 1,
+				cleanup = 1,
+				env = 1,
+				filter = 1,
+				header = 1,
+				pipepart = 1,
+				block = 1,
+				blocksize = 1,
+				recstart = 1,
+				recend = 1,
+				rpl = 1,
+			},
+			bool_long = {
+				bar = 1,
+				bibtex = 1,
+				citation = 1,
+				["dry-run"] = 1,
+				gnu = 1,
+				group = 1,
+				halt = 1,
+				["halt-on-error"] = 1,
+				help = 1,
+				["keep-order"] = 1,
+				["line-buffer"] = 1,
+				linebuffer = 1,
+				["no-run-if-empty"] = 1,
+				null = 1,
+				pipe = 1,
+				progress = 1,
+				quiet = 1,
+				quote = 1,
+				silent = 1,
+				tag = 1,
+				tollefson = 1,
+				tty = 1,
+				ungroup = 1,
+				["use-cpus-instead-of-cores"] = 1,
+				verbose = 1,
+				version = 1,
+				["will-cite"] = 1,
+				xapply = 1,
+				xargs = 1,
+			},
 			stop_tokens = { [":::"] = 1, ["::::"] = 1 },
 		},
 		script = {
-			val_short = { c = 1, T = 1, t = 1 },
-			val_long = { command = 1, timing = 1 },
-			bool_short = { a = 1, e = 1, f = 1, q = 1 },
+			val_short = { I = 1, O = 1, B = 1, T = 1, m = 1, E = 1, o = 1, c = 1 },
+			val_long = {
+				["log-in"] = 1,
+				["log-out"] = 1,
+				["log-io"] = 1,
+				["log-timing"] = 1,
+				["logging-format"] = 1,
+				echo = 1,
+				["output-limit"] = 1,
+				command = 1,
+			},
+			bool_short = { a = 1, e = 1, f = 1, h = 1, q = 1, t = 1, V = 1 },
+			bool_long = {
+				append = 1,
+				flush = 1,
+				force = 1,
+				help = 1,
+				quiet = 1,
+				["return"] = 1,
+				timing = 1,
+				version = 1,
+			},
 			abort_short = { c = 1 },
 			abort_long = { command = 1 },
 			pos_skip = 1,
 		},
 		command = { bool_short = { p = 1, v = 1, V = 1 } },
-		time = { bool_short = { p = 1, v = 1 }, bool_long = { portability = 1, verbose = 1 } },
-		nohup = {},
+		time = {
+			val_short = { f = 1, o = 1 },
+			val_long = { format = 1, output = 1 },
+			bool_short = { a = 1, h = 1, p = 1, q = 1, v = 1, V = 1 },
+			bool_long = { append = 1, help = 1, portability = 1, quiet = 1, verbose = 1, version = 1 },
+		},
+		nohup = { bool_long = { help = 1, version = 1 } },
 		chronic = {},
 		busybox = {},
 		strace = { val_short = { e = 1, o = 1, p = 1, s = 1, u = 1 } },
@@ -672,14 +918,35 @@ return function(D)
 	for k in pairs(WRAPPER_SPECS) do
 		WRAPPER_BINS[k] = true
 	end
+	local function gnu_long_resolve(spec, spelled)
+		if not spelled or spelled == "" then
+			return nil
+		end
+		if (spec.val_long and spec.val_long[spelled]) or (spec.bool_long and spec.bool_long[spelled]) then
+			return spelled
+		end
+		local hit, count = nil, 0
+		for _, tbl in ipairs({ spec.val_long, spec.bool_long }) do
+			if tbl then
+				for k in pairs(tbl) do
+					if k:sub(1, #spelled) == spelled then
+						hit = k
+						count = count + 1
+						if count > 1 then
+							return nil
+						end
+					end
+				end
+			end
+		end
+		return count == 1 and hit or nil
+	end
 	local function env_long_flag_matches(flag, full)
 		return flag:sub(1, 2) == "--" and #flag >= 3 and full:sub(1, #flag) == flag
 	end
 	local function is_env_split_token(tok)
 		local long_flag = tok:match("^(%-%-[^=]+)")
-		return tok == "-S"
-			or tok:match("^%-S.")
-			or (long_flag and env_long_flag_matches(long_flag, "--split-string"))
+		return tok == "-S" or tok:match("^%-S.") or (long_flag and env_long_flag_matches(long_flag, "--split-string"))
 	end
 	local function advance_wrapper_args(argv, start_idx, exe, strict)
 		local spec = WRAPPER_SPECS[exe] or {}
@@ -687,14 +954,8 @@ return function(D)
 			return start_idx, true
 		end
 		local i = start_idx
-		local pos_left = spec.pos_skip or (spec.pos_skip_unless and 1) or 0
-		local saw_unless = false
-		local function cancel_pos(flag)
-			if spec.pos_skip_unless and spec.pos_skip_unless[flag] then
-				pos_left = 0
-				saw_unless = true
-			end
-		end
+		local pos_left = spec.pos_skip or 0
+		local seen_dd = false
 		while i <= #argv do
 			local tok = argv[i]
 			if type(tok) ~= "string" then
@@ -703,59 +964,68 @@ return function(D)
 			if spec.stop_tokens and spec.stop_tokens[tok] then
 				return i, strict
 			end
-			if tok == "--" then
-				i = i + 1
-				break
-			elseif spec.env_assign and tok:match("^[A-Za-z_][A-Za-z0-9_]*=") then
-				i = i + 1
-			elseif exe == "env" and is_env_split_token(tok) then
-				return i, strict
-			elseif tok:sub(1, 2) == "--" then
-				local fn = tok:sub(3):match("^([^=]+)")
-				local has_eq = tok:find("=", 1, true) ~= nil
-				if strict and fn and spec.abort_long and spec.abort_long[fn] then
-					return i, true
-				end
-				if fn then
-					cancel_pos(fn)
-				end
-				if fn and spec.val_long and spec.val_long[fn] then
-					i = i + (has_eq and 1 or 2)
-				elseif fn and not has_eq and spec.bool_long and spec.bool_long[fn] then
+			if not seen_dd then
+				if tok == "--" then
+					seen_dd = true
 					i = i + 1
-				elseif strict then
-					return i, true
-				else
-					i = i + 1
-				end
-			elseif tok:sub(1, 1) == "-" and #tok > 1 then
-				local j = 2
-				local step = 1
-				local matched_all = true
-				while j <= #tok do
-					local ch = tok:sub(j, j)
-					if exe == "env" and ch == "S" then
-						return i, strict
+					if pos_left == 0 then
+						break
 					end
-					if strict and spec.abort_short and spec.abort_short[ch] then
+				elseif tok == "-" and spec.allow_bare_dash then
+					i = i + 1
+				elseif spec.env_assign and tok:match("^[A-Za-z_][A-Za-z0-9_]*=") then
+					i = i + 1
+				elseif exe == "env" and is_env_split_token(tok) then
+					return i, strict
+				elseif tok:sub(1, 2) == "--" then
+					local raw_fn = tok:sub(3):match("^([^=]+)")
+					local has_eq = tok:find("=", 1, true) ~= nil
+					local fn = gnu_long_resolve(spec, raw_fn) or raw_fn
+					if strict and fn and spec.abort_long and spec.abort_long[fn] then
 						return i, true
 					end
-					cancel_pos(ch)
-					if spec.val_short and spec.val_short[ch] then
-						step = (j < #tok) and 1 or 2
-						break
-					elseif spec.bool_short and spec.bool_short[ch] then
-						j = j + 1
+					if fn and spec.val_long and spec.val_long[fn] then
+						i = i + (has_eq and 1 or 2)
+					elseif fn and spec.bool_long and spec.bool_long[fn] then
+						i = i + 1
+					elseif strict then
+						return i, true
 					else
-						matched_all = false
-						break
+						i = i + 1
 					end
+				elseif tok:sub(1, 1) == "-" and #tok > 1 then
+					local j = 2
+					local step = 1
+					local matched_all = true
+					while j <= #tok do
+						local ch = tok:sub(j, j)
+						if exe == "env" and ch == "S" then
+							return i, strict
+						end
+						if strict and spec.abort_short and spec.abort_short[ch] then
+							return i, true
+						end
+						if spec.val_short and spec.val_short[ch] then
+							step = (j < #tok) and 1 or 2
+							break
+						elseif spec.bool_short and spec.bool_short[ch] then
+							j = j + 1
+						else
+							matched_all = false
+							break
+						end
+					end
+					if strict and not matched_all then
+						return i, true
+					end
+					i = i + step
+				elseif pos_left > 0 then
+					pos_left = pos_left - 1
+					i = i + 1
+				else
+					break
 				end
-				if strict and not matched_all then
-					return i, true
-				end
-				i = i + step
-			elseif pos_left > 0 and not saw_unless then
+			elseif pos_left > 0 then
 				pos_left = pos_left - 1
 				i = i + 1
 			else

@@ -434,8 +434,18 @@ return function(D)
 		if not text then
 			return res
 		end
+		local function is_existing_dot_git_file(path)
+			if not (D.escalation and D.escalation.is_dot_git_path and D.escalation.is_dot_git_path(path)) then
+				return false
+			end
+			local st = mare.fs.stat(path)
+			return st ~= nil and st.kind ~= "dir"
+		end
 		local function nearest_existing_dir(path)
 			local s = tostring(path)
+			if is_existing_dot_git_file(s) then
+				return s
+			end
 			local dir = s:match("^(.-)[/\\][^/\\]*$") or s
 			if dir == "" and s:match("^[/\\]") then
 				dir = "/"
@@ -459,6 +469,20 @@ return function(D)
 			local props = type(def) == "table" and type(def.parameters) == "table" and def.parameters.properties
 			return type(props) == "table" and props.sandbox_permissions ~= nil and props.justification ~= nil
 		end
+		local function can_request_permissions()
+			local tools = D.svc and D.svc.tools
+			if not tools or tools:get("request_permissions") == nil then
+				return false
+			end
+			if tools.is_disabled and tools:is_disabled("request_permissions") then
+				return false
+			end
+			local only = mare.config and mare.config.tools_enabled
+			if type(only) == "table" and not table.find(only, "request_permissions") then
+				return false
+			end
+			return true
+		end
 		local hint
 		if type(evidence) == "table" and #evidence > 0 then
 			local d = evidence[1]
@@ -466,47 +490,50 @@ return function(D)
 			local what = d.host and ("network access to " .. d.host)
 				or d.path and (d.sandbox_denied == "read" and "read of " or "write to ") .. d.path
 				or "access"
+			local scope, req_kind, req_payload, extra_note
 			if d.path and d.sandbox_denied == "read" then
-				hint = ("[sandbox: read of %s denied under %s mode. Request extra read access with request_permissions, additional_permissions = %s, and a justification. This does not override deny_read. The call may have partly run — check the actual state first.]"):format(
-					d.path,
-					preset_name,
-					mare.json.encode({ read = { d.path } })
-				)
-			else
-				local scope
-				local req_kind, req_payload
-				if d.host or d.sandbox_denied == "network" then
-					scope = d.host and ("network:" .. d.host) or "network"
-					req_kind = "network"
-					req_payload = { network = d.host and { d.host } or true }
-				elseif d.path then
-					local dir = tostring(d.path):match("^(.*)[/\\][^/\\]*$") or d.path
-					scope = "write:" .. dir
-					req_kind = "write"
-					req_payload = { write = { nearest_existing_dir(d.path) } }
-				end
-				if scope then
-					if supports_inline_sandbox(call) then
-						hint = ("[sandbox: %s denied under %s mode. To run it with more access, call the tool again with sandbox_permissions = %q and a justification. It may have partly run — check the actual state first.]"):format(
-							what,
-							preset_name,
-							scope
-						)
-					elseif D.svc and D.svc.tools and D.svc.tools:get("request_permissions") ~= nil then
-						hint = ("[sandbox: %s denied under %s mode. Request extra %s access with request_permissions, additional_permissions = %s, and a justification, then retry %s. The call may have partly run — check the actual state first.]"):format(
-							what,
-							preset_name,
-							req_kind,
-							mare.json.encode(req_payload),
-							tostring(call and call.name or "the tool")
-						)
-					else
-						hint = ("[sandbox: %s denied under %s mode. %s does not accept sandbox_permissions and extra access cannot be requested inline. The call may have partly run — check the actual state first.]"):format(
-							what,
-							preset_name,
-							tostring(call and call.name or "This tool")
-						)
-					end
+				req_kind = "read"
+				req_payload = { read = { d.path } }
+				extra_note = " This does not override deny_read."
+			elseif d.host or d.sandbox_denied == "network" then
+				scope = d.host and ("network:" .. d.host) or "network"
+				req_kind = "network"
+				req_payload = { network = d.host and { d.host } or true }
+			elseif d.path then
+				local target = nearest_existing_dir(d.path)
+				local dir = is_existing_dot_git_file(d.path) and d.path
+					or (tostring(d.path):match("^(.*)[/\\][^/\\]*$") or d.path)
+				scope = "write:" .. dir
+				req_kind = "write"
+				req_payload = { write = { target } }
+			end
+			if req_kind then
+				if scope and supports_inline_sandbox(call) then
+					hint = ("[sandbox: %s denied under %s mode. To run it with more access, call the tool again with sandbox_permissions = %q and a justification. It may have partly run — check the actual state first.]"):format(
+						what,
+						preset_name,
+						scope
+					)
+				elseif can_request_permissions() then
+					local retry_note = (req_kind == "read" and not scope) and ""
+						or (", then retry " .. tostring(call and call.name or "the tool"))
+					hint = ("[sandbox: %s denied under %s mode. Request extra %s access with request_permissions, additional_permissions = %s, and a justification%s.%s The call may have partly run — check the actual state first.]"):format(
+						what,
+						preset_name,
+						req_kind,
+						mare.json.encode(req_payload),
+						retry_note,
+						extra_note or ""
+					)
+				else
+					local inline_note = supports_inline_sandbox(call) and ""
+						or (tostring(call and call.name or "This tool") .. " does not accept sandbox_permissions and ")
+					hint = ("[sandbox: %s denied under %s mode. %sextra access cannot be requested inline.%s The call may have partly run — check the actual state first.]"):format(
+						what,
+						preset_name,
+						inline_note,
+						extra_note or ""
+					)
 				end
 			end
 		elseif

@@ -45,13 +45,14 @@ pub fn writer(dir: &Path, max_bytes: usize, keep: usize) -> Writer {
 enum LazyState {
     Unopened,
     Open(Writer),
-    Disabled(std::io::ErrorKind),
+    Disabled,
 }
 
 /// A log writer that creates the directory and opens the rotating file on the first write, not
 /// at startup (the open scans the directory for rotated files — off the startup path). If the log
-/// directory or file cannot be created/opened, it records the failure and returns an I/O error
-/// instead of panicking.
+/// directory or file cannot be created/opened, or if rotation fails/panics mid-run, it degrades
+/// silently to a no-op writer (`Ok(buf.len())`) so `tracing-subscriber` never spams `stderr` or
+/// panics the process.
 pub struct Lazy {
     dir: std::path::PathBuf,
     max_bytes: usize,
@@ -63,30 +64,64 @@ impl Lazy {
     pub fn new(dir: &Path, max_bytes: usize, keep: usize) -> Self {
         Self { dir: dir.to_path_buf(), max_bytes, keep, state: LazyState::Unopened }
     }
+
+    #[cfg(test)]
+    fn is_disabled(&self) -> bool {
+        matches!(self.state, LazyState::Disabled)
+    }
+}
+
+fn write_open(w: &mut Writer, buf: &[u8]) -> Option<usize> {
+    use std::io::Write;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.write(buf))) {
+        Ok(Ok(n)) => Some(n),
+        Ok(Err(_)) | Err(_) => None,
+    }
 }
 
 impl std::io::Write for Lazy {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match &mut self.state {
-            LazyState::Open(w) => w.write(buf),
-            LazyState::Disabled(kind) => Err(std::io::Error::new(*kind, "log writer disabled")),
-            LazyState::Unopened => match try_writer(&self.dir, self.max_bytes, self.keep) {
-                Ok(mut w) => {
-                    let res = w.write(buf);
-                    self.state = LazyState::Open(w);
-                    res
+            LazyState::Open(w) => {
+                if let Some(n) = write_open(w, buf) {
+                    Ok(n)
+                } else {
+                    self.state = LazyState::Disabled;
+                    Ok(buf.len())
                 }
-                Err(e) => {
-                    self.state = LazyState::Disabled(e.kind());
-                    Err(e)
+            }
+            LazyState::Disabled => Ok(buf.len()),
+            LazyState::Unopened => {
+                let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    try_writer(&self.dir, self.max_bytes, self.keep)
+                }));
+                match opened {
+                    Ok(Ok(mut w)) => {
+                        if let Some(n) = write_open(&mut w, buf) {
+                            self.state = LazyState::Open(w);
+                            Ok(n)
+                        } else {
+                            self.state = LazyState::Disabled;
+                            Ok(buf.len())
+                        }
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        self.state = LazyState::Disabled;
+                        Ok(buf.len())
+                    }
                 }
-            },
+            }
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match &mut self.state {
-            LazyState::Open(w) => w.flush(),
-            LazyState::Unopened | LazyState::Disabled(_) => Ok(()),
+            LazyState::Open(w) => {
+                if !matches!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.flush())), Ok(Ok(()))) {
+                    self.state = LazyState::Disabled;
+                }
+                Ok(())
+            }
+            LazyState::Unopened | LazyState::Disabled => Ok(()),
         }
     }
 }
@@ -151,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn lazy_writer_returns_error_instead_of_panicking_when_log_dir_cannot_be_created() {
+    fn lazy_writer_degrades_silently_without_panicking_when_log_dir_cannot_be_created() {
         let tmp = tempfile::tempdir().unwrap();
         let blocker = tmp.path().join("state_as_file");
         std::fs::write(&blocker, b"not a dir").unwrap();
@@ -159,8 +194,9 @@ mod tests {
         assert!(super::try_writer(&blocked_log_dir, 1024, 1).is_err());
 
         let mut lazy = super::Lazy::new(&blocked_log_dir, 1024, 1);
-        assert!(lazy.write_all(b"hello\n").is_err());
-        assert!(lazy.write_all(b"still disabled without panic\n").is_err());
+        assert!(lazy.write_all(b"hello\n").is_ok());
+        assert!(lazy.is_disabled());
+        assert!(lazy.write_all(b"still disabled without stderr spam\n").is_ok());
         assert!(lazy.flush().is_ok());
 
         #[cfg(unix)]
@@ -181,9 +217,47 @@ mod tests {
                 let log_dir = state.join("log");
                 assert!(super::try_writer(&log_dir, 1024, 1).is_err());
                 let mut ro_lazy = super::Lazy::new(&log_dir, 1024, 1);
-                assert!(ro_lazy.write_all(b"first line\n").is_err());
-                assert!(ro_lazy.write_all(b"second line\n").is_err());
+                assert!(ro_lazy.write_all(b"first line\n").is_ok());
+                assert!(ro_lazy.is_disabled());
+                assert!(ro_lazy.write_all(b"second line\n").is_ok());
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lazy_writer_catches_mid_run_rotation_panic_and_disables_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("midrun_state");
+        let log_dir = state.join("log");
+        std::fs::create_dir_all(&state).unwrap();
+        struct Restore(std::path::PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let _restore = Restore(state.clone());
+
+        let mut lazy = super::Lazy::new(&log_dir, 32, 2);
+        assert!(lazy.write_all(b"open ok\n").is_ok());
+        assert!(!lazy.is_disabled());
+
+        // Remove `<state>/log` mid-run and make `<state>` read-only so `file-rotate` panics inside
+        // `create_dir_all(...).expect(...)` when rotation crosses `max_bytes`.
+        std::fs::remove_dir_all(&log_dir).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let big = vec![b'x'; 64];
+        for _ in 0..3 {
+            assert!(lazy.write_all(&big).is_ok());
+        }
+        assert!(lazy.is_disabled(), "mid-run rotation panic must transition Lazy to Disabled");
+        assert!(lazy.write_all(b"after panic\n").is_ok());
+        assert!(lazy.flush().is_ok());
     }
 }

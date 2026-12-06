@@ -164,7 +164,13 @@ return function(D)
 				end
 			end
 		end
-		if not matched and strip_dir and #rule.argv >= 2 and exe_norm(rule.argv[1], true, shell) == "rm" and argv[1] == "rm" then
+		if
+			not matched
+			and strip_dir
+			and #rule.argv >= 2
+			and exe_norm(rule.argv[1], true, shell) == "rm"
+			and argv[1] == "rm"
+		then
 			matched = rm_canonical_match(rule.argv, argv)
 		end
 		if not matched then

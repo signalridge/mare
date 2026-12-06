@@ -274,13 +274,15 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             mlua::Value::String(s) => {
                 let s = s.to_str()?;
                 let m = crate::danger::dangerous_with_options(&s, ps, danger_opts);
-                let cmds = if ps { vec![] } else { crate::danger::literal_commands(&s) };
+                let cmds =
+                    if ps { crate::danger::ps_literal_commands(&s) } else { crate::danger::literal_commands(&s) };
                 (m, cmds)
             }
             mlua::Value::Table(tbl) => {
                 let argv = Vec::<String>::from_lua(mlua::Value::Table(tbl), lua)?;
                 let m = crate::danger::dangerous_argv_with_options(&argv, danger_opts);
-                (m, if argv.is_empty() { vec![] } else { vec![argv] })
+                let cmds = crate::danger::argv_literal_commands(&argv, ps);
+                (m, cmds)
             }
             other => {
                 return Err(mlua::Error::FromLuaConversionError {

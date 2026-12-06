@@ -122,8 +122,7 @@ return function(D)
 		if connected_ok and connected then
 			pcall(mare.ui.notify, msg, "warning")
 		elseif
-			not D.child
-			and (mare.mode == "print" or mare.mode == "json" or mare.mode == "rpc" or mare.mode == "acp")
+			not D.child and (mare.mode == "print" or mare.mode == "json" or mare.mode == "rpc" or mare.mode == "acp")
 		then
 			io.stderr:write("mare: " .. tostring(msg) .. "\n")
 		end

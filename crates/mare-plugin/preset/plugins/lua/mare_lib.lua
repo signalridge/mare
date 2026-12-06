@@ -492,13 +492,14 @@ function M.structured_error(err, code, data)
 		return nil
 	end
 	if type(err) == "table" and type(err.code) == "string" and type(err.message) == "string" then
-		local out = { code = err.code, message = err.message }
+		local cleaned = M.clean_error(err.message)
+		local out = { code = err.code, message = cleaned ~= "" and cleaned or err.message }
 		if err.data ~= nil then
 			out.data = err.data
 		end
 		return out
 	end
-	local msg = tostring(err)
+	local msg = M.clean_error(err)
 	if msg == "" then
 		return nil
 	end
@@ -557,6 +558,11 @@ local function clean_error_text(s)
 			break
 		end
 		s = next_s
+	end
+	local head, tail = s:match("^(.- failed:%s*)(.+)$")
+	if head and tail then
+		local cleaned_tail = clean_error_text(tail)
+		s = cleaned_tail ~= "" and (head .. cleaned_tail) or head
 	end
 	return (string.gsub(s, "%s+$", ""))
 end

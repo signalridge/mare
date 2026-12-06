@@ -86,7 +86,7 @@ return function(D)
 			max_bytes = MAX_BYTES,
 			keep = "middle",
 		})
-		if truncated then
+		if truncated or (opts.dropped or 0) > 0 then
 			if (opts.dropped or 0) > 0 and not string.find(bounded, "bytes omitted", 1, true) then
 				bounded = bounded .. ("\n[… %d bytes omitted …]"):format(opts.dropped)
 			end

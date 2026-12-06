@@ -46,7 +46,9 @@ return function(D)
 		if opts and opts.output_schema ~= nil then
 			local ok_schema, compiled = pcall(mare.schema.compile_output, opts.output_schema)
 			if not ok_schema then
-				S.run_error = "invalid output_schema: " .. tostring(compiled)
+				local lib = require("mare_lib")
+				mare.log("debug", "output_schema compile failed: " .. tostring(compiled))
+				S.run_error = "invalid output_schema: " .. lib.clean_error(compiled)
 				S.error_kind = "invalid"
 			else
 				S.compiled_output_schema = compiled
@@ -77,7 +79,9 @@ return function(D)
 		if token:is_cancelled() then
 			S.interrupt()
 		elseif not prepared then
-			S.run_error = tostring(prepare_error)
+			local lib = require("mare_lib")
+			mare.log("debug", "request preparation failed: " .. tostring(prepare_error))
+			S.run_error = lib.clean_error(prepare_error)
 			S.termination_reason = "error"
 		else
 			-- Own the entire admission callback scope without placing an opaque token in

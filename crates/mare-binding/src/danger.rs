@@ -148,8 +148,8 @@ fn collect_cmds(cmds: &[Vec<String>], depth: usize, opts: Options<'_>, fail_on_d
 
 /// Every literal command in `script` (bash), as argv (non-literal arguments left out).
 /// Includes unwrapped / split inner commands for known wrappers (`sudo`, `env -S`, `flock`,
-/// `setsid`, `script -c`, `su -c`, `bash -c`, etc.) so plugin rules and custom dangerous-command
-/// rules inspect the inner execution too.
+/// `setsid`, `script -c`, `su -c`, `bash -c`, `pwsh -c`, etc.) so plugin rules and custom
+/// dangerous-command rules inspect the inner execution too.
 pub fn literal_commands(script: &str) -> Vec<Vec<String>> {
     let mut cmds = parse_literal(script).unwrap_or_default();
     let mut out = Vec::with_capacity(cmds.len());
@@ -164,18 +164,57 @@ pub fn literal_commands(script: &str) -> Vec<Vec<String>> {
     out
 }
 
+/// Every literal command in a PowerShell `script`, as argv, including nested `pwsh`/`powershell`,
+/// `bash`/`sh`, and known command wrappers up to [`MAX_DEPTH`].
+pub fn ps_literal_commands(script: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    collect_ps_literal_commands(script, 0, &mut out);
+    out
+}
+
+/// Literal commands expanded from a single `argv` array (unwrapping wrappers and nested shells).
+pub fn argv_literal_commands(argv: &[String], ps: bool) -> Vec<Vec<String>> {
+    if argv.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![argv.to_vec()];
+    if ps
+        && !matches!(base(&argv[0]).as_str(), "pwsh" | "powershell" | "bash" | "sh" | "zsh" | "dash" | "ksh" | "ash")
+        && !is_wrapper(&base(&argv[0]))
+    {
+        return out;
+    }
+    collect_inner_literal_commands(argv, 0, &mut out);
+    out
+}
+
+fn push_clean_command(args: &[String], out: &mut Vec<Vec<String>>) {
+    let cleaned: Vec<String> = args.iter().filter(|w| !is_dyn(w)).cloned().collect();
+    if !cleaned.is_empty() && !out.contains(&cleaned) {
+        out.push(cleaned);
+    }
+}
+
+fn collect_ps_literal_commands(script: &str, depth: usize, out: &mut Vec<Vec<String>>) {
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    let words = tokenize_ps(script);
+    for seg in words.split(|w| matches!(w.as_str(), ";" | "|" | "&" | "\n" | "\r")) {
+        if seg.is_empty() {
+            continue;
+        }
+        push_clean_command(seg, out);
+        collect_inner_literal_commands(seg, depth + 1, out);
+    }
+}
+
 fn collect_inner_literal_commands(argv: &[String], depth: usize, out: &mut Vec<Vec<String>>) {
     if argv.is_empty() || depth >= MAX_DEPTH {
         return;
     }
     let cmd = base(&argv[0]);
     let rest = &argv[1..];
-    let push_clean = |args: &[String], out: &mut Vec<Vec<String>>| {
-        let cleaned: Vec<String> = args.iter().filter(|w| !is_dyn(w)).cloned().collect();
-        if !cleaned.is_empty() && !out.contains(&cleaned) {
-            out.push(cleaned);
-        }
-    };
     let push_script = |s: &str, depth: usize, out: &mut Vec<Vec<String>>| {
         if let Some(inner_cmds) = parse_literal(s) {
             for mut inner in inner_cmds {
@@ -201,13 +240,18 @@ fn collect_inner_literal_commands(argv: &[String], depth: usize, out: &mut Vec<V
                 push_script(script_operand(s), depth, out);
             }
         }
+        "pwsh" | "powershell" => {
+            if let Some(s) = extract_ps_script(rest, false) {
+                collect_ps_literal_commands(&s, depth + 1, out);
+            }
+        }
         _ if is_wrapper(&cmd) => match analyze_wrapper(&cmd, rest) {
             WrappedTarget::Exec(slice) => {
-                push_clean(slice, out);
+                push_clean_command(slice, out);
                 collect_inner_literal_commands(slice, depth + 1, out);
             }
             WrappedTarget::ExecOwned(vec) => {
-                push_clean(&vec, out);
+                push_clean_command(&vec, out);
                 collect_inner_literal_commands(&vec, depth + 1, out);
             }
             WrappedTarget::ShellScript(s) => {
@@ -215,15 +259,24 @@ fn collect_inner_literal_commands(argv: &[String], depth: usize, out: &mut Vec<V
             }
             WrappedTarget::Parallel { before, after } => {
                 if !before.is_empty() {
-                    if before.len() == 1 {
+                    if before.len() == 1 && after.is_empty() {
                         push_script(script_operand(&before[0]), depth, out);
                     } else {
-                        push_clean(before, out);
-                        collect_inner_literal_commands(before, depth + 1, out);
+                        for inv in expand_parallel_invocations(before, after) {
+                            if inv.len() == 1 || inv.iter().any(|a| a.contains([' ', '\t', ';', '|', '&'])) {
+                                let joined = inv.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" ");
+                                push_script(&joined, depth, out);
+                            } else {
+                                push_clean_command(&inv, out);
+                                collect_inner_literal_commands(&inv, depth + 1, out);
+                            }
+                        }
                     }
                 } else {
                     for item in after {
-                        push_script(script_operand(item), depth, out);
+                        if !matches!(item.as_str(), ":::" | "::::") {
+                            push_script(script_operand(item), depth, out);
+                        }
                     }
                 }
             }
@@ -610,13 +663,29 @@ fn extract_bash_c_script(rest: &[String]) -> Option<&str> {
             script = it.next();
             break;
         }
-        if matches!(a.as_str(), "-o" | "+o" | "-O" | "+O") {
+        if a == "--rcfile" || a == "--init-file" {
             let _ = it.next();
             continue;
         }
+        if a.starts_with("--rcfile=") || a.starts_with("--init-file=") {
+            continue;
+        }
+        if a.starts_with("--") {
+            continue;
+        }
         if (a.starts_with('-') || a.starts_with('+')) && a.len() > 1 {
-            if a.starts_with('-') && !a.starts_with("--") && a.contains('c') {
-                saw_c = true;
+            let is_minus = a.starts_with('-');
+            let short = &a[1..];
+            for (byte_idx, ch) in short.char_indices() {
+                if is_minus && ch == 'c' {
+                    saw_c = true;
+                }
+                if ch == 'o' || ch == 'O' {
+                    if byte_idx + ch.len_utf8() == short.len() {
+                        let _ = it.next();
+                    }
+                    break;
+                }
             }
             continue;
         }
@@ -624,6 +693,23 @@ fn extract_bash_c_script(rest: &[String]) -> Option<&str> {
         break;
     }
     saw_c.then_some(script.map(String::as_str)).flatten()
+}
+
+fn extract_ps_script(rest: &[String], fallback_all: bool) -> Option<String> {
+    if let Some(encoded) = ps_encoded_command(rest) {
+        return decode_ps_encoded_command(&encoded);
+    }
+    if let Some(p) = rest.iter().position(|a| ps_flag_prefix(a, "-c", "-command")) {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some((_, inline)) = rest[p].split_once(':')
+            && !inline.is_empty()
+        {
+            parts.push(inline.to_string());
+        }
+        parts.extend(rest[p + 1..].iter().map(|a| script_operand(a).to_string()));
+        return Some(parts.join(" "));
+    }
+    fallback_all.then(|| rest.iter().map(|a| script_operand(a).to_string()).collect::<Vec<_>>().join(" "))
 }
 
 fn ps_invocation(rest: &[String], depth: usize, opts: Options<'_>, fail_on_depth: bool) -> MatchSet {
@@ -639,21 +725,179 @@ fn ps_invocation(rest: &[String], depth: usize, opts: Options<'_>, fail_on_depth
             }
         };
     }
-    let script = rest
-        .iter()
-        .position(|a| ps_flag_prefix(a, "-c", "-command"))
-        .map(|p| {
-            let mut parts: Vec<String> = Vec::new();
-            if let Some((_, inline)) = rest[p].split_once(':')
-                && !inline.is_empty()
-            {
-                parts.push(inline.to_string());
-            }
-            parts.extend(rest[p + 1..].iter().map(|a| script_operand(a).to_string()));
-            parts.join(" ")
-        })
-        .unwrap_or_else(|| rest.iter().map(|a| script_operand(a).to_string()).collect::<Vec<_>>().join(" "));
+    let script = extract_ps_script(rest, true).unwrap_or_default();
     ps_dangerous(&script, depth + 1, opts)
+}
+
+fn is_parallel_placeholder_token(inner: &str) -> bool {
+    if matches!(inner, "" | "." | "/" | "//" | "/." | "#" | "%") {
+        return true;
+    }
+    if inner.starts_with('=') && inner.ends_with('=') && inner.len() >= 2 {
+        return true;
+    }
+    let digits_and_mod = inner.strip_prefix('-').unwrap_or(inner);
+    let digits = digits_and_mod
+        .strip_suffix("/.")
+        .or_else(|| digits_and_mod.strip_suffix("//"))
+        .or_else(|| digits_and_mod.strip_suffix('/'))
+        .or_else(|| digits_and_mod.strip_suffix('.'))
+        .unwrap_or(digits_and_mod);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn contains_parallel_placeholder(arg: &str) -> bool {
+    let mut rest = arg;
+    while let Some(start) = rest.find('{') {
+        let after_open = &rest[start + 1..];
+        let Some(end) = after_open.find('}') else {
+            break;
+        };
+        if is_parallel_placeholder_token(&after_open[..end]) {
+            return true;
+        }
+        rest = &after_open[end + 1..];
+    }
+    false
+}
+
+fn max_parallel_positional_index(before: &[String]) -> usize {
+    let mut max_idx = 0usize;
+    for arg in before {
+        let mut rest = arg.as_str();
+        while let Some(start) = rest.find('{') {
+            let after_open = &rest[start + 1..];
+            let Some(end) = after_open.find('}') else {
+                break;
+            };
+            let inner = &after_open[..end];
+            let digits = inner
+                .strip_suffix("/.")
+                .or_else(|| inner.strip_suffix("//"))
+                .or_else(|| inner.strip_suffix('/'))
+                .or_else(|| inner.strip_suffix('.'))
+                .unwrap_or(inner);
+            if !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n) = digits.parse::<usize>()
+            {
+                max_idx = max_idx.max(n);
+            }
+            rest = &after_open[end + 1..];
+        }
+    }
+    max_idx
+}
+
+fn replace_parallel_placeholders(template: &str, positional: &[&str], generic: Option<&str>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 1..];
+        let Some(end) = after_open.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &after_open[..end];
+        if let Some(val) = generic
+            && matches!(inner, "" | "." | "/" | "//" | "/.")
+        {
+            out.push_str(val);
+        } else {
+            let digits = inner
+                .strip_suffix("/.")
+                .or_else(|| inner.strip_suffix("//"))
+                .or_else(|| inner.strip_suffix('/'))
+                .or_else(|| inner.strip_suffix('.'))
+                .unwrap_or(inner);
+            if !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(idx) = digits.parse::<usize>()
+                && idx >= 1
+            {
+                out.push_str(positional.get(idx - 1).copied().unwrap_or(""));
+            } else {
+                out.push('{');
+                out.push_str(inner);
+                out.push('}');
+            }
+        }
+        rest = &after_open[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn expand_parallel_invocations(before: &[String], after: &[String]) -> Vec<Vec<String>> {
+    if before.is_empty() || after.is_empty() {
+        return Vec::new();
+    }
+    let groups: Vec<Vec<&str>> = after
+        .split(|a| matches!(a.as_str(), ":::" | "::::"))
+        .filter(|g| !g.is_empty())
+        .map(|g| g.iter().map(|s| script_operand(s)).collect())
+        .collect();
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let max_pos = max_parallel_positional_index(before);
+    let has_generic = before.iter().any(|a| contains_parallel_placeholder(a));
+    let mut out = Vec::new();
+    const MAX_COMBOS: usize = 64;
+
+    if max_pos > 0 {
+        if groups.len() > 1 {
+            let mut combos: Vec<Vec<&str>> = vec![Vec::with_capacity(groups.len())];
+            for group in &groups {
+                let mut next = Vec::new();
+                'outer: for base_combo in &combos {
+                    for &item in group {
+                        let mut c = base_combo.clone();
+                        c.push(item);
+                        next.push(c);
+                        if next.len() >= MAX_COMBOS {
+                            break 'outer;
+                        }
+                    }
+                }
+                combos = next;
+            }
+            for combo in combos {
+                let generic = combo.first().copied();
+                out.push(before.iter().map(|t| replace_parallel_placeholders(t, &combo, generic)).collect());
+            }
+        } else {
+            for chunk in groups[0].chunks(max_pos).take(MAX_COMBOS) {
+                let generic = chunk.first().copied();
+                out.push(before.iter().map(|t| replace_parallel_placeholders(t, chunk, generic)).collect());
+            }
+        }
+    } else if has_generic {
+        for item in groups.iter().flatten().take(MAX_COMBOS) {
+            out.push(before.iter().map(|t| replace_parallel_placeholders(t, &[], Some(item))).collect());
+        }
+    } else {
+        for item in groups.iter().flatten().take(MAX_COMBOS) {
+            let mut cmd = before.to_vec();
+            cmd.push((*item).to_string());
+            out.push(cmd);
+        }
+        if groups.len() > 1 {
+            let mut cmd = before.to_vec();
+            for group in &groups {
+                if let Some(&first) = group.first() {
+                    cmd.push(first.to_string());
+                }
+            }
+            out.push(cmd);
+        } else if groups[0].len() > 1 && groups[0].len() <= MAX_COMBOS {
+            let mut cmd = before.to_vec();
+            cmd.extend(groups[0].iter().map(|s| (*s).to_string()));
+            out.push(cmd);
+        }
+    }
+    out
 }
 
 fn exec_match_inner(argv: &[String], depth: usize, opts: Options<'_>, fail_on_depth: bool) -> MatchSet {
@@ -710,23 +954,22 @@ fn exec_match_inner(argv: &[String], depth: usize, opts: Options<'_>, fail_on_de
                             return found;
                         }
                     }
-                    if before.iter().any(|a| a.contains("{}")) && !after.is_empty() {
-                        for arg in after {
-                            let substituted: Vec<String> =
-                                before.iter().map(|a| a.replace("{}", script_operand(arg))).collect();
-                            found.union(exec_match_inner(&substituted, depth + 1, opts, fail_on_depth));
-                            if found.reached_top(opts.disabled) {
-                                return found;
-                            }
-                            let joined = substituted.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" ");
-                            found.union(script_match_inner(&joined, depth, opts, fail_on_depth));
-                            if found.reached_top(opts.disabled) {
-                                return found;
-                            }
+                    for substituted in expand_parallel_invocations(before, after) {
+                        found.union(exec_match_inner(&substituted, depth + 1, opts, fail_on_depth));
+                        if found.reached_top(opts.disabled) {
+                            return found;
+                        }
+                        let joined = substituted.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" ");
+                        found.union(script_match_inner(&joined, depth, opts, fail_on_depth));
+                        if found.reached_top(opts.disabled) {
+                            return found;
                         }
                     }
                 } else {
                     for arg in after {
+                        if matches!(arg.as_str(), ":::" | "::::") {
+                            continue;
+                        }
                         found.union(script_match_inner(script_operand(arg), depth, opts, fail_on_depth));
                         if found.reached_top(opts.disabled) {
                             return found;
@@ -996,24 +1239,29 @@ struct ScanResult {
     next_index: usize,
     aborted: bool,
     recorded_flag: bool,
+    unrecognized_long: bool,
 }
 
-fn resolve_long_flag(raw_flag: &str, long_all: &[&str], long_valued: &[&str]) -> Option<String> {
-    let name = raw_flag.strip_prefix("--")?;
-    if !long_all.is_empty()
-        && let Some(resolved) = gnu_long_option(long_all, name)
-    {
-        return Some(resolved.to_string());
+fn resolve_long_flag(raw_flag: &str, long_all: &[&str], long_valued: &[&str]) -> (Option<String>, bool) {
+    let Some(name) = raw_flag.strip_prefix("--") else {
+        return (None, false);
+    };
+    if !long_all.is_empty() {
+        return match gnu_long_option(long_all, name) {
+            Some(resolved) => (Some(resolved.to_string()), true),
+            None => (None, false),
+        };
     }
     if long_valued.contains(&name) {
-        return Some(name.to_string());
+        return (Some(name.to_string()), true);
     }
-    Some(name.to_string())
+    (None, false)
 }
 
 fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
     let mut i = 0;
     let mut recorded = false;
+    let mut unrecognized_long = false;
     let mut seen_dd = false;
     let mut positionals_skipped = 0;
     while let Some(a) = rest.get(i) {
@@ -1039,10 +1287,13 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
                     None => (long, None),
                 };
                 let full_flag = format!("--{flag_part}");
-                let resolved = resolve_long_flag(&full_flag, spec.long_all, spec.long_valued);
+                let (resolved, known_long) = resolve_long_flag(&full_flag, spec.long_all, spec.long_valued);
                 let name = resolved.as_deref().unwrap_or(flag_part);
+                if inline.is_none() && !known_long {
+                    unrecognized_long = true;
+                }
                 if spec.abort_on_long.contains(&name) {
-                    return ScanResult { next_index: i, aborted: true, recorded_flag: recorded };
+                    return ScanResult { next_index: i, aborted: true, recorded_flag: recorded, unrecognized_long };
                 }
                 if spec.record_long.contains(&name) {
                     recorded = true;
@@ -1059,7 +1310,7 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
                 let mut advance = 1;
                 for (byte_idx, ch) in short.char_indices() {
                     if spec.abort_on_short.contains(&ch) {
-                        return ScanResult { next_index: i, aborted: true, recorded_flag: recorded };
+                        return ScanResult { next_index: i, aborted: true, recorded_flag: recorded, unrecognized_long };
                     }
                     if spec.record_short.contains(&ch) {
                         recorded = true;
@@ -1086,26 +1337,41 @@ fn scan_wrapper_args(rest: &[String], spec: &WrapperSpec<'_>) -> ScanResult {
         }
         break;
     }
-    ScanResult { next_index: i.min(rest.len()), aborted: false, recorded_flag: recorded }
+    ScanResult { next_index: i.min(rest.len()), aborted: false, recorded_flag: recorded, unrecognized_long }
 }
 
-fn extract_shell_option(
-    rest: &[String],
-    short_valued: &[char],
-    long_valued: &[&str],
-    long_all: &[&'static str],
-    cmd_shorts: &[char],
-    cmd_longs: &[&str],
+struct ShellOptionScan {
+    script: Option<String>,
+    unrecognized_long: bool,
+}
+
+struct ShellOptionSpec<'a> {
+    short_valued: &'a [char],
+    long_valued: &'a [&'a str],
+    long_all: &'a [&'static str],
+    cmd_shorts: &'a [char],
+    cmd_longs: &'a [&'a str],
     allow_one_positional_before_cmd: bool,
-) -> Option<String> {
+    forward_shell_after_dd: bool,
+}
+
+fn scan_shell_option(rest: &[String], spec: &ShellOptionSpec<'_>) -> ShellOptionScan {
     let mut i = 0;
     let mut skipped_pos = false;
+    let mut unrecognized_long = false;
     while let Some(raw) = rest.get(i) {
         let a = script_operand(raw);
         if a == "--" {
+            if spec.forward_shell_after_dd {
+                let tail = &rest[i + 1..];
+                let shell_args =
+                    if !skipped_pos && tail.first().is_some_and(|u| !u.starts_with('-')) { &tail[1..] } else { tail };
+                let script = extract_bash_c_script(shell_args).map(|s| script_operand(s).to_string());
+                return ShellOptionScan { script, unrecognized_long };
+            }
             break;
         }
-        if a == "-" && allow_one_positional_before_cmd {
+        if a == "-" && spec.allow_one_positional_before_cmd {
             i += 1;
             continue;
         }
@@ -1114,15 +1380,20 @@ fn extract_shell_option(
                 Some((f, v)) => (f, Some(v)),
                 None => (long, None),
             };
-            let resolved = gnu_long_option(long_all, flag_part).unwrap_or(flag_part);
-            if cmd_longs.contains(&resolved) {
-                return if let Some(v) = inline {
+            let resolved_opt = gnu_long_option(spec.long_all, flag_part);
+            if inline.is_none() && resolved_opt.is_none() {
+                unrecognized_long = true;
+            }
+            let resolved = resolved_opt.unwrap_or(flag_part);
+            if spec.cmd_longs.contains(&resolved) {
+                let script = if let Some(v) = inline {
                     Some(v.to_string())
                 } else {
                     rest.get(i + 1).map(|s| script_operand(s).to_string())
                 };
+                return ShellOptionScan { script, unrecognized_long };
             }
-            if inline.is_none() && long_valued.contains(&resolved) {
+            if inline.is_none() && spec.long_valued.contains(&resolved) {
                 i += 2;
             } else {
                 i += 1;
@@ -1133,14 +1404,16 @@ fn extract_shell_option(
             let short = &a[1..];
             let mut advance = 1;
             for (byte_idx, ch) in short.char_indices() {
-                if cmd_shorts.contains(&ch) {
+                if spec.cmd_shorts.contains(&ch) {
                     let after = byte_idx + ch.len_utf8();
-                    if after < short.len() {
-                        return Some(short[after..].to_string());
-                    }
-                    return rest.get(i + 1).map(|s| script_operand(s).to_string());
+                    let script = if after < short.len() {
+                        Some(short[after..].to_string())
+                    } else {
+                        rest.get(i + 1).map(|s| script_operand(s).to_string())
+                    };
+                    return ShellOptionScan { script, unrecognized_long };
                 }
-                if short_valued.contains(&ch) {
+                if spec.short_valued.contains(&ch) {
                     if byte_idx + ch.len_utf8() == short.len() {
                         advance = 2;
                     }
@@ -1150,14 +1423,534 @@ fn extract_shell_option(
             i += advance;
             continue;
         }
-        if allow_one_positional_before_cmd && !skipped_pos {
+        if spec.allow_one_positional_before_cmd && !skipped_pos {
             skipped_pos = true;
             i += 1;
             continue;
         }
         break;
     }
-    None
+    ShellOptionScan { script: None, unrecognized_long }
+}
+
+const FLOCK_LONG: &[&str] = &[
+    "shared",
+    "exclusive",
+    "unlock",
+    "nonblock",
+    "timeout",
+    "conflict-exit-code",
+    "close",
+    "command",
+    "no-fork",
+    "verbose",
+    "help",
+    "version",
+];
+
+const SCRIPT_LONG: &[&str] = &[
+    "log-in",
+    "log-out",
+    "log-io",
+    "log-timing",
+    "timing",
+    "logging-format",
+    "append",
+    "command",
+    "return",
+    "flush",
+    "force",
+    "echo",
+    "output-limit",
+    "quiet",
+    "help",
+    "version",
+];
+
+const SU_LONG: &[&str] = &[
+    "preserve-environment",
+    "whitelist-environment",
+    "group",
+    "supp-group",
+    "login",
+    "command",
+    "session-command",
+    "fast",
+    "shell",
+    "pty",
+    "help",
+    "version",
+];
+
+fn shell_option_spec(wrapper: &str) -> Option<ShellOptionSpec<'static>> {
+    match wrapper {
+        "flock" => Some(ShellOptionSpec {
+            short_valued: &['w', 'E', 'c'],
+            long_valued: &["timeout", "conflict-exit-code", "command"],
+            long_all: FLOCK_LONG,
+            cmd_shorts: &['c'],
+            cmd_longs: &["command"],
+            allow_one_positional_before_cmd: true,
+            forward_shell_after_dd: false,
+        }),
+        "script" => Some(ShellOptionSpec {
+            short_valued: &['I', 'O', 'B', 'T', 'm', 'E', 'o', 'c'],
+            long_valued: &[
+                "log-in",
+                "log-out",
+                "log-io",
+                "log-timing",
+                "logging-format",
+                "echo",
+                "output-limit",
+                "command",
+            ],
+            long_all: SCRIPT_LONG,
+            cmd_shorts: &['c'],
+            cmd_longs: &["command"],
+            allow_one_positional_before_cmd: true,
+            forward_shell_after_dd: false,
+        }),
+        "su" => Some(ShellOptionSpec {
+            short_valued: &['w', 'g', 'G', 'c', 's'],
+            long_valued: &["whitelist-environment", "group", "supp-group", "command", "session-command", "shell"],
+            long_all: SU_LONG,
+            cmd_shorts: &['c'],
+            cmd_longs: &["command", "session-command"],
+            allow_one_positional_before_cmd: true,
+            forward_shell_after_dd: true,
+        }),
+        _ => None,
+    }
+}
+
+fn wrapper_spec(wrapper: &str) -> Option<WrapperSpec<'static>> {
+    match wrapper {
+        "command" | "chronic" | "busybox" => Some(WrapperSpec::empty()),
+        "nohup" => Some(WrapperSpec { long_all: &["help", "version"], ..WrapperSpec::empty() }),
+        "setsid" => {
+            Some(WrapperSpec { long_all: &["ctty", "fork", "help", "version", "wait"], ..WrapperSpec::empty() })
+        }
+        "env" => Some(env_wrapper_spec()),
+        "sudo" => Some(WrapperSpec {
+            short_valued: &['u', 'g', 'U', 'C', 'D', 'h', 'p', 'r', 't', 'T', 'R', 'c'],
+            long_valued: &[
+                "user",
+                "group",
+                "other-user",
+                "close-from",
+                "chdir",
+                "host",
+                "prompt",
+                "role",
+                "type",
+                "command-timeout",
+                "chroot",
+                "login-class",
+            ],
+            long_all: &[
+                "askpass",
+                "background",
+                "bell",
+                "chdir",
+                "chroot",
+                "close-from",
+                "command-timeout",
+                "edit",
+                "group",
+                "help",
+                "host",
+                "list",
+                "login",
+                "login-class",
+                "non-interactive",
+                "other-user",
+                "preserve-env",
+                "preserve-groups",
+                "prompt",
+                "remove-timestamp",
+                "reset-timestamp",
+                "role",
+                "set-home",
+                "shell",
+                "stdin",
+                "type",
+                "user",
+                "validate",
+                "version",
+            ],
+            env_assignments: true,
+            ..WrapperSpec::empty()
+        }),
+        "doas" => Some(WrapperSpec { short_valued: &['u', 'C'], ..WrapperSpec::empty() }),
+        "nice" => Some(WrapperSpec {
+            short_valued: &['n'],
+            long_valued: &["adjustment"],
+            long_all: &["adjustment", "help", "version"],
+            ..WrapperSpec::empty()
+        }),
+        "timeout" => Some(WrapperSpec {
+            short_valued: &['s', 'k'],
+            long_valued: &["signal", "kill-after"],
+            long_all: &["preserve-status", "foreground", "kill-after", "signal", "verbose", "help", "version"],
+            ..WrapperSpec::empty()
+        }),
+        "xargs" => Some(WrapperSpec {
+            short_valued: &['I', 'L', 'n', 'P', 's', 'd', 'E', 'a'],
+            long_valued: &[
+                "arg-file",
+                "delimiter",
+                "max-args",
+                "max-chars",
+                "max-lines",
+                "max-procs",
+                "process-slot-var",
+            ],
+            long_all: &[
+                "arg-file",
+                "delimiter",
+                "eof",
+                "exit",
+                "help",
+                "interactive",
+                "max-args",
+                "max-chars",
+                "max-lines",
+                "max-procs",
+                "no-run-if-empty",
+                "null",
+                "open-tty",
+                "process-slot-var",
+                "replace",
+                "show-limits",
+                "verbose",
+                "version",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "exec" => Some(WrapperSpec { short_valued: &['a'], ..WrapperSpec::empty() }),
+        "stdbuf" => Some(WrapperSpec {
+            short_valued: &['i', 'o', 'e'],
+            long_valued: &["input", "output", "error"],
+            long_all: &["error", "help", "input", "output", "version"],
+            ..WrapperSpec::empty()
+        }),
+        "time" => Some(WrapperSpec {
+            short_valued: &['f', 'o'],
+            long_valued: &["format", "output"],
+            long_all: &["append", "format", "help", "output", "portability", "quiet", "verbose", "version"],
+            ..WrapperSpec::empty()
+        }),
+        "flock" => Some(WrapperSpec {
+            short_valued: &['w', 'E', 'c'],
+            long_valued: &["timeout", "conflict-exit-code", "command"],
+            long_all: FLOCK_LONG,
+            positional_skip: 1,
+            ..WrapperSpec::empty()
+        }),
+        "ionice" => Some(WrapperSpec {
+            short_valued: &['c', 'n', 'p', 'P', 'u'],
+            long_valued: &["class", "classdata", "pid", "pgid", "uid"],
+            long_all: &["class", "classdata", "pid", "pgid", "ignore", "uid", "help", "version"],
+            abort_on_short: &['p', 'P', 'u'],
+            abort_on_long: &["pid", "pgid", "uid"],
+            ..WrapperSpec::empty()
+        }),
+        "taskset" => Some(WrapperSpec {
+            long_all: &["all-tasks", "cpu-list", "help", "pid", "raw", "version"],
+            abort_on_short: &['p'],
+            abort_on_long: &["pid"],
+            positional_skip: 1,
+            ..WrapperSpec::empty()
+        }),
+        "chrt" => Some(WrapperSpec {
+            short_valued: &['T', 'P', 'D'],
+            long_valued: &["sched-runtime", "sched-period", "sched-deadline"],
+            long_all: &[
+                "all-tasks",
+                "batch",
+                "deadline",
+                "fifo",
+                "help",
+                "idle",
+                "max",
+                "other",
+                "pid",
+                "reset-on-fork",
+                "rr",
+                "sched-deadline",
+                "sched-period",
+                "sched-runtime",
+                "verbose",
+                "version",
+            ],
+            abort_on_short: &['p', 'm'],
+            abort_on_long: &["pid", "max"],
+            positional_skip: 1,
+            ..WrapperSpec::empty()
+        }),
+        "watch" => Some(WrapperSpec {
+            short_valued: &['n'],
+            long_valued: &["interval"],
+            long_all: &[
+                "beep",
+                "chgexit",
+                "color",
+                "differences",
+                "errexit",
+                "exec",
+                "help",
+                "interval",
+                "no-title",
+                "no-wrap",
+                "precise",
+                "version",
+            ],
+            record_short: &['x'],
+            record_long: &["exec"],
+            ..WrapperSpec::empty()
+        }),
+        "unshare" => Some(WrapperSpec {
+            short_valued: &['R', 'w', 'S', 'G'],
+            long_valued: &[
+                "boottime",
+                "map-group",
+                "map-user",
+                "monotonic",
+                "propagation",
+                "root",
+                "setgid",
+                "setgroups",
+                "setuid",
+                "wd",
+            ],
+            long_all: &[
+                "boottime",
+                "cgroup",
+                "fork",
+                "help",
+                "ipc",
+                "keep-caps",
+                "kill-child",
+                "map-current-user",
+                "map-group",
+                "map-root-user",
+                "map-user",
+                "monotonic",
+                "mount",
+                "mount-proc",
+                "net",
+                "pid",
+                "propagation",
+                "root",
+                "setgid",
+                "setgroups",
+                "setuid",
+                "time",
+                "user",
+                "uts",
+                "version",
+                "wd",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "systemd-run" => Some(WrapperSpec {
+            short_valued: &['H', 'M', 'u', 'p', 'E'],
+            long_valued: &[
+                "description",
+                "gid",
+                "host",
+                "machine",
+                "nice",
+                "on-active",
+                "on-boot",
+                "on-calendar",
+                "on-startup",
+                "on-unit-active",
+                "on-unit-inactive",
+                "path-property",
+                "property",
+                "service-type",
+                "setenv",
+                "slice",
+                "socket-property",
+                "timer-property",
+                "uid",
+                "unit",
+                "working-directory",
+            ],
+            long_all: &[
+                "collect",
+                "description",
+                "gid",
+                "help",
+                "host",
+                "machine",
+                "nice",
+                "no-ask-password",
+                "no-block",
+                "on-active",
+                "on-boot",
+                "on-calendar",
+                "on-clock-change",
+                "on-startup",
+                "on-timezone-change",
+                "on-unit-active",
+                "on-unit-inactive",
+                "path-property",
+                "pipe",
+                "property",
+                "pty",
+                "quiet",
+                "remain-after-exit",
+                "same-dir",
+                "scope",
+                "send-sighup",
+                "service-type",
+                "setenv",
+                "shell",
+                "slice",
+                "slice-inherit",
+                "socket-property",
+                "system",
+                "timer-property",
+                "uid",
+                "unit",
+                "user",
+                "version",
+                "wait",
+                "working-directory",
+            ],
+            ..WrapperSpec::empty()
+        }),
+        "chroot" => Some(WrapperSpec {
+            long_valued: &["userspec", "groups"],
+            long_all: &["groups", "help", "skip-chdir", "userspec", "version"],
+            positional_skip: 1,
+            ..WrapperSpec::empty()
+        }),
+        "parallel" => Some(WrapperSpec {
+            short_valued: &['j', 'P', 'n', 'N', 'L', 'I', 'J', 'E', 'S', 'C', 'd', 'a'],
+            long_valued: &[
+                "jobs",
+                "max-procs",
+                "max-args",
+                "max-lines",
+                "sshlogin",
+                "sshloginfile",
+                "slf",
+                "workdir",
+                "wd",
+                "results",
+                "res",
+                "tagstring",
+                "colsep",
+                "delimiter",
+                "tmux",
+                "eta",
+                "joblog",
+                "retries",
+                "delay",
+                "timeout",
+                "memfree",
+                "limit",
+                "load",
+                "noswap",
+                "nice",
+                "arg-file",
+                "basefile",
+                "bf",
+                "transferfile",
+                "tf",
+                "return",
+                "cleanup",
+                "env",
+                "filter",
+                "header",
+                "pipepart",
+                "block",
+                "blocksize",
+                "recstart",
+                "recend",
+                "rpl",
+            ],
+            long_all: &[
+                "arg-file",
+                "bar",
+                "basefile",
+                "bf",
+                "bibtex",
+                "block",
+                "blocksize",
+                "citation",
+                "cleanup",
+                "colsep",
+                "delay",
+                "delimiter",
+                "dry-run",
+                "env",
+                "eta",
+                "filter",
+                "gnu",
+                "group",
+                "halt",
+                "halt-on-error",
+                "header",
+                "help",
+                "joblog",
+                "jobs",
+                "keep-order",
+                "limit",
+                "line-buffer",
+                "linebuffer",
+                "load",
+                "max-args",
+                "max-lines",
+                "max-procs",
+                "memfree",
+                "nice",
+                "no-run-if-empty",
+                "noswap",
+                "null",
+                "pipe",
+                "pipepart",
+                "progress",
+                "quiet",
+                "quote",
+                "recend",
+                "recstart",
+                "res",
+                "results",
+                "retries",
+                "return",
+                "rpl",
+                "silent",
+                "slf",
+                "sshlogin",
+                "sshloginfile",
+                "tag",
+                "tagstring",
+                "tf",
+                "timeout",
+                "tmux",
+                "tollefson",
+                "transferfile",
+                "tty",
+                "ungroup",
+                "use-cpus-instead-of-cores",
+                "verbose",
+                "version",
+                "wd",
+                "will-cite",
+                "workdir",
+                "xapply",
+                "xargs",
+            ],
+            stop_tokens: &[":::", "::::"],
+            ..WrapperSpec::empty()
+        }),
+        _ => None,
+    }
 }
 
 fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
@@ -1191,51 +1984,8 @@ fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
             let r = scan_wrapper_args(rest, &spec);
             WrappedTarget::Exec(&rest[r.next_index..])
         }
-        "sudo" => {
-            let spec = WrapperSpec {
-                short_valued: &['u', 'g', 'U', 'C', 'D', 'h', 'p', 'r', 't', 'T', 'R', 'c'],
-                long_valued: &[
-                    "user",
-                    "group",
-                    "other-user",
-                    "close-from",
-                    "chdir",
-                    "host",
-                    "prompt",
-                    "role",
-                    "type",
-                    "command-timeout",
-                    "chroot",
-                    "login-class",
-                ],
-                env_assignments: true,
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
-        "doas" => {
-            let spec = WrapperSpec { short_valued: &['u', 'C'], ..WrapperSpec::empty() };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
-        "nice" => {
-            let spec = WrapperSpec {
-                short_valued: &['n'],
-                long_valued: &["adjustment"],
-                long_all: &["adjustment", "help", "version"],
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
         "timeout" => {
-            let spec = WrapperSpec {
-                short_valued: &['s', 'k'],
-                long_valued: &["signal", "kill-after"],
-                long_all: &["preserve-status", "foreground", "kill-after", "signal", "verbose", "help", "version"],
-                ..WrapperSpec::empty()
-            };
+            let spec = wrapper_spec("timeout").unwrap();
             let r = scan_wrapper_args(rest, &spec);
             let mut idx = r.next_index;
             if let Some(a) = rest.get(idx)
@@ -1245,111 +1995,17 @@ fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
             }
             WrappedTarget::Exec(&rest[idx.min(rest.len())..])
         }
-        "xargs" => {
-            let spec = WrapperSpec {
-                short_valued: &['I', 'L', 'n', 'P', 's', 'd', 'E', 'a'],
-                long_valued: &["delimiter", "max-args", "max-lines", "max-procs", "max-chars", "arg-file", "eof"],
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
-        "exec" => {
-            let spec = WrapperSpec { short_valued: &['a'], ..WrapperSpec::empty() };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
-        "stdbuf" => {
-            let spec = WrapperSpec {
-                short_valued: &['i', 'o', 'e'],
-                long_valued: &["input", "output", "error"],
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
-        "nohup" | "time" | "chronic" | "busybox" | "setsid" => {
-            let r = scan_wrapper_args(rest, &WrapperSpec::empty());
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
         "flock" => {
-            const FLOCK_LONG: &[&str] = &[
-                "shared",
-                "exclusive",
-                "unlock",
-                "nonblock",
-                "timeout",
-                "conflict-exit-code",
-                "close",
-                "command",
-                "no-fork",
-                "verbose",
-                "help",
-                "version",
-            ];
-            if let Some(script) = extract_shell_option(
-                rest,
-                &['w', 'E', 'c'],
-                &["timeout", "conflict-exit-code", "command"],
-                FLOCK_LONG,
-                &['c'],
-                &["command"],
-                true,
-            ) {
+            let scan = scan_shell_option(rest, &shell_option_spec("flock").unwrap());
+            if let Some(script) = scan.script {
                 return WrappedTarget::ShellScript(script);
             }
-            let spec = WrapperSpec {
-                short_valued: &['w', 'E', 'c'],
-                long_valued: &["timeout", "conflict-exit-code", "command"],
-                long_all: FLOCK_LONG,
-                positional_skip: 1,
-                ..WrapperSpec::empty()
-            };
+            let spec = wrapper_spec("flock").unwrap();
             let r = scan_wrapper_args(rest, &spec);
             WrappedTarget::Exec(&rest[r.next_index..])
         }
-        "ionice" => {
-            let spec = WrapperSpec {
-                short_valued: &['c', 'n', 'p', 'P', 'u'],
-                long_valued: &["class", "classdata", "pid", "pgid", "uid"],
-                long_all: &["class", "classdata", "pid", "pgid", "ignore", "uid", "help", "version"],
-                abort_on_short: &['p', 'P', 'u'],
-                abort_on_long: &["pid", "pgid", "uid"],
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            if r.aborted { WrappedTarget::None } else { WrappedTarget::Exec(&rest[r.next_index..]) }
-        }
-        "taskset" => {
-            let spec = WrapperSpec {
-                abort_on_short: &['p'],
-                abort_on_long: &["pid"],
-                positional_skip: 1,
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            if r.aborted { WrappedTarget::None } else { WrappedTarget::Exec(&rest[r.next_index..]) }
-        }
-        "chrt" => {
-            let spec = WrapperSpec {
-                short_valued: &['T', 'P', 'D'],
-                long_valued: &["sched-runtime", "sched-period", "sched-deadline"],
-                abort_on_short: &['p', 'm'],
-                abort_on_long: &["pid", "max"],
-                positional_skip: 1,
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            if r.aborted { WrappedTarget::None } else { WrappedTarget::Exec(&rest[r.next_index..]) }
-        }
         "watch" => {
-            let spec = WrapperSpec {
-                short_valued: &['n'],
-                long_valued: &["interval"],
-                record_short: &['x'],
-                record_long: &["exec"],
-                ..WrapperSpec::empty()
-            };
+            let spec = wrapper_spec("watch").unwrap();
             let r = scan_wrapper_args(rest, &spec);
             let tail = &rest[r.next_index..];
             if tail.is_empty() {
@@ -1360,171 +2016,12 @@ fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
                 WrappedTarget::ShellScript(tail.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" "))
             }
         }
-        "unshare" => {
-            let spec = WrapperSpec {
-                short_valued: &['R', 'w', 'S', 'G'],
-                long_valued: &[
-                    "root",
-                    "wd",
-                    "setuid",
-                    "setgid",
-                    "map-user",
-                    "map-group",
-                    "propagation",
-                    "setgroups",
-                    "monotonic",
-                    "boottime",
-                ],
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
-        "systemd-run" => {
-            let spec = WrapperSpec {
-                short_valued: &['H', 'M', 'u', 'p', 'E'],
-                long_valued: &[
-                    "host",
-                    "machine",
-                    "unit",
-                    "property",
-                    "description",
-                    "slice",
-                    "service-type",
-                    "uid",
-                    "gid",
-                    "nice",
-                    "working-directory",
-                    "setenv",
-                    "path-property",
-                    "socket-property",
-                    "on-active",
-                    "on-boot",
-                    "on-startup",
-                    "on-unit-active",
-                    "on-unit-inactive",
-                    "on-calendar",
-                    "timer-property",
-                ],
-                ..WrapperSpec::empty()
-            };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
-        "script" => {
-            const SCRIPT_LONG: &[&str] = &[
-                "log-in",
-                "log-out",
-                "log-io",
-                "log-timing",
-                "timing",
-                "logging-format",
-                "append",
-                "command",
-                "return",
-                "flush",
-                "force",
-                "echo",
-                "output-limit",
-                "quiet",
-                "help",
-                "version",
-            ];
-            match extract_shell_option(
-                rest,
-                &['I', 'O', 'B', 'T', 'm', 'E', 'o', 'c'],
-                &["log-in", "log-out", "log-io", "log-timing", "logging-format", "echo", "output-limit", "command"],
-                SCRIPT_LONG,
-                &['c'],
-                &["command"],
-                false,
-            ) {
-                Some(script) => WrappedTarget::ShellScript(script),
-                None => WrappedTarget::None,
-            }
-        }
-        "su" => {
-            const SU_LONG: &[&str] = &[
-                "preserve-environment",
-                "whitelist-environment",
-                "group",
-                "supp-group",
-                "login",
-                "command",
-                "session-command",
-                "fast",
-                "shell",
-                "pty",
-                "help",
-                "version",
-            ];
-            match extract_shell_option(
-                rest,
-                &['w', 'g', 'G', 'c', 's'],
-                &["whitelist-environment", "group", "supp-group", "command", "session-command", "shell"],
-                SU_LONG,
-                &['c'],
-                &["command", "session-command"],
-                true,
-            ) {
-                Some(script) => WrappedTarget::ShellScript(script),
-                None => WrappedTarget::None,
-            }
-        }
-        "chroot" => {
-            let spec = WrapperSpec { long_valued: &["userspec", "groups"], positional_skip: 1, ..WrapperSpec::empty() };
-            let r = scan_wrapper_args(rest, &spec);
-            WrappedTarget::Exec(&rest[r.next_index..])
-        }
+        "script" | "su" => match scan_shell_option(rest, &shell_option_spec(wrapper).unwrap()).script {
+            Some(script) => WrappedTarget::ShellScript(script),
+            None => WrappedTarget::None,
+        },
         "parallel" => {
-            let spec = WrapperSpec {
-                short_valued: &['j', 'P', 'n', 'N', 'L', 'I', 'J', 'E', 'S', 'C', 'd', 'a'],
-                long_valued: &[
-                    "jobs",
-                    "max-procs",
-                    "max-args",
-                    "max-lines",
-                    "sshlogin",
-                    "sshloginfile",
-                    "slf",
-                    "workdir",
-                    "wd",
-                    "results",
-                    "res",
-                    "tagstring",
-                    "colsep",
-                    "delimiter",
-                    "tmux",
-                    "eta",
-                    "joblog",
-                    "retries",
-                    "delay",
-                    "timeout",
-                    "memfree",
-                    "limit",
-                    "load",
-                    "noswap",
-                    "nice",
-                    "arg-file",
-                    "basefile",
-                    "bf",
-                    "transferfile",
-                    "tf",
-                    "return",
-                    "cleanup",
-                    "env",
-                    "filter",
-                    "header",
-                    "pipepart",
-                    "block",
-                    "blocksize",
-                    "recstart",
-                    "recend",
-                    "rpl",
-                ],
-                stop_tokens: &[":::", "::::"],
-                ..WrapperSpec::empty()
-            };
+            let spec = wrapper_spec("parallel").unwrap();
             let r = scan_wrapper_args(rest, &spec);
             let rem = &rest[r.next_index..];
             if let Some(sep) = rem.iter().position(|a| matches!(a.as_str(), ":::" | "::::")) {
@@ -1533,8 +2030,80 @@ fn analyze_wrapper<'a>(wrapper: &str, rest: &'a [String]) -> WrappedTarget<'a> {
                 WrappedTarget::Parallel { before: rem, after: &[] }
             }
         }
-        _ => WrappedTarget::None,
+        other => {
+            let Some(spec) = wrapper_spec(other) else {
+                return WrappedTarget::None;
+            };
+            let r = scan_wrapper_args(rest, &spec);
+            if r.aborted { WrappedTarget::None } else { WrappedTarget::Exec(&rest[r.next_index..]) }
+        }
     }
+}
+
+enum WrapperStep {
+    Owned(Vec<String>),
+    Advance(usize),
+    Done,
+}
+
+fn check_wrapper_step(cur: &[String]) -> Result<WrapperStep, &'static str> {
+    let Some(first) = cur.first() else {
+        return Ok(WrapperStep::Done);
+    };
+    let cmd = base(first);
+    let args = &cur[1..];
+    if cmd == "parallel"
+        && args.iter().any(|a| matches!(a.as_str(), ":::" | "::::") || contains_parallel_placeholder(a))
+    {
+        return Err("`parallel` builds commands at run time");
+    }
+    if !is_wrapper(&cmd) || args.is_empty() {
+        return Ok(WrapperStep::Done);
+    }
+    if let Some(sh_spec) = shell_option_spec(&cmd) {
+        let scan = scan_shell_option(args, &sh_spec);
+        if scan.unrecognized_long {
+            return Err("unrecognized wrapper option");
+        }
+        if cmd != "flock" || scan.script.is_some() {
+            return Ok(WrapperStep::Done);
+        }
+    } else if let Some(spec) = wrapper_spec(&cmd)
+        && scan_wrapper_args(args, &spec).unrecognized_long
+    {
+        return Err("unrecognized wrapper option");
+    }
+    Ok(match analyze_wrapper(&cmd, args) {
+        WrappedTarget::Exec(slice) => WrapperStep::Advance(cur.len() - slice.len()),
+        WrappedTarget::ExecOwned(vec) => WrapperStep::Owned(vec),
+        WrappedTarget::ShellScript(_) | WrappedTarget::Parallel { .. } | WrappedTarget::None => WrapperStep::Done,
+    })
+}
+
+/// Detect wrapper constructs whose target commands are rewritten dynamically at run time (such as
+/// GNU `parallel` with `:::`/`::::` or replacement placeholders) or whose unrecognized `--option`
+/// could consume a separate value token, so `shellparse` marks them not analyzable.
+pub(crate) fn wrapper_parse_problem(argv: &[String]) -> Option<&'static str> {
+    let mut owned: Option<Vec<String>> = None;
+    let mut rest = argv;
+    for _ in 0..MAX_DEPTH {
+        let step = match check_wrapper_step(owned.as_deref().unwrap_or(rest)) {
+            Ok(s) => s,
+            Err(reason) => return Some(reason),
+        };
+        match step {
+            WrapperStep::Done => return None,
+            WrapperStep::Owned(vec) => owned = Some(vec),
+            WrapperStep::Advance(offset) => {
+                if let Some(buf) = owned.as_mut() {
+                    buf.drain(..offset);
+                } else {
+                    rest = &rest[offset..];
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Split GNU `env -S` / `--split-string` payload into arguments following coreutils rules
@@ -3324,5 +3893,62 @@ mod tests {
             deep = format!("pwsh -Command \"{escaped}\"");
         }
         assert_eq!(dangerous(&deep, true, false), Some(Match::WindowsForceDelete));
+    }
+
+    #[test]
+    fn h1_gnu_long_abbreviations_script_su_time_rcfile_and_parallel_placeholders() {
+        for cmd in [
+            "stdbuf --out 0 rm -rf /tmp/x",
+            "unshare --map-u 1000 rm -rf /tmp/x",
+            "xargs --max-a 1 rm -rf /tmp/x",
+            "sudo --us root rm -rf /tmp/x",
+            "watch --int 1 -x rm -rf /tmp/x",
+            "script -q /dev/null -c 'rm -rf /tmp/x'",
+            "script -q -c 'rm -rf /tmp/x' /dev/null",
+            "script -q --comm 'rm -rf /tmp/x' /dev/null",
+            "su root -- -c 'rm -rf /tmp/x'",
+            "su -- root -c 'rm -rf /tmp/x'",
+            "su root -- -lc 'rm -rf /tmp/x'",
+            "bash --rcfile /dev/null -c 'rm -rf /tmp/x'",
+            "bash --init-file /dev/null -c 'rm -rf /tmp/x'",
+            "bash --rcfile=/dev/null -c 'rm -rf /tmp/x'",
+            "bash -eo pipefail -c 'rm -rf /tmp/x'",
+            "bash -co pipefail 'rm -rf /tmp/x'",
+            "/usr/bin/time -f '%E' rm -rf /tmp/x",
+            "/usr/bin/time -o /dev/null rm -rf /tmp/x",
+            "/usr/bin/time --for '%E' rm -rf /tmp/x",
+            "parallel -N2 rm '{1}' '{2}' ::: -rf /tmp/x",
+            "parallel rm '{1}' '{2}' ::: -rf ::: /tmp/x",
+            "parallel -N2 'rm {1} {2}' ::: -rf /tmp/x",
+            "parallel -X rm ::: -rf /tmp/x",
+        ] {
+            assert_eq!(dangerous(cmd, false, false), Some(Match::ForcedRm), "{cmd}");
+        }
+
+        // L2: literal commands extracted for PowerShell strings, argv inputs, and bash pwsh -c.
+        let ps_cmds = ps_literal_commands("pwsh -NoProfile -Command 'git push --force'");
+        assert!(
+            ps_cmds.iter().any(|c| c == &vec!["git", "push", "--force"]),
+            "expected inner git push --force in ps_literal_commands: {ps_cmds:?}"
+        );
+
+        let bash_pwsh = literal_commands("pwsh -c 'git push --force'");
+        assert!(
+            bash_pwsh.iter().any(|c| c == &vec!["git", "push", "--force"]),
+            "expected inner git push --force from bash pwsh -c: {bash_pwsh:?}"
+        );
+
+        let argv_cmds =
+            argv_literal_commands(&["sudo", "--us", "root", "rm", "-rf", "victim"].map(str::to_string), false);
+        assert!(
+            argv_cmds.iter().any(|c| c == &vec!["rm", "-rf", "victim"]),
+            "expected unwrapped rm -rf victim in argv_literal_commands: {argv_cmds:?}"
+        );
+
+        let par_lits = literal_commands("parallel -N2 rm '{1}' '{2}' ::: -rf victim");
+        assert!(
+            par_lits.iter().any(|c| c == &vec!["rm", "-rf", "victim"]),
+            "expected substituted parallel command in literal_commands: {par_lits:?}"
+        );
     }
 }
