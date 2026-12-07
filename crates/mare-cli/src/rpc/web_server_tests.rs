@@ -143,7 +143,8 @@ async fn web_route_register_dispatch_conflict_and_session_cleanup() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "test-static-token-0123456789abcdef"
+                    "token": "test-static-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -395,7 +396,8 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
                         "trusted_hosts": ["remote.example.test"],
                         "remote_admin": false,
                         "tls_cert": cert_path,
-                        "tls_key": key_path
+                        "tls_key": key_path,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -972,7 +974,8 @@ async fn webserver_plugin_reload_reclaims_routes_and_assets_via_lib_owned() {
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "token": "test-plug-token-0123456789abcdef"
+                        "token": "test-plug-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1126,7 +1129,8 @@ async fn ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "token": "test-conn-token-0123456789abcdef"
+                        "token": "test-conn-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1260,7 +1264,8 @@ async fn tls_handshake_timeout_and_http_keepalive_shutdown() {
                         "port": 0,
                         "token": "test-tls-timeout-token-01234567",
                         "tls_cert": cert_path,
-                        "tls_key": key_path
+                        "tls_key": key_path,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1346,7 +1351,8 @@ async fn plaintext_listener_behind_https_reverse_proxy_allows_same_authority_ori
                         "host": "127.0.0.1",
                         "port": 0,
                         "token": "test-proxy-token-0123456789abcdef",
-                        "trusted_hosts": ["mare.example.test"]
+                        "trusted_hosts": ["mare.example.test"],
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1427,7 +1433,8 @@ async fn head_asset_validates_without_reading_body_and_get_serves_off_localset()
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "token": "test-head-token-0123456789abcdef"
+                        "token": "test-head-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1535,7 +1542,8 @@ async fn queued_asset_lookup_returns_404_when_mount_is_unregistered_or_reregiste
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "token": "test-race-token-0123456789abcdef"
+                        "token": "test-race-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1636,7 +1644,8 @@ async fn ws_protocol_error_closes_with_1002() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": token
+                    "token": token,
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -1714,7 +1723,8 @@ async fn ws_frame_limit_defaults_to_message_limit() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": token
+                    "token": token,
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -1835,7 +1845,8 @@ async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
                             "host": non_loopback,
                             "port": 0,
                             "token": token,
-                            "plain_http": false
+                            "plain_http": false,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
@@ -1859,7 +1870,8 @@ async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
                             "host": wildcard,
                             "port": 0,
                             "token": token,
-                            "plain_http": true
+                            "plain_http": true,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
@@ -1885,7 +1897,8 @@ async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
                             "port": 0,
                             "token": token,
                             "tls_cert": cert_path,
-                            "tls_key": key_path
+                            "tls_key": key_path,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
@@ -1921,7 +1934,8 @@ async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
                             "host": lan_ip.to_string(),
                             "port": 0,
                             "token": token,
-                            "plain_http": true
+                            "plain_http": true,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
@@ -1940,7 +1954,8 @@ async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
                             "host": "192.0.2.10",
                             "port": 0,
                             "token": token,
-                            "plain_http": true
+                            "plain_http": true,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
@@ -1963,7 +1978,8 @@ async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
                         "host": "mybox.invalid",
                         "port": 0,
                         "token": token,
-                        "plain_http": true
+                        "plain_http": true,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 None,
@@ -1985,7 +2001,8 @@ async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
                         "host": "localhost",
                         "port": 0,
                         "token": token,
-                        "plain_http": false
+                        "plain_http": false,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 None,
@@ -2017,7 +2034,8 @@ async fn ws_invalid_utf8_closes_with_1007_and_abrupt_reset_is_clean_eof() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": token
+                    "token": token,
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -3510,6 +3528,7 @@ return {
                         "host": "127.0.0.1",
                         "port": 0,
                         "token": token,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -4440,7 +4459,8 @@ async fn panel_classification_flip_mid_read_is_rejected_and_retried_safely() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "toctou-race-token-0123456789abcdef"
+                    "token": "toctou-race-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             });
             let opts = HostOptions {
@@ -4548,7 +4568,8 @@ async fn dynamic_route_rejects_invalid_utf8_body_with_400_and_preserves_valid_ut
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "utf8-test-token-0123456789abcdef"
+                    "token": "utf8-test-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -4631,7 +4652,8 @@ async fn static_text_assets_negotiate_gzip_preserve_etag_and_skip_binary_and_304
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "gzip-test-token-0123456789abcdef"
+                    "token": "gzip-test-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -4822,7 +4844,8 @@ async fn fallback_recovery_page_and_root_redirect_behavior() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "fallback-test-token-0123456789abcdef"
+                    "token": "fallback-test-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
