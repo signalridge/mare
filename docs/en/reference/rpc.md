@@ -3249,6 +3249,7 @@ An event stream is incomplete and this connection will close.
 | `session_id` | `string \| null` |  |  |
 | `text` | `string` | yes |  |
 | `level` | `string \| null` |  | info \| success \| warning \| error |
+| `id` | `string \| null` |  | Optional stable notification identifier for in-place replacement. |
 
 ### `ui.overlay`
 

@@ -542,13 +542,21 @@ pub(super) fn install_shell_mirror_on(rpc: &Rc<RpcRuntime>, session_id: &str, ho
     let wr = Rc::downgrade(rpc);
     let wh = Arc::downgrade(host);
     let n_sid = sid_owned.clone();
-    set_ui_sync_fn(lua, &ui, "notify", move |_, (text, level): (String, Option<String>)| {
+    set_ui_sync_fn(lua, &ui, "notify", move |_, (text, level, opts): (String, Option<String>, Option<Value>)| {
+        let id = match opts {
+            Some(Value::Table(table)) => match table.get::<Value>("id")? {
+                Value::String(s) => s.to_str().ok().as_deref().map(str::to_owned).filter(|s| !s.is_empty()),
+                _ => None,
+            },
+            _ => None,
+        };
         if let (Some(rpc), Some(host)) = (wr.upgrade(), wh.upgrade()) {
             let sid = current_session_id(&host, &n_sid);
             rpc.broadcast_ui(
                 &host,
                 methods::UI_NOTIFY,
-                serde_json::to_value(proto::UiNotifyParams { session_id: Some(sid), text, level }).unwrap_or(J::Null),
+                serde_json::to_value(proto::UiNotifyParams { session_id: Some(sid), text, level, id })
+                    .unwrap_or(J::Null),
             );
         }
         Ok(())

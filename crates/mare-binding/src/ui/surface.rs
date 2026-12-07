@@ -261,9 +261,15 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         ui,
         "ui",
         "notify",
-        move |_, (text, level, opts): (String, Option<String>, Option<mlua::Table>)| {
+        move |_, (text, level, opts): (String, Option<String>, Option<mlua::Value>)| {
             let level = level.unwrap_or_else(|| "info".into());
-            let id = opts.map(|table| table.get::<Option<String>>("id")).transpose()?.flatten();
+            let id = match opts {
+                Some(mlua::Value::Table(table)) => match table.get::<mlua::Value>("id")? {
+                    mlua::Value::String(s) => s.to_str().ok().as_deref().map(str::to_owned).filter(|s| !s.is_empty()),
+                    _ => None,
+                },
+                _ => None,
+            };
             if !s.send(UiCmd::Notify { text: text.clone(), level: level.clone(), id }) {
                 eprintln!("[{level}] {text}");
             }

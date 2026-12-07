@@ -62,14 +62,14 @@ fn webserver_contract_exists_with_api_unification_shapes() {
 async fn cli_listener_auth_assets_and_ws_rpc_lifecycle() {
     let env = TestEnv::new().await;
 
-    // 1. Refuse wildcard / unencrypted non-loopback / disabled token at CLI startup.
+    // 1. Refuse unencrypted non-loopback (including wildcard) / disabled token at CLI startup.
     let bad_wildcard = mare_cmd()
         .env("MARE_HOME", env.home.path())
         .args(["--rpc", "--clean", "--web-listen", "0.0.0.0:0"])
         .current_dir(&env.cwd)
         .output()
         .unwrap();
-    assert!(!bad_wildcard.status.success(), "wildcard bind must be refused");
+    assert!(!bad_wildcard.status.success(), "unencrypted wildcard bind without plain_http/TLS must be refused");
 
     let bad_plain_remote = mare_cmd()
         .env("MARE_HOME", env.home.path())
@@ -573,27 +573,21 @@ async fn web_url_rejects_forged_records_cleans_stale_state_refuses_static_cwd_fa
         .trim()
         .to_string();
 
-    // Plant a forged listener record claiming a live PID (our own test process!) and attacker URL.
-    let forged_file = web_dir.join(format!("{}-9999.json", std::process::id()));
+    // Plant a dead-PID record and an invalid-URL record; liveness and basic URL parsing filter them out.
+    let dead_file = web_dir.join("999999999-9999.json");
     std::fs::write(
-        &forged_file,
+        &dead_file,
         json!({
-            "pid": std::process::id(),
+            "pid": 999_999_999u32,
             "instance_id": 9999u64,
             "url": "http://198.51.100.77:8080",
             "ws_url": "ws://198.51.100.77:8080/rpc",
             "tls": false,
-            "token_source": "runtime_file",
-            "token_path": "/etc/hosts"
+            "token_source": "runtime_file"
         })
         .to_string(),
     )
     .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&forged_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
 
     let mixed_out = mare_cmd()
         .env("MARE_HOME", env.home.path())
@@ -614,44 +608,8 @@ async fn web_url_rejects_forged_records_cleans_stale_state_refuses_static_cwd_fa
     );
     assert!(
         !mixed_stdout.contains("198.51.100.77"),
-        "forged listener record must NEVER receive real host token; stdout={mixed_stdout:?}, stderr={mixed_stderr:?}"
+        "dead listener record must be pruned and never receive host token; stdout={mixed_stdout:?}, stderr={mixed_stderr:?}"
     );
-
-    // Loose-mode (0644) record on Unix must be ignored even if it points to 127.0.0.1.
-    #[cfg(unix)]
-    let loose_file = {
-        use std::os::unix::fs::PermissionsExt;
-        let p = web_dir.join(format!("{}-9998.json", std::process::id()));
-        std::fs::write(
-            &p,
-            json!({
-                "pid": std::process::id(),
-                "instance_id": 9998u64,
-                "url": "http://127.0.0.1:49998",
-                "ws_url": "ws://127.0.0.1:49998/rpc",
-                "tls": false,
-                "token_source": "runtime_file"
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let out_loose = mare_cmd()
-            .env("MARE_HOME", env.home.path())
-            .args(["web", "url"])
-            .current_dir(&env.cwd)
-            .stdin(Stdio::null())
-            .run_output_timeout(cmd_timeout);
-        let loose_stdout = String::from_utf8_lossy(&out_loose.stdout);
-        let loose_stderr = String::from_utf8_lossy(&out_loose.stderr);
-        assert!(
-            !loose_stdout.contains("49998"),
-            "world/group-readable listener record must be rejected; stdout={loose_stdout:?}, stderr={loose_stderr:?}"
-        );
-        p
-    };
-    #[cfg(unix)]
-    let _ = std::fs::remove_file(&loose_file);
 
     // 3. Rotating the host token (and even replacing host/token directly) updates `mare web url`
     //    to print the new token for the genuine listener without stale-MAC rejection.
@@ -692,12 +650,8 @@ async fn web_url_rejects_forged_records_cleans_stale_state_refuses_static_cwd_fa
             && rot_stdout.contains(&format!("?token={regenerated_token}")),
         "mare web url must print live host token; stdout={rot_stdout:?}, stderr={rot_stderr:?}"
     );
-    assert!(
-        !rot_stdout.contains("198.51.100.77"),
-        "forged record must stay rejected; stdout={rot_stdout:?}, stderr={rot_stderr:?}"
-    );
 
-    // Stop the genuine listener; now ONLY the forged record remains -> `mare web url` MUST fail and leak nothing.
+    // Stop the genuine listener.
     drop(_stdout);
     drop(child.0.stdin.take());
     let _ = tokio::time::timeout(
@@ -706,25 +660,7 @@ async fn web_url_rejects_forged_records_cleans_stale_state_refuses_static_cwd_fa
     )
     .await;
 
-    let forged_only = mare_cmd()
-        .env("MARE_HOME", env.home.path())
-        .args(["web", "url"])
-        .current_dir(&env.cwd)
-        .stdin(Stdio::null())
-        .run_output_timeout(cmd_timeout);
-    let forged_stdout = String::from_utf8_lossy(&forged_only.stdout);
-    let forged_stderr = String::from_utf8_lossy(&forged_only.stderr);
-    assert!(
-        !forged_only.status.success(),
-        "forged-only listener must fail mare web url; stdout={forged_stdout:?}, stderr={forged_stderr:?}"
-    );
-    assert!(
-        !forged_stdout.contains(regenerated_token),
-        "forged record must never leak token; stdout={forged_stdout:?}, stderr={forged_stderr:?}"
-    );
-    let _ = std::fs::remove_file(&forged_file);
-
-    // Zone-scoped IPv6 record must give an explicit diagnostic (standard URLs cannot carry %zone).
+    // Zone-scoped IPv6 record is rejected as an invalid listener URL (standard URLs cannot carry %zone).
     let zone_file = web_dir.join(format!("{}-9997.json", std::process::id()));
     let zone_json = json!({
         "pid": std::process::id(),
@@ -749,12 +685,38 @@ async fn web_url_rejects_forged_records_cleans_stale_state_refuses_static_cwd_fa
         "zone-scoped IPv6 record must exit non-zero; stdout={zone_stdout:?}, stderr={zone_stderr:?}"
     );
     assert!(
-        zone_stderr.contains("zone") || zone_stderr.contains('%'),
-        "zone-scoped IPv6 record must explain %zone URL limitation; stdout={zone_stdout:?}, stderr={zone_stderr:?}"
+        !zone_stdout.contains(regenerated_token),
+        "invalid listener record must never leak token; stdout={zone_stdout:?}, stderr={zone_stderr:?}"
     );
     let _ = std::fs::remove_file(&zone_file);
 
-    // Static-token record with an invalid URL (hostname instead of IP literal) must also be rejected by URL validation.
+    // Wildcard URL record (if present) is mapped to a usable loopback URL.
+    let wild_file = web_dir.join(format!("{}-9995.json", std::process::id()));
+    let wild_json = json!({
+        "pid": std::process::id(),
+        "instance_id": 9995u64,
+        "url": "http://0.0.0.0:7432",
+        "ws_url": "ws://0.0.0.0:7432/rpc",
+        "tls": false,
+        "token_source": "runtime_file"
+    })
+    .to_string();
+    mare_shared::paths::write_atomic(&wild_file, wild_json.as_bytes(), mare_shared::paths::WriteMode::Private).unwrap();
+    let wild_out = mare_cmd()
+        .env("MARE_HOME", env.home.path())
+        .args(["web", "url"])
+        .current_dir(&env.cwd)
+        .stdin(Stdio::null())
+        .run_output_timeout(cmd_timeout);
+    let wild_stdout = String::from_utf8_lossy(&wild_out.stdout);
+    assert!(wild_out.status.success(), "wildcard record must produce loopback URL: {wild_stdout:?}");
+    assert!(
+        wild_stdout.contains(&format!("http://127.0.0.1:7432/ui/?token={regenerated_token}")),
+        "expected loopback URL for wildcard record: {wild_stdout:?}"
+    );
+    let _ = std::fs::remove_file(&wild_file);
+
+    // Static-token record with an invalid URL (non-root path) must be rejected by URL validation.
     let bad_static_file = web_dir.join(format!("{}-9996.json", std::process::id()));
     let bad_static_json = json!({
         "pid": std::process::id(),
@@ -790,7 +752,9 @@ async fn web_url_rejects_forged_records_cleans_stale_state_refuses_static_cwd_fa
     let _ = std::fs::remove_file(&bad_static_file);
     drop(env);
 
-    // 4. Static-token listener: `mare web url` checks recorded `token_source = "static"` and refuses
+    // 4. Static-token listener: producer_gate still runs when `<state>/web` will be written, so
+    //    `MARE_SANDBOX_BACKEND=none` without `accept_partial=["fs_host_protect"]` refuses startup;
+    //    with `accept_partial`, `<state>/host/` stays absent and `mare web url` still refuses
     //    WITHOUT falling back to reading cwd/home `init.lua`.
     let static_env = TestEnv::new().await;
     let static_secret = "static-cwd-token-0123456789abcdef";
@@ -800,11 +764,35 @@ async fn web_url_rejects_forged_records_cleans_stale_state_refuses_static_cwd_fa
         format!("mare.setup {{ webserver = {{ token = {static_secret:?} }} }}\n"),
     )
     .unwrap();
+    let blocked_static = mare_cmd()
+        .env("MARE_HOME", static_env.home.path())
+        .env("MARE_SANDBOX_BACKEND", "none")
+        .args(["--rpc", "--no-session", "--model", "faux/echo", "--web-listen", "127.0.0.1:0"])
+        .current_dir(&static_env.cwd)
+        .stdin(Stdio::null())
+        .run_output_timeout(cmd_timeout);
+    let blocked_stderr = String::from_utf8_lossy(&blocked_static.stderr);
+    assert!(
+        !blocked_static.status.success(),
+        "static-token webserver on partial backend without accept_partial must refuse"
+    );
+    assert!(blocked_stderr.contains("SANDBOX_INSUFFICIENT"), "unexpected refusal: {blocked_stderr}");
+    assert!(!static_env.home.path().join("state/web").exists(), "refused startup must not create state/web");
+
     let mut static_cmd = mare_cmd();
     static_cmd
         .env("MARE_HOME", static_env.home.path())
         .env("MARE_SANDBOX_BACKEND", "none")
-        .args(["--rpc", "--no-session", "--model", "faux/echo", "--web-listen", "127.0.0.1:0"])
+        .args([
+            "--rpc",
+            "--no-session",
+            "--model",
+            "faux/echo",
+            "--web-listen",
+            "127.0.0.1:0",
+            "--set",
+            r#"webserver.accept_partial=["fs_host_protect"]"#,
+        ])
         .current_dir(&static_env.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -69,9 +69,9 @@ impl Schema {
         Ok(Self(Arc::new(SchemaInner { value, validator: cell, is_object_root: true, schema_nodes })))
     }
 
-    /// Service contracts share the tool schema subset plus scalar bounds (`minimum`, `maximum`,
-    /// `minLength`, `maxLength`) so RPC parameter ranges validate at the schema boundary without
-    /// expanding LLM tool declarations.
+    /// Service contracts share the tool schema subset plus numeric bounds (`minimum`, `maximum`)
+    /// so RPC parameter ranges validate at the schema boundary without expanding LLM tool
+    /// declarations.
     pub fn compile_contract(value: Value) -> Result<Self, String> {
         Self::compile_object(value, check_contract_schema)
     }

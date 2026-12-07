@@ -203,7 +203,7 @@ fn check_schema_with(
                     return Err(format!("{}: expected a number", p.render()));
                 }
             }
-            "minLength" | "maxLength" if allow_bounds => {
+            "minLength" | "maxLength" | "minItems" | "maxItems" => {
                 if val.as_u64().is_none() {
                     return Err(format!("{}: expected a non-negative integer", p.render()));
                 }

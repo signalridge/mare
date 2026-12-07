@@ -36,7 +36,10 @@ pub fn host_token_dir() -> PathBuf {
 
 /// All host paths that confined processes must not read (single source of truth).
 pub fn host_protected() -> Vec<HostPath> {
-    vec![HostPath { path: host_token_dir(), shape: HostShape::Dir, on_gap: GapAction::Refuse }]
+    vec![
+        HostPath { path: host_token_dir(), shape: HostShape::Dir, on_gap: GapAction::Refuse },
+        HostPath { path: mare_shared::paths::web_listeners_dir(), shape: HostShape::Dir, on_gap: GapAction::Refuse },
+    ]
 }
 
 /// Tri-state status of a registered host secret.

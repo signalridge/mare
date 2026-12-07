@@ -63,7 +63,7 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `spill/<前缀>-*.log` | 长时间运行的命令的完整输出，前缀表示写入方：shell 命令为 `bash-*.log`，钩子命令为 `hooks-*.log`。 |
 | `spill-results/` | 可恢复的工具输出，仅属于拥有它的会话（见 [RPC](../integrate/rpc.md) 中的 `spill.*` 方法）。 |
 | `host/token`、`host/.token.lock` | 本地 HTTP/WS Web 监听器的 Bearer 令牌（`mare --web`，可用 `mare token rotate` 轮换，权限 0600）及其令牌锁文件。 |
-| `web/<pid>-<id>.json` | 运行中宿主 Web 监听器的端点元数据，供 `mare web url` 读取（位于 `host/` 之外，关闭时移除，过期条目自动清理），权限 0600。 |
+| `web/<pid>-<id>.json` | 运行中宿主 Web 监听器的端点元数据，供 `mare web url` 读取（与 `host/` 同受 `fs_host_protect` 保护，关闭时移除，过期条目自动清理），权限 0600。 |
 | `quarantine/` | 常规会话持久化失败时隔离保存的未落盘会话 JSONL 记录。 |
 | `mcp.log` | MCP 服务器的输出。 |
 | `mcp-approvals.json` | 已保存的项目和 `$MARE_MCP_CONFIG` MCP 服务器审批记录（按服务器名与配置哈希索引）。 |

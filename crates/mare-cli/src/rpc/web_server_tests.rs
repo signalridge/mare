@@ -143,7 +143,8 @@ async fn web_route_register_dispatch_conflict_and_session_cleanup() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "test-static-token-0123456789abcdef"
+                    "token": "test-static-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -396,8 +397,7 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
                         "remote_admin": false,
                         "tls_cert": cert_path,
                         "tls_key": key_path,
-                        "ws_ping_interval_ms": 50,
-                        "ws_pong_timeout_ms": 80
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -413,10 +413,10 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             assert!(start_host_webserver(&rpc, &json!({ "webserver": { "tls_cert": cert_path } }), None).await.is_err());
             assert!(start_host_webserver(&rpc, &json!({ "webserver": { "trusted_hosts": ["bad/host"] } }), None).await.is_err());
             assert!(
-                start_host_webserver(&rpc, &json!({ "webserver": { "host": "::ffff:0.0.0.0", "plain_http": true } }), None)
+                start_host_webserver(&rpc, &json!({ "webserver": { "host": "::ffff:0.0.0.0" } }), None)
                     .await
                     .is_err(),
-                "IPv4-mapped wildcard must be rejected"
+                "unencrypted non-loopback unspecified bind without plain_http/TLS must be rejected"
             );
             let bad_pem = dir.path().join("bad.pem");
             std::fs::write(&bad_pem, "not-pem").unwrap();
@@ -431,7 +431,18 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             );
 
             let cfg = rt.host.config();
-            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let mut srv = crate::web::start_host_webserver_with_overrides(
+                &rpc,
+                &cfg,
+                None,
+                crate::web::WebTransportOverrides {
+                    ws_ping_interval: Some(Duration::from_millis(50)),
+                    ws_pong_timeout: Some(Duration::from_millis(80)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
             assert!(srv.tls);
             let addr = srv.addr;
 
@@ -733,8 +744,6 @@ async fn ws_close_4001_on_token_rotation_and_1013_on_overload() {
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "ws_ping_interval_ms": 50,
-                        "ws_pong_timeout_ms": 5000,
                         "accept_partial": ["fs_host_protect"]
                     }
                 }),
@@ -749,7 +758,18 @@ async fn ws_close_4001_on_token_rotation_and_1013_on_overload() {
             let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
 
             let cfg = rt.host.config();
-            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let mut srv = crate::web::start_host_webserver_with_overrides(
+                &rpc,
+                &cfg,
+                None,
+                crate::web::WebTransportOverrides {
+                    ws_ping_interval: Some(Duration::from_millis(50)),
+                    ws_pong_timeout: Some(Duration::from_millis(5000)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
             let addr = srv.addr;
 
             // 1. Token rotation on RuntimeFile closes active WS client with 4001.
@@ -857,8 +877,6 @@ async fn token_rotation_rejects_inbound_rpc_immediately_under_default_ping_inter
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "ws_ping_interval_ms": 15_000,
-                        "ws_pong_timeout_ms": 10_000,
                         "accept_partial": ["fs_host_protect"]
                     }
                 }),
@@ -956,7 +974,8 @@ async fn webserver_plugin_reload_reclaims_routes_and_assets_via_lib_owned() {
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "token": "test-plug-token-0123456789abcdef"
+                        "token": "test-plug-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1111,8 +1130,7 @@ async fn ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
                         "host": "127.0.0.1",
                         "port": 0,
                         "token": "test-conn-token-0123456789abcdef",
-                        "max_connections": 1,
-                        "ws_max_message_bytes": 1024
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1124,7 +1142,18 @@ async fn ws_slow_send_shutdown_and_max_connections_and_oversized_1009() {
             let rt = manager.create_session(opts.clone()).await.unwrap();
             let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
             let cfg = rt.host.config();
-            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let mut srv = crate::web::start_host_webserver_with_overrides(
+                &rpc,
+                &cfg,
+                None,
+                crate::web::WebTransportOverrides {
+                    max_connections: Some(1),
+                    ws_max_message_bytes: Some(1024),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
             let addr = srv.addr;
 
             // 1. Open WS 1 occupies the single max_connections = 1 permit even after 101 upgrade.
@@ -1234,10 +1263,9 @@ async fn tls_handshake_timeout_and_http_keepalive_shutdown() {
                         "host": "127.0.0.1",
                         "port": 0,
                         "token": "test-tls-timeout-token-01234567",
-                        "max_connections": 1,
-                        "header_read_timeout_ms": 80,
                         "tls_cert": cert_path,
-                        "tls_key": key_path
+                        "tls_key": key_path,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1249,7 +1277,18 @@ async fn tls_handshake_timeout_and_http_keepalive_shutdown() {
             let rt = manager.create_session(opts.clone()).await.unwrap();
             let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
             let cfg = rt.host.config();
-            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let mut srv = crate::web::start_host_webserver_with_overrides(
+                &rpc,
+                &cfg,
+                None,
+                crate::web::WebTransportOverrides {
+                    max_connections: Some(1),
+                    header_read_timeout: Some(Duration::from_millis(80)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
 
             // 1. Stalled TCP client sends no TLS ClientHello -> timed out after ~80ms, freeing max_connections=1 permit.
             let mut silent_tcp = TcpStream::connect(srv.addr).await.unwrap();
@@ -1312,7 +1351,8 @@ async fn plaintext_listener_behind_https_reverse_proxy_allows_same_authority_ori
                         "host": "127.0.0.1",
                         "port": 0,
                         "token": "test-proxy-token-0123456789abcdef",
-                        "trusted_hosts": ["mare.example.test"]
+                        "trusted_hosts": ["mare.example.test"],
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1393,7 +1433,8 @@ async fn head_asset_validates_without_reading_body_and_get_serves_off_localset()
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "token": "test-head-token-0123456789abcdef"
+                        "token": "test-head-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1501,7 +1542,8 @@ async fn queued_asset_lookup_returns_404_when_mount_is_unregistered_or_reregiste
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "token": "test-race-token-0123456789abcdef"
+                        "token": "test-race-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -1602,7 +1644,8 @@ async fn ws_protocol_error_closes_with_1002() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": token
+                    "token": token,
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -1680,7 +1723,8 @@ async fn ws_frame_limit_defaults_to_message_limit() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": token
+                    "token": token,
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -1762,10 +1806,10 @@ async fn ws_frame_limit_defaults_to_message_limit() {
 }
 
 /// Plain HTTP is allowed when binding one explicit concrete address (including a concrete LAN IP)
-/// with `plain_http = true`, and wildcard binds (`0.0.0.0`, `::`, empty host) are always refused
-/// regardless of `plain_http` or TLS.
+/// Non-loopback binds (including wildcards like `0.0.0.0`, `[::]`, `*` and hostnames) are
+/// allowed behind the single rule that non-loopback binds require TLS or `plain_http = true`.
 #[tokio::test]
-async fn plain_http_binds_one_explicit_address_and_refuses_wildcards() {
+async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let token = "test-plainhttp-token-0123456789abcdef";
@@ -1780,9 +1824,45 @@ async fn plain_http_binds_one_explicit_address_and_refuses_wildcards() {
             std::fs::write(&cert_path, TEST_CERT_PEM).unwrap();
             std::fs::write(&key_path, TEST_KEY_PEM).unwrap();
 
-            // 1. Wildcard binds (including IPv4-mapped unspecified, zone-qualified unspecified, and `*`) are ALWAYS refused (with plain_http=true and even with TLS).
-            for wildcard in ["0.0.0.0", "::", "::ffff:0.0.0.0", "::%lo", "*", ""] {
-                let err_plain = start_host_webserver(
+            // 1. Empty host is always rejected.
+            let err_empty = start_host_webserver(
+                &rpc,
+                &json!({ "webserver": { "enabled": true, "host": "", "port": 0, "token": token, "plain_http": true } }),
+                None,
+            )
+            .await
+            .err()
+            .expect("empty host must be refused");
+            assert!(err_empty.contains("empty"), "{err_empty}");
+
+            // 2. Non-loopback concrete/wildcard/hostname binds WITHOUT plain_http or TLS are refused.
+            for non_loopback in ["192.0.2.10", "0.0.0.0", "[::]", "*", "mybox.invalid"] {
+                let err_no_plain = start_host_webserver(
+                    &rpc,
+                    &json!({
+                        "webserver": {
+                            "enabled": true,
+                            "host": non_loopback,
+                            "port": 0,
+                            "token": token,
+                            "plain_http": false,
+                            "accept_partial": ["fs_host_protect"]
+                        }
+                    }),
+                    None,
+                )
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("non-loopback `{non_loopback}` without TLS/plain_http must be refused"));
+                assert!(
+                    err_no_plain.contains("plain_http"),
+                    "expected plain_http guidance for `{non_loopback}`: {err_no_plain}"
+                );
+            }
+
+            // 3. Wildcard binds (`0.0.0.0`, `*`) with `plain_http = true` and with TLS succeed and expose usable loopback URLs.
+            for wildcard in ["0.0.0.0", "*"] {
+                let mut srv_plain = start_host_webserver(
                     &rpc,
                     &json!({
                         "webserver": {
@@ -1790,17 +1870,25 @@ async fn plain_http_binds_one_explicit_address_and_refuses_wildcards() {
                             "host": wildcard,
                             "port": 0,
                             "token": token,
-                            "plain_http": true
+                            "plain_http": true,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
                 )
                 .await
-                .err()
-                .unwrap_or_else(|| panic!("wildcard `{wildcard}` with plain_http=true must be refused"));
-                assert!(err_plain.contains("wildcard"), "unexpected wildcard error for `{wildcard}`: {err_plain}");
+                .unwrap_or_else(|e| panic!("wildcard `{wildcard}` with plain_http=true must succeed: {e}"));
+                assert!(srv_plain.addr.ip().is_unspecified());
+                assert!(!srv_plain.tls);
+                let info = rpc.manager.web().listener();
+                assert_eq!(info.url.as_deref(), Some(format!("http://127.0.0.1:{}", srv_plain.addr.port()).as_str()));
+                assert_eq!(
+                    info.ws_url.as_deref(),
+                    Some(format!("ws://127.0.0.1:{}/rpc", srv_plain.addr.port()).as_str())
+                );
+                srv_plain.shutdown().await;
 
-                let err_tls = start_host_webserver(
+                let mut srv_tls = start_host_webserver(
                     &rpc,
                     &json!({
                         "webserver": {
@@ -1809,41 +1897,25 @@ async fn plain_http_binds_one_explicit_address_and_refuses_wildcards() {
                             "port": 0,
                             "token": token,
                             "tls_cert": cert_path,
-                            "tls_key": key_path
+                            "tls_key": key_path,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
                 )
                 .await
-                .err()
-                .unwrap_or_else(|| panic!("wildcard `{wildcard}` with TLS must be refused"));
-                assert!(err_tls.contains("wildcard"), "unexpected TLS wildcard error for `{wildcard}`: {err_tls}");
+                .unwrap_or_else(|e| panic!("wildcard `{wildcard}` with TLS must succeed: {e}"));
+                assert!(srv_tls.addr.ip().is_unspecified());
+                assert!(srv_tls.tls);
+                let info_tls = rpc.manager.web().listener();
+                assert_eq!(
+                    info_tls.url.as_deref(),
+                    Some(format!("https://127.0.0.1:{}", srv_tls.addr.port()).as_str())
+                );
+                srv_tls.shutdown().await;
             }
 
-            // 2. Non-loopback concrete address WITHOUT plain_http/TLS is refused with explicit single-address + plain_http guidance.
-            let err_no_plain = start_host_webserver(
-                &rpc,
-                &json!({
-                    "webserver": {
-                        "enabled": true,
-                        "host": "192.0.2.10",
-                        "port": 0,
-                        "token": token,
-                        "plain_http": false
-                    }
-                }),
-                None,
-            )
-            .await
-            .err()
-            .expect("non-loopback bind without TLS or plain_http must be refused");
-            assert!(
-                err_no_plain.contains("plain_http") && !err_no_plain.contains("encrypted tunnel"),
-                "refusal message must state explicit single-address + plain_http policy rather than tunnel-only wording: {err_no_plain}"
-            );
-
-            // 3. Concrete non-loopback address WITH plain_http = true is permitted by policy (not loopback-only):
-            //    if the host has a concrete non-loopback IPv4, actually bind it; otherwise verify policy passes to TcpListener::bind.
+            // 4. Concrete non-loopback address WITH plain_http = true passes policy (binds if assigned, else reaches TcpListener::bind).
             let local_lan_ip = std::net::UdpSocket::bind("0.0.0.0:0")
                 .and_then(|s| {
                     s.connect("192.0.2.1:80")?;
@@ -1862,7 +1934,8 @@ async fn plain_http_binds_one_explicit_address_and_refuses_wildcards() {
                             "host": lan_ip.to_string(),
                             "port": 0,
                             "token": token,
-                            "plain_http": true
+                            "plain_http": true,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
@@ -1881,7 +1954,8 @@ async fn plain_http_binds_one_explicit_address_and_refuses_wildcards() {
                             "host": "192.0.2.10",
                             "port": 0,
                             "token": token,
-                            "plain_http": true
+                            "plain_http": true,
+                            "accept_partial": ["fs_host_protect"]
                         }
                     }),
                     None,
@@ -1895,28 +1969,8 @@ async fn plain_http_binds_one_explicit_address_and_refuses_wildcards() {
                 );
             }
 
-            task.abort();
-            let _ = task.await;
-            let _ = rpc.manager.shutdown_all().await;
-        })
-        .await;
-}
-
-/// Non-loopback `plain_http = true` requires a concrete IPv4/IPv6 literal (with optional `%zone`),
-/// rejecting hostnames, while `localhost` stays on the loopback path.
-#[tokio::test]
-async fn plain_http_non_loopback_requires_ip_literal_and_allows_localhost_and_zone() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let token = "test-ipliteral-token-0123456789abcdef";
-            let (_dir, _guard, rpc, _cr, _cw, task, _sid) = setup_web_rpc(json!({
-                "model": "faux/echo",
-                "plugins": { "permissions": { "enabled": false } },
-            }))
-            .await;
-
-            // 1. Non-loopback hostname with plain_http = true must be refused by policy (never reaching OS bind/DNS).
-            let err_hostname = start_host_webserver(
+            // 5. Non-loopback hostname WITH plain_http = true passes policy to TcpListener::bind (no IP-literal restriction).
+            let err_hostname_bind = start_host_webserver(
                 &rpc,
                 &json!({
                     "webserver": {
@@ -1924,21 +1978,21 @@ async fn plain_http_non_loopback_requires_ip_literal_and_allows_localhost_and_zo
                         "host": "mybox.invalid",
                         "port": 0,
                         "token": token,
-                        "plain_http": true
+                        "plain_http": true,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 None,
             )
             .await
             .err()
-            .expect("non-loopback hostname with plain_http=true must be refused");
+            .expect("unresolvable hostname should fail at bind/lookup, not policy");
             assert!(
-                !err_hostname.starts_with("cannot listen on")
-                    && (err_hostname.contains("IP") || err_hostname.contains("literal")),
-                "non-loopback hostname must fail IP-literal policy check before bind: {err_hostname}"
+                err_hostname_bind.starts_with("cannot listen on mybox.invalid:0"),
+                "hostname with plain_http=true must pass policy to bind: {err_hostname_bind}"
             );
 
-            // 2. `localhost` without TLS or plain_http still takes the loopback branch and starts cleanly.
+            // 6. `localhost` without TLS or plain_http still takes the loopback branch and starts cleanly.
             let mut srv_local = start_host_webserver(
                 &rpc,
                 &json!({
@@ -1947,7 +2001,8 @@ async fn plain_http_non_loopback_requires_ip_literal_and_allows_localhost_and_zo
                         "host": "localhost",
                         "port": 0,
                         "token": token,
-                        "plain_http": false
+                        "plain_http": false,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 None,
@@ -1956,51 +2011,6 @@ async fn plain_http_non_loopback_requires_ip_literal_and_allows_localhost_and_zo
             .unwrap_or_else(|e| panic!("localhost must remain allowed on loopback branch: {e}"));
             assert!(srv_local.addr.ip().is_loopback());
             srv_local.shutdown().await;
-
-            // 3. Concrete IPv6 literal with `%zone` passes the IP-literal policy check and reaches OS bind.
-            let err_zone = start_host_webserver(
-                &rpc,
-                &json!({
-                    "webserver": {
-                        "enabled": true,
-                        "host": "fe80::1%nonexistentzone0",
-                        "port": 0,
-                        "token": token,
-                        "plain_http": true
-                    }
-                }),
-                None,
-            )
-            .await
-            .err()
-            .expect("non-existent zone literal should fail at OS bind, not IP-literal policy");
-            assert!(
-                err_zone.starts_with("cannot listen on fe80::1%nonexistentzone0:0"),
-                "zone-qualified IPv6 literal must pass policy to bind: {err_zone}"
-            );
-
-            // 4. IPv4 literal with `%zone` is NOT valid (only IPv6 allows `%zone`) and must fail policy check.
-            let err_v4_zone = start_host_webserver(
-                &rpc,
-                &json!({
-                    "webserver": {
-                        "enabled": true,
-                        "host": "192.0.2.10%eth0",
-                        "port": 0,
-                        "token": token,
-                        "plain_http": true
-                    }
-                }),
-                None,
-            )
-            .await
-            .err()
-            .expect("IPv4 literal with %zone must be refused");
-            assert!(
-                !err_v4_zone.starts_with("cannot listen on")
-                    && (err_v4_zone.contains("IP") || err_v4_zone.contains("literal")),
-                "IPv4 with %zone must fail IP-literal policy check before bind: {err_v4_zone}"
-            );
 
             task.abort();
             let _ = task.await;
@@ -2024,7 +2034,8 @@ async fn ws_invalid_utf8_closes_with_1007_and_abrupt_reset_is_clean_eof() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": token
+                    "token": token,
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -2105,11 +2116,11 @@ async fn ws_invalid_utf8_closes_with_1007_and_abrupt_reset_is_clean_eof() {
         .await;
 }
 
-/// Static-token webserver metadata lives outside `<state>/host/` (leaving `FsHostProtect` unneeded
-/// for sandboxed commands), has `0600` private permissions, never stores the token or `token_path`,
+/// Static-token webserver keeps `<state>/host/` absent while registering `<state>/web/` in
+/// `host_protected()`, uses `0600` private permissions, never stores the token or `token_path`,
 /// records `token_source`, and isolates concurrent listener instances per file.
 #[tokio::test]
-async fn static_token_webserver_keeps_protected_host_dir_absent_and_isolates_concurrent_records() {
+async fn static_token_webserver_protects_web_dir_and_isolates_concurrent_records() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -2139,20 +2150,29 @@ async fn static_token_webserver_keeps_protected_host_dir_absent_and_isolates_con
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": token
+                    "token": token,
+                    "accept_partial": ["fs_host_protect"]
                 }
             });
             let mut srv1 = start_host_webserver(&rpc, &cfg, None).await.unwrap();
             let mut srv2 = start_host_webserver(&rpc, &cfg, None).await.unwrap();
 
-            // 1. `<state>/host/` must remain completely absent so backends without FsHostProtect
-            //    (WinAcl, Landlock without restrict_read, custom Seatbelt) do not refuse commands.
+            // 1. `<state>/host/` stays absent while `<state>/web/` is registered in `host_protected()`.
             let protected = mare_binding::ossandbox::protected::host_protected();
+            let host_dir = mare_binding::ossandbox::protected::host_token_dir();
+            let web_dir = mare_shared::paths::web_listeners_dir();
+            assert!(protected.iter().any(|e| e.path == host_dir));
+            assert!(protected.iter().any(|e| e.path == web_dir));
             for entry in &protected {
+                let expected = if entry.path == web_dir {
+                    mare_binding::ossandbox::protected::SecretStatus::Present
+                } else {
+                    mare_binding::ossandbox::protected::SecretStatus::Absent
+                };
                 assert_eq!(
                     mare_binding::ossandbox::protected::secret_status(entry),
-                    mare_binding::ossandbox::protected::SecretStatus::Absent,
-                    "static-token webserver must not create anything in protected host dir {}",
+                    expected,
+                    "unexpected secret_status for {}",
                     entry.path.display()
                 );
             }
@@ -2165,24 +2185,24 @@ async fn static_token_webserver_keeps_protected_host_dir_absent_and_isolates_con
             .unwrap()
             .unwrap();
             assert!(
-                !policy
+                policy
                     .missing(mare_binding::ossandbox::Backend::WinAcl)
                     .contains(&mare_binding::ossandbox::Cap::FsHostProtect),
-                "static-token webserver must not cause WinAcl to require FsHostProtect"
+                "active <state>/web listener record must cause WinAcl to require FsHostProtect"
             );
             assert!(
-                !policy
+                policy
                     .missing(mare_binding::ossandbox::Backend::Landlock { partial: false })
                     .contains(&mare_binding::ossandbox::Cap::FsHostProtect),
-                "static-token webserver must not cause Landlock to require FsHostProtect"
+                "active <state>/web listener record must cause Landlock to require FsHostProtect"
             );
             let mut seatbelt_custom = policy.clone();
             seatbelt_custom.profile = Some("(version 1)(allow default)".into());
             assert!(
-                !seatbelt_custom
+                seatbelt_custom
                     .missing(mare_binding::ossandbox::Backend::Seatbelt)
                     .contains(&mare_binding::ossandbox::Cap::FsHostProtect),
-                "static-token webserver must not cause custom Seatbelt profile to require FsHostProtect"
+                "active <state>/web listener record must cause custom Seatbelt profile to require FsHostProtect"
             );
 
             // 2. Both concurrent listeners write separate 0600 files under `<state>/web/`, without token or token_path.
@@ -2260,8 +2280,6 @@ async fn idle_ws_connection_closes_immediately_on_token_rotation() {
                         "enabled": true,
                         "host": "127.0.0.1",
                         "port": 0,
-                        "ws_ping_interval_ms": 15_000,
-                        "ws_pong_timeout_ms": 10_000,
                         "accept_partial": ["fs_host_protect"]
                     }
                 }),
@@ -3126,8 +3144,8 @@ entry = "panels/toml_only.html"
             )
             .await;
             assert!(
-                plain_quarantined.starts_with("HTTP/1.1 403"),
-                "quarantined panel entry must still be refused on non-loopback plain HTTP: {plain_quarantined}"
+                plain_quarantined.starts_with("HTTP/1.1 200"),
+                "quarantined panel entry on non-loopback plain HTTP now serves with CSP sandbox: {plain_quarantined}"
             );
             let tls_quarantined = duplex_http_request(
                 conflict_rpc,
@@ -3510,6 +3528,7 @@ return {
                         "host": "127.0.0.1",
                         "port": 0,
                         "token": token,
+                        "accept_partial": ["fs_host_protect"]
                     }
                 }),
                 load_init: false,
@@ -3838,7 +3857,7 @@ return {
             );
             assert_eq!(header_value(&p304_head, "x-frame-options").as_deref(), Some("SAMEORIGIN"));
 
-            // 8. Non-loopback plain HTTP refuses panel entries (403), while non-loopback TLS allows them (200)
+            // 8. Non-loopback plain HTTP and TLS both allow panel entries (with CSP sandbox headers)
             let remote_bind: SocketAddr = "192.0.2.10:8443".parse().unwrap();
             let remote_peer: SocketAddr = "192.0.2.99:54321".parse().unwrap();
 
@@ -3856,8 +3875,8 @@ return {
             )
             .await;
             assert!(
-                plain_panel_resp.starts_with("HTTP/1.1 403"),
-                "plain-HTTP non-loopback listener must refuse panel entry: {plain_panel_resp}"
+                plain_panel_resp.starts_with("HTTP/1.1 200"),
+                "plain-HTTP non-loopback listener must allow panel entry: {plain_panel_resp}"
             );
 
             let plain_immut_panel_req = format!(
@@ -3874,8 +3893,8 @@ return {
             )
             .await;
             assert!(
-                plain_immut_panel_resp.starts_with("HTTP/1.1 403"),
-                "plain-HTTP non-loopback listener must refuse immutable panel entry URL too: {plain_immut_panel_resp}"
+                plain_immut_panel_resp.starts_with("HTTP/1.1 200"),
+                "plain-HTTP non-loopback listener must allow immutable panel entry URL too: {plain_immut_panel_resp}"
             );
 
             let tls_panel_resp = duplex_http_request(
@@ -4440,7 +4459,8 @@ async fn panel_classification_flip_mid_read_is_rejected_and_retried_safely() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "toctou-race-token-0123456789abcdef"
+                    "token": "toctou-race-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             });
             let opts = HostOptions {
@@ -4548,7 +4568,8 @@ async fn dynamic_route_rejects_invalid_utf8_body_with_400_and_preserves_valid_ut
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "utf8-test-token-0123456789abcdef"
+                    "token": "utf8-test-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -4631,7 +4652,8 @@ async fn static_text_assets_negotiate_gzip_preserve_etag_and_skip_binary_and_304
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "gzip-test-token-0123456789abcdef"
+                    "token": "gzip-test-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;
@@ -4822,7 +4844,8 @@ async fn fallback_recovery_page_and_root_redirect_behavior() {
                     "enabled": true,
                     "host": "127.0.0.1",
                     "port": 0,
-                    "token": "fallback-test-token-0123456789abcdef"
+                    "token": "fallback-test-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
                 }
             }))
             .await;

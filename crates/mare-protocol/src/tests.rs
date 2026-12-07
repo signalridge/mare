@@ -363,6 +363,13 @@ fn ui_params_reject_or_ignore_legacy_session_id_alias() {
             .session_id,
         None
     );
+    let notify_with_id: UiNotifyParams =
+        serde_json::from_value(serde_json::json!({ "session_id": "s2", "text": "t", "id": "n1" })).unwrap();
+    assert_eq!(notify_with_id.id.as_deref(), Some("n1"));
+    let serialized_no_id =
+        serde_json::to_value(UiNotifyParams { session_id: Some("s2".into()), text: "t".into(), level: None, id: None })
+            .unwrap();
+    assert!(serialized_no_id.get("id").is_none());
     assert_eq!(
         serde_json::from_value::<UiEditorParams>(serde_json::json!({ "sessionId": "s2" })).unwrap().session_id,
         None
@@ -588,8 +595,8 @@ fn wire_schema_has_no_bare_id_generation_or_handle() {
     }
     if let Some(notifs) = cat["notifications"].as_object() {
         for (n, entry) in notifs {
-            let is_corr = n == methods::CANCEL_REQUEST || n == methods::CALLBACK_UPDATE;
-            walk(entry, &format!("notifications.{n}"), is_corr, &mut violations);
+            let is_exempt_id = n == methods::CANCEL_REQUEST || n == methods::CALLBACK_UPDATE || n == methods::UI_NOTIFY;
+            walk(entry, &format!("notifications.{n}"), is_exempt_id, &mut violations);
         }
     }
     if let Some(cnotifs) = cat["client_notifications"].as_object() {
