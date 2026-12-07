@@ -420,10 +420,10 @@ async fn no_user_plugins_loads_no_package_content() {
     .await
 }
 
-/// lock: an entry carries the checkout's content hash; `restore` and startup verify it
-/// (a mismatch is a clear error), an older lock without one is accepted.
+/// lock: an entry carries the checkout's content hash; `restore`, `sync`, and `doctor` verify it
+/// (a mismatch is a clear error), while startup checks `HEAD` only; an older lock without one is accepted.
 #[tokio::test]
-async fn lock_content_hash_is_recorded_and_verified_by_restore_and_at_startup() {
+async fn lock_content_hash_is_recorded_and_verified_by_restore_and_doctor() {
     local(async {
         let env = TestEnv::new().await;
         let repo = package_repo("hashed", None, "v1.0.0");
@@ -436,12 +436,20 @@ async fn lock_content_hash_is_recorded_and_verified_by_restore_and_at_startup() 
         assert!(hash.starts_with("sha256:") && hash.len() == 7 + 64, "{hash}");
         assert!(mare_plugin_manager::problems(&cfg).is_empty(), "{:?}", mare_plugin_manager::problems(&cfg));
         mare_plugin_manager::restore(&cfg, &mut |_| ()).unwrap();
-        // a lock whose hash no longer matches the (unchanged per git) checkout
+        // a lock whose hash no longer matches the (unchanged per git) checkout: startup only checks HEAD
         let mut lock = read();
         lock["packages"]["me/hashed"]["hash"] = json!(format!("sha256:{}", "0".repeat(64)));
         std::fs::write(&lock_path, lock.to_string()).unwrap();
-        let problems = mare_plugin_manager::problems(&cfg).join("\n");
-        assert!(problems.contains("me/hashed") && problems.contains("content hash mismatch"), "{problems}");
+        assert!(!mare_plugin_manager::needs_install(&cfg));
+        assert_eq!(mare_plugin_manager::installed(&cfg).len(), 1);
+        assert!(mare_plugin_manager::problems(&cfg).is_empty(), "{:?}", mare_plugin_manager::problems(&cfg));
+        let doctor = mare_plugin_manager::doctor_for(&cfg);
+        assert!(
+            doctor
+                .iter()
+                .any(|(name, ok, detail)| name == "me/hashed" && !ok && detail.contains("content hash mismatch")),
+            "{doctor:?}"
+        );
         let err = mare_plugin_manager::restore(&cfg, &mut |_| ()).unwrap_err().to_string();
         assert!(err.contains("content hash mismatch"), "{err}");
         let err = mare_plugin_manager::sync(&cfg, &mut |_| ()).unwrap_err().to_string();
@@ -450,13 +458,19 @@ async fn lock_content_hash_is_recorded_and_verified_by_restore_and_at_startup() 
         lock["packages"]["me/hashed"].as_object_mut().unwrap().remove("hash");
         std::fs::write(&lock_path, lock.to_string()).unwrap();
         assert!(mare_plugin_manager::problems(&cfg).is_empty(), "{:?}", mare_plugin_manager::problems(&cfg));
+        let doctor_no_hash = mare_plugin_manager::doctor_for(&cfg);
+        assert!(!doctor_no_hash.iter().any(|(name, ok, _)| name == "me/hashed" && !ok), "{doctor_no_hash:?}");
         mare_plugin_manager::restore(&cfg, &mut |_| ()).unwrap();
         // local edits are flagged elsewhere, not reported as a hash mismatch
         mare_plugin_manager::sync(&cfg, &mut |_| ()).unwrap();
         assert!(read()["packages"]["me/hashed"]["hash"].is_string(), "sync adds the hash to an older entry");
         let checkout = mare_plugin_manager::checkout_dir(&repo.path().to_string_lossy());
         std::fs::write(checkout.join("plugins/hashed/init.lua"), "return { name = 'hashed' }\n").unwrap();
-        assert!(mare_plugin_manager::problems(&cfg).is_empty(), "{:?}", mare_plugin_manager::problems(&cfg));
+        let doctor_dirty = mare_plugin_manager::doctor_for(&cfg);
+        assert!(
+            !doctor_dirty.iter().any(|(_, _, detail)| detail.contains("content hash mismatch")),
+            "{doctor_dirty:?}"
+        );
         assert_registered(env.home.path());
     })
     .await
@@ -475,39 +489,27 @@ async fn review_package_host(env: &TestEnv, pkg: &str, repo: &Path) -> std::sync
     mare_host::Host::new(b.opts).await.unwrap()
 }
 
-/// a package plugin named like a built-in needs `override = true`
-/// too; refused, it is a warning (the built-in stays, even though it is a package plugin), with
-/// it the package plugin wins.
+/// A package plugin named like a built-in replaces it without `override = true` and inherits its slot.
 #[tokio::test]
-async fn a_package_plugin_colliding_with_a_builtin_needs_override() {
+async fn a_package_plugin_replaces_a_builtin_without_override() {
     local(async {
         let env = TestEnv::new().await;
         let repo = package_repo("review", None, "v1.0.0");
-        let h = review_package_host(&env, "me/review", repo.path()).await;
-        let (_, origin, active) = h.kernel.plugin_status().into_iter().find(|p| p.0 == "review").unwrap();
-        assert_eq!((origin.as_str(), active), ("builtin", true), "the built-in stays");
-        assert!(!eval::<bool>(&h, "return mare.g.review == true").await, "the package plugin didn't run");
-        let warnings = h.plugin_warnings();
-        assert!(warnings.len() == 1 && warnings[0].contains("built-in `review`"), "{warnings:?}");
-        assert!(warnings[0].contains("override = true") && warnings[0].contains("requests continue"), "{warnings:?}");
-        assert_eq!(blocked_reason(&h).await, None, "a refused collision doesn't block");
-        h.shutdown().await;
-
-        // the same plugin with `override = true`
-        let repo = package_repo("review", None, "v1.0.0");
         std::fs::write(
             repo.path().join("plugins/review/init.lua"),
-            "return { name = 'review', override = true, apply = function() mare.g.review = true end }",
+            "return { name = 'review', apply = function() mare.g.review = true end }",
         )
         .unwrap();
         git(repo.path(), &["add", "-A"]);
-        git(repo.path(), &["commit", "-q", "-m", "override"]);
+        git(repo.path(), &["commit", "-q", "-m", "replace builtin"]);
         git(repo.path(), &["tag", "-f", "v1.0.0"]);
-        let h = review_package_host(&env, "me/review2", repo.path()).await;
+        let h = review_package_host(&env, "me/review", repo.path()).await;
         let (_, origin, active) = h.kernel.plugin_status().into_iter().find(|p| p.0 == "review").unwrap();
         assert_eq!((origin.as_str(), active), ("package", true));
         assert!(eval::<bool>(&h, "return mare.g.review == true").await);
         assert_eq!(h.kernel.plugin_overrides().len(), 1);
+        assert!(h.plugin_warnings().is_empty(), "{:?}", h.plugin_warnings());
+        assert_eq!(blocked_reason(&h).await, None);
         h.shutdown().await;
     })
     .await

@@ -4620,7 +4620,7 @@ async fn user_session_override_still_gets_one_runtime_per_create() {
             let seq_path = state_dir.join("override_seq.txt");
             let plugin_src = format!(
                 r##"return {{
-  name = "session", override = true, provide = {{ "session" }},
+  name = "session", provide = {{ "session" }},
   apply = function(ctx)
     local seq_path = {seq_path:?}
     local function next_id()

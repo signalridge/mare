@@ -69,11 +69,11 @@ async fn setup(env: &mut TestEnv) -> Arc<Host> {
         std::fs::create_dir_all(cfg.join("plugins").join(name)).unwrap();
         std::fs::write(cfg.join("plugins").join(name).join("init.lua"), PROBE.replace("NAME", name)).unwrap();
     }
-    // replaces the builtin `notify` (`override = true`: the only way to replace a definition)
+    // replaces the builtin `notify`
     std::fs::create_dir_all(cfg.join("plugins/notify")).unwrap();
     std::fs::write(
         cfg.join("plugins/notify/init.lua"),
-        r#"return { name = "notify", override = true, apply = function() mare._my_notify = true end }"#,
+        r#"return { name = "notify", apply = function() mare._my_notify = true end }"#,
     )
     .unwrap();
     std::fs::write(cfg.join("init.lua"), USER_INIT).unwrap();

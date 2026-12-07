@@ -55,7 +55,6 @@ return function(D)
 		decision = true,
 		argv = true,
 		tool = true,
-		tool_version = true,
 		cwd = true,
 		deny_args = true,
 		scope = true,
@@ -201,7 +200,7 @@ return function(D)
 				return "unknown rule field " .. tostring(k)
 			end
 		end
-		for _, k in ipairs({ "tool", "tool_version", "cwd", "scope", "justification", "description", "name", "expires" }) do
+		for _, k in ipairs({ "tool", "cwd", "scope", "justification", "description", "name", "expires" }) do
 			if r[k] ~= nil and (type(r[k]) ~= "string" or r[k] == "") then
 				return "invalid rule field " .. k
 			end
@@ -217,9 +216,6 @@ return function(D)
 		end
 		if r.tool and r.argv then
 			return "combining tool and argv is not supported"
-		end
-		if r.tool_version and not r.tool then
-			return "tool_version requires a tool"
 		end
 		if r.expires and r.expires ~= "session" and r.expires ~= "never" then
 			return "invalid rule expiry"
@@ -317,15 +313,13 @@ return function(D)
 				or argv_match(r, seg.argv, seg.unwrapped or seg.argv, cwd, shell)
 		end)
 	end
-	--- tool-level rule (unconfined tools allow-listed by name; session rules bind to tool_version)
-	local function tool_rule(call, info)
-		local ver = tostring(info and info.tool_version or "")
+	--- tool-level rule (unconfined tools allow-listed by name)
+	local function tool_rule(call)
 		return strictest(function(r)
 			return r.tool
 				and not r.path
 				and not r.op
 				and r.tool == call.name
-				and (r.tool_version == nil or r.tool_version == ver)
 				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
 		end)
 	end
@@ -340,7 +334,7 @@ return function(D)
 			or (scope == "workspace-write" and mare.proc.sandbox.within(item.physical, { mare.cwd }))
 			or (scope:match("^write:(.+)$") and mare.proc.sandbox.within(item.physical, { scope:sub(7) }))
 	end
-	local function sensitive_exempt(call, item, tool_version)
+	local function sensitive_exempt(call, item)
 		if item.recursive then
 			return false
 		end
@@ -355,7 +349,6 @@ return function(D)
 				and not r.argv
 				and operation_matches(r, item.op)
 				and scope_covers(r, item)
-				and (not r.tool_version or r.tool_version == tostring(tool_version or ""))
 				and cwd_ok(r.cwd, call.cwd, false)
 			then
 				local globs = path_globs(r.path)
@@ -385,7 +378,6 @@ return function(D)
 				and (r.path or r.op)
 				and not r.argv
 				and (not r.tool or r.tool == call.name)
-				and (not r.tool_version or r.tool_version == tostring(info.tool_version or ""))
 				and cwd_ok(r.cwd, call.cwd, r.decision ~= "allow")
 			then
 				candidates[#candidates + 1] = r
@@ -591,38 +583,19 @@ return function(D)
 	---   rule = the deciding rule, unmatched = n }
 	local function shell_verdict(call, repr)
 		local shell = repr.shell or (mare.os == "windows" and "powershell" or "bash")
-		local popt = cfg.parse or {}
 		local command = repr.text
+		local parse_cwd = call.cwd or mare.cwd
 		local parsed
 		if repr.kind == "shell" then
-			parsed = mare.text.shell_parse(command, { shell = shell, safe_sinks = popt.safe_sinks })
+			parsed = mare.text.shell_parse(command, { shell = shell, cwd = parse_cwd })
 		elseif repr.kind == "argv" then
-			parsed = mare.text.shell_parse(repr.argv, { shell = shell, safe_sinks = popt.safe_sinks })
+			parsed = mare.text.shell_parse(repr.argv, { shell = shell, cwd = parse_cwd })
 		else
 			parsed = {
 				analyzable = false,
 				reason = repr.reason or "command representation is not analyzable",
 				segments = {},
 			}
-		end
-		if parsed.analyzable and popt.deny_commands and #popt.deny_commands > 0 then
-			local deny = {}
-			for _, w in ipairs(popt.deny_commands) do
-				deny[w] = true
-			end
-			for _, seg in ipairs(parsed.segments) do
-				local w = bin_name(seg.argv[1])
-				if w and deny[w] then
-					parsed = {
-						analyzable = false,
-						reason = ("`%s` is configured as not analyzable"):format(w),
-						segments = {},
-						script = parsed.script,
-						literal_paths = parsed.literal_paths,
-					}
-					break
-				end
-			end
 		end
 		-- the built-in parse is the only authority ( fixes its parser, a complex
 		-- parse switches auto-approval off). `permission/parse` listeners get a copy and may
@@ -1210,10 +1183,6 @@ return function(D)
 		end
 		return out
 	end
-	-- flags that change what an allowed prefix does (run code, change config or directory):
-	-- a saved rule refuses them by default
-	local DEFAULT_DENY_ARGS =
-		{ "-c", "-C", "-e", "--exec", "--eval", "--config", "--config-env", "--upload-pack", "--receive-pack" }
 
 	return {
 		validate_source = validate_source,
@@ -1229,6 +1198,5 @@ return function(D)
 		segments_text = segments_text,
 		has_credential_arg = has_credential_arg,
 		prefix_of = prefix_of,
-		DEFAULT_DENY_ARGS = DEFAULT_DENY_ARGS,
 	}
 end

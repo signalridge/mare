@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use mare_shared::lua::{nil_err, reg};
 
@@ -298,11 +298,13 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         }
         Ok((m.map(|m| m.name()), list))
     })?;
-    // shell_parse(cmd, {shell = "bash"|"powershell", budget_ms?, max_nodes?, safe_sinks?}) ->
-    //   {analyzable, reason?, segments = {{argv, op?}}, script?}: plain-word segments joined by
-    //   && ||; |; anything dynamic is not analyzable (see shellparse.rs)
+    // shell_parse(cmd, {shell = "bash"|"powershell", budget_ms?, max_nodes?, safe_sinks?, cwd?, home?}) ->
+    //   {analyzable, reason?, segments = {{argv, op?}}, script?, literal_paths = {{path, cwd?}}}:
+    //   plain-word segments joined by && ||; |; anything dynamic is not analyzable (see shellparse.rs)
     reg::set_sync_fn(lua, t, "mare.text", "shell_parse", |lua, (cmd, opts): (Value, Option<mlua::Table>)| {
-        use crate::shellparse::{Budget, Shell, literal_argv_candidates, literal_candidates, parse_argv, parse_with};
+        use crate::shellparse::{
+            Budget, Shell, literal_argv_candidates_with_cwd, literal_candidates_with_cwd, parse_argv, parse_with,
+        };
         use mlua::FromLua;
         let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<f64>>(k).ok().flatten());
         let shell = match opts.as_ref().and_then(|o| o.get::<Option<String>>("shell").ok().flatten()).as_deref() {
@@ -319,14 +321,36 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         // extra fixed-sink redirect targets
         let sinks: Vec<String> =
             opts.as_ref().and_then(|o| o.get::<Option<Vec<String>>>("safe_sinks").ok().flatten()).unwrap_or_default();
+        let mare_tbl = lua.globals().get::<Table>("mare").ok();
+        let cwd: Option<String> = opts
+            .as_ref()
+            .and_then(|o| o.get::<Option<String>>("cwd").ok().flatten())
+            .or_else(|| mare_tbl.as_ref().and_then(|m| m.get::<Option<String>>("cwd").ok().flatten()));
+        let home: Option<String> = opts
+            .as_ref()
+            .and_then(|o| o.get::<Option<String>>("home").ok().flatten())
+            .or_else(|| {
+                mare_tbl
+                    .as_ref()
+                    .and_then(|m| m.get::<Table>("fs").ok())
+                    .and_then(|fs| fs.get::<Option<String>>("home").ok().flatten())
+            })
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(|s| s.to_string_lossy().into_owned())
+            });
         let (p, mut literals) = match cmd {
             Value::String(s) => {
                 let src = s.to_str()?;
-                (parse_with(&src, shell, budget, &sinks), literal_candidates(&src, shell, budget))
+                (
+                    parse_with(&src, shell, budget, &sinks),
+                    literal_candidates_with_cwd(&src, shell, budget, cwd.as_deref(), home.as_deref()),
+                )
             }
             Value::Table(tbl) => {
                 let argv = Vec::<String>::from_lua(Value::Table(tbl), lua)?;
-                let literals = literal_argv_candidates(&argv);
+                let literals = literal_argv_candidates_with_cwd(&argv, cwd.as_deref());
                 (parse_argv(argv, shell, budget, &sinks), literals)
             }
             other => {
@@ -338,18 +362,29 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             }
         };
         if let Some(script) = p.script.as_deref() {
-            for candidate in literal_candidates(script, shell, budget) {
+            for candidate in literal_candidates_with_cwd(script, shell, budget, cwd.as_deref(), home.as_deref()) {
                 if !literals.iter().any(|existing| existing == &candidate) {
                     literals.push(candidate);
                 }
             }
         }
-        literals.retain(|s| !matches!(s.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr" | "NUL" | "&1" | "&2"));
+        literals
+            .retain(|s| !matches!(s.path.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr" | "NUL" | "&1" | "&2"));
+        let literal_tbl = lua.create_table()?;
+        literal_tbl.set_metatable(Some(lua.array_metatable()))?;
+        for (i, entry) in literals.into_iter().enumerate() {
+            let row = lua.create_table()?;
+            row.set("path", entry.path)?;
+            if let Some(eff_cwd) = entry.cwd {
+                row.set("cwd", eff_cwd)?;
+            }
+            literal_tbl.raw_set(i + 1, row)?;
+        }
         let out = lua.create_table()?;
         out.set("analyzable", p.analyzable)?;
         out.set("reason", p.reason)?;
         out.set("script", p.script)?;
-        out.set("literal_paths", literals)?;
+        out.set("literal_paths", literal_tbl)?;
         let segs = lua.create_table()?;
         for s in p.segments {
             let info = crate::danger::unwrap_info(&s.argv);

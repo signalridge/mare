@@ -234,12 +234,14 @@ function mare.text.shell_split(cmd) end
 --- conservative lexer (plain words, `|`, `;` only).
 ---@param cmd string|string[]
 --- `safe_sinks`: extra fixed redirect targets that keep a command analyzable (e.g. "/dev/stderr").
----@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer, safe_sinks?: string[]}
+--- `cwd`/`home`: override working directory / home directory used to compute per-path effective cwd.
+---@param opts? {shell?: "bash"|"powershell", budget_ms?: integer, max_nodes?: integer, safe_sinks?: string[], cwd?: string, home?: string}
 --- Each segment's `unwrapped`, `command_index`, `command_name`, `wrapped`, and `unwrap_uncertain`
 --- expose the unwrapped inner command for conservative denial/prompt matching and rule eligibility,
---- never allow rules. `literal_paths` contains only statically identifiable argv words; it is not
---- a complete inventory of the paths a script can access.
----@return {analyzable: boolean, reason?: string, segments: {argv: string[], unwrapped: string[], command_index: integer, command_name?: string, wrapped: boolean, unwrap_uncertain: boolean, op?: "&&"|"||"|";"|"|"}[], script?: string, literal_paths: string[]}
+--- never allow rules. `literal_paths` contains only statically identifiable argv words together
+--- with their tracked effective `cwd` (`nil` when unknown); it is not a complete inventory of the
+--- paths a script can access.
+---@return {analyzable: boolean, reason?: string, segments: {argv: string[], unwrapped: string[], command_index: integer, command_name?: string, wrapped: boolean, unwrap_uncertain: boolean, op?: "&&"|"||"|";"|"|"}[], script?: string, literal_paths: {path: string, cwd?: string}[]}
 function mare.text.shell_parse(cmd, opts) end
 --- Built-in dangerous-command rules: the rule a
 --- command hits ("forced_rm": rm -f/--force or find -delete anywhere, through sudo/env/trap/

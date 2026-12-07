@@ -287,6 +287,12 @@ return function(D)
 		})
 	end
 
+	local function resolve_alias(name)
+		if name == "yolo" then
+			return "full-access"
+		end
+		return name
+	end
 	local function approval_rank_of(name)
 		local like = LIKE[name] or name
 		return APPROVAL_RANK[like] or RANK[like] or 0
@@ -469,5 +475,7 @@ return function(D)
 		explicit_cli_preset = explicit_cli_preset,
 		initial_preset = initial_preset,
 		exceeds_ceiling = exceeds_ceiling,
+		approval_rank_of = approval_rank_of,
+		resolve_alias = resolve_alias,
 	}
 end

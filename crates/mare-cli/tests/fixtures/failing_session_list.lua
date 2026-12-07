@@ -2,7 +2,6 @@
 -- MARKER (a path) is prepended by the test.
 return {
 	name = "session",
-	override = true,
 	provide = { "session" },
 	apply = function(ctx)
 		local all = {

@@ -109,9 +109,9 @@ impl Kernel {
 }
 
 impl Kernel {
-    /// The definitions refused by the static provide check, for `--dump` / `/plugins`:
-    /// `{ { id, origin, path, refused }, ... }`. Same-name refusals (`override`) are not
-    /// definitions in the merged set; they stay in [`Kernel::problems`].
+    /// The definitions refused by the static provide check or same-origin duplication, for
+    /// `--dump` / `/plugins`: `{ { id, origin, path, refused }, ... }`. Same-origin duplicates
+    /// stay in [`Kernel::problems`] too.
     pub(crate) fn refused_definitions(&self) -> mlua::Result<Table> {
         // read under the borrow, copying out only the strings (every loader dump asks: cloning the
         // definitions, contracts and Lua tables included, was most of a dump's cost)
@@ -123,20 +123,20 @@ impl Kernel {
                 let Some(d) = by_name.get(name.as_str()).copied() else { continue };
                 refused.push((d.name.clone(), d.source.origin.as_str().to_string(), path_of(&d.source.path), reason));
             }
-            // a definition refused by the same-name rule (no `override = true`): declared but not
-            // the effective one while a same-name definition runs. The kernel's problem carries the
-            // full warning; `--dump` / `mare plugin tree` list it too
+            // Same-origin duplicate definitions: declared but not effective while an earlier
+            // lower-origin definition stays active. Lower-origin definitions replaced by a
+            // higher-origin plugin are not refusals.
             for d in st.declared.iter().filter(|d| !d.effective) {
                 let Some(kept) = by_name.get(d.name.as_str()).copied() else { continue };
                 if kept.source.path.is_some() && kept.source.path == d.path {
                     continue;
                 }
-                let reason = format!(
-                    "name collides with the {} `{}`; add `override = true` to replace it, or rename it",
-                    if kept.source.origin.as_str() == "builtin" { "built-in" } else { kept.source.origin.as_str() },
-                    d.name
-                );
-                refused.push((d.name.clone(), d.origin.as_str().to_string(), path_of(&d.path), reason));
+                let is_twin = st.declared.iter().filter(|x| x.name == d.name && x.origin == d.origin).count() > 1;
+                if !is_twin {
+                    continue;
+                }
+                let reason = format!("defined twice in one {} source; remove or rename one of them", d.origin);
+                refused.push((d.name.clone(), d.origin.clone(), path_of(&d.path), reason));
             }
             refused
         };

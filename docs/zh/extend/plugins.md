@@ -36,7 +36,7 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 
 在目录中，`name.lua` 和 `name/init.lua` 是插件。名称以 `_` 或 `.` 开头的条目会被忽略。
 
-两个插件不能悄悄地同名。较高来源层的定义可以用 `override = true` 替换较低来源层的同名插件；未设置时，较晚的定义会被拒绝并提示添加 `override = true` 或改名。如果**同一来源层**存在两个同名定义，两者都会被拒绝并保留较低层的原定义，此时添加 `override = true` 也不能解决同层冲突。关掉靠前的那个不能绕开这条规则：`enabled = false` 关掉的是整个名字，所有来源都不加载。`/plugins` 把被替换的插件显示为 `overrides built-in <name>`。整个插件定义可放在 `<name>.lua` 或 `<name>/init.lua`（依赖私有模块时一并提供 `lua/`）并加上 `override = true`；单独放一个模块文件不会替换整个插件（如需临时替换单个模块，请使用 `package.preload`）。
+较高来源层的同名定义会替换较低来源层的插件并继承其服务。如果**同一来源层**存在两个同名定义，两者都会被拒绝并保留较低层的原定义。关掉靠前的那个不能绕开这条规则：`enabled = false` 关掉的是整个名字，所有来源都不加载。`/plugins` 把被替换的插件显示为 `overrides built-in <name>`。整个插件定义可放在 `<name>.lua` 或 `<name>/init.lua`（依赖私有模块时一并提供 `lua/`）；单独放一个模块文件不会替换整个插件（如需临时替换单个模块，请使用 `package.preload`）。
 
 `--clean` 只加载内置插件。
 
@@ -51,7 +51,7 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
    - 跨插件根名歧义报错：多个插件提供同一模块根时，跨插件 `require` 报错并点名全部提供者（插件自有 `lua/` 仍优先解析）。
    - `mare_lib*` 归核心所有：整个 VM 仅一份实例，不会随某个调用者插件的重载被清空。
    - 依赖方随提供者重载：重载提供者只清空提供者自己的模块分区，并在提供者重建完成后自动重载 `require` 过其模块的依赖方。
-   - 覆盖仅支持整插件替换（`override = true`）或 `package.preload`；公开模块由 `types/` 下的 `---@meta <name>` 声明。
+   - 覆盖仅支持整插件替换（较高来源层同名插件）或 `package.preload`；公开模块由 `types/` 下的 `---@meta <name>` 声明。
 
 ## 定义表
 
@@ -175,7 +175,7 @@ mare.setup { plugins = { preset = "minimal" } }
 mare.plugin("jobs", { enabled = true }) -- 需要什么再加回来
 ```
 
-`minimal` 关掉所有既没有 `minimal` 也没有 `provider` 标签的内置插件。带 `minimal` 标签的有 `agent`、`agent-approvals`、`approval-review-model`、`approvals`、`baseline`、`commands`、`context`、`conversations`、`fs`、`keymap-default`、`llm`、`permissions`、`session`、`statusline`、`theme-default`、`tools`、`ui`、`webserver`，以及所有带 `provider` 标签的内置 provider（`provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`，以及仅在 debug 或启用 `faux` 特性的构建中提供的 `provider-faux`）。用 `override = true` 替换了内置插件的插件，以及所有包、用户、项目插件，都不受影响。任何一层显式写的 `enabled` 都压过预设。未知的预设名是配置错误：会报告，并按没有预设处理（`--strict-config` 下拒绝启动）。`preset` 是保留字，插件不能叫这个名字。
+`minimal` 关掉所有既没有 `minimal` 也没有 `provider` 标签的内置插件。带 `minimal` 标签的有 `agent`、`agent-approvals`、`approval-review-model`、`approvals`、`baseline`、`commands`、`context`、`conversations`、`fs`、`keymap-default`、`llm`、`permissions`、`session`、`statusline`、`theme-default`、`tools`、`ui`、`webserver`，以及所有带 `provider` 标签的内置 provider（`provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`，以及仅在 debug 或启用 `faux` 特性的构建中提供的 `provider-faux`）。替换了内置插件的插件，以及所有包、用户、项目插件，都不受影响。任何一层显式写的 `enabled` 都压过预设。未知的预设名是配置错误：会报告，并按没有预设处理（`--strict-config` 下拒绝启动）。`preset` 是保留字，插件不能叫这个名字。
 
 按领域划分的内置插件：
 

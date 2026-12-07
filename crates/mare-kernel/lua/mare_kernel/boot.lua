@@ -307,7 +307,7 @@ return function(prims)
 	booted.loader = loader
 	-- every row's state from one dump (a loop over the rows reads this, not a dump per row); a
 	-- refused same-name definition is listed after the rows (diagnostics, no state) and must not
-	-- erase the running row's state (an `override = true` replacement leaves one)
+	-- erase the running row's state (a higher-origin replacement leaves one)
 	-- Internal dumps (`start`, `reload`, `states`, `failed`, `pending`) never read `.effects`,
 	-- so skip `fiber:getEffects()` table construction on every row.
 	local DUMP_NO_EFFECTS = { effects = false }

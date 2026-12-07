@@ -497,12 +497,13 @@ async fn package_hook_failure_blocks_when_package_provides_an_essential_service(
         let plugin = package.join("plugins/permissions/init.lua");
         std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
         std::fs::write(plugin, r#"
-          return { name = 'permissions', override = true, provide = { 'permissions' }, apply = function(ctx)
+          return { name = 'permissions', provide = { 'permissions' }, apply = function(ctx)
             local Perm = require('cordis').class('Perm', mare.Service)
             function Perm:constructor(c) Perm.super.constructor(self, c, 'permissions') end
             function Perm:preset() return 'custom' end
             for _, m in ipairs({ 'get', 'list', 'set', 'presets', 'rules', 'check', 'rule_verdict', 'describe', 'add_rules',
-                'request', 'grants', 'describe_request', 'resolve_request', 'commit_request', 'policy_revision', 'is_partial' }) do
+                'request', 'grants', 'describe_request', 'resolve_request', 'commit_request', 'policy_revision', 'is_partial',
+                'sensitive_suppression' }) do
               Perm[m] = function() end
             end
             ctx:plugin(Perm)
@@ -658,10 +659,7 @@ async fn unchanged_startup_reuses_integrity_checks_and_improves_latency() {
             "unchanged Host::new ({pkg_count} pkgs x 50 files): verify_hash_calls_per_boot={call_counts:?}, p50={p50:.2}ms, p95={p95:.2}ms"
         );
         for calls in call_counts {
-            assert_eq!(
-                calls, pkg_count as u64,
-                "expected 1 verify_hash call per package per unchanged startup"
-            );
+            assert_eq!(calls, 0, "unchanged startup must not run content-hash verification");
         }
     })
     .await

@@ -1,7 +1,7 @@
 //! Plugin discovery. Load order (precedence order):
 //! builtin (embedded) → installed packages → `~/.config/mare/plugins` → trusted `.mare/plugins`.
-//! On a name clash a later source replaces an earlier one only if its definition says
-//! `override = true`; otherwise it is refused.
+//! On a name clash a higher-precedence origin replaces an earlier one; same-origin duplicates
+//! are refused.
 //! A package's other directories are picked up by the plugins that own
 //! them through `mare.plugins.dirs(kind)`: `skills/` and `prompts/` by context, `themes/` by
 //! theme-default; `types/` is mirrored for LuaLS ([`mare_plugin_manager::refresh_types`]).

@@ -15,7 +15,7 @@ async fn fs_confined_bridge_applies_policy_to_replacement_provider() {
             std::fs::write(
                 ws.path().join(".mare/plugins/fs.lua"),
                 r#"return {
-                    name = "fs", override = true, provide = { "fs" },
+                    name = "fs", provide = { "fs" },
                     apply = function(ctx)
                         local Fs = require("cordis").class("FsBoundaryProbe", mare.Service)
                         function Fs:constructor(c) Fs.super.constructor(self, c, "fs") end

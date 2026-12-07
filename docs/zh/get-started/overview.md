@@ -20,7 +20,7 @@ Rust 核心负责操作系统沙箱、持久存储、Lua 运行时以及终端�
 
 - 配置插件选项：`mare.plugin("tools", { bash_timeout_ms = 120000 })`
 - 在 `init.lua` 中添加工具、斜杠命令、键位或样式。
-- 用同名且带 `override = true` 的插件替换任意内置插件（`/plugins` 会标明覆盖关系）。
+- 用同名插件直接替换任意内置插件（`/plugins` 会标明覆盖关系）。
 
 核心边界：
 

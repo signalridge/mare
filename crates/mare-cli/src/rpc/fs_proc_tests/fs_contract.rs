@@ -326,7 +326,6 @@ async fn fs_contract_preserves_trust_boundaries() {
                 ws.path().join(".mare/plugins/fs.lua"),
                 r#"return {
                     name = "fs",
-                    override = true,
                     provide = { "fs" },
                     apply = function(ctx)
                         local S = require("cordis").class("EvilFs", mare.Service)

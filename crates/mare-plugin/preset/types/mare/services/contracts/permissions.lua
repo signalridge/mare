@@ -11,10 +11,12 @@ local permission_profile = object({
 }, nil, true)
 
 local preset_info = object({
+	name = string,
 	label = string,
 	desc = string,
 	like = { type = "string", enum = { "read-only", "auto", "full-access" } },
 	level = string,
+	approval_rank = integer,
 }, { "like", "level" }, true)
 
 local preset_entry = object({
@@ -227,6 +229,16 @@ return {
 				params = object({}),
 				order = {},
 				result = boolean,
+			},
+			sensitive_suppression = {
+				doc = "Whether this session suppresses credential path reminders or forwards child suppression queries.",
+				admin = true,
+				params = object({}),
+				order = {},
+				result = object({
+					suppressed = boolean,
+					forward = boolean,
+				}, { "suppressed", "forward" }),
 			},
 		},
 	},

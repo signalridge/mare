@@ -114,76 +114,454 @@ fn parse_bash_tree(src: &str, budget: Budget) -> Result<tree_sitter::Tree, &'sta
         .ok_or(if over { "parse budget exceeded (time)" } else { "parse aborted" })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiteralPath {
+    pub path: String,
+    pub cwd: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 struct CandidateWord {
     text: String,
     quoted_tilde_offsets: Vec<usize>,
+    cwd: Option<String>,
 }
 
 impl CandidateWord {
-    fn unquoted(text: String) -> Self {
-        Self { text, quoted_tilde_offsets: Vec::new() }
+    fn unquoted(text: String, cwd: Option<String>) -> Self {
+        Self { text, quoted_tilde_offsets: Vec::new(), cwd }
     }
 }
 
-/// Literal argv candidates for advisory path checks. Dynamic words are never expanded or
-/// represented as complete paths; finding none is not evidence that the script is safe.
-pub fn literal_candidates(src: &str, shell: Shell, budget: Budget) -> Vec<String> {
+#[derive(Clone)]
+struct CwdState {
+    cur: Option<String>,
+    prev: Option<String>,
+    stack: Vec<Option<String>>,
+}
+
+impl CwdState {
+    fn new(cwd: Option<&str>) -> Self {
+        Self { cur: cwd.map(str::to_owned), prev: None, stack: Vec::new() }
+    }
+}
+
+fn is_abs_path(p: &str) -> bool {
+    if p.starts_with('/') {
+        return true;
+    }
+    if cfg!(windows) {
+        let b = p.as_bytes();
+        return (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
+            || p.starts_with("\\\\")
+            || p.starts_with("//");
+    }
+    false
+}
+
+fn join_paths(base: &str, rel: &str) -> String {
+    if base.is_empty() {
+        return rel.to_owned();
+    }
+    let has_sep = base.ends_with('/') || (cfg!(windows) && base.ends_with('\\'));
+    if has_sep { format!("{base}{rel}") } else { format!("{base}/{rel}") }
+}
+
+fn lexical_normalize_str(p: &str) -> String {
+    let norm = mare_shared::paths::lexical(std::path::Path::new(p));
+    let s = norm.to_string_lossy();
+    if s.is_empty() { ".".to_owned() } else { s.into_owned() }
+}
+
+fn lexical_join_opt(base: &str, rel: &str) -> Option<String> {
+    if !is_abs_path(base) {
+        let mut depth = 0i32;
+        for c in std::path::Path::new(base).components() {
+            match c {
+                std::path::Component::Normal(_) => depth += 1,
+                std::path::Component::ParentDir => depth -= 1,
+                _ => {}
+            }
+        }
+        for c in std::path::Path::new(rel).components() {
+            match c {
+                std::path::Component::Normal(_) => depth += 1,
+                std::path::Component::ParentDir => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(lexical_normalize_str(&join_paths(base, rel)))
+}
+
+fn split_tilde_target(p: &str) -> Option<(&str, Option<&str>)> {
+    let rest = p.strip_prefix('~')?;
+    let sep = rest.find(['/', '\\']).filter(|&i| rest.as_bytes()[i] == b'/' || cfg!(windows));
+    match sep {
+        Some(i) => Some((&rest[..i], (!rest[i + 1..].is_empty()).then_some(&rest[i + 1..]))),
+        None => Some((rest, None)),
+    }
+}
+
+fn resolve_cd_target(target: &CandidateWord, state: &CwdState, home: Option<&str>) -> Option<String> {
+    let quoted_tilde = target.text.starts_with('~') && target.quoted_tilde_offsets.contains(&0);
+    let raw = if quoted_tilde { format!("./{}", target.text) } else { target.text.clone() };
+    if !quoted_tilde && let Some((prefix, tail)) = split_tilde_target(&raw) {
+        return match prefix {
+            "" => {
+                let h = home?;
+                match tail {
+                    Some(t) => lexical_join_opt(h, t),
+                    None => Some(lexical_normalize_str(h)),
+                }
+            }
+            "+" => {
+                let cur = state.cur.as_deref()?;
+                match tail {
+                    Some(t) => lexical_join_opt(cur, t),
+                    None => Some(cur.to_owned()),
+                }
+            }
+            "-" => {
+                let prev = state.prev.as_deref()?;
+                match tail {
+                    Some(t) => lexical_join_opt(prev, t),
+                    None => Some(prev.to_owned()),
+                }
+            }
+            _ => None,
+        };
+    }
+    if is_abs_path(&raw) {
+        return Some(lexical_normalize_str(&raw));
+    }
+    let base = state.cur.as_deref()?;
+    lexical_join_opt(base, &raw)
+}
+
+fn apply_bash_cd(words: &[Option<CandidateWord>], has_var_assign: bool, state: &mut CwdState, home: Option<&str>) {
+    let mut idx = 0;
+    if words.get(idx).and_then(|w| w.as_ref()).is_some_and(|w| w.text == "builtin") {
+        idx += 1;
+    } else if words.get(idx).and_then(|w| w.as_ref()).is_some_and(|w| w.text == "command") {
+        let next_is_lookup = words
+            .get(idx + 1)
+            .and_then(|w| w.as_ref())
+            .is_some_and(|w| w.text.starts_with('-') && w.text != "--" && w.text.contains(['v', 'V']));
+        if !next_is_lookup {
+            idx += 1;
+            if words.get(idx).and_then(|w| w.as_ref()).is_some_and(|w| w.text == "-p") {
+                idx += 1;
+            }
+            if words.get(idx).and_then(|w| w.as_ref()).is_some_and(|w| w.text == "--") {
+                idx += 1;
+            }
+        }
+    }
+    let Some(cmd) = words.get(idx).and_then(|w| w.as_ref()).map(|w| w.text.as_str()) else {
+        return;
+    };
+    if !matches!(cmd, "cd" | "pushd" | "popd") {
+        return;
+    }
+    if has_var_assign {
+        state.prev = state.cur.take();
+        state.cur = None;
+        return;
+    }
+    let rest = &words[idx + 1..];
+    match cmd {
+        "cd" => {
+            let mut target: Option<&Option<CandidateWord>> = None;
+            let mut stop_flags = false;
+            for arg in rest {
+                match arg {
+                    Some(w) if !stop_flags && w.text == "--" => stop_flags = true,
+                    Some(w) if !stop_flags && matches!(w.text.as_str(), "-L" | "-P" | "-e" | "-@") => {}
+                    _ => {
+                        target = Some(arg);
+                        break;
+                    }
+                }
+            }
+            match target {
+                None => {
+                    state.prev = state.cur.clone();
+                    state.cur = home.map(lexical_normalize_str);
+                }
+                Some(None) => {
+                    state.prev = state.cur.clone();
+                    state.cur = None;
+                }
+                Some(Some(w)) if w.text == "-" => {
+                    let next = state.prev.clone();
+                    state.prev = state.cur.clone();
+                    state.cur = next;
+                }
+                Some(Some(w)) => {
+                    let next = resolve_cd_target(w, state, home);
+                    state.prev = state.cur.clone();
+                    state.cur = next;
+                }
+            }
+        }
+        "pushd" => {
+            let mut target: Option<&Option<CandidateWord>> = None;
+            let mut stop_flags = false;
+            for arg in rest {
+                match arg {
+                    Some(w) if !stop_flags && w.text == "--" => stop_flags = true,
+                    Some(w) if !stop_flags && w.text == "-n" => {}
+                    _ => {
+                        target = Some(arg);
+                        break;
+                    }
+                }
+            }
+            match target {
+                None => {
+                    if let Some(top) = state.stack.last_mut() {
+                        std::mem::swap(&mut state.cur, top);
+                        state.prev = top.clone();
+                    }
+                }
+                Some(None) => {
+                    state.stack.push(state.cur.clone());
+                    state.prev = state.cur.clone();
+                    state.cur = None;
+                }
+                Some(Some(w))
+                    if (w.text.starts_with('+') || w.text.starts_with('-'))
+                        && w.text.len() > 1
+                        && w.text[1..].bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    state.prev = state.cur.clone();
+                    state.cur = None;
+                }
+                Some(Some(w)) => {
+                    let next = resolve_cd_target(w, state, home);
+                    state.stack.push(state.cur.clone());
+                    state.prev = state.cur.clone();
+                    state.cur = next;
+                }
+            }
+        }
+        "popd" => {
+            let mut has_numeric = false;
+            for arg in rest {
+                match arg {
+                    Some(w) if w.text == "-n" || w.text == "--" => {}
+                    Some(w)
+                        if (w.text.starts_with('+') || w.text.starts_with('-'))
+                            && w.text.len() > 1
+                            && w.text[1..].bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        has_numeric = true;
+                        break;
+                    }
+                    None => {
+                        has_numeric = true;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            if has_numeric {
+                state.prev = state.cur.clone();
+                state.cur = None;
+            } else if let Some(popped) = state.stack.pop() {
+                state.prev = state.cur.clone();
+                state.cur = popped;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_redirect_candidates(node: Node, src: &str, cwd: &Option<String>, words: &mut Vec<CandidateWord>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if let Some(mut w) = candidate_literal(child, src) {
+            w.cwd = cwd.clone();
+            words.push(w);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_bash_candidates(
+    node: Node,
+    src: &str,
+    max_nodes: usize,
+    visited: &mut usize,
+    exhausted: &mut bool,
+    state: &mut CwdState,
+    home: Option<&str>,
+    words: &mut Vec<CandidateWord>,
+) {
+    *visited += 1;
+    if *visited > max_nodes {
+        *exhausted = true;
+        return;
+    }
+    match node.kind() {
+        "command_substitution"
+        | "process_substitution"
+        | "heredoc_body"
+        | "heredoc_start"
+        | "heredoc_end"
+        | "heredoc_content"
+        | "herestring_redirect" => {}
+        "subshell" => {
+            let saved = state.clone();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                walk_bash_candidates(child, src, max_nodes, visited, exhausted, state, home, words);
+                if *exhausted {
+                    break;
+                }
+            }
+            *state = saved;
+        }
+        "pipeline" => {
+            let entry = state.clone();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                *state = entry.clone();
+                walk_bash_candidates(child, src, max_nodes, visited, exhausted, state, home, words);
+                if *exhausted {
+                    break;
+                }
+            }
+            *state = entry;
+        }
+        "if_statement" | "while_statement" | "for_statement" | "c_style_for_statement" | "case_statement" => {
+            let before = state.cur.clone();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                walk_bash_candidates(child, src, max_nodes, visited, exhausted, state, home, words);
+                if *exhausted {
+                    break;
+                }
+            }
+            if state.cur != before {
+                state.cur = None;
+            }
+        }
+        "file_redirect" => {
+            collect_redirect_candidates(node, src, &state.cur, words);
+        }
+        "command" => {
+            let mut cmd_words: Vec<Option<CandidateWord>> = Vec::new();
+            let mut has_var_assign = false;
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                match child.kind() {
+                    "file_redirect" => {
+                        collect_redirect_candidates(child, src, &state.cur, words);
+                    }
+                    "variable_assignment" => {
+                        has_var_assign = true;
+                    }
+                    "command_name" => {
+                        let target = child.named_child(0);
+                        let lit = target.and_then(|n| candidate_literal(n, src)).map(|mut w| {
+                            w.cwd = state.cur.clone();
+                            w
+                        });
+                        if let Some(ref w) = lit {
+                            words.push(w.clone());
+                        }
+                        cmd_words.push(lit);
+                    }
+                    _ => {
+                        let lit = candidate_literal(child, src).map(|mut w| {
+                            w.cwd = state.cur.clone();
+                            w
+                        });
+                        if let Some(ref w) = lit {
+                            words.push(w.clone());
+                        }
+                        cmd_words.push(lit);
+                    }
+                }
+            }
+            apply_bash_cd(&cmd_words, has_var_assign, state, home);
+        }
+        _ => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                walk_bash_candidates(child, src, max_nodes, visited, exhausted, state, home, words);
+                if *exhausted {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Literal argv candidates with per-path effective cwd for advisory path checks. Dynamic words are
+/// never expanded or represented as complete paths; finding none is not evidence that the script
+/// is safe. When a command's effective cwd cannot be determined statically, `cwd` is `None`.
+pub fn literal_candidates_with_cwd(
+    src: &str,
+    shell: Shell,
+    budget: Budget,
+    cwd: Option<&str>,
+    home: Option<&str>,
+) -> Vec<LiteralPath> {
     let mut words = Vec::new();
     let mut bash_ast_ok = false;
+    let mut state = CwdState::new(cwd);
     if shell == Shell::Bash
         && let Ok(tree) = parse_bash_tree(src, budget)
     {
         let root = tree.root_node();
-        let mut stack = vec![root];
-        let mut visited = 0;
+        let mut visited = 0usize;
         let mut exhausted = false;
-        while let Some(node) = stack.pop() {
-            visited += 1;
-            if visited > budget.max_nodes {
-                exhausted = true;
-                break;
-            }
-            if matches!(
-                node.kind(),
-                "command_substitution"
-                    | "process_substitution"
-                    | "subshell"
-                    | "heredoc_body"
-                    | "heredoc_start"
-                    | "heredoc_end"
-                    | "heredoc_content"
-                    | "herestring_redirect"
-            ) {
-                continue;
-            }
-            if node.kind() == "command" || node.kind() == "file_redirect" {
-                let mut cursor = node.walk();
-                for child in node.named_children(&mut cursor) {
-                    let word = if child.kind() == "command_name" { child.named_child(0) } else { Some(child) };
-                    if let Some(word) = word.and_then(|n| candidate_literal(n, src)) {
-                        words.push(word);
-                    }
-                }
-            }
-            let mut cursor = node.walk();
-            stack.extend(node.named_children(&mut cursor));
-        }
+        walk_bash_candidates(root, src, budget.max_nodes, &mut visited, &mut exhausted, &mut state, home, &mut words);
         bash_ast_ok = !root.has_error() && !exhausted;
     }
     if !bash_ast_ok {
         // An erroring/budget-exhausted Bash parse or the conservative PowerShell parser may not
         // expose segments. This lexical fallback only emits whole, statically literal words.
-        words.extend(literal_fallback(src, shell));
+        let fallback_cwd = (shell == Shell::Bash).then(|| cwd.map(str::to_owned)).flatten();
+        words.extend(literal_fallback(src, shell, fallback_cwd, cwd, home));
     }
     candidate_words(words)
 }
 
+/// Literal argv candidates for advisory path checks. Dynamic words are never expanded or
+/// represented as complete paths; finding none is not evidence that the script is safe.
+pub fn literal_candidates(src: &str, shell: Shell, budget: Budget) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in literal_candidates_with_cwd(src, shell, budget, None, None) {
+        if !out.iter().any(|p| p == &entry.path) {
+            out.push(entry.path);
+        }
+    }
+    out
+}
+
+/// Literal arguments supplied directly as an argv template do not go through shell expansion.
+pub fn literal_argv_candidates_with_cwd(argv: &[String], cwd: Option<&str>) -> Vec<LiteralPath> {
+    let cwd = cwd.map(str::to_owned);
+    candidate_words(
+        argv.iter()
+            .filter(|s| !s.contains(['$', '`', '*', '?', '[', ']']))
+            .cloned()
+            .map(|s| CandidateWord::unquoted(s, cwd.clone())),
+    )
+}
+
 /// Literal arguments supplied directly as an argv template do not go through shell expansion.
 pub fn literal_argv_candidates(argv: &[String]) -> Vec<String> {
-    candidate_words(
-        argv.iter().filter(|s| !s.contains(['$', '`', '*', '?', '[', ']'])).cloned().map(CandidateWord::unquoted),
-    )
+    literal_argv_candidates_with_cwd(argv, None).into_iter().map(|p| p.path).collect()
 }
 
 fn valid_tilde_candidate(s: &str) -> bool {
@@ -231,8 +609,8 @@ fn attached_short_operand(word: &str) -> Option<(usize, &str)> {
     None
 }
 
-fn candidate_words(words: impl IntoIterator<Item = CandidateWord>) -> Vec<String> {
-    let mut out = Vec::new();
+fn candidate_words(words: impl IntoIterator<Item = CandidateWord>) -> Vec<LiteralPath> {
+    let mut out: Vec<LiteralPath> = Vec::new();
     for word in words {
         let long_stripped =
             word.text.strip_prefix("--").and_then(|rest| rest.split_once('=')).and_then(|(opt, val)| {
@@ -253,15 +631,70 @@ fn candidate_words(words: impl IntoIterator<Item = CandidateWord>) -> Vec<String
         } else {
             raw_candidate.to_owned()
         };
-        if !out.iter().any(|p| p == &candidate) {
-            out.push(candidate);
+        let entry = LiteralPath { path: candidate, cwd: word.cwd };
+        if !out.iter().any(|p| p == &entry) {
+            out.push(entry);
         }
     }
     out
 }
 
-fn literal_fallback(src: &str, shell: Shell) -> Vec<CandidateWord> {
+fn apply_ps_cd(seg_words: &[Option<CandidateWord>], state: &mut CwdState, home: Option<&str>) {
+    let Some(cmd) = seg_words.first().and_then(|w| w.as_ref()).map(|w| w.text.to_ascii_lowercase()) else {
+        return;
+    };
+    if !matches!(
+        cmd.as_str(),
+        "cd" | "chdir" | "set-location" | "sl" | "push-location" | "pushd" | "pop-location" | "popd"
+    ) {
+        return;
+    }
+    if matches!(cmd.as_str(), "pop-location" | "popd") {
+        if let Some(popped) = state.stack.pop() {
+            state.prev = state.cur.clone();
+            state.cur = popped;
+        }
+        return;
+    }
+    let mut target: Option<&Option<CandidateWord>> = None;
+    let mut i = 1;
+    while i < seg_words.len() {
+        match &seg_words[i] {
+            Some(w) if matches!(w.text.to_ascii_lowercase().as_str(), "-path" | "-literalpath") => {
+                target = seg_words.get(i + 1);
+                break;
+            }
+            Some(w) if w.text.starts_with('-') && w.text != "-" => i += 1,
+            arg => {
+                target = Some(arg);
+                break;
+            }
+        }
+    }
+    if let Some(t) = target {
+        let next = match t {
+            Some(w) => resolve_cd_target(w, state, home),
+            None => None,
+        };
+        if matches!(cmd.as_str(), "push-location" | "pushd") {
+            state.stack.push(state.cur.clone());
+        }
+        state.prev = state.cur.clone();
+        state.cur = next;
+    }
+}
+
+fn literal_fallback(
+    src: &str,
+    shell: Shell,
+    bash_cwd: Option<String>,
+    ps_initial_cwd: Option<&str>,
+    home: Option<&str>,
+) -> Vec<CandidateWord> {
     let mut out = Vec::new();
+    let mut state = CwdState::new(ps_initial_cwd);
+    let mut subshell_stack: Vec<CwdState> = Vec::new();
+    let mut seg_words: Vec<Option<CandidateWord>> = Vec::new();
     let mut chars = src.chars().peekable();
     let mut word = String::new();
     let mut quoted_tilde_offsets = Vec::new();
@@ -270,13 +703,27 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<CandidateWord> {
     let mut started = false;
     let mut seen_quoted_prefix = false;
     let flush = |out: &mut Vec<CandidateWord>,
+                 seg_words: &mut Vec<Option<CandidateWord>>,
                  word: &mut String,
                  offsets: &mut Vec<usize>,
                  valid: &mut bool,
                  started: &mut bool,
-                 seen_quoted: &mut bool| {
-        if *started && *valid && !word.is_empty() {
-            out.push(CandidateWord { text: std::mem::take(word), quoted_tilde_offsets: std::mem::take(offsets) });
+                 seen_quoted: &mut bool,
+                 cur_cwd: &Option<String>| {
+        if *started {
+            if *valid && !word.is_empty() {
+                let cw = CandidateWord {
+                    text: std::mem::take(word),
+                    quoted_tilde_offsets: std::mem::take(offsets),
+                    cwd: cur_cwd.clone(),
+                };
+                seg_words.push(Some(cw.clone()));
+                out.push(cw);
+            } else {
+                seg_words.push(None);
+                word.clear();
+                offsets.clear();
+            }
         } else {
             word.clear();
             offsets.clear();
@@ -284,6 +731,24 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<CandidateWord> {
         *valid = true;
         *started = false;
         *seen_quoted = false;
+    };
+    let end_ps_segment = |sep: char,
+                          seg_words: &mut Vec<Option<CandidateWord>>,
+                          state: &mut CwdState,
+                          subshell_stack: &mut Vec<CwdState>| {
+        if shell == Shell::PowerShell {
+            if sep != '|' && !seg_words.is_empty() {
+                apply_ps_cd(seg_words, state, home);
+            }
+            if sep == '(' {
+                subshell_stack.push(state.clone());
+            } else if sep == ')'
+                && let Some(saved) = subshell_stack.pop()
+            {
+                *state = saved;
+            }
+        }
+        seg_words.clear();
     };
     while let Some(c) = chars.next() {
         if let Some(q) = quoted {
@@ -304,6 +769,7 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<CandidateWord> {
             }
             continue;
         }
+        let cur_cwd = if shell == Shell::PowerShell { &state.cur } else { &bash_cwd };
         match c {
             '\'' | '"' => {
                 quoted = Some(c);
@@ -314,11 +780,13 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<CandidateWord> {
                 chars.next();
                 flush(
                     &mut out,
+                    &mut seg_words,
                     &mut word,
                     &mut quoted_tilde_offsets,
                     &mut valid,
                     &mut started,
                     &mut seen_quoted_prefix,
+                    cur_cwd,
                 );
                 while let Some(ch) = chars.next() {
                     if ch == '#' && chars.peek() == Some(&'>') {
@@ -327,19 +795,37 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<CandidateWord> {
                     }
                 }
             }
-            c if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>') => {
+            c if c.is_whitespace() && c != '\n' => {
                 flush(
                     &mut out,
+                    &mut seg_words,
                     &mut word,
                     &mut quoted_tilde_offsets,
                     &mut valid,
                     &mut started,
                     &mut seen_quoted_prefix,
+                    cur_cwd,
                 );
+            }
+            '\n' | ';' | '|' | '&' | '(' | ')' | '<' | '>' => {
+                flush(
+                    &mut out,
+                    &mut seg_words,
+                    &mut word,
+                    &mut quoted_tilde_offsets,
+                    &mut valid,
+                    &mut started,
+                    &mut seen_quoted_prefix,
+                    cur_cwd,
+                );
+                if matches!(c, '\n' | ';' | '|' | '&' | '(' | ')') {
+                    end_ps_segment(c, &mut seg_words, &mut state, &mut subshell_stack);
+                }
             }
             '#' if !started => {
                 for ch in chars.by_ref() {
                     if ch == '\n' {
+                        end_ps_segment('\n', &mut seg_words, &mut state, &mut subshell_stack);
                         break;
                     }
                 }
@@ -373,7 +859,17 @@ fn literal_fallback(src: &str, shell: Shell) -> Vec<CandidateWord> {
     if quoted.is_some() {
         valid = false;
     }
-    flush(&mut out, &mut word, &mut quoted_tilde_offsets, &mut valid, &mut started, &mut seen_quoted_prefix);
+    let cur_cwd = if shell == Shell::PowerShell { &state.cur } else { &bash_cwd };
+    flush(
+        &mut out,
+        &mut seg_words,
+        &mut word,
+        &mut quoted_tilde_offsets,
+        &mut valid,
+        &mut started,
+        &mut seen_quoted_prefix,
+        cur_cwd,
+    );
     out
 }
 
@@ -716,7 +1212,7 @@ fn candidate_plain_literal(word: &str) -> Option<CandidateWord> {
             out.push(c);
         }
     }
-    (!out.is_empty()).then_some(CandidateWord { text: out, quoted_tilde_offsets })
+    (!out.is_empty()).then_some(CandidateWord { text: out, quoted_tilde_offsets, cwd: None })
 }
 
 fn unescape_double_quoted_candidate(inner: &str) -> String {
@@ -740,7 +1236,7 @@ fn unescape_double_quoted_candidate(inner: &str) -> String {
     out
 }
 
-fn unescape_ansi_c_candidate(inner: &str) -> String {
+pub(crate) fn unescape_ansi_c(inner: &str) -> String {
     let mut out = String::with_capacity(inner.len());
     let mut chars = inner.chars().peekable();
     while let Some(c) = chars.next() {
@@ -845,20 +1341,20 @@ fn candidate_literal(node: Node, src: &str) -> Option<CandidateWord> {
             let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
             let text = unescape_double_quoted_candidate(inner);
             let quoted_tilde_offsets = tilde_offsets(&text);
-            Some(CandidateWord { text, quoted_tilde_offsets })
+            Some(CandidateWord { text, quoted_tilde_offsets, cwd: None })
         }
         "raw_string" => {
             let raw = node.utf8_text(src.as_bytes()).ok()?;
             let text = raw.strip_prefix('\'')?.strip_suffix('\'')?.to_string();
             let quoted_tilde_offsets = tilde_offsets(&text);
-            Some(CandidateWord { text, quoted_tilde_offsets })
+            Some(CandidateWord { text, quoted_tilde_offsets, cwd: None })
         }
         "ansi_c_string" => {
             let raw = node.utf8_text(src.as_bytes()).ok()?;
             let inner = raw.strip_prefix("$'")?.strip_suffix('\'')?;
-            let text = unescape_ansi_c_candidate(inner);
+            let text = unescape_ansi_c(inner);
             let quoted_tilde_offsets = tilde_offsets(&text);
-            Some(CandidateWord { text, quoted_tilde_offsets })
+            Some(CandidateWord { text, quoted_tilde_offsets, cwd: None })
         }
         "concatenation" => {
             let mut out = String::new();
@@ -882,7 +1378,7 @@ fn candidate_literal(node: Node, src: &str) -> Option<CandidateWord> {
                 out.push_str(&decoded.text);
                 saw_quoted |= is_quoted;
             }
-            (!out.is_empty()).then_some(CandidateWord { text: out, quoted_tilde_offsets: offsets })
+            (!out.is_empty()).then_some(CandidateWord { text: out, quoted_tilde_offsets: offsets, cwd: None })
         }
         _ => None,
     }
@@ -1478,5 +1974,64 @@ mod tests {
                 "wrapped eval/source must not be analyzable: {cmd}: {p:?}"
             );
         }
+    }
+
+    #[test]
+    fn literal_candidates_tracks_cd_pushd_popd_subshells_pipelines_and_unknown_cwd() {
+        let cwd_of = |src: &str, path: &str| -> Vec<Option<String>> {
+            literal_candidates_with_cwd(src, Shell::Bash, Budget::default(), Some("/work"), Some("/home/test"))
+                .into_iter()
+                .filter(|e| e.path == path)
+                .map(|e| e.cwd.map(|s| s.replace('\\', "/")))
+                .collect()
+        };
+
+        assert_eq!(cwd_of("cd ~ && cat .config/gh/hosts.yml", ".config/gh/hosts.yml"), vec![Some("/home/test".into())]);
+        assert_eq!(
+            cwd_of("cd ~ && cd /tmp && cat .config/gh/hosts.yml", ".config/gh/hosts.yml"),
+            vec![Some("/tmp".into())]
+        );
+        assert_eq!(
+            cwd_of("(cd ~ && cat notes.txt) && cat .config/gh/hosts.yml", "notes.txt"),
+            vec![Some("/home/test".into())]
+        );
+        assert_eq!(
+            cwd_of("(cd ~ && cat notes.txt) && cat .config/gh/hosts.yml", ".config/gh/hosts.yml"),
+            vec![Some("/work".into())]
+        );
+        assert_eq!(cwd_of("cd ~ | cat .config/gh/hosts.yml", ".config/gh/hosts.yml"), vec![Some("/work".into())]);
+        assert_eq!(cwd_of("pushd ~ && cat .env && popd && cat notes.txt", ".env"), vec![Some("/home/test".into())]);
+        assert_eq!(cwd_of("pushd ~ && cat .env && popd && cat notes.txt", "notes.txt"), vec![Some("/work".into())]);
+        assert_eq!(cwd_of("cd /tmp && cd - && cat .env", ".env"), vec![Some("/work".into())]);
+        assert_eq!(cwd_of("cd $UNKNOWN && cat .env", ".env"), vec![None]);
+        assert_eq!(
+            literal_candidates_with_cwd("cd && cat .env", Shell::Bash, Budget::default(), Some("/work"), None)
+                .into_iter()
+                .find(|e| e.path == ".env")
+                .and_then(|e| e.cwd),
+            None
+        );
+        assert_eq!(cwd_of("cd ~/sub && cat .env", ".env"), vec![Some("/home/test/sub".into())]);
+        assert_eq!(cwd_of("cd ~+/sub && cat .env", ".env"), vec![Some("/work/sub".into())]);
+        assert_eq!(cwd_of(r#"cd "~" && cat .env"#, ".env"), vec![Some("/work/~".into())]);
+        assert_eq!(cwd_of("builtin cd ~ && cat .env", ".env"), vec![Some("/home/test".into())]);
+        assert_eq!(
+            cwd_of("cd /tmp && cat .env && cd ~ && cat .env", ".env"),
+            vec![Some("/tmp".into()), Some("/home/test".into())]
+        );
+
+        let ps = literal_candidates_with_cwd(
+            "cd ~; Get-Content .env",
+            Shell::PowerShell,
+            Budget::default(),
+            Some("/work"),
+            Some("/home/test"),
+        );
+        assert!(
+            ps.iter()
+                .any(|e| e.path == ".env"
+                    && e.cwd.as_deref().map(|s| s.replace('\\', "/")).as_deref() == Some("/home/test")),
+            "{ps:?}"
+        );
     }
 }

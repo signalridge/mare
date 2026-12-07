@@ -216,6 +216,10 @@ fn doctor_base(cfg: &serde_json::Value) -> Vec<(String, bool, String)> {
 
 /// `mare doctor` checks including package dependency missing/cycle checks for `cfg`.
 pub fn doctor_for(cfg: &serde_json::Value) -> Vec<(String, bool, String)> {
+    crate::repo::hash::ensure_integrity_cache(|| doctor_for_inner(cfg))
+}
+
+fn doctor_for_inner(cfg: &serde_json::Value) -> Vec<(String, bool, String)> {
     let mut out = doctor_base(cfg);
     out.extend(
         crate::extras::enabled::implicit_extra_specs(cfg)
@@ -284,6 +288,9 @@ pub fn doctor_for(cfg: &serde_json::Value) -> Vec<(String, bool, String)> {
                 "local changes, untracked or ignored files, or unreadable git status".into(),
             ));
         }
+    }
+    for (name, msg) in crate::effective::health::hash_problems(cfg) {
+        out.push((name, false, msg));
     }
     fn orphans(dir: &Path, known: &[PathBuf], own: &Path, out: &mut Vec<(String, bool, String)>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {

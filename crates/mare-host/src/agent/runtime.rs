@@ -761,24 +761,32 @@ async fn apply_child_permission_sync(host: &Host, scope: &crate::agent_tree::Sco
         f.call::<String>(svc).ok()
     });
     let same_policy = format!("{:?}", current_ceiling) == format!("{:?}", sync.policy);
-    let same_arg = current_arg_ceiling.as_deref() == Some(sync.preset.as_str());
-    let same_live = live_preset.as_deref().is_none_or(|p| p == sync.preset);
+    let same_arg = match sync.preset.as_deref() {
+        Some(preset) => current_arg_ceiling.as_deref() == Some(preset),
+        None => true,
+    };
+    let same_live = match sync.preset.as_deref() {
+        Some(preset) => live_preset.as_deref().is_none_or(|p| p == preset),
+        None => true,
+    };
     if same_policy && same_arg && same_live {
         return;
     }
     if !scope.resync_policy(sync.policy.as_ref(), sync.expected_tighten_seq) {
         return;
     }
-    if let Ok(mare) = lua.globals().get::<Table>("mare")
-        && let Ok(args) = mare.get::<Table>("args")
-    {
-        let _ = args.set("permission_ceiling", sync.preset.as_str());
-    }
-    if let Some(svc) = host.service_table(mare_shared::PERMISSIONS_SERVICE_NAME)
-        && let Ok(set_fn) = svc.get::<Function>("set")
-        && let Err(e) = set_fn.call_async::<mlua::Value>((svc, sync.preset.as_str())).await
-    {
-        tracing::warn!("sub-agent permission resync to {} failed: {e}", sync.preset);
+    if let Some(preset) = sync.preset.as_deref() {
+        if let Ok(mare) = lua.globals().get::<Table>("mare")
+            && let Ok(args) = mare.get::<Table>("args")
+        {
+            let _ = args.set("permission_ceiling", preset);
+        }
+        if let Some(svc) = host.service_table(mare_shared::PERMISSIONS_SERVICE_NAME)
+            && let Ok(set_fn) = svc.get::<Function>("set")
+            && let Err(e) = set_fn.call_async::<mlua::Value>((svc, preset)).await
+        {
+            tracing::warn!("sub-agent permission resync to {} failed: {e}", preset);
+        }
     }
 }
 

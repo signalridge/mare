@@ -112,7 +112,7 @@ mare.plugin("permissions", {
 
 ## Rules
 
-Rules fix a decision for matching commands. They are checked against the parsed command: plain words joined by `&&`, `||`, `;` or `|` are split into segments, and every segment must match an allow rule. A command with `$(...)`, backticks, expansions, subshells, redirections (except fixed sinks like `/dev/null`), `eval` or a nested shell cannot be analyzed, so no allow rule applies to it.
+Rules fix a decision for matching commands. They are checked against the parsed command: plain words joined by `&&`, `||`, `;` or `|` are split into segments, and every segment must match an allow rule. A command with `$(...)`, backticks, expansions, subshells, redirections (except fixed sinks like `/dev/null`), `eval` or a nested shell cannot be analyzed, so no allow rule applies to it. Plugins or `init.lua` can also listen on the `permission/parse` waterfall event to mark extra commands or segments as unanalyzable, or attach `deny_reasons` (tightening only; parsed results cannot be loosened).
 
 ```lua
 mare.plugin("permissions", {

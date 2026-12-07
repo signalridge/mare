@@ -555,7 +555,6 @@ impl Kernel {
         let tags = list("tags")?;
         let wires = list("wires")?;
         let providers = list("providers")?;
-        let overrides = table.get::<Option<bool>>("override")?.unwrap_or(false);
         Ok(PluginDef {
             name,
             source: src.clone(),
@@ -569,7 +568,6 @@ impl Kernel {
             tags,
             wires,
             providers,
-            overrides,
             replaced: None,
             replaced_provide: vec![],
             def_revision: NEXT_PLUGIN_DEF_REVISION.fetch_add(1, Ordering::Relaxed),
@@ -633,8 +631,8 @@ impl Kernel {
         self.sync_plugin_flags();
     }
 
-    /// Register definitions. A later definition with the same name replaces an earlier one
-    /// only with `override = true` ([`OverrideRefusal`]); the refused ones are recorded as
+    /// Register definitions. A higher-origin definition with the same name replaces an earlier
+    /// one; same-origin duplicates and reserved names ([`OverrideRefusal`]) are recorded as
     /// problems and returned (a warning, not an essential-plugin failure).
     pub fn set_defs(&self, defs: Vec<PluginDef>) -> Vec<OverrideRefusal> {
         let mut out: Vec<PluginDef> = Vec::new();

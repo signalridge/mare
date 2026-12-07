@@ -151,7 +151,6 @@ fn status_row(
         row.set("wires", lua.create_sequence_from(d.wires)?)?;
         row.set("providers", lua.create_sequence_from(d.providers)?)?;
         row.set("provide", lua.create_sequence_from(d.provide)?)?;
-        row.set("override", d.overrides)?;
         sources.raw_set(i + 1, row)?;
     }
     t.set("sources", sources)?;

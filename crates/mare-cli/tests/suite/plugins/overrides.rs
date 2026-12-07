@@ -16,31 +16,22 @@ fn status_of(h: &mare_host::Host, name: &str) -> (String, bool) {
     (origin, active)
 }
 
-/// (name slots): a user plugin with a built-in's name isn't
-/// loaded without `override = true`; the built-in stays, the error names it and both fixes
-/// (`override = true` or a rename), and it is a warning (not an essential-plugin failure).
-/// Closing the slot is no way around it: `enabled = false` turns off every source of the name.
+/// A user plugin with a built-in's name replaces it without `override = true` and `/plugins` shows
+/// what it replaced. Closing the slot (`enabled = false`) turns off every source of the name.
 #[tokio::test]
-async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
+async fn a_user_plugin_replaces_a_builtin_and_enabled_false_closes_the_slot() {
     local(async {
         let env = TestEnv::new().await;
         user_review(&env, "");
-        let opts = env.host().builtins(&["review"]).user_plugins().no_session().opts;
-        let h = mare_host::Host::new(opts).await.expect("a refused definition must not stop startup");
-        assert_eq!(status_of(&h, "review"), ("builtin".to_string(), true), "the built-in stays active");
-        assert!(!eval::<bool>(&h, "return mare.g.user_review == true").await, "the user plugin didn't run");
-        let warnings = h.plugin_warnings();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        let w = &warnings[0];
-        assert!(w.contains("built-in `review`") && w.contains("not loaded"), "{w}");
-        assert!(w.contains("override = true") && w.contains("rename your plugin `review`"), "{w}");
-        assert!(!w.contains("mare.builtins"), "no removed API in the advice: {w}");
-        assert!(w.contains("requests continue"), "not a blocking failure: {w}");
-        assert!(h.kernel.problems().iter().any(|p| p.contains("built-in `review`")), "{:?}", h.kernel.problems());
-        assert_eq!(h.startup_notices(), vec![(w.clone(), "warning")], "shown once");
-        let failure: (String, bool) = eval(&h, "local f = mare.plugins.failures()[1]; return f.plugin, f.blocks").await;
-        assert_eq!(failure, ("review".to_string(), false));
-        assert!(h.prompt("hello", serde_json::json!({})).await.unwrap()["error"].is_null());
+        let h = env.host().builtins(&["review", "plugins"]).user_plugins().no_session().build().await;
+        assert_eq!(status_of(&h, "review"), ("user".to_string(), true));
+        assert!(eval::<bool>(&h, "return mare.g.user_review == true").await);
+        assert!(h.startup_notices().is_empty(), "{:?}", h.startup_notices());
+        let overrides: Option<String> = eval(&h, "return mare.plugins.status('review').overrides").await;
+        assert_eq!(overrides.as_deref(), Some("builtin"));
+        // the runtime tree renders the "overrides built-in review" note without error
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        exec(&h, "CMD:run('/plugins tree')").await;
         h.shutdown().await;
 
         // closing the slot turns off both definitions: no "disable the built-in, then take its name"
@@ -60,48 +51,35 @@ async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
     .await
 }
 
-/// With `override = true` the user plugin wins as before and `/plugins` shows what it replaced.
-#[tokio::test]
-async fn a_user_plugin_with_override_replaces_the_builtin_and_is_listed() {
-    local(async {
-        let env = TestEnv::new().await;
-        user_review(&env, "override = true,");
-        let h = env.host().builtins(&["review", "plugins"]).user_plugins().no_session().build().await;
-        assert_eq!(status_of(&h, "review"), ("user".to_string(), true));
-        assert!(eval::<bool>(&h, "return mare.g.user_review == true").await);
-        assert!(h.startup_notices().is_empty(), "{:?}", h.startup_notices());
-        let overrides: Option<String> = eval(&h, "return mare.plugins.status('review').overrides").await;
-        assert_eq!(overrides.as_deref(), Some("builtin"));
-        // the runtime tree renders the "overrides built-in review" note without error
-        global(&h, "CMD", h.service_table("commands").unwrap());
-        exec(&h, "CMD:run('/plugins tree')").await;
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// `mare doctor` lists an override and reports a refused collision with its two fixes.
+/// `mare doctor` lists an override and reports a refused same-origin duplicate.
 #[test]
 fn doctor_shows_overrides_and_refused_collisions() {
-    let run = |override_line: &str| {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("config/plugins");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("review.lua"), format!("return {{ name = 'review', {override_line} }}")).unwrap();
-        let out = mare_cmd()
-            .arg("doctor")
-            .env("MARE_HOME", home.path())
-            .env("NO_COLOR", "1")
-            .current_dir(home.path())
-            .stdin(std::process::Stdio::null())
-            .run_output();
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    let text = run("override = true,");
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("review.lua"), "return { name = 'review' }").unwrap();
+    let out = mare_cmd()
+        .arg("doctor")
+        .env("MARE_HOME", home.path())
+        .env("NO_COLOR", "1")
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::null())
+        .run_output();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(text.contains("review overrides built-in review"), "{text}");
-    let text = run("");
+
+    std::fs::create_dir_all(dir.join("review")).unwrap();
+    std::fs::write(dir.join("review/init.lua"), "return { name = 'review' }").unwrap();
+    let out = mare_cmd()
+        .arg("doctor")
+        .env("MARE_HOME", home.path())
+        .env("NO_COLOR", "1")
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::null())
+        .run_output();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(!text.contains("overrides built-in"), "{text}");
-    assert!(text.contains("built-in `review`") && text.contains("override = true"), "{text}");
+    assert!(text.contains("defined twice in one user source"), "{text}");
 }
 
 /// a built-in's wire module stays overridable via `require("provider-openai.wire")`: replacing a

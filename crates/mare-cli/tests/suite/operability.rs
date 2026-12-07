@@ -138,7 +138,7 @@ fn doctor_identifies_a_replacement_permission_provider_without_claiming_its_guar
              local Perm = require('cordis').class('Perm', mare.Service)
              function Perm:constructor(c) Perm.super.constructor(self, c, 'permissions') end
              function Perm:preset() return 'custom' end
-             for _, m in ipairs({ 'get', 'list', 'set', 'presets', 'rules', 'check', 'rule_verdict', 'describe', 'add_rules', 'request', 'grants', 'describe_request', 'resolve_request', 'commit_request', 'policy_revision', 'is_partial' }) do
+             for _, m in ipairs({ 'get', 'list', 'set', 'presets', 'rules', 'check', 'rule_verdict', 'describe', 'add_rules', 'request', 'grants', 'describe_request', 'resolve_request', 'commit_request', 'policy_revision', 'is_partial', 'sensitive_suppression' }) do
                Perm[m] = function() end
              end
              ctx:plugin(Perm)

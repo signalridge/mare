@@ -11,7 +11,7 @@
 ---@field active boolean it is running (applied)
 ---@field disabled boolean turned off by the current config explicitly (`enabled = false`) and not running; one left out by `plugins.preset` is `defined = false`
 ---@field origin? "builtin"|"package"|"user"|"project" where the registered definition comes from
----@field overrides? "builtin"|"package"|"user"|"project" the origin of the same-name definition it replaced (`override = true`)
+---@field overrides? "builtin"|"package"|"user"|"project" the origin of the same-name definition it replaced
 ---@field provide string[] the services its definition declares
 ---@field tags string[] its definition's `tags` (also for a definition turned off by the config)
 ---@field wires string[] its definition's `wires` (also for a definition turned off by the config)
@@ -36,14 +36,12 @@
 ---@field wires string[]
 ---@field providers string[]
 ---@field provide string[]
----@field override boolean it declares `override = true`
-
 --- A plugin or config file that failed at startup or in the latest full /reload (kept until a
 --- full /reload succeeds).
 ---@class (exact) mare.PluginFailure
 ---@field plugin string the plugin's name, or the config file (`init.lua`, `.mare/init.lua`)
 ---@field kind "plugin"|"config"
----@field phase "definition"|"setup"|"start"|"override"|"config" `start`: a dependency is missing; `override`: refused for colliding without `override = true`
+---@field phase "definition"|"setup"|"start"|"config" `start`: a dependency is missing
 ---@field summary string one line: what failed, where, and the error without its traceback
 ---@field error string the whole error, traceback included
 ---@field blocks boolean every request is refused until it is fixed: the plugin is responsible for an essential service (agent, llm, tools, permissions, session), declares `required = true`, or belongs to an enabled package; a config file always blocks

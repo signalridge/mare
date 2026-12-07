@@ -1,5 +1,5 @@
 return {
-  name = "session", override = true, provide = { "session" },
+  name = "session", provide = { "session" },
   apply = function(ctx)
     local all, cur, n = {}, nil, 0
     local state_file = nil

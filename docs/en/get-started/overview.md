@@ -20,7 +20,7 @@ Run `mare runtime` to print the read-only directory containing the built-in plug
 
 - Configure a plugin: `mare.plugin("tools", { bash_timeout_ms = 120000 })`
 - Add a tool, slash command, key binding, or style in `init.lua`.
-- Replace any built-in with a same-name plugin setting `override = true` (`/plugins` shows it as overriding the built-in).
+- Replace any built-in with a same-name plugin (`/plugins` shows it as overriding the built-in).
 
 Core boundaries:
 

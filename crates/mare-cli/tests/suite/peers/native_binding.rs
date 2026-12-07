@@ -317,7 +317,6 @@ async fn peer_registry_status_published_and_client_send_project_secrets() {
         let publisher_plugin = format!(
             r#"return {{
                 name = "status",
-                override = true,
                 provide = {{ "status" }},
                 apply = function(ctx)
                     local cordis = require("cordis")

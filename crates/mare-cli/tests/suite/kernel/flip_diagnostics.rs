@@ -40,14 +40,19 @@ async fn a_plugin_waiting_for_a_missing_service_names_it() {
     .await
 }
 
-/// A plugin refused by the same-name rule (no `override = true`) is listed by `mare plugin tree` as a
-/// refused row (the host's warning already names it; the dump had no row for it).
+/// A same-origin duplicate is listed by `mare plugin tree` as a refused row while the lower-origin
+/// built-in stays active.
 #[test]
 fn mare_plugins_lists_a_same_name_refusal() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("config/plugins/usage");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("init.lua"), r#"return { name = "usage", apply = function() end }"#).unwrap();
+    std::fs::write(
+        home.path().join("config/plugins/usage.lua"),
+        r#"return { name = "usage", apply = function() end }"#,
+    )
+    .unwrap();
     let out = mare_cmd()
         .args(["plugin", "tree", "--json"])
         .env("MARE_HOME", home.path())
@@ -60,5 +65,5 @@ fn mare_plugins_lists_a_same_name_refusal() {
     assert!(rows.iter().any(|r| r["origin"] == "builtin" && r["refused"].is_null()), "the built-in runs: {rows:?}");
     let refused = rows.iter().find(|r| r["origin"] == "user").expect("a row for the refused user plugin");
     let why = refused["refused"].as_str().unwrap_or_default();
-    assert!(why.contains("collides with the built-in `usage`") && why.contains("override = true"), "{why}");
+    assert!(why.contains("defined twice in one user source"), "{why}");
 }

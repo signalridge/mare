@@ -167,8 +167,6 @@ pub struct PluginDef {
     /// (`llm:register_provider`), declared up front so missing-provider diagnosis and
     /// undeclared-provider warnings work reliably
     pub providers: Vec<String>,
-    /// `override = true`: may replace a same-name definition from a lower origin
-    pub overrides: bool,
     /// the origin of the definition this one replaced (set when the definitions are merged)
     pub replaced: Option<Origin>,
     /// the services the definition(s) it replaced declared (set when the definitions are
@@ -196,10 +194,8 @@ pub struct Declared {
     pub provide: Vec<String>,
     /// Service names declared by contracts, retained when this definition is disabled.
     pub contracts: Vec<String>,
-    /// `override = true`
-    pub overrides: bool,
-    /// the one the same-name rule picks for the name (not a refused twin or a refused
-    /// definition without `override`); the host marks it ([`Kernel::set_declared`])
+    /// the one the same-name rule picks for the name (not a refused twin); the host marks it
+    /// ([`Kernel::set_declared`])
     pub effective: bool,
 }
 
@@ -215,13 +211,12 @@ impl PluginDef {
             path: self.source.path.clone(),
             provide: self.provide.clone(),
             contracts: self.contracts.keys().cloned().collect(),
-            overrides: self.overrides,
             effective: false,
         }
     }
 
     /// The services this plugin is responsible for: the ones it declares in `provide` and the
-    /// ones declared by the definitions it replaced (`override = true`).
+    /// ones declared by the definitions it replaced.
     pub fn services(&self) -> Vec<String> {
         let mut out = self.provide.clone();
         out.extend(self.replaced_provide.iter().filter(|s| !self.provide.contains(s)).cloned());

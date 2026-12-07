@@ -161,7 +161,7 @@ async fn wake_notification_deferred_by_a_replacement_compact_service_runs_on_com
         std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
         std::fs::write(
             plugin,
-            r#"return { name = "compact", override = true, provide = { "compact" },
+            r#"return { name = "compact", provide = { "compact" },
                  apply = function(ctx)
                    local Compact = require("cordis").class("Compact", mare.Service)
                    function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end

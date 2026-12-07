@@ -3,10 +3,10 @@
 use mare_kernel::Kernel;
 use mare_plugin::loader;
 
-/// The plugin definitions this config asks for: every discovered source whose name slot is on
-/// . A slot is one plugin name across every
-/// source; `plugins.<name>.enabled = false` closes all of them (a deliberate disable, never a
-/// failure), and replacing a definition always takes `override = true` (resolved by the kernel).
+/// The plugin definitions this config asks for: every discovered source whose name slot is on.
+/// A slot is one plugin name across every source; `plugins.<name>.enabled = false` closes all of
+/// them (a deliberate disable, never a failure), and a higher-origin definition replaces a
+/// lower-origin one (resolved by the kernel).
 /// Read errors go to `on_error` with the services of the same-name definition the unreadable one
 /// would have replaced (read this time, a closed slot included). Same-source duplicates and a
 /// definition named `preset` (a reserved field of the `plugins` table) are refusals, returned
@@ -73,13 +73,10 @@ pub(crate) fn wanted_defs(
         };
         refusals.push(refusal);
     }
-    // The effective definition of a slot is a built-in unless a higher source replaces it with
-    // `override = true`; a preset only ever decides built-in slots.
-    let replaced: std::collections::HashSet<String> = defs
-        .iter()
-        .filter(|d| d.source.origin != mare_kernel::Origin::Builtin && d.overrides)
-        .map(|d| d.name.clone())
-        .collect();
+    // The effective definition of a slot is a built-in unless a higher source replaces it;
+    // a preset only ever decides built-in slots.
+    let replaced: std::collections::HashSet<String> =
+        defs.iter().filter(|d| d.source.origin != mare_kernel::Origin::Builtin).map(|d| d.name.clone()).collect();
     let builtin_tags = |name: &str| -> Vec<String> {
         defs.iter()
             .find(|d| d.name == name && d.source.origin == mare_kernel::Origin::Builtin)
@@ -100,12 +97,12 @@ pub(crate) fn wanted_defs(
         refusals.push(mare_kernel::OverrideRefusal::reserved(d.source.clone()));
     }
     // the same-name rule's pick per name (as the kernel merges: in precedence order, a higher
-    // source replaces only with `override = true`), for queries about a name that does not run
+    // source replaces a lower one), for queries about a name that does not run
     // (`declaring`, `status(..).tags`)
     let mut picks: Vec<&mare_kernel::PluginDef> = vec![];
     for d in &defs {
         match picks.iter_mut().find(|p| p.name == d.name) {
-            Some(p) if d.source.origin > p.source.origin && d.overrides => *p = d,
+            Some(p) if d.source.origin > p.source.origin => *p = d,
             Some(_) => {}
             None => picks.push(d),
         }

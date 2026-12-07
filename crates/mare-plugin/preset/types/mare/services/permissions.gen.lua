@@ -23,7 +23,7 @@ function M:commit_request(call) end
 
 --- Return the display metadata of a built-in or configured preset, or nil if unknown.
 ---@param name string
----@return ({desc?: string, label?: string, level: string, like: "read-only"|"auto"|"full-access", [string]: any})|nil
+---@return ({approval_rank?: integer, desc?: string, label?: string, level: string, like: "read-only"|"auto"|"full-access", name?: string, [string]: any})|nil
 function M:describe(name) end
 
 --- Describe a frozen call's structured permission request without granting it.
@@ -88,6 +88,10 @@ function M:rule_verdict(call, info) end
 --- Effective permission rules: `init.lua` rules, persisted rules, and session rules.
 ---@return table<string, any>[]
 function M:rules() end
+
+--- Whether this session suppresses credential path reminders or forwards child suppression queries.
+---@return {forward: boolean, suppressed: boolean}
+function M:sensitive_suppression() end
 
 --- Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error.
 ---@param name string

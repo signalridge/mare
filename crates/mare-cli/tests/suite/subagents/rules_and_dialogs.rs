@@ -28,18 +28,13 @@ async fn a_child_always_allow_saves_exactly_the_rule_the_dialog_showed() {
         assert_eq!(rules.len(), 1, "{doc}");
         let rule = &rules[0];
         let cwd = rule["cwd"].as_str().unwrap();
-        let deny = rule["deny_args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect::<Vec<_>>();
         assert_eq!(
             item,
-            format!(
-                "don't ask again for commands that start with `touch made.txt`, \
-                 with `all` access, in {cwd} (not with {})",
-                deny.join(" ")
-            )
+            format!("don't ask again for commands that start with `touch made.txt`, with `all` access, in {cwd}")
         );
         let mut keys: Vec<&str> = rule.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["argv", "cwd", "decision", "deny_args", "expires", "scope"], "no description: {rule}");
+        assert_eq!(keys, ["argv", "cwd", "decision", "expires", "scope"], "no description: {rule}");
         assert_eq!(
             (&rule["argv"], &rule["scope"], &rule["decision"], &rule["expires"]),
             (&json!(["touch", "made.txt"]), &json!("all"), &json!("allow"), &json!("never"))

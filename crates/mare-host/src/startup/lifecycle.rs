@@ -475,8 +475,7 @@ impl Host {
             kernel.add_problem(r.message());
         }
         failures.extend(refusals.iter().map(PluginFailure::override_refused));
-        // a same-name definition without `override = true` is refused (the kernel recorded the
-        // problem); the earlier one stays, so it only warns
+        // same-origin duplicates and reserved names are refused (the kernel recorded the problem)
         failures.extend(kernel.set_defs(defs).iter().map(PluginFailure::override_refused));
         if opts.load_init && !opts.no_user_plugins {
             failures.extend(mare_plugin_manager::with_integrity_cache(&pkg_integrity, || {

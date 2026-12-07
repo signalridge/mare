@@ -90,7 +90,7 @@ fn rpc_session_resume_prioritizes_exact_id_and_rejects_ambiguous_prefix() {
     std::fs::write(
         plugins.join("session.lua"),
         r#"return {
-  name = "session", override = true, provide = { "session" },
+  name = "session", provide = { "session" },
   apply = function(ctx)
     local all = {
       { id = "11111111-0000-0000-0000-000000000001", path = "/stub/first.jsonl", title = "22222222-0000-0000-0000-000000000002" },

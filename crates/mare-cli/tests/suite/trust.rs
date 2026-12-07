@@ -1286,7 +1286,6 @@ async fn trust_session_only_retry_keeps_dirty_plugins_and_restored_components_bl
             r#"
             return {
               name = "myuser",
-              override = true,
               apply = function(ctx)
                 mare.g.proj_myuser_switches = mare.g.proj_myuser_switches or 0
                 ctx:on("session/new", function()

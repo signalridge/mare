@@ -1,8 +1,6 @@
-//! Installed, loadable packages and startup problems: manifests that block, missing checkouts,
-//! content-hash mismatches.
+//! Installed, loadable packages and startup problems: manifests that block, missing checkouts.
 
 use crate::extras::enabled::implicit_extra_specs;
-use crate::repo::hash::{HashCheck, verify_hash};
 use crate::*;
 
 pub(crate) fn manifest_compatibility(m: &Manifest) -> Option<(String, String)> {
@@ -68,7 +66,6 @@ pub(crate) fn checkout_matches_lock(o: &PkgOptions, spec: &PackageSpec, lock: &L
     crate::lock::is_valid_commit_sha(&entry.commit)
         && entry.rev == spec.target.descriptor()
         && crate::repo::checkout::cached_head(o, &dir).as_deref() == Some(entry.commit.as_str())
-        && !matches!(verify_hash(o, &dir, entry), HashCheck::Mismatch(_))
 }
 
 fn subplugins(dir: &Path, only: Option<&[String]>) -> (Vec<String>, Vec<ManifestDiagnostic>) {
@@ -178,16 +175,16 @@ pub fn problems(cfg: &serde_json::Value) -> Vec<String> {
         for diagnostic in diagnostics(cfg) {
             out.push(format!("plugin {} not loaded ({}): {}", diagnostic.plugin, diagnostic.path, diagnostic.message));
         }
-        out.extend(hash_problems(cfg));
         out
     })
 }
 
-/// Startup check of the lock's content hashes: a checkout at its locked commit,
+/// Content-hash verification for `mare doctor`: a checkout at its locked commit,
 /// with nothing changed per git, whose files still differ from the hash is reported. Checkouts
-/// with local edits, untracked files or another commit checked out are what `/plugins` flags
-/// already; an entry without a hash (an older lock) is accepted.
-fn hash_problems(cfg: &serde_json::Value) -> Vec<String> {
+/// with local edits, untracked files or another commit checked out are flagged separately;
+/// an entry without a hash (an older lock) is accepted.
+pub(crate) fn hash_problems(cfg: &serde_json::Value) -> Vec<(String, String)> {
+    use crate::repo::hash::{HashCheck, verify_hash};
     let o = PkgOptions::from_config(cfg);
     let mut seen = BTreeSet::new();
     let mut out = vec![];
@@ -200,7 +197,7 @@ fn hash_problems(cfg: &serde_json::Value) -> Vec<String> {
             continue;
         }
         if let HashCheck::Mismatch(msg) = verify_hash(&o, &dir, e) {
-            out.push(format!("package {}: {msg}", s.name));
+            out.push((s.name, msg));
         }
     }
     out

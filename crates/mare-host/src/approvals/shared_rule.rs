@@ -191,7 +191,7 @@ pub(crate) async fn resolve_parent_preset(host: &Host, call: &J, info: &J) -> Re
             let lift_spec = match v.get("sandbox") {
                 Some(spec) if !spec.is_null() && *spec != J::Bool(false) => spec.clone(),
                 _ => match mare_binding::ossandbox::current(lua) {
-                    None => serde_json::json!("danger-full-access"),
+                    None => serde_json::json!(mare_binding::ossandbox::Level::FullAccess.as_str()),
                     Some(policy) => {
                         let tbl = policy.to_lua(lua).map_err(|e| e.to_string())?;
                         lua_to_json(lua, Value::Table(tbl)).map_err(|e| e.to_string())?
@@ -291,81 +291,7 @@ pub(crate) fn install_sensitive_suppressed(lua: &Lua, tx: mpsc::UnboundedSender<
     crate::agent::subagent_table(lua)?.set("sensitive_suppressed", f)
 }
 
-/// Root side: returns `true` when the root session currently suppresses credential path reminders
-/// (live `full-access` preset or `like = "full-access"` custom preset, or `permissions` explicitly
-/// disabled in config with no active host OS sandbox). Fails closed (`false`) on error or reload.
-pub(crate) async fn root_sensitive_suppressed(host: &Host) -> bool {
-    if let Some(svc) = permissions_service(&host.kernel) {
-        let Ok(preset_fn) = svc.get::<Function>("preset") else {
-            return false;
-        };
-        let Ok(preset) = preset_fn.call_async::<String>(svc.clone()).await else {
-            return false;
-        };
-        if preset == "full-access" {
-            return true;
-        }
-        if let Ok(describe_fn) = svc.get::<Function>("describe")
-            && let Ok(Value::Table(desc)) = describe_fn.call_async::<Value>((svc, preset)).await
-            && desc.get::<Option<String>>("like").ok().flatten().as_deref() == Some("full-access")
-        {
-            return true;
-        }
-        return false;
-    }
-    let explicit_disabled = host
-        .lua()
-        .globals()
-        .get::<Table>("mare")
-        .and_then(|m| m.get::<Table>("config"))
-        .and_then(|c| c.get::<Table>(mare_shared::PLUGINS_KEY))
-        .and_then(|p| p.get::<Table>(mare_shared::PERMISSIONS_SERVICE_NAME))
-        .and_then(|perm| perm.get::<Option<bool>>("enabled"))
-        .is_ok_and(|v| v == Some(false));
-    explicit_disabled && mare_binding::ossandbox::current(host.lua()).is_none()
-}
-
-/// Intermediate child side: returns `true` only if this child may forward a grandchild's
-/// `SensitiveSuppressed` query to its parent (`full-access`/`read-only` preset without an explicit
-/// `sensitive.enabled = true`, or explicitly disabled `permissions` with no active host OS sandbox).
-/// Any intermediate child narrowed to `"auto"`, `"custom"`, etc. stops inheritance here (`false`).
-pub(crate) async fn intermediate_sensitive_suppression_allowed(host: &Host) -> bool {
-    let lua = host.lua();
-    if let Ok(mare) = lua.globals().get::<Table>("mare") {
-        let explicit_enabled = mare
-            .get::<Table>("config")
-            .and_then(|c| c.get::<Table>(mare_shared::PLUGINS_KEY))
-            .and_then(|p| p.get::<Table>(mare_shared::PERMISSIONS_SERVICE_NAME))
-            .and_then(|perm| perm.get::<Table>("sensitive"))
-            .and_then(|sens| sens.get::<Option<bool>>("enabled"))
-            .is_ok_and(|v| v == Some(true));
-        if explicit_enabled
-            && let Ok(srcs_fn) = mare.get::<Function>("config_sources")
-            && let Ok(srcs) = srcs_fn.call::<Table>(())
-            && let Ok(Some(src)) = srcs.get::<Option<Table>>("plugins.permissions.sensitive.enabled")
-            && src.get::<Option<String>>("layer").ok().flatten().as_deref() != Some("default")
-        {
-            return false;
-        }
-    }
-    if let Some(svc) = permissions_service(&host.kernel) {
-        let Ok(preset_fn) = svc.get::<Function>("preset") else {
-            return false;
-        };
-        let Ok(preset) = preset_fn.call_async::<String>(svc.clone()).await else {
-            return false;
-        };
-        if matches!(preset.as_str(), "full-access" | "read-only") {
-            return true;
-        }
-        if let Ok(describe_fn) = svc.get::<Function>("describe")
-            && let Ok(Value::Table(desc)) = describe_fn.call_async::<Value>((svc, preset)).await
-            && matches!(desc.get::<Option<String>>("like").ok().flatten().as_deref(), Some("full-access" | "read-only"))
-        {
-            return true;
-        }
-        return false;
-    }
+fn permissions_disabled_without_sandbox(lua: &Lua) -> bool {
     let explicit_disabled = lua
         .globals()
         .get::<Table>("mare")
@@ -375,4 +301,31 @@ pub(crate) async fn intermediate_sensitive_suppression_allowed(host: &Host) -> b
         .and_then(|perm| perm.get::<Option<bool>>("enabled"))
         .is_ok_and(|v| v == Some(false));
     explicit_disabled && mare_binding::ossandbox::current(lua).is_none()
+}
+
+async fn query_sensitive_suppression(host: &Host, field: &str) -> bool {
+    if let Some(svc) = permissions_service(&host.kernel) {
+        let Ok(f) = svc.get::<Function>("sensitive_suppression") else {
+            return false;
+        };
+        let Ok(Value::Table(tbl)) = f.call_async::<Value>(svc).await else {
+            return false;
+        };
+        return tbl.get::<Option<bool>>(field).ok().flatten() == Some(true);
+    }
+    permissions_disabled_without_sandbox(host.lua())
+}
+
+/// Root side: returns `true` when the root session currently suppresses credential path reminders
+/// (live unrestricted preset or `permissions` explicitly disabled in config with no active host
+/// OS sandbox). Fails closed (`false`) on error or reload.
+pub(crate) async fn root_sensitive_suppressed(host: &Host) -> bool {
+    query_sensitive_suppression(host, "suppressed").await
+}
+
+/// Intermediate child side: returns `true` only if this child's permissions service allows
+/// forwarding a grandchild's `SensitiveSuppressed` query to its parent (or `permissions` is
+/// explicitly disabled with no active host OS sandbox). Fails closed (`false`) on error or reload.
+pub(crate) async fn intermediate_sensitive_suppression_allowed(host: &Host) -> bool {
+    query_sensitive_suppression(host, "forward").await
 }

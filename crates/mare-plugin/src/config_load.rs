@@ -14,7 +14,6 @@ use serde_json::{Map, Value};
 struct BuiltinConfigMeta {
     name_hint: &'static str,
     name: &'static str,
-    overrides: bool,
     tags: &'static [&'static str],
     has_config_api: bool,
     has_config_schema: bool,
@@ -260,7 +259,6 @@ fn declare_plugins(
     struct Parsed {
         origin: mare_kernel::Origin,
         name: String,
-        overrides: bool,
         tags: Vec<String>,
         payload: ParsedPayload,
     }
@@ -285,7 +283,6 @@ fn declare_plugins(
             parsed.push(Parsed {
                 origin: src.origin,
                 name: meta.name.to_string(),
-                overrides: meta.overrides,
                 tags: meta.tags.iter().map(|s| (*s).to_string()).collect(),
                 payload: ParsedPayload::Lazy { source: src, has_schema: meta.has_config_schema },
             });
@@ -302,7 +299,6 @@ fn declare_plugins(
         if name == "preset" {
             continue;
         }
-        let overrides = def.get::<Option<bool>>("override").ok().flatten().unwrap_or(false);
         let tags: Vec<String> = match def.get::<mlua::Value>("tags") {
             Ok(mlua::Value::Table(t)) => t.sequence_values::<String>().filter_map(|v| v.ok()).collect(),
             _ => vec![],
@@ -319,13 +315,7 @@ fn declare_plugins(
             Ok(mlua::Value::Table(api)) => Some(api),
             _ => None,
         };
-        parsed.push(Parsed {
-            origin: src.origin,
-            name,
-            overrides,
-            tags,
-            payload: ParsedPayload::Eager { schema, opts, api },
-        });
+        parsed.push(Parsed { origin: src.origin, name, tags, payload: ParsedPayload::Eager { schema, opts, api } });
     }
 
     // Same-name definitions from one source are twins and neither participates.
@@ -339,7 +329,7 @@ fn declare_plugins(
             continue;
         }
         match picks.iter_mut().find(|cur| cur.name == p.name) {
-            Some(cur) if p.origin > cur.origin && p.overrides => *cur = p,
+            Some(cur) if p.origin > cur.origin => *cur = p,
             Some(_) => {}
             None => picks.push(p),
         }
@@ -362,11 +352,11 @@ fn declare_plugins(
 
     for p in picks {
         // When `merge_package_opts` passes package sources after initial discovery, do not let
-        // a lower-origin or non-overriding source replace an existing effective slot.
+        // a lower-origin source replace an existing effective slot.
         if check_existing_slots && let Ok(mlua::Value::Table(existing)) = slots.get::<mlua::Value>(p.name.as_str()) {
             let cur_origin: String = existing.get("origin").unwrap_or_default();
             if let Some(cur) = mare_kernel::Origin::parse(&cur_origin)
-                && !(p.origin > cur && p.overrides)
+                && !(p.origin > cur)
             {
                 continue;
             }
@@ -934,7 +924,7 @@ mod tests {
         assert!(described.get::<mlua::Table>("plugins.compact.enabled").is_ok());
         assert!(described.get::<mlua::Table>("plugins.approvals.policy").is_ok());
 
-        // Staged `/reload config` + `override = true` + rollback restores prior state cleanly.
+        // Staged `/reload config` + higher-origin replacement + rollback restores prior state cleanly.
         let undo = lua.create_table().unwrap();
         let prev = mare_shared::lua::core::config::begin_reeval_state(&lua, undo).unwrap();
         let staged_cfg = lua.create_table().unwrap();
@@ -949,7 +939,6 @@ mod tests {
             code: Some(
                 br#"return {
                     name = "compact",
-                    override = true,
                     config_schema = { custom_flag = { type = "boolean", default = true } },
                     apply = function() end,
                 }"#,

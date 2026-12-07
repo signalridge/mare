@@ -161,7 +161,7 @@ pub(crate) fn parse_event_error(
 
 #[derive(Clone, Debug)]
 pub(crate) struct PermissionSync {
-    pub preset: String,
+    pub preset: Option<String>,
     pub policy: Option<mare_binding::ossandbox::Policy>,
     pub expected_tighten_seq: u64,
 }
