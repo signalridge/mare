@@ -86,6 +86,23 @@ describe("permissions M1 regressions", function()
 				"nsenter rm -rf victim",
 				"rlwrap rm -rf victim",
 				"ip netns exec ns rm -rf victim",
+				"x86_64 rm -rf victim",
+				"i386 rm -rf victim",
+				"i686 rm -rf victim",
+				"uname26 rm -rf victim",
+				"gdb --args rm -rf victim",
+				"gdb -q -ex 'run' --args rm -rf victim",
+				"direnv exec . rm -rf victim",
+				"mise exec -- rm -rf victim",
+				"mise -C /tmp x node@24 -- rm -rf victim",
+				"mise exec -c 'rm -rf victim'",
+				"unbuffer rm -rf victim",
+				"unbuffer -p rm -rf victim",
+				"flatpak-spawn --host rm -rf victim",
+				"systemd-inhibit rm -rf victim",
+				"chpst rm -rf victim",
+				"chpst -u nobody -L /tmp/lk rm -rf victim",
+				"setuidgid nobody rm -rf victim",
 			}) do
 				expect.eq(
 					mare.text.dangerous(cmd, { shell = "bash" }),
@@ -402,9 +419,25 @@ describe("permissions M1 regressions", function()
 			descs.disable = type(disable_entry) == "table" and disable_entry.description or nil
 			descs.patterns = type(patterns_entry) == "table" and patterns_entry.description or nil
 		else
-			-- `mare test --clean` skips plugin schema registration; inspect the preset source statically.
-			local ok_src, src = pcall(mare.fs.read, "crates/mare-plugin/preset/plugins/permissions.lua")
-			expect.truthy(ok_src and type(src) == "string", "expected permissions.lua schema source")
+			-- `mare test --clean` (and isolated test hosts with permissions disabled) skip plugin schema
+			-- registration; read `plugins/permissions.lua` from the runtime directory CWD-independently.
+			local src
+			if mare.plugins and mare.plugins.ensure_runtime then
+				local ok_rt, rt_dir = pcall(mare.plugins.ensure_runtime)
+				if ok_rt and type(rt_dir) == "string" and rt_dir ~= "" then
+					local ok_read, content = pcall(mare.fs.read, rt_dir .. "/plugins/permissions.lua")
+					if ok_read and type(content) == "string" then
+						src = content
+					end
+				end
+			end
+			if type(src) ~= "string" then
+				local ok_src, content = pcall(mare.fs.read, "crates/mare-plugin/preset/plugins/permissions.lua")
+				if ok_src and type(content) == "string" then
+					src = content
+				end
+			end
+			expect.truthy(type(src) == "string", "expected permissions.lua schema source")
 			local sensitive_block = tostring(src):match("sensitive%s*=%s*{.-fields%s*=%s*{(.-)\n\t\t}")
 			expect.truthy(type(sensitive_block) == "string", "expected sensitive.fields in permissions.lua")
 			for _, field in ipairs({ "enabled", "disable", "patterns" }) do
@@ -594,6 +627,14 @@ describe("permissions M1 regressions", function()
 			"sg scan src",
 			"ip -stats link show lo",
 			"ip -force -br addr",
+			"direnv status",
+			"direnv allow",
+			"direnv export bash",
+			"mise ls",
+			"mise doctor",
+			"mise use node@24",
+			"gdb",
+			"gdb -q prog",
 		}) do
 			local parsed = mare.text.shell_parse(cmd, { shell = "bash" })
 			expect.truthy(
@@ -696,6 +737,21 @@ describe("permissions M1 regressions", function()
 			"ip netns exec ns1 true",
 			"ip net ex ns1 true",
 			"ip -j addr",
+			"x86_64 true",
+			"i386 true",
+			"i686 true",
+			"uname26 true",
+			"systemd-inhibit true",
+			"chpst true",
+			"setuidgid nobody true",
+			"flatpak-spawn --host true",
+			"unbuffer true",
+			"gdb --args true",
+			"gdb -q prog",
+			"direnv exec . true",
+			"mise exec -- true",
+			"mise x -- true",
+			"mise -C /tmp exec -- true",
 		}) do
 			local amend = probe_amendment(cmd)
 			expect.eq(amend, nil, "expected nil amendment (NEVER_RULE) for: " .. cmd)
@@ -704,6 +760,12 @@ describe("permissions M1 regressions", function()
 		local ip_link_amend = probe_amendment("ip link show")
 		expect.truthy(ip_link_amend ~= nil, "expected ip link show to offer an amendment")
 		expect.eq(ip_link_amend and ip_link_amend.argv, { "ip", "link" })
+		local direnv_status_amend = probe_amendment("direnv status")
+		expect.truthy(direnv_status_amend ~= nil, "expected direnv status to offer an amendment")
+		expect.eq(direnv_status_amend and direnv_status_amend.argv, { "direnv", "status" })
+		local mise_ls_amend = probe_amendment("mise ls")
+		expect.truthy(mise_ls_amend ~= nil, "expected mise ls to offer an amendment")
+		expect.eq(mise_ls_amend and mise_ls_amend.argv, { "mise", "ls" })
 		rule_host:dispose()
 	end)
 end)

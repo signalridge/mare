@@ -586,9 +586,9 @@ return function(D)
 			},
 			env_assign = true,
 		},
-		doas = { val_short = { u = 1, C = 1 }, bool_short = { L = 1, n = 1, s = 1 }, env_assign = true },
+		doas = { val_short = { u = 1, C = 1 }, bool_short = { L = 1, n = 1, s = 1 } },
 		su = {
-			val_short = { c = 1, g = 1, G = 1, s = 1, u = 1, w = 1 },
+			val_short = { c = 1, g = 1, G = 1, s = 1, w = 1 },
 			val_long = {
 				command = 1,
 				group = 1,
@@ -609,6 +609,7 @@ return function(D)
 			abort_short = { c = 1 },
 			abort_long = { command = 1, ["session-command"] = 1 },
 			abort_strict = true,
+			allow_bare_dash = true,
 		},
 		env = {
 			val_short = { u = 1, C = 1, P = 1, a = 1 },
@@ -1361,6 +1362,150 @@ return function(D)
 			},
 			abort_long = { list = 1 },
 		},
+		x86_64 = {
+			bool_short = {
+				B = 1,
+				F = 1,
+				I = 1,
+				L = 1,
+				R = 1,
+				S = 1,
+				T = 1,
+				X = 1,
+				Z = 1,
+				["3"] = 1,
+				v = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				["32bit"] = 1,
+				["3gb"] = 1,
+				["4gb"] = 1,
+				["addr-compat-layout"] = 1,
+				["addr-no-randomize"] = 1,
+				["fdpic-funcptrs"] = 1,
+				help = 1,
+				list = 1,
+				["mmap-page-zero"] = 1,
+				["read-implies-exec"] = 1,
+				["short-inode"] = 1,
+				["sticky-timeouts"] = 1,
+				["uname-2.6"] = 1,
+				verbose = 1,
+				version = 1,
+				["whole-seconds"] = 1,
+			},
+			abort_long = { list = 1 },
+		},
+		i386 = {
+			bool_short = {
+				B = 1,
+				F = 1,
+				I = 1,
+				L = 1,
+				R = 1,
+				S = 1,
+				T = 1,
+				X = 1,
+				Z = 1,
+				["3"] = 1,
+				v = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				["32bit"] = 1,
+				["3gb"] = 1,
+				["4gb"] = 1,
+				["addr-compat-layout"] = 1,
+				["addr-no-randomize"] = 1,
+				["fdpic-funcptrs"] = 1,
+				help = 1,
+				list = 1,
+				["mmap-page-zero"] = 1,
+				["read-implies-exec"] = 1,
+				["short-inode"] = 1,
+				["sticky-timeouts"] = 1,
+				["uname-2.6"] = 1,
+				verbose = 1,
+				version = 1,
+				["whole-seconds"] = 1,
+			},
+			abort_long = { list = 1 },
+		},
+		i686 = {
+			bool_short = {
+				B = 1,
+				F = 1,
+				I = 1,
+				L = 1,
+				R = 1,
+				S = 1,
+				T = 1,
+				X = 1,
+				Z = 1,
+				["3"] = 1,
+				v = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				["32bit"] = 1,
+				["3gb"] = 1,
+				["4gb"] = 1,
+				["addr-compat-layout"] = 1,
+				["addr-no-randomize"] = 1,
+				["fdpic-funcptrs"] = 1,
+				help = 1,
+				list = 1,
+				["mmap-page-zero"] = 1,
+				["read-implies-exec"] = 1,
+				["short-inode"] = 1,
+				["sticky-timeouts"] = 1,
+				["uname-2.6"] = 1,
+				verbose = 1,
+				version = 1,
+				["whole-seconds"] = 1,
+			},
+			abort_long = { list = 1 },
+		},
+		uname26 = {
+			bool_short = {
+				B = 1,
+				F = 1,
+				I = 1,
+				L = 1,
+				R = 1,
+				S = 1,
+				T = 1,
+				X = 1,
+				Z = 1,
+				["3"] = 1,
+				v = 1,
+				h = 1,
+				V = 1,
+			},
+			bool_long = {
+				["32bit"] = 1,
+				["3gb"] = 1,
+				["4gb"] = 1,
+				["addr-compat-layout"] = 1,
+				["addr-no-randomize"] = 1,
+				["fdpic-funcptrs"] = 1,
+				help = 1,
+				list = 1,
+				["mmap-page-zero"] = 1,
+				["read-implies-exec"] = 1,
+				["short-inode"] = 1,
+				["sticky-timeouts"] = 1,
+				["uname-2.6"] = 1,
+				verbose = 1,
+				version = 1,
+				["whole-seconds"] = 1,
+			},
+			abort_long = { list = 1 },
+		},
 		setpriv = {
 			val_long = {
 				["ambient-caps"] = 1,
@@ -1682,7 +1827,71 @@ return function(D)
 			bool_short = { h = 1 },
 			bool_long = { ["cancel-sticky"] = 1, help = 1, sticky = 1 },
 		},
+		["systemd-inhibit"] = {
+			val_long = { what = 1, who = 1, why = 1, mode = 1 },
+			bool_short = { h = 1, V = 1 },
+			bool_long = {
+				help = 1,
+				list = 1,
+				["no-legend"] = 1,
+				["no-pager"] = 1,
+				version = 1,
+			},
+			abort_long = { list = 1 },
+		},
+		chpst = {
+			val_short = {
+				u = 1,
+				U = 1,
+				b = 1,
+				e = 1,
+				m = 1,
+				d = 1,
+				o = 1,
+				p = 1,
+				f = 1,
+				c = 1,
+				t = 1,
+				n = 1,
+				["/"] = 1,
+				C = 1,
+				l = 1,
+				L = 1,
+			},
+			bool_short = { v = 1, P = 1, ["0"] = 1, ["1"] = 1, ["2"] = 1, V = 1 },
+		},
+		setuidgid = { pos_skip = 1 },
+		["flatpak-spawn"] = {
+			val_long = {
+				directory = 1,
+				env = 1,
+				["env-fd"] = 1,
+				["unset-env"] = 1,
+				["forward-fd"] = 1,
+				["sandbox-expose"] = 1,
+				["sandbox-expose-ro"] = 1,
+				["sandbox-expose-path"] = 1,
+				["sandbox-expose-path-ro"] = 1,
+				["sandbox-a11y-own-name"] = 1,
+				["sandbox-flag"] = 1,
+			},
+			bool_short = { v = 1, h = 1 },
+			bool_long = {
+				host = 1,
+				["clear-env"] = 1,
+				["watch-bus"] = 1,
+				sandbox = 1,
+				["no-network"] = 1,
+				["latest-version"] = 1,
+				verbose = 1,
+				help = 1,
+			},
+		},
+		unbuffer = { bool_short = { p = 1 } },
 		ip = {},
+		direnv = {},
+		mise = {},
+		gdb = {},
 	}
 	local WRAPPER_BINS = {}
 	for k in pairs(WRAPPER_SPECS) do
@@ -1774,6 +1983,284 @@ return function(D)
 		end
 		return nil, false
 	end
+	local function advance_direnv_exec(argv, start_idx)
+		local i = start_idx
+		while i <= #argv do
+			local tok = argv[i]
+			if type(tok) ~= "string" then
+				return nil, true
+			end
+			if tok == "--" then
+				i = i + 1
+				break
+			end
+			if tok:sub(1, 1) == "-" and #tok > 1 then
+				return nil, true
+			end
+			break
+		end
+		if argv[i] == "exec" and type(argv[i + 1]) == "string" and argv[i + 2] ~= nil then
+			return i + 2, false
+		end
+		return nil, false
+	end
+	local MISE_GLOBAL_VAL_LONG = { cd = true, env = true, jobs = true }
+	local MISE_GLOBAL_BOOL_LONG = {
+		quiet = true,
+		verbose = true,
+		yes = true,
+		["no-config"] = true,
+		["no-env"] = true,
+		["no-hooks"] = true,
+		raw = true,
+		locked = true,
+		silent = true,
+		help = true,
+	}
+	local MISE_EXEC_VAL_LONG = {
+		cd = true,
+		env = true,
+		jobs = true,
+		["allow-env"] = true,
+		["allow-net"] = true,
+		["allow-connect-port"] = true,
+		["allow-read"] = true,
+		["allow-write"] = true,
+		["allow-unix"] = true,
+		secrets = true,
+	}
+	local MISE_EXEC_BOOL_LONG = {
+		["deny-all"] = true,
+		["deny-env"] = true,
+		["deny-net"] = true,
+		["deny-read"] = true,
+		["deny-write"] = true,
+		["deny-unix"] = true,
+		["fresh-env"] = true,
+		["no-deps"] = true,
+		raw = true,
+		["secrets-all"] = true,
+		quiet = true,
+		verbose = true,
+		yes = true,
+		["no-config"] = true,
+		["no-env"] = true,
+		["no-hooks"] = true,
+		locked = true,
+		silent = true,
+		help = true,
+	}
+	local MISE_VAL_SHORT = { C = true, E = true, j = true }
+	local MISE_BOOL_SHORT = { q = true, v = true, y = true, h = true }
+	local function scan_mise_short(short, allow_cmd)
+		local step = 1
+		for idx = 1, #short do
+			local ch = short:sub(idx, idx)
+			if allow_cmd and ch == "c" then
+				return nil, true
+			end
+			if MISE_VAL_SHORT[ch] then
+				step = (idx < #short) and 1 or 2
+				break
+			elseif not MISE_BOOL_SHORT[ch] then
+				return nil, true
+			end
+		end
+		return step, false
+	end
+	local function advance_mise_exec(argv, start_idx)
+		local i = start_idx
+		while i <= #argv do
+			local tok = argv[i]
+			if type(tok) ~= "string" then
+				return nil, true
+			end
+			if tok == "--" then
+				i = i + 1
+				break
+			end
+			if tok:sub(1, 2) == "--" then
+				local raw = tok:sub(3)
+				local flag, eq = raw:match("^([^=]+)=(.*)$")
+				flag = flag or raw
+				if MISE_GLOBAL_VAL_LONG[flag] then
+					i = i + (eq ~= nil and 1 or 2)
+				elseif MISE_GLOBAL_BOOL_LONG[flag] then
+					i = i + 1
+				else
+					return nil, true
+				end
+			elseif tok:sub(1, 1) == "-" and #tok > 1 then
+				local step, uncertain = scan_mise_short(tok:sub(2), false)
+				if uncertain then
+					return nil, true
+				end
+				i = i + step
+			else
+				break
+			end
+		end
+		local sub = argv[i]
+		if sub ~= "exec" and sub ~= "x" then
+			return nil, false
+		end
+		i = i + 1
+		while i <= #argv do
+			local tok = argv[i]
+			if type(tok) ~= "string" then
+				return nil, true
+			end
+			if tok == "--" then
+				if argv[i + 1] ~= nil then
+					return i + 1, false
+				end
+				return nil, false
+			end
+			if tok:sub(1, 2) == "--" then
+				local raw = tok:sub(3)
+				local flag, eq = raw:match("^([^=]+)=(.*)$")
+				flag = flag or raw
+				if flag == "command" then
+					return nil, true
+				elseif MISE_EXEC_VAL_LONG[flag] then
+					i = i + (eq ~= nil and 1 or 2)
+				elseif MISE_EXEC_BOOL_LONG[flag] then
+					i = i + 1
+				else
+					return nil, true
+				end
+			elseif tok:sub(1, 1) == "-" and #tok > 1 then
+				local step, uncertain = scan_mise_short(tok:sub(2), true)
+				if uncertain then
+					return nil, true
+				end
+				i = i + step
+			else
+				i = i + 1
+			end
+		end
+		return nil, false
+	end
+	local GDB_VAL_LONG = {
+		core = true,
+		exec = true,
+		pid = true,
+		directory = true,
+		se = true,
+		symbols = true,
+		command = true,
+		["init-command"] = true,
+		["eval-command"] = true,
+		["init-eval-command"] = true,
+		interpreter = true,
+		tty = true,
+		cd = true,
+		["data-directory"] = true,
+		ex = true,
+		ix = true,
+		iex = true,
+		x = true,
+	}
+	local GDB_BOOL_LONG = {
+		nh = true,
+		nx = true,
+		fullname = true,
+		nw = true,
+		tui = true,
+		dbx = true,
+		q = true,
+		quiet = true,
+		silent = true,
+		batch = true,
+		["batch-silent"] = true,
+		["return-child-result"] = true,
+		configuration = true,
+		help = true,
+		version = true,
+		readnow = true,
+		readnever = true,
+		write = true,
+	}
+	local GDB_SINGLE_VAL = { ex = true, ix = true, iex = true, cd = true, se = true }
+	local GDB_SINGLE_BOOL = {
+		nh = true,
+		nx = true,
+		nw = true,
+		tui = true,
+		dbx = true,
+		quiet = true,
+		silent = true,
+		batch = true,
+		["batch-silent"] = true,
+		fullname = true,
+		write = true,
+		readnow = true,
+		readnever = true,
+		["return-child-result"] = true,
+		configuration = true,
+		help = true,
+		version = true,
+	}
+	local GDB_VAL_SHORT = { c = true, e = true, p = true, d = true, s = true, x = true, b = true, l = true, D = true }
+	local GDB_BOOL_SHORT = { q = true, w = true, h = true, v = true }
+	local function advance_gdb_args(argv, start_idx)
+		local i = start_idx
+		while i <= #argv do
+			local tok = argv[i]
+			if type(tok) ~= "string" then
+				return nil, true
+			end
+			if tok == "--args" or tok == "-args" then
+				if argv[i + 1] ~= nil then
+					return i + 1, false
+				end
+				return nil, false
+			end
+			if tok == "--" then
+				break
+			end
+			if tok:sub(1, 2) == "--" then
+				local raw = tok:sub(3)
+				local flag, eq = raw:match("^([^=]+)=(.*)$")
+				flag = flag or raw
+				if GDB_VAL_LONG[flag] then
+					i = i + (eq ~= nil and 1 or 2)
+				elseif GDB_BOOL_LONG[flag] then
+					i = i + 1
+				else
+					return nil, true
+				end
+			elseif tok:sub(1, 1) == "-" and #tok > 1 then
+				local short = tok:sub(2)
+				if GDB_SINGLE_VAL[short] then
+					i = i + 2
+				elseif GDB_SINGLE_BOOL[short] then
+					i = i + 1
+				else
+					local step = 1
+					for idx = 1, #short do
+						local ch = short:sub(idx, idx)
+						if GDB_VAL_SHORT[ch] then
+							step = (idx < #short) and 1 or 2
+							break
+						elseif not GDB_BOOL_SHORT[ch] then
+							return nil, true
+						end
+					end
+					i = i + step
+				end
+			else
+				break
+			end
+		end
+		return nil, false
+	end
+	local CUSTOM_ADVANCE = {
+		ip = advance_ip_netns_exec,
+		direnv = advance_direnv_exec,
+		mise = advance_mise_exec,
+		gdb = advance_gdb_args,
+	}
 	local AST_GREP_SUBCMDS = {
 		run = true,
 		scan = true,
@@ -1903,8 +2390,9 @@ return function(D)
 			end
 			return start_idx, false
 		end
-		if exe == "ip" then
-			local next_i, uncertain = advance_ip_netns_exec(argv, start_idx)
+		local custom_advance = CUSTOM_ADVANCE[exe]
+		if custom_advance then
+			local next_i, uncertain = custom_advance(argv, start_idx)
 			return next_i or start_idx, (uncertain or next_i == nil)
 		end
 		if exe == "sg" and is_ast_grep_invocation(argv, start_idx) then
@@ -2018,8 +2506,9 @@ return function(D)
 				break
 			end
 			hops = hops + 1
-			if exe == "ip" then
-				local next_i = advance_ip_netns_exec(argv, i + 1)
+			local custom_advance = CUSTOM_ADVANCE[exe]
+			if custom_advance then
+				local next_i = custom_advance(argv, i + 1)
 				if not next_i then
 					break
 				end
@@ -2362,12 +2851,28 @@ return function(D)
 		NEVER_RULE[w] = true
 	end
 	for k in pairs(WRAPPER_BINS) do
-		if k ~= "ip" then
+		if k ~= "ip" and k ~= "direnv" and k ~= "mise" then
 			NEVER_RULE[k] = true
 		end
 	end
 	local NEEDS_SUBCOMMAND = {}
-	for _, w in ipairs({ "git", "npm", "pnpm", "yarn", "cargo", "go", "make", "uv", "pip", "pip3", "gh", "brew", "ip" }) do
+	for _, w in ipairs({
+		"git",
+		"npm",
+		"pnpm",
+		"yarn",
+		"cargo",
+		"go",
+		"make",
+		"uv",
+		"pip",
+		"pip3",
+		"gh",
+		"brew",
+		"ip",
+		"direnv",
+		"mise",
+	}) do
 		NEEDS_SUBCOMMAND[w] = true
 	end
 	local SECRET_VALUE_FLAGS = {}
@@ -2625,8 +3130,9 @@ return function(D)
 					return i, k or "", (k == nil or k == "")
 				end
 				hops = hops + 1
-				if k == "ip" then
-					local next_i, uncertain = advance_ip_netns_exec(argv, i + 1)
+				local custom_advance = CUSTOM_ADVANCE[k]
+				if custom_advance then
+					local next_i, uncertain = custom_advance(argv, i + 1)
 					if uncertain then
 						return i, "", true
 					end
@@ -2772,7 +3278,12 @@ return function(D)
 		end
 		local out = { argv[1] }
 		if argv[2] and not tostring(argv[2]):match("^%-") then
-			if key == "ip" and IP_NETNS_OBJS[tostring(argv[2])] then
+			local sub = tostring(argv[2])
+			if
+				(key == "ip" and IP_NETNS_OBJS[sub])
+				or (key == "direnv" and sub == "exec")
+				or (key == "mise" and (sub == "exec" or sub == "x"))
+			then
 				return nil
 			end
 			out[2] = argv[2]

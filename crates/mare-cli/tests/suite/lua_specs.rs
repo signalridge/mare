@@ -60,11 +60,6 @@ async fn try_run_spec_dir(dir: &Path) -> Result<usize, String> {
     if is_cordis_host {
         crate::common::install_probe_events_plugin(&env, "cordis_host", &[("probe", "emit")]);
         builder = builder.user_plugins();
-    } else {
-        builder = builder.user_config(false).config(serde_json::json!({
-            "model": "faux/echo",
-            "plugins": { "preset": "minimal", "permissions": { "enabled": false } }
-        }));
     }
     let host = builder.build().await;
     // the kernel's cordis_host specs (crates/mare-kernel/lua-specs): kernel libraries on
