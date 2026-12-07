@@ -405,6 +405,27 @@ async fn pipeline_guard_propagates_non_rewrite_refused_errors() {
         assert!(content.contains("policy service crashed"), "expected crash message in tool output: {content}");
         assert!(!content.contains("Invalid arguments:"), "crash must not be labeled Invalid arguments: {content}");
         assert!(!content.contains("Tool call blocked:"), "crash must not be labeled Tool call blocked: {content}");
+
+        // 3. A failing `tool/rewrite` listener that raises a Lua error + traceback must strip internal
+        // Lua file/traceback text from the model-facing `Tool call blocked:` result (#820).
+        let blocked_msg: String = eval(
+            &h,
+            r#"
+            local disp = C.cordis:get("policy"):rewriter("tool/rewrite", function()
+                error("custom rewrite refusal reason\nstack traceback:\n\tpreset/plugins/lua/agent/loop_preflight.lua:325: in hook")
+            end)
+            local r = C.cordis:get("tools"):execute({ id = "rw-820", name = "rw_guard_probe", arguments = { path = "x" } }, {})
+            disp()
+            return tostring(r.content)
+            "#,
+        )
+        .await;
+        assert!(blocked_msg.contains("Tool call blocked:"), "{blocked_msg}");
+        assert!(blocked_msg.contains("custom rewrite refusal reason"), "{blocked_msg}");
+        assert!(
+            !blocked_msg.contains("stack traceback") && !blocked_msg.contains("loop_preflight.lua"),
+            "Lua traceback leaked into Tool call blocked result: {blocked_msg}"
+        );
         h.shutdown().await;
     })
     .await

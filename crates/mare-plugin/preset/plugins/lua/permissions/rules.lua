@@ -4,6 +4,50 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local copy, all_rules = D.copy, D.all_rules
 	local norm_argv, argv_match, exe_key, cwd_ok = D.argv.norm_argv, D.argv.argv_match, D.argv.exe_key, D.argv.cwd_ok
+	local function bin_name(tok)
+		if type(tok) ~= "string" then
+			return nil
+		end
+		return tok:match("([^/\\]+)$") or tok
+	end
+	local PS_BINS = { pwsh = true, powershell = true }
+	local BASH_BINS = { bash = true, sh = true, zsh = true, dash = true, ksh = true, ash = true, fish = true }
+	local function inspect_argv(argv, shell)
+		if type(argv) ~= "table" or #argv == 0 then
+			return nil, false
+		end
+		for _, raw in ipairs(argv) do
+			if type(raw) ~= "string" then
+				return nil, true
+			end
+		end
+		local parse_shell = (shell == "powershell" or shell == "pwsh") and "powershell" or "bash"
+		local parsed = mare.text and mare.text.shell_parse and mare.text.shell_parse(argv, { shell = parse_shell })
+		if not parsed or parsed.script ~= nil then
+			return nil, true
+		end
+		local seg = parsed.segments and parsed.segments[1]
+		return seg, not seg or seg.unwrap_uncertain == true
+	end
+	local function argv_shell(argv)
+		local first = bin_name(argv[1])
+		local first_exe = first and first:lower():gsub("%.exe$", "") or ""
+		if PS_BINS[first_exe] then
+			return "powershell"
+		elseif BASH_BINS[first_exe] then
+			return "bash"
+		end
+		local seg = inspect_argv(argv, "bash")
+		local cmd = seg and seg.command_name
+		if type(cmd) == "string" and cmd ~= "" then
+			if PS_BINS[cmd] then
+				return "powershell"
+			elseif BASH_BINS[cmd] then
+				return "bash"
+			end
+		end
+		return mare.os == "windows" and "powershell" or "bash"
+	end
 
 	-- Validate the original rule from every source before matching it. In particular, a
 	-- condition this version cannot evaluate must never turn into a tool-only allow.
@@ -479,107 +523,6 @@ return function(D)
 		end
 		return out
 	end
-	local function bin_name(w)
-		return type(w) == "string" and w:match("[^/\\]+$") or nil
-	end
-	local BASH_BINS = { bash = true, sh = true, zsh = true, dash = true, ksh = true, ash = true }
-	local PS_BINS = { pwsh = true, powershell = true, cmd = true }
-	local WRAPPER_VAL_OPTS = {
-		sudo = {
-			["-u"] = 1,
-			["-g"] = 1,
-			["-U"] = 1,
-			["-C"] = 1,
-			["-D"] = 1,
-			["-h"] = 1,
-			["-p"] = 1,
-			["-r"] = 1,
-			["-t"] = 1,
-			["-T"] = 1,
-			["--user"] = 1,
-			["--group"] = 1,
-		},
-		doas = { ["-u"] = 1, ["-C"] = 1 },
-		env = { ["-u"] = 1, ["--unset"] = 1, ["-C"] = 1, ["--chdir"] = 1 },
-		nice = { ["-n"] = 1, ["--adjustment"] = 1 },
-		timeout = { ["-s"] = 1, ["--signal"] = 1, ["-k"] = 1, ["--kill-after"] = 1 },
-		xargs = {
-			["-I"] = 1,
-			["-L"] = 1,
-			["-n"] = 1,
-			["-P"] = 1,
-			["-s"] = 1,
-			["-d"] = 1,
-			["-E"] = 1,
-			["-a"] = 1,
-			["--delimiter"] = 1,
-			["--max-args"] = 1,
-		},
-		exec = { ["-a"] = 1 },
-		stdbuf = { ["-i"] = 1, ["-o"] = 1, ["-e"] = 1 },
-	}
-	local WRAPPER_BINS = {
-		sudo = true,
-		doas = true,
-		env = true,
-		command = true,
-		exec = true,
-		nohup = true,
-		nice = true,
-		timeout = true,
-		xargs = true,
-		time = true,
-		stdbuf = true,
-		chronic = true,
-		busybox = true,
-	}
-	local function env_long_flag_matches(flag, full)
-		return flag:sub(1, 2) == "--" and #flag >= 3 and full:sub(1, #flag) == flag
-	end
-	local function argv_shell(argv)
-		local i = 1
-		while i <= #argv do
-			local b = bin_name(argv[i])
-			local exe = b and b:lower():gsub("%.exe$", "") or ""
-			if PS_BINS[exe] then
-				return "powershell"
-			elseif BASH_BINS[exe] then
-				return "bash"
-			elseif not WRAPPER_BINS[exe] then
-				break
-			end
-			i = i + 1
-			local takes = WRAPPER_VAL_OPTS[exe]
-			while i <= #argv do
-				local tok = argv[i]
-				local long_flag = type(tok) == "string" and tok:match("^(%-%-[^=]+)") or nil
-				if tok == "--" then
-					i = i + 1
-					break
-				elseif takes and takes[tok] then
-					i = i + 2
-				elseif
-					exe == "env"
-					and type(tok) == "string"
-					and (
-						tok == "-S"
-						or tok:match("^%-S.")
-						or (long_flag and env_long_flag_matches(long_flag, "--split-string"))
-					)
-				then
-					break
-				elseif type(tok) == "string" and (tok:sub(1, 1) == "-" or (exe == "env" and tok:find("^[%w_]+="))) then
-					i = i + 1
-				elseif exe == "timeout" and type(tok) == "string" and tok:match("^%d") then
-					i = i + 1
-					break
-				else
-					break
-				end
-			end
-		end
-		return mare.os == "windows" and "powershell" or "bash"
-	end
 	local function resolve_command(call, info)
 		if not (info and info.command_tool == true) then
 			return nil
@@ -734,10 +677,12 @@ return function(D)
 				-- A syntax error or unsupported shell may have no literal parse. Over-reporting
 				-- command-like words is safe for deny/prompt rules; it must never grant an allow.
 				for word in scan_cmd:gmatch("[^%s;&|()<>\"'`]+") do
-					seen[exe_key(word, shell)] = true
-					local val = word:match("^[^=]+=(.+)$")
-					if val then
-						seen[exe_key(val, shell)] = true
+					for part in word:gsub("\\_", " "):gmatch("%S+") do
+						seen[exe_key(part, shell)] = true
+						local val = part:match("^[^=]+=(.+)$")
+						if val then
+							seen[exe_key(val, shell)] = true
+						end
 					end
 				end
 			end
@@ -841,8 +786,8 @@ return function(D)
 
 	--- "git push" — the command prefix offered for "always allow" rules (after normalizing the
 	--- executable without peeling wrappers). nil when the command is too general to become a
-	--- rule: interpreters and wrappers run anything, and a bare `git`/`npm`… covers every
-	--- subcommand
+	--- rule: wrappers (`seg.wrapped` from `shell_parse`), shells, interpreters, and a bare
+	--- `git`/`npm`… cover anything.
 	local NEVER_RULE = {}
 	for _, w in ipairs({
 		"bash",
@@ -865,34 +810,16 @@ return function(D)
 		"php",
 		"lua",
 		"osascript",
-		"env",
-		"sudo",
-		"doas",
-		"su",
-		"xargs",
 		"eval",
-		"exec",
-		"command",
-		"nohup",
-		"timeout",
-		"nice",
 		"ssh",
 		"docker",
 		"kubectl",
 		"npx",
 		"uvx",
 		"pipx",
-		"time",
-		"stdbuf",
-		"chronic",
-		"busybox",
 		"strace",
 		"ltrace",
-		"watch",
-		"setsid",
-		"ionice",
 		"taskset",
-		"chroot",
 		"unshare",
 		"nsenter",
 		"rlwrap",
@@ -901,7 +828,20 @@ return function(D)
 		NEVER_RULE[w] = true
 	end
 	local NEEDS_SUBCOMMAND = {}
-	for _, w in ipairs({ "git", "npm", "pnpm", "yarn", "cargo", "go", "make", "uv", "pip", "pip3", "gh", "brew" }) do
+	for _, w in ipairs({
+		"git",
+		"npm",
+		"pnpm",
+		"yarn",
+		"cargo",
+		"go",
+		"make",
+		"uv",
+		"pip",
+		"pip3",
+		"gh",
+		"brew",
+	}) do
 		NEEDS_SUBCOMMAND[w] = true
 	end
 	local SECRET_VALUE_FLAGS = {}
@@ -1131,89 +1071,6 @@ return function(D)
 		end
 		return false
 	end
-	local WRAPPER_BINS = {}
-	for _, w in ipairs({
-		"env",
-		"sudo",
-		"doas",
-		"su",
-		"command",
-		"nohup",
-		"timeout",
-		"nice",
-		"time",
-		"stdbuf",
-		"chronic",
-		"busybox",
-		"strace",
-		"ltrace",
-		"watch",
-		"setsid",
-		"ionice",
-		"taskset",
-		"chroot",
-		"unshare",
-		"nsenter",
-		"rlwrap",
-		"xargs",
-		"exec",
-	}) do
-		WRAPPER_BINS[w] = true
-	end
-	local WRAPPER_VALUE_FLAGS = {
-		env = { u = true, C = true, unset = true, chdir = true },
-		sudo = {
-			u = true,
-			g = true,
-			C = true,
-			D = true,
-			h = true,
-			p = true,
-			r = true,
-			t = true,
-			U = true,
-			user = true,
-			group = true,
-		},
-		timeout = { k = true, s = true, signal = true, ["kill-after"] = true },
-		nice = { n = true, adjustment = true },
-		stdbuf = { i = true, o = true, e = true, input = true, output = true, error = true },
-		ionice = { c = true, n = true, p = true, P = true, u = true },
-		taskset = { c = true, p = true },
-		xargs = { I = true, L = true, n = true, P = true, s = true, d = true, E = true },
-	}
-	local WRAPPER_BOOL_FLAGS = {
-		env = { i = true, ["0"] = true, ["ignore-environment"] = true, null = true },
-		sudo = {
-			n = true,
-			k = true,
-			K = true,
-			b = true,
-			E = true,
-			H = true,
-			P = true,
-			S = true,
-			s = true,
-			A = true,
-			V = true,
-			["non-interactive"] = true,
-			["preserve-env"] = true,
-			["set-home"] = true,
-		},
-		timeout = { ["preserve-status"] = true, foreground = true, v = true, verbose = true },
-		time = { p = true, v = true, portability = true, verbose = true },
-		command = { p = true, v = true, V = true },
-		xargs = {
-			["0"] = true,
-			r = true,
-			t = true,
-			x = true,
-			null = true,
-			["no-run-if-empty"] = true,
-			verbose = true,
-			exit = true,
-		},
-	}
 	local SHELL_BINS = {
 		sh = true,
 		bash = true,
@@ -1226,95 +1083,24 @@ return function(D)
 		powershell = true,
 		cmd = true,
 	}
-	local function unwrap_command(argv, shell)
-		local i = 1
-		local hops = 0
-		while i <= #argv and hops < 8 do
-			local a = argv[i]
-			if type(a) ~= "string" then
-				return i, "", true
-			end
-			if a:match("^[A-Za-z_][A-Za-z0-9_]*=") then
-				i = i + 1
-			else
-				local k = exe_key(a, shell)
-				if not k or not WRAPPER_BINS[k] then
-					return i, k or "", (k == nil or k == "")
-				end
-				hops = hops + 1
-				i = i + 1
-				local vflags = WRAPPER_VALUE_FLAGS[k]
-				local bflags = WRAPPER_BOOL_FLAGS[k]
-				-- Advance past recognized wrapper flags / positional parameters (timeout duration, chroot dir).
-				local took_pos = (k ~= "timeout" and k ~= "chroot")
-				while i <= #argv do
-					local cur = argv[i]
-					if type(cur) ~= "string" then
-						return i, "", true
-					end
-					if cur == "--" then
-						i = i + 1
-						break
-					elseif cur:match("^[A-Za-z_][A-Za-z0-9_]*=") then
-						i = i + 1
-					elseif cur:sub(1, 2) == "--" then
-						local fn = cur:sub(3):match("^([^=]+)")
-						local has_eq = cur:find("=", 1, true) ~= nil
-						if fn and vflags and vflags[fn] then
-							i = i + (has_eq and 1 or 2)
-						elseif fn and not has_eq and bflags and bflags[fn] then
-							i = i + 1
-						else
-							-- Unrecognized wrapper flag: conservatively refuse persistent rule eligibility.
-							return i, "", true
-						end
-					elseif cur:sub(1, 1) == "-" and #cur > 1 then
-						local short = cur:sub(2, 2)
-						if vflags and vflags[short] then
-							i = i + (#cur == 2 and 2 or 1)
-						elseif #cur == 2 and bflags and bflags[short] then
-							i = i + 1
-						else
-							return i, "", true
-						end
-					elseif not took_pos then
-						took_pos = true
-						i = i + 1
-					else
-						break
-					end
-				end
-			end
-		end
-		if i > #argv then
-			return i, "", true
-		end
-		local a = argv[i]
-		if type(a) ~= "string" then
-			return i, "", true
-		end
-		local k = exe_key(a, shell) or ""
-		if hops >= 8 or k == "" or WRAPPER_BINS[k] then
-			return i, k, true
-		end
-		return i, k, false
-	end
 	--- Conservative screening for persistent "always allow" command rule eligibility.
 	--- Combines the shared secret redactor floor with conservative screening of credential args,
 	--- auth flags, wrapped invocations (failing closed on uncertain unwraps), and opaque shell
 	--- constructs so callers refuse persistent rule generation rather than narrowing broadly.
-	local function has_credential_arg(argv, shell)
-		if type(argv) ~= "table" then
-			return false
+	local function screen_argv(argv, shell)
+		if type(argv) ~= "table" or #argv == 0 then
+			return false, nil
 		end
-		local cmd_idx, cmd_key, uncertain = unwrap_command(argv, shell)
-		if uncertain then
-			return true
+		local seg, opaque = inspect_argv(argv, shell)
+		if opaque then
+			return true, seg
+		end
+		local cmd_idx = seg.command_index or 1
+		local cmd_key = seg.command_name or exe_key(argv[1], shell) or ""
+		if cmd_key == "" then
+			return true, seg
 		end
 		for i, raw in ipairs(argv) do
-			if type(raw) ~= "string" then
-				return true
-			end
 			if
 				raw:find("[\r\n%z]")
 				or raw:find("`", 1, true)
@@ -1322,31 +1108,31 @@ return function(D)
 				or raw:find("<%(")
 				or raw:find(">%(")
 			then
-				return true
+				return true, seg
 			end
 			if mare.text and mare.text.redact and mare.text.redact(raw) ~= raw then
-				return true
+				return true, seg
 			end
 			if raw ~= "" then
 				local lower = raw:lower()
 				if has_token_shape(raw, lower) then
-					return true
+					return true, seg
 				end
 				-- Generic inline `key=value` and `Header: value` secrets (including nested/query forms).
 				if has_secret_kv(lower) then
-					return true
+					return true, seg
 				end
 				if (lower == "bearer" or lower == "basic" or lower == "digest") and argv[i + 1] ~= nil then
-					return true
+					return true, seg
 				end
 				if SHELL_BINS[cmd_key] and i > cmd_idx and (lower == "-c" or lower == "/c" or lower == "-command") then
-					return true
+					return true, seg
 				end
 				local in_inner = i >= cmd_idx
 				local flag, eq_val = lower:match("^%-%-([a-z0-9][a-z0-9_%-]*)=(.*)$")
 				if flag then
 					if is_secret_flag_name(flag) or AUTH_ONLY_FLAGS[flag] then
-						return true
+						return true, seg
 					end
 					if
 						in_inner
@@ -1354,13 +1140,13 @@ return function(D)
 						and eq_val ~= ""
 						and (eq_val:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key])
 					then
-						return true
+						return true, seg
 					end
 				else
 					local flag_only = lower:match("^%-%-([a-z0-9][a-z0-9_%-]*)$")
 					if flag_only then
 						if AUTH_ONLY_FLAGS[flag_only] or is_secret_flag_name(flag_only) then
-							return true
+							return true, seg
 						end
 						local next_arg = type(argv[i + 1]) == "string" and argv[i + 1] or nil
 						if
@@ -1369,38 +1155,43 @@ return function(D)
 							and next_arg
 							and (next_arg:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key])
 						then
-							return true
+							return true, seg
 						end
 					elseif in_inner and (raw == "-u" or raw == "-U") then
 						local next_arg = type(argv[i + 1]) == "string" and argv[i + 1] or nil
 						if next_arg and (next_arg:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key]) then
-							return true
+							return true, seg
 						end
 					elseif in_inner and raw:match("^%-[uU].+") then
 						if raw:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key] then
-							return true
+							return true, seg
 						end
 					elseif in_inner and (raw == "-b" or raw == "-c") and HTTP_OR_AUTH_TOOLS[cmd_key] then
-						return true
+						return true, seg
 					elseif in_inner and raw:match("^%-p") and SHORT_P_SECRET_TOOLS[cmd_key] then
 						if #raw > 2 or argv[i + 1] ~= nil then
-							return true
+							return true, seg
 						end
 					elseif in_inner and raw:match("^%-a") and cmd_key == "redis-cli" then
 						if #raw > 2 or argv[i + 1] ~= nil then
-							return true
+							return true, seg
 						end
 					end
 				end
 			end
 		end
-		return false
+		return false, seg
+	end
+	local function has_credential_arg(argv, shell)
+		local cred = screen_argv(argv, shell)
+		return cred
 	end
 	local function prefix_of(argv, shell)
 		if not argv or #argv == 0 then
 			return nil
 		end
-		if has_credential_arg(argv, shell) then
+		local cred, seg = screen_argv(argv, shell)
+		if cred or not seg or seg.wrapped or seg.unwrap_uncertain then
 			return nil
 		end
 		local key = exe_key(argv[1], shell)

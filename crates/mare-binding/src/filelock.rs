@@ -55,20 +55,12 @@ fn open_anchored_lock_file(root: &Path, path: &Path, create_parent: bool) -> std
     }
     #[cfg(unix)]
     {
-        use std::ffi::CString;
-        use std::os::fd::{AsRawFd, FromRawFd};
-        use std::os::unix::ffi::OsStrExt;
+        use std::os::fd::AsRawFd;
         let (dir_fd, _dir_path, name) = crate::fs::open_parent_dir_from_root(&norm_root, rel, Some(0o600), None)?;
         let name_p = Path::new(&name);
         let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let open_openat = || -> std::io::Result<std::fs::File> {
-            let c = CString::new(name_p.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
-            let fd = unsafe { libc::openat(dir_fd.as_raw_fd(), c.as_ptr(), flags, 0o600) };
-            if fd < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
-        };
+        let open_openat =
+            || crate::fs::openat_nofollow(dir_fd.as_raw_fd(), name_p, flags, 0o600).map(std::fs::File::from);
         #[cfg(target_os = "linux")]
         let file = match crate::fs::open_beneath_fd(dir_fd.as_raw_fd(), name_p, flags, 0o600) {
             Ok(fd) => std::fs::File::from(fd),
@@ -423,6 +415,37 @@ mod tests {
         let expected_name = format!("mare-locks-{euid}");
         if std::path::Path::new("/tmp").is_dir() {
             assert_eq!(base.file_name().and_then(|s| s.to_str()), Some(expected_name.as_str()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_anchored_lock_creation_succeeds_without_spurious_enoent() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap().join("locks");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let threads = 4usize;
+        let files = 64usize;
+        let bar = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let root = root.clone();
+            let bar = bar.clone();
+            handles.push(std::thread::spawn(move || {
+                bar.wait();
+                for i in 0..files {
+                    let lock_path = root.join(format!("k-{i:02}.lock"));
+                    let f = open_anchored_lock_file(&root, &lock_path, true)
+                        .unwrap_or_else(|e| panic!("open_anchored_lock_file failed on {lock_path:?}: {e}"));
+                    drop(f);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
         }
     }
 }

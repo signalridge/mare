@@ -469,6 +469,16 @@ impl Kernel {
             })?,
         )?;
         helpers.set("keeper", lua.create_userdata(KernelKeeper(test_kernel.clone()))?)?;
+        let tk_bus = test_kernel.weak();
+        helpers.set(
+            "bind_bus",
+            mare_shared::lua::reg::internal_sync_fn(lua, move |_, bus: Option<Table>| {
+                if let Some(k) = Self::from_weak(&tk_bus) {
+                    k.st().bus = bus;
+                }
+                Ok(())
+            })?,
+        )?;
 
         let require: Function = lua.globals().get("require")?;
         let factory: Function = require.call("mare_kernel.test_host")?;

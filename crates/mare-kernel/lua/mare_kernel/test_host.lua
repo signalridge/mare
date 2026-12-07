@@ -41,6 +41,7 @@ return function(outer, test_prims, helpers, opts)
 	end, { global = true })
 
 	local bus = require("mare_kernel.bus")(root, test_prims)
+	helpers.bind_bus(bus)
 	local task_fiber = root:use(require("mare_kernel.plugins.task"), { prims = test_prims })
 	local bus_fiber = root:use(require("mare_kernel.plugins.bus"), { prims = test_prims, bus = bus })
 
@@ -445,6 +446,7 @@ return function(outer, test_prims, helpers, opts)
 		pcall(function()
 			cordis.await(root:close())
 		end)
+		helpers.bind_bus(nil)
 		outer.bind_service_root(root, nil)
 		keeper = nil
 		local _ = keeper

@@ -163,6 +163,9 @@ struct State {
     callback_lifetimes: HashMap<String, tokio_util::sync::CancellationToken>,
     /// contract-selected event projection/restoration codecs registered by domain adapters
     event_codecs: HashMap<String, Arc<dyn dispatch::runtime_fields::EventCodec>>,
+    /// Per-kernel bus override used by isolated `mare.test.host()` trees so their Rust-side event
+    /// dispatches stay on their own Cordis bus instead of reading the outer host's global boot key.
+    bus: Option<mlua::Table>,
 }
 
 #[derive(Default)]

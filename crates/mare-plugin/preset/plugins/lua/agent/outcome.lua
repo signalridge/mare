@@ -15,7 +15,7 @@ function M.failure(error, messages)
 		text = "",
 		messages = messages or mare.json.array(),
 		usage = {},
-		error = tostring(error),
+		error = require("mare_lib").clean_error(error),
 		termination_reason = "error",
 	}
 end

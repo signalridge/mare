@@ -276,9 +276,9 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `readable` | list | `{}` | Extra readable roots for the `auto` preset. |
 | `rules` | list | `{}` | Permission rules. |
 | `rules_file` | string |  | File of persisted rules ("always allow"); default &lt;state&gt;/permissions.json. |
-| `sensitive.disable` | list | `{}` |  |
-| `sensitive.enabled` | boolean | `true` |  |
-| `sensitive.patterns` | list | `{}` |  |
+| `sensitive.disable` | list | `{}` | Built-in credential path categories to skip (e.g. `env`, `ssh_private_keys`, `ssh_dir`). |
+| `sensitive.enabled` | boolean | `true` | Ask before tool calls whose arguments reference credential-looking paths (best-effort static heuristic; use `deny_read` for OS-level enforcement). |
+| `sensitive.patterns` | list | `{}` | Extra path globs that trigger credential path reminders. |
 | `suggest_after` | integer | `3` | Consecutive approvals of the same kind before suggesting a wider preset. |
 | `unix_sockets` | list | `{}` | Unix sockets reachable while the network is restricted. |
 | `untrusted_preset` | string | `"read-only"` | Preset untrusted projects start with, whatever `preset` says. |

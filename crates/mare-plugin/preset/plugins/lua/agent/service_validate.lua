@@ -72,7 +72,9 @@ return function(ctx)
 		end
 		local ok, compiled = pcall(mare.schema.compile_output, opts.output_schema)
 		if not ok then
-			return "invalid output_schema: " .. tostring(compiled)
+			local lib = require("mare_lib")
+			mare.log("debug", "output_schema compile failed: " .. tostring(compiled))
+			return "invalid output_schema: " .. lib.clean_error(compiled)
 		end
 		opts.output_schema = compiled
 		return nil

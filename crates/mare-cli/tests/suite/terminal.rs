@@ -1153,8 +1153,8 @@ fn lua_terminal_read_slice_stream_stays_bounded_by_max_bytes() {
             })
             local sid = opened.terminal_id
             local res = opened
-            for _ = 1, 100 do
-                if res.status ~= "running" then break end
+            local deadline = mare.task.clock() + 30000
+            while res.status == "running" and mare.task.clock() < deadline do
                 res = TERM_PROXY:read({ terminal_id = sid, wait_ms = 2000 })
             end
             assert(res.status == "completed", "expected completed, got " .. tostring(res.status))

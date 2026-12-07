@@ -762,7 +762,11 @@ impl Kernel {
                 }
                 Err(e) => {
                     self.report(point, &rewriter.owner, &e);
-                    return Ok(Err(format!("rewrite by {} failed: {e}", rewriter.owner)));
+                    return Ok(Err(format!(
+                        "rewrite by {} failed: {}",
+                        rewriter.owner,
+                        mare_shared::errors::internal_message(&e.to_string())
+                    )));
                 }
             }
         }
@@ -1084,39 +1088,43 @@ mod tests {
             .await;
     }
 
+    fn test_kernel_with_mare() -> Kernel {
+        let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+        let lua = kernel.lua();
+        let mare_tbl = lua.create_table().unwrap();
+        let task_tbl = lua.create_table().unwrap();
+        task_tbl
+            .set(
+                "token",
+                mare_shared::lua::reg::test_sync_fn(lua, |_, ()| {
+                    Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        task_tbl.set("clock", mare_shared::lua::reg::test_sync_fn(lua, |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+        mare_tbl.set("task", task_tbl).unwrap();
+        mare_tbl.set("log", mare_shared::lua::reg::test_sync_fn(lua, |_, _: MultiValue| Ok(())).unwrap()).unwrap();
+        mare_tbl
+            .set(
+                "error",
+                mare_shared::lua::reg::test_sync_fn(lua, |lua, (code, msg): (String, String)| {
+                    mare_shared::lua_error::error_value(lua, &code, &msg, Value::Nil)
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        lua.globals().set("mare", mare_tbl).unwrap();
+        kernel
+    }
+
     #[tokio::test]
     async fn voter_and_rewriter_run_in_registrant_owner_scope_preserving_host_order() {
         let local = tokio::task::LocalSet::new();
         local
             .run_until(async {
-                let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                let kernel = test_kernel_with_mare();
                 let lua = kernel.lua();
-                let mare_tbl = lua.create_table().unwrap();
-                let task_tbl = lua.create_table().unwrap();
-                task_tbl
-                    .set(
-                        "token",
-                        mare_shared::lua::reg::test_sync_fn(lua, |_, ()| {
-                            Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
-                        })
-                        .unwrap(),
-                    )
-                    .unwrap();
-                task_tbl.set("clock", mare_shared::lua::reg::test_sync_fn(lua, |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
-                mare_tbl.set("task", task_tbl).unwrap();
-                mare_tbl
-                    .set("log", mare_shared::lua::reg::test_sync_fn(lua, |_, _: MultiValue| Ok(())).unwrap())
-                    .unwrap();
-                mare_tbl
-                    .set(
-                        "error",
-                        mare_shared::lua::reg::test_sync_fn(lua, |lua, (code, msg): (String, String)| {
-                            mare_shared::lua_error::error_value(lua, &code, &msg, Value::Nil)
-                        })
-                        .unwrap(),
-                    )
-                    .unwrap();
-                lua.globals().set("mare", mare_tbl).unwrap();
 
                 lua.globals()
                     .set(
@@ -1272,6 +1280,57 @@ mod tests {
                 assert_eq!(reg_log.get::<i64>("rewriter_disposed").unwrap(), 1);
                 kernel.owner_close(custom_host_owner);
                 kernel.owner_close(rpc_owner);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn rewrite_chain_failure_strips_lua_traceback_and_internal_paths() {
+        let kernel = test_kernel_with_mare();
+        let lua = kernel.lua();
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let contracts: Table = lua
+                    .load(
+                        r#"return {
+                            org = {
+                                methods = {},
+                                events = {
+                                    rw = { mode = "rewrite", doc = "rw" },
+                                },
+                            },
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                kernel.install_service_contracts(contracts).unwrap();
+
+                let plugin_src: &'static [u8] = br#"return {
+                    name = "bad_rewriter",
+                    inject = { "policy" },
+                    apply = function(ctx)
+                        ctx.policy:rewriter("org/rw", function()
+                            error("boom\nstack traceback:\n\tpreset/plugins/lua/secret.lua:42: in fn")
+                        end)
+                    end,
+                }"#;
+                let def = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "bad_rewriter".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(plugin_src),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def]);
+                kernel.start().await.unwrap();
+
+                let rw_call: Table = lua.load("return { name = 'read', arguments = { path = 'x' } }").eval().unwrap();
+                let err = kernel.rewrite("org/rw", rw_call).await.unwrap().expect_err("failing rewriter must fail");
+                assert!(err.contains("rewrite by bad_rewriter failed:"), "unexpected error: {err}");
+                assert!(err.contains("boom"), "expected failure reason in error: {err}");
+                assert!(!err.contains("stack traceback"), "rewriter error leaked traceback: {err}");
+                assert!(!err.contains("secret.lua"), "rewriter error leaked traceback frame path: {err}");
             })
             .await;
     }

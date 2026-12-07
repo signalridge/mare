@@ -263,11 +263,31 @@ pub fn resolve_path(p: &Path) -> std::io::Result<ResolvedPath> {
     resolve_path_checked(p, |_| Ok(()))
 }
 
-/// The same resolver with a policy check before inspecting each component.
-pub fn resolve_path_checked(
+enum ResolveOnceError {
+    RetryableNotFound(std::io::Error),
+    Fatal(std::io::Error),
+}
+
+impl From<std::io::Error> for ResolveOnceError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Fatal(err)
+    }
+}
+
+fn map_canonicalize_not_found(res: std::io::Result<PathBuf>) -> Result<PathBuf, ResolveOnceError> {
+    res.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ResolveOnceError::RetryableNotFound(e)
+        } else {
+            ResolveOnceError::Fatal(e)
+        }
+    })
+}
+
+fn resolve_path_checked_once(
     p: &Path,
-    mut check: impl FnMut(&Path) -> std::io::Result<()>,
-) -> std::io::Result<ResolvedPath> {
+    check: &mut impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<ResolvedPath, ResolveOnceError> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::io::{Error, ErrorKind};
@@ -322,7 +342,8 @@ pub fn resolve_path_checked(
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
                     "cannot resolve parent after a missing or non-directory component",
-                ));
+                )
+                .into());
             }
             out.pop();
             continue;
@@ -330,7 +351,7 @@ pub fn resolve_path_checked(
         #[cfg(windows)]
         validate_windows_component(&name.to_string_lossy())?;
         if !missing && !directory {
-            return Err(Error::new(ErrorKind::NotADirectory, "path ancestor is not a directory"));
+            return Err(Error::new(ErrorKind::NotADirectory, "path ancestor is not a directory").into());
         }
         let cand = out.join(&name);
         if missing {
@@ -342,9 +363,15 @@ pub fn resolve_path_checked(
             Ok(m) if m.file_type().is_symlink() => {
                 hops += 1;
                 if hops > 40 {
-                    return Err(Error::new(ErrorKind::InvalidInput, "too many symbolic links"));
+                    return Err(Error::new(ErrorKind::InvalidInput, "too many symbolic links").into());
                 }
-                let target = std::fs::read_link(&cand)?;
+                let target = std::fs::read_link(&cand).map_err(|e| {
+                    if e.kind() == ErrorKind::NotFound {
+                        ResolveOnceError::RetryableNotFound(e)
+                    } else {
+                        ResolveOnceError::Fatal(e)
+                    }
+                })?;
                 let mut front = Vec::new();
                 if target.is_absolute() {
                     out = PathBuf::new();
@@ -369,18 +396,38 @@ pub fn resolve_path_checked(
                 out = cand;
             }
             Err(e) if e.kind() == ErrorKind::NotFound && link_depth == 0 => {
-                out = normalize_resolved_output(dunce::canonicalize(&out)?);
+                out = normalize_resolved_output(map_canonicalize_not_found(dunce::canonicalize(&out))?);
                 existing_ancestor = Some(out.clone());
                 missing = true;
                 out.push(name);
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(ResolveOnceError::Fatal(e)),
         }
     }
     check(&out)?;
-    let physical = normalize_resolved_output(if missing { out } else { dunce::canonicalize(&out)? });
+    let physical =
+        normalize_resolved_output(if missing { out } else { map_canonicalize_not_found(dunce::canonicalize(&out))? });
     let existing_ancestor = normalize_resolved_output(existing_ancestor.unwrap_or_else(|| physical.clone()));
     Ok(ResolvedPath { logical, physical, existing_ancestor })
+}
+
+/// The same resolver with a policy check before inspecting each component.
+pub fn resolve_path_checked(
+    p: &Path,
+    mut check: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<ResolvedPath> {
+    const MAX_ATTEMPTS: usize = 8;
+    for attempt in 0..MAX_ATTEMPTS {
+        match resolve_path_checked_once(p, &mut check) {
+            Ok(resolved) => return Ok(resolved),
+            Err(ResolveOnceError::RetryableNotFound(err)) if attempt + 1 < MAX_ATTEMPTS => {
+                let _ = err;
+                std::thread::yield_now();
+            }
+            Err(ResolveOnceError::RetryableNotFound(err)) | Err(ResolveOnceError::Fatal(err)) => return Err(err),
+        }
+    }
+    unreachable!("loop always returns before exhausting MAX_ATTEMPTS")
 }
 
 /// Whether `path` sits under a Windows drive mount inside WSL (`/mnt/<drive>[/... ]`).
@@ -980,5 +1027,38 @@ mod tests {
         for literal in ["'~'", "\"~\"", "'~/.ssh/config'", "\"~/.ssh/config\"", "./~", "./~/.ssh/config"] {
             assert_eq!(expand(literal), PathBuf::from(literal), "must not expand {literal}");
         }
+    }
+
+    #[test]
+    fn resolve_path_survives_concurrent_atomic_rename() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let d = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(d.path()).unwrap();
+        let target = dir.join("shared.txt");
+        std::fs::write(&target, b"init\n").unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_writer = stop.clone();
+        let target_writer = target.clone();
+        let dir_writer = dir.clone();
+        let writer = std::thread::spawn(move || {
+            let mut seq = 0u64;
+            while !stop_writer.load(Ordering::Relaxed) {
+                seq += 1;
+                let tmp = dir_writer.join(format!(".shared.txt.tmp-{seq}"));
+                std::fs::write(&tmp, format!("round-{seq}\n")).unwrap();
+                let _ = rename_retry(&tmp, &target_writer);
+            }
+        });
+
+        for i in 0..400 {
+            let res = resolve_path(&target);
+            assert!(res.is_ok(), "resolve_path failed at iteration {i}: {:?}", res.err());
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
     }
 }

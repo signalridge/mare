@@ -1,6 +1,7 @@
 -- jobs.tools: the job_output / job_list / job_kill tools; part of the `jobs` plugin (plugins/jobs.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
+	local lib = require("mare_lib")
 	local owner_of, status_text = D.format.owner_of, D.format.status_text
 	local service = D.registry.service
 	local with_reader = D.registry.with_reader
@@ -66,14 +67,19 @@ return function(D)
 			return ("JobOutput(%s%s)"):format(a.job_id or "?", extra or (a.wait and ", wait" or ""))
 		end,
 		execute = function(a, t)
+			if a.tail ~= nil then
+				local verr = lib.validate_positive_int("job_output", "tail", a.tail)
+				if verr then
+					return verr
+				end
+			end
 			local j, err = lookup(a.job_id, t)
 			if not j then
 				return err
 			end
 			local max = resolve_read_max(a)
-			local req_tail = tonumber(a.tail)
-			if req_tail then
-				local n = math.max(1, math.floor(req_tail))
+			if a.tail ~= nil then
+				local n = a.tail
 				local text = tail_lines(j, n, max)
 				return {
 					content = (text ~= "" and (text .. "\n") or "")
@@ -166,7 +172,7 @@ return function(D)
 					return {
 						content = ("Failed waiting on job %s: %s"):format(
 							j.job_id,
-							tostring(wait_err_msg or "wait failed")
+							lib.clean_error(wait_err_msg or "wait failed")
 						),
 						is_error = true,
 					}
@@ -254,7 +260,7 @@ return function(D)
 					local ok, werr = service.write(service, t, j.job_id, data, { eof = want_eof })
 					if not ok then
 						return {
-							content = ("Failed to write to job %s: %s"):format(j.job_id, tostring(werr)),
+							content = ("Failed to write to job %s: %s"):format(j.job_id, lib.clean_error(werr)),
 							is_error = true,
 						}
 					end

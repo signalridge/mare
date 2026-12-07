@@ -61,19 +61,120 @@ return function(D)
 		end
 		return out
 	end
+	local RM_LONG = {
+		"force",
+		"interactive",
+		"one-file-system",
+		"no-preserve-root",
+		"preserve-root",
+		"recursive",
+		"dir",
+		"verbose",
+		"help",
+		"version",
+	}
+	local function resolve_rm_long(spelled)
+		for _, opt in ipairs(RM_LONG) do
+			if opt == spelled then
+				return opt
+			end
+		end
+		if spelled == "" then
+			return nil
+		end
+		local hit
+		for _, opt in ipairs(RM_LONG) do
+			if string.sub(opt, 1, #spelled) == spelled then
+				if hit then
+					return nil
+				end
+				hit = opt
+			end
+		end
+		return hit
+	end
+	local function parse_rm_args(list)
+		local flags = {}
+		local pos = {}
+		local seen_dd = false
+		for i = 2, #list do
+			local tok = list[i]
+			if not seen_dd and tok == "--" then
+				seen_dd = true
+			elseif not seen_dd and string.sub(tok, 1, 2) == "--" then
+				local spelled = string.match(string.sub(tok, 3), "^([^=]*)")
+				local resolved = resolve_rm_long(spelled) or spelled
+				if resolved == "force" then
+					flags.f = true
+				elseif resolved == "recursive" then
+					flags.r = true
+				else
+					flags["--" .. resolved] = true
+				end
+			elseif not seen_dd and string.sub(tok, 1, 1) == "-" and #tok > 1 then
+				for j = 2, #tok do
+					local ch = string.sub(tok, j, j)
+					if ch == "r" or ch == "R" then
+						flags.r = true
+					elseif ch == "f" then
+						flags.f = true
+					else
+						flags[ch] = true
+					end
+				end
+			else
+				pos[#pos + 1] = tok
+			end
+		end
+		return flags, pos
+	end
+	local function rm_canonical_match(rule_argv, cmd_argv)
+		local r_flags, r_pos = parse_rm_args(rule_argv)
+		if not next(r_flags) then
+			return false
+		end
+		local c_flags, c_pos = parse_rm_args(cmd_argv)
+		for k, v in pairs(r_flags) do
+			if v and not c_flags[k] then
+				return false
+			end
+		end
+		if #c_pos < #r_pos then
+			return false
+		end
+		for i, w in ipairs(r_pos) do
+			if c_pos[i] ~= w then
+				return false
+			end
+		end
+		return true
+	end
 	local function argv_match(rule, argv, unwrapped, cwd, shell)
 		if type(rule.argv) ~= "table" or #rule.argv == 0 then
 			return false
 		end
 		local strip_dir = rule.decision ~= "allow"
 		argv = norm_argv(strip_dir and unwrapped or argv, strip_dir, shell)
-		if #argv < #rule.argv then
-			return false
-		end
-		for i, w in ipairs(rule.argv) do
-			if argv[i] ~= (i == 1 and exe_norm(w, strip_dir, shell) or w) then
-				return false
+		local matched = #argv >= #rule.argv
+		if matched then
+			for i, w in ipairs(rule.argv) do
+				if argv[i] ~= (i == 1 and exe_norm(w, strip_dir, shell) or w) then
+					matched = false
+					break
+				end
 			end
+		end
+		if
+			not matched
+			and strip_dir
+			and #rule.argv >= 2
+			and exe_norm(rule.argv[1], true, shell) == "rm"
+			and argv[1] == "rm"
+		then
+			matched = rm_canonical_match(rule.argv, argv)
+		end
+		if not matched then
+			return false
 		end
 		for _, d in ipairs(rule.deny_args or {}) do
 			for j = #rule.argv + 1, #argv do

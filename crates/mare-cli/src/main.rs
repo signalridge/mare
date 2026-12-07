@@ -756,8 +756,8 @@ fn trust_source(s: mare_config::trust::Source) -> &'static str {
 }
 
 /// Headless and RPC never ask: `trust/resolve` plugins and the configured
-/// default may still decide; when nothing does, the project resources stay unloaded and stderr
-/// says why.
+/// default may still decide; when nothing does, project resources stay unloaded, permissions fall
+/// back to `untrusted_preset` (`read-only` by default), and stderr says why.
 pub(crate) async fn settle_headless_trust(host: &std::sync::Arc<Host>) -> anyhow::Result<()> {
     if host.settle_trust().await? {
         let rr = mare_shared::project::resource_root(&host.cwd);
@@ -771,6 +771,23 @@ pub(crate) async fn settle_headless_trust(host: &std::sync::Arc<Host>) -> anyhow
             "mare: this folder has project resources (.mare/…, .agents/skills){at} that were not loaded: \
              it isn't trusted yet — pass --trust, or open mare here once and answer the trust question"
         );
+    }
+    if !host.is_project_trusted()
+        && let Some(svc) = host.service_table("permissions")
+        && let Ok(get_fn) = svc.get::<mlua::Function>("get")
+        && let Ok(state) = get_fn.call_async::<mlua::Table>((&svc,)).await
+        && let Ok(Some(live)) = state.get::<Option<String>>("preset")
+    {
+        let cfg = host.config();
+        let configured =
+            cfg.pointer("/plugins/permissions/preset").and_then(serde_json::Value::as_str).unwrap_or("auto");
+        if live != "off" && live != configured {
+            let level = state.get::<Option<String>>("level").ok().flatten().unwrap_or_else(|| live.clone());
+            eprintln!(
+                "mare: this folder isn't trusted yet — permissions fell back from {configured} to {live} \
+                 ({level} sandbox); pass --trust to trust it, or --permission {configured} / --yolo to override"
+            );
+        }
     }
     Ok(())
 }

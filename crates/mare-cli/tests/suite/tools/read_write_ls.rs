@@ -537,3 +537,57 @@ async fn with_file_lock_serializes_case_insensitive_aliases_without_collapsing_c
     })
     .await;
 }
+
+#[tokio::test]
+async fn write_and_edit_onto_directory_report_directory_error_instead_of_concurrent_creation() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.cwd.join("target-dir")).unwrap();
+        let h = host(&env).await;
+        let w = call(&h, "write", json!({ "path": "target-dir", "content": "hello" })).await;
+        let wt = text(&w);
+        assert_eq!(w["is_error"], true, "{w}");
+        assert!(wt.contains("target is a directory"), "expected directory error on write: {wt}");
+        assert!(!wt.contains("created by someone else"), "misleading concurrent creation error on dir write: {wt}");
+
+        let e = call(&h, "edit", json!({ "path": "target-dir", "old_string": "a", "new_string": "b" })).await;
+        let et = text(&e);
+        assert_eq!(e["is_error"], true, "{e}");
+        assert!(et.contains("target is a directory"), "expected directory error on edit: {et}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ls_rejects_non_positive_limit_and_read_reports_past_eof_offset() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("two.txt"), "first\nsecond\n").unwrap();
+        std::fs::write(env.cwd.join("empty.txt"), "").unwrap();
+        let h = host(&env).await;
+
+        for bad in [0, -1] {
+            let r = call(&h, "ls", json!({ "limit": bad })).await;
+            let t = text(&r);
+            assert_eq!(r["is_error"], true, "ls limit={bad} must error: {r}");
+            assert!(t.contains("positive integer"), "{t}");
+        }
+
+        let eof = call(&h, "read", json!({ "path": "two.txt", "offset": 50 })).await;
+        let et = text(&eof);
+        assert!(eof["is_error"] != true, "past-EOF read must not crash: {eof}");
+        assert!(et.contains("past end of file") && et.contains("2 lines"), "expected EOF notice: {et}");
+
+        let empty_ok = call(&h, "read", json!({ "path": "empty.txt" })).await;
+        assert!(empty_ok["is_error"] != true, "{empty_ok}");
+        assert_eq!(text(&empty_ok), "");
+
+        let empty_eof = call(&h, "read", json!({ "path": "empty.txt", "offset": 2 })).await;
+        assert!(empty_eof["is_error"] != true, "{empty_eof}");
+        assert!(text(&empty_eof).contains("past end of file"), "{empty_eof}");
+
+        h.shutdown().await;
+    })
+    .await;
+}

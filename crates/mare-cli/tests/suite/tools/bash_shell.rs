@@ -2363,3 +2363,20 @@ async fn bash_unfinished_spill_reports_open_spill_instead_of_projection_failure(
     })
     .await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_details_output_is_bounded_even_when_fitting_read_buffer() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        // 200 KB fits within default 1 MB `bash_read_bytes` (so buffer `dropped == 0`), yet
+        // `details.output` must still be capped near `max_bytes` (~50 KB) instead of 200 KB (#833).
+        let r = call(&h, "bash", json!({ "command": "head -c 200000 /dev/zero | tr '\\0' 'x'" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let out = r["details"]["output"].as_str().unwrap_or("");
+        assert!(out.len() < 60_000, "expected bash details.output to be bounded below 60KB, got {} bytes", out.len());
+        h.shutdown().await;
+    })
+    .await;
+}

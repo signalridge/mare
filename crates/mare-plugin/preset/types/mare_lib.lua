@@ -641,6 +641,13 @@ function M.error_message(err) end
 ---@return string
 function M.clean_error(err) end
 
+--- Validate an optional positive integer tool argument (`>= 1`); returns an error result or nil.
+---@param tool string
+---@param field string
+---@param val any
+---@return {content: string, is_error: true}|nil
+function M.validate_positive_int(tool, field, val) end
+
 --- Read every custom record of `kind` via paginated `session:list_records` (default branch = "all").
 ---@param session mare.SessionService|table|nil
 ---@param kind string

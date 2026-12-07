@@ -81,7 +81,7 @@ return function(D)
 		if not result.is_error and definition._output_validator then
 			local ok, error = pcall(definition._output_validator.validate, definition._output_validator, result.value)
 			if not ok then
-				return { content = "Invalid tool program value: " .. tostring(error), is_error = true }
+				return { content = "Invalid tool program value: " .. lib.clean_error(error), is_error = true }
 			end
 		end
 		return result
@@ -135,11 +135,12 @@ return function(D)
 			if ok then
 				display.content = content
 			else
-				display.content = "Tool output presentation failed: " .. tostring(content)
+				local cleaned = lib.clean_error(content)
+				display.content = "Tool output presentation failed: " .. cleaned
 				display.is_error = true
 				display.error_code = result_codes.PRESENTATION_FAILED
 				display.details = display.details or {}
-				display.details.presentation_error = tostring(content)
+				display.details.presentation_error = cleaned
 			end
 		end
 		display.value = nil -- canonical data is not a model/log payload
@@ -241,7 +242,7 @@ return function(D)
 			if not desc then
 				return false,
 					{
-						content = "Tool call blocked: " .. tostring(rerr or "invalid or expired route snapshot"),
+						content = "Tool call blocked: " .. lib.clean_error(rerr or "invalid or expired route snapshot"),
 						is_error = true,
 						refused = true,
 					}
@@ -278,7 +279,7 @@ return function(D)
 		return false,
 			{
 				content = "Not run: the session can't be saved ("
-					.. tostring(err)
+					.. lib.clean_error(err)
 					.. "); no tool runs until session writes work again.",
 				is_error = true,
 				error_code = "persist_failed",

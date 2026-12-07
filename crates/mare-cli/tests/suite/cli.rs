@@ -770,7 +770,7 @@ fn headless_warns_about_a_failed_optional_plugin_and_runs() {
     .unwrap();
     // a definition error too: one line each, nothing raw (no loader text, no traceback)
     std::fs::write(home.path().join("config/plugins/no_return.lua"), "local x = 1\n").unwrap();
-    let (code, out, err) = headless(home.path(), &["hi"], None);
+    let (code, out, err) = headless(home.path(), &["--trust", "hi"], None);
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(out.trim_end(), "echo: hi");
     assert_eq!(err.matches("mare: warning: plugin `broken_optional` setup failed").count(), 1, "{err}");
@@ -3180,5 +3180,40 @@ fn herdr_status_hooks_and_saved_state_keys_do_not_warn_unknown_option_cli() {
     }
     for key in ["status_hooks", "permissions_intro_shown", "full_access_confirmed", "workflow_enabled"] {
         assert!(!logs.contains(&format!("unknown option `{key}`")), "unexpected unknown option log for {key}:\n{logs}");
+    }
+}
+
+#[test]
+fn headless_untrusted_workspace_reports_permission_fallback_on_stderr() {
+    let home = tempfile::tempdir().unwrap();
+    let clean_dir = tempfile::tempdir().unwrap();
+
+    let run = |extra: &[&str]| {
+        let mut args = vec!["-p", "--model", "faux/echo", "--no-session"];
+        args.extend_from_slice(extra);
+        args.push("say hi");
+        mare_cmd()
+            .args(&args)
+            .env("MARE_HOME", home.path())
+            .current_dir(clean_dir.path())
+            .stdin(Stdio::null())
+            .run_output()
+    };
+
+    // 1. Clean untrusted dir without --trust / --permission / --yolo emits clear stderr notice (#886).
+    let untrusted = run(&[]);
+    assert!(untrusted.status.success(), "stderr={}", String::from_utf8_lossy(&untrusted.stderr));
+    let err_untrusted = String::from_utf8_lossy(&untrusted.stderr);
+    assert!(
+        err_untrusted.contains("isn't trusted yet") && err_untrusted.contains("read-only"),
+        "expected untrusted permission fallback note on stderr, got: {err_untrusted:?}"
+    );
+
+    // 2. Explicit `--trust` or explicit `--permission auto` / `--yolo` stays clean (no fallback warning).
+    for ok_args in [&["--trust"][..], &["--permission", "auto"][..], &["--yolo"][..]] {
+        let out = run(ok_args);
+        assert!(out.status.success(), "{ok_args:?} stderr={}", String::from_utf8_lossy(&out.stderr));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("fell back from"), "{ok_args:?} must not emit fallback note on stderr: {err:?}");
     }
 }

@@ -375,6 +375,40 @@ fn open_parent_dir_from_root_opts(
     Ok((cur, final_parent, name))
 }
 
+/// Open `name` relative to `dir_fd` with `O_NOFOLLOW | O_CLOEXEC`, retrying boundedly on `EINTR`
+/// and macOS XNU/APFS concurrent `openat(O_CREAT)` spurious `ENOENT` (FB25197270).
+#[cfg(unix)]
+pub(crate) fn openat_nofollow(
+    dir_fd: i32,
+    name: &Path,
+    flags: i32,
+    mode: u32,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::ffi::CString;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let c = CString::new(name.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    let full_flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let creat_no_excl = (full_flags & libc::O_CREAT) != 0 && (full_flags & libc::O_EXCL) == 0;
+    const MAX_OPENAT_ATTEMPTS: usize = 8;
+    for attempt in 0..MAX_OPENAT_ATTEMPTS {
+        let fd = unsafe { libc::openat(dir_fd, c.as_ptr(), full_flags, mode as libc::c_uint) };
+        if fd >= 0 {
+            return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
+        }
+        let err = std::io::Error::last_os_error();
+        let retryable = err.kind() == std::io::ErrorKind::Interrupted
+            || (cfg!(target_os = "macos") && creat_no_excl && err.kind() == std::io::ErrorKind::NotFound);
+        if retryable && attempt + 1 < MAX_OPENAT_ATTEMPTS {
+            std::thread::yield_now();
+            continue;
+        }
+        return Err(err);
+    }
+    unreachable!("loop always returns before exhausting MAX_OPENAT_ATTEMPTS")
+}
+
 #[cfg(unix)]
 fn write_dir_fd_nofollow(
     dir: std::os::fd::BorrowedFd<'_>,
@@ -387,14 +421,9 @@ fn write_dir_fd_nofollow(
 ) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::io::Write;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     let cs = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
-    let openat_nofollow = |dir_fd: i32, name: &Path, flags: i32, mode: u32| -> std::io::Result<OwnedFd> {
-        let c = cs(name)?;
-        let fd = unsafe { libc::openat(dir_fd, c.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode) };
-        if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd) }) }
-    };
 
     let dir_fd = dir.as_raw_fd();
     let perm = mode.unwrap_or(0o666);
@@ -487,14 +516,9 @@ fn write_anchored_nofollow(
     mode: Option<u32>,
 ) -> std::io::Result<()> {
     use std::ffi::CString;
-    use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     let cs = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
-    let openat_nofollow = |dir_fd: i32, name: &Path, flags: i32, mode: u32| -> std::io::Result<OwnedFd> {
-        let c = cs(name)?;
-        let fd = unsafe { libc::openat(dir_fd, c.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode) };
-        if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd) }) }
-    };
 
     let name = rel
         .file_name()

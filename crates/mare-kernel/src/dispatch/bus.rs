@@ -84,6 +84,10 @@ impl Kernel {
 
     /// `booted.bus[method]`, once the tree is booted (an emit never boots it).
     pub(crate) fn bus(&self, method: &str) -> Option<Function> {
+        let override_bus = self.st().bus.clone();
+        if let Some(bus) = override_bus {
+            return bus.get(method).ok();
+        }
         let booted: Table = self.lua().named_registry_value(BOOTED).ok()?;
         booted.get::<Table>("bus").ok()?.get(method).ok()
     }

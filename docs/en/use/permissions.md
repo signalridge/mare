@@ -85,7 +85,20 @@ Set it with `mare.plugin("approvals", { policy = "never" })` (RPC `options.set {
 
 ### Dangerous commands
 
-Some commands ask in every preset, including `full-access`: `rm -f` / `--force` and `find -delete` (found anywhere in the script, through wrappers), and on Windows `Remove-Item -Force`, `del /f` and `rd /s /q`.
+Some commands ask in every preset, including `full-access`: `rm -f` / `--force` (including GNU unambiguous prefixes such as `--rec --forc`) and `find -delete` found statically anywhere in the script or through supported execution wrappers (`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `builtin`, `exec`, `eval`, `xargs`, `sudo`, `doas`, `env` including `env -S`, `su`, `chroot`, `setsid`, `ionice`, `watch`, `flock`, `busybox`, `chronic`, and `sh` / `bash -c`), as well as cross-platform / Windows `pwsh` / `powershell` `Remove-Item -Force` (including nested `-Command` / `-c` and Unicode dash parameter prefixes), `del /f`, and `rd /s /q`.
+
+Static dangerous-command and argv matching intentionally covers only literal commands and those standard wrappers. It does **not** track:
+- development runners (`npx`, `uv run`, `poetry run`, `mise exec`, `direnv exec`, etc.);
+- interpreters, editors, and debuggers (`gdb -ex` / `gdb` `shell` / `!`, `vim -c`, `awk system()`, `expect`, etc.) or niche process supervisors (`s6`, `daemontools`);
+- shells reading from standard input (`newgrp`, pipelines into a bare shell such as `... | sh`, unquoted heredocs fed to a shell) or runtime expansions and alias indirection (`x=rm; $x -f`, `$(...) -f`, `git -c alias.*`).
+
+Unanalyzable commands still cannot match `allow` rules, and Bash/command pattern rules are static guardrails rather than a security boundary — the OS sandbox is the enforcement boundary where untrusted scripts may execute.
+
+### Credential path reminders
+
+By default (`plugins.permissions.sensitive`), mare asks before tool calls whose arguments reference literal credential paths such as `.env` and `.env.*` (`.env.example`, `.env.sample`, and `.env.template` are excluded, and `.envrc` is not matched), SSH private keys, `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, or cloud and CLI credential directories. Configure `sensitive.enabled`, `sensitive.disable`, and `sensitive.patterns` to adjust this behaviour.
+
+Credential path reminders are best-effort static/literal heuristics on tool arguments: dynamic path construction, variable expansion, wildcard globs (such as `.e*`), directory search tools (such as `grep -r`), or indirect reads inside opaque scripts may not trigger a reminder. When hard isolation is needed, configure `deny_read` (with `accept_partial = { "fs_deny_read" }`, or `mare sandbox setup` on Windows) so the OS sandbox itself denies reads.
 
 In `auto` only (`full-access` unchanged), mare also asks before destructive `git` commands (`destructive_git`) that irreversibly discard uncommitted work or force-push remote history: `git reset --hard`, `git clean` with `-f` / `--force` (non-dry-run), `git checkout -- <paths>` (or `git checkout -f` / worktree path checkouts), `git restore` when it modifies the working tree (not `--staged` alone), and `git push --force` / `--force-with-lease` / `-f` (non-dry-run). Non-destructive forms such as `git reset --soft`, `git clean -n`, `git checkout <branch>`, `git restore --staged <paths>`, and `git push` do not prompt.
 
@@ -125,7 +138,7 @@ mare --trust          # trust it for this run only; saves nothing
 mare --no-trust       # distrust it for this run, whatever was saved
 ```
 
-The first time you open mare in a directory with such resources (or inside a git repository), the interactive TUI shows a trust overlay listing discovered resources by group (project config with a full-API warning for `.mare/init.lua`, plugins, skills, prompt templates, system prompt files, and sanitized MCP server names with executable basename or URL host only; press `e` to expand or collapse groups with more than six items). The overlay offers four choices: **Trust and load** (saved to `trust.json`), **Trust this session only** (loads project resources for the current session without saving), **Don't trust** (saved), and **Not now** (`Esc`, ask again next time). Headless and RPC runs never ask: untrusted resources stay unloaded and mare prints a note to stderr unless you pass `--trust` (trust for this run without saving) or saved trust already exists. The `trust_default` option (`ask`, `trust` or `distrust`) sets the default for directories with no saved decision.
+The first time you open mare in a directory with such resources (or inside a git repository), the interactive TUI shows a trust overlay listing discovered resources by group (project config with a full-API warning for `.mare/init.lua`, plugins, skills, prompt templates, system prompt files, and sanitized MCP server names with executable basename or URL host only; press `e` to expand or collapse groups with more than six items). The overlay offers four choices: **Trust and load** (saved to `trust.json`), **Trust this session only** (loads project resources for the current session without saving), **Don't trust** (saved), and **Not now** (`Esc`, ask again next time). Headless and RPC runs never ask: untrusted resources stay unloaded, permissions fall back to `untrusted_preset` (`read-only` by default) unless overridden with `--permission` or `--yolo`, and mare prints a note to stderr unless you pass `--trust` (trust for this run without saving) or saved trust already exists. The `trust_default` option (`ask`, `trust` or `distrust`) sets the default for directories with no saved decision.
 
 Trust only covers loading project files. MCP servers from the project have their own approval; see [MCP](mcp.md).
 

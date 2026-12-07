@@ -267,6 +267,11 @@ async fn mcp_client_exposes_public_schema_error_and_is_current() {
         let cfg = servers(json!({ "fake": with(entry, json!({ "tier": "direct", "required": true })) }));
         let h = env.host().builtins(&["mcp"]).config(cfg).no_session().build().await;
         expose(&h);
+        wait_until(15, "mcp__fake__echo to register", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__fake__echo') ~= nil").await }
+        })
+        .await;
         global(
             &h,
             "SPEC",

@@ -85,7 +85,24 @@ mare --approval-policy never    # reject every request without prompting
 
 ### 危险命令
 
-有些命令在所有预设下都会询问，包括 `full-access`：`rm -f` / `--force` 和 `find -delete`（在脚本的任何位置，包括经过包装器的情况），以及在 Windows 上的 `Remove-Item -Force`、`del /f` 和 `rd /s /q`。在无界面运行中没有人可以回答，所以它们会被拒绝。只有允许这条确切命令的规则才能让它不经询问而通过。
+有些命令在所有预设下都会询问，包括 `full-access`：静态扫描脚本任意位置或经过受支持执行包装器（`timeout`、`time`、`nice`、`nohup`、`stdbuf`、`command`、`builtin`、`exec`、`eval`、`xargs`、`sudo`、`doas`、`env` 含 `env -S`、`su`、`chroot`、`setsid`、`ionice`、`watch`、`flock`、`busybox`、`chronic`，以及 `sh` / `bash -c`）识别到的 `rm -f` / `--force`（包括 GNU 唯一前缀缩写，如 `--rec --forc`）和 `find -delete`，以及跨平台 / Windows 上的 `pwsh` / `powershell` `Remove-Item -Force`（包括嵌套 `-Command` / `-c` 与 Unicode 短横线参数前缀）、`del /f` 和 `rd /s /q`。
+
+静态危险命令与参数匹配只覆盖字面量命令及上述常见包装器，**不跟踪**以下类别：
+- 开发执行器（`npx`、`uv run`、`poetry run`、`mise exec`、`direnv exec` 等）；
+- 解释器、编辑器与调试器（`gdb -ex` / `gdb` `shell` / `!`、`vim -c`、`awk system()`、`expect` 等）及小众进程监管工具（`s6`、`daemontools`）；
+- 读取标准输入的 shell（`newgrp`、管道传入裸 shell `... | sh`、喂给 shell 的未加引号 heredoc）以及运行时展开或别名间接调用（`x=rm; $x -f`、`$(...) -f`、`git -c alias.*`）。
+
+无法静态分析的命令仍不能匹配 `allow` 规则；Bash / 命令匹配规则只是静态防线而非安全边界，操作系统沙箱才是运行不受信任脚本时的强制执行边界。
+
+### 凭据路径提醒
+
+默认情况下（`plugins.permissions.sensitive`），当工具调用的参数引用字面量凭据路径（例如 `.env` 和 `.env.*`——其中已排除 `.env.example`、`.env.sample` 和 `.env.template`，且不匹配 `.envrc`——以及 SSH 私钥、`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc` 或云平台与 CLI 凭据目录）时，mare 会提前询问。可通过 `sensitive.enabled`、`sensitive.disable` 和 `sensitive.patterns` 调整此行为。
+
+凭据路径提醒只是基于工具参数的尽力而为的静态/字面量启发式检查：动态路径拼接、变量展开、通配符 glob（例如 `.e*`）、目录搜索工具（例如 `grep -r`）或不透明脚本中的间接读取可能不会触发提醒。需要硬隔离时，请配置 `deny_read`（配合 `accept_partial = { "fs_deny_read" }`，或在 Windows 上运行 `mare sandbox setup`），让操作系统沙箱直接拒绝读取。
+
+仅在 `auto` 模式下（`full-access` 保持不变），mare 还会对不可逆丢弃未提交改动或强推远程历史的破坏性 `git` 命令（`destructive_git`）提前询问：`git reset --hard`、带 `-f` / `--force` 的非空跑 `git clean`、`git checkout -- <paths>`（或 `git checkout -f` / 工作区路径检出）、会修改工作树的 `git restore`（仅 `--staged` 除外），以及非空跑的 `git push --force` / `--force-with-lease` / `-f`。非破坏性形式（如 `git reset --soft`、`git clean -n`、`git checkout <branch>`、`git restore --staged <paths>` 与 `git push`）不会提示。
+
+在无界面运行中没有人可以回答，所以原本会询问的危险命令会被拒绝。只有允许这条确切命令的规则（或通过 `dangerous.disable` 关闭内置规则）才能让它不经询问而通过。
 
 ```lua
 mare.plugin("permissions", {
@@ -121,7 +138,7 @@ mare --trust          # trust it for this run only; saves nothing
 mare --no-trust       # distrust it for this run, whatever was saved
 ```
 
-你第一次在含有此类资源（或位于 git 仓库内）的目录中打开 mare 时，交互式 TUI 会弹出信任浮层，按分组展示发现的项目资源（包含 `.mare/init.lua` 的完整 API 风险提示、插件、技能、提示词模板、系统提示词文件，以及仅保留可执行文件名或 URL 主机名的脱敏 MCP 服务器列表；任一分组超过 6 项时可按 `e` 展开或折叠）。浮层提供四个选项：**Trust and load**（写入 `trust.json` 永久记住）、**Trust this session only**（仅在本次会话加载项目资源，不写入磁盘）、**Don't trust**（记住拒绝）和 **Not now**（`Esc`，下次再询问）。无界面和 RPC 运行从不询问：未受信任的资源保持未加载，mare 会向标准错误打印一条说明，除非你传入 `--trust`（仅本次运行信任，不保存）或此前已保存信任。`trust_default` 选项（`ask`、`trust` 或 `distrust`）为没有保存决定的目录设定默认行为。
+你第一次在含有此类资源（或位于 git 仓库内）的目录中打开 mare 时，交互式 TUI 会弹出信任浮层，按分组展示发现的项目资源（包含 `.mare/init.lua` 的完整 API 风险提示、插件、技能、提示词模板、系统提示词文件，以及仅保留可执行文件名或 URL 主机名的脱敏 MCP 服务器列表；任一分组超过 6 项时可按 `e` 展开或折叠）。浮层提供四个选项：**Trust and load**（写入 `trust.json` 永久记住）、**Trust this session only**（仅在本次会话加载项目资源，不写入磁盘）、**Don't trust**（记住拒绝）和 **Not now**（`Esc`，下次再询问）。无界面和 RPC 运行从不询问：未受信任的资源保持未加载，除非通过 `--permission` 或 `--yolo` 显式覆盖，否则权限回退到 `untrusted_preset`（默认为 `read-only`）；同时除非你传入 `--trust`（仅本次运行信任，不保存）或此前已保存信任，mare 会向标准错误打印一条说明。`trust_default` 选项（`ask`、`trust` 或 `distrust`）为没有保存决定的目录设定默认行为。
 
 信任只涵盖加载项目文件。项目的 MCP 服务器有自己的审批；见 [MCP](mcp.md)。
 

@@ -21,7 +21,7 @@ macro_rules! register_spec_dirs {
     };
 }
 
-register_spec_dirs!(lib, test_harness, text, tools, web_fetch_http);
+register_spec_dirs!(lib, permissions, test_harness, text, tools, web_fetch_http);
 
 /// The kernel's own Lua specs (crates/mare-kernel/lua-specs/cordis_host): the cordis host,
 /// boot.lua and the host plugins, with the kernel libraries enabled. They test kernel internals,

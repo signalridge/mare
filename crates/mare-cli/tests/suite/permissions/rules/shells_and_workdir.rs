@@ -758,3 +758,57 @@ mare.plugin("permissions", { preset = "full-access", rules = { { argv = { "git",
     })
     .await
 }
+
+#[tokio::test]
+async fn expanded_wrappers_gnu_abbreviations_and_powershell_unicode_dashes_enforce_rules() {
+    local(async {
+        let env = TestEnv::new().await;
+        let rules = json!([
+            { "argv": ["rm", "-rf"], "decision": "forbidden" },
+            { "argv": ["rm"], "decision": "allow", "scope": "all" }
+        ]);
+        let h =
+            host(&env, true, json!({ "preset": "full-access", "rules": rules }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let verdicts: Vec<String> = eval(
+            &h,
+            r#"
+            local out = {}
+            for _, cmd in ipairs({
+                "setsid rm -rf victim",
+                "flock -nx /tmp/lk rm -rf victim",
+                "flock -c 'rm -rf victim' /tmp/lk",
+                "ionice -tc3 rm -rf victim",
+                "watch -n 1 'rm -rf victim'",
+                "su -c 'rm -rf victim' root",
+                "sudo -iu root rm -rf victim",
+                "chroot / rm -rf victim",
+                "builtin command rm -rf victim",
+                "rm --rec --forc victim",
+                "env -S 'rm\\_-rf\\_victim'",
+            }) do
+                out[#out + 1] = cmd .. " => " .. tostring(VOTE(BASH(cmd, "all", "x")).decision)
+            end
+            for i, cmd in ipairs({
+                "pwsh –NoProfile —Command 'Remove-Item –Force victim'",
+                'powershell ―c "powershell –c \'Remove-Item —Recurse —Force victim\'"',
+            }) do
+                local ps_call = {
+                    id = "ps-" .. i,
+                    name = "powershell",
+                    arguments = { command = cmd, sandbox_permissions = "all", justification = "x" },
+                }
+                local ps_info = { command_tool = true, command = { shell = "powershell", arg = "command" } }
+                out[#out + 1] = cmd .. " => " .. tostring(VOTE(ps_call, ps_info).decision)
+            end
+            return out
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+        for v in &verdicts {
+            assert!(v.ends_with("=> deny") || v.ends_with("=> ask"), "expected deny/ask enforcement, got: {v}");
+        }
+    })
+    .await
+}

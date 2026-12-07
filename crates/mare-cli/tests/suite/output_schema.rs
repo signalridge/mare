@@ -142,6 +142,10 @@ fn cli_output_schema_enforces_validation_in_print_and_json_modes() {
     assert_eq!(code, Some(1), "stderr={err}");
     assert_eq!(out, "", "invalid output must not be printed as -p stdout: {out}");
     assert!(err.contains("output schema validation failed"), "{err}");
+    assert!(
+        !err.contains("stack traceback") && !err.contains("loop_preflight.lua"),
+        "output schema validation stderr must not leak Lua traceback: {err}"
+    );
 
     let (code, out, err) = run_cli(
         h,
@@ -158,9 +162,11 @@ fn cli_output_schema_enforces_validation_in_print_and_json_modes() {
     assert_eq!(settled["data"]["reason"], "error", "{settled}");
     assert!(settled["data"]["structured"].is_null(), "{settled}");
     assert!(settled["data"]["error"]["code"].is_string(), "{settled}");
+    let settled_msg = settled["data"]["error"]["message"].as_str().unwrap();
+    assert!(settled_msg.contains("output schema validation failed"), "{settled}");
     assert!(
-        settled["data"]["error"]["message"].as_str().unwrap().contains("output schema validation failed"),
-        "{settled}"
+        !settled_msg.contains("stack traceback") && !settled_msg.contains(".lua:"),
+        "output schema validation JSON error must not leak Lua traceback: {settled}"
     );
 
     // 3. Valid JSON that violates schema constraints fails validation too.
@@ -175,7 +181,12 @@ fn cli_output_schema_enforces_validation_in_print_and_json_modes() {
     let settled: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
     assert_eq!(settled["data"]["exit_code"], 1, "{settled}");
     assert!(settled["data"]["error"]["code"].is_string(), "{settled}");
-    assert!(settled["data"]["error"]["message"].as_str().unwrap().contains("minimum"), "{settled}");
+    let mismatch_msg = settled["data"]["error"]["message"].as_str().unwrap();
+    assert!(mismatch_msg.contains("minimum"), "{settled}");
+    assert!(
+        !mismatch_msg.contains("stack traceback") && !mismatch_msg.contains(".lua:"),
+        "schema mismatch JSON error must not leak Lua traceback: {settled}"
+    );
 }
 
 #[tokio::test]

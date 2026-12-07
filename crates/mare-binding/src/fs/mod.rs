@@ -29,10 +29,10 @@ pub use read::{read_capped, read_file_capped};
 pub use watch::{MAX_WATCHES_PER_CONN, active_watch_count, check_policy};
 #[cfg(target_os = "linux")]
 pub(crate) use write::open_beneath_fd;
-#[cfg(unix)]
-pub(crate) use write::open_parent_dir_from_root;
 pub use write::{Beneath, WriteOptions, write_file};
 pub(crate) use write::{DirectorySyncPlan, capture_directory_sync_plan};
+#[cfg(unix)]
+pub(crate) use write::{open_parent_dir_from_root, openat_nofollow};
 
 pub fn resolve_path(cwd: &Path, p: &str) -> PathBuf {
     resolve(cwd, p)

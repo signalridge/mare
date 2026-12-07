@@ -85,7 +85,24 @@ mare --approval-policy never    # reject every request without prompting
 
 ### 危険なコマンド
 
-一部のコマンドは `full-access` を含むすべてのプリセットで確認されます。`rm -f` / `--force` と `find -delete` (スクリプトのどこにあっても、ラッパー経由でも検出)、Windows では `Remove-Item -Force`、`del /f`、`rd /s /q` です。ヘッドレス実行では誰も答えられないため、これらは拒否されます。確認なしで通せるのは、そのコマンドそのものを許可するルールがある場合だけです。
+一部のコマンドは `full-access` を含むすべてのプリセットで確認されます。スクリプト内の任意の位置または対応する実行ラッパー (`timeout`、`time`、`nice`、`nohup`、`stdbuf`、`command`、`builtin`、`exec`、`eval`、`xargs`、`sudo`、`doas`、`env -S` を含む `env`、`su`、`chroot`、`setsid`、`ionice`、`watch`、`flock`、`busybox`、`chronic`、および `sh` / `bash -c`) 経由で静的に検出された `rm -f` / `--force` (`--rec --forc` のような GNU の一意な前方一致省略形を含む) と `find -delete`、およびクロスプラットフォーム / Windows の `pwsh` / `powershell` `Remove-Item -Force` (入れ子の `-Command` / `-c` や Unicode ダッシュのパラメーター接頭辞を含む)、`del /f`、`rd /s /q` です。
+
+静的な危険コマンドおよび引数マッチングの対象はリテラルコマンドと上記ラッパーに限定され、次のカテゴリは**追跡しません**：
+- 開発用ランナー (`npx`、`uv run`、`poetry run`、`mise exec`、`direnv exec` など)
+- インタープリター・エディター・デバッガー (`gdb -ex` / `gdb` の `shell` / `!`、`vim -c`、`awk system()`、`expect` など) や一部のプロセススーパーバイザー (`s6`、`daemontools`)
+- 標準入力を読むシェル (`newgrp`、`... | sh` のような素のシェルへのパイプライン、シェルに渡すクォートなしヒアドキュメント) および実行時展開・エイリアス間接呼び出し (`x=rm; $x -f`、`$(...) -f`、`git -c alias.*`)
+
+解析不能なコマンドは引き続き `allow` ルールに一致しません。Bash やコマンドのルールは静的なガードレールでありセキュリティ境界ではなく、信頼できないスクリプトが実行されうる場合の強制境界は OS サンドボックスです。
+
+### 認証情報パスの注意喚起
+
+既定では (`plugins.permissions.sensitive`)、ツール引数がリテラルの認証情報パス (`.env` および `.env.*` — `.env.example`・`.env.sample`・`.env.template` は除外され、`.envrc` は一致しません — SSH 秘密鍵、`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc`、クラウドおよび CLI の認証情報ディレクトリなど) を参照している場合に確認します。この動作は `sensitive.enabled`、`sensitive.disable`、`sensitive.patterns` で調整できます。
+
+認証情報パスの注意喚起はツール引数に対するベストエフォートの静的・リテラルヒューリスティックです。動的なパス構築、変数展開、ワイルドカードのグロブ (`.e*` など)、ディレクトリ検索ツール (`grep -r` など)、不透明なスクリプト内の間接的な読み取りは注意喚起を発火しない場合があります。厳格な隔離が必要な場合は、`deny_read` (`accept_partial = { "fs_deny_read" }` を併用、Windows では `mare sandbox setup`) を設定し、OS サンドボックス自体で読み取りを拒否してください。
+
+`auto` のみに限って (`full-access` は変更なし)、未コミットの作業を不可逆的に破棄する、またはリモート履歴を強制プッシュする破壊的な `git` コマンド (`destructive_git`) でも確認します。対象は `git reset --hard`、`-f` / `--force` 付きの非ドライラン `git clean`、`git checkout -- <paths>` (または `git checkout -f` / ワークツリーパスのチェックアウト)、作業ツリーを変更する `git restore` (`--staged` のみを除く)、非ドライランの `git push --force` / `--force-with-lease` / `-f` です。`git reset --soft`、`git clean -n`、`git checkout <branch>`、`git restore --staged <paths>`、`git push` といった非破壊的形式では確認しません。
+
+ヘッドレス実行では誰も答えられないため、確認が必要な危険コマンドは拒否されます。確認なしで通せるのは、そのコマンドそのものを許可するルールがある場合 (または `dangerous.disable` で組み込み規則を無効化した場合) だけです。
 
 ```lua
 mare.plugin("permissions", {
@@ -121,7 +138,7 @@ mare --trust          # trust it for this run only; saves nothing
 mare --no-trust       # distrust it for this run, whatever was saved
 ```
 
-そのようなリソースがあるディレクトリ (または git リポジトリ内) で初めて mare を開くと、対話 TUI が確認オーバーレイを表示します。発見されたリソースは種別ごとに表示され (`.mare/init.lua` のフル API 実行に関する警告、プラグイン、スキル、プロンプトテンプレート、システムプロンプトファイル、実行ファイル名または URL ホスト名だけにサニタイズした MCP サーバー一覧。6 件を超えるグループがあれば `e` で展開・折り畳み可能)、選択肢は 4 つあります。**Trust and load** (`trust.json` に恒久保存)、**Trust this session only** (保存せずこのセッションのみ読み込み)、**Don't trust** (拒否を保存)、**Not now** (`Esc`、次回再確認) です。ヘッドレスと RPC の実行は尋ねません。`--trust` (今回のみ信頼し保存しない) を渡すか保存済みの信頼がない限り、リソースは読み込まれないままで stderr にメモを出力します。`trust_default` オプション (`ask`、`trust`、`distrust`) は、保存済みの判断がないディレクトリに対する既定動作を設定します。
+そのようなリソースがあるディレクトリ (または git リポジトリ内) で初めて mare を開くと、対話 TUI が確認オーバーレイを表示します。発見されたリソースは種別ごとに表示され (`.mare/init.lua` のフル API 実行に関する警告、プラグイン、スキル、プロンプトテンプレート、システムプロンプトファイル、実行ファイル名または URL ホスト名だけにサニタイズした MCP サーバー一覧。6 件を超えるグループがあれば `e` で展開・折り畳み可能)、選択肢は 4 つあります。**Trust and load** (`trust.json` に恒久保存)、**Trust this session only** (保存せずこのセッションのみ読み込み)、**Don't trust** (拒否を保存)、**Not now** (`Esc`、次回再確認) です。ヘッドレスと RPC の実行は尋ねません。未信頼のリソースは読み込まれないままで、`--permission` または `--yolo` で明示的に上書きされない限り権限は `untrusted_preset`（既定は `read-only`）にフォールバックし、`--trust`（今回のみ信頼し保存しない）を渡すか保存済みの信頼がない限り stderr にメモを出力します。`trust_default` オプション（`ask`、`trust`、`distrust`）は、保存済みの判断がないディレクトリに対する既定動作を設定します。
 
 信頼が対象とするのは、プロジェクトのファイルの読み込みだけです。プロジェクトの MCP サーバーには独自の承認があります。[MCP](mcp.md) を参照してください。
 

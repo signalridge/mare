@@ -196,7 +196,7 @@ return function(D)
 			background = a.run_in_background == true,
 		})
 		if not job then
-			return { content = "Could not start the command: " .. tostring(err), is_error = true }
+			return { content = "Could not start the command: " .. require("mare_lib").clean_error(err), is_error = true }
 		end
 		if a.run_in_background then
 			local report = sandbox_report(job.handle)
@@ -300,7 +300,11 @@ return function(D)
 			local partial = partial_note(report)
 			return {
 				content = head .. (out ~= "" and ("\n" .. out) or "") .. (partial and ("\n" .. partial) or ""),
-				details = { output = out, job_id = job.job_id, sandbox = report },
+				details = {
+					output = D.bash_output.bound_output(out, { spill = spill, spill_suppressed = not spill }),
+					job_id = job.job_id,
+					sandbox = report,
+				},
 			}
 		end
 		local r = h:read({ max_bytes = cfg.bash_read_bytes })

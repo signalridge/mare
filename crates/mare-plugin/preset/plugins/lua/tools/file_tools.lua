@@ -3,6 +3,7 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
+	local lib = require("mare_lib")
 	local tools = D.registry.tools
 	local function result_codes()
 		return require("tools.result_codes")
@@ -157,11 +158,10 @@ return function(D)
 			return ("Read(%s)"):format(short(a.path))
 		end,
 		execute = function(a, t)
-			if a.offset ~= nil and (type(a.offset) ~= "number" or a.offset < 1 or math.floor(a.offset) ~= a.offset) then
-				return { content = "read: offset must be a positive integer (>= 1)", is_error = true }
-			end
-			if a.limit ~= nil and (type(a.limit) ~= "number" or a.limit < 1 or math.floor(a.limit) ~= a.limit) then
-				return { content = "read: limit must be a positive integer (>= 1)", is_error = true }
+			local verr = lib.validate_positive_int("read", "offset", a.offset)
+				or lib.validate_positive_int("read", "limit", a.limit)
+			if verr then
+				return verr
 			end
 			local path = abs(a.path)
 			local st = mare.fs.stat(path)
@@ -214,8 +214,9 @@ return function(D)
 					error_code = result_codes().BINARY_FILE,
 				}
 			end
-			local offset = a.offset or 1
-			local limit = a.limit or MAX_LINES
+			local offset = math.tointeger(a.offset) or 1
+			local limit = math.tointeger(a.limit) or MAX_LINES
+			local window_end = (limit - 1 > math.maxinteger - offset) and math.maxinteger or (offset + (limit - 1))
 			local not_text = {
 				content = ("Cannot read %s: invalid UTF-8 text. read shows UTF-8 text files only; convert it (e.g. iconv) or inspect it with a tool that knows its encoding."):format(
 					a.path
@@ -258,7 +259,7 @@ return function(D)
 				end
 				record(path, (version_of(path, data)))
 				-- only the window's lines become strings
-				sel, total = mare.text.split_lines(data, offset, offset + limit - 1)
+				sel, total = mare.text.split_lines(data, offset, window_end)
 			end
 			local MAX_LINE_BYTES = cfg.read_max_line_bytes
 			for i = 1, #sel do
@@ -273,7 +274,7 @@ return function(D)
 			local body = table.concat(sel, "\n")
 			-- head truncation by bytes too
 			local cut, info = mare.text.truncate(body, { max_lines = limit, max_bytes = MAX_BYTES, keep = "head" })
-			local last = math.min(total, offset + limit - 1)
+			local last = math.min(total, window_end)
 			if info.truncated then
 				if info.shown_lines > 0 then
 					body = string.gsub(cut, "\n%[… %d+ lines omitted …%]$", "")
@@ -290,14 +291,21 @@ return function(D)
 					last = math.min(total, offset)
 				end
 			end
-			if last < total then
+			if offset > total and (total > 0 or offset > 1) then
+				body = ("[offset %d is past end of file (%d %s)]"):format(
+					offset,
+					total,
+					total == 1 and "line" or "lines"
+				)
+				last = total
+			elseif last < total then
 				body = body
 					.. ("\n\n[lines %d-%d of %d; continue with offset=%d]"):format(offset, last, total, last + 1)
 			end
 			return {
 				content = body,
 				no_truncate = true,
-				details = { lines = math.max(0, last - offset + 1), total = total },
+				details = { lines = (last >= offset) and (last - offset + 1) or 0, total = total },
 			}
 		end,
 		render = function(a, res)
@@ -524,6 +532,10 @@ return function(D)
 				return ("List(%s)"):format(short(a.path or "."))
 			end,
 			execute = function(a)
+				local verr = lib.validate_positive_int("ls", "limit", a.limit)
+				if verr then
+					return verr
+				end
 				local dir = abs(a.path or ".")
 				local st = mare.fs.stat(dir)
 				if not st then
