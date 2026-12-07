@@ -1982,7 +1982,7 @@ mod tests {
             literal_candidates_with_cwd(src, Shell::Bash, Budget::default(), Some("/work"), Some("/home/test"))
                 .into_iter()
                 .filter(|e| e.path == path)
-                .map(|e| e.cwd)
+                .map(|e| e.cwd.map(|s| s.replace('\\', "/")))
                 .collect()
         };
 
@@ -2027,6 +2027,11 @@ mod tests {
             Some("/work"),
             Some("/home/test"),
         );
-        assert!(ps.iter().any(|e| e.path == ".env" && e.cwd.as_deref() == Some("/home/test")), "{ps:?}");
+        assert!(
+            ps.iter()
+                .any(|e| e.path == ".env"
+                    && e.cwd.as_deref().map(|s| s.replace('\\', "/")).as_deref() == Some("/home/test")),
+            "{ps:?}"
+        );
     }
 }
