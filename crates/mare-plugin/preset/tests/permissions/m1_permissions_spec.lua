@@ -572,6 +572,13 @@ describe("permissions M1 regressions", function()
 				"ionice -c 3 true",
 				"watch -n 1 true",
 				"flock /tmp/lk true",
+				"strace true",
+				"ltrace true",
+				"taskset 1 true",
+				"unshare true",
+				"nsenter true",
+				"rlwrap true",
+				"expect -c true",
 			}) do
 				local amend = probe_amendment(cmd)
 				expect.eq(amend, nil, "expected nil amendment (NEVER_RULE) for: " .. cmd)

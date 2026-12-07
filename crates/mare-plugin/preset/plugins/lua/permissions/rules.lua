@@ -817,6 +817,13 @@ return function(D)
 		"npx",
 		"uvx",
 		"pipx",
+		"strace",
+		"ltrace",
+		"taskset",
+		"unshare",
+		"nsenter",
+		"rlwrap",
+		"expect",
 	}) do
 		NEVER_RULE[w] = true
 	end
