@@ -132,7 +132,7 @@ pub fn host_token_file() -> PathBuf {
     state_dir().join("host").join("token")
 }
 
-/// Running host webserver listener metadata directory (`0700` `<state>/web/`, outside `<state>/host/`).
+/// Running host webserver listener metadata directory (`0700` `<state>/web/`, host-protected).
 pub fn web_listeners_dir() -> PathBuf {
     state_dir().join("web")
 }

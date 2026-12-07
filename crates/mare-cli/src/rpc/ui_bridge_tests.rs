@@ -6147,3 +6147,51 @@ async fn ui_call_keymap_interrupt_emits_key_interrupt_handlers_before_abort_fall
         })
         .await;
 }
+
+/// `#939`: `mare.ui.notify(msg, level, opts)` forwards optional non-empty string `opts.id` as
+/// `params.id` on RPC `ui.notify`, omitting `id` when absent, empty, or invalid.
+#[tokio::test]
+async fn ui_notify_forwards_non_empty_id_and_omits_absent_empty_or_invalid() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _hg, rpc, mut cr, cw, task, sid) = setup_rpc(true).await;
+            let rt = rpc.manager.session(&sid).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    mare.ui.notify("with-id", "info", { id = "progress-1" })
+                    mare.ui.notify("no-opts", "info")
+                    mare.ui.notify("empty-id", "warning", { id = "" })
+                    mare.ui.notify("num-id", "info", { id = 42 })
+                    mare.ui.notify("bad-opts", "error", "not-a-table")
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+            let mut received = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while received.len() < 5 {
+                    let m = rpc_read(&mut cr).await;
+                    if m["method"] == "ui.notify" {
+                        received.push(m["params"].clone());
+                    }
+                }
+            })
+            .await
+            .expect("expected 5 ui.notify notifications");
+
+            assert_eq!(received[0]["text"], "with-id");
+            assert_eq!(received[0]["id"], "progress-1");
+            for (idx, exp_text) in [(1, "no-opts"), (2, "empty-id"), (3, "num-id"), (4, "bad-opts")] {
+                assert_eq!(received[idx]["text"], exp_text);
+                assert!(received[idx].get("id").is_none(), "expected id omitted for {exp_text}: {}", received[idx]);
+            }
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

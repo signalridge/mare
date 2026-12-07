@@ -609,8 +609,8 @@ fn ambiguous_or_already_valid_values_keep_their_shape() {
 }
 
 #[test]
-fn contract_schema_supports_scalar_bounds_while_tool_schema_rejects_them() {
-    let raw = json!({
+fn contract_schema_supports_numeric_bounds_while_tool_schema_rejects_them() {
+    let numeric = json!({
         "type": "object",
         "additionalProperties": false,
         "properties": {
@@ -618,8 +618,8 @@ fn contract_schema_supports_scalar_bounds_while_tool_schema_rejects_them() {
             "name": { "type": "string", "minLength": 1, "maxLength": 128 }
         }
     });
-    assert!(Schema::compile(raw.clone()).is_err());
-    let contract = Schema::compile_contract(raw).unwrap();
+    assert!(Schema::compile(numeric.clone()).is_err());
+    let contract = Schema::compile_contract(numeric).unwrap();
     assert!(contract.validate(&json!({ "cols": 80, "name": "dev" })).is_ok());
     assert!(contract.validate(&json!({ "cols": 0 })).is_err());
     assert!(contract.validate(&json!({ "cols": 501 })).is_err());
@@ -632,6 +632,57 @@ fn contract_schema_supports_scalar_bounds_while_tool_schema_rejects_them() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn tool_schema_supports_string_and_array_length_bounds_and_rejects_over_limit_args() {
+    let raw = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 2,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "header": { "type": "string", "minLength": 2, "maxLength": 5 }
+                    },
+                    "required": ["header"]
+                }
+            }
+        },
+        "required": ["questions"]
+    });
+    let schema = Schema::compile(raw).expect("tool schema must allow minItems/maxItems/minLength/maxLength");
+    assert!(schema.validate(&json!({ "questions": [{ "header": "ok" }] })).is_ok());
+
+    let too_few_items = schema.validate(&json!({ "questions": [] })).unwrap_err();
+    assert!(too_few_items.starts_with("$/questions:") && too_few_items.contains('1'), "{too_few_items}");
+
+    let too_many_items = schema
+        .validate(&json!({ "questions": [{ "header": "ab" }, { "header": "cd" }, { "header": "ef" }] }))
+        .unwrap_err();
+    assert!(too_many_items.starts_with("$/questions:") && too_many_items.contains('2'), "{too_many_items}");
+
+    let too_short_str = schema.validate(&json!({ "questions": [{ "header": "a" }] })).unwrap_err();
+    assert!(too_short_str.starts_with("$/questions/0/header:") && too_short_str.contains('2'), "{too_short_str}");
+
+    let too_long_str = schema.validate(&json!({ "questions": [{ "header": "toolong" }] })).unwrap_err();
+    assert!(too_long_str.starts_with("$/questions/0/header:") && too_long_str.contains('5'), "{too_long_str}");
+
+    for bad_kw in ["minLength", "maxLength", "minItems", "maxItems"] {
+        assert!(
+            Schema::compile(json!({
+                "type": "object",
+                "properties": { "bad": { (bad_kw): -1 } }
+            }))
+            .is_err(),
+            "{bad_kw} = -1 must be rejected"
+        );
+    }
 }
 
 #[test]

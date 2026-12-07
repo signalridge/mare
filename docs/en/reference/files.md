@@ -63,7 +63,7 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `spill/<prefix>-*.log` | The full output of long commands, named by their writer: `bash-*.log` for shell commands, `hooks-*.log` for hook commands. |
 | `spill-results/` | Recoverable tool output, private to the owning session (see the `spill.*` methods in [RPC](../integrate/rpc.md)). |
 | `host/token`, `host/.token.lock` | Bearer token for the local HTTP/WS web listener (`mare --web`, rotated with `mare token rotate`), mode 0600, and its lock file. |
-| `web/<pid>-<id>.json` | Running host web listener endpoint metadata read by `mare web url` (stored outside `host/`, removed on shutdown; stale entries are pruned), mode 0600. |
+| `web/<pid>-<id>.json` | Running host web listener endpoint metadata read by `mare web url` (host-protected alongside `host/`, removed on shutdown; stale entries are pruned), mode 0600. |
 | `quarantine/` | Unsaved session JSONL records quarantined when normal session persistence fails. |
 | `mcp.log` | Output of MCP servers. |
 | `mcp-approvals.json` | Saved project and `$MARE_MCP_CONFIG` MCP server approvals (keyed by server name and config hash). |

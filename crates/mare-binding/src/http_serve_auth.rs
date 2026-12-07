@@ -1,10 +1,10 @@
-//! Authentication, origin/CSRF validation, rate limiting, and audit logging for `mare.http.serve`.
+//! Authentication, origin/CSRF validation, and audit logging for `mare.http.serve`.
 
-use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -18,10 +18,6 @@ const TOKEN_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const TOKEN_LOCK_POLL: Duration = Duration::from_millis(15);
 const SESSION_COOKIE_NAME: &str = "mare_session";
 const MAX_COOKIE_SESSIONS: usize = 1024;
-const MAX_FAILURE_ENTRIES: usize = 1024;
-const FAILURE_ENTRY_TTL: Duration = Duration::from_secs(300);
-const MAX_CONSECUTIVE_AUTH_FAILURES: u32 = 5;
-const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
 
 pub enum TokenSource {
     Disabled,
@@ -29,18 +25,10 @@ pub enum TokenSource {
     RuntimeFile { path: PathBuf },
 }
 
-struct FailureState {
-    count: u32,
-    last_seen: Instant,
-    locked_until: Option<Instant>,
-}
-
 #[derive(Default)]
 struct AuthInner {
     last_token: Option<String>,
     sessions: VecDeque<String>,
-    failures: HashMap<IpAddr, FailureState>,
-    aggregate_failure: Option<FailureState>,
 }
 
 pub struct AuthState {
@@ -273,7 +261,7 @@ impl AuthState {
         is_ws_upgrade: bool,
         peer_addr: SocketAddr,
     ) -> AuthOutcome {
-        self.authenticate_at_with_token(method, path, headers, query, is_ws_upgrade, peer_addr, Instant::now()).0
+        self.authenticate_with_token(method, path, headers, query, is_ws_upgrade, peer_addr).0
     }
 
     /// Authenticate a request and atomically return the exact token validated under the lock
@@ -287,67 +275,12 @@ impl AuthState {
         is_ws_upgrade: bool,
         peer_addr: SocketAddr,
     ) -> (AuthOutcome, Option<String>) {
-        self.authenticate_at_with_token(method, path, headers, query, is_ws_upgrade, peer_addr, Instant::now())
-    }
-
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn authenticate_at(
-        &self,
-        method: &Method,
-        path: &str,
-        headers: &HeaderMap,
-        query: &[(String, String)],
-        is_ws_upgrade: bool,
-        peer_addr: SocketAddr,
-        now: Instant,
-    ) -> AuthOutcome {
-        self.authenticate_at_with_token(method, path, headers, query, is_ws_upgrade, peer_addr, now).0
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn authenticate_at_with_token(
-        &self,
-        method: &Method,
-        path: &str,
-        headers: &HeaderMap,
-        query: &[(String, String)],
-        is_ws_upgrade: bool,
-        peer_addr: SocketAddr,
-        now: Instant,
-    ) -> (AuthOutcome, Option<String>) {
         if !self.is_enabled() {
             return (AuthOutcome::Allowed, None);
         }
 
-        let ip = peer_addr.ip();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let inner = &mut *inner;
-        prune_expired_failures(&mut inner.failures, &mut inner.aggregate_failure, now);
-
-        let locked_until = inner.failures.get(&ip).and_then(|st| st.locked_until).or_else(|| {
-            (!inner.failures.contains_key(&ip) && inner.failures.len() >= MAX_FAILURE_ENTRIES)
-                .then(|| inner.aggregate_failure.as_ref().and_then(|st| st.locked_until))
-                .flatten()
-        });
-        if let Some(until) = locked_until
-            && now < until
-        {
-            let retry_after = until.saturating_duration_since(now).as_secs().max(1);
-            tracing::warn!(
-                target: "mare::http_auth",
-                remote = %peer_addr,
-                method = %method,
-                path = %path,
-                retry_after,
-                "http auth rate limited"
-            );
-            let mut resp = plain_status_response(StatusCode::TOO_MANY_REQUESTS, "too many failed auth attempts");
-            if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
-                resp.headers_mut().insert(http::header::RETRY_AFTER, val);
-            }
-            return (AuthOutcome::Denied(resp), None);
-        }
 
         let Some(expected) = self.current_expected_token(inner) else {
             tracing::warn!(
@@ -390,7 +323,6 @@ impl AuthState {
         }
 
         if let Some(via) = authed_via {
-            inner.failures.remove(&ip);
             if *method == Method::GET && !is_ws_upgrade && query.iter().any(|(k, _)| k == "token") {
                 let Some(location) = strip_token_from_location(path, query) else {
                     tracing::warn!(
@@ -429,7 +361,6 @@ impl AuthState {
         if !token_params.is_empty() {
             if token_params.len() == 1 && ct_eq(token_params[0].as_bytes(), expected.as_bytes()) {
                 if is_ws_upgrade {
-                    inner.failures.remove(&ip);
                     tracing::info!(
                         target: "mare::http_auth",
                         remote = %peer_addr,
@@ -441,7 +372,6 @@ impl AuthState {
                     return (AuthOutcome::Allowed, Some(expected));
                 }
                 if *method == Method::GET {
-                    inner.failures.remove(&ip);
                     let Some(location) = strip_token_from_location(path, query) else {
                         tracing::warn!(
                             target: "mare::http_auth",
@@ -476,7 +406,6 @@ impl AuthState {
                     );
                 }
             }
-            record_failure(&mut inner.failures, &mut inner.aggregate_failure, ip, now);
             tracing::warn!(
                 target: "mare::http_auth",
                 remote = %peer_addr,
@@ -488,7 +417,6 @@ impl AuthState {
             return (AuthOutcome::Denied(unauthorized_response()), None);
         }
 
-        record_failure(&mut inner.failures, &mut inner.aggregate_failure, ip, now);
         tracing::warn!(
             target: "mare::http_auth",
             remote = %peer_addr,
@@ -498,52 +426,6 @@ impl AuthState {
             "http auth failed"
         );
         (AuthOutcome::Denied(unauthorized_response()), None)
-    }
-}
-
-fn failure_expired(st: &FailureState, now: Instant) -> bool {
-    match st.locked_until {
-        Some(until) => now >= until,
-        None => now.saturating_duration_since(st.last_seen) >= FAILURE_ENTRY_TTL,
-    }
-}
-
-fn prune_expired_failures(
-    failures: &mut HashMap<IpAddr, FailureState>,
-    aggregate: &mut Option<FailureState>,
-    now: Instant,
-) {
-    failures.retain(|_, st| !failure_expired(st, now));
-    if aggregate.as_ref().is_some_and(|st| failure_expired(st, now)) {
-        *aggregate = None;
-    }
-}
-
-fn bump_failure(st: &mut FailureState, now: Instant) {
-    if st.locked_until.is_some_and(|until| now >= until) {
-        st.count = 0;
-        st.locked_until = None;
-    }
-    st.last_seen = now;
-    st.count = st.count.saturating_add(1);
-    if st.count >= MAX_CONSECUTIVE_AUTH_FAILURES {
-        st.locked_until = Some(now + AUTH_LOCKOUT_DURATION);
-    }
-}
-
-fn record_failure(
-    failures: &mut HashMap<IpAddr, FailureState>,
-    aggregate: &mut Option<FailureState>,
-    ip: IpAddr,
-    now: Instant,
-) {
-    prune_expired_failures(failures, aggregate, now);
-    if failures.contains_key(&ip) || failures.len() < MAX_FAILURE_ENTRIES {
-        let entry = failures.entry(ip).or_insert(FailureState { count: 0, last_seen: now, locked_until: None });
-        bump_failure(entry, now);
-    } else {
-        let entry = aggregate.get_or_insert(FailureState { count: 0, last_seen: now, locked_until: None });
-        bump_failure(entry, now);
     }
 }
 
@@ -776,83 +658,9 @@ pub fn validate_request_origin(
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::time::Instant;
 
     use super::*;
-
-    fn status_of(outcome: AuthOutcome) -> StatusCode {
-        match outcome {
-            AuthOutcome::Allowed => StatusCode::OK,
-            AuthOutcome::Redirect(r) | AuthOutcome::Denied(r) => r.status(),
-        }
-    }
-
-    #[test]
-    fn failure_table_caps_aggregate_rate_limits_and_expires_entries() {
-        let auth = AuthState::new(TokenSource::Static("secret".into())).unwrap();
-        let headers = HeaderMap::new();
-        let t0 = Instant::now();
-
-        // 1. Fill the per-IP failure table up to MAX_FAILURE_ENTRIES (1024) distinct IPs.
-        for i in 0..MAX_FAILURE_ENTRIES {
-            let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0001u32 + i as u32));
-            let addr = SocketAddr::new(ip, 12345);
-            assert_eq!(
-                status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, addr, t0)),
-                StatusCode::UNAUTHORIZED
-            );
-        }
-        assert_eq!(auth.inner.lock().unwrap().failures.len(), MAX_FAILURE_ENTRIES);
-
-        // 2. Overflow IPs share the aggregate failure bucket and trigger 429 once threshold is reached.
-        let t1 = t0 + Duration::from_secs(1);
-        let overflow_ip1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)), 12345);
-        let overflow_ip2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2)), 12345);
-        for _ in 0..MAX_CONSECUTIVE_AUTH_FAILURES {
-            assert_eq!(
-                status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip1, t1)),
-                StatusCode::UNAUTHORIZED
-            );
-        }
-        assert_eq!(auth.inner.lock().unwrap().failures.len(), MAX_FAILURE_ENTRIES);
-
-        // A different overflow IP is now rate-limited by the aggregate bucket.
-        let denied = auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip2, t1);
-        match denied {
-            AuthOutcome::Denied(resp) => {
-                assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
-                assert!(resp.headers().contains_key(http::header::RETRY_AFTER));
-            }
-            _ => panic!("expected 429 Too Many Requests from aggregate bucket"),
-        }
-
-        // 3. After AUTH_LOCKOUT_DURATION (30s) but before FAILURE_ENTRY_TTL (300s),
-        //    aggregate lockout clears while the 1024 entries remain.
-        let t2 = t1 + AUTH_LOCKOUT_DURATION + Duration::from_secs(1);
-        assert_eq!(
-            status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip2, t2)),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(auth.inner.lock().unwrap().failures.len(), MAX_FAILURE_ENTRIES);
-
-        // 4. After FAILURE_ENTRY_TTL (300s), expired entries are pruned so new IPs get their own buckets.
-        let t3 = t2 + FAILURE_ENTRY_TTL + Duration::from_secs(1);
-        for _ in 0..MAX_CONSECUTIVE_AUTH_FAILURES {
-            assert_eq!(
-                status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip1, t3)),
-                StatusCode::UNAUTHORIZED
-            );
-        }
-        assert_eq!(auth.inner.lock().unwrap().failures.len(), 1);
-        // overflow_ip1 is locked out, but overflow_ip2 is NOT locked out because they no longer share aggregate.
-        assert_eq!(
-            status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip1, t3)),
-            StatusCode::TOO_MANY_REQUESTS
-        );
-        assert_eq!(
-            status_of(auth.authenticate_at(&Method::GET, "/", &headers, &[], false, overflow_ip2, t3)),
-            StatusCode::UNAUTHORIZED
-        );
-    }
 
     #[test]
     fn ensure_and_rotate_respect_lock_timeout_and_cancel_while_contended() {

@@ -58,8 +58,8 @@ pub mod host_transport {
         accept_backoff_wait, acquire_permit, empty_body, full_body, header_contains_token, plain_status_response,
     };
     pub use super::{
-        ACCEPT_BACKOFF_INITIAL_MS, ACCEPT_BACKOFF_MAX_MS, ServeBody, is_websocket_upgrade_request,
-        validate_request_host,
+        ACCEPT_BACKOFF_INITIAL_MS, ACCEPT_BACKOFF_MAX_MS, ServeBody, create_websocket_upgrade_response,
+        is_websocket_upgrade_request, validate_request_host,
     };
 }
 
@@ -187,6 +187,20 @@ pub fn is_websocket_upgrade_request(method: &http::Method, headers: &HeaderMap) 
         && header_contains_token(headers, http::header::UPGRADE.as_str(), "websocket")
 }
 
+/// Validate a WebSocket upgrade request via `tungstenite` and build the `101 Switching Protocols`
+/// response, mapping handshake errors to `400 Bad Request`.
+pub fn create_websocket_upgrade_response<B>(
+    req: &hyper::Request<B>,
+) -> Result<hyper::Response<()>, hyper::Response<ServeBody>> {
+    let mut ws_req = http::Request::new(());
+    *ws_req.method_mut() = req.method().clone();
+    *ws_req.uri_mut() = req.uri().clone();
+    *ws_req.version_mut() = req.version();
+    *ws_req.headers_mut() = req.headers().clone();
+    tokio_tungstenite::tungstenite::handshake::server::create_response(&ws_req)
+        .map_err(|_| plain_status_response(StatusCode::BAD_REQUEST, "invalid websocket upgrade request"))
+}
+
 async fn handle_http_request(
     mut req: hyper::Request<Incoming>,
     ctx: ServeCtx,
@@ -210,9 +224,7 @@ async fn handle_http_request(
         .map(|q| url::form_urlencoded::parse(q.as_bytes()).map(|(k, v)| (k.into_owned(), v.into_owned())).collect())
         .unwrap_or_default();
 
-    let is_ws_upgrade = is_websocket_upgrade_request(req.method(), req.headers())
-        && req.headers().get("sec-websocket-version").and_then(|v| v.to_str().ok()) == Some("13")
-        && req.headers().contains_key("sec-websocket-key");
+    let is_ws_upgrade = is_websocket_upgrade_request(req.method(), req.headers());
 
     match ctx.auth.authenticate(req.method(), &path, req.headers(), &query, is_ws_upgrade, conn_ctx.peer_addr) {
         AuthOutcome::Allowed => {}
@@ -221,10 +233,12 @@ async fn handle_http_request(
 
     let headers_vec = collect_headers_vec(req.headers());
 
-    let (on_upgrade, ws_key) = if is_ws_upgrade {
-        let key = req.headers().get("sec-websocket-key").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
-        let upg = hyper::upgrade::on(&mut req);
-        (Some(upg), key)
+    let (on_upgrade, upgrade_resp) = if is_ws_upgrade {
+        let resp = match create_websocket_upgrade_response(&req) {
+            Ok(resp) => resp,
+            Err(resp) => return Ok(resp),
+        };
+        (Some(hyper::upgrade::on(&mut req)), Some(resp))
     } else {
         (None, None)
     };
@@ -245,7 +259,7 @@ async fn handle_http_request(
     let ws_drained = Arc::new((AtomicBool::new(false), tokio::sync::Notify::new()));
     let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState {
         on_upgrade,
-        ws_key,
+        upgrade_resp,
         ws_config: ctx.ws_config,
         resp_tx: Some(resp_tx),
         conn_permit: Some(conn_ctx.permit),

@@ -49,7 +49,6 @@ Every request other than `/readyz` and `/healthz` requires authentication:
 1. **Host token**: By default, mare generates a 32-byte OS-CSPRNG token stored in `~/.local/state/mare/host/token` (`0600` on Unix, restricted ACL on Windows). You can also set a static `webserver.token` string in `init.lua`; `webserver.token = false` is refused.
 2. **Browser cookie exchange**: Opening `GET <url>/?token=<token>` sets an `HttpOnly; SameSite=Strict` session cookie (with `Secure` when TLS is active) and redirects (`303`) to strip `?token=` from the browser URL. This hides the token from the address bar; it does not make the token single-use.
 3. **API / WebSocket clients**: Pass `Authorization: Bearer <token>`, `X-Mare-Token: <token>`, the session cookie, or `?token=<token>` on WebSocket upgrade.
-4. **Lockout**: Five consecutive failed auth attempts from an IP trigger a 30-second lockout.
 
 Rotate the runtime host token file from the shell:
 
@@ -61,7 +60,7 @@ mare token rotate
 
 ### Startup and rotation check (`fs_host_protect`)
 
-When using the default runtime token file, both listener startup and `mare token rotate` verify that the active sandbox backend can hide the token file from sandboxed commands (`fs_host_protect`). If the backend cannot protect it (for example on Linux without `bubblewrap`, or Windows without enhanced sandbox setup), startup fails with `SANDBOX_INSUFFICIENT` before creating the token file or starting the listener.
+When starting the listener or running `mare token rotate`, mare verifies that the active sandbox backend can hide `<state>/host/` and `<state>/web/` from sandboxed commands (`fs_host_protect`). If the backend cannot protect them (for example on Linux without `bubblewrap`, or Windows without enhanced sandbox setup), startup fails with `SANDBOX_INSUFFICIENT` before creating the files or starting the listener.
 
 To resolve that refusal, install `bwrap` (Linux) or run `mare sandbox setup` (Windows), switch to a static token if appropriate, or explicitly accept the missing protection:
 
@@ -79,19 +78,18 @@ mare token rotate --accept-partial fs_host_protect
 
 `Host` and `Origin` headers are checked before authentication:
 
-- No wildcard binds: `0.0.0.0`, `[::]`, `::ffff:0.0.0.0`, `*`, and unspecified addresses are refused even with TLS. Bind a loopback IP (`127.0.0.1`, `[::1]`) or one concrete interface IP.
-- Non-loopback TLS / plain HTTP: Non-loopback binds require `tls_cert` and `tls_key` unless you bind one concrete IPv4/IPv6 literal (IPv6 may include `%zone`; hostnames are rejected) with `plain_http = true`. `localhost` uses the loopback path. For `%zone` IPv6 addresses, `mare web url` cannot emit a browser `?token=` URL; bind a non-link-local IP or authenticate via headers.
-- `Host` check: Loopback binds accept loopback `Host` headers. Concrete non-loopback binds trust their bound IP and port automatically; list reverse-proxied or custom hostnames in `trusted_hosts`.
+- Non-loopback TLS / plain HTTP: Non-loopback binds (including wildcards such as `0.0.0.0`, `[::]`, or `*`, and hostnames) require `tls_cert` and `tls_key` unless you set `plain_http = true`. Loopback binds (`127.0.0.1`, `[::1]`, `localhost`) do not require TLS or `plain_http = true`. For wildcard binds, `mare web url` prints the local loopback URL (`127.0.0.1` or `[::1]`).
+- `Host` check: Loopback binds accept loopback `Host` headers. Concrete non-loopback binds trust their bound IP and port automatically; list reverse-proxied, wildcard-accessed, or custom hostnames in `trusted_hosts`.
 - `Origin` check: `Sec-Fetch-Site: cross-site` returns `403` before `allowed_origins` is checked. Other cross-origin browser requests require an entry in `allowed_origins`.
 - Local admin vs `remote_admin = false`: Local admin WebSocket rights require all three to be loopback: TCP peer IP, `Host` header, and listener bind address. Connecting from localhost to a non-loopback bind keeps `remote_admin = false`. While `remote_admin = false`, remote owners cannot call admin methods (`options.set`, `services.register`, `workspace.set_trust`, `subagent.register_type`, `hooks.subscribe`), cannot claim responder leases (`capabilities.approvals` / `elicitation` / `ui` or `ui.attach { responder: true }`), cannot call `session.load { path }`, and have restored presets, sandbox modes, and extra directories capped to the host ceiling.
 - Same-host reverse proxy: Because mare ignores forwarded headers (`X-Forwarded-For`, `Forwarded`), a reverse proxy on the same host forwarding remote traffic to `127.0.0.1:<port>` with a loopback `Host` header satisfies all three loopback checks and grants remote callers local admin rights. Reach a loopback listener over SSH tunnel / Tailscale / WireGuard, or bind a concrete non-loopback IP with TLS and `remote_admin = false`.
 
 ### Containers and public deployment
 
-- **Containers**: Wildcard binds (`0.0.0.0` / `[::]`) are refused inside containers as well. Pass one concrete container interface IP literal via `--web-listen` (or `webserver.host`) together with TLS or `plain_http = true`:
+- **Containers**: Pass `--web-listen` (or `webserver.host`) with TLS or `plain_http = true` (for example `0.0.0.0:7432` or a specific container IP):
 
 ```sh
-mare --web-listen "$(hostname -i | cut -d' ' -f1):7432" --set webserver.plain_http=true
+mare --web-listen 0.0.0.0:7432 --set webserver.plain_http=true
 ```
 
 - **Public deployment**: Do not expose the listener directly to the public internet. Keep mare bound to loopback (`127.0.0.1`) or a private interface and reach it through an SSH tunnel (for example `ssh -L 7432:127.0.0.1:7432 user@host`) or a private mesh network (such as Tailscale or WireGuard), or place TLS in front of a concrete interface bind with explicit `trusted_hosts` and `allowed_origins`.
@@ -148,7 +146,6 @@ return {
 
 - **Verified asset index (`web-build.json`) and caching**: Mounts with a valid `build_manifest` (`schema_version = 1`, canonical `mare-dist-v1` `dist_digest`) are verified into an immutable snapshot index and served under `/_mare/assets/v1/<dist-hex>/<path>`. Non-HTML files on `/_mare/assets/v1/` send `Cache-Control: private, max-age=31536000, immutable`; HTML files, declared panel entries, and SPA fallbacks always send `Cache-Control: no-store`. Conflicting normalized panel specs for the same active source and asset root emit `webserver.panel_conflict` and stop publishing the conflicting panel.
 - **Provenance tracking (`provenance_status`)**: `webserver.list_assets` exposes each mount's `dist_digest`, `asset_epoch`, `content_hash_status` (`matched` | `mismatch` | `skipped` | `absent`), and `provenance_status` (`release_verified` | `commit_pin` | `local_dev` | `unverified` | `mismatch`). Any mount whose `web-build.json` verification fails refuses to serve static files.
-- **Panel entry transport policy**: Requests for declared panel entry paths on a non-loopback plain-HTTP listener (`plain_http = true`) are rejected with `403` on both mutable prefix routes and `/_mare/assets/v1/` (loopback or TLS is required).
 - **Reserved namespace**: Dynamic routes and asset `prefix` mounts cannot register under `/_mare`.
 
 Active mounts and routes stay registered across the `HostManager` and are cleaned up automatically when the owning plugin or session disposes.

@@ -4409,6 +4409,13 @@
             "null"
           ],
           "default": null
+        },
+        "id": {
+          "description": "Optional stable notification identifier for in-place replacement.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

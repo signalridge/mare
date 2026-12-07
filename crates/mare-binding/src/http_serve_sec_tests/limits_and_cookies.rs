@@ -147,7 +147,7 @@ async fn auth_rate_limiting_and_audit_log_never_leak_token() {
             let resp = client.get(format!("http://{addr}/hello?token={secret}")).send().await.unwrap();
             assert_eq!(resp.status(), 303);
 
-            // 5 consecutive failures -> 401, 6th -> 429 Too Many Requests with Retry-After.
+            // 5 consecutive failures -> 401; valid Bearer credential still succeeds (no IP lockout).
             for _ in 0..5 {
                 let r = client
                     .get(format!("http://{addr}/hello?token=wrong-attempt"))
@@ -157,14 +157,13 @@ async fn auth_rate_limiting_and_audit_log_never_leak_token() {
                     .unwrap();
                 assert_eq!(r.status(), 401);
             }
-            let limited = client
+            let allowed = client
                 .get(format!("http://{addr}/hello"))
                 .header("authorization", format!("Bearer {secret}"))
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(limited.status(), 429);
-            assert!(limited.headers().contains_key("retry-after"));
+            assert_eq!(allowed.status(), 200);
 
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
@@ -173,7 +172,7 @@ async fn auth_rate_limiting_and_audit_log_never_leak_token() {
     let logs = buf.lock().unwrap().join("\n");
     assert!(logs.contains("http auth succeeded"), "expected audit success log: {logs}");
     assert!(logs.contains("http auth failed"), "expected audit failure log: {logs}");
-    assert!(logs.contains("http auth rate limited"), "expected rate limit log: {logs}");
+    assert!(!logs.contains("http auth rate limited"), "unexpected rate limit log: {logs}");
     assert!(!logs.contains("super-secret-audit-token-xyz123"), "token leaked in logs: {logs}");
     assert!(!logs.contains("wrong-attempt"), "query token leaked in logs: {logs}");
 }

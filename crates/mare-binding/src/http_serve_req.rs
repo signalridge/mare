@@ -12,7 +12,6 @@ use hyper_util::rt::TokioIo;
 use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_util::sync::CancellationToken;
 
@@ -46,7 +45,7 @@ impl Drop for UpgradeGuard {
 
 pub(super) struct UpgradeState {
     pub(super) on_upgrade: Option<OnUpgrade>,
-    pub(super) ws_key: Option<String>,
+    pub(super) upgrade_resp: Option<hyper::Response<()>>,
     pub(super) ws_config: WebSocketConfig,
     pub(super) resp_tx: Option<oneshot::Sender<hyper::Response<ServeBody>>>,
     pub(super) conn_permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
@@ -186,13 +185,23 @@ impl UserData for HttpRequest {
         });
 
         reg::async_method(m, "mare.HttpRequest", "upgrade", |lua, this, ()| async move {
-            let (on_upgrade, ws_key, ws_config, resp_tx, conn_permit, upgrade_phase, conn_cancel, ws_drained, peer_eof) = {
+            let (
+                on_upgrade,
+                upgrade_resp,
+                ws_config,
+                resp_tx,
+                conn_permit,
+                upgrade_phase,
+                conn_cancel,
+                ws_drained,
+                peer_eof,
+            ) = {
                 let mut g = this.upgrade.lock().await;
                 let Some(on_upgrade) = g.on_upgrade.take() else {
                     return nil_err(&lua, "not a websocket upgrade request (or already upgraded)");
                 };
-                let Some(ws_key) = g.ws_key.take() else {
-                    return nil_err(&lua, "missing Sec-WebSocket-Key");
+                let Some(upgrade_resp) = g.upgrade_resp.take() else {
+                    return nil_err(&lua, "not a websocket upgrade request (or already upgraded)");
                 };
                 let Some(resp_tx) = g.resp_tx.take() else {
                     return nil_err(&lua, "response already sent");
@@ -203,7 +212,7 @@ impl UserData for HttpRequest {
                 g.upgrade_phase.store(UPGRADE_IN_PROGRESS, Ordering::Release);
                 (
                     on_upgrade,
-                    ws_key,
+                    upgrade_resp,
                     g.ws_config,
                     resp_tx,
                     conn_permit,
@@ -220,14 +229,7 @@ impl UserData for HttpRequest {
             let mut upgrade_guard =
                 UpgradeGuard { phase: upgrade_phase.clone(), conn_cancel: conn_cancel.clone(), armed: true };
 
-            let accept = derive_accept_key(ws_key.as_bytes());
-            let resp = hyper::Response::builder()
-                .status(StatusCode::SWITCHING_PROTOCOLS)
-                .header(http::header::UPGRADE, "websocket")
-                .header(http::header::CONNECTION, "Upgrade")
-                .header("Sec-WebSocket-Accept", accept)
-                .body(empty_body())
-                .map_err(rt_err)?;
+            let resp = upgrade_resp.map(|()| empty_body());
 
             if resp_tx.send(resp).is_err() {
                 return nil_err(&lua, "connection closed before upgrade");

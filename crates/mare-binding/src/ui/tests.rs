@@ -752,3 +752,30 @@ fn ui_public_surface_exposes_no_private_fields_and_supports_persist_viewport_amb
     assert_eq!(rendered, "hello");
     assert_eq!(super::non_neg_int(mlua::Value::Number(3.0), "test").unwrap(), 3);
 }
+
+#[test]
+fn notify_normalizes_empty_and_invalid_id_to_none() {
+    let (lua, _shared, mut rx) = setup_ui();
+    lua.load(
+        r#"
+        mare.ui.notify("a", "info", { id = "toast-1" })
+        mare.ui.notify("b", "info", { id = "" })
+        mare.ui.notify("c", "info", { id = 123 })
+        mare.ui.notify("d", "info", "bad-opts")
+        mare.ui.notify("e", "info")
+    "#,
+    )
+    .exec()
+    .unwrap();
+
+    let expected = [("a", Some("toast-1")), ("b", None), ("c", None), ("d", None), ("e", None)];
+    for (exp_text, exp_id) in expected {
+        match rx.try_recv().unwrap() {
+            UiCmd::Notify { text, id, .. } => {
+                assert_eq!(text, exp_text);
+                assert_eq!(id.as_deref(), exp_id);
+            }
+            _ => panic!("expected Notify"),
+        }
+    }
+}

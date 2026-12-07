@@ -49,7 +49,6 @@ mare web url
 1. **ホストトークン**: 既定では OS の CSPRNG で生成した 32 バイトのトークンを `~/.local/state/mare/host/token` (Unix では `0600`、Windows では制限付き ACL) に保存します。`init.lua` で固定文字列の `webserver.token` を指定することもできますが、`webserver.token = false` は拒否されます。
 2. **ブラウザーの Cookie 交換**: `GET <url>/?token=<token>` を開くと `HttpOnly; SameSite=Strict` のセッション Cookie (TLS 有効時は `Secure` 付き) をセットし、`303` リダイレクトで URL から `?token=` を消します。URL からパラメーターを隠す処理であり、トークンを 1 回限りにするわけではありません。
 3. **API / WebSocket クライアント**: `Authorization: Bearer <token>` ヘッダー、`X-Mare-Token: <token>` ヘッダー、セッション Cookie、または WebSocket 接続時の `?token=<token>` を渡します。
-4. **ロックアウト**: 同じ IP から認証に 5 回連続で失敗すると、30 秒間ロックアウトされます。
 
 ランタイムのトークンファイルを差し替えるにはシェルから次を実行します。
 
@@ -61,7 +60,7 @@ mare token rotate
 
 ### 起動・ローテーション時の保護チェック (`fs_host_protect`)
 
-既定のランタイムトークンファイルを使う場合、リスナー起動時と `mare token rotate` の両方で、サンドボックスバックエンドがトークンファイルをサンドボックス内コマンドから隠せるか (`fs_host_protect`) を検査します。保護できない環境 (Linux で `bubblewrap` がない場合や、Windows で拡張サンドボックス層が未導入の場合など) では、トークンファイルの作成やリスナー起動の前に `SANDBOX_INSUFFICIENT` で拒否されます。
+リスナー起動時と `mare token rotate` では、サンドボックスバックエンドが `<state>/host/` と `<state>/web/` をサンドボックス内コマンドから隠せるか (`fs_host_protect`) を検査します。保護できない環境 (Linux で `bubblewrap` がない場合や、Windows で拡張サンドボックス層が未導入の場合など) では、ファイル作成やリスナー起動の前に `SANDBOX_INSUFFICIENT` で拒否されます。
 
 解決するには Linux で `bwrap` を導入するか Windows で `mare sandbox setup` を実行してください。用途に応じて固定トークンへ切り替えるか、保護不足を明示的に受け入れることもできます。
 
@@ -79,19 +78,18 @@ mare token rotate --accept-partial fs_host_protect
 
 認証前に `Host` と `Origin` ヘッダーを検証します。
 
-- ワイルドカード禁止: TLS の有無にかかわらず `0.0.0.0`、`[::]`、`::ffff:0.0.0.0`、`*` は拒否されます。ループバック (`127.0.0.1`、`[::1]`) または単一の具体的なインターフェース IP を指定してください。
-- 非ループバックの TLS / 平文 HTTP: 非ループバックでは `tls_cert` と `tls_key` が必須です。単一の IPv4/IPv6 リテラル (IPv6 は `%zone` 可、ホスト名不可) と `plain_http = true` を併用した場合のみ平文 HTTP を許可します (`localhost` はループバック扱い)。`%zone` 付き IPv6 では `mare web url` が標準 `?token=` URL を生成できないため、非リンクローカル IP またはヘッダー認証を使用します。
-- `Host` 検証: ループバックではループバックの `Host` を許可します。具体的な非ループバックではバインドした IP とポートを自動信頼し、独自ホスト名は `trusted_hosts` に追加します。
+- 非ループバックの TLS / 平文 HTTP: 非ループバックのバインド (ワイルドカード `0.0.0.0`、`[::]`、`*` およびホスト名を含む) には `tls_cert` と `tls_key`、または `plain_http = true` が必要です。ループバック (`127.0.0.1`、`[::1]`、`localhost`) では TLS も `plain_http = true` も不要です。ワイルドカードバインド時の `mare web url` はローカルのループバック URL (`127.0.0.1` または `[::1]`) を出力します。
+- `Host` 検証: ループバックではループバックの `Host` を許可します。具体的な非ループバックではバインドした IP とポートを自動信頼し、リバースプロキシ・ワイルドカード経由・独自ホスト名は `trusted_hosts` に追加します。
 - `Origin` 検証: `Sec-Fetch-Site: cross-site` は `allowed_origins` 確認前に `403` を返します。その他のクロスオリジン要求は `allowed_origins` に登録が必要です。
 - ローカル管理者と `remote_admin = false`: TCP 接続元 IP、`Host` ヘッダー、バインドアドレスの 3 つがすべてループバックの場合のみローカル管理者権限が付きます。非ループバック接続は既定で `remote_admin = false` となり、管理メソッド (`options.set`、`services.register`、`workspace.set_trust`、`subagent.register_type`、`hooks.subscribe`)、応答者リース (`capabilities.approvals` / `elicitation` / `ui`、`ui.attach { responder: true }`)、任意パスでの `session.load { path }` を禁止し、復元されるプリセット・サンドボックス・追加ディレクトリをホスト上限に抑えます。
 - 同一ホストのリバースプロキシ: mare は `X-Forwarded-For` / `Forwarded` を信頼しません。同一ホストのプロキシが外部トラフィックを `127.0.0.1:<port>` へ転送し `Host` をループバックに書き換えると、リモート接続がローカル管理者と判定されます。SSH トンネル / Tailscale / WireGuard を使うか、具体的な非ループバック IP に TLS と `remote_admin = false` でバインドしてください。
 
 ### コンテナでの利用と公開デプロイ
 
-- **コンテナ**: コンテナ内でもワイルドカードバインド (`0.0.0.0` / `[::]`) は拒否されます。`--web-listen` (または `webserver.host`) にコンテナの単一の具体的なインターフェース IP リテラルを指定し、TLS または `plain_http = true` と組み合わせてください。
+- **コンテナ**: `--web-listen` (または `webserver.host`) を TLS または `plain_http = true` と組み合わせて指定してください (例: `0.0.0.0:7432` やコンテナのインターフェース IP):
 
 ```sh
-mare --web-listen "$(hostname -i | cut -d' ' -f1):7432" --set webserver.plain_http=true
+mare --web-listen 0.0.0.0:7432 --set webserver.plain_http=true
 ```
 
 - **公開デプロイ**: リスナーをインターネットへ直接公開しないでください。ループバック (`127.0.0.1`) またはプライベートインターフェースにバインドしたまま、SSH トンネル (例: `ssh -L 7432:127.0.0.1:7432 user@host`) やプライベートなメッシュネットワーク (Tailscale、WireGuard など) 越しに接続するか、具体的なインターフェース上で TLS と明示的な `trusted_hosts` / `allowed_origins` を設定して運用してください。
@@ -148,7 +146,6 @@ return {
 
 - **検証済みアセットインデックス (`web-build.json`) とキャッシュ制御**: `build_manifest` (`schema_version = 1`、正規ダイジェスト `mare-dist-v1`) が有効なアセットはメモリ上で検証され、`/_mare/assets/v1/<dist-hex>/<path>` の不変 URL から配信されます。この不変パスの非 HTML アセットには `Cache-Control: private, max-age=31536000, immutable` が付与され、HTML・パネルエントリ・SPA フォールバックは常に `Cache-Control: no-store` を返します。同一ソース・同一アセットルートで正規化仕様が衝突したパネルは `webserver.panel_conflict` を報告して公開を停止します。
 - **来歴状態 (`provenance_status`)**: `webserver.list_assets` は各マウントの `dist_digest`、`asset_epoch`、`content_hash_status` (`matched` / `mismatch` / `skipped` / `absent`)、`provenance_status` (`release_verified` / `commit_pin` / `local_dev` / `unverified` / `mismatch`) を返します。`web-build.json` の検証に失敗したマウントはファイルを配信しません。
-- **パネルエントリのトランスポート制約**: 非ループバックの平文 HTTP (`plain_http = true`) では、可変プレフィックスおよび `/_mare/assets/v1/` のいずれでも宣言済みパネルエントリへのリクエストは `403` で拒否されます（ループバックまたは TLS が必須です）。
 - **予約済み名前空間**: 動的ルートやアセットの `prefix` で `/_mare` 配下を登録することはできません。
 
 登録されたマウントとルートは `HostManager` 全体で有効になり、所有するプラグインまたはセッションが破棄されると自動で解除されます。

@@ -1018,6 +1018,9 @@ pub struct UiNotifyParams {
     /// info | success | warning | error
     #[serde(default)]
     pub level: Option<String>,
+    /// Optional stable notification identifier for in-place replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

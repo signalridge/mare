@@ -11,14 +11,13 @@ mod ws_rpc;
 pub(crate) use ws_rpc::{OVERLOAD_CLOSE_TIMEOUT, WS_SEND_TIMEOUT, WS_SHUTDOWN_TIMEOUT};
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use base64::Engine as _;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
@@ -26,17 +25,16 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mare_binding::http_serve::host_transport::{
-    AuthOutcome, AuthState, ServeBody, TokenSource, accept_backoff_wait, acquire_permit, empty_body, full_body,
-    is_loopback_host, is_loopback_ip, is_valid_loopback_host_header, is_websocket_upgrade_request,
-    next_listener_cookie_name, parse_trusted_hosts, plain_status_response, validate_request_host,
-    validate_request_origin,
+    AuthOutcome, AuthState, ServeBody, TokenSource, accept_backoff_wait, acquire_permit,
+    create_websocket_upgrade_response, empty_body, full_body, is_loopback_host, is_loopback_ip,
+    is_valid_loopback_host_header, is_websocket_upgrade_request, next_listener_cookie_name, parse_trusted_hosts,
+    plain_status_response, validate_request_host, validate_request_origin,
 };
 use mare_host::{AssetResolve, WebListenerInfo, WebRouteRequest};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
 
@@ -45,9 +43,9 @@ use crate::rpc::serve::MAX_LINE;
 
 const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_CONNECTIONS: usize = 256;
-const DEFAULT_HEADER_READ_TIMEOUT_MS: u64 = 30_000;
-const DEFAULT_WS_PING_INTERVAL_MS: u64 = 15_000;
-const DEFAULT_WS_PONG_TIMEOUT_MS: u64 = 10_000;
+const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_WS_PING_INTERVAL: Duration = Duration::from_secs(15);
+const DEFAULT_WS_PONG_TIMEOUT: Duration = Duration::from_secs(10);
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 static NEXT_LISTENER_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
@@ -71,45 +69,24 @@ struct WebListenerRecord {
     token_source: WebTokenKind,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct ValidatedListenerUrl {
-    base: String,
-    ip: IpAddr,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ListenerUrlError {
-    Ipv6ZoneUnsupported,
-    Invalid,
-}
-
-fn is_zone_scoped_ipv6_url(raw: &str) -> bool {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let Some(rest) = trimmed.strip_prefix("http://[").or_else(|| trimmed.strip_prefix("https://[")) else {
-        return false;
-    };
-    let Some((bracketed, after)) = rest.split_once("]:") else {
-        return false;
-    };
-    let Ok(port) = after.parse::<u16>() else {
-        return false;
-    };
-    if port == 0 {
-        return false;
+fn display_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some_and(|v4| v4.is_unspecified()) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        other => other,
     }
-    let Some((addr, zone)) = bracketed.split_once('%') else {
-        return false;
-    };
-    !zone.is_empty() && addr.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
-fn validate_listener_url(raw: &str) -> Result<ValidatedListenerUrl, ListenerUrlError> {
-    if is_zone_scoped_ipv6_url(raw) {
-        return Err(ListenerUrlError::Ipv6ZoneUnsupported);
-    }
-    let parsed = url::Url::parse(raw.trim()).map_err(|_| ListenerUrlError::Invalid)?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(ListenerUrlError::Invalid);
+fn display_addr(addr: SocketAddr) -> SocketAddr {
+    SocketAddr::new(display_ip(addr.ip()), addr.port())
+}
+
+fn parse_listener_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
+        return None;
     }
     if !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -117,87 +94,14 @@ fn validate_listener_url(raw: &str) -> Result<ValidatedListenerUrl, ListenerUrlE
         || parsed.fragment().is_some()
         || (parsed.path() != "/" && !parsed.path().is_empty())
     {
-        return Err(ListenerUrlError::Invalid);
+        return None;
     }
-    let port = parsed.port_or_known_default().ok_or(ListenerUrlError::Invalid)?;
-    if port == 0 {
-        return Err(ListenerUrlError::Invalid);
+    let port = parsed.port_or_known_default().filter(|p| *p != 0)?;
+    match parsed.host()? {
+        url::Host::Ipv4(v4) => Some(format!("{scheme}://{}", SocketAddr::new(display_ip(IpAddr::V4(v4)), port))),
+        url::Host::Ipv6(v6) => Some(format!("{scheme}://{}", SocketAddr::new(display_ip(IpAddr::V6(v6)), port))),
+        url::Host::Domain(host) => Some(format!("{scheme}://{host}:{port}")),
     }
-    let ip = match parsed.host().ok_or(ListenerUrlError::Invalid)? {
-        url::Host::Ipv4(v4) => IpAddr::V4(v4),
-        url::Host::Ipv6(v6) => IpAddr::V6(v6),
-        url::Host::Domain(_) => return Err(ListenerUrlError::Invalid),
-    };
-    if is_unspecified_ip(ip) {
-        return Err(ListenerUrlError::Invalid);
-    }
-    Ok(ValidatedListenerUrl { base: format!("{}://{}", parsed.scheme(), SocketAddr::new(ip, port)), ip })
-}
-
-fn is_local_interface_ip(ip: IpAddr) -> bool {
-    std::net::TcpListener::bind((ip, 0)).is_ok()
-}
-
-#[cfg(unix)]
-fn verify_private_entry_meta(
-    path: &Path,
-    is_symlink: bool,
-    type_ok: bool,
-    uid: u32,
-    me: u32,
-    mode: u32,
-) -> std::io::Result<()> {
-    if is_symlink || !type_ok || uid != me || (mode & 0o077) != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("{} failed private ownership/mode check", path.display()),
-        ));
-    }
-    Ok(())
-}
-
-fn verify_private_dir(dir: &Path) -> std::io::Result<()> {
-    let meta = std::fs::symlink_metadata(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let me = unsafe { libc::geteuid() };
-        verify_private_entry_meta(dir, meta.file_type().is_symlink(), meta.is_dir(), meta.uid(), me, meta.mode())?;
-    }
-    #[cfg(not(unix))]
-    {
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("{} is not a real directory", dir.display()),
-            ));
-        }
-        #[cfg(windows)]
-        mare_shared::private::check(dir).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
-    }
-    Ok(())
-}
-
-fn verify_private_file(path: &Path) -> std::io::Result<()> {
-    let meta = std::fs::symlink_metadata(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let me = unsafe { libc::geteuid() };
-        verify_private_entry_meta(path, meta.file_type().is_symlink(), meta.is_file(), meta.uid(), me, meta.mode())?;
-    }
-    #[cfg(not(unix))]
-    {
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("{} is not a regular file", path.display()),
-            ));
-        }
-        #[cfg(windows)]
-        mare_shared::private::check(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
-    }
-    Ok(())
 }
 
 fn ensure_private_web_dir(dir: &Path) -> std::io::Result<()> {
@@ -206,19 +110,23 @@ fn ensure_private_web_dir(dir: &Path) -> std::io::Result<()> {
         Ok(_) => {}
         Err(e) => return Err(e),
     }
+    let meta = std::fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{} is not a real directory", dir.display()),
+        ));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let meta = std::fs::symlink_metadata(dir)?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("{} is not a real directory", dir.display()),
-            ));
-        }
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    verify_private_dir(dir)
+    #[cfg(windows)]
+    if mare_shared::private::check(dir).is_err() {
+        mare_shared::private::restrict(dir)?;
+    }
+    Ok(())
 }
 
 fn web_listener_record_path(pid: u32, instance_id: u64) -> PathBuf {
@@ -246,20 +154,19 @@ fn remove_listener_record(path: &Path, expected_instance_id: u64) {
 fn scan_live_listener_records() -> Result<Vec<(PathBuf, WebListenerRecord)>, String> {
     let dir = mare_shared::paths::web_listeners_dir();
     match std::fs::symlink_metadata(&dir) {
-        Ok(_) => {}
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!("listener directory {} is not a real directory", dir.display()));
+            }
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("cannot stat listener directory {}: {e}", dir.display())),
     }
-    verify_private_dir(&dir).map_err(|e| format!("listener directory {} failed security check: {e}", dir.display()))?;
     let rd = std::fs::read_dir(&dir).map_err(|e| format!("cannot read listener directory {}: {e}", dir.display()))?;
     let mut live = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        if let Err(e) = verify_private_file(&path) {
-            tracing::warn!(path = %path.display(), error = %e, "ignoring listener record failing ownership/mode check");
             continue;
         }
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
@@ -344,31 +251,17 @@ pub(crate) async fn web_url_cli() -> anyhow::Result<i32> {
     let mut urls = Vec::new();
     let mut static_urls = Vec::new();
     for (path, rec) in live {
-        let validated = match validate_listener_url(&rec.url) {
-            Ok(v) => v,
-            Err(ListenerUrlError::Ipv6ZoneUnsupported) => {
-                eprintln!(
-                    "mare web url: listener in {} uses a zone-scoped IPv6 address (%zone), which standard URLs and browsers do not support; bind a non-link-local IP or authenticate with an HTTP header",
-                    path.display()
-                );
-                continue;
-            }
-            Err(ListenerUrlError::Invalid) => {
-                eprintln!("mare web url: ignoring invalid listener URL in {}", path.display());
-                continue;
-            }
-        };
-        if !is_local_interface_ip(validated.ip) {
-            eprintln!("mare web url: ignoring listener record {} with non-local IP {}", path.display(), validated.ip);
+        let Some(base) = parse_listener_url(&rec.url) else {
+            eprintln!("mare web url: ignoring invalid listener URL in {}", path.display());
             continue;
-        }
+        };
         match rec.token_source {
             WebTokenKind::Static => {
-                static_urls.push(format!("{}/ui/", validated.base));
+                static_urls.push(format!("{base}/ui/"));
             }
             WebTokenKind::RuntimeFile => {
                 let Some(token) = runtime_token.as_deref() else { continue };
-                urls.push(format!("{}/ui/?token={token}", validated.base));
+                urls.push(format!("{base}/ui/?token={token}"));
             }
         }
     }
@@ -391,6 +284,17 @@ pub(crate) async fn web_url_cli() -> anyhow::Result<i32> {
     Ok(1)
 }
 
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct WebTransportOverrides {
+    pub(crate) max_connections: Option<usize>,
+    pub(crate) header_read_timeout: Option<Duration>,
+    pub(crate) ws_max_message_bytes: Option<usize>,
+    pub(crate) ws_max_frame_bytes: Option<usize>,
+    pub(crate) ws_ping_interval: Option<Duration>,
+    pub(crate) ws_pong_timeout: Option<Duration>,
+}
+
 struct WebConfig {
     host: String,
     port: u16,
@@ -405,6 +309,31 @@ struct WebConfig {
     header_read_timeout: Duration,
     ws_opts: ws_rpc::WsTransportOptions,
     accept_partial_host_protect: bool,
+}
+
+#[cfg(test)]
+impl WebConfig {
+    fn apply_overrides(&mut self, overrides: WebTransportOverrides) {
+        if let Some(n) = overrides.max_connections {
+            self.max_connections = n;
+        }
+        if let Some(d) = overrides.header_read_timeout {
+            self.header_read_timeout = d;
+        }
+        if let Some(n) = overrides.ws_max_message_bytes {
+            self.ws_opts.ws_config.max_message_size = Some(n);
+            self.ws_opts.ws_config.max_frame_size = Some(overrides.ws_max_frame_bytes.unwrap_or(n).min(n));
+        } else if let Some(n) = overrides.ws_max_frame_bytes {
+            let msg_limit = self.ws_opts.ws_config.max_message_size.unwrap_or(MAX_LINE);
+            self.ws_opts.ws_config.max_frame_size = Some(n.min(msg_limit));
+        }
+        if let Some(d) = overrides.ws_ping_interval {
+            self.ws_opts.ping_interval = d;
+        }
+        if let Some(d) = overrides.ws_pong_timeout {
+            self.ws_opts.pong_timeout = d;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -447,37 +376,13 @@ fn parse_listen_override(raw: &str) -> Result<(String, u16), String> {
     Ok((host.to_string(), port))
 }
 
-fn is_unspecified_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_unspecified(),
-        IpAddr::V6(v6) => v6.is_unspecified() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_unspecified()),
-    }
-}
-
-fn parse_concrete_ip_literal(host: &str) -> Option<IpAddr> {
-    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
-    match h.split_once('%') {
-        Some((addr, zone)) if !zone.is_empty() => addr.parse::<std::net::Ipv6Addr>().ok().map(IpAddr::V6),
-        Some(_) => None,
-        None => h.parse::<IpAddr>().ok(),
-    }
-}
-
-fn is_wildcard_host(host: &str) -> bool {
-    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
-    if h.is_empty() || h == "*" {
-        return true;
-    }
-    parse_concrete_ip_literal(h).is_some_and(is_unspecified_ip)
-}
-
 fn append_bound_host_trust(
     trusted: &mut Vec<(String, Option<u16>)>,
     local_addr: SocketAddr,
     is_loopback_bind: bool,
     has_tls: bool,
 ) {
-    if is_loopback_bind {
+    if is_loopback_bind || local_addr.ip().is_unspecified() {
         return;
     }
     let ip_str = local_addr.ip().to_string();
@@ -491,6 +396,21 @@ fn append_bound_host_trust(
     }
 }
 
+fn normalize_bind_host(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let host = if trimmed == "*" {
+        "0.0.0.0"
+    } else if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        inner
+    } else {
+        trimmed
+    };
+    if host.is_empty() {
+        return Err("webserver.host must not be empty".into());
+    }
+    Ok(host.to_string())
+}
+
 fn build_web_config(config: &serde_json::Value, cli_listen: Option<&str>) -> Result<WebConfig, String> {
     let ws = config.get("webserver").and_then(|v| v.as_object());
     let mut host = ws.and_then(|m| m.get("host")).and_then(|v| v.as_str()).unwrap_or("127.0.0.1").to_string();
@@ -501,11 +421,7 @@ fn build_web_config(config: &serde_json::Value, cli_listen: Option<&str>) -> Res
         host = h;
         port = p;
     }
-    if is_wildcard_host(&host) {
-        return Err(format!(
-            "webserver.host `{host}` refuses wildcard bind; specify one concrete IP address or localhost"
-        ));
-    }
+    let host = normalize_bind_host(&host)?;
     let token_source = match ws.and_then(|m| m.get("token")) {
         None | Some(serde_json::Value::Null) => {
             TokenSource::RuntimeFile { path: mare_shared::paths::host_token_file() }
@@ -541,21 +457,13 @@ fn build_web_config(config: &serde_json::Value, cli_listen: Option<&str>) -> Res
     if tls_cert.is_some() != tls_key.is_some() {
         return Err("webserver: tls_cert and tls_key must both be set when configuring TLS".into());
     }
-    let u64_opt = |k: &str, default: u64| -> u64 {
-        ws.and_then(|m| m.get(k)).and_then(|v| v.as_u64()).filter(|n| *n > 0).unwrap_or(default)
-    };
-    let max_connections = u64_opt("max_connections", DEFAULT_MAX_CONNECTIONS as u64) as usize;
-    let header_read_timeout = Duration::from_millis(u64_opt("header_read_timeout_ms", DEFAULT_HEADER_READ_TIMEOUT_MS));
-    let ws_max_message_bytes = u64_opt("ws_max_message_bytes", MAX_LINE as u64) as usize;
-    let ws_max_frame_bytes =
-        (u64_opt("ws_max_frame_bytes", ws_max_message_bytes as u64) as usize).min(ws_max_message_bytes);
     let mut ws_config = WebSocketConfig::default();
-    ws_config.max_message_size = Some(ws_max_message_bytes);
-    ws_config.max_frame_size = Some(ws_max_frame_bytes);
+    ws_config.max_message_size = Some(MAX_LINE);
+    ws_config.max_frame_size = Some(MAX_LINE);
     let ws_opts = ws_rpc::WsTransportOptions {
         ws_config,
-        ping_interval: Duration::from_millis(u64_opt("ws_ping_interval_ms", DEFAULT_WS_PING_INTERVAL_MS)),
-        pong_timeout: Duration::from_millis(u64_opt("ws_pong_timeout_ms", DEFAULT_WS_PONG_TIMEOUT_MS)),
+        ping_interval: DEFAULT_WS_PING_INTERVAL,
+        pong_timeout: DEFAULT_WS_PONG_TIMEOUT,
     };
     Ok(WebConfig {
         host,
@@ -567,8 +475,8 @@ fn build_web_config(config: &serde_json::Value, cli_listen: Option<&str>) -> Res
         tls_cert,
         tls_key,
         plain_http,
-        max_connections,
-        header_read_timeout,
+        max_connections: DEFAULT_MAX_CONNECTIONS,
+        header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
         ws_opts,
         accept_partial_host_protect,
     })
@@ -580,45 +488,40 @@ pub(crate) async fn start_host_webserver(
     config: &serde_json::Value,
     cli_listen: Option<&str>,
 ) -> Result<HostWebServer, String> {
+    let cfg = build_web_config(config, cli_listen)?;
+    start_host_webserver_with_config(rpc, cfg).await
+}
+
+#[cfg(test)]
+pub(crate) async fn start_host_webserver_with_overrides(
+    rpc: &Rc<RpcRuntime>,
+    config: &serde_json::Value,
+    cli_listen: Option<&str>,
+    overrides: WebTransportOverrides,
+) -> Result<HostWebServer, String> {
     let mut cfg = build_web_config(config, cli_listen)?;
-    if matches!(cfg.token_source, TokenSource::RuntimeFile { .. }) {
-        mare_binding::ossandbox::protected::producer_gate(cfg.accept_partial_host_protect)?;
-    }
+    cfg.apply_overrides(overrides);
+    start_host_webserver_with_config(rpc, cfg).await
+}
+
+async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConfig) -> Result<HostWebServer, String> {
+    mare_binding::ossandbox::protected::producer_gate(cfg.accept_partial_host_protect)?;
     let tls_acceptor = match (&cfg.tls_cert, &cfg.tls_key) {
         (Some(cert), Some(key)) => Some(tls::load_tls_acceptor(cert, key)?),
         _ => None,
     };
-    let is_loopback_cfg =
-        is_loopback_host(&cfg.host) || parse_concrete_ip_literal(&cfg.host).is_some_and(is_loopback_ip);
-    if !is_loopback_cfg && tls_acceptor.is_none() {
-        if !cfg.plain_http {
-            return Err(format!(
-                "refusing unencrypted non-loopback bind on `{}`: configure tls_cert/tls_key, or bind one concrete IP address literal with plain_http = true",
-                cfg.host
-            ));
-        }
-        if parse_concrete_ip_literal(&cfg.host).is_none() {
-            return Err(format!(
-                "refusing plain_http bind on hostname `{}`: non-loopback plain_http requires a concrete IPv4 or IPv6 address literal",
-                cfg.host
-            ));
-        }
+    if !is_loopback_host(&cfg.host) && tls_acceptor.is_none() && !cfg.plain_http {
+        return Err(format!(
+            "refusing unencrypted non-loopback bind on `{}`: configure tls_cert/tls_key or set plain_http = true",
+            cfg.host
+        ));
     }
 
     let listener = TcpListener::bind((cfg.host.as_str(), cfg.port))
         .await
         .map_err(|e| format!("cannot listen on {}:{}: {e}", cfg.host, cfg.port))?;
     let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
-    if is_unspecified_ip(local_addr.ip()) {
-        return Err(format!("webserver bound address `{}` resolves to wildcard; refusing", local_addr.ip()));
-    }
     let is_loopback_bind = is_loopback_ip(local_addr.ip());
-    if !is_loopback_bind && tls_acceptor.is_none() && !cfg.plain_http {
-        return Err(format!(
-            "refusing unencrypted non-loopback bound address `{}`: configure tls_cert/tls_key, or bind one concrete IP address literal with plain_http = true",
-            local_addr.ip()
-        ));
-    }
     if !is_loopback_bind && tls_acceptor.is_none() {
         tracing::warn!(
             target: "mare::web_audit",
@@ -640,14 +543,15 @@ pub(crate) async fn start_host_webserver(
 
     let scheme = if has_tls { "https" } else { "http" };
     let ws_scheme = if has_tls { "wss" } else { "ws" };
-    let url = format!("{scheme}://{local_addr}");
-    let ws_url = format!("{ws_scheme}://{local_addr}/rpc");
+    let connect_addr = display_addr(local_addr);
+    let url = format!("{scheme}://{connect_addr}");
+    let ws_url = format!("{ws_scheme}://{connect_addr}/rpc");
     rpc.manager.web().set_listener(WebListenerInfo {
         running: true,
         url: Some(url.clone()),
         ws_url: Some(ws_url.clone()),
-        host: Some(local_addr.ip().to_string()),
-        port: Some(local_addr.port()),
+        host: Some(connect_addr.ip().to_string()),
+        port: Some(connect_addr.port()),
         tls: has_tls,
         is_loopback: is_loopback_bind,
         trusted_hosts: cfg.raw_trusted_hosts.clone(),
@@ -1054,7 +958,6 @@ fn asset_response(
     resolved: AssetResolve,
     gzip_cached: Option<bool>,
     req_headers: &HeaderMap,
-    panel_entries_allowed: bool,
     head_only_req: bool,
     is_get_or_head: bool,
     req_path: &str,
@@ -1092,13 +995,6 @@ fn asset_response(
             content_encoding,
             head_only,
         } => {
-            if is_panel_entry && !panel_entries_allowed {
-                return no_store_error_response(
-                    StatusCode::FORBIDDEN,
-                    "panel entries require TLS on non-loopback listeners",
-                    head_only,
-                );
-            }
             let is_negotiable = mare_host::web_assets::is_compressible_content_type(content_type)
                 && content_length >= mare_host::web_assets::GZIP_MIN_BODY_BYTES as u64;
             let client_accepts_gzip = !head_only && accepts_gzip_encoding(req_headers);
@@ -1279,21 +1175,10 @@ async fn handle_http_request(
         if path != "/rpc" && path != "/" {
             return Ok(plain_status_response(StatusCode::NOT_FOUND, "unknown websocket endpoint"));
         }
-        let mut versions = req.headers().get_all("sec-websocket-version").iter();
-        let valid_version =
-            versions.next().and_then(|v| v.to_str().ok()).map(str::trim) == Some("13") && versions.next().is_none();
-        if !valid_version {
-            return Ok(plain_status_response(StatusCode::BAD_REQUEST, "unsupported Sec-WebSocket-Version"));
-        }
-        let mut keys = req.headers().get_all("sec-websocket-key").iter();
-        let Some(ws_key) = keys.next().and_then(|v| v.to_str().ok()).map(str::trim).map(str::to_string) else {
-            return Ok(plain_status_response(StatusCode::BAD_REQUEST, "missing Sec-WebSocket-Key"));
+        let upgrade_resp = match create_websocket_upgrade_response(&req) {
+            Ok(resp) => resp,
+            Err(resp) => return Ok(resp),
         };
-        if keys.next().is_some()
-            || !base64::engine::general_purpose::STANDARD.decode(ws_key.as_bytes()).is_ok_and(|raw| raw.len() == 16)
-        {
-            return Ok(plain_status_response(StatusCode::BAD_REQUEST, "invalid Sec-WebSocket-Key"));
-        }
         let is_local_conn =
             is_loopback_ip(peer_addr.ip()) && is_valid_loopback_host_header(&host_header) && ctx.is_loopback_bind;
         let origin = req.headers().get(http::header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -1310,14 +1195,7 @@ async fn handle_http_request(
             ctx.shutdown.clone(),
             permit,
         );
-        let accept = derive_accept_key(ws_key.as_bytes());
-        return Ok(hyper::Response::builder()
-            .status(StatusCode::SWITCHING_PROTOCOLS)
-            .header(http::header::CONNECTION, "Upgrade")
-            .header(http::header::UPGRADE, "websocket")
-            .header("sec-websocket-accept", accept)
-            .body(empty_body())
-            .unwrap_or_else(|_| plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "upgrade response error")));
+        return Ok(upgrade_resp.map(|()| empty_body()));
     }
 
     let method = req.method().as_str().to_string();
@@ -1355,7 +1233,6 @@ async fn handle_http_request(
         };
     }
 
-    let panel_entries_allowed = ctx.is_loopback_bind || ctx.has_tls;
     let head_only_req = req.method() == Method::HEAD;
     let is_get_or_head = head_only_req || req.method() == Method::GET;
     if is_get_or_head
@@ -1366,16 +1243,7 @@ async fn handle_http_request(
         return Ok(redirect_to_path_response("/", head_only_req));
     }
     let (resolved, gzip_cached) = resolve_static_asset(&ctx, &method, &path, req.headers()).await;
-    Ok(asset_response(
-        resolved,
-        gzip_cached,
-        req.headers(),
-        panel_entries_allowed,
-        head_only_req,
-        is_get_or_head,
-        &path,
-        &ctx,
-    ))
+    Ok(asset_response(resolved, gzip_cached, req.headers(), head_only_req, is_get_or_head, &path, &ctx))
 }
 
 #[cfg(test)]
@@ -1411,11 +1279,12 @@ mod tests {
     }
 
     #[test]
-    fn wildcard_check_rejects_ipv4_mapped_unspecified_and_headers_join_duplicates() {
-        assert!(is_wildcard_host("0.0.0.0"));
-        assert!(is_wildcard_host("[::]"));
-        assert!(is_wildcard_host("[::ffff:0.0.0.0]"));
-        assert!(!is_wildcard_host("127.0.0.1"));
+    fn bind_host_normalization_and_headers_join_duplicates() {
+        assert_eq!(normalize_bind_host("*").as_deref(), Ok("0.0.0.0"));
+        assert_eq!(normalize_bind_host("[::]").as_deref(), Ok("::"));
+        assert_eq!(normalize_bind_host("0.0.0.0").as_deref(), Ok("0.0.0.0"));
+        assert_eq!(normalize_bind_host("127.0.0.1").as_deref(), Ok("127.0.0.1"));
+        assert!(normalize_bind_host("   ").is_err());
 
         let mut hm = HeaderMap::new();
         hm.append("x-custom", HeaderValue::from_static("one"));
@@ -1469,50 +1338,18 @@ mod tests {
     }
 
     #[test]
-    fn listener_url_zone_and_private_meta_validation() {
-        assert_eq!(parse_concrete_ip_literal("192.0.2.10"), Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))));
-        assert_eq!(parse_concrete_ip_literal("192.0.2.10%eth0"), None);
-        assert!(parse_concrete_ip_literal("fe80::1%eth0").is_some());
-        assert!(parse_concrete_ip_literal("[fe80::1%eth0]").is_some());
-        assert_eq!(parse_concrete_ip_literal("fe80::1%"), None);
-
-        assert_eq!(
-            validate_listener_url("http://127.0.0.1:7432"),
-            Ok(ValidatedListenerUrl { base: "http://127.0.0.1:7432".into(), ip: IpAddr::V4(Ipv4Addr::LOCALHOST) })
-        );
-        assert_eq!(
-            validate_listener_url("http://127.0.0.1:80"),
-            Ok(ValidatedListenerUrl { base: "http://127.0.0.1:80".into(), ip: IpAddr::V4(Ipv4Addr::LOCALHOST) })
-        );
-        assert_eq!(
-            validate_listener_url("https://127.0.0.1:443"),
-            Ok(ValidatedListenerUrl { base: "https://127.0.0.1:443".into(), ip: IpAddr::V4(Ipv4Addr::LOCALHOST) })
-        );
-        assert_eq!(
-            validate_listener_url("http://[::1]:80"),
-            Ok(ValidatedListenerUrl { base: "http://[::1]:80".into(), ip: IpAddr::V6(Ipv6Addr::LOCALHOST) })
-        );
-        assert_eq!(
-            validate_listener_url("https://[::1]:443"),
-            Ok(ValidatedListenerUrl { base: "https://[::1]:443".into(), ip: IpAddr::V6(Ipv6Addr::LOCALHOST) })
-        );
-        assert_eq!(validate_listener_url("http://127.0.0.1:0"), Err(ListenerUrlError::Invalid));
-        assert_eq!(validate_listener_url("http://[fe80::1%eth0]:7432"), Err(ListenerUrlError::Ipv6ZoneUnsupported));
-        assert_eq!(validate_listener_url("https://[fe80::1%3]:8443"), Err(ListenerUrlError::Ipv6ZoneUnsupported));
-        assert_eq!(validate_listener_url("http://evil.example:7432"), Err(ListenerUrlError::Invalid));
-        assert_eq!(validate_listener_url("http://127.0.0.1:7432/path"), Err(ListenerUrlError::Invalid));
-        assert_eq!(validate_listener_url("http://0.0.0.0:7432"), Err(ListenerUrlError::Invalid));
-
-        #[cfg(unix)]
-        {
-            let p = Path::new("/tmp/web");
-            assert!(verify_private_entry_meta(p, false, true, 1000, 1000, 0o40700).is_ok());
-            assert!(verify_private_entry_meta(p, false, true, 1000, 1000, 0o100600).is_ok());
-            assert!(verify_private_entry_meta(p, true, true, 1000, 1000, 0o40700).is_err());
-            assert!(verify_private_entry_meta(p, false, false, 1000, 1000, 0o40700).is_err());
-            assert!(verify_private_entry_meta(p, false, true, 1001, 1000, 0o40700).is_err());
-            assert!(verify_private_entry_meta(p, false, true, 1000, 1000, 0o40755).is_err());
-            assert!(verify_private_entry_meta(p, false, true, 1000, 1000, 0o100644).is_err());
-        }
+    fn listener_url_parsing_and_wildcard_display() {
+        assert_eq!(parse_listener_url("http://127.0.0.1:7432").as_deref(), Some("http://127.0.0.1:7432"));
+        assert_eq!(parse_listener_url("http://127.0.0.1:80").as_deref(), Some("http://127.0.0.1:80"));
+        assert_eq!(parse_listener_url("https://127.0.0.1:443").as_deref(), Some("https://127.0.0.1:443"));
+        assert_eq!(parse_listener_url("http://[::1]:80").as_deref(), Some("http://[::1]:80"));
+        assert_eq!(parse_listener_url("https://[::1]:443").as_deref(), Some("https://[::1]:443"));
+        assert_eq!(parse_listener_url("http://0.0.0.0:7432").as_deref(), Some("http://127.0.0.1:7432"));
+        assert_eq!(parse_listener_url("http://[::]:7432").as_deref(), Some("http://[::1]:7432"));
+        assert_eq!(parse_listener_url("http://mybox.example:7432").as_deref(), Some("http://mybox.example:7432"));
+        assert_eq!(parse_listener_url("http://127.0.0.1:0"), None);
+        assert_eq!(parse_listener_url("http://[fe80::1%eth0]:7432"), None);
+        assert_eq!(parse_listener_url("http://evil.example/steal"), None);
+        assert_eq!(parse_listener_url("ftp://127.0.0.1:7432"), None);
     }
 }
