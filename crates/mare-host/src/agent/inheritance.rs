@@ -2,36 +2,22 @@ use mlua::{Function, Lua, Table, Value};
 
 use super::ParentHost;
 use crate::child_params::{carry_param_rules, inherit_params};
+use mare_binding::ossandbox::Level;
 use mare_shared::lua::{lua_to_json, rt_err};
 
-const LEVEL_RANK: [(&str, u8); 3] = [("read-only", 1), ("workspace-write", 2), ("danger-full-access", 3)];
 const PERMISSIONS_PLUGIN: &str = mare_shared::PERMISSIONS_SERVICE_NAME;
 type PermissionRank = (u8, u8);
 
-fn approval_rank(name: &str) -> Option<u8> {
-    match name {
-        "read-only" => Some(1),
-        "auto" => Some(2),
-        "full-access" | "yolo" => Some(3),
-        _ => None,
+fn level_rank(level: Level) -> u8 {
+    match level {
+        Level::ReadOnly => 1,
+        Level::WorkspaceWrite => 2,
+        Level::FullAccess => 3,
     }
 }
 
 fn within(rank: PermissionRank, limit: PermissionRank) -> bool {
     rank.0 <= limit.0 && rank.1 <= limit.1
-}
-
-/// The built-in presets by the sandbox level they expand to: the ranking used when the parent has
-/// no `permissions` service to describe its presets.
-fn builtin_rank(name: &str) -> Option<PermissionRank> {
-    let level = match name {
-        "read-only" => "read-only",
-        "auto" => "workspace-write",
-        "full-access" | "yolo" => "danger-full-access",
-        _ => return None,
-    };
-    let level = LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)?;
-    Some((level, approval_rank(name)?))
 }
 
 struct ParentPermissions {
@@ -42,17 +28,44 @@ struct ParentPermissions {
 }
 
 impl ParentPermissions {
-    fn rank(&self, name: &str) -> Option<PermissionRank> {
+    fn describe_rank_inner(&self, name: &str, follow_like: bool) -> Option<(String, PermissionRank)> {
         let d: Option<Table> = self.describe.call((self.service.clone(), name)).ok()?;
         let d = d?;
-        let level: String = d.get("level").ok()?;
-        let level = LEVEL_RANK.iter().find(|(l, _)| *l == level).map(|(_, r)| *r)?;
-        let approval = match d.get::<Option<String>>("like").ok()? {
-            Some(like) => approval_rank(&like)?,
-            None => level,
+        let canonical = d.get::<Option<String>>("name").ok().flatten().unwrap_or_else(|| name.to_owned());
+        let level_str: String = d.get("level").ok()?;
+        let level = level_rank(Level::parse(&level_str).ok()?);
+        let approval = match d.get::<Option<u8>>("approval_rank").ok().flatten() {
+            Some(rank) => rank,
+            None => match d.get::<Option<String>>("like").ok().flatten() {
+                Some(like) if follow_like && like != canonical && like != name => {
+                    self.describe_rank_inner(&like, false)?.1.1
+                }
+                _ => level,
+            },
         };
-        Some((level, approval))
+        Some((canonical, (level, approval)))
     }
+
+    fn describe_rank(&self, name: &str) -> Option<(String, PermissionRank)> {
+        self.describe_rank_inner(name, true)
+    }
+
+    fn rank(&self, name: &str) -> Option<PermissionRank> {
+        self.describe_rank(name).map(|(_, r)| r)
+    }
+}
+
+fn best_preset_within(parent: &ParentPermissions, top: PermissionRank) -> Option<(String, PermissionRank)> {
+    let mut best: Option<(String, PermissionRank)> = None;
+    for name in &parent.names {
+        let Some((canonical, rank)) = parent.describe_rank(name) else {
+            continue;
+        };
+        if within(rank, top) && best.as_ref().is_none_or(|(_, best_rank)| rank > *best_rank) {
+            best = Some((canonical, rank));
+        }
+    }
+    best
 }
 
 /// The parent's effective preset and its sandbox/approval ranks, including custom presets.
@@ -60,12 +73,11 @@ impl ParentPermissions {
 fn host_permissions(host: &crate::Host) -> Option<ParentPermissions> {
     let service = host.service_table(PERMISSIONS_PLUGIN)?;
     let preset = service.get::<Function>("preset").ok()?.call(service.clone()).ok()?;
-    let mut names = service
+    let names = service
         .get::<Function>("presets")
         .ok()
         .and_then(|presets| presets.call::<Vec<String>>(service.clone()).ok())
         .unwrap_or_default();
-    names.sort();
     let describe = service.get("describe").ok()?;
     Some(ParentPermissions { preset, names, service, describe })
 }
@@ -75,48 +87,32 @@ fn parent_permissions(lua: &Lua) -> Option<ParentPermissions> {
     host_permissions(&host)
 }
 
-fn preset_for_policy(policy: Option<&mare_binding::ossandbox::Policy>) -> &'static str {
-    match policy.map(|p| p.level) {
-        Some(mare_binding::ossandbox::Level::ReadOnly) => "read-only",
-        Some(mare_binding::ossandbox::Level::WorkspaceWrite) => "auto",
-        _ => "full-access",
-    }
-}
-
 /// Compute the active permission preset and sandbox policy ceilings currently enforced on `host`
 /// so a non-admin session load or fork cannot restore a looser preset or sandbox policy.
 pub(crate) fn host_permission_ceiling(host: &crate::Host) -> (Option<String>, Option<serde_json::Value>) {
     let lua = host.lua();
     let cur_policy = mare_binding::ossandbox::enforce_ceiling(lua, mare_binding::ossandbox::current(lua));
-    let inherited = preset_for_policy(cur_policy.as_ref());
-    let svc = host_permissions(host);
-    let rank = |name: &str| -> Option<PermissionRank> {
-        match &svc {
-            Some(parent) => parent.rank(if name == "yolo" { "full-access" } else { name }),
-            None => builtin_rank(name),
-        }
-    };
-    let sandbox = builtin_rank(inherited).unwrap_or((1, 1));
-    let parent = svc.as_ref().and_then(|p| rank(&p.preset).map(|r| (p.preset.clone(), r)));
-    let top = parent.as_ref().map_or(sandbox, |(_, r)| (sandbox.0.min(r.0), r.1));
-    let preset = parent
-        .as_ref()
-        .filter(|(_, r)| within(*r, top))
-        .map(|(n, _)| n.clone())
-        .or_else(|| {
-            let mut candidates = vec![inherited.to_string(), "read-only".into(), "auto".into(), "full-access".into()];
-            if let Some(parent) = &svc {
-                candidates.extend(parent.names.iter().cloned());
-            }
-            candidates.into_iter().find(|name| rank(name).is_some_and(|r| within(r, top)))
-        })
-        .unwrap_or_else(|| "read-only".to_owned());
-
     let policy_json = cur_policy.as_ref().and_then(|p| {
         let tbl = p.to_lua(lua).ok()?;
         lua_to_json(lua, Value::Table(tbl)).ok()
     });
-    if preset == "full-access" && policy_json.is_none() {
+    let Some(parent) = host_permissions(host) else {
+        return (None, policy_json);
+    };
+    let sandbox_l = level_rank(cur_policy.as_ref().map_or(Level::FullAccess, |p| p.level));
+    let sandbox = (sandbox_l, sandbox_l);
+    let parent_cur = parent.describe_rank(&parent.preset);
+    let top = parent_cur.as_ref().map_or(sandbox, |(_, r)| (sandbox.0.min(r.0), r.1));
+    let chosen = parent_cur
+        .filter(|(_, r)| within(*r, top))
+        .or_else(|| best_preset_within(&parent, top))
+        .or_else(|| parent.names.iter().filter_map(|name| parent.describe_rank(name)).min_by_key(|(_, r)| (r.1, r.0)));
+    let Some((preset, preset_rank)) = chosen else {
+        return (None, policy_json);
+    };
+    let max_level = level_rank(Level::FullAccess);
+    let max_approval = parent.names.iter().filter_map(|n| parent.rank(n)).map(|(_, a)| a).max().unwrap_or(max_level);
+    if policy_json.is_none() && preset_rank.0 >= max_level && preset_rank.1 >= max_approval {
         return (None, None);
     }
     (Some(preset), policy_json)
@@ -128,28 +124,30 @@ pub(crate) fn host_permission_ceiling(host: &crate::Host) -> (Option<String>, Op
 /// "custom" preset ranks by it). A caller's own `permission_ceiling` / `permission` only narrow
 /// it — never widen, never get overwritten by a looser inherited value; the child's permissions
 /// plugin rejects any later switch above the ceiling.
-pub(super) fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inherited: &str) -> mlua::Result<()> {
-    let svc = parent_permissions(lua);
-    let rank = |name: &str| -> Option<PermissionRank> {
-        match &svc {
-            Some(parent) => parent.rank(if name == "yolo" { "full-access" } else { name }),
-            None => builtin_rank(name),
+/// When the parent has no `permissions` service, the caller's values pass through unchanged for
+/// the child's permissions plugin to validate.
+pub(super) fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inherited: Level) -> mlua::Result<()> {
+    for key in ["permission_ceiling", "permission"] {
+        if let Some(val) = spec.get(key)
+            && !val.is_null()
+            && !val.is_string()
+        {
+            return Err(rt_err(format!("{key} must be a string")));
         }
+    }
+    let Some(parent) = parent_permissions(lua) else {
+        return Ok(());
     };
-    // A narrower active sandbox limits the level, but it does not replace the parent's
-    // independent approval limit. For an unrecognized/custom parent retain the previous
-    // conservative builtin fallback based on the sandbox in force.
-    let sandbox = builtin_rank(inherited).unwrap_or((1, 1));
-    let parent = svc.as_ref().and_then(|p| rank(&p.preset).map(|r| (p.preset.clone(), r)));
-    let top = parent.as_ref().map_or(sandbox, |(_, r)| (sandbox.0.min(r.0), r.1));
+    let sandbox_l = level_rank(inherited);
+    let sandbox = (sandbox_l, sandbox_l);
+    let parent_cur = parent.describe_rank(&parent.preset);
+    let top = parent_cur.as_ref().map_or(sandbox, |(_, r)| (sandbox.0.min(r.0), r.1));
     let validate_known = |key: &str| -> mlua::Result<()> {
         if let Some(val) = spec.get(key)
             && !val.is_null()
         {
-            let Some(name) = val.as_str() else {
-                return Err(rt_err(format!("{key} must be a string")));
-            };
-            if rank(name).is_none() {
+            let name = val.as_str().ok_or_else(|| rt_err(format!("{key} must be a string")))?;
+            if parent.describe_rank(name).is_none() {
                 return Err(rt_err(format!("unknown {key}: {name}")));
             }
         }
@@ -158,19 +156,12 @@ pub(super) fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inher
     validate_known("permission_ceiling")?;
     validate_known("permission")?;
     let narrower = |key: &str, limit: PermissionRank| -> Option<(String, PermissionRank)> {
-        let name = spec.get(key)?.as_str()?.to_string();
-        let r = rank(&name)?;
-        within(r, limit).then_some((name, r))
+        let name = spec.get(key)?.as_str()?;
+        let (canonical, r) = parent.describe_rank(name)?;
+        within(r, limit).then_some((canonical, r))
     };
-    let fallback = || {
-        parent.as_ref().filter(|(_, r)| within(*r, top)).cloned().or_else(|| {
-            let mut candidates = vec![inherited.to_string(), "read-only".into(), "auto".into(), "full-access".into()];
-            if let Some(parent) = &svc {
-                candidates.extend(parent.names.iter().cloned());
-            }
-            candidates.into_iter().find_map(|name| rank(&name).filter(|r| within(*r, top)).map(|r| (name, r)))
-        })
-    };
+    let fallback =
+        || parent_cur.as_ref().filter(|(_, r)| within(*r, top)).cloned().or_else(|| best_preset_within(&parent, top));
     let explicit_ceiling = spec.get("permission_ceiling").is_some_and(|v| !v.is_null());
     let (mut ceiling, crank) = narrower("permission_ceiling", top)
         .or_else(fallback)
@@ -178,7 +169,7 @@ pub(super) fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inher
     let (permission, prank) = narrower("permission", crank).unwrap_or_else(|| (ceiling.clone(), crank));
     // An explicit read-only `permission` without a looser explicit `permission_ceiling` establishes
     // a hard read-only ceiling so the child cannot widen itself back to the parent's preset.
-    if !explicit_ceiling && prank == (1, 1) {
+    if !explicit_ceiling && prank == (level_rank(Level::ReadOnly), 1) {
         ceiling = permission.clone();
     }
     if !spec.is_object() {
@@ -187,6 +178,33 @@ pub(super) fn inherit_permissions(lua: &Lua, spec: &mut serde_json::Value, inher
     spec["permission_ceiling"] = ceiling.into();
     spec["permission"] = permission.into();
     Ok(())
+}
+
+fn is_default_source(sources: &Table, path: &str) -> bool {
+    sources
+        .get::<Option<Table>>(path)
+        .ok()
+        .flatten()
+        .and_then(|src| src.get::<Option<String>>("layer").ok().flatten())
+        .is_some_and(|layer| layer == "default")
+}
+
+fn strip_default_plugin_leaves(val: &mut serde_json::Value, prefix: &str, sources: &Table) -> bool {
+    match val {
+        serde_json::Value::Object(map) if !map.is_empty() => {
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for k in keys {
+                let child_path = format!("{prefix}.{k}");
+                if let Some(child) = map.get_mut(&k)
+                    && strip_default_plugin_leaves(child, &child_path, sources)
+                {
+                    map.remove(&k);
+                }
+            }
+            map.is_empty() && is_default_source(sources, prefix)
+        }
+        _ => is_default_source(sources, prefix),
+    }
 }
 
 fn set_plugin_config_leaf(config: &mut serde_json::Value, plugin: &str, key: &str, value: serde_json::Value) {
@@ -332,28 +350,12 @@ pub(super) fn merge_child_config(
             for key in state_only_keys {
                 obj.remove(&key);
             }
-        }
-        // Only propagate `plugins.permissions.sensitive.enabled` when explicitly configured by the
-        // parent or caller; schema-defaulted `true` must stay default-sourced on children so callers
-        // can distinguish explicit `sensitive.enabled = true` from the inherited default.
-        let explicit_sensitive = sources.as_ref().is_some_and(|s| {
-            s.get::<Option<Table>>("plugins.permissions.sensitive.enabled")
-                .ok()
-                .flatten()
-                .and_then(|src| src.get::<Option<String>>("layer").ok().flatten())
-                .is_some_and(|layer| layer != "default")
-        });
-        if !explicit_sensitive
-            && let Some(perm) = obj
-                .get_mut(mare_shared::PLUGINS_KEY)
-                .and_then(serde_json::Value::as_object_mut)
-                .and_then(|p| p.get_mut(PERMISSIONS_PLUGIN))
-                .and_then(serde_json::Value::as_object_mut)
-            && let Some(sens) = perm.get_mut("sensitive").and_then(serde_json::Value::as_object_mut)
-        {
-            sens.remove("enabled");
-            if sens.is_empty() {
-                perm.remove("sensitive");
+            // Strip schema-defaulted `plugins.*` leaves so children re-evaluate plugin defaults on
+            // their own `default` layer instead of promoting inherited defaults into `cli`.
+            if let Some(plugins_val) = obj.get_mut(mare_shared::PLUGINS_KEY)
+                && strip_default_plugin_leaves(plugins_val, mare_shared::PLUGINS_KEY, sources)
+            {
+                obj.remove(mare_shared::PLUGINS_KEY);
             }
         }
     }
@@ -379,11 +381,7 @@ pub(super) fn merge_child_config(
         }
     }
     if let Some(preset) = spec.get("permission").filter(|v| !v.is_null()) {
-        let normalized = match preset.as_str() {
-            Some("yolo") => serde_json::Value::String("full-access".into()),
-            _ => preset.clone(),
-        };
-        set_plugin_config_leaf(&mut config, PERMISSIONS_PLUGIN, "preset", normalized);
+        set_plugin_config_leaf(&mut config, PERMISSIONS_PLUGIN, "preset", preset.clone());
     }
     let requested_policy = spec
         .get("approval_policy")
@@ -456,10 +454,10 @@ pub(super) fn parent_permission_sync(
     let expected_tighten_seq = child_scope.tighten_seq();
     let active = mare_binding::exec_ctx::active(lua)?.map(|a| a.policy);
     let parent_policy = effective_parent_policy(lua, active);
-    let inherited_preset = preset_for_policy(parent_policy.as_ref());
+    let inherited_level = parent_policy.as_ref().map_or(Level::FullAccess, |p| p.level);
     let mut tmp = serde_json::json!({});
-    inherit_permissions(lua, &mut tmp, inherited_preset)?;
-    let preset = tmp.get("permission").and_then(serde_json::Value::as_str).unwrap_or(inherited_preset).to_owned();
+    inherit_permissions(lua, &mut tmp, inherited_level)?;
+    let preset = tmp.get("permission").and_then(serde_json::Value::as_str).map(str::to_owned);
     Ok(crate::agent_registry::PermissionSync { preset, policy: parent_policy, expected_tighten_seq })
 }
 
@@ -472,8 +470,8 @@ pub(super) fn apply_inheritance(
     // the sandbox in force for this call intersected with the parent VM's live policy/ceiling:
     // the child starts inside both and its ceiling never exceeds either.
     let parent_policy = effective_parent_policy(lua, pre_await_active_policy);
-    let inherited_preset = preset_for_policy(parent_policy.as_ref());
-    inherit_permissions(lua, spec, inherited_preset)?;
+    let inherited_level = parent_policy.as_ref().map_or(Level::FullAccess, |p| p.level);
+    inherit_permissions(lua, spec, inherited_level)?;
     inherit_approval_gates(lua, spec)?;
     let (config, carried) = merge_child_config(lua, spec)?;
     inherit_params(lua, spec, &config);

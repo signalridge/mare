@@ -213,9 +213,7 @@ return function(D)
 			increment = increment,
 			permission_request = info.permission_request,
 			scope = a.scope or (info.permission_request and "turn" or nil),
-			key = call.name .. "@" .. tostring(info and info.tool_version or "") .. "|" .. tostring(
-				call.cwd or mare.cwd
-			) .. "|" .. mare.json.encode(a),
+			key = call.name .. "|" .. tostring(call.cwd or mare.cwd) .. "|" .. mare.json.encode(a),
 		}
 	end
 	-- A callback supplies constraints, not extra authority. Intersect every approval vote.

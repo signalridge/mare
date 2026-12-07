@@ -269,8 +269,6 @@
 | `dangerous.rules` | list | `{}` | Extra argv prefixes treated as dangerous. |
 | `deny_read` | list | `{}` | Literal deny-read paths. |
 | `network` | boolean or table | `true` | Network access of the `auto` preset: true (open), false, or a deny/allow table. |
-| `parse.deny_commands` | list | `{}` | Command words that make a command not analyzable. |
-| `parse.safe_sinks` | list | `{}` | Extra fixed redirect targets that keep a command analyzable. |
 | `preset` | read-only\|auto\|full-access\|&lt;presets&gt; | `"auto"` | Sandbox and approval preset (a built-in one or a name from `presets`). |
 | `presets` | map | `{}` | Extra presets by name. |
 | `readable` | list | `{}` | Extra readable roots for the `auto` preset. |

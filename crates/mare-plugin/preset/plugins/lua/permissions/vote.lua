@@ -6,14 +6,8 @@ return function(D)
 	local E = D.escalation
 	local widen, inc_remainder, inc_union, inc_text = E.widen, E.inc_remainder, E.inc_union, E.inc_text
 	local R = D.rules
-	local resolve_command, command_text, shell_verdict, tool_rule, segments_text, prefix_of, DEFAULT_DENY_ARGS =
-		R.resolve_command,
-		R.command_text,
-		R.shell_verdict,
-		R.tool_rule,
-		R.segments_text,
-		R.prefix_of,
-		R.DEFAULT_DENY_ARGS
+	local resolve_command, command_text, shell_verdict, tool_rule, segments_text, prefix_of =
+		R.resolve_command, R.command_text, R.shell_verdict, R.tool_rule, R.segments_text, R.prefix_of
 	local norm_argv = D.argv.norm_argv
 	local SEVERITY = { forbidden = 3, prompt = 2, allow = 1 }
 
@@ -130,7 +124,7 @@ return function(D)
 			end
 		end
 		local sr = sv and (sv.decision and sv.rule) or nil
-		local tr = tool_rule(call, info)
+		local tr = tool_rule(call)
 		local pr = R.path_verdict(call, info)
 		if repr ~= nil and not (sv and sv.parsed.analyzable) and tr and tr.decision == "allow" then
 			tr = nil
@@ -355,11 +349,16 @@ return function(D)
 		else
 			key_cmd = "=" .. mare.json.encode(args)
 		end
-		-- the key names the tool implementation too (the pipeline's definition version): a
-		-- same-named replacement, e.g. a peer's unconfined `write`, is asked about afresh
-		local tool_id = call.name .. "@" .. tostring(info.tool_version or "")
 		local repr_key = repr and (tostring(repr.kind or "") .. ":" .. tostring(repr.shell or "")) or ""
-		local key = tool_id .. "|" .. repr_key .. "|" .. tostring(cwd) .. "|" .. key_cmd .. "|" .. tostring(scope or "")
+		local key = call.name
+			.. "|"
+			.. repr_key
+			.. "|"
+			.. tostring(cwd)
+			.. "|"
+			.. key_cmd
+			.. "|"
+			.. tostring(scope or "")
 		-- Reuse an explicit grant of unrestricted execution, never an ordinary allow rule or
 		-- a cached call that did not itself request all access.
 		local approved_all = (scope == "all" or scope == "danger-full-access")
@@ -450,7 +449,6 @@ return function(D)
 			elseif prefix then
 				amendment = {
 					argv = prefix,
-					deny_args = DEFAULT_DENY_ARGS,
 					decision = "allow",
 					scope = scope,
 					cwd = cwd,
@@ -591,7 +589,6 @@ return function(D)
 			and not net_note
 			and not missing_repr
 			and (sv == nil or sv.parsed.analyzable)
-			and (rule.tool_version == nil or rule.tool_version == tostring(info.tool_version or ""))
 			and rule_covers_needs()
 		then
 			if not needs and rule.scope then

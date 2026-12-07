@@ -541,7 +541,7 @@ async fn compacting_defers_wakeup_until_compact_after_same_session() {
         std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
         std::fs::write(
             plugin,
-            r#"return { name = "compact", override = true, provide = { "compact" },
+            r#"return { name = "compact", provide = { "compact" },
                 apply = function(ctx)
                     local Compact = require("cordis").class("Compact", mare.Service)
                     function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end
@@ -884,7 +884,7 @@ async fn queued_during_aborted_session_switch_wakes_on_switch_complete() {
         std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
         std::fs::write(
             plugin,
-            r#"return { name = "compact", override = true, provide = { "compact" },
+            r#"return { name = "compact", provide = { "compact" },
                 apply = function(ctx)
                     local Compact = require("cordis").class("Compact", mare.Service)
                     function Compact:constructor(c) Compact.super.constructor(self, c, "compact") end

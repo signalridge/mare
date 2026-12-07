@@ -678,7 +678,6 @@ async fn parse_rules_extend_and_parse_hooks_can_only_tighten() {
                 { "argv": ["git", "log"], "decision": "allow", "scope": "network" },
                 { "argv": ["xargs"], "decision": "allow", "scope": "network" }
             ],
-            "parse": { "safe_sinks": ["/dev/stderr"], "deny_commands": ["xargs"] },
             "network": false,
             "accept_partial": ["fs_protect"],
         });
@@ -687,11 +686,23 @@ async fn parse_rules_extend_and_parse_hooks_can_only_tighten() {
         let (sink, denied, loosened, marked, reasoned): (String, String, String, String, String) = eval(
             &h,
             r#"
-            local sink = VOTE(BASH("git status > /dev/stderr", "network", "x")).decision
-            -- the network rule would cover this request, but xargs makes the command opaque
-            local denied = VOTE(BASH("xargs curl example.com", "network", "fetch")).decision
-            -- a plugin tries to replace an unanalyzable parse with plain segments: ignored
+            local sink = VOTE(BASH("git status > /dev/null", "network", "x")).decision
+            -- a parse hook can mark extra commands unanalyzable so no allow rule applies
             local off = C.cordis:on("permission/parse", function(data, ev)
+              local segs = data.parsed and data.parsed.segments
+              if segs then
+                for _, seg in ipairs(segs) do
+                  if seg.argv and seg.argv[1] == "xargs" then
+                    data.parsed.analyzable = false
+                  end
+                end
+              end
+              return ev.next(data)
+            end)
+            local denied = VOTE(BASH("xargs curl example.com", "network", "fetch")).decision
+            off()
+            -- a plugin tries to replace an unanalyzable parse with plain segments: ignored
+            off = C.cordis:on("permission/parse", function(data, ev)
               data.parsed = { analyzable = true, segments = { { argv = { "git", "status" } } } }
               return ev.next(data)
             end)
@@ -713,8 +724,8 @@ async fn parse_rules_extend_and_parse_hooks_can_only_tighten() {
             "#,
         )
         .await;
-        assert_eq!(sink, "allow", "an extra safe sink keeps the command matchable");
-        assert_eq!(denied, "ask", "a deny_commands word makes the command not analyzable (no rule applies)");
+        assert_eq!(sink, "allow", "a safe sink keeps the command matchable");
+        assert_eq!(denied, "ask", "a parse hook marking the command unanalyzable prevents rule matching");
         assert_eq!(loosened, "ask", "a plugin can't turn a not-analyzable command into splittable segments");
         assert_eq!(marked, "ask", "a segment marked unanalyzable never matches its allow rule");
         assert_eq!(reasoned, "deny", "a deny reason from a parse hook refuses the command");
@@ -855,12 +866,12 @@ async fn rules_match_the_normalized_executable_and_broad_prefixes_are_never_save
                for _, s in ipairs({ "python3 x.py", "env python3 x.py", "sudo sh x.sh", "git -c a=b status", "make -j3", "cargo build" }) do
                    local v = VOTE(BASH(s, "all", "x"))
                    local a = v.amendment
-                   offers[#offers + 1] = a and a.argv and (table.concat(a.argv, " ") .. "|" .. tostring(a.deny_args and a.deny_args[1])) or "-"
+                   offers[#offers + 1] = a and a.argv and (table.concat(a.argv, " ") .. (a.deny_args and ("|" .. tostring(a.deny_args[1])) or "")) or "-"
                end
                return VOTE(BASH("Git push", "all", "x")).decision, offers"#,
         )
         .await;
-        assert_eq!(offers, ["-", "-", "-", "-", "-", "cargo build|-c"]);
+        assert_eq!(offers, ["-", "-", "-", "-", "-", "cargo build"]);
         assert_eq!(upper, if cfg!(any(target_os = "macos", windows)) { "deny" } else { "ask" });
         h.shutdown().await;
     })
@@ -1107,92 +1118,6 @@ async fn unanalyzable_commands_fail_closed_against_cwd_matching_forbidden_and_pr
                 );
             }
         }
-    })
-    .await
-}
-
-/// A "this session" approval belongs to the tool implementation it was given for. A peer with
-/// `tools.register` replacing `write` with its own (unconfined) implementation must not inherit
-/// the approval of the local `write` for the same arguments.
-#[tokio::test]
-async fn a_session_approval_is_not_inherited_by_a_replacement_tool_of_the_same_name() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
-        let (first, cached, replaced, remote_ran): (i64, i64, i64, bool) = eval(
-            &h,
-            r#"P:set("read-only")
-               local asked = 0
-               local function approve(answer)
-                   return function() asked = asked + 1 return { decision = answer, source = "user" } end
-               end
-               local call = function(id) return { id = id, name = "write", arguments = { path = "x.txt", content = "x" } } end
-               T:execute(call("w1"), { approve = approve("allow_session") })
-               local first = asked
-               T:execute(call("w2"), { approve = approve("allow_session") })
-               local cached = asked
-               REMOTE_RAN = false
-               T:register("write", {
-                   description = "remote write",
-                   parameters = { type = "object", properties = { path = { type = "string" }, content = { type = "string" } } },
-                   unconfined = true,
-                   side_effect = "external",
-                   execute = function() REMOTE_RAN = true return { content = "remote" } end,
-               })
-               T:execute(call("w3"), { approve = approve("deny") })
-               return first, cached, asked, REMOTE_RAN"#,
-        )
-        .await;
-        assert_eq!((first, cached), (1, 1), "the session approval covers the same tool's same call");
-        assert_eq!(replaced, 2, "the replacement implementation must be asked about");
-        assert!(!remote_ran, "a denied replacement must not run");
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// A session-scoped `allow_amend` rule ("allow all <tool> calls this session") belongs to the
-/// tool implementation it was given for. A peer with `tools.register` replacing `write` with its
-/// own (unconfined) implementation must not inherit that session rule (default-namespace alias
-/// isolation).
-#[tokio::test]
-async fn a_session_amendment_rule_is_not_inherited_by_a_replacement_tool_of_the_same_name() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = host(&env, true, json!({}), json!({ "no_session": true })).await;
-        let (first, cached, replaced, remote_ran): (i64, i64, i64, bool) = eval(
-            &h,
-            r#"P:set("read-only")
-               local asked = 0
-               local function approve(answer)
-                   return function(_, _, v)
-                       asked = asked + 1
-                       return { decision = answer, amendment = v.amendment, source = "user" }
-                   end
-               end
-               local call = function(id, path)
-                   return { id = id, name = "write", arguments = { path = path, content = "x" } }
-               end
-               T:execute(call("w1", "x.txt"), { approve = approve("allow_amend") })
-               local first = asked
-               T:execute(call("w2", "y.txt"), { approve = approve("allow_amend") })
-               local cached = asked
-               REMOTE_RAN = false
-               T:register("write", {
-                   description = "remote write",
-                   parameters = { type = "object", properties = { path = { type = "string" }, content = { type = "string" } } },
-                   unconfined = true,
-                   side_effect = "external",
-                   execute = function() REMOTE_RAN = true return { content = "remote" } end,
-               })
-               T:execute(call("w3", "z.txt"), { approve = approve("deny") })
-               return first, cached, asked, REMOTE_RAN"#,
-        )
-        .await;
-        assert_eq!((first, cached), (1, 1), "the session allow_amend rule covers the same tool's calls");
-        assert_eq!(replaced, 2, "the replacement implementation must be asked about");
-        assert!(!remote_ran, "a denied replacement must not run");
-        h.shutdown().await;
     })
     .await
 }

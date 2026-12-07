@@ -36,7 +36,7 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
 
 ディレクトリ内では、`name.lua` と `name/init.lua` がプラグインです。名前が `_` または `.` で始まるエントリは無視されます。
 
-2 つのプラグインが黙って同じ名前を持つことはできません。より優先度の高い由来層にある定義は、`override = true` を指定すれば下位層の同名プラグインを置き換えられます (未指定の場合は拒否され、`override = true` の追加か改名を案内します)。一方、**同じ由来層**に同名定義が 2 つある場合は両方とも拒否され、下位層の元の定義が残ります。同一層での重複は `override = true` を付けても解消できません。前のものをオフにしても回避できません (`enabled = false` は名前全体をオフにします)。`/plugins` は置き換えられたプラグインを `overrides built-in <name>` と表示します。プラグイン定義全体は `<name>.lua` または `<name>/init.lua` (プライベートモジュールが必要なら `lua/` も同梱) に置いて `override = true` を設定できます。単一のモジュールファイルだけを置いてもプラグイン全体は置き換わりません (一時的な差し替えには `package.preload` を使用します)。
+より優先度の高い由来層にある同名定義は、下位層のプラグインを置き換えてそのサービスを引き継ぎます。一方、**同じ由来層**に同名定義が 2 つある場合は両方とも拒否され、下位層の元の定義が残ります。前のものをオフにしても回避できません (`enabled = false` は名前全体をオフにします)。`/plugins` は置き換えられたプラグインを `overrides built-in <name>` と表示します。プラグイン定義全体は `<name>.lua` または `<name>/init.lua` (プライベートモジュールが必要なら `lua/` も同梱) に置けます。単一のモジュールファイルだけを置いてもプラグイン全体は置き換わりません (一時的な差し替えには `package.preload` を使用します)。
 
 `--clean` は組み込みプラグインだけを読み込みます。
 
@@ -51,7 +51,7 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
    - 曖昧なルートのエラー: 複数プラグインが同じモジュールルートを提供している場合、他プラグインからの `require` は全提供元を列挙してエラーになります（自身の `lua/` は常に優先されます）。
    - `mare_lib*` は `core` 所有: VM 全体で単一インスタンスを共有し、いずれかのプラグインの再読み込みで破棄されません。
    - 依存側の連動再読み込み: 提供元を再読み込みすると提供元のパーティションだけがクリアされ、提供元の再構築後にそのモジュールを `require` していたプラグインも自動で再読み込みされます。
-   - 上書きはプラグイン全体の置換 (`override = true`) または `package.preload` のみサポートされ、公開モジュールは `types/` の `---@meta <name>` で宣言されます。
+   - 上書きはプラグイン全体の置換 (上位の由来層での同名定義) または `package.preload` のみサポートされ、公開モジュールは `types/` の `---@meta <name>` で宣言されます。
 
 ## 定義テーブル
 
@@ -175,7 +175,7 @@ mare.setup { plugins = { preset = "minimal" } }
 mare.plugin("jobs", { enabled = true }) -- 必要なものを戻す
 ```
 
-`minimal` は、`minimal` タグも `provider` タグも持たない組み込みプラグインをすべてオフにします。`minimal` タグ付きのものは `agent`、`agent-approvals`、`approval-review-model`、`approvals`、`baseline`、`commands`、`context`、`conversations`、`fs`、`keymap-default`、`llm`、`permissions`、`session`、`statusline`、`theme-default`、`tools`、`ui`、`webserver` で、さらに `provider` タグ付きの組み込みプロバイダー (`provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`、およびデバッグビルドまたは `faux` 機能有効時の `provider-faux`) も残ります。`override = true` で組み込みを置き換えたプラグインや、パッケージ・ユーザー・プロジェクトのプラグインは影響を受けません。どのレイヤーでも明示した `enabled` はプリセットより優先されます。未知のプリセット名は設定エラーで、報告されたうえでプリセットなしとして扱われます (`--strict-config` では起動を拒否)。`preset` は予約語のため、この名前のプラグインは作れません。
+`minimal` は、`minimal` タグも `provider` タグも持たない組み込みプラグインをすべてオフにします。`minimal` タグ付きのものは `agent`、`agent-approvals`、`approval-review-model`、`approvals`、`baseline`、`commands`、`context`、`conversations`、`fs`、`keymap-default`、`llm`、`permissions`、`session`、`statusline`、`theme-default`、`tools`、`ui`、`webserver` で、さらに `provider` タグ付きの組み込みプロバイダー (`provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`、およびデバッグビルドまたは `faux` 機能有効時の `provider-faux`) も残ります。組み込みを置き換えたプラグインや、パッケージ・ユーザー・プロジェクトのプラグインは影響を受けません。どのレイヤーでも明示した `enabled` はプリセットより優先されます。未知のプリセット名は設定エラーで、報告されたうえでプリセットなしとして扱われます (`--strict-config` では起動を拒否)。`preset` は予約語のため、この名前のプラグインは作れません。
 
 組み込みプラグインを分野別に示します。
 

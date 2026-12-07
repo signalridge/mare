@@ -910,9 +910,6 @@ return function(D, projection)
 					end
 					if a.decision == "allow_amend" and type(a.amendment) == "table" and mare.mode ~= "child" then
 						post_amendment = clone(a.amendment)
-						if post_amendment.expires == "session" and post_amendment.tool_version == nil then
-							post_amendment.tool_version = tostring(info and info.tool_version or "")
-						end
 					end
 				elseif verdict.decision ~= "allow" then
 					if verdict.abort and (run_cancel or opts.cancel) then

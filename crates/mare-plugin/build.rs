@@ -716,7 +716,6 @@ fn extract_builtin_config_meta(name_hint: &str, chunk: &mlua::Function) -> Strin
         .call(())
         .unwrap_or_else(|e| panic!("evaluating built-in plugin preset/plugins/{name_hint}.lua at build time: {e}"));
     let name = def.get::<Option<String>>("name").ok().flatten().unwrap_or_else(|| name_hint.to_string());
-    let overrides = def.get::<Option<bool>>("override").ok().flatten().unwrap_or(false);
     let tags: Vec<String> = match def.get::<mlua::Value>("tags") {
         Ok(mlua::Value::Table(t)) => t.sequence_values::<String>().filter_map(Result::ok).collect(),
         _ => vec![],
@@ -737,7 +736,6 @@ fn extract_builtin_config_meta(name_hint: &str, chunk: &mlua::Function) -> Strin
     let _ = writeln!(entry, "    BuiltinConfigMeta {{");
     let _ = writeln!(entry, "        name_hint: {name_hint:?},");
     let _ = writeln!(entry, "        name: {name:?},");
-    let _ = writeln!(entry, "        overrides: {overrides},");
     let _ = write!(entry, "        tags: &[");
     for (i, t) in tags.iter().enumerate() {
         if i > 0 {

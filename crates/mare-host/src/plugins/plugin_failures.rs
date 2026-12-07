@@ -50,12 +50,12 @@ impl PluginFailure {
         Self { plugin: plugin.to_string(), phase, error, path, blocks, essential, package_phase: None }
     }
 
-    /// A definition refused for colliding with an earlier one without `override = true`: the
-    /// earlier definition stays active, so this only warns, whatever the plugin's name or origin.
+    /// A definition refused because of a same-origin duplicate or reserved name: any earlier
+    /// definition stays active, so this only warns, whatever the plugin's name or origin.
     pub(crate) fn override_refused(r: &mare_kernel::OverrideRefusal) -> Self {
         Self {
             plugin: r.name.clone(),
-            phase: "override",
+            phase: "definition",
             error: r.message(),
             path: r.source.path.clone(),
             blocks: false,
@@ -161,7 +161,6 @@ impl PluginFailure {
         }
         match self.phase {
             "config" => format!("{} has an error{place}: {msg}", self.plugin),
-            "override" => self.error.clone(),
             "start" => format!("plugin `{}` not started: {msg}{essential}", self.plugin),
             phase => format!("plugin `{}` {phase} failed{place}: {msg}{essential}", self.plugin),
         }

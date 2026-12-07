@@ -254,15 +254,15 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
             ),
             (
                 "permissions",
-                "return { name = 'permissions', override = true, provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
+                "return { name = 'permissions', provide = { 'permissions' }, apply = function() error('policy sentinel') end }",
                 "failed to start",
             ),
             (
                 "session",
-                "return { name = 'session', override = true, apply = function() error('store sentinel') end }",
+                "return { name = 'session', apply = function() error('store sentinel') end }",
                 "failed to start",
             ),
-            ("tools", "return { name = 'tools', override = true,", "definitions failed"),
+            ("tools", "return { name = 'tools',", "definitions failed"),
         ] {
             let plugin = user_plugin(&env, name, code);
             let opts = env.host().user_config(false).no_session().opts;
@@ -291,11 +291,7 @@ async fn required_and_essential_plugin_failures_block_requests_until_reload() {
 async fn closing_a_core_builtins_slot_loads_no_source_and_does_not_block() {
     local(async {
         let env = TestEnv::new().await;
-        user_plugin(
-            &env,
-            "session",
-            "return { name = 'session', override = true, apply = function() error('slot sentinel') end }",
-        );
+        user_plugin(&env, "session", "return { name = 'session', apply = function() error('slot sentinel') end }");
         std::fs::write(
             env.config_dir().join("init.lua"),
             "mare.setup { model = 'faux/echo' }\nmare.plugin('session', { enabled = false })",
@@ -348,13 +344,9 @@ fn a_permissions_slot_holder_is_an_explicit_disable_when_it_runs_and_blocks_when
     assert!(disabled.1.contains("Built-in permissions service is off") && disabled.2, "{disabled:?}");
     // the replacement needs an open slot: the closed one loads no source
     std::fs::write(config.join("init.lua"), "").unwrap();
-    std::fs::write(&holder, "return { name = 'permissions', override = true, apply = function() end }").unwrap();
+    std::fs::write(&holder, "return { name = 'permissions', apply = function() end }").unwrap();
     assert_eq!(run(), disabled, "a replacement providing nothing is the explicit disable");
-    std::fs::write(
-        &holder,
-        "return { name = 'permissions', override = true, apply = function() error('perm sentinel') end }",
-    )
-    .unwrap();
+    std::fs::write(&holder, "return { name = 'permissions', apply = function() error('perm sentinel') end }").unwrap();
     let (code, err, wrote) = run();
     assert!(code != Some(0) && !wrote, "{err}");
     assert!(
@@ -410,7 +402,7 @@ async fn a_failed_multi_provider_plugin_is_blamed_only_for_the_providers_it_decl
         user_plugin(
             &env,
             "provider-openai-compat",
-            "return { name = 'provider-openai-compat', override = true, inject = { 'llm' },\
+            "return { name = 'provider-openai-compat', inject = { 'llm' },\
              wires = { 'openai-chat' }, providers = { 'deepseek', 'kimi', 'openrouter', 'ollama' },\
              apply = function() error('compat sentinel') end }",
         );
@@ -455,7 +447,7 @@ async fn undeclared_replacement_plugin_is_not_blamed() {
         user_plugin(
             &env,
             "provider-openai-compat",
-            "return { name = 'provider-openai-compat', override = true, inject = { 'llm' },\
+            "return { name = 'provider-openai-compat', inject = { 'llm' },\
              apply = function() error('undeclared compat sentinel') end }",
         );
         user_plugin(
@@ -651,7 +643,7 @@ async fn a_replaced_llm_service_is_judged_by_the_replacement_only() {
         std::fs::write(
             dir.join("llm.lua"),
             format!(
-                r#"return {{ name = "llm", override = true, provide = {{ "llm" }}, inject = {{ "policy" }},
+                r#"return {{ name = "llm", provide = {{ "llm" }}, inject = {{ "policy" }},
   apply = function(ctx)
     local impl = {{}}
     for _, m in ipairs({{ {} }}) do impl[m] = function() end end

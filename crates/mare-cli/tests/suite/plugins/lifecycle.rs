@@ -156,7 +156,7 @@ async fn reload_picks_up_edited_lua_modules() {
         std::fs::create_dir_all(pdir.join("lua/review")).unwrap();
         std::fs::write(
             pdir.join("init.lua"),
-            r#"return { name = "review", override = true, provide = { "review" }, apply = function(ctx)
+            r#"return { name = "review", provide = { "review" }, apply = function(ctx)
                  require("mare_lib").service(ctx, "review", { run = function() return require("review.run").go() end, viewer = function() end })
                end }"#,
         )

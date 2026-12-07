@@ -376,6 +376,22 @@ return function(D)
 		is_partial = function()
 			return is_partial()
 		end,
+		sensitive_suppression = function()
+			if D.sync_external_sandbox then
+				D.sync_external_sandbox()
+			end
+			local like = LIKE[P.preset] or P.preset
+			local suppressed = like == "full-access"
+			local sens_cfg = D.cfg.sensitive
+			local explicit_enabled = false
+			if type(sens_cfg) == "table" and sens_cfg.enabled == true and type(mare.config_sources) == "function" then
+				local srcs = mare.config_sources()
+				local src = type(srcs) == "table" and srcs["plugins.permissions.sensitive.enabled"] or nil
+				explicit_enabled = type(src) == "table" and src.layer ~= "default"
+			end
+			local forward = not explicit_enabled and (like == "full-access" or like == "read-only")
+			return { suppressed = suppressed, forward = forward }
+		end,
 		--- preset() -> "off" | "read-only" | "auto" | "full-access" | "custom"
 		preset = function()
 			if D.sync_external_sandbox then
@@ -396,12 +412,20 @@ return function(D)
 		presets = function()
 			return copy(PRESETS)
 		end,
-		--- describe(name) -> {label, desc, like, level} of a preset (built-in or added)
+		--- describe(name) -> {name, label, desc, like, level, approval_rank} of a preset (built-in or added)
 		describe = function(_, _, name)
-			if not RANK[name] then
+			local resolved = Pr.resolve_alias(name)
+			if not RANK[resolved] then
 				return nil
 			end
-			return { label = LABEL[name], desc = DESC[name], like = LIKE[name], level = LEVEL[name] }
+			return {
+				name = resolved,
+				label = LABEL[resolved],
+				desc = DESC[resolved],
+				like = LIKE[resolved],
+				level = LEVEL[resolved],
+				approval_rank = Pr.approval_rank_of(resolved),
+			}
 		end,
 		--- add_rules(rules): a rule source owned by the calling plugin (dropped on its dispose)
 		add_rules = function(_, caller, rules)

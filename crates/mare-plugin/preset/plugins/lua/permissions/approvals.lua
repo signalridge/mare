@@ -30,7 +30,6 @@ return function(D)
 		end
 		shared.refresh() -- rules another session or this session's parent saved since
 		local v = vote(call, info or {})
-		v.tool_version = info and info.tool_version
 		v.info = info
 		-- other plugins (org policy…) vote on the verdict: a policy event, so they can only
 		-- tighten it (allow → ask → deny); an error, timeout or invalid vote counts as deny
@@ -55,14 +54,7 @@ return function(D)
 			if type(v.reason_details) == "table" then
 				v.reason_details[#v.reason_details + 1] = reason
 			end
-			v.key = v.key
-				or (
-					call.name
-					.. "@"
-					.. tostring(info and info.tool_version or "")
-					.. "|="
-					.. tostring(D.rules.command_text(call, info) or "")
-				)
+			v.key = v.key or (call.name .. "|=" .. tostring(D.rules.command_text(call, info) or ""))
 		end
 		if v.key or v.request or v.permissions or v.amendment or v.reason_details then
 			if type(call.execution_id) == "string" and (call.attempt or 0) > 1 then
@@ -342,7 +334,6 @@ return function(D)
 			end
 			if rule.expires == "session" then
 				if own then
-					rule.tool_version = tostring(v and v.tool_version or "")
 					D.bump_policy_revision()
 					P.session_rules[#P.session_rules + 1] = rule
 				end

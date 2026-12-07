@@ -370,90 +370,6 @@ fn unescape_double_quoted(inner: &str) -> String {
     out
 }
 
-fn unescape_ansi_c(inner: &str) -> String {
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('a') => out.push('\x07'),
-            Some('b') => out.push('\x08'),
-            Some('e' | 'E') => out.push('\x1b'),
-            Some('f') => out.push('\x0c'),
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some('t') => out.push('\t'),
-            Some('v') => out.push('\x0b'),
-            Some(q @ ('\\' | '\'' | '"' | '?')) => out.push(q),
-            Some('x') => {
-                let mut val = 0u32;
-                let mut count = 0;
-                while count < 2 && chars.peek().is_some_and(char::is_ascii_hexdigit) {
-                    val = val * 16 + chars.next().unwrap().to_digit(16).unwrap();
-                    count += 1;
-                }
-                if count > 0 {
-                    if let Some(ch) = char::from_u32(val) {
-                        out.push(ch);
-                    }
-                } else {
-                    out.push_str("\\x");
-                }
-            }
-            Some(u @ ('u' | 'U')) => {
-                let max = if u == 'u' { 4 } else { 8 };
-                let mut val = 0u32;
-                let mut count = 0;
-                while count < max && chars.peek().is_some_and(char::is_ascii_hexdigit) {
-                    val = val * 16 + chars.next().unwrap().to_digit(16).unwrap();
-                    count += 1;
-                }
-                if count > 0 {
-                    if let Some(ch) = char::from_u32(val) {
-                        out.push(ch);
-                    }
-                } else {
-                    out.push('\\');
-                    out.push(u);
-                }
-            }
-            Some(d @ '0'..='7') => {
-                let mut val = d.to_digit(8).unwrap();
-                for _ in 0..2 {
-                    if let Some(&nx) = chars.peek()
-                        && ('0'..='7').contains(&nx)
-                    {
-                        val = val * 8 + nx.to_digit(8).unwrap();
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                if let Some(ch) = char::from_u32(val & 0xff) {
-                    out.push(ch);
-                }
-            }
-            Some('c') => {
-                if let Some(ctrl) = chars.next() {
-                    let b = (ctrl as u32) & 0x1f;
-                    if let Some(ch) = char::from_u32(b) {
-                        out.push(ch);
-                    }
-                }
-            }
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
 fn literal_word(node: Node, src: &str) -> Option<String> {
     let text = || node.utf8_text(src.as_bytes()).ok().map(str::to_owned);
     match node.kind() {
@@ -470,7 +386,7 @@ fn literal_word(node: Node, src: &str) -> Option<String> {
             Some(unescape_double_quoted(raw.strip_prefix('"')?.strip_suffix('"')?))
         }
         "raw_string" => Some(text()?.strip_prefix('\'')?.strip_suffix('\'')?.to_string()),
-        "ansi_c_string" => Some(unescape_ansi_c(text()?.strip_prefix("$'")?.strip_suffix('\'')?)),
+        "ansi_c_string" => Some(crate::shellparse::unescape_ansi_c(text()?.strip_prefix("$'")?.strip_suffix('\'')?)),
         "concatenation" => {
             let mut s = String::new();
             let mut c = node.walk();

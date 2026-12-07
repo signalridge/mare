@@ -237,7 +237,6 @@ async fn legacy_tools_provider_without_capabilities_registers_cleanly() {
             r#"
             return {
                 name = "legacy-tools",
-                override = true,
                 provide = { "tools" },
                 apply = function(ctx)
                     local svc = {

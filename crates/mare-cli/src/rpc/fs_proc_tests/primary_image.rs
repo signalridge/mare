@@ -217,6 +217,7 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
                             resolve_request = noop,
                             policy_revision = function() return 1 end,
                             is_partial = function() return false end,
+                            sensitive_suppression = function() return { suppressed = false, forward = false } end,
                             preset = function() return "auto" end,
                             get = function() return {} end,
                             list = function() return { data = {} } end,

@@ -679,7 +679,7 @@ async fn an_overriding_plugin_whose_edit_fails_is_put_back_despite_the_refused_b
         write_plugin(
             &env,
             "update-check",
-            r#"return { name = "update-check", override = true, provide = { "update-check" }, apply = function(ctx)
+            r#"return { name = "update-check", provide = { "update-check" }, apply = function(ctx)
   mare._uc_v1 = (mare._uc_v1 or 0) + 1
 end }"#,
         );
@@ -688,7 +688,7 @@ end }"#,
         write_plugin(
             &env,
             "update-check",
-            r#"return { name = "update-check", override = true, provide = { "update-check" }, apply = function(ctx) error("uc v2 broken") end }"#,
+            r#"return { name = "update-check", provide = { "update-check" }, apply = function(ctx) error("uc v2 broken") end }"#,
         );
         let out = h.reload_all().await.unwrap();
         let v1: i64 = eval(&h, "return mare._uc_v1").await;

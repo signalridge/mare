@@ -789,10 +789,15 @@ fn unchanged_startup_reuses_package_integrity_checks() {
         let inst = crate::installed(&cfg);
         assert_eq!(inst.len(), 1);
     });
-    let after = crate::verify_hash_call_count();
-    let calls = after - before;
-    eprintln!("unchanged startup phases verify_hash calls: {calls}");
-    assert_eq!(calls, 1, "expected 1 verify_hash call across unchanged startup phases, got {calls}");
+    let startup_calls = crate::verify_hash_call_count() - before;
+    assert_eq!(startup_calls, 0, "startup phases must not run verify_hash, got {startup_calls}");
+    crate::with_integrity_cache(&cache, || {
+        let checks = crate::doctor_for(&cfg);
+        assert!(checks.iter().all(|(_, ok, _)| *ok), "{checks:?}");
+        let _ = crate::package_provenance(&cfg, "me/pkg-hash", None);
+    });
+    let doctor_calls = crate::verify_hash_call_count() - before;
+    assert_eq!(doctor_calls, 1, "expected 1 verify_hash call across doctor + provenance, got {doctor_calls}");
 }
 
 #[test]
@@ -858,6 +863,8 @@ fn integrity_cache_recomputes_after_invalidation_and_checkout_mutation() {
         assert!(crate::problems(&cfg).is_empty());
         assert_eq!(crate::installed(&cfg).len(), 1);
         let _ = crate::status(&cfg);
+        let checks = crate::doctor_for(&cfg);
+        assert!(checks.iter().all(|(_, ok, _)| *ok), "{checks:?}");
     });
     assert_eq!(crate::verify_hash_call_count() - base, 2);
     assert_eq!(crate::worktree_status_call_count() - status_base, 2);
@@ -882,6 +889,8 @@ fn integrity_cache_recomputes_after_invalidation_and_checkout_mutation() {
         assert_eq!(locked.packages["me/pkg-inv"].commit, rev2);
         assert!(!crate::needs_install(&cfg));
         assert_eq!(crate::installed(&cfg).len(), 1);
+        let checks = crate::doctor_for(&cfg);
+        assert!(checks.iter().all(|(_, ok, _)| *ok), "{checks:?}");
     });
     assert!(
         crate::verify_hash_call_count() - base >= 3,

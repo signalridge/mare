@@ -127,7 +127,6 @@ return {
 						desc = "Argv prefix to match.",
 					},
 					tool = { type = "string", on_invalid = "fail", desc = "Tool name to match." },
-					tool_version = { type = "string", on_invalid = "fail", desc = "Tool version to match." },
 					path = { type = "string", on_invalid = "fail", desc = "Path glob to match." },
 					op = {
 						type = "enum",
@@ -218,26 +217,6 @@ return {
 		--   (approval behaviour), level?, label?, desc?, writable?, readable?, deny_read?, network? }
 		-- an entry named like a built-in overrides its label / description / sandbox fields
 		presets = { type = "map", default = {}, desc = "Extra presets by name." },
-		-- command parsing: extra fixed redirect targets that keep a command
-		-- analyzable, and command words that make it not analyzable
-		parse = {
-			type = "object",
-			desc = "Command parsing tweaks.",
-			fields = {
-				safe_sinks = {
-					type = "list",
-					items = { type = "string" },
-					default = {},
-					desc = "Extra fixed redirect targets that keep a command analyzable.",
-				},
-				deny_commands = {
-					type = "list",
-					items = { type = "string" },
-					default = {},
-					desc = "Command words that make a command not analyzable.",
-				},
-			},
-		},
 	},
 	apply = function(ctx, cfg)
 		-- the optional services, read on each call

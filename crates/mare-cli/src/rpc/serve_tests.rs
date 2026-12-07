@@ -3473,8 +3473,8 @@ async fn custom_session_provider_switch_commit_auto_marks_export_committed() {
             let custom_src =
                 include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_replacement.lua"))
                     .replace(
-                        r#"name = "session", override = true, provide = { "session" },"#,
-                        r#"name = "session", override = true, provide = { "session" }, inject = { "kernel" },"#,
+                        r#"name = "session", provide = { "session" },"#,
+                        r#"name = "session", provide = { "session" }, inject = { "kernel" },"#,
                     )
                     .replace(
                         "trace_item = function() return {} end,",

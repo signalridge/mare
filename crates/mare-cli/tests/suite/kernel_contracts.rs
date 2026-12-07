@@ -132,7 +132,6 @@ async fn baseline_contract_rules_and_replacement_refusal() {
                 "valid-prov",
                 r#"return {
                     name = "valid-prov",
-                    override = true,
                     provide = { "sample" },
                     apply = function(ctx)
                         local Svc = require("cordis").class("BadSampleSvc", mare.Service)

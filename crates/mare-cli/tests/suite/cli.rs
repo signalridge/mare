@@ -684,7 +684,7 @@ fn strict_config_accepts_declared_optional_plugin_options_and_rejects_wrong_type
     std::fs::create_dir_all(&replacement).unwrap();
     std::fs::write(
         replacement.join("init.lua"),
-        "return {name='provider-openai', override=true, config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end}",
+        "return {name='provider-openai', config_schema={count={type='integer', default=1, desc='a count'}}, apply=function() end}",
     )
     .unwrap();
     let (code, _, err) =

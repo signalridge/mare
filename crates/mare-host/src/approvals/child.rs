@@ -999,6 +999,7 @@ mod tests {
                             function Permissions:commit_request() end
                             function Permissions:policy_revision() return 0 end
                             function Permissions:is_partial() return false end
+                            function Permissions:sensitive_suppression() return { suppressed = false, forward = false } end
                             function Permissions:rule_verdict(call)
                                 if call and call.arguments and call.arguments.mode == mare.json.null then
                                     return { decision = "allow" }

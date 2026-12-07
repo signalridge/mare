@@ -36,7 +36,7 @@ mare collects plugin sources in this order. A later source has higher precedence
 
 In a directory, `name.lua` and `name/init.lua` are plugins. Entries whose names start with `_` or `.` are ignored.
 
-Two plugins cannot share a name silently. A higher-precedence origin can replace a lower-precedence definition with the same name by setting `override = true`; without it, the later definition is refused and the error names both fixes (add `override = true`, or rename your plugin). If two definitions in the **same** origin share a name, both are refused and any lower-origin definition stays active — adding `override = true` does not resolve same-origin duplicates. Turning the earlier one off is no way around it: `enabled = false` closes the whole name, every source included. `/plugins` shows replaced plugins as `overrides built-in <name>`. A whole plugin definition can live in `<name>.lua` or `<name>/init.lua` (include `lua/` when it needs private modules) with `override = true`; placing a single helper module file alone does not shadow a plugin (for targeted test stubs, use `package.preload`).
+A higher-precedence origin replaces a lower-precedence definition with the same name and inherits its services. If two definitions in the **same** origin share a name, both are refused and any lower-origin definition stays active. Turning the earlier one off is no way around it: `enabled = false` closes the whole name, every source included. `/plugins` shows replaced plugins as `overrides built-in <name>`. A whole plugin definition can live in `<name>.lua` or `<name>/init.lua` (include `lua/` when it needs private modules); placing a single helper module file alone does not shadow a plugin (for targeted test stubs, use `package.preload`).
 
 `--clean` loads built-in plugins only.
 
@@ -51,7 +51,7 @@ Every plugin — built-in and third-party alike — uses the same open `require`
    - If two plugins provide the same cross-plugin module root, cross-plugin `require` fails with an ambiguity error naming all providers (a plugin's own `lua/` still resolves locally first).
    - `mare_lib*` is owned by `core` (one shared instance per VM; reloading a plugin never evicts it).
    - Reloading a provider clears only its own module partition and automatically reloads plugins that `require`d its modules after the provider has rebuilt.
-   - Overriding a built-in requires a full plugin replacement (`override = true`) or `package.preload`; public modules are declared with `---@meta <name>` in `types/`.
+   - Overriding a built-in requires a full plugin replacement (same name in a higher-precedence origin) or `package.preload`; public modules are declared with `---@meta <name>` in `types/`.
 
 ## The definition table
 
@@ -175,7 +175,7 @@ mare.setup { plugins = { preset = "minimal" } }
 mare.plugin("jobs", { enabled = true }) -- add back what you need
 ```
 
-`minimal` turns off every built-in tagged neither `minimal` nor `provider`. The tagged `minimal` plugins are `agent`, `agent-approvals`, `approval-review-model`, `approvals`, `baseline`, `commands`, `context`, `conversations`, `fs`, `keymap-default`, `llm`, `permissions`, `session`, `statusline`, `theme-default`, `tools`, `ui`, and `webserver`, plus every built-in `provider` plugin (`provider-anthropic`, `provider-google`, `provider-openai`, `provider-openai-compat`, `provider-opencode-go`, and in debug or `faux`-enabled builds, `provider-faux`). A plugin that replaced a built-in with `override = true`, and every package, user or project plugin, is not affected. An explicit `enabled` in any layer beats the preset. An unknown preset name is a configuration error: it is reported and no preset applies (`--strict-config` refuses to start). `preset` is reserved, so no plugin can be named so.
+`minimal` turns off every built-in tagged neither `minimal` nor `provider`. The tagged `minimal` plugins are `agent`, `agent-approvals`, `approval-review-model`, `approvals`, `baseline`, `commands`, `context`, `conversations`, `fs`, `keymap-default`, `llm`, `permissions`, `session`, `statusline`, `theme-default`, `tools`, `ui`, and `webserver`, plus every built-in `provider` plugin (`provider-anthropic`, `provider-google`, `provider-openai`, `provider-openai-compat`, `provider-opencode-go`, and in debug or `faux`-enabled builds, `provider-faux`). A plugin that replaced a built-in, and every package, user or project plugin, is not affected. An explicit `enabled` in any layer beats the preset. An unknown preset name is a configuration error: it is reported and no preset applies (`--strict-config` refuses to start). `preset` is reserved, so no plugin can be named so.
 
 The built-in plugins, by area:
 

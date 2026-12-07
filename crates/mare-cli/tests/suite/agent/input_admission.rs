@@ -877,7 +877,6 @@ async fn agent_input_ready_cancel_transform_attachments_and_edge_outcomes() {
             r##"
             return {
                 name = "session",
-                override = true,
                 provide = { "session" },
                 contracts = {
                     test = {
