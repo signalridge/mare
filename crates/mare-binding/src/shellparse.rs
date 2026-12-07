@@ -1502,10 +1502,19 @@ mod tests {
             );
         }
 
-        // sg (shadow-utils vs ast-grep) and ip global flag prefix parity (#810).
-        for cmd in ["sg --pattern 'foo($A)' src", "sg scan src", "ip -stats link show lo", "ip -force -br addr"] {
+        // sg (shadow-utils vs ast-grep), ip global flag prefix parity, and benign mise/direnv queries (#810).
+        for cmd in [
+            "sg --pattern 'foo($A)' src",
+            "sg scan src",
+            "ip -stats link show lo",
+            "ip -force -br addr",
+            "mise --version",
+            "mise -V",
+            "direnv --version",
+            "direnv --help",
+        ] {
             let p = bash(cmd);
-            assert!(p.analyzable, "ast-grep / read-only ip must stay analyzable: {cmd}: {p:?}");
+            assert!(p.analyzable, "ast-grep / read-only ip / mise / direnv must stay analyzable: {cmd}: {p:?}");
         }
         for cmd in ["sg docker 'rm -rf victim'", "sg -c 'rm -rf victim'", "sg docker -c 'echo hi'", "sg docker"] {
             let p = bash(cmd);

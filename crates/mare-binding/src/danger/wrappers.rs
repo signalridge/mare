@@ -1935,9 +1935,12 @@ pub(super) fn analyze_sg(rest: &[String]) -> Result<Option<String>, &'static str
 /// Skip optional flags and unwrap `direnv exec <dir> <cmd...>`.
 pub(super) fn analyze_direnv_exec(rest: &[String]) -> Result<Option<usize>, &'static str> {
     let mut i = 0;
-    if let Some(a) = rest.get(i) {
+    if let Some(raw) = rest.get(i) {
+        let a = script_operand(raw);
         if a == "--" {
             i += 1;
+        } else if matches!(a, "--version" | "--help" | "-h") {
+            return Ok(None);
         } else if a.starts_with('-') && a.len() > 1 {
             return Err("unrecognized wrapper option");
         }
@@ -1961,22 +1964,26 @@ fn scan_mise_short_flags(
 ) -> Result<Result<usize, Option<String>>, &'static str> {
     let mut advance = 1;
     for (byte_idx, ch) in short.char_indices() {
-        if allow_cmd && ch == 'c' {
-            let after = byte_idx + ch.len_utf8();
-            let script = if after < short.len() {
-                Some(short[after..].to_string())
-            } else {
-                rest.get(i + 1).map(|s| script_operand(s).to_string())
-            };
-            return Ok(Err(script));
+        if ch == 'c' {
+            if allow_cmd {
+                let after = byte_idx + ch.len_utf8();
+                let script = if after < short.len() {
+                    Some(short[after..].to_string())
+                } else {
+                    rest.get(i + 1).map(|s| script_operand(s).to_string())
+                };
+                return Ok(Err(script));
+            }
+            // Before `exec`/`x`, `-c` is `--continue-on-error`.
+            continue;
         }
-        if matches!(ch, 'C' | 'E' | 'j') {
+        if matches!(ch, 'C' | 'E' | 'j' | 'P') || (!allow_cmd && matches!(ch, 't' | 's')) {
             if byte_idx + ch.len_utf8() == short.len() {
                 advance = 2;
             }
             break;
         }
-        if !matches!(ch, 'q' | 'v' | 'y' | 'h') {
+        if !matches!(ch, 'q' | 'v' | 'y' | 'h') && !(!allow_cmd && matches!(ch, 'V' | 'f' | 'n')) {
             return Err("unrecognized wrapper option");
         }
     }
@@ -1994,7 +2001,7 @@ pub(super) fn analyze_mise_exec(rest: &[String]) -> Result<Option<MiseTarget>, &
         }
         if let Some(long) = a.strip_prefix("--") {
             let (flag, inline) = long.split_once('=').map_or((long, None), |(f, v)| (f, Some(v)));
-            if matches!(flag, "cd" | "env" | "jobs") {
+            if matches!(flag, "cd" | "env" | "jobs" | "profile" | "log-level" | "tool" | "shell" | "output") {
                 i += if inline.is_some() { 1 } else { 2 };
             } else if matches!(
                 flag,
@@ -2008,6 +2015,16 @@ pub(super) fn analyze_mise_exec(rest: &[String]) -> Result<Option<MiseTarget>, &
                     | "locked"
                     | "silent"
                     | "help"
+                    | "debug"
+                    | "trace"
+                    | "version"
+                    | "continue-on-error"
+                    | "force"
+                    | "dry-run"
+                    | "timings"
+                    | "timing"
+                    | "no-timings"
+                    | "no-timing"
             ) {
                 i += 1;
             } else {
@@ -2048,6 +2065,8 @@ pub(super) fn analyze_mise_exec(rest: &[String]) -> Result<Option<MiseTarget>, &
                 flag,
                 "cd" | "env"
                     | "jobs"
+                    | "profile"
+                    | "log-level"
                     | "allow-env"
                     | "allow-net"
                     | "allow-connect-port"
@@ -2078,6 +2097,8 @@ pub(super) fn analyze_mise_exec(rest: &[String]) -> Result<Option<MiseTarget>, &
                     | "locked"
                     | "silent"
                     | "help"
+                    | "debug"
+                    | "trace"
             ) {
                 i += 1;
             } else {
@@ -2111,8 +2132,12 @@ pub(super) fn analyze_gdb_args(rest: &[String]) -> Result<Option<usize>, &'stati
         if a == "--" {
             break;
         }
-        if let Some(long) = a.strip_prefix("--") {
-            let (flag, inline) = long.split_once('=').map_or((long, None), |(f, v)| (f, Some(v)));
+        // `gdb` uses `getopt_long_only`, so long options accept both `--flag` and `-flag` (with or without `=`).
+        if let Some(opt) = a.strip_prefix("--").or_else(|| a.strip_prefix('-'))
+            && !opt.is_empty()
+        {
+            let is_double = a.starts_with("--");
+            let (flag, inline) = opt.split_once('=').map_or((opt, None), |(f, v)| (f, Some(v)));
             if matches!(
                 flag,
                 "core"
@@ -2156,53 +2181,23 @@ pub(super) fn analyze_gdb_args(rest: &[String]) -> Result<Option<usize>, &'stati
                     | "write"
             ) {
                 i += 1;
+            } else if !is_double && inline.is_none() {
+                let mut advance = 1;
+                for (byte_idx, ch) in opt.char_indices() {
+                    if matches!(ch, 'c' | 'e' | 'p' | 'd' | 's' | 'x' | 'b' | 'l' | 'D') {
+                        if byte_idx + ch.len_utf8() == opt.len() {
+                            advance = 2;
+                        }
+                        break;
+                    }
+                    if !matches!(ch, 'q' | 'w' | 'h' | 'v') {
+                        return Err("unrecognized wrapper option");
+                    }
+                }
+                i += advance;
             } else {
                 return Err("unrecognized wrapper option");
             }
-            continue;
-        }
-        if let Some(short) = a.strip_prefix('-')
-            && !short.is_empty()
-        {
-            if matches!(short, "ex" | "ix" | "iex" | "cd" | "se") {
-                i += 2;
-                continue;
-            }
-            if matches!(
-                short,
-                "nh" | "nx"
-                    | "nw"
-                    | "tui"
-                    | "dbx"
-                    | "quiet"
-                    | "silent"
-                    | "batch"
-                    | "batch-silent"
-                    | "fullname"
-                    | "write"
-                    | "readnow"
-                    | "readnever"
-                    | "return-child-result"
-                    | "configuration"
-                    | "help"
-                    | "version"
-            ) {
-                i += 1;
-                continue;
-            }
-            let mut advance = 1;
-            for (byte_idx, ch) in short.char_indices() {
-                if matches!(ch, 'c' | 'e' | 'p' | 'd' | 's' | 'x' | 'b' | 'l' | 'D') {
-                    if byte_idx + ch.len_utf8() == short.len() {
-                        advance = 2;
-                    }
-                    break;
-                }
-                if !matches!(ch, 'q' | 'w' | 'h' | 'v') {
-                    return Err("unrecognized wrapper option");
-                }
-            }
-            i += advance;
             continue;
         }
         break;

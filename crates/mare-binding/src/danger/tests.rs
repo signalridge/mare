@@ -1027,7 +1027,8 @@ fn parse_lua_wrapper_specs(body: &str) -> std::collections::BTreeMap<String, Lua
 fn rust_and_lua_wrapper_tables_stay_aligned() {
     use std::collections::BTreeSet;
 
-    let src = include_str!("../../../mare-plugin/preset/plugins/lua/permissions/rules.lua");
+    let src = include_str!("../../../mare-plugin/preset/plugins/lua/permissions/wrappers.lua");
+    let rules_src = include_str!("../../../mare-plugin/preset/plugins/lua/permissions/rules.lua");
     let body = extract_lua_table_body(src, "local WRAPPER_SPECS = {");
     let lua_specs = parse_lua_wrapper_specs(body);
 
@@ -1039,17 +1040,18 @@ fn rust_and_lua_wrapper_tables_stay_aligned() {
     }
     assert_eq!(rust_keys, lua_keys, "Rust WRAPPER_NAMES and Lua WRAPPER_SPECS must stay aligned");
 
+    assert!(rules_src.contains("require(\"permissions.wrappers\")"), "rules.lua must load permissions.wrappers");
     // Verify NEVER_RULE syncs every wrapper except subcommand-scoped ip/direnv/mise.
     assert!(
-        src.contains(
+        rules_src.contains(
             "for k in pairs(WRAPPER_BINS) do\n\t\tif k ~= \"ip\" and k ~= \"direnv\" and k ~= \"mise\" then\n\t\t\tNEVER_RULE[k] = true"
         ),
         "rules.lua must sync NEVER_RULE from WRAPPER_BINS excluding ip, direnv, and mise"
     );
     // Locate NEEDS_SUBCOMMAND block explicitly to check ip, direnv, and mise.
-    let ns_start = src.find("local NEEDS_SUBCOMMAND = {}").expect("NEEDS_SUBCOMMAND missing");
-    let ns_end = src[ns_start..].find("end").expect("NEEDS_SUBCOMMAND loop end missing");
-    let ns_block = &src[ns_start..ns_start + ns_end];
+    let ns_start = rules_src.find("local NEEDS_SUBCOMMAND = {}").expect("NEEDS_SUBCOMMAND missing");
+    let ns_end = rules_src[ns_start..].find("end").expect("NEEDS_SUBCOMMAND loop end missing");
+    let ns_block = &rules_src[ns_start..ns_start + ns_end];
     for sub in ["ip", "direnv", "mise"] {
         assert!(ns_block.contains(&format!("\"{sub}\"")), "rules.lua NEEDS_SUBCOMMAND must include {sub}");
     }
@@ -1062,14 +1064,14 @@ fn rust_and_lua_wrapper_tables_stay_aligned() {
         "advance_gdb_args",
         "is_ast_grep_invocation",
     ] {
-        assert!(src.contains(handler), "rules.lua missing custom handler {handler}");
+        assert!(src.contains(handler), "wrappers.lua missing custom handler {handler}");
     }
     assert!(
         src.contains("ip = advance_ip_netns_exec")
             && src.contains("direnv = advance_direnv_exec")
             && src.contains("mise = advance_mise_exec")
             && src.contains("gdb = advance_gdb_args"),
-        "rules.lua CUSTOM_ADVANCE must wire ip, direnv, mise, and gdb"
+        "wrappers.lua CUSTOM_ADVANCE must wire ip, direnv, mise, and gdb"
     );
 
     // Full field-level parity across all wrapper specs.
@@ -1345,6 +1347,22 @@ fn round2_standard_execution_wrappers_and_subcommand_handlers() {
         "gdb -args rm -rf victim",
         "gdb -q -ex 'set pagination off' --args rm -rf victim",
         "gdb --eval-command='run' --cd=/tmp --args rm -rf victim",
+        "gdb -batch -eval-command run --args rm -rf victim",
+        "gdb -batch -directory /tmp -ex run --args rm -rf victim",
+        "gdb -batch -iex='set pagination off' -ex run --args rm -rf victim",
+        "gdb -core /tmp/core -pid 1234 -exec prog -symbols sym -command /tmp/cmd --args rm -rf victim",
+        "gdb -qw -x /tmp/cmd --args rm -rf victim",
+        "gdb -x/tmp/cmd --args rm -rf victim",
+        "mise -P dev exec -- rm -rf victim",
+        "mise --profile dev exec -- rm -rf victim",
+        "mise --profile=dev exec -- rm -rf victim",
+        "mise --debug exec -- rm -rf victim",
+        "mise --trace exec -- rm -rf victim",
+        "mise --log-level warn exec -- rm -rf victim",
+        "mise --log-level=warn exec -- rm -rf victim",
+        "mise exec -P dev -- rm -rf victim",
+        "mise exec --debug --trace --log-level warn -- rm -rf victim",
+        "mise -t node@24 -s bash --output json -V -f -n -c --timings --no-timing exec -- rm -rf victim",
     ] {
         assert_eq!(dangerous(cmd, false, false), Some(Match::ForcedRm), "expected ForcedRm for: {cmd}");
     }
@@ -1358,7 +1376,13 @@ fn round2_standard_execution_wrappers_and_subcommand_handlers() {
         "unbuffer -p rm -rf victim",
         "direnv exec . rm -rf victim",
         "mise exec -- rm -rf victim",
+        "mise -P dev exec -- rm -rf victim",
+        "mise --debug exec -- rm -rf victim",
+        "mise exec -P dev -- rm -rf victim",
         "gdb -q -ex 'run' --args rm -rf victim",
+        "gdb -batch -eval-command run --args rm -rf victim",
+        "gdb -batch -directory /tmp -ex run --args rm -rf victim",
+        "gdb -batch -iex='set pagination off' -ex run --args rm -rf victim",
     ] {
         let lits = literal_commands(cmd);
         assert!(
@@ -1376,7 +1400,26 @@ fn round2_standard_execution_wrappers_and_subcommand_handlers() {
         vec!["rm", "-rf", "victim"]
     );
     assert_eq!(
+        unwrap_argv(&["mise", "-P", "dev", "exec", "--", "rm", "-rf", "victim"].map(str::to_string)),
+        vec!["rm", "-rf", "victim"]
+    );
+    assert_eq!(
+        unwrap_argv(&["mise", "exec", "-P", "dev", "--", "rm", "-rf", "victim"].map(str::to_string)),
+        vec!["rm", "-rf", "victim"]
+    );
+    assert_eq!(
         unwrap_argv(&["gdb", "-q", "-ex", "run", "--args", "rm", "-rf", "victim"].map(str::to_string)),
+        vec!["rm", "-rf", "victim"]
+    );
+    assert_eq!(
+        unwrap_argv(&["gdb", "-batch", "-eval-command", "run", "--args", "rm", "-rf", "victim"].map(str::to_string)),
+        vec!["rm", "-rf", "victim"]
+    );
+    assert_eq!(
+        unwrap_argv(
+            &["gdb", "-batch", "-iex=set pagination off", "-ex", "run", "--args", "rm", "-rf", "victim"]
+                .map(str::to_string)
+        ),
         vec!["rm", "-rf", "victim"]
     );
     assert_eq!(
@@ -1389,9 +1432,14 @@ fn round2_standard_execution_wrappers_and_subcommand_handlers() {
         "direnv status",
         "direnv allow",
         "direnv export bash",
+        "direnv --version",
+        "direnv --help",
+        "direnv -h",
         "mise ls",
         "mise doctor",
         "mise use node@24",
+        "mise --version",
+        "mise -V",
         "gdb",
         "gdb -q prog",
         "gdb -p 1234",

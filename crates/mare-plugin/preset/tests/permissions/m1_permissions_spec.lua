@@ -189,6 +189,9 @@ describe("permissions M1 regressions", function()
 				{ "nsenter", "-t", "1", "-m", "pwsh", "-c", "Remove-Item -Force victim" },
 				{ "rlwrap", "pwsh", "-c", "Remove-Item -Force victim" },
 				{ "ip", "-j", "netns", "exec", "ns", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "gdb", "-batch", "-eval-command", "run", "--args", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "mise", "-P", "dev", "exec", "--", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "mise", "--debug", "exec", "--", "pwsh", "-c", "Remove-Item -Force victim" },
 			}) do
 				local tname = "unified_wrap_" .. idx
 				ps_tools:register(tname, {
@@ -581,6 +584,7 @@ describe("permissions M1 regressions", function()
 					preset = "full-access",
 					rules = {
 						{ argv = { "rm", "-rf" }, decision = "forbidden" },
+						{ argv = { "git", "push" }, decision = "forbidden" },
 					},
 				},
 			},
@@ -605,10 +609,39 @@ describe("permissions M1 regressions", function()
 			"sg - docker 'rm -rf victim'",
 			"sg docker rm -rf victim",
 			"bwrap --disable-userns --size 1024 --overlay /a /b /c rm -rf victim",
+			"gdb -batch -eval-command run --args rm -rf victim",
+			"gdb -batch -directory /tmp -ex run --args rm -rf victim",
+			"gdb -batch -iex='set pagination off' -ex run --args rm -rf victim",
+			"mise -P dev exec -- rm -rf victim",
+			"mise --profile dev exec -- rm -rf victim",
+			"mise --debug exec -- rm -rf victim",
+			"mise --trace exec -- rm -rf victim",
+			"mise --log-level warn exec -- rm -rf victim",
+			"mise exec -P dev -- rm -rf victim",
 		}) do
 			expect.eq(mare.text.dangerous(cmd, { shell = "bash" }), "forced_rm", "expected forced_rm: " .. cmd)
 			local res = tools:execute({
 				id = "m1v4-deny-" .. cmd,
+				name = "bash",
+				arguments = { command = cmd },
+			}, {
+				on_state = function()
+					return true
+				end,
+				approve = function()
+					return { decision = "allow", source = "user" }
+				end,
+			})
+			expect.truthy(res.is_error and res.refused, "expected forbidden refusal for: " .. cmd)
+		end
+
+		for _, cmd in ipairs({
+			"gdb -batch -eval-command run --args git push --force",
+			"gdb -batch -directory /tmp -ex run --args git push --force",
+			"mise -P dev exec -- git push --force",
+		}) do
+			local res = tools:execute({
+				id = "m1v6-forbid-" .. cmd,
 				name = "bash",
 				arguments = { command = cmd },
 			}, {
@@ -630,9 +663,13 @@ describe("permissions M1 regressions", function()
 			"direnv status",
 			"direnv allow",
 			"direnv export bash",
+			"direnv --version",
+			"direnv --help",
 			"mise ls",
 			"mise doctor",
 			"mise use node@24",
+			"mise --version",
+			"mise -V",
 			"gdb",
 			"gdb -q prog",
 		}) do
@@ -748,10 +785,23 @@ describe("permissions M1 regressions", function()
 			"unbuffer true",
 			"gdb --args true",
 			"gdb -q prog",
+			"gdb -batch -eval-command run --args true",
+			"gdb -batch -directory /tmp -ex run --args true",
+			"gdb -batch -iex='set pagination off' -ex run --args true",
 			"direnv exec . true",
+			"direnv --version",
+			"direnv --help",
 			"mise exec -- true",
 			"mise x -- true",
 			"mise -C /tmp exec -- true",
+			"mise -P dev exec -- true",
+			"mise --profile dev exec -- true",
+			"mise --debug exec -- true",
+			"mise --trace exec -- true",
+			"mise --log-level warn exec -- true",
+			"mise exec -P dev -- true",
+			"mise --version",
+			"mise -V",
 		}) do
 			local amend = probe_amendment(cmd)
 			expect.eq(amend, nil, "expected nil amendment (NEVER_RULE) for: " .. cmd)
