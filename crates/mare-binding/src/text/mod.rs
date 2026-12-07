@@ -352,8 +352,13 @@ fn register_shell_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         out.set("literal_paths", literals)?;
         let segs = lua.create_table()?;
         for s in p.segments {
+            let info = crate::danger::unwrap_info(&s.argv);
             let seg = lua.create_table()?;
-            seg.set("unwrapped", crate::danger::unwrap_argv(&s.argv))?;
+            seg.set("unwrapped", info.argv)?;
+            seg.set("command_index", info.command_index)?;
+            seg.set("command_name", info.command_name)?;
+            seg.set("wrapped", info.wrapped)?;
+            seg.set("unwrap_uncertain", info.uncertain)?;
             seg.set("argv", s.argv)?;
             seg.set("op", s.op)?;
             segs.push(seg)?;

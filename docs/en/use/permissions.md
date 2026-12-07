@@ -85,9 +85,14 @@ Set it with `mare.plugin("approvals", { policy = "never" })` (RPC `options.set {
 
 ### Dangerous commands
 
-Some commands ask in every preset, including `full-access`: `rm -f` / `--force` (including GNU unambiguous prefixes such as `--rec --forc`) and `find -delete` found statically anywhere in the script or through common execution wrappers (`sudo`, `env` including `env -S`, `builtin`, `coproc`, `setsid`, `flock`, `ionice`, `taskset`, `chrt`, `watch`, `unshare`, `systemd-run`, `parallel`, `script -c`, `su -c`, `runuser`, `sg -c`, `prlimit`, `setarch`, `setpriv`, `pkexec`, `strace`, `nsenter`, `bwrap`, `ip netns exec`, etc.), and cross-platform / Windows `pwsh` / `powershell` `Remove-Item -Force` (including nested `-Command` / `-c` and Unicode dash parameter prefixes), `del /f` and `rd /s /q`.
+Some commands ask in every preset, including `full-access`: `rm -f` / `--force` (including GNU unambiguous prefixes such as `--rec --forc`) and `find -delete` found statically anywhere in the script or through supported execution wrappers (`timeout`, `time`, `nice`, `nohup`, `stdbuf`, `command`, `builtin`, `exec`, `eval`, `xargs`, `sudo`, `doas`, `env` including `env -S`, `su`, `chroot`, `setsid`, `ionice`, `watch`, `flock`, `busybox`, `chronic`, and `sh` / `bash -c`), as well as cross-platform / Windows `pwsh` / `powershell` `Remove-Item -Force` (including nested `-Command` / `-c` and Unicode dash parameter prefixes), `del /f`, and `rd /s /q`.
 
-Because dangerous-command classification is static over literal commands and common execution wrappers — not arbitrary interpreters, remote shells (`ssh`), or tool-specific alias configurations (such as `git -c alias.*`) — runtime shell indirection such as pipelines into a bare shell (`... | sh`), variable-expanded command names (`x=rm; $x -f`), dynamic command substitutions (`$(...) -f`), and unquoted heredocs fed to a shell cannot be resolved statically into an explicit dangerous command match (though `allow` rules still refuse unanalyzable commands). The OS sandbox is the enforcement boundary where untrusted scripts may execute.
+Static dangerous-command and argv matching intentionally covers only literal commands and those standard wrappers. It does **not** track:
+- development runners (`npx`, `uv run`, `poetry run`, `mise exec`, `direnv exec`, etc.);
+- interpreters, editors, and debuggers (`gdb -ex` / `gdb` `shell` / `!`, `vim -c`, `awk system()`, `expect`, etc.) or niche process supervisors (`s6`, `daemontools`);
+- shells reading from standard input (`newgrp`, pipelines into a bare shell such as `... | sh`, unquoted heredocs fed to a shell) or runtime expansions and alias indirection (`x=rm; $x -f`, `$(...) -f`, `git -c alias.*`).
+
+Unanalyzable commands still cannot match `allow` rules, and Bash/command pattern rules are static guardrails rather than a security boundary — the OS sandbox is the enforcement boundary where untrusted scripts may execute.
 
 ### Credential path reminders
 

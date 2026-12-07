@@ -85,9 +85,14 @@ mare --approval-policy never    # reject every request without prompting
 
 ### 危険なコマンド
 
-一部のコマンドは `full-access` を含むすべてのプリセットで確認されます。スクリプト内の任意の位置または一般的な実行ラッパー (`sudo`、`env -S` を含む `env`、`builtin`、`coproc`、`setsid`、`flock`、`ionice`、`taskset`、`chrt`、`watch`、`unshare`、`systemd-run`、`parallel`、`script -c`、`su -c`、`runuser`、`sg -c`、`prlimit`、`setarch`、`setpriv`、`pkexec`、`strace`、`nsenter`、`bwrap`、`ip netns exec` など) 経由で静的に検出された `rm -f` / `--force` (`--rec --forc` のような GNU の一意な前方一致省略形を含む) と `find -delete`、およびクロスプラットフォーム / Windows の `pwsh` / `powershell` `Remove-Item -Force` (入れ子の `-Command` / `-c` や Unicode ダッシュのパラメーター接頭辞を含む)、`del /f`、`rd /s /q` です。
+一部のコマンドは `full-access` を含むすべてのプリセットで確認されます。スクリプト内の任意の位置または対応する実行ラッパー (`timeout`、`time`、`nice`、`nohup`、`stdbuf`、`command`、`builtin`、`exec`、`eval`、`xargs`、`sudo`、`doas`、`env -S` を含む `env`、`su`、`chroot`、`setsid`、`ionice`、`watch`、`flock`、`busybox`、`chronic`、および `sh` / `bash -c`) 経由で静的に検出された `rm -f` / `--force` (`--rec --forc` のような GNU の一意な前方一致省略形を含む) と `find -delete`、およびクロスプラットフォーム / Windows の `pwsh` / `powershell` `Remove-Item -Force` (入れ子の `-Command` / `-c` や Unicode ダッシュのパラメーター接頭辞を含む)、`del /f`、`rd /s /q` です。
 
-危険なコマンドの分類はリテラルコマンドと一般的な実行ラッパーに対する静的解析であり、任意のインタープリター、リモートシェル (`ssh`)、ツール固有のエイリアス設定 (`git -c alias.*` など) は対象外です。そのため、実行時のシェル間接呼び出し——素のシェルへのパイプライン (`... | sh`)、変数展開によるコマンド名 (`x=rm; $x -f`)、動的なコマンド置換 (`$(...) -f`)、シェルに渡すクォートなしヒアドキュメントなど——は明示的な危険コマンド一致として静的解決できません (ただし `allow` ルールは引き続き解析不能なコマンドを拒否します)。信頼できないスクリプトが実行されうる場合の強制境界は OS サンドボックスです。
+静的な危険コマンドおよび引数マッチングの対象はリテラルコマンドと上記ラッパーに限定され、次のカテゴリは**追跡しません**：
+- 開発用ランナー (`npx`、`uv run`、`poetry run`、`mise exec`、`direnv exec` など)
+- インタープリター・エディター・デバッガー (`gdb -ex` / `gdb` の `shell` / `!`、`vim -c`、`awk system()`、`expect` など) や一部のプロセススーパーバイザー (`s6`、`daemontools`)
+- 標準入力を読むシェル (`newgrp`、`... | sh` のような素のシェルへのパイプライン、シェルに渡すクォートなしヒアドキュメント) および実行時展開・エイリアス間接呼び出し (`x=rm; $x -f`、`$(...) -f`、`git -c alias.*`)
+
+解析不能なコマンドは引き続き `allow` ルールに一致しません。Bash やコマンドのルールは静的なガードレールでありセキュリティ境界ではなく、信頼できないスクリプトが実行されうる場合の強制境界は OS サンドボックスです。
 
 ### 認証情報パスの注意喚起
 

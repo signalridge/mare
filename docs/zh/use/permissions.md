@@ -85,9 +85,14 @@ mare --approval-policy never    # reject every request without prompting
 
 ### 危险命令
 
-有些命令在所有预设下都会询问，包括 `full-access`：静态扫描脚本任意位置或经过常见执行包装器（`sudo`、`env` 含 `env -S`、`builtin`、`coproc`、`setsid`、`flock`、`ionice`、`taskset`、`chrt`、`watch`、`unshare`、`systemd-run`、`parallel`、`script -c`、`su -c`、`runuser`、`sg -c`、`prlimit`、`setarch`、`setpriv`、`pkexec`、`strace`、`nsenter`、`bwrap`、`ip netns exec` 等）识别到的 `rm -f` / `--force`（包括 GNU 唯一前缀缩写，如 `--rec --forc`）和 `find -delete`，以及跨平台 / Windows 上的 `pwsh` / `powershell` `Remove-Item -Force`（包括嵌套 `-Command` / `-c` 与 Unicode 短横线参数前缀）、`del /f` 和 `rd /s /q`。
+有些命令在所有预设下都会询问，包括 `full-access`：静态扫描脚本任意位置或经过受支持执行包装器（`timeout`、`time`、`nice`、`nohup`、`stdbuf`、`command`、`builtin`、`exec`、`eval`、`xargs`、`sudo`、`doas`、`env` 含 `env -S`、`su`、`chroot`、`setsid`、`ionice`、`watch`、`flock`、`busybox`、`chronic`，以及 `sh` / `bash -c`）识别到的 `rm -f` / `--force`（包括 GNU 唯一前缀缩写，如 `--rec --forc`）和 `find -delete`，以及跨平台 / Windows 上的 `pwsh` / `powershell` `Remove-Item -Force`（包括嵌套 `-Command` / `-c` 与 Unicode 短横线参数前缀）、`del /f` 和 `rd /s /q`。
 
-由于危险命令分类基于字面量命令与常见执行包装器的静态分析——而不涵盖任意解释器、远程 shell（如 `ssh`）或工具特定的别名配置（如 `git -c alias.*`）——运行时的 shell 间接执行（例如通过管道传入裸 shell `... | sh`、变量展开命令名 `x=rm; $x -f`、动态命令替换 `$(...) -f` 以及喂给 shell 的未加引号 heredoc）无法被静态解析为显式危险命令匹配（但 `allow` 规则仍会拒绝无法分析的命令）。在可能运行不受信任脚本的场景中，操作系统沙箱才是强制执行边界。
+静态危险命令与参数匹配只覆盖字面量命令及上述常见包装器，**不跟踪**以下类别：
+- 开发执行器（`npx`、`uv run`、`poetry run`、`mise exec`、`direnv exec` 等）；
+- 解释器、编辑器与调试器（`gdb -ex` / `gdb` `shell` / `!`、`vim -c`、`awk system()`、`expect` 等）及小众进程监管工具（`s6`、`daemontools`）；
+- 读取标准输入的 shell（`newgrp`、管道传入裸 shell `... | sh`、喂给 shell 的未加引号 heredoc）以及运行时展开或别名间接调用（`x=rm; $x -f`、`$(...) -f`、`git -c alias.*`）。
+
+无法静态分析的命令仍不能匹配 `allow` 规则；Bash / 命令匹配规则只是静态防线而非安全边界，操作系统沙箱才是运行不受信任脚本时的强制执行边界。
 
 ### 凭据路径提醒
 

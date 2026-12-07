@@ -20,9 +20,9 @@ use tree_sitter::{Node, Parser};
 mod tests;
 mod wrappers;
 
-pub use wrappers::unwrap_argv;
+pub use wrappers::{UnwrapInfo, unwrap_argv, unwrap_info};
 use wrappers::{WrappedTarget, analyze_wrapper, gnu_long_option};
-pub(crate) use wrappers::{env_has_split_string, is_ast_grep_invocation, is_wrapper, wrapper_parse_problem};
+pub(crate) use wrappers::{env_has_split_string, is_wrapper, wrapper_parse_problem};
 
 const MAX_DEPTH: usize = 8;
 /// Scripts longer than this aren't parsed (bounded work; the permissions plugin still asks for
@@ -264,29 +264,6 @@ fn collect_inner_literal_commands(argv: &[String], depth: usize, out: &mut Vec<V
             }
             WrappedTarget::ShellScript(s) => {
                 push_script(&s, depth, out);
-            }
-            WrappedTarget::Parallel { before, after } => {
-                if !before.is_empty() {
-                    if before.len() == 1 && after.is_empty() {
-                        push_script(script_operand(&before[0]), depth, out);
-                    } else {
-                        for inv in expand_parallel_invocations(before, after) {
-                            if inv.len() == 1 || inv.iter().any(|a| a.contains([' ', '\t', ';', '|', '&'])) {
-                                let joined = inv.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" ");
-                                push_script(&joined, depth, out);
-                            } else {
-                                push_clean_command(&inv, out);
-                                collect_inner_literal_commands(&inv, depth + 1, out);
-                            }
-                        }
-                    }
-                } else {
-                    for item in after {
-                        if !matches!(item.as_str(), ":::" | "::::") {
-                            push_script(script_operand(item), depth, out);
-                        }
-                    }
-                }
             }
             WrappedTarget::None => {}
         },
@@ -737,177 +714,6 @@ fn ps_invocation(rest: &[String], depth: usize, opts: Options<'_>, fail_on_depth
     ps_dangerous(&script, depth + 1, opts)
 }
 
-fn is_parallel_placeholder_token(inner: &str) -> bool {
-    if matches!(inner, "" | "." | "/" | "//" | "/." | "#" | "%") {
-        return true;
-    }
-    if inner.starts_with('=') && inner.ends_with('=') && inner.len() >= 2 {
-        return true;
-    }
-    let digits_and_mod = inner.strip_prefix('-').unwrap_or(inner);
-    let digits = digits_and_mod
-        .strip_suffix("/.")
-        .or_else(|| digits_and_mod.strip_suffix("//"))
-        .or_else(|| digits_and_mod.strip_suffix('/'))
-        .or_else(|| digits_and_mod.strip_suffix('.'))
-        .unwrap_or(digits_and_mod);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn contains_parallel_placeholder(arg: &str) -> bool {
-    let mut rest = arg;
-    while let Some(start) = rest.find('{') {
-        let after_open = &rest[start + 1..];
-        let Some(end) = after_open.find('}') else {
-            break;
-        };
-        if is_parallel_placeholder_token(&after_open[..end]) {
-            return true;
-        }
-        rest = &after_open[end + 1..];
-    }
-    false
-}
-
-fn max_parallel_positional_index(before: &[String]) -> usize {
-    let mut max_idx = 0usize;
-    for arg in before {
-        let mut rest = arg.as_str();
-        while let Some(start) = rest.find('{') {
-            let after_open = &rest[start + 1..];
-            let Some(end) = after_open.find('}') else {
-                break;
-            };
-            let inner = &after_open[..end];
-            let digits = inner
-                .strip_suffix("/.")
-                .or_else(|| inner.strip_suffix("//"))
-                .or_else(|| inner.strip_suffix('/'))
-                .or_else(|| inner.strip_suffix('.'))
-                .unwrap_or(inner);
-            if !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(n) = digits.parse::<usize>()
-            {
-                max_idx = max_idx.max(n);
-            }
-            rest = &after_open[end + 1..];
-        }
-    }
-    max_idx
-}
-
-fn replace_parallel_placeholders(template: &str, positional: &[&str], generic: Option<&str>) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find('{') {
-        out.push_str(&rest[..start]);
-        let after_open = &rest[start + 1..];
-        let Some(end) = after_open.find('}') else {
-            out.push_str(&rest[start..]);
-            return out;
-        };
-        let inner = &after_open[..end];
-        if let Some(val) = generic
-            && matches!(inner, "" | "." | "/" | "//" | "/.")
-        {
-            out.push_str(val);
-        } else {
-            let digits = inner
-                .strip_suffix("/.")
-                .or_else(|| inner.strip_suffix("//"))
-                .or_else(|| inner.strip_suffix('/'))
-                .or_else(|| inner.strip_suffix('.'))
-                .unwrap_or(inner);
-            if !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(idx) = digits.parse::<usize>()
-                && idx >= 1
-            {
-                out.push_str(positional.get(idx - 1).copied().unwrap_or(""));
-            } else {
-                out.push('{');
-                out.push_str(inner);
-                out.push('}');
-            }
-        }
-        rest = &after_open[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn expand_parallel_invocations(before: &[String], after: &[String]) -> Vec<Vec<String>> {
-    if before.is_empty() || after.is_empty() {
-        return Vec::new();
-    }
-    let groups: Vec<Vec<&str>> = after
-        .split(|a| matches!(a.as_str(), ":::" | "::::"))
-        .filter(|g| !g.is_empty())
-        .map(|g| g.iter().map(|s| script_operand(s)).collect())
-        .collect();
-    if groups.is_empty() {
-        return Vec::new();
-    }
-    let max_pos = max_parallel_positional_index(before);
-    let has_generic = before.iter().any(|a| contains_parallel_placeholder(a));
-    let mut out = Vec::new();
-    const MAX_COMBOS: usize = 64;
-
-    if max_pos > 0 {
-        if groups.len() > 1 {
-            let mut combos: Vec<Vec<&str>> = vec![Vec::with_capacity(groups.len())];
-            for group in &groups {
-                let mut next = Vec::new();
-                'outer: for base_combo in &combos {
-                    for &item in group {
-                        let mut c = base_combo.clone();
-                        c.push(item);
-                        next.push(c);
-                        if next.len() >= MAX_COMBOS {
-                            break 'outer;
-                        }
-                    }
-                }
-                combos = next;
-            }
-            for combo in combos {
-                let generic = combo.first().copied();
-                out.push(before.iter().map(|t| replace_parallel_placeholders(t, &combo, generic)).collect());
-            }
-        } else {
-            for chunk in groups[0].chunks(max_pos).take(MAX_COMBOS) {
-                let generic = chunk.first().copied();
-                out.push(before.iter().map(|t| replace_parallel_placeholders(t, chunk, generic)).collect());
-            }
-        }
-    } else if has_generic {
-        for item in groups.iter().flatten().take(MAX_COMBOS) {
-            out.push(before.iter().map(|t| replace_parallel_placeholders(t, &[], Some(item))).collect());
-        }
-    } else {
-        for item in groups.iter().flatten().take(MAX_COMBOS) {
-            let mut cmd = before.to_vec();
-            cmd.push((*item).to_string());
-            out.push(cmd);
-        }
-        if groups.len() > 1 {
-            let mut cmd = before.to_vec();
-            for group in &groups {
-                if let Some(&first) = group.first() {
-                    cmd.push(first.to_string());
-                }
-            }
-            out.push(cmd);
-        } else if groups[0].len() > 1 && groups[0].len() <= MAX_COMBOS {
-            let mut cmd = before.to_vec();
-            cmd.extend(groups[0].iter().map(|s| (*s).to_string()));
-            out.push(cmd);
-        }
-    }
-    out
-}
-
 fn exec_match_inner(argv: &[String], depth: usize, opts: Options<'_>, fail_on_depth: bool) -> MatchSet {
     let mut found = MatchSet::EMPTY;
     if argv.is_empty() {
@@ -948,43 +754,6 @@ fn exec_match_inner(argv: &[String], depth: usize, opts: Options<'_>, fail_on_de
             }
             WrappedTarget::ShellScript(script) => {
                 return script_match_inner(&script, depth, opts, fail_on_depth);
-            }
-            WrappedTarget::Parallel { before, after } => {
-                if !before.is_empty() {
-                    found.union(exec_match_inner(before, depth + 1, opts, fail_on_depth));
-                    if found.reached_top(opts.disabled) {
-                        return found;
-                    }
-                    if before.len() == 1 || before.iter().any(|a| a.contains([' ', '\t', ';', '|', '&'])) {
-                        let joined = before.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" ");
-                        found.union(script_match_inner(&joined, depth, opts, fail_on_depth));
-                        if found.reached_top(opts.disabled) {
-                            return found;
-                        }
-                    }
-                    for substituted in expand_parallel_invocations(before, after) {
-                        found.union(exec_match_inner(&substituted, depth + 1, opts, fail_on_depth));
-                        if found.reached_top(opts.disabled) {
-                            return found;
-                        }
-                        let joined = substituted.iter().map(|a| script_operand(a)).collect::<Vec<_>>().join(" ");
-                        found.union(script_match_inner(&joined, depth, opts, fail_on_depth));
-                        if found.reached_top(opts.disabled) {
-                            return found;
-                        }
-                    }
-                } else {
-                    for arg in after {
-                        if matches!(arg.as_str(), ":::" | "::::") {
-                            continue;
-                        }
-                        found.union(script_match_inner(script_operand(arg), depth, opts, fail_on_depth));
-                        if found.reached_top(opts.disabled) {
-                            return found;
-                        }
-                    }
-                }
-                return found;
             }
             WrappedTarget::None => {}
         },

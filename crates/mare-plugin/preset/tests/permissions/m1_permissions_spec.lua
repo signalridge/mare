@@ -28,16 +28,8 @@ describe("permissions M1 regressions", function()
 				"flock -nx /tmp/lk rm -rf victim",
 				"flock -c 'rm -rf victim' /tmp/lk",
 				"ionice -tc3 rm -rf victim",
-				"taskset -c 0 rm -rf victim",
-				"chrt -b 0 rm -rf victim",
 				"watch -n 1 'rm -rf victim'",
-				"unshare -r rm -rf victim",
-				"systemd-run --user rm -rf victim",
-				"parallel rm -rf ::: victim",
-				"script -q -c 'rm -rf victim' /dev/null",
-				"script -q /dev/null -c 'rm -rf victim'",
 				"stdbuf --out 0 rm -rf victim",
-				"unshare --map-u 1000 rm -rf victim",
 				"xargs --max-a 1 rm -rf victim",
 				"sudo --us root rm -rf victim",
 				"watch --int 1 -x rm -rf victim",
@@ -46,7 +38,6 @@ describe("permissions M1 regressions", function()
 				"su -c 'rm -rf victim' nobody",
 				"su root -- -c 'rm -rf victim'",
 				"su -- root -c 'rm -rf victim'",
-				"parallel -N2 rm '{1}' '{2}' ::: -rf victim",
 				"sudo -iu root rm -rf victim",
 				"rm --rec --forc victim",
 				"env -S 'rm\\_-rf\\_victim'",
@@ -54,55 +45,8 @@ describe("permissions M1 regressions", function()
 				"builtin exec rm -rf victim",
 				"builtin eval 'rm -rf victim'",
 				"command builtin exec rm -rf victim",
-				"coproc rm -rf victim; wait",
-				"coproc MYNAME { rm -rf victim; }",
-				"prlimit rm -rf victim",
-				"prlimit --nofile=1024 rm -rf victim",
-				"setarch x86_64 rm -rf victim",
-				"linux64 rm -rf victim",
-				"linux32 rm -rf victim",
-				"setpriv rm -rf victim",
-				"runuser -u nobody rm -rf victim",
-				"runuser -c 'rm -rf victim'",
-				"pkexec --user root rm -rf victim",
-				"sg docker -c 'rm -rf victim'",
-				"firejail --noprofile --net=none rm -rf victim",
-				"bwrap --ro-bind /usr /usr --bind /tmp /tmp --setenv FOO bar -- rm -rf victim",
-				"numactl -C 0 rm -rf victim",
-				"fakeroot rm -rf victim",
-				"eatmydata rm -rf victim",
-				"dbus-run-session -- rm -rf victim",
-				"xvfb-run -a rm -rf victim",
-				"caffeinate -d -t 5 rm -rf victim",
-				"cpulimit -l 50 rm -rf victim",
-				"faketime '2020-01-01 00:00:00' rm -rf victim",
-				"proxychains -q rm -rf victim",
-				"proxychains4 -f /tmp/p.conf rm -rf victim",
-				"torsocks -i rm -rf victim",
-				"valgrind --leak-check=full rm -rf victim",
-				"cgexec -g cpu:grp rm -rf victim",
-				"strace rm -rf victim",
-				"ltrace -o /dev/null rm -rf victim",
-				"nsenter rm -rf victim",
-				"rlwrap rm -rf victim",
-				"ip netns exec ns rm -rf victim",
-				"x86_64 rm -rf victim",
-				"i386 rm -rf victim",
-				"i686 rm -rf victim",
-				"uname26 rm -rf victim",
-				"gdb --args rm -rf victim",
-				"gdb -q -ex 'run' --args rm -rf victim",
-				"direnv exec . rm -rf victim",
-				"mise exec -- rm -rf victim",
-				"mise -C /tmp x node@24 -- rm -rf victim",
-				"mise exec -c 'rm -rf victim'",
-				"unbuffer rm -rf victim",
-				"unbuffer -p rm -rf victim",
-				"flatpak-spawn --host rm -rf victim",
-				"systemd-inhibit rm -rf victim",
-				"chpst rm -rf victim",
-				"chpst -u nobody -L /tmp/lk rm -rf victim",
-				"setuidgid nobody rm -rf victim",
+				"chroot / rm -rf victim",
+				"busybox rm -rf victim",
 			}) do
 				expect.eq(
 					mare.text.dangerous(cmd, { shell = "bash" }),
@@ -126,14 +70,7 @@ describe("permissions M1 regressions", function()
 				expect.falsy(tostring(res.content):find("on_state", 1, true), tostring(res.content))
 			end
 
-			-- Exercise Lua WRAPPER_SPECS argv_shell unwrapping to powershell for unified wrappers.
-			tools:register("forbid_ps_probe", {
-				description = "Unused placeholder",
-				parameters = { type = "object", properties = {} },
-				execute = function()
-					return { content = "ok" }
-				end,
-			})
+			-- Exercise shell_parse unwrap metadata driving Lua argv_shell for curated wrappers.
 			local ps_host = t.host({
 				builtins = { "permissions", "tools", "approvals" },
 				config = {
@@ -150,48 +87,14 @@ describe("permissions M1 regressions", function()
 			local ps_tools = assert(ps_host:get("tools"))
 			for idx, argv in ipairs({
 				{ "builtin", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "coproc", "MYNAME", "{", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "prlimit", "--nofile=1024", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "setarch", "x86_64", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "linux64", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "linux32", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "setpriv", "--no-new-privs", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "runuser", "-u", "nobody", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "pkexec", "--user", "root", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "firejail", "--noprofile", "--net=none", "pwsh", "-c", "Remove-Item -Force victim" },
-				{
-					"bwrap",
-					"--ro-bind",
-					"/usr",
-					"/usr",
-					"--setenv",
-					"K",
-					"V",
-					"pwsh",
-					"-c",
-					"Remove-Item -Force victim",
-				},
-				{ "numactl", "-C", "0", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "fakeroot", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "eatmydata", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "dbus-run-session", "--", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "xvfb-run", "-a", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "caffeinate", "-d", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "cpulimit", "-l", "50", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "faketime", "2020-01-01", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "proxychains", "-q", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "proxychains4", "-f", "/tmp/p.conf", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "torsocks", "-i", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "valgrind", "--leak-check=full", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "cgexec", "-g", "cpu:g", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "strace", "-e", "trace=execve", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "ltrace", "-o", "/dev/null", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "nsenter", "-t", "1", "-m", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "rlwrap", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "ip", "-j", "netns", "exec", "ns", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "gdb", "-batch", "-eval-command", "run", "--args", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "mise", "-P", "dev", "exec", "--", "pwsh", "-c", "Remove-Item -Force victim" },
-				{ "mise", "--debug", "exec", "--", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "sudo", "-u", "root", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "env", "FOO=1", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "chroot", "/", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "setsid", "-w", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "ionice", "-c", "3", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "flock", "/tmp/lk", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "watch", "-c", "pwsh", "-c", "Remove-Item -Force victim" },
+				{ "watch", "-d", "pwsh", "-c", "Remove-Item -Force victim" },
 			}) do
 				local tname = "unified_wrap_" .. idx
 				ps_tools:register(tname, {
@@ -210,7 +113,7 @@ describe("permissions M1 regressions", function()
 				})
 				expect.truthy(
 					r.is_error and r.refused,
-					"expected Lua WRAPPER_SPECS to resolve powershell and refuse: " .. table.concat(argv, " ")
+					"expected shell_parse + argv_shell to resolve powershell and refuse: " .. table.concat(argv, " ")
 				)
 			end
 			ps_host:dispose()
@@ -270,7 +173,7 @@ describe("permissions M1 regressions", function()
 		end
 		expect.truthy(found_bash_pwsh, "expected unwrapped git push --force in bash pwsh -c cmds")
 
-		-- M4: taskset (-c/--cpu-list boolean with pos_skip=1, -p/--pid abort) and watch (-c/-d boolean).
+		-- watch (-c/-d boolean) with -c / --color before pwsh.
 		local host_m4 = t.host({
 			builtins = { "permissions", "tools", "approvals" },
 			config = {
@@ -286,7 +189,6 @@ describe("permissions M1 regressions", function()
 		---@type mare.ToolsService
 		local tools_m4 = assert(host_m4:get("tools"))
 		local cmd_tool_calls = {
-			{ "taskset", "-c", "-a", "0", "pwsh", "-c", "Remove-Item -Force victim" },
 			{ "watch", "-c", "pwsh", "-c", "Remove-Item -Force victim" },
 			{ "watch", "-d", "pwsh", "-c", "Remove-Item -Force victim" },
 		}
@@ -576,246 +478,106 @@ describe("permissions M1 regressions", function()
 		host_wt:dispose()
 	end)
 
-	it("handles real-binary wrapper edge cases, ast-grep/ip analyzability, and NEVER_RULE sync (#810)", function()
-		local host = t.host({
-			builtins = { "permissions", "tools", "approvals" },
-			config = {
-				permissions = {
-					preset = "full-access",
-					rules = {
-						{ argv = { "rm", "-rf" }, decision = "forbidden" },
-						{ argv = { "git", "push" }, decision = "forbidden" },
-					},
+	it(
+		"exposes shell_parse unwrap metadata (command_index, command_name, wrapped, unwrap_uncertain) and refuses wrapper rules (#810)",
+		function()
+			-- Verify curated 20 wrappers + eval + sh -c behavior via public mare.text.shell_parse API.
+			local direct = mare.text.shell_parse("git status", { shell = "bash" })
+			expect.truthy(direct.analyzable)
+			expect.eq(direct.segments[1].command_index, 1)
+			expect.eq(direct.segments[1].command_name, "git")
+			expect.eq(direct.segments[1].wrapped, false)
+			expect.eq(direct.segments[1].unwrap_uncertain, false)
+
+			local wrapped = mare.text.shell_parse("sudo -u root env FOO=1 git status", { shell = "bash" })
+			expect.truthy(wrapped.analyzable)
+			expect.eq(wrapped.segments[1].unwrapped, { "git", "status" })
+			expect.eq(wrapped.segments[1].command_index, 6)
+			expect.eq(wrapped.segments[1].command_name, "git")
+			expect.eq(wrapped.segments[1].wrapped, true)
+			expect.eq(wrapped.segments[1].unwrap_uncertain, false)
+
+			local env_split = mare.text.shell_parse("env -S 'git\\_status'", { shell = "bash" })
+			expect.falsy(env_split.analyzable)
+			expect.eq(env_split.segments[1].command_name, "git")
+			expect.eq(env_split.segments[1].wrapped, true)
+			expect.eq(env_split.segments[1].unwrap_uncertain, true)
+
+			local su_wrap = mare.text.shell_parse("su -c 'git status' nobody", { shell = "bash" })
+			expect.falsy(su_wrap.analyzable)
+			expect.eq(su_wrap.segments[1].command_name, "sh")
+			expect.eq(su_wrap.segments[1].wrapped, true)
+			expect.eq(su_wrap.segments[1].unwrap_uncertain, true)
+
+			local bad_flag = mare.text.shell_parse("sudo --bogus-flag git status", { shell = "bash" })
+			expect.falsy(bad_flag.analyzable)
+			expect.eq(bad_flag.segments[1].wrapped, true)
+			expect.eq(bad_flag.segments[1].unwrap_uncertain, true)
+
+			local bad_short = mare.text.shell_parse("env -Z ls", { shell = "bash" })
+			expect.truthy(bad_short.analyzable)
+			expect.eq(bad_short.segments[1].wrapped, true)
+			expect.eq(bad_short.segments[1].unwrap_uncertain, true)
+
+			-- Every curated wrapper in NEVER_RULE refuses persistent amendments.
+			local rule_host = t.host({
+				builtins = { "permissions", "tools", "approvals" },
+				config = {
+					permissions = { preset = "auto" },
 				},
-			},
-		})
-		expect.settled(host)
-		---@type mare.ToolsService
-		local tools = assert(host:get("tools"))
-
-		for _, cmd in ipairs({
-			"setarch -R rm -rf victim",
-			"setarch --addr-no-randomize rm -rf victim",
-			"setarch -R sh -c 'rm -rf victim'",
-			"nsenter -m/proc/1/ns/mnt rm -rf victim",
-			"nsenter -w/opt rm -rf victim",
-			"prlimit -n1024 rm -rf victim",
-			"prlimit -n1024p rm -rf victim",
-			"ip -all netns exec rm -rf victim",
-			"ip -a netns exec rm -rf victim",
-			"ip net ex myns rm -rf victim",
-			"ip ne exec myns rm -rf victim",
-			"sg docker 'rm -rf victim'",
-			"sg - docker 'rm -rf victim'",
-			"sg docker rm -rf victim",
-			"bwrap --disable-userns --size 1024 --overlay /a /b /c rm -rf victim",
-			"gdb -batch -eval-command run --args rm -rf victim",
-			"gdb -batch -directory /tmp -ex run --args rm -rf victim",
-			"gdb -batch -iex='set pagination off' -ex run --args rm -rf victim",
-			"mise -P dev exec -- rm -rf victim",
-			"mise --profile dev exec -- rm -rf victim",
-			"mise --debug exec -- rm -rf victim",
-			"mise --trace exec -- rm -rf victim",
-			"mise --log-level warn exec -- rm -rf victim",
-			"mise exec -P dev -- rm -rf victim",
-		}) do
-			expect.eq(mare.text.dangerous(cmd, { shell = "bash" }), "forced_rm", "expected forced_rm: " .. cmd)
-			local res = tools:execute({
-				id = "m1v4-deny-" .. cmd,
-				name = "bash",
-				arguments = { command = cmd },
-			}, {
-				on_state = function()
-					return true
-				end,
-				approve = function()
-					return { decision = "allow", source = "user" }
-				end,
 			})
-			expect.truthy(res.is_error and res.refused, "expected forbidden refusal for: " .. cmd)
+			expect.settled(rule_host)
+			---@type mare.ToolsService
+			local rule_tools = assert(rule_host:get("tools"))
+
+			local function probe_amendment(cmd)
+				local asked = false
+				local captured_amendment
+				rule_tools:execute({
+					id = "amend-" .. cmd,
+					name = "bash",
+					arguments = { command = cmd, sandbox_permissions = "all", justification = "probe" },
+				}, {
+					on_state = function()
+						return true
+					end,
+					approve = function(_, _, verdict)
+						asked = true
+						captured_amendment = verdict and verdict.amendment or nil
+						return { decision = "deny", source = "user" }
+					end,
+				})
+				expect.truthy(asked, "expected approval prompt for: " .. cmd)
+				return captured_amendment
+			end
+
+			for _, cmd in ipairs({
+				"sudo true",
+				"doas true",
+				"env true",
+				"command true",
+				"builtin true",
+				"exec true",
+				"nohup true",
+				"nice true",
+				"timeout 5 true",
+				"xargs true",
+				"time true",
+				"stdbuf -o0 true",
+				"chronic true",
+				"busybox true",
+				"su -c true nobody",
+				"chroot / true",
+				"setsid true",
+				"ionice -c 3 true",
+				"watch -n 1 true",
+				"flock /tmp/lk true",
+			}) do
+				local amend = probe_amendment(cmd)
+				expect.eq(amend, nil, "expected nil amendment (NEVER_RULE) for: " .. cmd)
+			end
+
+			rule_host:dispose()
 		end
-
-		for _, cmd in ipairs({
-			"gdb -batch -eval-command run --args git push --force",
-			"gdb -batch -directory /tmp -ex run --args git push --force",
-			"mise -P dev exec -- git push --force",
-		}) do
-			local res = tools:execute({
-				id = "m1v6-forbid-" .. cmd,
-				name = "bash",
-				arguments = { command = cmd },
-			}, {
-				on_state = function()
-					return true
-				end,
-				approve = function()
-					return { decision = "allow", source = "user" }
-				end,
-			})
-			expect.truthy(res.is_error and res.refused, "expected forbidden refusal for: " .. cmd)
-		end
-
-		for _, cmd in ipairs({
-			"sg --pattern 'foo($A)' src",
-			"sg scan src",
-			"ip -stats link show lo",
-			"ip -force -br addr",
-			"direnv status",
-			"direnv allow",
-			"direnv export bash",
-			"direnv --version",
-			"direnv --help",
-			"mise ls",
-			"mise doctor",
-			"mise use node@24",
-			"mise --version",
-			"mise -V",
-			"gdb",
-			"gdb -q prog",
-		}) do
-			local parsed = mare.text.shell_parse(cmd, { shell = "bash" })
-			expect.truthy(
-				parsed.analyzable,
-				"expected analyzable=true for: " .. cmd .. " (" .. tostring(parsed.reason) .. ")"
-			)
-		end
-
-		local sg_shell = mare.text.shell_parse("sg docker 'echo hi'", { shell = "bash" })
-		expect.falsy(sg_shell.analyzable)
-		host:dispose()
-
-		-- Every wrapper in WRAPPER_BINS (except ip with safe non-netns subcommands) refuses persistent amendments.
-		local rule_host = t.host({
-			builtins = { "permissions", "tools", "approvals" },
-			config = {
-				permissions = { preset = "auto" },
-			},
-		})
-		expect.settled(rule_host)
-		---@type mare.ToolsService
-		local rule_tools = assert(rule_host:get("tools"))
-
-		local function probe_amendment(cmd)
-			local asked = false
-			local captured_amendment
-			rule_tools:execute({
-				id = "amend-" .. cmd,
-				name = "bash",
-				arguments = { command = cmd, sandbox_permissions = "all", justification = "probe" },
-			}, {
-				on_state = function()
-					return true
-				end,
-				approve = function(_, _, verdict)
-					asked = true
-					captured_amendment = verdict and verdict.amendment or nil
-					return { decision = "deny", source = "user" }
-				end,
-			})
-			expect.truthy(asked, "expected approval prompt for: " .. cmd)
-			return captured_amendment
-		end
-
-		for _, cmd in ipairs({
-			"builtin true",
-			"coproc true",
-			"prlimit --nofile=1024 true",
-			"setarch x86_64 true",
-			"linux64 true",
-			"linux32 true",
-			"setpriv --no-new-privs true",
-			"runuser -u nobody true",
-			"pkexec --user root true",
-			"sg --pattern 'foo($A)' src",
-			"firejail --noprofile true",
-			"bwrap --ro-bind / / true",
-			"numactl -C 0 true",
-			"fakeroot -u true",
-			"eatmydata true",
-			"dbus-run-session -- true",
-			"xvfb-run -a true",
-			"caffeinate -d true",
-			"cpulimit -l 50 true",
-			"faketime 2020-01-01 true",
-			"proxychains -q true",
-			"proxychains4 -q true",
-			"torsocks -i true",
-			"valgrind --quiet true",
-			"cgexec -g cpu:g true",
-			"sudo true",
-			"doas true",
-			"env true",
-			"command true",
-			"exec true",
-			"nohup true",
-			"nice true",
-			"timeout 5 true",
-			"xargs true",
-			"time true",
-			"stdbuf -o0 true",
-			"chronic true",
-			"busybox true",
-			"setsid true",
-			"flock /tmp/lk true",
-			"ionice -c 3 true",
-			"taskset -c 0 true",
-			"chrt -b 0 true",
-			"watch -n 1 true",
-			"unshare -r true",
-			"systemd-run --user true",
-			"parallel true ::: a",
-			"script -q -c true /dev/null",
-			"su -c true nobody",
-			"chroot / true",
-			"strace true",
-			"ltrace true",
-			"nsenter -t 1 true",
-			"rlwrap true",
-			"ip netns exec ns1 true",
-			"ip net ex ns1 true",
-			"ip -j addr",
-			"x86_64 true",
-			"i386 true",
-			"i686 true",
-			"uname26 true",
-			"systemd-inhibit true",
-			"chpst true",
-			"setuidgid nobody true",
-			"flatpak-spawn --host true",
-			"unbuffer true",
-			"gdb --args true",
-			"gdb -q prog",
-			"gdb -batch -eval-command run --args true",
-			"gdb -batch -directory /tmp -ex run --args true",
-			"gdb -batch -iex='set pagination off' -ex run --args true",
-			"direnv exec . true",
-			"direnv --version",
-			"direnv --help",
-			"mise exec -- true",
-			"mise x -- true",
-			"mise -C /tmp exec -- true",
-			"mise -P dev exec -- true",
-			"mise --profile dev exec -- true",
-			"mise --debug exec -- true",
-			"mise --trace exec -- true",
-			"mise --log-level warn exec -- true",
-			"mise exec -P dev -- true",
-			"mise --version",
-			"mise -V",
-		}) do
-			local amend = probe_amendment(cmd)
-			expect.eq(amend, nil, "expected nil amendment (NEVER_RULE) for: " .. cmd)
-		end
-
-		local ip_link_amend = probe_amendment("ip link show")
-		expect.truthy(ip_link_amend ~= nil, "expected ip link show to offer an amendment")
-		expect.eq(ip_link_amend and ip_link_amend.argv, { "ip", "link" })
-		local direnv_status_amend = probe_amendment("direnv status")
-		expect.truthy(direnv_status_amend ~= nil, "expected direnv status to offer an amendment")
-		expect.eq(direnv_status_amend and direnv_status_amend.argv, { "direnv", "status" })
-		local mise_ls_amend = probe_amendment("mise ls")
-		expect.truthy(mise_ls_amend ~= nil, "expected mise ls to offer an amendment")
-		expect.eq(mise_ls_amend and mise_ls_amend.argv, { "mise", "ls" })
-		rule_host:dispose()
-	end)
+	)
 end)

@@ -4,12 +4,50 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local copy, all_rules = D.copy, D.all_rules
 	local norm_argv, argv_match, exe_key, cwd_ok = D.argv.norm_argv, D.argv.argv_match, D.argv.exe_key, D.argv.cwd_ok
-	local wrappers = require("permissions.wrappers")(D)
-	local bin_name = wrappers.bin_name
-	local WRAPPER_BINS = wrappers.WRAPPER_BINS
-	local IP_NETNS_OBJS = wrappers.IP_NETNS_OBJS
-	local argv_shell = wrappers.argv_shell
-	local unwrap_command = wrappers.unwrap_command
+	local function bin_name(tok)
+		if type(tok) ~= "string" then
+			return nil
+		end
+		return tok:match("([^/\\]+)$") or tok
+	end
+	local PS_BINS = { pwsh = true, powershell = true }
+	local BASH_BINS = { bash = true, sh = true, zsh = true, dash = true, ksh = true, ash = true, fish = true }
+	local function inspect_argv(argv, shell)
+		if type(argv) ~= "table" or #argv == 0 then
+			return nil, false
+		end
+		for _, raw in ipairs(argv) do
+			if type(raw) ~= "string" then
+				return nil, true
+			end
+		end
+		local parse_shell = (shell == "powershell" or shell == "pwsh") and "powershell" or "bash"
+		local parsed = mare.text and mare.text.shell_parse and mare.text.shell_parse(argv, { shell = parse_shell })
+		if not parsed or parsed.script ~= nil then
+			return nil, true
+		end
+		local seg = parsed.segments and parsed.segments[1]
+		return seg, not seg or seg.unwrap_uncertain == true
+	end
+	local function argv_shell(argv)
+		local first = bin_name(argv[1])
+		local first_exe = first and first:lower():gsub("%.exe$", "") or ""
+		if PS_BINS[first_exe] then
+			return "powershell"
+		elseif BASH_BINS[first_exe] then
+			return "bash"
+		end
+		local seg = inspect_argv(argv, "bash")
+		local cmd = seg and seg.command_name
+		if type(cmd) == "string" and cmd ~= "" then
+			if PS_BINS[cmd] then
+				return "powershell"
+			elseif BASH_BINS[cmd] then
+				return "bash"
+			end
+		end
+		return mare.os == "windows" and "powershell" or "bash"
+	end
 
 	-- Validate the original rule from every source before matching it. In particular, a
 	-- condition this version cannot evaluate must never turn into a tool-only allow.
@@ -748,8 +786,8 @@ return function(D)
 
 	--- "git push" — the command prefix offered for "always allow" rules (after normalizing the
 	--- executable without peeling wrappers). nil when the command is too general to become a
-	--- rule: interpreters and wrappers run anything, and a bare `git`/`npm`… covers every
-	--- subcommand
+	--- rule: wrappers (`seg.wrapped` from `shell_parse`), shells, interpreters, and a bare
+	--- `git`/`npm`… cover anything.
 	local NEVER_RULE = {}
 	for _, w in ipairs({
 		"bash",
@@ -772,50 +810,15 @@ return function(D)
 		"php",
 		"lua",
 		"osascript",
-		"env",
-		"sudo",
-		"doas",
-		"su",
-		"xargs",
 		"eval",
-		"exec",
-		"command",
-		"nohup",
-		"timeout",
-		"nice",
 		"ssh",
 		"docker",
 		"kubectl",
 		"npx",
 		"uvx",
 		"pipx",
-		"time",
-		"stdbuf",
-		"chronic",
-		"busybox",
-		"strace",
-		"ltrace",
-		"watch",
-		"setsid",
-		"flock",
-		"ionice",
-		"taskset",
-		"chrt",
-		"chroot",
-		"unshare",
-		"systemd-run",
-		"parallel",
-		"script",
-		"nsenter",
-		"rlwrap",
-		"expect",
 	}) do
 		NEVER_RULE[w] = true
-	end
-	for k in pairs(WRAPPER_BINS) do
-		if k ~= "ip" and k ~= "direnv" and k ~= "mise" then
-			NEVER_RULE[k] = true
-		end
 	end
 	local NEEDS_SUBCOMMAND = {}
 	for _, w in ipairs({
@@ -831,9 +834,6 @@ return function(D)
 		"pip3",
 		"gh",
 		"brew",
-		"ip",
-		"direnv",
-		"mise",
 	}) do
 		NEEDS_SUBCOMMAND[w] = true
 	end
@@ -1080,18 +1080,20 @@ return function(D)
 	--- Combines the shared secret redactor floor with conservative screening of credential args,
 	--- auth flags, wrapped invocations (failing closed on uncertain unwraps), and opaque shell
 	--- constructs so callers refuse persistent rule generation rather than narrowing broadly.
-	local function has_credential_arg(argv, shell)
-		if type(argv) ~= "table" then
-			return false
+	local function screen_argv(argv, shell)
+		if type(argv) ~= "table" or #argv == 0 then
+			return false, nil
 		end
-		local cmd_idx, cmd_key, uncertain = unwrap_command(argv, shell)
-		if uncertain then
-			return true
+		local seg, opaque = inspect_argv(argv, shell)
+		if opaque then
+			return true, seg
+		end
+		local cmd_idx = seg.command_index or 1
+		local cmd_key = seg.command_name or exe_key(argv[1], shell) or ""
+		if cmd_key == "" then
+			return true, seg
 		end
 		for i, raw in ipairs(argv) do
-			if type(raw) ~= "string" then
-				return true
-			end
 			if
 				raw:find("[\r\n%z]")
 				or raw:find("`", 1, true)
@@ -1099,31 +1101,31 @@ return function(D)
 				or raw:find("<%(")
 				or raw:find(">%(")
 			then
-				return true
+				return true, seg
 			end
 			if mare.text and mare.text.redact and mare.text.redact(raw) ~= raw then
-				return true
+				return true, seg
 			end
 			if raw ~= "" then
 				local lower = raw:lower()
 				if has_token_shape(raw, lower) then
-					return true
+					return true, seg
 				end
 				-- Generic inline `key=value` and `Header: value` secrets (including nested/query forms).
 				if has_secret_kv(lower) then
-					return true
+					return true, seg
 				end
 				if (lower == "bearer" or lower == "basic" or lower == "digest") and argv[i + 1] ~= nil then
-					return true
+					return true, seg
 				end
 				if SHELL_BINS[cmd_key] and i > cmd_idx and (lower == "-c" or lower == "/c" or lower == "-command") then
-					return true
+					return true, seg
 				end
 				local in_inner = i >= cmd_idx
 				local flag, eq_val = lower:match("^%-%-([a-z0-9][a-z0-9_%-]*)=(.*)$")
 				if flag then
 					if is_secret_flag_name(flag) or AUTH_ONLY_FLAGS[flag] then
-						return true
+						return true, seg
 					end
 					if
 						in_inner
@@ -1131,13 +1133,13 @@ return function(D)
 						and eq_val ~= ""
 						and (eq_val:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key])
 					then
-						return true
+						return true, seg
 					end
 				else
 					local flag_only = lower:match("^%-%-([a-z0-9][a-z0-9_%-]*)$")
 					if flag_only then
 						if AUTH_ONLY_FLAGS[flag_only] or is_secret_flag_name(flag_only) then
-							return true
+							return true, seg
 						end
 						local next_arg = type(argv[i + 1]) == "string" and argv[i + 1] or nil
 						if
@@ -1146,38 +1148,43 @@ return function(D)
 							and next_arg
 							and (next_arg:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key])
 						then
-							return true
+							return true, seg
 						end
 					elseif in_inner and (raw == "-u" or raw == "-U") then
 						local next_arg = type(argv[i + 1]) == "string" and argv[i + 1] or nil
 						if next_arg and (next_arg:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key]) then
-							return true
+							return true, seg
 						end
 					elseif in_inner and raw:match("^%-[uU].+") then
 						if raw:find(":", 1, true) or HTTP_OR_AUTH_TOOLS[cmd_key] then
-							return true
+							return true, seg
 						end
 					elseif in_inner and (raw == "-b" or raw == "-c") and HTTP_OR_AUTH_TOOLS[cmd_key] then
-						return true
+						return true, seg
 					elseif in_inner and raw:match("^%-p") and SHORT_P_SECRET_TOOLS[cmd_key] then
 						if #raw > 2 or argv[i + 1] ~= nil then
-							return true
+							return true, seg
 						end
 					elseif in_inner and raw:match("^%-a") and cmd_key == "redis-cli" then
 						if #raw > 2 or argv[i + 1] ~= nil then
-							return true
+							return true, seg
 						end
 					end
 				end
 			end
 		end
-		return false
+		return false, seg
+	end
+	local function has_credential_arg(argv, shell)
+		local cred = screen_argv(argv, shell)
+		return cred
 	end
 	local function prefix_of(argv, shell)
 		if not argv or #argv == 0 then
 			return nil
 		end
-		if has_credential_arg(argv, shell) then
+		local cred, seg = screen_argv(argv, shell)
+		if cred or not seg or seg.wrapped or seg.unwrap_uncertain then
 			return nil
 		end
 		local key = exe_key(argv[1], shell)
@@ -1190,14 +1197,6 @@ return function(D)
 		end
 		local out = { argv[1] }
 		if argv[2] and not tostring(argv[2]):match("^%-") then
-			local sub = tostring(argv[2])
-			if
-				(key == "ip" and IP_NETNS_OBJS[sub])
-				or (key == "direnv" and sub == "exec")
-				or (key == "mise" and (sub == "exec" or sub == "x"))
-			then
-				return nil
-			end
 			out[2] = argv[2]
 		elseif NEEDS_SUBCOMMAND[key] then
 			return nil -- `git -c x status`: no safe prefix
