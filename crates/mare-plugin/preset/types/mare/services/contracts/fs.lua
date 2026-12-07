@@ -39,28 +39,6 @@ return {
 				emitters = { "tools", "tools-apply-patch" },
 				data = object({ tool = string, paths = { type = "array", items = string } }, { "tool", "paths" }),
 			},
-			["edit-intent"] = {
-				doc = "Policy gate evaluated before editing an existing workspace file.",
-				mode = "policy",
-				expose = "lua",
-				emitters = { "tools", "tools-apply-patch" },
-			},
-			["observed"] = {
-				doc = "A file path was observed (read or stat recorded).",
-				mode = "emit",
-				expose = "lua",
-				emitters = { "tools", "tools-apply-patch" },
-				data = object({ path = string, observation = { type = "object", additionalProperties = true } }, {
-					"path",
-					"observation",
-				}),
-			},
-			["write-intent"] = {
-				doc = "Policy gate evaluated before writing a workspace file.",
-				mode = "policy",
-				expose = "lua",
-				emitters = { "tools", "tools-apply-patch" },
-			},
 		},
 		errors = {
 			not_found = { doc = "the target file or directory does not exist" },

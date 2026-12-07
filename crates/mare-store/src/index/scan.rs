@@ -52,8 +52,7 @@ pub struct Row {
     /// physical file identity at the watermark (device/inode on Unix, volume/file index on Windows)
     pub indexed_dev: i64,
     pub indexed_ino: i64,
-    /// identity and length of `<session>.lock`; its length is even when stable and odd while a
-    /// batch rollback is in progress or awaiting journal reopen recovery
+    /// identity and length of `<session>.lock`
     pub indexed_lock_dev: i64,
     pub indexed_lock_ino: i64,
     pub indexed_lock_len: i64,
@@ -159,22 +158,14 @@ pub enum Progress {
 
 const SOURCE_READ_TRIES: usize = 2;
 
-/// Persistent rollback epoch stored by extending the existing session lock file. Missing or empty
-/// lock files have revision zero. An odd revision with a live session lock is pending; an odd
-/// revision without a writer is parsed in full until the next SessionFile open repairs the marker.
+/// Identity and length of the session lock file (missing or empty lock files are `(0, 0, 0)`).
 pub(super) fn rollback_revision(path: &Path) -> Result<(i64, i64, i64)> {
-    if crate::lock::rollback_pending(path)? {
-        anyhow::bail!("{}: {}", crate::ROLLBACK_IN_PROGRESS, path.display());
-    }
     let stamp = match crate::stamp(&crate::lock_path(path)) {
         Ok(stamp) if stamp.len > 0 => stamp,
         Ok(_) => return Ok((0, 0, 0)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0, 0)),
         Err(error) => return Err(error.into()),
     };
-    if stamp.len % 2 == 1 && crate::lock::session_locked(path)? {
-        anyhow::bail!("{}: {}", crate::ROLLBACK_IN_PROGRESS, path.display());
-    }
     Ok((stamp.dev as i64, stamp.ino as i64, stamp.len as i64))
 }
 
@@ -230,20 +221,16 @@ fn read_from_opened() {
     });
 }
 
-/// Read a complete header up to the reopen compatibility limit (8 MiB) and its handle identity,
-/// retrying if the path was replaced mid-read. Bind bytes and metadata to one physical generation
-/// rather than trusting a path, size, or modification time alone.
+/// Read a complete header up to `bounded::MAX_BYTES` and its handle identity, retrying if the
+/// path was replaced mid-read. Bind bytes and metadata to one physical generation rather than
+/// trusting a path, size, or modification time alone.
 pub(super) fn read_reopen_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
     let is_gz = crate::compression::is_compressed_path(path);
     for _ in 0..SOURCE_READ_TRIES {
         let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let before = crate::stable::stamp_file(&f)?;
         let rollback_before = rollback_revision(path)?;
-        let read = crate::compression::read_header_from_file_bounded(
-            &mut f,
-            is_gz,
-            crate::compression::MAX_REOPEN_HEADER_LINE_BYTES,
-        );
+        let read = crate::compression::read_header_from_file(&mut f, is_gz);
         let header = read.map_err(anyhow::Error::from).and_then(|line| {
             if !line.ends_with('\n') {
                 anyhow::bail!("{}: missing complete session header in {}", crate::CORRUPT, path.display());

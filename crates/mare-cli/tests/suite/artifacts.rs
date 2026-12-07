@@ -159,22 +159,6 @@ async fn verify_contract(id: ArtifactId) {
             assert!(err.contains(mare_store::OPEN_HERE) || err.contains(mare_store::LOCKED), "{err}");
             drop(s);
         }
-        ArtifactId::SessionRollback => {
-            let env = TestEnv::new().await;
-            let dir = mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(&env.cwd));
-            mare_store::private_dir(&dir).unwrap();
-            let path = dir.join("c1-rb.jsonl");
-            let mut s = mare_store::SessionFile::create_new(&path).unwrap();
-            s.append_batch(&[session_header("c1-rb", &env.cwd, mare_store::CURRENT_VERSION as u32)], true).unwrap();
-            let rb = mare_store::rollback_path(&path);
-            drop(s);
-            // Corrupt rollback marker is never silently discarded.
-            mare_shared::paths::write_atomic(&rb, b"CORRUPT_ROLLBACK", meta.mode).unwrap();
-            assert_file_mode(&rb, meta.mode);
-            let err = mare_store::SessionFile::open_existing(&path, None).err().unwrap().to_string();
-            assert!(err.contains("rollback") || err.contains("invalid"), "{err}");
-            assert_eq!(std::fs::read(&rb).unwrap(), b"CORRUPT_ROLLBACK");
-        }
         ArtifactId::SessionCommit => {
             let env = TestEnv::new().await;
             let dir = mare_shared::paths::sessions_dir().join(mare_store::cwd_slug(&env.cwd));
@@ -929,10 +913,6 @@ async fn artifact_contract_session_journal() {
 #[tokio::test]
 async fn artifact_contract_session_lock() {
     local(verify_contract(ArtifactId::SessionLock)).await;
-}
-#[tokio::test]
-async fn artifact_contract_session_rollback() {
-    local(verify_contract(ArtifactId::SessionRollback)).await;
 }
 #[tokio::test]
 async fn artifact_contract_session_commit() {

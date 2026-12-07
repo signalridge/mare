@@ -301,16 +301,6 @@
 ---@field paths string[]
 ---@field tool string
 
---- Policy gate evaluated before editing an existing workspace file.
---- `fs/edit-intent` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@alias mare.event.fs__edit_intent table
-
---- A file path was observed (read or stat recorded).
---- `fs/observed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class (exact) mare.event.fs__observed
----@field observation table<string, any>
----@field path string
-
 --- Internal watch delta emitted to the owning RPC connection (forwarded as `fs/changed`).
 --- `fs/watch-event` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.fs__watch_event
@@ -319,10 +309,6 @@
 ---@field truncated? boolean
 ---@field watch_id string
 ---@field [string] any
-
---- Policy gate evaluated before writing a workspace file.
---- `fs/write-intent` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@alias mare.event.fs__write_intent table
 
 --- Informational or warning notice from the agent or host.
 --- `host/notice` (`mode = emit`, `delivery = lossy`, `scope = session`, `ignorable = true`, `retain = false`, `on_error = continue`)
@@ -1480,7 +1466,6 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "copy/request", listener: (fun(data: mare.event.copy__request, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "editor/changed", listener: (fun(data: mare.event.editor__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "fs/changes-inexact", listener: (fun(data: mare.event.fs__changes_inexact, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "fs/observed", listener: (fun(data: mare.event.fs__observed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "fs/watch-event", listener: (fun(data: mare.event.fs__watch_event, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "host/notice", listener: (fun(data: mare.event.host__notice, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "input/complete", listener: (fun(data: mare.event.input__complete, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

@@ -112,19 +112,16 @@ return function(D)
 	-- edit / write results store the change, not both texts (one 8 MB edit wrote
 	-- 17 MB into the session). `details.version = 2`: `diff` = mare.text.diff of the old and new
 	-- text (3 lines of context — what the diff view shows), `lines` = the longer side's line
-	-- count (the gutter width). A result without `version` (older sessions) carries `old` / `new`.
+	-- count (the gutter width).
 	-- Returns the details, added and removed line counts (one diff for all three).
 	local function stored_change(path, old, new)
 		local diff, add, del, lines =
 			mare.text.diff(mare.projection.project(old), mare.projection.project(new), { path = rel(path) })
 		return { version = 2, path = path, diff = diff, lines = lines }, add, del
 	end
-	--- the diff view of a stored result, either version — identical for the same change
+	--- the diff view of a stored result
 	local function stored_display(path, d)
-		if d.version == 2 then
-			return ui.Diff({ unified = d.diff or "", path = path, lines = d.lines })
-		end
-		return edit_result_display(path, d.old, d.new)
+		return ui.Diff({ unified = d.diff or "", path = path, lines = d.lines })
 	end
 
 	local IMAGE_EXT =
@@ -394,13 +391,13 @@ return function(D)
 				return nil
 			end
 			local d = res.details or {}
-			if d.old or d.diff then
+			if d.diff then
 				return stored_display(rel(d.path), d)
 			elseif d.replaced then
 				return nil
 			end
 			-- a created file: version 2 keeps no copy of the content (it is the call's argument)
-			local new = d.version == 2 and a.content or d.new or ""
+			local new = a.content or ""
 			local n = #mare.text.split_lines(new)
 			if expanded then
 				return ui.Code(new, string.match(d.path or "", "%.(%w+)$") or "")

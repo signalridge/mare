@@ -188,12 +188,11 @@ function mare.text.replace(content, old, new, all) end
 ---@param opts? {resolve?: boolean}
 ---@return {kind: 'add'|'delete'|'update', path: string, move_to?: string}[]|nil, string|nil
 function mare.text.patch_paths(patch, opts) end
---- Parse and apply a patch (or compute changes in memory with `dry_run = true`).
---- `max_bytes` bounds each file read; `preview_policies` enforces read policies during preview and
---- is only valid when `dry_run = true`.
+--- Plan a patch in memory without modifying files on disk.
+--- `max_bytes` bounds each file read; `preview_policies` enforces read policies during preview.
 ---@async
 ---@param patch string
----@param opts? {dry_run?: boolean, max_bytes?: integer, preview_policies?: table[]}
+---@param opts? {max_bytes?: integer, preview_policies?: table[]}
 ---@return {changes: {path: string, kind: string, move_to?: string, old?: string, new?: string}[], summary: string}|nil, string|nil
 function mare.text.apply_patch(patch, opts) end
 ---@async

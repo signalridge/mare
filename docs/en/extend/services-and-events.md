@@ -246,7 +246,7 @@ ctx.policy:rewriter("tool/rewrite", function(call)
 end)
 ```
 
-The decision points are `tool/before`, `tool/approval`, `net/approval`, `request/ready` and `permission/verdict`, plus `fs/edit-intent` and `fs/write-intent` before edit tools write.
+The decision points are `tool/before`, `tool/approval`, `net/approval`, `request/ready` and `permission/verdict`.
 
 ### Main events
 

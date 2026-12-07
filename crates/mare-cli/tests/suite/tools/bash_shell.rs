@@ -968,26 +968,26 @@ async fn bash_and_file_guard_handle_timeout_background_children_and_stale_edits(
             local stale = T:execute({ id = "fg3", name = "edit", arguments = { path = "target.txt", old_string = "hello", new_string = "bye" } }, {})
             assert(stale.is_error and tostring(stale.content):find("stale", 1, true), tostring(stale.content))
 
-            -- Mutate the file during fs/edit-intent to trigger commit-time stale check in file_guard.
+            -- Mutate the file during tool/before to trigger the stale check in file_guard.
             local rd_mid = T:execute({ id = "fg_mid_rd", name = "read", arguments = { path = "mid_race.txt" } }, {})
             assert(not rd_mid.is_error, tostring(rd_mid.content))
             local mutated = false
-            local off_mid = C.cordis:get("policy"):voter("fs/edit-intent", function()
-                if not mutated then
+            local off_mid = C.cordis:get("policy"):voter("tool/before", function(call)
+                if call and call.id == "fg_mid_ed" and not mutated then
                     mutated = true
                     mare.fs.write(CWD_PATH .. "/mid_race.txt", "changed mid-edit!\n")
                 end
-                return { decision = "allow" }
+                return nil
             end)
             local mid_res = T:execute({ id = "fg_mid_ed", name = "edit", arguments = { path = "mid_race.txt", old_string = "before", new_string = "after" } }, {})
             off_mid()
-            assert(mid_res.is_error and tostring(mid_res.content):find("changed while editing", 1, true), tostring(mid_res.content))
+            assert(mid_res.is_error and tostring(mid_res.content):find("stale", 1, true), tostring(mid_res.content))
 
             local miss_rd = T:execute({ id = "fg4", name = "read", arguments = { path = "race.txt" } }, {})
             assert(miss_rd.is_error)
             assert(mare.fs.write(CWD_PATH .. "/race.txt", "created by someone else\n"))
             local raced = T:execute({ id = "fg5", name = "write", arguments = { path = "race.txt", content = "overwrite" } }, {})
-            assert(raced.is_error and tostring(raced.content):find("read it first", 1, true), tostring(raced.content))
+            assert(raced.is_error and tostring(raced.content):find("stale", 1, true), tostring(raced.content))
 
             -- 3. bash invalid timeout_ms and timeout move-to-background + job_output/wait/job_kill on persistent shell.
             local bad_to = T:execute({ id = "b_bad_to", name = "bash", arguments = { command = "echo hi", timeout_ms = 999999999 } }, {})

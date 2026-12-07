@@ -132,8 +132,6 @@
 --   append lines before they go into scrollback; unchanged entries keep their styles, new text may
 --   carry SGR colors; held at most 2s), ui/commit-after {lines} (what went into scrollback),
 --   ui/external-output {lines} (captured external process output lines),
--- fs/observed {path, observation} (read-before-edit records), fs/edit-intent / fs/write-intent
---   {path, tool, exists, observation} (policy events before edit tools write),
 -- fs/changes-inexact {tool, paths} (an edit's effect is uncertain — a write errored and the file
 --   changed: drop or recompute change summaries / diffs derived from these files),
 -- changes/rewound {turn, restored, conflicts, missing, refused, failed} (/rewind restored files)

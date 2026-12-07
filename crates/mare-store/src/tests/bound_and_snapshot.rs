@@ -312,7 +312,6 @@ fn replacement_during_sync_refuses_ack_and_never_writes_replacement_sidecars() {
     let error = writer.append_batch(&[serde_json::json!({"type":"name","name":"unconfirmed"})], true).unwrap_err();
     assert!(error.to_string().contains("identity changed"), "{error}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), SESSION);
-    assert!(!crate::lock::rollback_path(&path).exists(), "must not publish rollback intent for replacement");
     assert!(writer.flush().is_err(), "a replaced file must never be acknowledged by a later flush");
     assert!(writer.matches_path_checked(&path).is_err(), "a poisoned writer is not safely detached for retirement");
 }

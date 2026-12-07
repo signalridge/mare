@@ -43,10 +43,7 @@ pub use session_orchestrator::{
     CallerIdentity, Capacity, OrchestratorCaller, OrchestratorError, OrchestratorExt, SessionOrchestrator,
     SingleCloseMatch,
 };
-pub use session_state::{
-    AnswererSlot, ConnId, DEFAULT_MAX_INBOUND_HELD, InboundHeld, InboundHeldGuard, PromptRequestCache,
-    SessionPromptReceipts, alloc_conn_id,
-};
+pub use session_state::{AnswererSlot, ConnId, DEFAULT_MAX_INBOUND_HELD, InboundHeld, InboundHeldGuard, alloc_conn_id};
 pub use startup::config_error::ConfigError;
 pub use startup::flags::discover_cli_flags;
 pub use startup::session_identity::{RuntimeSet, SessionCallGuard};
@@ -102,8 +99,6 @@ pub struct Host {
     pub answerer: AnswererSlot,
     /// Per-host bounded inbound peer confirmation hold quota.
     pub inbound_held: InboundHeld,
-    /// Per-host prompt idempotency receipt cache & in-flight map.
-    pub prompt_receipts: SessionPromptReceipts,
     /// Per-host UI shell cache, attachments, takeover registry, and editor buffer.
     pub shell: UiShellState,
     /// Monotonic host instance id used for scoping host-level web registrations.

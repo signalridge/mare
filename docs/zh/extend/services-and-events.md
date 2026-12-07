@@ -246,7 +246,7 @@ ctx.policy:rewriter("tool/rewrite", function(call)
 end)
 ```
 
-决定点有 `tool/before`、`tool/approval`、`net/approval`、`request/ready` 和 `permission/verdict`，另外还有编辑工具写入之前的 `fs/edit-intent` 和 `fs/write-intent`。
+决定点有 `tool/before`、`tool/approval`、`net/approval`、`request/ready` 和 `permission/verdict`。
 
 ### 主要事件
 

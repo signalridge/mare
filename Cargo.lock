@@ -2420,7 +2420,6 @@ dependencies = [
  "dunce",
  "flate2",
  "hex",
- "lru",
  "mare-binding",
  "mare-config",
  "mare-kernel",

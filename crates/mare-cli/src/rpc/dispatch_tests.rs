@@ -1,21 +1,4 @@
 use super::*;
-use mare_host::session_state::{SessionPromptReceipts, prompt_content_fingerprint};
-
-fn fp(s: &str) -> [u8; 32] {
-    prompt_content_fingerprint(s)
-}
-
-#[test]
-fn prompt_request_cache_session_removal_cleans_deleted_session_only() {
-    let receipts = SessionPromptReceipts::new();
-    receipts.insert("lz225-deleted".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
-    receipts.insert("lz225-active".into(), "r1".into(), fp("c2"), json!({"turn": 2}));
-
-    receipts.remove_session("lz225-deleted");
-
-    assert!(receipts.get("lz225-deleted", "r1").is_none(), "deleted session entry must be cleared");
-    assert_eq!(receipts.get("lz225-active", "r1").unwrap().1, json!({"turn": 2}));
-}
 
 #[test]
 fn rpc_session_resume_index_work_does_not_block_options_get_on_real_rpc_path() {

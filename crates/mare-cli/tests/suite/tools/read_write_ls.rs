@@ -107,39 +107,6 @@ async fn write_creates_parent_directories() {
     .await
 }
 
-/// `fs/write-intent` is a decision point (dispatch/policy.rs POLICY_POINTS): with no voter the
-/// write goes through (decide = allow); a deny voter refuses it with its reason.
-#[tokio::test]
-async fn edit_and_write_intents_are_decided_by_their_voters() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = host(&env).await;
-        for (tool, point) in [("write", "fs/write-intent"), ("edit", "fs/edit-intent")] {
-            let (path, file) = (format!("{tool}.txt"), env.cwd.join(format!("{tool}.txt")));
-            std::fs::write(&file, "a\n").unwrap();
-            call(&h, "read", json!({ "path": path })).await;
-            let attempt = |to: &str| match tool {
-                "write" => json!({ "path": path, "content": format!("{to}\n") }),
-                _ => json!({ "path": path, "old_string": std::fs::read_to_string(&file).unwrap().trim(), "new_string": to }),
-            };
-            let r = call(&h, tool, attempt("b")).await;
-            assert!(r["is_error"] != true, "{tool} with no voter: {r}");
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), "b\n");
-            exec(&h, &format!(r#"OFF = C.cordis:get("policy"):voter("{point}", function() return {{ decision = "deny", reason = "x" }} end)"#))
-                .await;
-            let r = call(&h, tool, attempt("c")).await;
-            assert!(r["is_error"] == true && text(&r).contains(": x"), "{tool} under a deny voter: {r}");
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), "b\n", "{tool}: a refused change leaves the file");
-            exec(&h, "OFF()").await;
-            let r = call(&h, tool, attempt("d")).await;
-            assert!(r["is_error"] != true, "{tool} after the voter is disposed: {r}");
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), "d\n");
-        }
-        h.shutdown().await;
-    })
-    .await
-}
-
 #[tokio::test]
 async fn ls_limit_notes_the_remaining_entries() {
     local(async {

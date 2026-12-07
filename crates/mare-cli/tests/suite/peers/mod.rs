@@ -286,7 +286,6 @@ fn registry_until(s: &Session, what: &str, ok: impl Fn(&Value) -> bool) -> Value
 mod client;
 mod hooks_and_visibility;
 mod inbound_and_lifecycle;
-mod intent_hooks;
 mod native_binding;
 mod registry_and_access;
 mod resume_and_audit;
