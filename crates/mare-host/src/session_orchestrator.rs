@@ -219,7 +219,7 @@ impl std::fmt::Display for OrchestratorError {
 impl std::error::Error for OrchestratorError {}
 
 async fn read_header_async(path: PathBuf) -> Option<J> {
-    tokio::task::spawn_blocking(move || mare_store::read_reopen_header(&path)).await.ok().flatten()
+    tokio::task::spawn_blocking(move || mare_store::read_header(&path)).await.ok().flatten()
 }
 
 /// Frontend / transport extension hooks for [`SessionOrchestrator`].

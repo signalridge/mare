@@ -81,7 +81,7 @@ function M:executor(exposure) end
 ---@return string|nil
 function M:fs_commit(path, content, cur, tool, opts) end
 
---- Pre-write guard for edit/write tools: checks read-before-edit and dispatches `fs/edit-intent` or `fs/write-intent`.
+--- Pre-write guard for edit/write tools: checks read-before-edit.
 ---@param path string
 ---@param verb "edit"|"write"
 ---@param tool string
@@ -116,7 +116,7 @@ function M:list() end
 ---@return ({hash?: string, kind: "present"|"absent", mtime?: number, size?: integer, [string]: any})|nil
 function M:observation(path) end
 
---- Record that the agent has observed `path` (with optional read `data`); emits `fs/observed`.
+--- Record that the agent has observed `path` (with optional read `data`).
 ---@param path string
 ---@param data? string
 ---@return table

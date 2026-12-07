@@ -1170,17 +1170,18 @@ mod tests {
         let dir = TempDir::new("mare-child-transcript-cleanup-test");
         let root = dir.path().to_str().unwrap();
 
-        // 1. Oversized (>64 KiB) header is rejected before writing; held-handle cleanup removes
-        //    the empty transcript, lock/commit sidecars, and empty run dir without leaving orphans.
+        // 1. Oversized (>bounded::MAX_BYTES) header is rejected before writing; held-handle cleanup
+        //    removes the empty transcript, lock/commit sidecars, and empty run dir without leaving orphans.
+        let limit = mare_store::bounded::MAX_BYTES as usize;
         let oversized_spec = json!({
             "run_id": "run_big_hdr",
             "seq": 1,
-            "description": "x".repeat(70 * 1024),
+            "description": "x".repeat(limit + 1024),
         });
         let prep_big = Transcript::prepare(root, "parent-1", dir.path(), &oversized_spec, None, None).unwrap();
         let big_path = prep_big.path.clone();
-        let err_big = Transcript::finish_create(prep_big).err().expect("70 KiB header must fail");
-        assert!(err_big.contains("65536") || err_big.contains("session.invalid_record"), "{err_big}");
+        let err_big = Transcript::finish_create(prep_big).err().expect("oversized header must fail");
+        assert!(err_big.contains(&limit.to_string()) || err_big.contains("session.invalid_record"), "{err_big}");
         assert!(!big_path.exists(), "empty rejected transcript must not remain on disk");
         assert!(!mare_store::lock_path(&big_path).exists(), "lock sidecar must be removed");
         assert!(!mare_store::commit_path(&big_path).exists(), "commit sidecar must be removed");

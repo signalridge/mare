@@ -25,7 +25,6 @@ dunce.workspace = true
 bytes.workspace = true
 flate2.workspace = true
 hex.workspace = true
-lru.workspace = true
 sha2.workspace = true
 mlua.workspace = true
 tokio.workspace = true

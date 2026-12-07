@@ -232,7 +232,7 @@ return {
 				result = { type = "string", enum = { "apply_patch", "replace" } },
 			},
 			observe = {
-				doc = "Record that the agent has observed `path` (with optional read `data`); emits `fs/observed`.",
+				doc = "Record that the agent has observed `path` (with optional read `data`).",
 				poisoned = "allow",
 				lua_unchecked = true,
 				params = object({ path = string, data = string }, { "path" }),
@@ -257,7 +257,7 @@ return {
 				},
 			},
 			fs_guard = {
-				doc = "Pre-write guard for edit/write tools: checks read-before-edit and dispatches `fs/edit-intent` or `fs/write-intent`.",
+				doc = "Pre-write guard for edit/write tools: checks read-before-edit.",
 				poisoned = "allow",
 				lua_unchecked = true,
 				params = object({

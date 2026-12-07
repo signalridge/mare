@@ -18,7 +18,6 @@ fn single_session_files(path: &Path) -> Vec<PathBuf> {
         vec![path.to_path_buf()]
     };
     out.push(lock_path(&plain));
-    out.push(crate::lock::rollback_path(&plain));
     out.push(crate::lock::commit_path(&plain));
     out.extend(crate::compression::session_temp_files(&plain));
     // directories that belong to the session: pasted images and the file snapshot journal
@@ -44,7 +43,7 @@ fn agents_dir_for(path: &Path) -> Option<PathBuf> {
 }
 
 fn is_valid_session_header(path: &Path) -> bool {
-    read_reopen_header(path).is_some_and(|h| {
+    read_header(path).is_some_and(|h| {
         h.get("type").and_then(Value::as_str) == Some("session")
             && h.get("session_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
     })
@@ -64,8 +63,7 @@ fn check_deletable_header(path: &Path) -> Result<()> {
 /// artifacts are included; other files in a run directory and user-created forks in the parent
 /// directory are left untouched.
 fn child_session_files(path: &Path) -> Vec<PathBuf> {
-    let Some(root_id) =
-        read_reopen_header(path).and_then(|h| h.get("session_id").and_then(Value::as_str).map(str::to_string))
+    let Some(root_id) = read_header(path).and_then(|h| h.get("session_id").and_then(Value::as_str).map(str::to_string))
     else {
         return vec![];
     };
@@ -101,7 +99,7 @@ fn child_session_files(path: &Path) -> Vec<PathBuf> {
     let mut entries = Vec::new();
     for (plain, paths) in grouped {
         let rep = crate::compression::resolve_existing_path(&plain).unwrap_or_else(|| paths[0].clone());
-        let Some(h) = read_reopen_header(&rep) else { continue };
+        let Some(h) = read_header(&rep) else { continue };
         if h.get("type").and_then(Value::as_str) != Some("session") {
             continue;
         }

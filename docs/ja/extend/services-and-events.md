@@ -246,7 +246,7 @@ ctx.policy:rewriter("tool/rewrite", function(call)
 end)
 ```
 
-決定点は、`tool/before`、`tool/approval`、`net/approval`、`request/ready`、`permission/verdict` に加え、編集ツールが書き込む前の `fs/edit-intent` と `fs/write-intent` です。
+決定点は、`tool/before`、`tool/approval`、`net/approval`、`request/ready`、`permission/verdict` です。
 
 ### 主なイベント
 

@@ -288,7 +288,6 @@ return {
 					and mare.config.plugins.tools.edit_max_bytes
 				) or (10 * 1024 * 1024)
 				local ok, sim = pcall(mare.text.apply_patch, a.input, {
-					dry_run = true,
 					max_bytes = edit_max,
 					preview_policies = policy and { policy } or nil,
 				})
@@ -387,60 +386,97 @@ return {
 							end
 						end
 					end
-					-- simulate again under the lock: the plan is computed from what is on disk now,
-					-- not from before another edit of these files finished
-					local res, err = mare.text.apply_patch(a.input, { dry_run = true, max_bytes = edit_max })
+					-- plan under the lock from what is on disk now, not from before another edit
+					-- of these files finished
+					local res, err = mare.text.apply_patch(a.input, { max_bytes = edit_max })
 					if not res then
 						return rejected(err)
 					end
 					local changes = res.changes
 					local function key(path)
-						return mare.fs.identity(path) or mare.fs.resolve(path)
+						local abs = mare.fs.resolve(path)
+						local ok_rp, rp = pcall(mare.fs.resolve_path, abs)
+						local ci = ok_rp and type(rp) == "table" and rp.case_insensitive == true
+						local resolved
+						if mare.fs.stat(abs) then
+							resolved = mare.fs.realpath(abs)
+							if mare.os == "windows" then
+								resolved = resolved:gsub("\\", "/")
+							end
+						elseif ok_rp and type(rp) == "table" and type(rp.physical) == "string" then
+							resolved = rp.physical
+							if mare.os == "windows" then
+								resolved = resolved:gsub("\\", "/")
+							end
+						else
+							resolved = abs
+						end
+						return ci and resolved:lower() or resolved
 					end
 					local function verb(ch)
 						return ch.kind == "add" and "write" or "edit"
 					end
-					-- the file must hold exactly what the simulation started from: a later section
-					-- of a file chains on the earlier section's result (compute_changes), and
-					-- anything else that changed it is stale
-					local function check(ch)
-						local cur, gerr = tools:fs_guard(ch.path, verb(ch), "apply_patch")
-						if cur and ch.kind ~= "add" and cur.data ~= ch.old then
-							return nil,
-								("apply_patch %s: the file changed while patching — read it again (stale)"):format(
-									ch.path
-								)
-						end
-						return cur, gerr
-					end
-					-- (1) preflight: every problem, not just the first. Each file is checked at its
-					-- first section; later sections of it depend on the earlier ones being written
-					local plan, refusals, seen = {}, {}, {}
+					-- (1) preflight: guard each touched file once under the lock; collect every
+					-- refusal and no-op update before writing any file. Track virtual existence
+					-- across chained sections of the same file so later sections get the right
+					-- `cur.version` presence flag at commit without running a second guard pass.
+					local plan, refusals, guarded, virtual_exists = {}, {}, {}, {}
 					for i, ch in ipairs(changes) do
-						local p = { change = ch }
 						local k = key(ch.path)
-						if not seen[k] then
-							seen[k] = true
-							local cur, gerr = check(ch)
-							if not cur then
+						local cur = guarded[k]
+						if cur == nil then
+							local gcur, gerr = tools:fs_guard(ch.path, verb(ch), "apply_patch")
+							if not gcur then
 								refusals[#refusals + 1] = gerr
+								guarded[k] = false
+							else
+								cur = gcur
+								guarded[k] = cur
+								virtual_exists[k] = cur.version ~= nil
 							end
+						elseif cur == false then
+							cur = nil
+						else
+							cur = { version = virtual_exists[k] and (cur.version or true) or nil }
 						end
+						local dest
 						if ch.move_to then
 							local dk = key(ch.move_to)
-							if not seen[dk] then
-								seen[dk] = true
-								local dest, derr = tools:fs_guard(ch.move_to, "write", "apply_patch")
-								if not dest then
+							dest = guarded[dk]
+							if dest == nil then
+								local gdest, derr = tools:fs_guard(ch.move_to, "write", "apply_patch")
+								if not gdest then
 									refusals[#refusals + 1] = derr
+									guarded[dk] = false
+								else
+									dest = gdest
+									guarded[dk] = dest
+									virtual_exists[dk] = dest.version ~= nil
 								end
+							elseif dest == false then
+								dest = nil
+							else
+								dest = { version = virtual_exists[dk] and (dest.version or true) or nil }
 							end
 						end
 						-- a change that changes nothing is a mistake, not a success
 						if ch.kind == "update" and not ch.move_to and ch.old == ch.new then
 							refusals[#refusals + 1] = ("apply_patch %s: the update changes nothing"):format(ch.path)
 						end
-						plan[i] = p
+						if ch.kind == "delete" then
+							virtual_exists[k] = false
+						elseif ch.kind == "add" then
+							virtual_exists[k] = true
+						elseif ch.move_to then
+							local dk = key(ch.move_to)
+							if dk ~= k then
+								virtual_exists[k] = false
+							end
+							virtual_exists[dk] = true
+						else
+							virtual_exists[k] = true
+						end
+						plan[i] = { cur = cur, dest = dest }
 					end
 					if #refusals > 0 then
 						return {
@@ -454,9 +490,7 @@ return {
 						}
 					end
 
-					-- (2) commit in order, stop at the first failure. The guard is taken again right
-					-- before each file: an earlier section may have rewritten it (and recorded the
-					-- new version), so the check runs against the chained state
+					-- (2) commit in order, stop at the first failure.
 					local outcomes = {}
 					for i, ch in ipairs(changes) do
 						outcomes[i] = { path = ch.move_to or ch.path, kind = ch.kind, status = "skipped" }
@@ -480,14 +514,8 @@ return {
 							before[t] = mare.fs.stat(t) or false
 						end
 						local ok, werr
-						local cur, gerr = check(ch)
-						local dest
-						if cur and ch.move_to then
-							dest, gerr = tools:fs_guard(ch.move_to, "write", "apply_patch")
-						end
-						if not cur or (ch.move_to and not dest) then
-							ok, werr = nil, gerr
-						elseif ch.kind == "delete" then
+						local cur, dest = plan[i].cur, plan[i].dest
+						if ch.kind == "delete" then
 							ok, werr = pcall(mare.fs.remove, ch.path)
 							tools:observe(ch.path)
 						elseif ch.move_to then
@@ -614,9 +642,8 @@ return {
 						end
 						ctx.bus:emit("fs/changes-inexact", { tool = "apply_patch", paths = unsure })
 					end
-					-- the result keeps each written file's diff, not its old and new text (
-					-- `version = 2`; older results carry `old` / `new` per change). Live
-					-- consumers (e.g. ACP) also receive bounded projected full before/after
+					-- the result keeps each written file's diff (`version = 2`), not its old and new
+					-- text. Live consumers (e.g. ACP) also receive bounded projected full before/after
 					-- snapshots via transient `changes`, which are not persisted.
 					local LIVE_CHANGE_MAX_BYTES = 512 * 1024
 					local project = mare.projection and mare.projection.project or function(s)
@@ -698,8 +725,7 @@ return {
 							-- `ui.Diff` already renders `+A −D` on row 1, so only the path header is needed
 							out[#out + 1] = ui.Line({ ui.Span(path):hl("MareToolName") })
 						end
-						out[#out + 1] = ch.diff and ui.Diff({ unified = ch.diff, path = path, lines = ch.lines })
-							or ui.Diff({ old = ch.old or "", new = ch.new or "", path = path })
+						out[#out + 1] = ui.Diff({ unified = ch.diff or "", path = path, lines = ch.lines })
 					end
 				end
 				return ui.Lines(out)

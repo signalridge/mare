@@ -99,17 +99,9 @@ pub struct Reconciled {
 }
 
 /// Make the index agree with the session files: stat every file and its session lock (never parsed
-/// when the source watermark, physical identity, and rollback revision match), catch up changed
+/// when the source watermark, physical identity, and lock generation match), catch up changed
 /// rows, add files the index doesn't know, and drop rows whose file is gone. The index lock is
 /// taken per file, so listings in this process keep working meanwhile.
-fn record_rollback_outcome(path: &Path, out: &mut Reconciled) {
-    if crate::lock::session_locked(path).unwrap_or(false) {
-        out.pending += 1;
-    } else {
-        out.failed += 1;
-    }
-}
-
 pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     let lock = || s.lock().unwrap_or_else(|e| e.into_inner());
     let retry_update_with_change = |path: &Path, out: &mut Reconciled| match lock().update_with_change(path, None) {
@@ -117,7 +109,6 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
             out.updated += outcome.updated;
             out.removed += outcome.removed;
         }
-        Err(error) if error.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => record_rollback_outcome(path, out),
         Err(_) => out.failed += 1,
     };
     let (root, marks) = {
@@ -133,10 +124,6 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
         on_disk.insert(key.clone());
         let source = match scan::source_generation(&f) {
             Ok(source) => source,
-            Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => {
-                record_rollback_outcome(&f, &mut out);
-                continue;
-            }
             Err(_) => {
                 out.failed += 1;
                 continue;
@@ -181,7 +168,6 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
                     retry_update_with_change(&f, &mut out);
                 }
             }
-            Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => record_rollback_outcome(&f, &mut out),
             Err(_) => out.failed += 1,
         }
     }
@@ -202,7 +188,6 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     let mut ix = lock();
     ix.unsupported = unsupported;
     out.unsupported = ix.unsupported();
-    ix.migrate_pending_classification()?;
     kv_set(&ix.conn, "reconciled_at", mare_shared::time::now_ms())?;
     Ok(out)
 }

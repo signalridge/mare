@@ -161,7 +161,7 @@ async fn apply_patch_chains_one_files_sections_and_moves_safely() {
         std::fs::hard_link(p("h1.txt"), p("h2.txt")).unwrap();
         std::fs::write(p("exists.txt"), "keep\n").unwrap();
         let h = host(&env).await;
-        for f in ["f.txt", "run.sh", "same.txt", "h1.txt"] {
+        for f in ["f.txt", "run.sh", "same.txt", "h1.txt", "h2.txt"] {
             call(&h, "read", json!({ "path": f })).await;
         }
         let patch = "*** Begin Patch\n*** Update File: f.txt\n@@\n-a\n+A\n*** Update File: f.txt\n@@\n-c\n+C\n\
@@ -535,17 +535,19 @@ async fn apply_patch_checks_reads_against_the_sandbox() {
     .await
 }
 
-/// Native `mare.text.apply_patch` commit path preserves files on equivalent path moves
-/// (`a.txt` -> `./a.txt`, symlinked ancestor -> real dir), keeps distinct hardlink/symlink
-/// unlinking semantics, and performs case-only renames safely on case-insensitive volumes (#666).
+/// `apply_patch` tool preserves files on equivalent path moves (`a.txt` -> `./a.txt`,
+/// symlinked ancestor -> real dir), keeps distinct hardlink/symlink unlinking semantics
+/// (requiring the destination hardlink to be observed separately), and performs case-only
+/// renames safely on case-insensitive volumes (#666), while `mare.text.apply_patch` stays plan-only.
 #[tokio::test]
-async fn native_mare_text_apply_patch_preserves_equivalent_and_case_only_moves() {
+async fn apply_patch_tool_preserves_equivalent_and_case_only_moves_and_native_is_plan_only() {
     local(async {
         let env = TestEnv::new().await;
         let h = host(&env).await;
 
         std::fs::write(env.cwd.join("equiv.txt"), "one\ntwo\n").unwrap();
-        let equiv_ok: String = eval(
+        // `mare.text.apply_patch` is plan-only and does not write to disk.
+        let planned_summary: String = eval(
             &h,
             r#"local res, err = mare.text.apply_patch(
                  "*** Begin Patch\n*** Update File: equiv.txt\n*** Move to: ./equiv.txt\n@@\n-one\n+ONE\n*** End Patch"
@@ -554,7 +556,17 @@ async fn native_mare_text_apply_patch_preserves_equivalent_and_case_only_moves()
                return res.summary"#,
         )
         .await;
-        assert!(equiv_ok.contains("equiv.txt"), "{equiv_ok}");
+        assert!(planned_summary.contains("equiv.txt"), "{planned_summary}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("equiv.txt")).unwrap(), "one\ntwo\n");
+
+        call(&h, "read", json!({ "path": "equiv.txt" })).await;
+        let equiv_r = call(
+            &h,
+            "apply_patch",
+            json!({ "input": "*** Begin Patch\n*** Update File: equiv.txt\n*** Move to: ./equiv.txt\n@@\n-one\n+ONE\n*** End Patch" }),
+        )
+        .await;
+        assert!(equiv_r["is_error"] != true, "{equiv_r}");
         assert_eq!(std::fs::read_to_string(env.cwd.join("equiv.txt")).unwrap(), "ONE\ntwo\n");
 
         #[cfg(unix)]
@@ -562,44 +574,40 @@ async fn native_mare_text_apply_patch_preserves_equivalent_and_case_only_moves()
             std::fs::create_dir_all(env.cwd.join("real_sub")).unwrap();
             std::fs::write(env.cwd.join("real_sub/s.txt"), "before\n").unwrap();
             std::os::unix::fs::symlink(env.cwd.join("real_sub"), env.cwd.join("link_sub")).unwrap();
-            let sym_ok: String = eval(
+            call(&h, "read", json!({ "path": "link_sub/s.txt" })).await;
+            let sym_r = call(
                 &h,
-                r#"local res, err = mare.text.apply_patch(
-                     "*** Begin Patch\n*** Update File: link_sub/s.txt\n*** Move to: real_sub/s.txt\n@@\n-before\n+after\n*** End Patch"
-                   )
-                   assert(res, err)
-                   return res.summary"#,
+                "apply_patch",
+                json!({ "input": "*** Begin Patch\n*** Update File: link_sub/s.txt\n*** Move to: real_sub/s.txt\n@@\n-before\n+after\n*** End Patch" }),
             )
             .await;
-            assert!(sym_ok.contains("real_sub/s.txt"), "{sym_ok}");
+            assert!(sym_r["is_error"] != true, "{sym_r}");
             assert_eq!(std::fs::read_to_string(env.cwd.join("real_sub/s.txt")).unwrap(), "after\n");
 
             std::fs::write(env.cwd.join("hl_a.txt"), "alpha\n").unwrap();
             std::fs::hard_link(env.cwd.join("hl_a.txt"), env.cwd.join("hl_b.txt")).unwrap();
-            eval::<String>(
-                &h,
-                r#"local res, err = mare.text.apply_patch(
-                     "*** Begin Patch\n*** Update File: hl_a.txt\n*** Move to: hl_b.txt\n@@\n-alpha\n+ALPHA\n*** End Patch"
-                   )
-                   assert(res, err)
-                   return "ok""#,
-            )
-            .await;
+            call(&h, "read", json!({ "path": "hl_a.txt" })).await;
+            let hl_patch = "*** Begin Patch\n*** Update File: hl_a.txt\n*** Move to: hl_b.txt\n@@\n-alpha\n+ALPHA\n*** End Patch";
+            let refused = call(&h, "apply_patch", json!({ "input": hl_patch })).await;
+            assert_eq!(refused["is_error"], true, "unread hardlink destination must be refused: {refused}");
+            assert!(text(&refused).contains("not_observed"), "{refused}");
+            call(&h, "read", json!({ "path": "hl_b.txt" })).await;
+            let hl_r = call(&h, "apply_patch", json!({ "input": hl_patch })).await;
+            assert!(hl_r["is_error"] != true, "{hl_r}");
             assert!(!env.cwd.join("hl_a.txt").exists(), "distinct hardlink source must be unlinked");
             assert_eq!(std::fs::read_to_string(env.cwd.join("hl_b.txt")).unwrap(), "ALPHA\n");
         }
 
         if volume_is_case_insensitive(&env.cwd) {
             std::fs::write(env.cwd.join("NativeCase.txt"), "before\n").unwrap();
-            eval::<String>(
+            call(&h, "read", json!({ "path": "NativeCase.txt" })).await;
+            let case_r = call(
                 &h,
-                r#"local res, err = mare.text.apply_patch(
-                     "*** Begin Patch\n*** Update File: NativeCase.txt\n*** Move to: NATIVECASE.TXT\n@@\n-before\n+after\n*** End Patch"
-                   )
-                   assert(res, err)
-                   return "ok""#,
+                "apply_patch",
+                json!({ "input": "*** Begin Patch\n*** Update File: NativeCase.txt\n*** Move to: NATIVECASE.TXT\n@@\n-before\n+after\n*** End Patch" }),
             )
             .await;
+            assert!(case_r["is_error"] != true, "{case_r}");
             assert_eq!(entries_named(&env.cwd, "nativecase.txt"), ["NATIVECASE.TXT"]);
             assert_eq!(std::fs::read_to_string(env.cwd.join("NATIVECASE.TXT")).unwrap(), "after\n");
         }

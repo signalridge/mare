@@ -32,16 +32,12 @@ pub(crate) fn check_file_header(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn check_file_header_held(file: &mut File, path: &Path) -> Result<()> {
-    read_checked_header_held_bounded(file, path, crate::compression::MAX_REOPEN_HEADER_LINE_BYTES).map(|_| ())
+    read_checked_header_held(file, path).map(|_| ())
 }
 
 pub(crate) fn read_checked_header_held(file: &mut File, path: &Path) -> Result<Value> {
-    read_checked_header_held_bounded(file, path, crate::compression::MAX_HEADER_LINE_BYTES)
-}
-
-fn read_checked_header_held_bounded(file: &mut File, path: &Path, max_bytes: usize) -> Result<Value> {
     let is_gz = crate::compression::is_compressed_path(path);
-    let line = crate::compression::read_header_from_file_bounded(file, is_gz, max_bytes).with_context(|| {
+    let line = crate::compression::read_header_from_file(file, is_gz).with_context(|| {
         if is_gz {
             format!("{CORRUPT}: invalid gzip session header in {}", path.display())
         } else {

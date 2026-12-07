@@ -20,16 +20,13 @@ return function(D)
 	-- "read before edit" ( fs-observation-policy; on by default like
 	-- before editing). `read` records the version it saw (size, mtime, content hash); edit,
 	-- apply_patch and overwriting write need that record and refuse when the file changed
-	-- since; the version is compared again right before writing; new files are created
-	-- without clobbering one created meanwhile. Records are per session and not persisted.
-	-- Extension points: `fs/observed` (event), `fs/edit-intent` / `fs/write-intent` (policy
-	-- events: add checks), tools:observe / tools:observation, `read_before_edit = false`.
+	-- since; new files are created without clobbering one created meanwhile. Records are per
+	-- session and not persisted.
+	-- Extension points: tools:observe / tools:observation, `read_before_edit = false`.
 	---------------------------------------------------------------------------
-	local observed = {} -- abs path -> {kind = "present", size, mtime, hash} | {kind = "absent"}
-	local observed_paths = {} -- abs path -> true once observed in this session (detects atomic inode replacement)
+	local observed = {} -- resolved path -> {kind = "present", size, mtime, hash} | {kind = "absent"}
 	ctx:on("session/changed", function()
 		observed = {}
-		observed_paths = {}
 	end)
 
 	--- version_of(path, data?, max_bytes?) -> version, data | nil, nil, err, kind
@@ -79,17 +76,20 @@ return function(D)
 		return ci and real:lower() or real, ci
 	end
 	local function obs_key(path)
-		return mare.fs.identity(path) or ("path:" .. path_key(path, path))
+		local abs = mare.fs.resolve(path)
+		local ok_rp, rp = pcall(mare.fs.resolve_path, abs)
+		local ci = ok_rp and type(rp) == "table" and rp.case_insensitive == true
+		if mare.fs.stat(abs) then
+			local real = mare.fs.realpath(abs)
+			if mare.os == "windows" then
+				real = real:gsub("\\", "/")
+			end
+			return ci and real:lower() or real
+		end
+		return (path_key(abs, abs))
 	end
 	local function record(path, obs)
 		observed[obs_key(path)] = obs
-		local pk = path_key(path, path)
-		if obs and obs.kind == "present" then
-			observed_paths[pk] = true
-		else
-			observed_paths[pk] = nil
-		end
-		ctx.bus:emit("fs/observed", { path = path, observation = obs })
 	end
 
 	--- observe(path, data?) — record that the agent has seen `path` now (data = its content
@@ -104,10 +104,6 @@ return function(D)
 	end
 
 	local short_path = rel
-
-	-- version (from guard) -> the bytes its hash was computed from: commit compares those
-	-- instead of hashing the file again; weak keys, so it lives as long as the version
-	local hashed = setmetatable({}, { __mode = "k" })
 
 	local function non_regular_target_error(path, tool)
 		local st = mare.fs.stat(path)
@@ -132,9 +128,7 @@ return function(D)
 		-- editing loads the whole file: bounded, and only UTF-8 text (`too_large` / `not_text`); a
 		-- write that replaces the file needn't understand its old bytes
 		local cur, data, rerr, rkind = version_of(path, nil, verb == "edit" and cfg.edit_max_bytes or nil)
-		if cur then
-			hashed[cur] = data
-		elseif rkind == nil then
+		if not cur and rkind == nil then
 			local kind_err = non_regular_target_error(path, tool)
 			if kind_err then
 				return nil, kind_err
@@ -156,13 +150,6 @@ return function(D)
 			local prior = observed[obs_key(path)]
 			if verb == "edit" or cur then
 				if not prior then
-					if cur and observed_paths[path_key(path, path)] then
-						return nil,
-							("%s %s: the file changed since you read it — read it again before editing (stale)"):format(
-								tool,
-								short_path(path)
-							)
-					end
 					return nil,
 						("%s %s: read it first — %s refuses files not read in this session (not_observed)"):format(
 							tool,
@@ -182,42 +169,12 @@ return function(D)
 				end
 			end
 		end
-		local ev = verb == "edit" and "fs/edit-intent" or "fs/write-intent"
-		local v = D.policy:decide(
-			ev,
-			table.pack({ path = path, tool = tool, exists = cur ~= nil, observation = observed[obs_key(path)] })
-		)
-		if v.decision ~= "allow" then
-			return nil, ("%s %s: %s"):format(tool, short_path(path), v.reason or "refused by policy")
-		end
 		return { version = cur, data = data }
 	end
 
-	--- commit(path, content, cur, tool) — atomic write; re-checks the version right before
-	--- writing, creates new files without clobbering, then records the new version
+	--- commit(path, content, cur, tool) — atomic write; creates new files without clobbering,
+	--- then records the new version
 	local function commit(path, content, cur, tool, opts)
-		if cur.version then
-			local st = mare.fs.stat(path)
-			local stale = not st or st.size ~= cur.version.size or st.mtime ~= cur.version.mtime
-			if not stale then
-				-- same size and mtime isn't the same content (a same-size rewrite with the
-				-- mtime restored): compare the content too — against the bytes
-				-- the guard hashed when it has them (equal bytes = equal hash, without hashing
-				-- again), else by hash
-				local now, seen = mare.fs.read(path), hashed[cur.version]
-				if not now then
-					stale = true
-				elseif seen then
-					stale = now ~= seen
-				else
-					stale = mare.crypto.sha256(now) ~= cur.version.hash
-				end
-			end
-			if stale then
-				return nil,
-					("%s %s: the file changed while editing — read it again (stale)"):format(tool, short_path(path))
-			end
-		end
 		-- write through a symlink to its target: the atomic rename would otherwise replace the
 		-- link itself with a regular file and leave the real file unchanged
 		local target = (cur.version and mare.fs.identity(path)) and mare.fs.realpath(path) or path

@@ -15,7 +15,6 @@ use crate::paths::WriteMode;
 pub enum ArtifactId {
     SessionJournal,
     SessionLock,
-    SessionRollback,
     SessionCommit,
     SessionIndex,
     SessionAttachment,
@@ -49,7 +48,6 @@ impl ArtifactId {
         match self {
             Self::SessionJournal => "session.journal",
             Self::SessionLock => "session.lock",
-            Self::SessionRollback => "session.rollback",
             Self::SessionCommit => "session.commit",
             Self::SessionIndex => "session.index",
             Self::SessionAttachment => "session.attachment",

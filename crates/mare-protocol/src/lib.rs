@@ -81,9 +81,6 @@ pub use outcome::{AgentTerminationReason, CancellationCause};
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "3.2";
-/// Longest accepted `prompt` `request_id`, in UTF-8 bytes (the schema states it as `maxLength`,
-/// which counts characters, so for non-ASCII ids the byte limit is the binding one).
-pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;

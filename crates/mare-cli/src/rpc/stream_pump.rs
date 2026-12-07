@@ -78,7 +78,6 @@ pub(super) fn attach_connection_listeners_on(
         };
         let sid = ev.get("session_id").and_then(J::as_str).unwrap_or(sid_fallback.as_str());
         if let Some(host) = del_host.upgrade() {
-            host.prompt_receipts.remove_session(sid);
             if let Some(orch) = host.orchestrator() {
                 orch.remove_receipts_for_session(sid);
             }

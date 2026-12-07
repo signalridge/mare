@@ -13,8 +13,6 @@ pub fn lock_path(path: &Path) -> PathBuf {
 /// fsync the directory holding `path` (Unix; a no-op elsewhere): makes a newly created or
 /// renamed entry in it durable.
 pub fn sync_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    take_injected_failure(&FAIL_SYNC_DIR, "injected directory sync failure")?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -24,19 +22,9 @@ pub fn sync_dir(path: &Path) -> std::io::Result<()> {
         }
         directory.sync_all()?;
     }
-    #[cfg(test)]
-    SYNC_DIR_CALLS.with(|c| c.set(c.get() + 1));
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-/// Private rollback intent written before an odd lock revision. It preserves the append batch's
-/// start offset if the process exits before the journal truncate is durable.
-pub fn rollback_path(path: &Path) -> PathBuf {
-    let mut s = lock_path(path).into_os_string();
-    s.push(".rollback");
-    PathBuf::from(s)
 }
 
 /// Rebuildable durable-prefix watermark used by lock-free fork readers.
@@ -46,26 +34,14 @@ pub fn commit_path(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-const ROLLBACK_MAGIC: &[u8; 8] = b"MRROLL01";
-const ROLLBACK_RECORD_LEN: usize = 32;
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    pub(crate) static FAIL_WRITE_ROLLBACK_MARKER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 #[cfg(test)]
 thread_local! {
-    pub(crate) static FAIL_CLEAR_ROLLBACK_MARKER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static FAIL_LOCK_SYNC: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static FAIL_SYNC_DIR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static SYNC_DIR_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_IDENTITY_EIO: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_COMMIT_WRITE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_AFTER_COMMIT_WRITE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn take_injected_failure(
     cell: &'static std::thread::LocalKey<std::cell::Cell<usize>>,
     msg: &'static str,
@@ -83,39 +59,6 @@ fn take_injected_failure(
         return Err(std::io::Error::other(msg));
     }
     Ok(())
-}
-
-pub(crate) fn rollback_record(path: &Path) -> std::io::Result<Option<(u64, u64, u64)>> {
-    use std::io::Read;
-
-    let mut file = match File::open(rollback_path(path)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let mut bytes = Vec::with_capacity(ROLLBACK_RECORD_LEN);
-    file.read_to_end(&mut bytes)?;
-    if bytes.len() != ROLLBACK_RECORD_LEN || &bytes[..ROLLBACK_MAGIC.len()] != ROLLBACK_MAGIC {
-        return Err(std::io::Error::other("invalid session rollback marker"));
-    }
-    let read = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("fixed rollback record"));
-    Ok(Some((read(8), read(16), read(24))))
-}
-
-pub(crate) fn write_rollback_marker(session_path: &Path, file: &File, offset: u64) -> std::io::Result<()> {
-    #[cfg(any(test, feature = "test-support"))]
-    take_injected_failure(&FAIL_WRITE_ROLLBACK_MARKER, "injected rollback marker write failure")?;
-    let (dev, ino) = file_id(file)?;
-    let mut marker = Vec::with_capacity(ROLLBACK_RECORD_LEN);
-    marker.extend_from_slice(ROLLBACK_MAGIC);
-    marker.extend_from_slice(&dev.to_le_bytes());
-    marker.extend_from_slice(&ino.to_le_bytes());
-    marker.extend_from_slice(&offset.to_le_bytes());
-    mare_shared::paths::write_atomic(&rollback_path(session_path), &marker, mare_shared::paths::WriteMode::Private)
-}
-
-pub(crate) fn rollback_pending(path: &Path) -> std::io::Result<bool> {
-    Ok(rollback_record(path)?.is_some())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,17 +132,6 @@ pub(crate) fn commit_point_matches_handles(
     Ok(file_id(file)? == (point.dev, point.ino) && lock == (point.lock_dev, point.lock_ino, point.revision))
 }
 
-fn clear_rollback_marker(path: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    take_injected_failure(&FAIL_CLEAR_ROLLBACK_MARKER, "injected rollback marker clear failure")?;
-    if let Err(error) = std::fs::remove_file(rollback_path(path))
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(error);
-    }
-    sync_dir(path)
-}
-
 /// The OS lock on a session plus its entry in the in-process registry (removed on drop).
 pub struct LockGuard {
     _file: File,
@@ -223,85 +155,6 @@ impl LockGuard {
             Err(error) => Err(error),
         }
     }
-
-    /// Current persistent rollback revision (even = clean, odd = rollback in progress).
-    pub(crate) fn revision(&self) -> std::io::Result<u64> {
-        Ok(self._file.metadata()?.len())
-    }
-
-    /// Begin a rollback by making the persistent per-session revision odd. While this writer holds
-    /// the session lock, the index treats the odd revision as in progress and won't publish a row.
-    pub(crate) fn begin_rollback_revision(&self, session_path: &Path, file: &File, offset: u64) -> std::io::Result<()> {
-        write_rollback_marker(session_path, file, offset)?;
-
-        let next = self
-            ._file
-            .metadata()?
-            .len()
-            .checked_add(1)
-            .ok_or_else(|| std::io::Error::other("session rollback revision overflow"))?;
-        if next % 2 == 0 {
-            return Err(std::io::Error::other("session rollback revision is already in progress"));
-        }
-        self._file.set_len(next)?;
-        self._file.sync_data()
-    }
-
-    /// Sync the persistent lock file (revision metadata) to disk.
-    pub(crate) fn sync_data(&self) -> std::io::Result<()> {
-        #[cfg(test)]
-        take_injected_failure(&FAIL_LOCK_SYNC, "injected lock sync failure")?;
-        self._file.sync_data()
-    }
-
-    /// Complete a rollback after the JSONL truncate is durable, making the revision even again.
-    pub(crate) fn finish_rollback_revision(&self) -> std::io::Result<()> {
-        let next = self
-            ._file
-            .metadata()?
-            .len()
-            .checked_add(1)
-            .ok_or_else(|| std::io::Error::other("session rollback revision overflow"))?;
-        if next % 2 != 0 {
-            return Err(std::io::Error::other("session rollback revision was not in progress"));
-        }
-        self._file.set_len(next)?;
-        self.sync_data()
-    }
-
-    pub(crate) fn clear_rollback_marker(&self, session_path: &Path) -> std::io::Result<()> {
-        clear_rollback_marker(session_path)
-    }
-
-    /// Complete an odd revision after this new writer has acquired the session lock following an
-    /// interrupted rollback. Only the journal writer repairs the durable lock marker.
-    pub(crate) fn recover_rollback_revision(&self, session_path: &Path) -> std::io::Result<()> {
-        let mut synced_dir = false;
-        if let Some((dev, ino, offset)) = rollback_record(session_path)? {
-            let session = OpenOptions::new().write(true).open(session_path)?;
-            if file_id(&session)? != (dev, ino) {
-                return Err(std::io::Error::other("session file changed during rollback recovery"));
-            }
-            if session.metadata()?.len() < offset {
-                return Err(std::io::Error::other("session file is shorter than its rollback offset"));
-            }
-            session.set_len(offset)?;
-            session.sync_data()?;
-            drop(session);
-            clear_rollback_marker(session_path)?;
-            synced_dir = true;
-        }
-        let len = self._file.metadata()?.len();
-        if len % 2 != 0 {
-            if !synced_dir {
-                // A previous clear_rollback_marker may have unlinked the marker before sync_dir failed.
-                sync_dir(session_path)?;
-            }
-            self._file.set_len(len + 1)?;
-            self._file.sync_data()?;
-        }
-        Ok(())
-    }
 }
 
 impl Drop for LockGuard {
@@ -322,29 +175,6 @@ fn session_lock_key(session_path: &Path) -> PathBuf {
     dunce::canonicalize(session_path.parent().unwrap_or(Path::new(".")))
         .map(|d| d.join(lp.file_name().unwrap_or_default()))
         .unwrap_or(lp)
-}
-
-/// Whether a live session writer currently owns the lock. The index uses this only for an odd
-/// rollback revision: odd plus a held writer means the rollback is in progress; odd plus no writer
-/// means it was interrupted and the next SessionFile open can finish recovery.
-pub(crate) fn session_locked(session_path: &Path) -> Result<bool> {
-    let key = session_lock_key(session_path);
-    if OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|open| open.contains(&key)) {
-        return Ok(true);
-    }
-    let lock_path = lock_path(session_path);
-    let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
-        Ok(file) => file,
-        // Do not create a lock file while probing an old rollback marker: deletion may have
-        // removed it after the marker was stat'ed.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(error) => return Err(error.into()),
-    };
-    match file.try_lock() {
-        Ok(()) => Ok(path_id(&lock_path).ok() != Some(file_id(&file)?)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
-    }
 }
 
 /// Non-creating busy check for background maintenance (compression): true when this process or

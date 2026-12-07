@@ -191,16 +191,13 @@ fn delete_session_removes_all_surviving_representations_and_markers() {
         std::io::Write::write_all(&mut enc, header.as_bytes()).unwrap();
         enc.finish().unwrap();
     }
-    let rollback = crate::lock::rollback_path(&plain);
     let commit = crate::lock::commit_path(&plain);
-    std::fs::write(&rollback, b"stale-rollback").unwrap();
     std::fs::write(&commit, b"stale-commit").unwrap();
 
     delete_session(&plain).unwrap();
     assert!(!plain.exists(), "plain .jsonl must be deleted");
     assert!(!gz.exists(), "surviving .jsonl.gz sibling must also be deleted");
     assert!(!lock_path(&plain).exists(), "lock must be deleted");
-    assert!(!rollback.exists(), "rollback marker must be deleted");
     assert!(!commit.exists(), "commit marker must be deleted");
 }
 

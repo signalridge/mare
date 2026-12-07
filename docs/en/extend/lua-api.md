@@ -658,14 +658,14 @@ Defined in `types/mare/services/tools.gen.lua`.
 | `ctx.tools:execute(call, opts)` | Run a tool call through the guarded rewrite, validation, policy vote, approval, and sandbox execution pipeline. |
 | `ctx.tools:executor(exposure)` | Look up the registered executor backend for an exposure kind, or nil. |
 | `ctx.tools:fs_commit(path, content, cur, tool, opts)` | Atomic, version-checked file write following `fs_guard`. |
-| `ctx.tools:fs_guard(path, verb, tool)` | Pre-write guard for edit/write tools: checks read-before-edit and dispatches `fs/edit-intent` or `fs/write-intent`. |
+| `ctx.tools:fs_guard(path, verb, tool)` | Pre-write guard for edit/write tools: checks read-before-edit. |
 | `ctx.tools:get(name)` | Return the registered tool definition for `name`, or nil. |
 | `ctx.tools:has_dynamic_admission()` | Whether any registered tool carries dynamic admission hooks. |
 | `ctx.tools:invalidate()` | Invalidate cached tool declaration snapshots. |
 | `ctx.tools:is_disabled(name)` | Whether tool `name` is currently disabled. |
 | `ctx.tools:list()` | Return all registered tool definitions. |
 | `ctx.tools:observation(path)` | Return the latest read-before-edit observation record for `path`, or nil. |
-| `ctx.tools:observe(path, data)` | Record that the agent has observed `path` (with optional read `data`); emits `fs/observed`. |
+| `ctx.tools:observe(path, data)` | Record that the agent has observed `path` (with optional read `data`). |
 | `ctx.tools:output_channel()` | Open an optional streaming output channel owned by the tools service, or `nil, err`. |
 | `ctx.tools:process_env()` | Return `MARE_*` environment variables passed to child tool processes. |
 | `ctx.tools:readonly(name)` | Whether the named tool is declared read-only. |
@@ -1505,7 +1505,7 @@ Defined in `types/mare/text.lua`.
 | `mare.text.closest(word, candidates)` | Nearest candidate to `word` within a small optimal-string-alignment edit distance, or nil. `candidates` may be a string list or a table whose string keys are candidate names. |
 | `mare.text.replace(content, old, new, all)` |  |
 | `mare.text.patch_paths(patch, opts)` | Parse patch paths without opening any of the named files. With `opts.resolve = true`, relative paths are resolved literally against cwd (matching `apply_patch`). |
-| `mare.text.apply_patch(patch, opts)` | Parse and apply a patch (or compute changes in memory with `dry_run = true`). `max_bytes` bounds each file read; `preview_policies` enforces read policies during preview and is only valid when `dry_run = true`. |
+| `mare.text.apply_patch(patch, opts)` | Plan a patch in memory without modifying files on disk. `max_bytes` bounds each file read; `preview_policies` enforces read policies during preview. |
 | `mare.text.diff(old, new, opts)` | Unified diff of two texts (`context` lines around each hunk, default 3; `a/<path>` and `b/<path>` headers), with the added and removed line counts (as `diff_stats`) and the longer side's line count (`ui.Diff{unified=, lines=}`) from the same diff. |
 | `mare.text.diff_stats(old, new)` |  |
 | `mare.text.split_lines(s, from, to)` | Lines of `s` (`\n` or `\r\n` ends one; a final line break adds no empty line) and their count. With `from` only lines from..to (1-based, inclusive, `to` default the last) are returned, so a window of a big text builds only its own strings; `total` counts all. |

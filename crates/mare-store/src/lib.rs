@@ -40,7 +40,7 @@ mod validate;
 
 pub use entries::{
     check_file, read_checked_header, read_entries, read_entries_bound, read_entries_lenient,
-    read_entries_lenient_stable, read_entries_stable, read_fork_snapshot, read_header, read_reopen_header,
+    read_entries_lenient_stable, read_entries_stable, read_fork_snapshot, read_header,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use entries::{read_header_calls, reset_read_header_calls};
@@ -48,7 +48,7 @@ pub use files::{
     SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, list_stamp, session_files,
 };
 pub use format::{CURRENT_VERSION, check_header};
-pub use lock::{LockGuard, commit_path, file_identity, lock_path, lock_session, private_dir, rollback_path, sync_dir};
+pub use lock::{LockGuard, commit_path, file_identity, lock_path, lock_session, private_dir, sync_dir};
 pub use session_file::{SessionFile, SessionSnapshot};
 pub use stable::{FileStamp, STABLE_READ_TRIES, stable_read, stamp};
 pub(crate) use validate::parse_line;
@@ -80,21 +80,6 @@ pub const ARTIFACTS: &[mare_shared::artifact::Artifact] = &[
         format: mare_shared::artifact::Format::Binary,
         version: None,
         write: mare_shared::artifact::WriteKind::OpenExclusive,
-        lock: mare_shared::artifact::LockKind::Lease,
-        corrupt: mare_shared::artifact::CorruptPolicy::Journal,
-        mode: mare_shared::paths::WriteMode::Private,
-        bound: mare_shared::artifact::Bound::WithParent,
-        content: mare_shared::artifact::ContentClass::Plain,
-    },
-    mare_shared::artifact::Artifact {
-        id: mare_shared::artifact::ArtifactId::SessionRollback,
-        root: mare_shared::artifact::Root::State,
-        pattern: "sessions/*/*.jsonl.lock.rollback",
-        sidecars: &["sessions/*/agents/*/*.jsonl.lock.rollback"],
-        owner: "mare-store::lock",
-        format: mare_shared::artifact::Format::Binary,
-        version: None,
-        write: mare_shared::artifact::WriteKind::Atomic,
         lock: mare_shared::artifact::LockKind::Lease,
         corrupt: mare_shared::artifact::CorruptPolicy::Journal,
         mode: mare_shared::paths::WriteMode::Private,
@@ -160,7 +145,6 @@ pub const INVALID_RECORD: &str = "session.invalid_record";
 
 /// Error marker for resuming a session whose file no longer exists (never re-created empty).
 pub const NOT_FOUND: &str = "session file not found";
-pub(crate) const ROLLBACK_IN_PROGRESS: &str = "session rollback in progress";
 
 /// Tests that fork child processes and tests that may escalate an index flock must not overlap: a
 /// forked child holds copies of every fd (close-on-exec only closes them at exec).
@@ -172,10 +156,6 @@ pub(crate) static FORK_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub mod test_support {
     pub fn set_fail_next_sync(fail: bool) {
         crate::session_file::FAIL_NEXT_SYNC.with(|f| f.set(fail));
-    }
-
-    pub fn set_fail_write_rollback_marker(count: usize) {
-        crate::lock::FAIL_WRITE_ROLLBACK_MARKER.with(|f| f.set(count));
     }
 }
 

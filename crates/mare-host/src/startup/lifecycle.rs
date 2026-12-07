@@ -589,7 +589,6 @@ impl Host {
             workspace,
             answerer: crate::AnswererSlot::new(),
             inbound_held: crate::InboundHeld::default(),
-            prompt_receipts: crate::SessionPromptReceipts::new(),
             shell: crate::UiShellState::new(),
             instance_id,
             web,

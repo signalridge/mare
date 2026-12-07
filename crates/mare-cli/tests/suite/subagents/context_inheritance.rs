@@ -2208,7 +2208,7 @@ async fn session_children_skips_malformed_present_run_id_and_keeps_absent_legacy
     .await;
 }
 
-/// Regression: `session:child` with an oversized (>64 KiB) `meta` header fails cleanly before
+/// Regression: `session:child` with an oversized (>8 MiB) `meta` header fails cleanly before
 /// acknowledging and leaves NO orphan transcript, lock, or commit files on disk.
 #[tokio::test]
 async fn session_child_oversized_meta_fails_without_orphan_files() {
@@ -2224,7 +2224,7 @@ async fn session_child_oversized_meta_fails_without_orphan_files() {
                 run_id = "r_big",
                 seq = 1,
                 label = "oversized",
-                meta = { blob = string.rep("x", 70 * 1024) },
+                meta = { blob = string.rep("x", 8 * 1024 * 1024) },
             })
             local info = S:info()
             local agents_root = info.children_dir .. "/agents"
@@ -2264,9 +2264,9 @@ async fn session_child_oversized_meta_fails_without_orphan_files() {
         .await;
 
         let out: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(out["ok"], false, "70 KB meta child header must be rejected: {out}");
+        assert_eq!(out["ok"], false, "8 MiB meta child header must be rejected: {out}");
         let err = out["err"].as_str().unwrap();
-        assert!(err.contains("65536") || err.contains("session.invalid_record"), "unexpected error: {err}");
+        assert!(err.contains("8388608") || err.contains("session.invalid_record"), "unexpected error: {err}");
         assert!(
             out["agents_entries"].as_array().unwrap().is_empty(),
             "failed child must leave zero orphan directories or files under agents/: {out}"

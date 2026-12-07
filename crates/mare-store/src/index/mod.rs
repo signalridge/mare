@@ -50,7 +50,6 @@ pub use search::{content_snippet, file_contains};
 /// The database file's name in the sessions directory.
 pub const DB_NAME: &str = "index.sqlite";
 pub const SCHEMA_VERSION: i64 = 7;
-const CLASSIFICATION_VERSION: &str = "2";
 const SOURCE_CHECK_TRIES: usize = 2;
 
 #[cfg(test)]
@@ -297,54 +296,7 @@ impl Index {
             self.build(true)?;
             return Ok(true);
         }
-        self.migrate_pending_classification()?;
         Ok(false)
-    }
-
-    pub(super) fn migrate_pending_classification(&mut self) -> Result<()> {
-        if Self::built(&self.conn)?
-            && kv_get(&self.conn, "classification_version")?.as_deref() != Some(CLASSIFICATION_VERSION)
-        {
-            self.migrate_origin_subagent()?;
-        }
-        Ok(())
-    }
-
-    /// Re-classify legacy non-agent rows whose header carries `origin = "subagent"` while
-    /// preserving all index-only metadata (`seq`, `cwd`, `git_branch`, resume checkpoints).
-    fn migrate_origin_subagent(&mut self) -> Result<()> {
-        let candidates: Vec<String> = {
-            let mut st = self.conn.prepare("SELECT path FROM sessions WHERE kind != 'agent'")?;
-            st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-        };
-        let mut subagent_paths = Vec::new();
-        let mut had_error = false;
-        for path in candidates {
-            let resolved = crate::compression::resolve_read_path(Path::new(&path));
-            match scan::read_reopen_header_snapshot(resolved.as_ref()) {
-                Ok((header, _, _)) => {
-                    if header.get("origin").and_then(|v| v.as_str()) == Some("subagent") {
-                        subagent_paths.push(path);
-                    }
-                }
-                Err(_) => {
-                    had_error = true;
-                }
-            }
-        }
-
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if kv_get(&tx, "classification_version")?.as_deref() == Some(CLASSIFICATION_VERSION) {
-            return Ok(());
-        }
-        for path in &subagent_paths {
-            tx.execute("UPDATE sessions SET kind = 'agent' WHERE path = ?1 AND kind != 'agent'", [path])?;
-        }
-        if !had_error {
-            kv_set(&tx, "classification_version", CLASSIFICATION_VERSION)?;
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     /// Rebuild every row from the session files in one transaction, keeping what the files
@@ -366,7 +318,6 @@ impl Index {
             let mut unsupported_generations = HashMap::new();
             let mut empty_generations = HashMap::new();
             let mut unresolved: HashMap<String, Option<scan::SourceGeneration>> = HashMap::new();
-            let mut rollback_pending = false;
             for path in &paths {
                 let key = norm(path);
                 let before = scan::source_generation(path).ok();
@@ -392,7 +343,6 @@ impl Index {
                             unresolved.insert(key, None);
                         }
                     }
-                    Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => rollback_pending = true,
                     Err(_) => {
                         unresolved.insert(key, before);
                     }
@@ -400,9 +350,6 @@ impl Index {
             }
             #[cfg(test)]
             build_scan_complete();
-            if rollback_pending {
-                continue;
-            }
 
             let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if initial && Self::built(&tx)? {
@@ -414,14 +361,10 @@ impl Index {
                 st.query_map([], row_of)?.collect::<rusqlite::Result<_>>()?
             };
             let known_by_path: HashMap<String, Row> = known.iter().cloned().map(|r| (r.path.clone(), r)).collect();
-            let mut has_unverified_non_agent = false;
             for key in unresolved.keys() {
                 if let Some(row) = known_by_path.get(key)
                     && !rows.iter().any(|candidate| candidate.session_id == row.session_id)
                 {
-                    if row.kind != "agent" {
-                        has_unverified_non_agent = true;
-                    }
                     rows.push(row.clone());
                 }
             }
@@ -447,11 +390,6 @@ impl Index {
             }
             kv_set(&tx, "seq", rows.len() as i64)?;
             kv_set(&tx, "built", mare_shared::time::now_ms())?;
-            if has_unverified_non_agent {
-                tx.execute("DELETE FROM kv WHERE k = 'classification_version'", [])?;
-            } else {
-                kv_set(&tx, "classification_version", CLASSIFICATION_VERSION)?;
-            }
             // The scan and SQLite commit cannot be one filesystem transaction. Recheck every
             // candidate after writing the derived rows but before commit; a replacement during
             // scanning or the SQLite write rolls this transaction back and retries. Also check

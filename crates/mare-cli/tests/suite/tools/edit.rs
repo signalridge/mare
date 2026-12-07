@@ -655,8 +655,10 @@ fn concurrent_edits_across_two_runtimes_do_not_silently_overwrite() {
                 exec(
                     &h,
                     r#"
-                    C.cordis:get("policy"):voter("fs/edit-intent", function()
-                        REPRO_SYNC_INTENT()
+                    C.cordis:get("policy"):voter("tool/before", function(call)
+                        if call and call.name == "edit" then
+                            REPRO_SYNC_INTENT()
+                        end
                         return nil
                     end)
                     "#,
@@ -738,8 +740,8 @@ fn concurrent_edits_across_two_processes_with_different_mare_homes() {
     std::fs::write(&shared, "line_a\nline_b\n").unwrap();
 
     // Process A reads `shared.txt`, waits until Process B has also read it, then enters
-    // `edit` and holds the keyed file lock inside `fs/edit-intent` while Process B attempts
-    // its concurrent edit under a completely different `MARE_HOME`.
+    // `edit`, holds the keyed file lock during its write to `shared.txt`, and lets Process B
+    // attempt its concurrent edit under a completely different `MARE_HOME`.
     let plugins_a = home_a.path().join("config/plugins");
     let plugins_b = home_b.path().join("config/plugins");
     std::fs::create_dir_all(&plugins_a).unwrap();
@@ -760,17 +762,20 @@ fn concurrent_edits_across_two_processes_with_different_mare_homes() {
                         end
                     end
                 end)
-                ctx.policy:voter("fs/edit-intent", function()
-                    assert(mare.fs.write(mare.cwd .. "/a-holding-lock", "1"))
-                    for _ = 1, 500 do
-                        if mare.fs.stat(mare.cwd .. "/b-attempting-edit") then break end
-                        mare.task.sleep(10)
+                local raw_write = mare.fs.write
+                mare.fs.write = function(p, content, opts)
+                    if type(p) == "string" and p:find("shared.txt", 1, true) then
+                        assert(raw_write(mare.cwd .. "/a-holding-lock", "1"))
+                        for _ = 1, 500 do
+                            if mare.fs.stat(mare.cwd .. "/b-attempting-edit") then break end
+                            mare.task.sleep(10)
+                        end
+                        -- Keep holding the OS lock briefly after B enters edit so B must block on it
+                        -- if and only if both MARE_HOME profiles share the same keyed lock namespace.
+                        mare.task.sleep(150)
                     end
-                    -- Keep holding the OS lock briefly after B enters edit so B must block on it
-                    -- if and only if both MARE_HOME profiles share the same keyed lock namespace.
-                    mare.task.sleep(150)
-                    return nil
-                end)
+                    return raw_write(p, content, opts)
+                end
             end,
         }
         "#,
