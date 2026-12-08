@@ -2123,9 +2123,11 @@ mod tests {
                     end
                     return real_require(name)
                 end
+                mare = {{ keymap = {{ set = function() return {{ remove = function() end }} end }} }}
                 local ctx = {{
                     ui = {{ action = function() end }},
                     on = function() end,
+                    effect = function() end,
                     inject = function() end,
                     spawn = function() end,
                 }}
@@ -2316,9 +2318,11 @@ mod tests {
                     end
                     return real_require(name)
                 end
+                mare = {{ keymap = {{ set = function() return {{ remove = function() end }} end }} }}
                 local ctx = {{
                     ui = {{ action = function() end }},
                     on = function() end,
+                    effect = function() end,
                     inject = function() end,
                     spawn = function() end,
                 }}

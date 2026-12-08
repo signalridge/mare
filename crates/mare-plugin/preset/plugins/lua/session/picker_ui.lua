@@ -205,7 +205,7 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 	st.prefill = false
 	st.tab, st.filter = tab or 1, filter or ""
 	local a = i and cur.maps[st.tab] and cur.maps[st.tab][i] or nil
-	if a and a.header then
+	if (not a and not key) or (a and a.header) then
 		return true
 	end
 	-- Only session rows perform a resume action.
@@ -261,8 +261,6 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 			return true
 		end
 		return true, table.pack(P.after_pick(a.session, opts))
-	elseif not key then
-		return true
 	end
 	return false
 end
