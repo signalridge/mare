@@ -902,3 +902,57 @@ async fn agents_hint_gates_on_editor_empty_and_follows_rebind_repro_779() {
     })
     .await
 }
+
+/// Issue #842: an active toast notice must not occlude the slash completion popup.
+#[tokio::test]
+async fn toast_notice_never_occludes_completion_popup() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(&t.vt.host, r#"mare.ui.notify("COMPLETION_SAFE_TOAST", "info", { timeout_ms = 5000 })"#).await;
+        t.until("toast visible", |s| s.contains("COMPLETION_SAFE_TOAST")).await;
+
+        t.vt.type_str("/");
+        t.until("completion and toast both visible cleanly", |s| {
+            s.contains("Commands") && s.contains("/compact") && s.contains("COMPLETION_SAFE_TOAST")
+        })
+        .await;
+        let screen = t.screen();
+        let toast_row = screen.lines().position(|l| l.contains("COMPLETION_SAFE_TOAST")).unwrap();
+        let popup_row = screen.lines().position(|l| l.contains("Commands")).unwrap();
+        assert!(
+            toast_row < popup_row,
+            "toast must sit above completion popup (toast={toast_row}, popup={popup_row}):\n{screen}"
+        );
+    })
+    .await
+}
+
+/// Issue #853: Enter hint in slash completion reflects `insert` vs `run` (`auto_execute`).
+#[tokio::test]
+async fn completion_popup_enter_hint_distinguishes_insert_vs_run() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"C.cordis:get("commands"):register("needarg", { description = "Required arg", args = "<value>", run = function() end })"#,
+        )
+        .await;
+
+        // Command with required `<value>` arg -> Enter inserts, must not say `Enter run`.
+        t.vt.type_str("/need");
+        t.until("needarg completion footer", |s| s.contains("/needarg") && s.contains("Enter insert")).await;
+        assert!(!t.screen().contains("Enter run"), "arg-required command must not show Enter run:\n{}", t.screen());
+
+        // Clear and type `/hel` (argless auto_execute) -> Enter runs.
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.vt.type_str("/hel");
+        t.until("help completion footer", |s| s.contains("/help") && s.contains("Enter run")).await;
+    })
+    .await
+}

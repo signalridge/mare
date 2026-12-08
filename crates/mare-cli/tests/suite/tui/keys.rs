@@ -1263,10 +1263,10 @@ async fn transcript_sequences_and_typed_search() {
         )
         .await;
         t.ctrl('t');
-        t.until("transcript at end", |s| s.contains("row 40") && !s.contains("Transcript (expanded)")).await;
+        t.until("transcript at end", |s| s.contains("row 40") && s.contains("Transcript (expanded)")).await;
         // First `g` enters the sequence prefix and describes the continuation.
         t.key(KeyCode::Char('g'), Modifiers::NONE);
-        t.until("which-key popup shows pending continuation", |s| s.contains("row 40") && s.contains("go to the top"))
+        t.until("which-key popup shows pending continuation", |s| s.contains("row 39") && s.contains("go to the top"))
             .await;
         for key in kitty_left_control_modifier_events() {
             t.vt.key(key);
@@ -1274,7 +1274,13 @@ async fn transcript_sequences_and_typed_search() {
         t.step().await;
         assert!(t.screen().contains("go to the top"), "standalone modifier events must not cancel a key prefix");
         t.key(KeyCode::Char('g'), Modifiers::NONE);
-        t.until("g g jumps to top", |s| s.contains("Transcript (expanded)") && !s.contains("go to the top")).await;
+        t.until("g g jumps to top", |s| {
+            s.contains("Transcript (expanded)")
+                && s.contains("row 1")
+                && !s.contains("row 40")
+                && !s.contains("go to the top")
+        })
+        .await;
         t.key(KeyCode::Char('/'), Modifiers::NONE);
         // Unbind (`false`) in `transcript.search` stops the whole chain before `global`.
         t.key(KeyCode::Function(6), Modifiers::NONE);

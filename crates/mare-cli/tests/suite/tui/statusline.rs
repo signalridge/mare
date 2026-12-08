@@ -3334,3 +3334,45 @@ async fn statusline_mcp_probe_performs_zero_disk_reads_for_configured_servers() 
     })
     .await
 }
+
+/// Issue #844: left non-`keep` status segments are dropped whole on narrow widths instead of
+/// mid-word `…` truncation.
+#[tokio::test]
+async fn statusline_drops_left_non_keep_segments_whole_without_midword_truncation() {
+    local(async {
+        let cfg = json!({ "plugins": { "statusline": { "enabled": false } } });
+        let mut t = Term::with(json!([]), cfg, 100, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.status('left-keep', { align = 'left', order = 1, keep = true,
+                render = function() return mare.ui.Span('workspace-repo-main-branch') end })
+            mare.ui.status('left-queued', { align = 'left', order = 2, keep = false,
+                render = function() return mare.ui.Span('Queued: 1 (Alt+Up edit)') end })
+            mare.ui.status('right-keep', { align = 'right', order = 1, keep = true,
+                render = function() return mare.ui.Span('model-ctx 65%') end })
+            "#,
+        )
+        .await;
+        t.until("wide 100x30 shows full status segments", |s| {
+            s.contains("workspace-repo-main-branch")
+                && s.contains("Queued: 1 (Alt+Up edit)")
+                && s.contains("model-ctx 65%")
+        })
+        .await;
+
+        t.resize(60, 15).await;
+        t.until("narrow 60x15 keeps right and left-keep whole", |s| {
+            s.contains("workspace-repo-main-branch") && s.contains("model-ctx 65%")
+        })
+        .await;
+        let line = t.screen().lines().rfind(|l| !l.trim().is_empty()).unwrap().to_string();
+        assert!(!line.contains('…'), "left non-keep segment must drop whole without mid-word ellipsis: {line:?}");
+        assert!(
+            !line.contains("Queued") || line.contains("Queued: 1 (Alt+Up edit)"),
+            "partial Queued hint leaked: {line:?}"
+        );
+    })
+    .await
+}

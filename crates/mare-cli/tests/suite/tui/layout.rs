@@ -1096,3 +1096,42 @@ async fn slot_max_height_keeps_bottom_of_above_editor_and_top_of_below_editor() 
     })
     .await;
 }
+
+/// Issue #862: a modal overlapping the editor on a 40x10 terminal must not leave orphan editor
+/// border fragments below the modal box.
+#[tokio::test]
+async fn short_screen_modal_overlapping_editor_leaves_no_orphan_border_rows() {
+    local(async {
+        let mut t = Term::new(json!([]), 40, 10).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                mare.ui.select({
+                    title = "ShortPick",
+                    items = { "one", "two", "three", "four", "five", "six" },
+                })
+            end)
+            "#,
+        )
+        .await;
+        t.until("short select open", |s| s.contains("ShortPick")).await;
+        let screen = t.screen();
+        let lines: Vec<&str> = screen.lines().collect();
+        let bottom_box = lines.iter().rposition(|l| l.contains('╰') && l.contains('╯')).unwrap_or(0);
+        assert!(bottom_box > 0, "modal bottom border missing:\n{screen}");
+        for (idx, row) in lines.iter().enumerate().skip(bottom_box + 1) {
+            assert!(
+                !row.contains('╰')
+                    && !row.contains('╭')
+                    && !row.contains('╯')
+                    && !row.contains('╮')
+                    && !row.contains('❯'),
+                "orphan editor border fragment on row {idx} below modal:\n{screen}"
+            );
+        }
+    })
+    .await;
+}

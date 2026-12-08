@@ -1610,3 +1610,56 @@ async fn background_input_defers_behind_active_modal_and_nested_user_input_opens
     })
     .await
 }
+
+/// Issue #847: modal hint bars keep `│` separators between hints at 100x30 instead of dropping all
+/// separators before trying progressive trimming.
+#[tokio::test]
+async fn modal_hint_bars_preserve_vertical_separators_on_wide_terminal() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            mare.task.spawn(function()
+                mare.ui.select({
+                    title = "WideHints",
+                    allow_search = true,
+                    items = { "alpha", "beta", "gamma" },
+                })
+            end)
+            "#,
+        )
+        .await;
+        t.until("WideHints select open", |s| s.contains("WideHints")).await;
+        let last = t.screen().lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+        assert!(last.contains(" │ "), "expected vertical separator between modal hints: {last:?}");
+    })
+    .await
+}
+
+/// Issue #917: on a tight 39x11 terminal, an approval dialog with preview keeps multiple choices,
+/// preview content, and the confirm hint bar visible together.
+#[tokio::test]
+async fn tight_terminal_approval_with_preview_keeps_choices_preview_and_hints() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "a.txt", "content": "PREVIEW_917_CMD" } }] },
+            { "text": "done" }
+        ]);
+        let cfg = json!({ "plugins": { "permissions": { "enabled": true, "preset": "read-only" } } });
+        let mut t = Term::with(script, cfg, 39, 11).await;
+        t.submit("run preview check").await;
+        t.until("approval dialog open", |s| s.contains("Allow once") && s.contains("1 of 5")).await;
+        let screen = t.screen();
+        assert!(screen.contains("Allow this exact call"), "second choice missing at 39x11:\n{screen}");
+        assert!(screen.contains("Preview"), "preview missing at 39x11:\n{screen}");
+        assert!(
+            screen.contains("Ctrl+C interrupt") && screen.contains("Esc cancel"),
+            "hint bar missing at 39x11:\n{screen}"
+        );
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.idle().await;
+    })
+    .await
+}

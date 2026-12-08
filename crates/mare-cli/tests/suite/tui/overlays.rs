@@ -1936,3 +1936,73 @@ async fn short_reasoning_before_text_under_active_projection_never_emits_post_an
     })
     .await
 }
+
+/// Issues #809 and #839: Ctrl+O x2 -> Ctrl+T -> Esc keeps clean borders/header pinning, and
+/// toasts on transcript or `/side` avoid occluding headers and active text.
+#[tokio::test]
+async fn ctrl_o_ctrl_t_esc_and_side_notice_avoid_corruption_and_occlusion() {
+    local(async {
+        let long_reply = (1..=55).map(|i| format!("transcript body line {i:02}")).collect::<Vec<_>>().join("\n");
+        let mut t = Term::new(
+            json!([
+                { "thinking": "verbose reasoning block", "text": long_reply },
+                { "text": "SIDE_REPLY_809" }
+            ]),
+            75,
+            52,
+        )
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        t.submit("produce transcript content").await;
+        t.until("turn reply rendered", |s| s.contains("transcript body line 55")).await;
+        t.idle().await;
+        t.vt.dismiss_notices();
+
+        // Toggle details twice, open transcript, scroll to top, notify, and close cleanly.
+        t.ctrl('o');
+        t.step().await;
+        t.ctrl('o');
+        t.step().await;
+        t.ctrl('t');
+        t.until("transcript opened with pinned header", |s| {
+            let first = s.lines().next().unwrap_or("");
+            first.contains("Transcript (expanded)") && s.contains("transcript body line 55")
+        })
+        .await;
+
+        t.key(KeyCode::Char('g'), Modifiers::NONE);
+        t.key(KeyCode::Char('g'), Modifiers::NONE);
+        t.until("transcript scrolled to top keeps pinned header", |s| {
+            let first = s.lines().next().unwrap_or("");
+            first.contains("Transcript (expanded)") && s.contains("transcript body line 01")
+        })
+        .await;
+
+        // A toast inside transcript must not cover the pinned header or line 01.
+        exec(&t.vt.host, r#"mare.ui.notify("TRANSCRIPT_TOAST_809", "info", { timeout_ms = 5000 })"#).await;
+        t.until("toast rendered inside transcript", |s| s.contains("TRANSCRIPT_TOAST_809")).await;
+        let on_transcript = t.screen();
+        let header_row = on_transcript.lines().next().unwrap_or("");
+        assert!(header_row.contains("Transcript (expanded)"), "header occluded:\n{on_transcript}");
+        assert!(on_transcript.contains("transcript body line 01"), "top content occluded:\n{on_transcript}");
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("transcript closed cleanly", |s| !s.contains("Transcript (expanded)")).await;
+        let restored = t.screen();
+        assert!(restored.contains("╰") && restored.contains("╯"), "editor border corrupted after Esc:\n{restored}");
+
+        // `/side` view with an active toast places the toast away from the `/side` header/content.
+        t.vt.dismiss_notices();
+        t.submit("/side explain").await;
+        t.until("side conversation settled", |s| s.contains("SIDE · Esc") && s.contains("SIDE_REPLY_809")).await;
+        exec(&t.vt.host, r#"mare.ui.notify("SIDE_TOAST_809", "info", { timeout_ms = 5000 })"#).await;
+        t.until("side and toast both visible", |s| {
+            s.contains("SIDE · Esc") && s.contains("SIDE_REPLY_809") && s.contains("SIDE_TOAST_809")
+        })
+        .await;
+    })
+    .await
+}

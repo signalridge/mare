@@ -386,20 +386,32 @@ impl App {
         let mut live: Vec<Line> = vec![];
         let mut stream_end = 0usize;
         let mut working_row: Option<usize> = None;
+        let mut above_editor_top: Option<usize> = None;
+        let mut completion_top: Option<usize> = None;
         let mut editor_top = 0usize;
+        let mut editor_len = 0usize;
+        let mut status_row: Option<usize> = None;
+        let mut status_len = 0usize;
         let mut cursor: Option<(usize, usize)> = None;
         for r in regions {
             let start = live.len();
             match r.kind {
                 StackRegion::Live => stream_end = start + live_stream_end.min(r.lines.len()),
                 StackRegion::Working if !r.lines.is_empty() => working_row = Some(start),
+                StackRegion::AboveEditor if !r.lines.is_empty() => above_editor_top = Some(start),
+                StackRegion::Completion if !r.lines.is_empty() => completion_top = Some(start),
                 StackRegion::Editor => {
                     editor_top = start;
+                    editor_len = r.lines.len();
                     if self.modal.is_none()
                         && let Some((cr, cc)) = r.cursor
                     {
                         cursor = Some((start + cr, cc));
                     }
+                }
+                StackRegion::Status if !r.lines.is_empty() => {
+                    status_row = Some(start);
+                    status_len = r.lines.len();
                 }
                 _ => {}
             }
@@ -409,7 +421,17 @@ impl App {
         // 4. overlays in fixed z-order: `notices` < `modal` < `which-key` (so select-modal which-key
         //    popups sit on top of the modal, and overlays do not change stacked region heights)
         let set = frame::BorderSet::for_theme(&theme.border, &theme.icons);
-        let (boxed, pop_cursor, _pop_w) = self.modal_box(w, max_h, &theme, frame);
+        // Reserve the bottom status/hint row so oversized modals on short terminals never erase it.
+        let status_below = status_row.is_some_and(|sr| sr >= editor_top + editor_len);
+        let modal_max_h = if status_below { max_h.saturating_sub(status_len).max(4) } else { max_h };
+        let (boxed, pop_cursor, _pop_w) = self.modal_box(w, modal_max_h, &theme, frame);
+        // Refresh the modal hint bar now that `modal_box` has updated scroll bounds.
+        if self.modal.is_some()
+            && let Some(sr) = status_row
+            && sr < live.len()
+        {
+            live[sr] = self.status_line(w, &theme, frame, false);
+        }
         let mut pop_top = None;
         let mut popup_anchor = editor_top;
         if !boxed.is_empty() {
@@ -428,32 +450,68 @@ impl App {
                     live.insert(insert_at, Line::empty());
                 }
                 popup_anchor += extra;
-                if let Some(wr) = working_row.as_mut()
-                    && *wr >= insert_at
-                {
-                    *wr += extra;
+                for row_opt in [&mut working_row, &mut above_editor_top, &mut completion_top, &mut status_row] {
+                    if let Some(row) = row_opt.as_mut()
+                        && *row >= insert_at
+                    {
+                        *row += extra;
+                    }
                 }
-                editor_top += extra;
+                if editor_top >= insert_at {
+                    editor_top += extra;
+                }
                 cursor = cursor.map(|(r, c)| (r + extra, c));
             }
-            pop_top = Some(popup_anchor.saturating_sub(boxed.len()).min(live.len().saturating_sub(boxed.len())));
+            let editor_end = editor_top + editor_len;
+            let limit = status_row.filter(|&sr| sr >= editor_end && sr >= boxed.len()).unwrap_or(live.len());
+            if popup_anchor < boxed.len() && popup_anchor == editor_top && editor_end <= limit {
+                popup_anchor = editor_end;
+            }
+            pop_top = Some(popup_anchor.saturating_sub(boxed.len()).min(limit.saturating_sub(boxed.len())));
         }
 
-        let layout = NoticeLayout { stream_end, pop_top, working_row, editor_top, max_h };
+        let layout = NoticeTarget::Live(NoticeLayout {
+            stream_end,
+            pop_top,
+            working_row,
+            above_editor_top,
+            completion_top,
+            editor_top,
+            max_h,
+        });
         self.flush_component_notices();
-        let notice_pad = self.overlay_notices(&mut live, Some(layout), w, &theme, set, &mut cursor);
+        let notice_pad = self.overlay_notices(&mut live, layout, w, &theme, set, &mut cursor);
         editor_top += notice_pad;
         popup_anchor += notice_pad;
+        if let Some(sr) = status_row.as_mut() {
+            *sr += notice_pad;
+        }
 
         if !boxed.is_empty() {
-            overlay_popup(
+            let editor_end = editor_top + editor_len;
+            let overlay_max_h = status_row.filter(|&sr| sr >= editor_end && sr >= boxed.len()).unwrap_or(max_h);
+            let placed_top = overlay_popup(
                 &mut live,
                 &boxed,
                 pop_cursor,
                 &mut popup_anchor,
                 &mut cursor,
-                OverlayBounds { w, max_h, clear_row: true },
+                OverlayBounds { w, max_h: overlay_max_h, clear_row: true },
             );
+            // Suppress any partial/orphan editor border rows if the modal overlapped only part of the editor.
+            if let Some(pt) = placed_top
+                && editor_len > 0
+            {
+                let pop_end = (pt + boxed.len()).min(live.len());
+                if pt < editor_end && pop_end > editor_top {
+                    let live_end = editor_end.min(live.len());
+                    for (r, line) in live.iter_mut().enumerate().take(live_end).skip(editor_top) {
+                        if r < pt || r >= pop_end {
+                            *line = Line::empty();
+                        }
+                    }
+                }
+            }
         }
         if let Some((wk_box, _wk_w)) = self.which_key_box(w, &theme, set) {
             overlay_popup(
@@ -719,7 +777,31 @@ impl App {
         if !movement.is_empty() {
             hints.push(format!("{} move", movement.join("")));
         }
-        for (action, label) in [("complete", "complete"), ("editor.submit", "run"), ("interrupt", "close")] {
+        let selected_item = c.items.get(c.selected);
+        let exact_arg_match = command_argument
+            && selected_item.is_some_and(|i| {
+                if i.source_id.is_some()
+                    || i.insert.is_empty()
+                    || i.cursor_offset.is_some_and(|off| off < i.insert.len())
+                {
+                    return false;
+                }
+                let ed = self.ed();
+                let (row, col) = ed.cursor();
+                if row != 0 {
+                    return false;
+                }
+                let line = ed.current_line_str();
+                let before = line.get(..col).unwrap_or("");
+                let token = before.rsplit(char::is_whitespace).next().unwrap_or("");
+                let after = line.get(col..).unwrap_or("");
+                token == i.insert
+                    && after.chars().next().is_none_or(char::is_whitespace)
+                    && i.consume_trailing.as_deref().is_none_or(|t| !after.starts_with(t))
+            });
+        let submit_runs = selected_item.is_some_and(|i| i.insert.starts_with('/') && i.auto_execute) || exact_arg_match;
+        let submit_label = if submit_runs { "run" } else { "insert" };
+        for (action, label) in [("complete", "complete"), ("editor.submit", submit_label), ("interrupt", "close")] {
             if let Some(key) = self.editor_action_key(action) {
                 hints.push(format!("{key} {label}"));
             }
@@ -955,15 +1037,13 @@ impl App {
         (r.lines, (cr, cc))
     }
 
-    /// Notification cards at the right of the live area, newest at the top (Yazi notify). With
-    /// a popup open a card never covers it and never grows the live area; deferred cards wait
-    /// without expiring until the popup closes.
-    /// Notification cards at the right of the live area (or transcript when `layout` is `None`),
-    /// newest at the top (Yazi notify). Deferred cards wait without expiring until room returns.
+    /// Notification cards at the right of the live area (or transcript), newest at the top (Yazi notify).
+    /// With a popup, completion, or above-editor banner open, cards sit above it without covering it;
+    /// deferred cards wait without expiring until room returns.
     pub(super) fn overlay_notices(
         &mut self,
         live: &mut Vec<Line>,
-        layout: Option<NoticeLayout>,
+        target: NoticeTarget,
         w: usize,
         theme: &Theme,
         _set: frame::BorderSet,
@@ -972,21 +1052,31 @@ impl App {
         if self.notices.is_empty() {
             return 0;
         }
-        if layout.is_none() && (self.modal.is_some() || live.len() <= 2) {
-            self.notices.defer(mare_tui::render::clock_now());
-            return 0;
-        }
-        let max_above = layout.as_ref().map(|l| {
-            let room = l.pop_top.unwrap_or(l.editor_top).min(l.working_row.unwrap_or(usize::MAX));
-            room + l.max_h.saturating_sub(live.len())
-        });
-        let budget = match &layout {
-            Some(l) => l.pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(l.max_h))),
-            None => Some(live.len() - 2),
+        let layout = match &target {
+            NoticeTarget::Live(l) => Some(l),
+            NoticeTarget::Transcript { safe_top, safe_bottom } => {
+                if self.modal.is_some() || *safe_bottom <= *safe_top + 1 {
+                    self.notices.defer(mare_tui::render::clock_now());
+                    return 0;
+                }
+                None
+            }
         };
-        let half_cap = layout.as_ref().map(|l| l.max_h / 2);
-        let covering_budget =
-            layout.as_ref().and_then(|l| (l.stream_end > 0).then(|| l.max_h.saturating_sub(live.len())));
+        let protected_top = |l: &NoticeLayout| {
+            l.pop_top
+                .unwrap_or(l.editor_top)
+                .min(l.working_row.unwrap_or(usize::MAX))
+                .min(l.above_editor_top.unwrap_or(usize::MAX))
+                .min(l.completion_top.unwrap_or(usize::MAX))
+                .min(l.editor_top)
+        };
+        let max_above = layout.map(|l| protected_top(l) + l.max_h.saturating_sub(live.len()));
+        let budget = match &target {
+            NoticeTarget::Live(l) => l.pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(l.max_h))),
+            NoticeTarget::Transcript { safe_top, safe_bottom } => Some(safe_bottom.saturating_sub(safe_top + 1)),
+        };
+        let half_cap = layout.map(|l| l.max_h / 2);
+        let covering_budget = layout.and_then(|l| (l.stream_end > 0).then(|| l.max_h.saturating_sub(live.len())));
         let mut covering = false;
         let mut visible_cards = 0;
         let cw = (w / 2).clamp(24, 44).min(w).max(6);
@@ -1039,13 +1129,9 @@ impl App {
             cards.extend(card.into_iter().map(|l| (x, l)));
         }
         let mut extra = 0;
-        let start_row = match layout {
-            Some(layout) => {
-                let room = if covering && layout.stream_end > 0 {
-                    0
-                } else {
-                    layout.pop_top.unwrap_or(layout.editor_top).min(layout.working_row.unwrap_or(usize::MAX))
-                };
+        let start_row = match target {
+            NoticeTarget::Live(layout) => {
+                let room = if covering && layout.stream_end > 0 { 0 } else { protected_top(&layout) };
                 if room < cards.len() {
                     extra = (cards.len() - room).min(layout.max_h.saturating_sub(live.len()));
                     for _ in 0..extra {
@@ -1055,7 +1141,13 @@ impl App {
                 }
                 0
             }
-            None => 1,
+            NoticeTarget::Transcript { safe_top, safe_bottom } => {
+                let min_x = cards.iter().map(|(x, _)| *x).min().unwrap_or(w);
+                let bottom_slot = safe_bottom.checked_sub(cards.len()).filter(|&start| {
+                    start >= safe_top && live[start..safe_bottom].iter().all(|l| !line_has_ink_from(l, min_x))
+                });
+                bottom_slot.unwrap_or(safe_top)
+            }
         };
         for (i, (x, c)) in cards.iter().take(live.len().saturating_sub(start_row)).enumerate() {
             let row = start_row + i;
@@ -1127,10 +1219,11 @@ impl App {
             let rank = |desc: &str| match desc {
                 "all keys" => 9,
                 "preview" | "toggle preview" | "scroll" => 8,
-                "search" | "switch tab" | "transcript" => 7,
+                "search" | "switch tab" => 7,
                 "move" => 6,
                 "this session" | "remember" => 5,
                 "toggle" => 4,
+                "transcript" => 3,
                 "cancel" | "clear search" | "interrupt" => 0,
                 _ => 2,
             };
@@ -1140,14 +1233,21 @@ impl App {
             }
             let ellipsis = if ascii { "..." } else { "…" };
             let ew = mare_shared::style::str_width(ellipsis);
-            while !hints.is_empty() {
-                let remove = hints.iter().enumerate().max_by_key(|(_, (_, desc))| rank(desc)).map(|(i, _)| i).unwrap();
-                hints.remove(remove);
-                let mut line = render_hints(&hints);
+            // First drop optional lower-priority hints while keeping `│` separators intact (at least 2 hints).
+            let mut spaced = hints.clone();
+            while spaced.len() > 2 {
+                let remove = spaced.iter().enumerate().max_by_key(|(_, (_, desc))| rank(desc)).map(|(i, _)| i).unwrap();
+                spaced.remove(remove);
+                let mut line = render_hints(&spaced);
                 if line.width() + 1 + ew <= w {
                     line.push(Span::styled(format!(" {ellipsis}"), theme.fg("MareSubtle")));
                     return line;
                 }
+            }
+            // Only at very narrow widths where even minimal separated hints exceed `w`, compact spaces.
+            while !hints.is_empty() {
+                let remove = hints.iter().enumerate().max_by_key(|(_, (_, desc))| rank(desc)).map(|(i, _)| i).unwrap();
+                hints.remove(remove);
                 let mut compact = Line::empty();
                 for (i, (key, desc)) in hints.iter().enumerate() {
                     if i > 0 {
@@ -1164,10 +1264,8 @@ impl App {
             return if w >= ew { Line::raw(ellipsis) } else { Line::empty() };
         }
         let sep = Span::styled(if ascii { " - " } else { " · " }, theme.fg("subtle"));
-        let mut left: Vec<Span> = vec![Span::raw("  ")];
+        let mut left_segs: Vec<(bool, Vec<Span>)> = vec![];
         let mut right: Vec<Vec<Span>> = vec![];
-        // the left segments flagged `keep` (the permission-mode badge): whole when narrow
-        let mut badge_end = 0;
         for ((align, _, _, _), seg) in &self.status {
             let (n, keep) = (&seg.node, seg.keep);
             if drop_non_keep && !keep {
@@ -1195,22 +1293,14 @@ impl App {
                     right.push(group);
                 }
             } else {
-                if left.len() > 1 {
-                    left.push(sep.clone());
-                }
-                left.extend(spans);
-            }
-            if align != "right" && keep {
-                badge_end = left.len();
+                left_segs.push((keep, spans));
             }
         }
         if !drop_non_keep && self.startup.error.is_some() {
-            left.push(sep.clone());
-            left.push(Span::styled("Startup blocked", theme.fg("dim")));
+            left_segs.push((false, vec![Span::styled("Startup blocked", theme.fg("dim"))]));
         }
         if !drop_non_keep && let Some(h) = &self.hint {
-            left.push(sep.clone());
-            left.push(Span::styled(h.clone(), theme.fg("dim")));
+            left_segs.push((false, vec![Span::styled(h.clone(), theme.fg("dim"))]));
         }
         if !drop_non_keep
             && queued > 0
@@ -1221,11 +1311,23 @@ impl App {
         {
             for (action, label) in [("text.up", "to edit queued"), ("editor.submit", "queue options")] {
                 if let Some(key) = self.editor_action_key(action) {
-                    left.push(sep.clone());
-                    left.push(Span::styled(format!("{key} {label}"), theme.fg("MareDim")));
+                    left_segs.push((false, vec![Span::styled(format!("{key} {label}"), theme.fg("MareDim"))]));
                 }
             }
         }
+        let join_left = |groups: &[&[Span]], prefix_sep: bool| {
+            let mut spans = Vec::new();
+            for group in groups {
+                if prefix_sep || !spans.is_empty() {
+                    spans.push(sep.clone());
+                }
+                spans.extend(group.iter().cloned());
+            }
+            spans
+        };
+        let mut left: Vec<Span> = vec![Span::raw("  ")];
+        let all_left_refs: Vec<&[Span]> = left_segs.iter().map(|(_, s)| s.as_slice()).collect();
+        left.extend(join_left(&all_left_refs, false));
         let lw: usize = left.iter().map(Span::width).sum();
         let right_width = |groups: &[Vec<Span>]| {
             groups.iter().flatten().map(Span::width).sum::<usize>() + groups.len().saturating_sub(1) * sep.width()
@@ -1249,18 +1351,36 @@ impl App {
             }
             return truncate_line(&l, w);
         }
-        // too narrow: the mode badge stays whole,
-        // the rest of the left side gives way first; right-side segments stay whole
-        let rest = left.split_off(badge_end.min(left.len()));
-        let bw: usize = left.iter().map(Span::width).sum();
+        // too narrow: kept segments (the mode badge) stay whole; trailing non-keep left segments
+        // and leading right segments drop at segment boundaries instead of mid-word slicing
+        let split_at = left_segs.iter().rposition(|(keep, _)| *keep).map_or(0, |i| i + 1);
+        let kept_refs: Vec<&[Span]> = left_segs[..split_at].iter().map(|(_, s)| s.as_slice()).collect();
+        let mut kept_spans: Vec<Span> = vec![Span::raw("  ")];
+        kept_spans.extend(join_left(&kept_refs, false));
+        let has_kept = split_at > 0;
+        let bw: usize = kept_spans.iter().map(Span::width).sum();
         while !right.is_empty() && bw + right_width(&right) + 1 > w {
             right.remove(0);
         }
         let rw = right_width(&right);
-        let mut l = Line::new(left);
+        let mut l = Line::new(kept_spans);
         let rest_room = w.saturating_sub(bw + rw + 1);
-        if rest_room >= 6 {
-            l.spans.extend(truncate_line(&Line::new(rest), rest_room).spans);
+        let mut rest_segs: Vec<Vec<Span>> = left_segs.into_iter().skip(split_at).map(|(_, s)| s).collect();
+        let rest_width = |segs: &[Vec<Span>]| {
+            if segs.is_empty() {
+                0
+            } else {
+                segs.iter().flatten().map(Span::width).sum::<usize>()
+                    + segs.len().saturating_sub(1) * sep.width()
+                    + if has_kept { sep.width() } else { 0 }
+            }
+        };
+        while !rest_segs.is_empty() && rest_width(&rest_segs) > rest_room {
+            rest_segs.pop();
+        }
+        if !rest_segs.is_empty() {
+            let rest_refs: Vec<&[Span]> = rest_segs.iter().map(Vec::as_slice).collect();
+            l.spans.extend(join_left(&rest_refs, has_kept));
         }
         let used = l.width();
         let room = w.saturating_sub(used + 1);
@@ -1283,12 +1403,24 @@ fn key_name(c: char) -> String {
     }
 }
 
+pub(super) enum NoticeTarget {
+    Live(NoticeLayout),
+    Transcript { safe_top: usize, safe_bottom: usize },
+}
+
 pub(super) struct NoticeLayout {
     stream_end: usize,
     pop_top: Option<usize>,
     working_row: Option<usize>,
+    above_editor_top: Option<usize>,
+    completion_top: Option<usize>,
     editor_top: usize,
     max_h: usize,
+}
+
+fn line_has_ink_from(line: &Line, start_col: usize) -> bool {
+    let w = line.width();
+    w > start_col && slice_cells(line, start_col, w).spans.iter().any(|sp| !sp.text.trim().is_empty())
 }
 
 struct OverlayBounds {

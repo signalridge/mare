@@ -186,6 +186,7 @@ async fn send_select(
     title: String,
     body: Vec<String>,
     items: Vec<SelectItem>,
+    selected: usize,
     multi: bool,
     cancel: &Option<CancellationToken>,
 ) -> Result<SelectReply, StepError> {
@@ -202,7 +203,7 @@ async fn send_select(
         title_right: vec![],
         split: Default::default(),
         items,
-        selected: 0,
+        selected,
         multi,
         accept_label: None,
         allow_search: true,
@@ -266,6 +267,33 @@ async fn ask_custom_input(
     }
 }
 
+fn question_select_items(q: &QuestionItem, checked: &[usize]) -> (Vec<SelectItem>, Option<usize>, Option<usize>) {
+    let mut items: Vec<SelectItem> = q
+        .options
+        .iter()
+        .enumerate()
+        .map(|(idx, o)| SelectItem {
+            label: option_label(o),
+            detail: o.description.clone(),
+            checked: checked.contains(&idx),
+            ..Default::default()
+        })
+        .collect();
+    let custom_index = q.allow_custom.then_some(items.len());
+    if let Some(ci) = custom_index {
+        items.push(SelectItem {
+            label: "Other (custom answer)...".to_string(),
+            checked: checked.contains(&ci),
+            ..Default::default()
+        });
+    }
+    let skip_index = q.allow_skip.then_some(items.len());
+    if let Some(si) = skip_index {
+        items.push(SelectItem { label: "Skip".to_string(), checked: checked.contains(&si), ..Default::default() });
+    }
+    (items, custom_index, skip_index)
+}
+
 async fn ask_single_select(
     s: &Arc<UiShared>,
     title: &str,
@@ -273,31 +301,30 @@ async fn ask_single_select(
     q: &QuestionItem,
     cancel: &Option<CancellationToken>,
 ) -> StepOutcome {
-    let mut items: Vec<SelectItem> = q
-        .options
-        .iter()
-        .map(|o| SelectItem { label: option_label(o), detail: o.description.clone(), ..Default::default() })
-        .collect();
-    if q.allow_custom {
-        items.push(SelectItem { label: "Other (custom answer)...".to_string(), ..Default::default() });
-    }
-    if q.allow_skip {
-        items.push(SelectItem { label: "Skip".to_string(), ..Default::default() });
-    }
-
-    match send_select(s, title.to_string(), body.to_vec(), items, false, cancel).await {
-        Err(StepError::Cancelled) => StepOutcome::Cancelled,
-        Err(StepError::Unavailable) => StepOutcome::Unavailable,
-        Err(StepError::Dismissed(reason)) => StepOutcome::Dismissed(reason),
-        Ok(r) if r.index < q.options.len() => StepOutcome::Answered(QuestionAnswer {
-            selected: vec![q.options[r.index].label.clone()],
-            custom: None,
-            skipped: false,
-        }),
-        Ok(r) if q.allow_custom && r.index == q.options.len() => {
-            ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await
+    let mut selected = 0usize;
+    loop {
+        let (items, _, _) = question_select_items(q, &[]);
+        match send_select(s, title.to_string(), body.to_vec(), items, selected, false, cancel).await {
+            Err(StepError::Cancelled) => return StepOutcome::Cancelled,
+            Err(StepError::Unavailable) => return StepOutcome::Unavailable,
+            Err(StepError::Dismissed(reason)) => return StepOutcome::Dismissed(reason),
+            Ok(r) if r.index < q.options.len() => {
+                return StepOutcome::Answered(QuestionAnswer {
+                    selected: vec![q.options[r.index].label.clone()],
+                    custom: None,
+                    skipped: false,
+                });
+            }
+            Ok(r) if q.allow_custom && r.index == q.options.len() => {
+                match ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await {
+                    StepOutcome::Dismissed(mare_shared::ui::Dismissed::Cancelled) => {
+                        selected = r.index;
+                    }
+                    other => return other,
+                }
+            }
+            Ok(_) => return StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: None, skipped: true }),
         }
-        Ok(_) => StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: None, skipped: true }),
     }
 }
 
@@ -308,39 +335,35 @@ async fn ask_multi_select(
     q: &QuestionItem,
     cancel: &Option<CancellationToken>,
 ) -> StepOutcome {
-    let mut items: Vec<SelectItem> = q
-        .options
-        .iter()
-        .map(|o| SelectItem { label: option_label(o), detail: o.description.clone(), ..Default::default() })
-        .collect();
-    let custom_index = q.allow_custom.then_some(items.len());
-    if q.allow_custom {
-        items.push(SelectItem { label: "Other (custom answer)...".to_string(), ..Default::default() });
-    }
-    let skip_index = q.allow_skip.then_some(items.len());
-    if q.allow_skip {
-        items.push(SelectItem { label: "Skip".to_string(), ..Default::default() });
-    }
-    match send_select(s, title.to_string(), body.to_vec(), items, true, cancel).await {
-        Err(StepError::Cancelled) => StepOutcome::Cancelled,
-        Err(StepError::Unavailable) => StepOutcome::Unavailable,
-        Err(StepError::Dismissed(reason)) => StepOutcome::Dismissed(reason),
-        Ok(reply) => {
-            if skip_index.is_some_and(|i| reply.selected_indices.contains(&i)) {
-                return StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: None, skipped: true });
-            }
-            let selected =
-                reply.selected_indices.iter().filter_map(|&i| q.options.get(i).map(|o| o.label.clone())).collect();
-            if custom_index.is_some_and(|i| reply.selected_indices.contains(&i)) {
-                match ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await {
-                    StepOutcome::Answered(mut answer) => {
-                        answer.selected = selected;
-                        StepOutcome::Answered(answer)
-                    }
-                    other => other,
+    let mut selected = 0usize;
+    let mut checked: Vec<usize> = Vec::new();
+    loop {
+        let (items, custom_index, skip_index) = question_select_items(q, &checked);
+        match send_select(s, title.to_string(), body.to_vec(), items, selected, true, cancel).await {
+            Err(StepError::Cancelled) => return StepOutcome::Cancelled,
+            Err(StepError::Unavailable) => return StepOutcome::Unavailable,
+            Err(StepError::Dismissed(reason)) => return StepOutcome::Dismissed(reason),
+            Ok(reply) => {
+                if skip_index.is_some_and(|i| reply.selected_indices.contains(&i)) {
+                    return StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: None, skipped: true });
                 }
-            } else {
-                StepOutcome::Answered(QuestionAnswer { selected, custom: None, skipped: false })
+                let chosen: Vec<String> =
+                    reply.selected_indices.iter().filter_map(|&i| q.options.get(i).map(|o| o.label.clone())).collect();
+                if custom_index.is_some_and(|i| reply.selected_indices.contains(&i)) {
+                    match ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await {
+                        StepOutcome::Answered(mut answer) => {
+                            answer.selected = chosen;
+                            return StepOutcome::Answered(answer);
+                        }
+                        StepOutcome::Dismissed(mare_shared::ui::Dismissed::Cancelled) => {
+                            checked = reply.selected_indices.into_iter().filter(|&i| custom_index != Some(i)).collect();
+                            selected = reply.index;
+                        }
+                        other => return other,
+                    }
+                } else {
+                    return StepOutcome::Answered(QuestionAnswer { selected: chosen, custom: None, skipped: false });
+                }
             }
         }
     }

@@ -741,6 +741,7 @@ impl App {
                 tabs,
                 tab,
                 searching,
+                vim,
                 body,
                 body_scroll,
                 preview_scroll,
@@ -784,19 +785,25 @@ impl App {
                     head.push(Line::empty());
                 }
                 let search_rows = usize::from(*searching || !filter_str.is_empty());
-                let min_list_rows = visible.len().clamp(1, 6);
+                let list_cap = if !*approval && preview.is_none() && max_h <= 10 && head.len() > 2 { 2 } else { 6 };
+                let min_list_rows = visible.len().clamp(1, list_cap);
                 let reserved_pv_h = if *approval && preview.is_some() && !wide {
                     (max_h / 3).clamp(3, 10).min(max_h.saturating_sub(4).max(3))
                 } else {
                     0
                 };
+                let min_head = if head.is_empty() { 0 } else { 2.min(head.len()) };
+                let avail_for_list_and_head = max_h.saturating_sub(2 + search_rows + reserved_pv_h);
                 let effective_min_list =
-                    if reserved_pv_h > 0 && max_h < 2 + search_rows + min_list_rows + reserved_pv_h + 1 {
-                        1
+                    if reserved_pv_h > 0 && max_h < 2 + search_rows + min_list_rows + reserved_pv_h + min_head {
+                        min_list_rows.min(avail_for_list_and_head.saturating_sub(min_head)).max(1)
                     } else {
                         min_list_rows
                     };
                 let head_budget = max_h.saturating_sub(2 + search_rows + effective_min_list + reserved_pv_h).max(1);
+                if head.len() > head_budget && head.last().is_some_and(|l| l.spans.is_empty()) {
+                    head.pop();
+                }
                 body_scroll_max = head.len().saturating_sub(head_budget);
                 let body_sc = (*body_scroll).min(body_scroll_max);
                 let head_total = head.len();
@@ -806,7 +813,23 @@ impl App {
                     if head.len() == head_budget {
                         head.pop();
                     }
-                    head.push(Line::styled(format!("… {} more detail lines", remaining + 1), theme.fg("MareDim")));
+                    let more = remaining + 1;
+                    let c = crate::app::input::select_chain(*searching, *vim, *approval);
+                    let hint = match self.modal_hint_entry(&["select.body_up", "select.body_down"], c, "scroll") {
+                        Some((keys, _)) => {
+                            let full = format!("… {more} more detail lines ({keys} scroll)");
+                            let medium = format!("… {more} more ({keys})");
+                            if mare_shared::style::str_width(&full) <= body_w {
+                                full
+                            } else if mare_shared::style::str_width(&medium) <= body_w {
+                                medium
+                            } else {
+                                format!("… {more} more detail lines")
+                            }
+                        }
+                        None => format!("… {more} more detail lines"),
+                    };
+                    head.push(Line::styled(hint, theme.fg("MareDim")));
                 }
                 let chrome = 2 + search_rows + head.len();
                 let (cap_h, pv_inner_max) = if preview.is_some() && !wide {
