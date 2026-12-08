@@ -4,8 +4,19 @@
 use std::path::Path;
 use std::process::Command;
 
+fn git_cmd(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.current_dir(dir);
+    cmd
+}
+
 fn git(dir: &Path, args: &[&str]) {
-    let ok = Command::new("git").current_dir(dir).args(args).output().unwrap().status.success();
+    let ok = git_cmd(dir).args(args).output().unwrap().status.success();
     assert!(ok, "git {args:?}");
 }
 
@@ -24,7 +35,7 @@ fn commit(dir: &Path, file: &str) -> String {
     std::fs::write(dir.join("plugins").join(file), "return {}\n").unwrap();
     git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
     git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", file]);
-    let out = Command::new("git").current_dir(dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    let out = git_cmd(dir).args(["rev-parse", "HEAD"]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -55,7 +66,7 @@ fn source_change_moves_checkout() {
     let lock = mare_plugin_manager::read_lock(&serde_json::json!({})).unwrap();
     let e = &lock.packages["me/pkg"];
     assert_eq!(e.url, b.path().to_string_lossy());
-    let head = Command::new("git").current_dir(&pkg.dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    let head = git_cmd(&pkg.dir).args(["rev-parse", "HEAD"]).output().unwrap();
     assert_eq!(e.commit, String::from_utf8_lossy(&head.stdout).trim());
 
     // and sync after a source change (no update) also follows the new source
@@ -150,7 +161,7 @@ fn local_changes_are_flagged_not_refused_and_restore_returns_to_the_lock() {
     git(&dir, &["checkout", "-q", "--detach", &newer]);
     let lock_before = std::fs::read_to_string(mare_shared::paths::lock_file()).unwrap();
     mare_plugin_manager::restore(&cfg, &mut |_| ()).unwrap();
-    let head = Command::new("git").current_dir(&dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    let head = git_cmd(&dir).args(["rev-parse", "HEAD"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), locked);
     assert_eq!(std::fs::read_to_string(mare_shared::paths::lock_file()).unwrap(), lock_before);
 }
@@ -271,7 +282,7 @@ fn a_corrupt_extras_file_is_reported_at_startup() {
 }
 
 fn head_of(dir: &Path) -> String {
-    let out = Command::new("git").current_dir(dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    let out = git_cmd(dir).args(["rev-parse", "HEAD"]).output().unwrap();
     assert!(out.status.success());
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
@@ -304,7 +315,7 @@ fn restore_hash_mismatch_preserves_existing_checkout_and_origin() {
     assert!(err.contains("hash mismatch"), "{err}");
     assert_eq!(head_of(&dir), second, "failed restore must roll HEAD back");
     assert!(dir.join("plugins/b.lua").exists(), "failed restore must roll the worktree back");
-    let origin = Command::new("git").current_dir(&dir).args(["remote", "get-url", "origin"]).output().unwrap();
+    let origin = git_cmd(&dir).args(["remote", "get-url", "origin"]).output().unwrap();
     assert!(origin.status.success());
     assert_eq!(String::from_utf8_lossy(&origin.stdout).trim(), old_origin);
     assert_eq!(std::fs::read(&lock_path).unwrap(), before, "the lock file must remain byte-for-byte unchanged");
@@ -409,7 +420,7 @@ fn status_fails_safe_when_git_index_is_unreadable() {
     let index = dir.join(".git/index");
     let mode = std::fs::metadata(&index).unwrap().permissions().mode();
     std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let git_status = Command::new("git").current_dir(&dir).args(["status", "--porcelain"]).output().unwrap();
+    let git_status = git_cmd(&dir).args(["status", "--porcelain"]).output().unwrap();
     let row = mare_plugin_manager::status(&cfg).unwrap().remove(0);
     std::fs::set_permissions(&index, std::fs::Permissions::from_mode(mode)).unwrap();
     assert!(!git_status.status.success(), "fixture requires git status to fail");

@@ -12,6 +12,7 @@ mod acp;
 mod alloc;
 mod app;
 /// In-process TUI driver for the e2e tests (not a public API).
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use app::testkit;
 #[cfg(unix)]

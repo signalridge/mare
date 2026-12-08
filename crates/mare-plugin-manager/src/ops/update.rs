@@ -464,8 +464,7 @@ mod tests {
         let dir = crate::checkout_dir(url);
         std::fs::create_dir_all(&dir).unwrap();
         let run_git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .current_dir(&dir)
+            let out = crate::git::test_git(&dir)
                 .env("GIT_AUTHOR_NAME", "t")
                 .env("GIT_AUTHOR_EMAIL", "t@example.com")
                 .env("GIT_COMMITTER_NAME", "t")

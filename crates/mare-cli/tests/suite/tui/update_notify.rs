@@ -1,7 +1,5 @@
 //! Faux TUI end-to-end tests for combined release + plugin background update notifications.
 
-use std::process::Command;
-
 use super::*;
 
 fn init_git_repo(dir: &std::path::Path, plugin_name: &str, tag: &str) {
@@ -17,7 +15,7 @@ fn init_git_repo(dir: &std::path::Path, plugin_name: &str, tag: &str) {
         vec!["commit", "-q", "-m", "init"],
         vec!["tag", tag],
     ] {
-        let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+        let out = fixture_git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
     }
 }
@@ -31,7 +29,7 @@ fn commit_tag(dir: &std::path::Path, tag: &str, msg: &str) {
         vec!["commit", "-q", "-m", msg],
         vec!["tag", tag],
     ] {
-        let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+        let out = fixture_git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
     }
 }
@@ -262,7 +260,7 @@ async fn background_plugin_auto_update_respects_pin_and_keeps_live_session_modul
             vec!["commit", "-q", "-m", "v1.0.0"],
             vec!["tag", "v1.0.0"],
         ] {
-            assert!(Command::new("git").current_dir(repo_auto.path()).args(args).output().unwrap().status.success());
+            assert!(fixture_git(repo_auto.path()).args(args).output().unwrap().status.success());
         }
         init_git_repo(repo_pinned.path(), "pinned_p", "v1.0.0");
         init_git_repo(repo_default.path(), "default_p", "v1.0.0");
@@ -294,14 +292,14 @@ async fn background_plugin_auto_update_respects_pin_and_keeps_live_session_modul
             vec!["commit", "-q", "-m", "v1.1.0"],
             vec!["tag", "v1.1.0"],
         ] {
-            assert!(Command::new("git").current_dir(repo_auto.path()).args(args).output().unwrap().status.success());
+            assert!(fixture_git(repo_auto.path()).args(args).output().unwrap().status.success());
         }
         commit_tag(repo_pinned.path(), "v1.1.0", "pinned v1.1");
         commit_tag(repo_default.path(), "v1.1.0", "default v1.1");
 
         let lock_path = env.config_dir().join("mare-lock.json");
         let rev = |dir: &std::path::Path, tag: &str| {
-            String::from_utf8(Command::new("git").current_dir(dir).args(["rev-parse", &format!("{tag}^{{commit}}")]).output().unwrap().stdout)
+            String::from_utf8(fixture_git(dir).args(["rev-parse", &format!("{tag}^{{commit}}")]).output().unwrap().stdout)
                 .unwrap()
                 .trim()
                 .to_string()

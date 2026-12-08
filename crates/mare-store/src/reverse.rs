@@ -433,6 +433,7 @@ pub fn read_tail(path: &Path, n: usize) -> Result<Vec<Value>> {
 }
 
 /// The first `n` parseable entries. Lenient — index previews only.
+#[cfg(any(test, feature = "test-support"))]
 pub fn read_head(path: &Path, n: usize, max_bytes: usize) -> Result<Vec<Value>> {
     let resolved = crate::compression::resolve_read_path(path);
     let path = resolved.as_ref();

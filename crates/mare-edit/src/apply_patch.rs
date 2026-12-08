@@ -269,6 +269,7 @@ fn normalise_eq(a: &str, b: &str) -> bool {
 /// Find `pattern` in `lines` at or after `start`, with decreasing strictness:
 /// exact, trailing-whitespace-insensitive, trim-insensitive, then unicode-punctuation-normalized.
 /// With `eof`, match only at the end of the file.
+#[cfg(any(test, feature = "test-support"))]
 pub fn seek_sequence(lines: &[String], pattern: &[String], start: usize, eof: bool) -> Option<usize> {
     seek_sequence_impl(lines, pattern, start, eof)
 }
@@ -645,6 +646,7 @@ pub fn read_file_bounded(path: &Path, what: &str, max_bytes: u64) -> Result<Opti
 ///
 /// Hunks apply in order against an in-memory view of the files,
 /// so a later hunk sees the effect of an earlier one on the same path.
+#[cfg(test)]
 pub fn compute_changes(text: &str, cwd: &Path) -> Result<Vec<FileChange>, PatchError> {
     compute_changes_with_max_bytes(text, cwd, DEFAULT_FILE_MAX_BYTES)
 }

@@ -20,7 +20,6 @@ workspace = true
 
 [dependencies]
 mare-shared.workspace = true
-mare-macro.workspace = true
 mare-config.workspace = true
 mare-kernel.workspace = true
 mare-binding.workspace = true
@@ -52,4 +51,7 @@ mare-kernel.workspace = true
 mare-protocol.workspace = true
 mlua.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+mare-shared = { workspace = true, features = ["test-support"] }
 

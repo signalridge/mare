@@ -2,6 +2,31 @@
 //! mare-binding, the UI prelude/components and config API from the preset, then freezes the
 //! standard library. `preset/` holds the built-in Lua plugins, UI components and `types/`.
 
+/// Just the names of built-in plugins (debug builds, which read sources live).
+#[cfg_attr(not(debug_assertions), allow(unused_macros))]
+macro_rules! plugin_names {
+    ($($name:literal),* $(,)?) => {
+        &[$($name),*]
+    };
+}
+
+/// Directory of the preset in the source tree (used by debug builds to read live files).
+#[cfg_attr(not(debug_assertions), allow(unused_macros))]
+macro_rules! preset_dir {
+    () => {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/preset")
+    };
+}
+
+/// `(name, bytecode)` for built-in plugins precompiled by `build.rs` into
+/// `$OUT_DIR/bytecode/<name>.luac`.
+#[cfg_attr(debug_assertions, allow(unused_macros))]
+macro_rules! plugin_bytecode {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_bytes!(concat!(env!("OUT_DIR"), "/bytecode/", $name, ".luac")) as &[u8])),*]
+    };
+}
+
 pub mod config_load;
 mod config_origin;
 mod contract_files;
@@ -37,7 +62,7 @@ pub const NEWS_VERSION: u32 = 1;
 fn preset_source(rel: &'static str) -> std::borrow::Cow<'static, str> {
     #[cfg(debug_assertions)]
     {
-        let p = std::path::Path::new(mare_macro::preset_dir!()).join(rel);
+        let p = std::path::Path::new(preset_dir!()).join(rel);
         std::borrow::Cow::Owned(std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("reading preset/{rel}: {e}")))
     }
     #[cfg(not(debug_assertions))]
@@ -154,7 +179,7 @@ pub fn read_builtin_resource(rel: &str) -> Result<Option<String>, String> {
     let norm = validate_resource_path(rel)?;
     #[cfg(debug_assertions)]
     {
-        let root = std::path::Path::new(mare_macro::preset_dir!()).join("resources");
+        let root = std::path::Path::new(preset_dir!()).join("resources");
         let path = root.join(&norm);
         match std::fs::read(&path) {
             Ok(bytes) => decode_resource_bytes(&norm, &bytes).map(Some),
@@ -325,7 +350,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
     }
     #[cfg(debug_assertions)]
     {
-        let root = std::path::Path::new(mare_macro::preset_dir!()).join("types");
+        let root = std::path::Path::new(preset_dir!()).join("types");
         TYPE_FILES
             .iter()
             .map(|&rel| {
@@ -350,7 +375,7 @@ pub fn skill_texts() -> Vec<(String, std::borrow::Cow<'static, str>)> {
     }
     #[cfg(debug_assertions)]
     {
-        let root = std::path::Path::new(mare_macro::preset_dir!()).join("skills");
+        let root = std::path::Path::new(preset_dir!()).join("skills");
         let mut out = Vec::new();
         let mut stack = vec![root.clone()];
         while let Some(d) = stack.pop() {
@@ -709,6 +734,7 @@ mod static_contracts {
 /// Built-in service method and event contracts as a loadable Lua chunk: precompiled Lua 5.5
 /// bytecode in release builds (compiled at build time in `build.rs`), live source text in debug
 /// builds.
+#[cfg(test)]
 pub fn service_contracts_chunk() -> std::borrow::Cow<'static, [u8]> {
     #[cfg(not(debug_assertions))]
     {
@@ -725,7 +751,7 @@ pub fn service_contracts_lua() -> std::borrow::Cow<'static, str> {
     #[cfg(not(debug_assertions))]
     {
         static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        return std::borrow::Cow::Borrowed(CACHED.get_or_init(build_service_contracts_lua).as_str());
+        std::borrow::Cow::Borrowed(CACHED.get_or_init(build_service_contracts_lua).as_str())
     }
     #[cfg(debug_assertions)]
     {
@@ -755,7 +781,7 @@ fn build_service_contracts_lua() -> String {
     };
     #[cfg(debug_assertions)]
     let (schema, parts) = {
-        let root = std::path::Path::new(mare_macro::preset_dir!()).join("types/mare/services/contracts");
+        let root = std::path::Path::new(preset_dir!()).join("types/mare/services/contracts");
         let schema = std::fs::read_to_string(root.join("schema.lua")).expect("reading contracts/schema.lua");
         let parts: Vec<String> = contract_files::CONTRACT_FILES
             .iter()

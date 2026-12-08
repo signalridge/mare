@@ -98,7 +98,6 @@ mare-config  = { path = "crates/mare-config" }
 mare-edit    = { path = "crates/mare-edit" }
 mare-host    = { path = "crates/mare-host" }
 mare-kernel  = { path = "crates/mare-kernel" }
-mare-macro   = { path = "crates/mare-macro" }
 mare-plugin-manager     = { path = "crates/mare-plugin-manager" }
 mare-plugin  = { path = "crates/mare-plugin" }
 mare-protocol = { path = "crates/mare-protocol" }
@@ -196,8 +195,8 @@ toml = { version = "1.2", default-features = false }
 file-rotate = "0.9"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 rustc-hash = "2.1"
-# Exact pin (=0.63.2, matching Cargo.lock) for multiple_of workaround; see crates/mare-shared/src/schema/multiple_of.rs
-jsonschema = { version = "=0.64.1", default-features = false, features = ["arbitrary-precision"] }
+# Exact pin (=0.65.0, matching Cargo.lock) for multiple_of workaround and serde_json >=1.0.157 compatibility; see crates/mare-shared/src/schema/multiple_of.rs
+jsonschema = { version = "=0.65.0", default-features = false, features = ["arbitrary-precision"] }
 sse-stream = { version = "0.3.0", default-features = false, features = ["memchr"] }
 process-wrap = { version = "10.0", default-features = false }
 windows = { version = "0.62", default-features = false }
@@ -218,6 +217,3 @@ option_map_unit_fn         = "allow"
 todo                       = "deny"
 unit_arg                   = "allow"
 use_self                   = "warn"
-
-[workspace.metadata.cargo-shear]
-ignored = [ "tracing" ]

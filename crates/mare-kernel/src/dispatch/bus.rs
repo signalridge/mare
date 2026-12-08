@@ -94,6 +94,7 @@ impl Kernel {
 
     /// The plugins taking part in `event`, in the order they run: a decision point's voters /
     /// rewriters, else its bus listeners (diagnostics and order tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn listener_owners(&self, event: &str) -> Vec<String> {
         let kind = if self.is_policy_point(event) {
             Some("voters")

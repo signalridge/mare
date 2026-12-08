@@ -34,10 +34,12 @@ mod term;
 /// with its host, fed key / paste / resize events, its frames captured from the write exit
 /// ([`mare_tui::out::capture`]) instead of a terminal. The test feeds those bytes into a virtual
 /// terminal (vt100) and asserts on the screen. Not a public API.
+#[cfg(any(test, feature = "test-support"))]
 pub mod testkit;
 mod view;
 
 use editor_bridge::SharedEditor;
+#[cfg(any(test, feature = "test-support"))]
 use event_loop::handle_event;
 pub(crate) use event_loop::resume_hint;
 pub use event_loop::run;

@@ -25,6 +25,7 @@ pub fn install(lua: &mlua::Lua, mare: &mlua::Table) -> mlua::Result<()> {
     process::install(lua, mare)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn register_userdata(lua: &mlua::Lua) -> mlua::Result<()> {
     mare_shared::lua::reg::register_userdata::<process::Sandbox>(lua)?;
     mare_shared::lua::reg::register_userdata::<output::Ledger>(lua)

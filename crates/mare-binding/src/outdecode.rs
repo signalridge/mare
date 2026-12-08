@@ -65,6 +65,7 @@ impl StreamDecoder {
     }
 
     /// Decoder that decodes lines which are not UTF-8 in `fallback`.
+    #[cfg(test)]
     pub fn with_fallback(fallback: &'static Encoding) -> Self {
         Self { fallback: Some(fallback), pending: Vec::new(), legacy: None }
     }

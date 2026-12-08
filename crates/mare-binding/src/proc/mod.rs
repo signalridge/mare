@@ -25,7 +25,9 @@ use mare_shared::lua::{reg, rt_err};
 
 pub use build::{LingeringProcess, RawProcess, spawn_confined};
 pub(crate) use build::{SpawnOpts, build, parse_opts, run_sandboxed_output_sync};
-pub use manager::{MAX_PROCS_PER_OWNER, active_lingering_tree_count, active_proc_count, last_spawned_pid};
+pub use manager::MAX_PROCS_PER_OWNER;
+#[cfg(any(test, feature = "test-support"))]
+pub use manager::{active_lingering_tree_count, active_proc_count, last_spawned_pid};
 
 /// Grace between the polite stop and SIGKILL / ending the job.
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -716,6 +718,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
     reg::register_userdata::<Process>(lua)?;
     reg::register_userdata::<manager::ProcManager>(lua)

@@ -103,11 +103,13 @@ impl Attachment {
     }
 
     /// Whether this attachment represents a video input.
+    #[cfg(test)]
     pub fn is_video(&self) -> bool {
         self.media_kind() == Some(MediaKind::Video)
     }
 
     /// Whether this attachment represents an audio input.
+    #[cfg(test)]
     pub fn is_audio(&self) -> bool {
         self.media_kind() == Some(MediaKind::Audio)
     }

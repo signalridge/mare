@@ -169,6 +169,7 @@ impl Config {
     /// Fill unset leaves from state.json (runtime choices persisted by plugins, e.g. `/model`).
     /// Generic: whatever keys plugins stored there; explicit init.lua values win.
     /// Returns the dotted leaf keys taken from state.json (for `/config` sources).
+    #[cfg(test)]
     pub fn apply_state_defaults(&mut self) -> Result<Vec<String>, String> {
         let Some(state) = read_state()? else { return Ok(vec![]) };
         Ok(self.apply_state_defaults_from(state))

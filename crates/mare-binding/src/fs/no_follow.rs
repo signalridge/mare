@@ -4,24 +4,7 @@ use std::path::{Path, PathBuf};
 use super::open_beneath_fd;
 
 pub fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            std::path::Component::Prefix(p) => out.push(p.as_os_str()),
-            std::path::Component::RootDir => out.push(comp.as_os_str()),
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    // Don't pop past root; keep `..` only for relative paths with no parent left.
-                    if !path.is_absolute() {
-                        out.push(comp.as_os_str());
-                    }
-                }
-            }
-            std::path::Component::Normal(s) => out.push(s),
-        }
-    }
-    out
+    mare_shared::paths::lexical(path)
 }
 
 #[cfg(target_os = "macos")]
@@ -485,6 +468,8 @@ mod tests {
     fn normalize_lexical_and_open_no_follow_beneath_reject_traversal() {
         assert_eq!(normalize_lexical(Path::new("./a/./b/../c")), PathBuf::from("a/c"));
         assert_eq!(normalize_lexical(Path::new("../x/y")), PathBuf::from("../x/y"));
+        assert_eq!(normalize_lexical(Path::new("../../x/y")), PathBuf::from("../../x/y"));
+        assert_eq!(normalize_lexical(Path::new("a/../../x")), PathBuf::from("../x"));
         assert_eq!(normalize_lexical(Path::new("/../../etc")), PathBuf::from("/etc"));
 
         let dir = tempfile::tempdir().unwrap();

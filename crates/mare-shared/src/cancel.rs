@@ -45,6 +45,7 @@ impl Expiration {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn from_cancel(cancel: CancellationToken) -> Self {
         Self { deadline: None, cancel: Some(cancel) }
     }
@@ -53,6 +54,7 @@ impl Expiration {
         Self { deadline: Some(deadline), cancel: None }
     }
 
+    #[cfg(test)]
     pub fn from_timeout(timeout: Duration) -> Self {
         Self::from_deadline(Instant::now() + timeout)
     }

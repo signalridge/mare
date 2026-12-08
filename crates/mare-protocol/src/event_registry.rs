@@ -449,6 +449,7 @@ protocol_events! {
 
 /// Event wire name constant for unified process status changes (carried inside `event` envelope).
 pub const EVENT_STATUS_CHANGED: &str = "status/changed";
+#[cfg(test)]
 pub const EVENT_QUEUE_CHANGED: &str = "queue/changed";
 
 /// Whether `name` is one of the static core protocol events in [`PROTOCOL_EVENTS`].
@@ -468,12 +469,14 @@ pub fn scope_of(name: &str) -> Option<EventScope> {
 }
 
 /// Delivery class of a built-in protocol event, if declared in [`PROTOCOL_EVENTS`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn delivery_of(name: &str) -> Option<EventDelivery> {
     find(name).map(|def| def.delivery)
 }
 
 /// Whether a built-in protocol event is marked ignorable (safe for clients to skip when unknown
 /// or delta-filtered).
+#[cfg(test)]
 pub fn is_ignorable(name: &str) -> bool {
     find(name).is_some_and(|def| def.ignorable)
 }

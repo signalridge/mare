@@ -177,6 +177,7 @@ impl Host {
     }
 
     /// Continue an interrupted turn from the existing context (no new user message).
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn continue_turn(&self) -> Result<serde_json::Value> {
         self.continue_turn_with(serde_json::json!({})).await
     }
@@ -232,6 +233,7 @@ impl Host {
     }
 
     /// `steer_with`, abandoned when `cancel` fires.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn steer_with_cancel(
         &self,
         text: &str,

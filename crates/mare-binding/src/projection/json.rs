@@ -96,6 +96,7 @@ impl JsonProjector {
         walk(r, value);
     }
 
+    #[cfg(test)]
     pub fn project_json_checked(&self, value: &mut serde_json::Value) -> mlua::Result<()> {
         self.check_json_keys(value).map_err(|e| error(&e))?;
         self.project_json(value);

@@ -28,6 +28,7 @@ impl mlua::UserData for TextBuffer {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn register_userdata(lua: &mlua::Lua) -> mlua::Result<()> {
     mare_shared::lua::reg::register_userdata::<TextBuffer>(lua)?;
     mare_shared::lua::reg::register_userdata::<LuaCoalescer>(lua)

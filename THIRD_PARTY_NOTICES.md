@@ -9,12 +9,7 @@ Release archives, Linux packages, package-manager installs, and the container im
 - **pi (`earendil-works/pi-mono`) & `chardetng`** — MIT License & Apache License 2.0:
   - `crates/mare-binding/src/outdecode.rs`: ported incremental child-process output decoder (MIT, Copyright (c) 2025 Mario Zechner, (c) 2026 contributors) and non-UTF-8 charset detection / IBM866 → Windows-1252 smart-punctuation handling (`chardetng`, Apache-2.0).
 - **`sse-stream` 0.3.0** (`https://github.com/4t145/sse-stream`) — MIT License OR Apache License 2.0 (Copyright (c) 2024 4t145):
-  - `crates/mare-binding/src/sse/mod.rs`: ported `Blocks` stream adapter (modified with line/event byte caps, `on_comment` callback, and `dispatch`).
-  - `crates/mare-binding/src/sse/parser.rs`: ported from `sse-stream` 0.3.0 `src/stream/parser.rs` (modified for `on_comment` callback and std-only UTF-8 validation).
-  - `crates/mare-binding/src/sse/parser/scan.rs`: ported from `sse-stream` 0.3.0 `src/stream/parser/scan.rs` (std-only UTF-8 validation).
-  - `crates/mare-binding/src/sse/parser/data.rs`: ported from `sse-stream` 0.3.0 `src/stream/parser/data.rs`.
-  - `crates/mare-binding/src/sse/parser/data_tests.rs`: ported from `sse-stream` 0.3.0 `src/stream/parser/data/tests.rs`.
-  - `crates/mare-binding/src/sse/tests.rs`: `[sse-stream]` test cases ported from `tests/test_bytes_parse/{fields,fragments,input,lifecycle}.rs`, `tests/test_data_capacity.rs`, `tests/test_utf8.rs`, and `src/body/tests.rs`.
+  - `crates/mare-binding/src/sse/tests.rs`: `[sse-stream]` test cases ported from `tests/test_bytes_parse/{fields,fragments,input,lifecycle}.rs`, `tests/test_data_capacity.rs`, `tests/test_utf8.rs`, and `src/body/tests.rs` (runtime SSE decoding uses the upstream `sse-stream` crate directly).
 - **`eventsource-parser` 4.1.3** (`https://github.com/rexxars/eventsource-parser`, commit `f46b5575f72682527ed936763983bdda0e1283f5`) — MIT License (Copyright (c) 2026 Espen Hovlandsdal `<espen@hovlandsdal.com>`):
   - `crates/mare-binding/src/sse/tests.rs`: `[eventsource-parser]` test cases translated from `test/parse.test.ts` and `test/fixtures.ts`.
 - **Kimi Code (`MoonshotAI/kimi-code`)** — MIT License & Apache License 2.0:

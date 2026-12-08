@@ -483,6 +483,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     mare.set("projection", api)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
     reg::register_userdata::<Changes>(lua)?;
     reg::register_userdata::<Lease>(lua)?;

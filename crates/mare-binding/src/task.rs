@@ -194,13 +194,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(mlua::Error::runtime("session completion is unavailable inside a tool call"));
             }
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             if crate::exec_gate::take_completion_failure(lua) {
                 let err = mlua::Error::runtime("injected session completion spawn failure");
                 crate::exec_gate::poison(lua, err.to_string());
                 return Err(err);
             }
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             if crate::exec_gate::take_completion_wrap_failure(lua) {
                 mare_shared::lua::fail_next_task_wrap(lua);
             }

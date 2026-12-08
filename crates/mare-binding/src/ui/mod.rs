@@ -39,6 +39,7 @@ pub fn render_node_text(shared: &UiShared, v: Value, width: usize) -> mlua::Resu
 }
 
 /// Render a Lua UI line (`ui.Line`, spans, or string) to plain text for RPC forwarding.
+#[cfg(test)]
 pub fn render_line_text(shared: &UiShared, v: Value) -> mlua::Result<String> {
     let theme = shared.theme.read().unwrap().clone();
     Ok(line_value(&theme, v)?.plain())

@@ -21,6 +21,7 @@ pub(crate) use dir::walk_builder;
 pub use error::{FsErrorKind, FsFailure, FsResult};
 pub use lua_api::{install, resolve_policy_path};
 pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, open_no_follow_beneath, opened_path};
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use path_glob::register_userdata;
 #[cfg(any(test, debug_assertions))]
 pub use read::testing;

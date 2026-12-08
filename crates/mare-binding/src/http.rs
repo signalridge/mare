@@ -67,16 +67,17 @@ async fn cancellable<T>(tok: &Option<CancellationToken>, f: impl std::future::Fu
     }
 }
 
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 static TEST_OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(test));
 
 /// Enable the test-only offline guard (blocks non-loopback HTTP/WS targets in test builds).
+#[cfg(any(test, feature = "test-support"))]
 pub fn enable_test_offline() {
-    #[cfg(any(debug_assertions, test))]
+    #[cfg(any(debug_assertions, test, feature = "test-support"))]
     TEST_OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-#[cfg(any(debug_assertions, test))]
+#[cfg(any(debug_assertions, test, feature = "test-support"))]
 pub(crate) fn offline_guard_active() -> bool {
     if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() == Ok("1") {
         return false;
@@ -84,7 +85,7 @@ pub(crate) fn offline_guard_active() -> bool {
     TEST_OFFLINE.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("MARE_TEST_OFFLINE").as_deref() == Ok("1")
 }
 
-#[cfg(not(any(debug_assertions, test)))]
+#[cfg(not(any(debug_assertions, test, feature = "test-support")))]
 pub(crate) fn offline_guard_active() -> bool {
     false
 }

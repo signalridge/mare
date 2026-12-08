@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, Weak};
 
-use mlua::{Function, Lua, LuaSerdeExt, Value};
+#[cfg(test)]
+use mlua::LuaSerdeExt;
+use mlua::{Function, Lua, Value};
 
 use crate::lua_env::modules::Modules;
 
@@ -50,6 +52,7 @@ pub use dispatch::tap::{
     strip_event_envelope,
 };
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
+#[cfg(any(test, feature = "test-support"))]
 pub use lua_env::cordis_host::test_ctx;
 pub use lua_env::modules::set_builtin_modules;
 pub use lua_env::public_modules::{set_builtin_lua_dir, set_public_modules};
@@ -420,6 +423,7 @@ impl Kernel {
     }
 }
 
+#[cfg(test)]
 pub fn lua_serde_check(lua: &Lua) -> mlua::Result<()> {
     let _ = lua.to_value(&serde_json::json!({}))?;
     Ok(())

@@ -245,6 +245,7 @@ impl UiShellState {
         guard.external_editor_owner.is_some() || guard.callback_editor_active
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn peek_editor(&self) -> (String, Vec<UiEditorAttachment>) {
         let guard = self.inner.borrow();
         (guard.editor_text.clone(), guard.editor_attachments.clone())

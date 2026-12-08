@@ -316,6 +316,7 @@ impl Keymap {
     }
 
     /// Declare a plugin subcontext `name` under bindable `parent` (`parent.<seg>`).
+    #[cfg(test)]
     pub fn register_context(&mut self, name: String, parent: String) -> Result<(), String> {
         self.register_context_with(name, parent, false, false)
     }
@@ -416,6 +417,7 @@ impl Keymap {
     }
 
     /// Apply a `UiCmd::SetContext` delta on the TUI's local copy.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_context(&mut self, name: String, parent: Option<String>, swallow_printable: bool, active: bool) {
         match parent {
             Some(p) => {
@@ -554,6 +556,7 @@ impl Keymap {
     }
 
     /// Candidates `(context, action)` along `chain` for `key` in `state`.
+    #[cfg(test)]
     pub fn chain_candidates<'a>(
         &'a self,
         chain: &[&'a str],

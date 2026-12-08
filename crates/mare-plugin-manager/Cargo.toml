@@ -9,6 +9,9 @@ repository.workspace   = true
 rust-version.workspace = true
 publish                = false
 
+[features]
+test-support = []
+
 [lints]
 workspace = true
 

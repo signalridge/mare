@@ -70,6 +70,7 @@ impl Kernel {
     }
 
     /// Install built-in contracts before plugins start; they cannot be replaced by providers.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn install_service_contracts(&self, contracts: Table) -> mlua::Result<()> {
         let contracts =
             parse_contracts(self.lua(), Value::Table(contracts))?.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
@@ -369,6 +370,7 @@ impl Kernel {
 
     /// The methods `service`'s contract allows while the session barrier is poisoned (`None` when
     /// the service is not guarded by a `poisoned` allowlist).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn poisoned_allowed_methods(&self, service: &str) -> Option<BTreeSet<String>> {
         let st = self.st();
         contract_for(&st, service).and_then(|c| c.poisoned_allow.clone())
@@ -600,12 +602,14 @@ impl Kernel {
     }
 
     /// How many service names keep derived exports (tests: the cache follows the providers).
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn derived_exports_len(&self) -> usize {
         self.st().derived.len()
     }
 
     /// The identity of service `name`'s derived exports (tests: a reload reuses them).
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn derived_exports_id(&self, name: &str) -> Option<usize> {
         self.st().derived.get(name).map(|(_, exports)| std::rc::Rc::as_ptr(exports) as usize)

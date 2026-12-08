@@ -794,13 +794,6 @@ def _classify_crate_file(path: str, state: _PlanState, graph: WorkspaceGraph) ->
         state.windows_sandbox_only = False
         return True
 
-    if path.startswith("crates/mare-macro/"):
-        state.seed_crates.add("mare-macro")
-        state.platforms.add("linux")
-        state.consumers["rust_lint"] = True
-        state.windows_sandbox_only = False
-        return True
-
     if path.startswith("crates/mare-cli/"):
         return _classify_mare_cli(path, state)
 

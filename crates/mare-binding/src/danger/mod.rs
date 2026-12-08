@@ -505,6 +505,7 @@ pub fn dangerous_with_options(command: &str, powershell: bool, opts: Options<'_>
 }
 
 /// Evaluate the built-in dangerous-command rules against an already split `argv` vector.
+#[cfg(test)]
 pub fn dangerous_argv(argv: &[String], windows: bool) -> Option<Match> {
     dangerous_argv_with_options(argv, Options { windows, ..Options::default() })
 }

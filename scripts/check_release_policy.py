@@ -495,6 +495,15 @@ def check_companion_workflows_and_files(root: pathlib.Path) -> list[str]:
         if site_install_sh.is_file() and site_install_sh.read_text(encoding="utf-8") != inst_text:
             errors.append("docs-site/public/install.sh must match install.sh")
 
+    install_ps1 = root / "install.ps1"
+    site_install_ps1 = root / "docs-site" / "public" / "install.ps1"
+    if not install_ps1.is_file():
+        errors.append("missing install.ps1")
+    elif site_install_ps1.is_file() and site_install_ps1.read_text(encoding="utf-8") != install_ps1.read_text(
+        encoding="utf-8"
+    ):
+        errors.append("docs-site/public/install.ps1 must match install.ps1")
+
     return errors
 
 

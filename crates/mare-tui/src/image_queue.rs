@@ -141,6 +141,7 @@ where
 
     /// Like [`Queue::new`], additionally running `after` once the job has been removed from
     /// active `jobs` and `on_drop` when an unstarted job is evicted or spawn fails.
+    #[cfg(test)]
     pub fn with_after(
         workers: usize,
         work: impl Fn(&K) -> V + Send + Sync + 'static,

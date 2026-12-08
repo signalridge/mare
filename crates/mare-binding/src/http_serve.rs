@@ -791,6 +791,7 @@ pub fn next_listener_cookie_name(port: u16) -> String {
     format!("mare_session_{port}_{listener_id}_{:08x}", rand::random::<u32>())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
     mare_shared::lua::reg::register_userdata::<HttpServer>(lua)?;
     mare_shared::lua::reg::register_userdata::<HttpRequest>(lua)?;

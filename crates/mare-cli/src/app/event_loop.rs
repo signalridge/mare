@@ -337,6 +337,7 @@ pub(crate) struct LoopState {
 }
 
 impl LoopState {
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_test(event_rx: mpsc::Receiver<tty::TimedEvent>) -> Self {
         mare_tui::render::set_clock(loop_now);
         let now = loop_now();

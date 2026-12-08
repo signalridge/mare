@@ -247,6 +247,7 @@ impl ProxyHandle {
     }
 
     /// Full form: `upstream` = where allowed connections go (None = always direct).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_with(
         policy: NetPolicy,
         range: Option<(u16, u16)>,

@@ -415,6 +415,7 @@ fn kernel_prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Result
 
 impl Kernel {
     /// Expose the kernel owner primitive table for runtime parity & suspension tests.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn owners_table_for_parity(&self) -> mlua::Result<Table> {
         crate::plugins::prims::owner_table(self.lua(), &self.weak())
@@ -488,6 +489,7 @@ impl Kernel {
 
 /// The tests' `C`: `{ cordis = <the cordis root ctx> }` (boot.lua `booted.test_ctx`). Test support
 /// only.
+#[cfg(any(test, feature = "test-support"))]
 pub fn test_ctx(k: &Kernel) -> mlua::Result<Value> {
     let booted = k.cordis_boot()?;
     let f: Function = booted.get("test_ctx")?;

@@ -227,6 +227,7 @@ pub fn estimate_bytes_with_hints(v: &serde_json::Value, hints: &TokenEstimateHin
 }
 
 /// Model-visible size of a JSON value in bytes using core mare defaults (no wire hints).
+#[cfg(test)]
 pub fn estimate_bytes(v: &serde_json::Value) -> usize {
     estimate_bytes_with_hints(v, &TokenEstimateHints::default())
 }

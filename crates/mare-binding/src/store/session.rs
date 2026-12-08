@@ -366,7 +366,7 @@ impl UserData for LuaSessionFile {
         // entry, implies sync, and admits the call once fsynced.
         reg::sync_method(m, "mare.SessionFile", "append", |lua, this, (v, opts): (Value, Option<Table>)| {
             host_only(lua, "append")?;
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             if crate::exec_gate::take_append_failure(lua) {
                 return Err(rt_err("injected journal append failure"));
             }
@@ -379,7 +379,7 @@ impl UserData for LuaSessionFile {
         // sync); a failed write or fsync truncates the file back to before the batch
         reg::sync_method(m, "mare.SessionFile", "append_batch", |lua, this, (list, opts): (Table, Option<Table>)| {
             host_only(lua, "append_batch")?;
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             if crate::exec_gate::take_append_failure(lua) {
                 return Err(rt_err("injected journal append failure"));
             }
@@ -404,7 +404,7 @@ impl UserData for LuaSessionFile {
             |lua, this, (list, opts): (Table, Option<Table>)| {
                 let prep = (|| -> mlua::Result<_> {
                     host_only(&lua, "append_batch_async")?;
-                    #[cfg(debug_assertions)]
+                    #[cfg(any(test, feature = "test-support"))]
                     if crate::exec_gate::take_append_failure(&lua) {
                         return Err(rt_err("injected journal append failure"));
                     }
@@ -497,7 +497,7 @@ impl UserData for LuaSessionFile {
         // when idle; otherwise defer cleanup until in-flight work completes. Idempotent.
         reg::sync_method(m, "mare.SessionFile", "close", |lua, this, ()| {
             host_only(lua, "close")?;
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             if crate::exec_gate::take_close_failure(lua) {
                 return Err(rt_err("injected journal close failure"));
             }
@@ -509,9 +509,9 @@ impl UserData for LuaSessionFile {
             let allowed = host_only(&lua, "close");
             let file = Arc::clone(&this.file);
             let checkpoint = !this.journal.is_poisoned();
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             let injected_fail = crate::exec_gate::take_close_failure(&lua);
-            #[cfg(not(debug_assertions))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let injected_fail = false;
             if allowed.is_ok() && !injected_fail {
                 this.journal.release();
@@ -529,7 +529,7 @@ impl UserData for LuaSessionFile {
         reg::sync_method(m, "mare.SessionFile", "discard", |lua, this, opts: Option<Table>| {
             host_only(lua, "close")?;
             let remove_if_empty = parse_discard_remove_if_empty(opts, this.created_new)?;
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             if crate::exec_gate::take_discard_before_release_failure(lua) {
                 return Err(rt_err("injected discard failure before release"));
             }
@@ -540,7 +540,7 @@ impl UserData for LuaSessionFile {
                 this.file.close(false);
                 None
             };
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             if crate::exec_gate::take_close_failure(lua) {
                 return Err(rt_err("injected target discard failure"));
             }
@@ -548,13 +548,13 @@ impl UserData for LuaSessionFile {
         });
         reg::async_method(m, "mare.SessionFile", "discard_async", |lua, this, opts: Option<Table>| {
             let parsed = host_only(&lua, "close").and_then(|()| parse_discard_remove_if_empty(opts, this.created_new));
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             let before_fail = crate::exec_gate::take_discard_before_release_failure(&lua);
-            #[cfg(not(debug_assertions))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let before_fail = false;
-            #[cfg(debug_assertions)]
+            #[cfg(any(test, feature = "test-support"))]
             let close_fail = crate::exec_gate::take_close_failure(&lua);
-            #[cfg(not(debug_assertions))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let close_fail = false;
             let file = Arc::clone(&this.file);
             if parsed.is_ok() && !before_fail {
