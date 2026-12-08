@@ -83,12 +83,6 @@ return {
 			default = 2000,
 			desc = "Default per-hook command timeout (the process is killed after it).",
 		},
-		exit_timeout_ms = {
-			type = "integer",
-			default = 3000,
-			desc = "How long shutdown waits for `exit` hooks in total.",
-		},
-		message_max = { type = "integer", default = 120, desc = "Message length cap." },
 		title = { type = "boolean", default = true, desc = "Set the terminal title (OSC 2) from the state." },
 		title_format = {
 			type = "string",
@@ -97,6 +91,8 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
+		local EXIT_TIMEOUT_MS = 3000
+		local MESSAGE_MAX = 120
 		local turn = false
 		local compacting = false
 		local tool -- current tool call summary
@@ -176,7 +172,7 @@ return {
 				state = "idle"
 				message = ""
 			end
-			message = one_line(message, cfg.message_max)
+			message = one_line(message, MESSAGE_MAX)
 			local s = {
 				state = state,
 				message = message,
@@ -668,7 +664,7 @@ return {
 				tasks[#tasks + 1] = ctx:spawn(run_hook, h, s)
 			end
 			if #tasks > 0 then
-				mare.task.timeout(cfg.exit_timeout_ms, function()
+				mare.task.timeout(EXIT_TIMEOUT_MS, function()
 					for _, t in ipairs(tasks) do
 						pcall(t.wait, t)
 					end

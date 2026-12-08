@@ -124,7 +124,7 @@ Long-running shell commands can run in the background without blocking your conv
 
 - Press `Ctrl+B` while a foreground command runs to move it to the background.
 - The model can start commands with `run_in_background = true` (and `tty = true` or `stdin = true` for interactive processes) and monitor them via `job_output` (including `until = "<regex>"` or `tail = N`), `job_write`, and `job_kill`.
-- Run `/jobs` to list running and finished jobs, inspect their live tail (`view_tail_bytes`), or stop one. When a background job finishes, mare notifies the agent with up to `notify_inline_bytes` (2048 bytes) of output.
+- Run `/jobs` to list running and finished jobs, inspect their live tail, or stop one. When a background job finishes, mare notifies the agent with up to `notify_inline_bytes` (2048 bytes) of output.
 
 ```lua
 mare.plugin("jobs", {

@@ -300,16 +300,21 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
             r#"{"categories":{"tool":true},"mode":"granular"}"#,
             "an observer does not keep the refused value"
         );
-        // A key the refused write introduced did not exist before, so the
-        // rollback removes it (an old nil is no entry to restore) — config, running cfg, sources
+        // Earlier sibling ops (`note = 'x'`) stay committed when a later op (`policy = 'never'`) refuses,
+        // while the refused `policy` key stays at its previous value and is reported as unapplied.
         let refused: String = eval(&h, "local ok, e = pcall(mare.plugin, 'guard', { policy = 'never', note = 'x' }) return tostring(e)").await;
-        assert!(refused.contains("policy could not be saved"), "{refused}");
+        assert!(refused.contains("policy could not be saved") && refused.contains("did not apply: plugins.guard.policy"), "{refused}");
         let (note_cfg, note_run, note_src): (String, String, bool) = eval(
             &h,
             "return tostring(mare.config.plugins.guard.note), G:note(), mare.config_sources()['plugins.guard.note'] ~= nil",
         )
         .await;
-        assert_eq!((note_cfg.as_str(), note_run.as_str(), note_src), ("nil", "nil", false), "the new key is gone everywhere");
+        assert_eq!((note_cfg.as_str(), note_run.as_str(), note_src), ("x", "x", true), "prior applied key stays committed");
+        assert_eq!(
+            eval::<String>(&h, "return mare.json.encode(mare.config.plugins.guard.policy)").await,
+            r#"{"categories":{"tool":true},"mode":"granular"}"#,
+            "refused key stays unchanged"
+        );
         assert_eq!(write("'ask'").await, "ok");
         assert_eq!(eval::<String>(&h, "return G:read()").await, r#""ask""#);
         assert_eq!(eval::<i64>(&h, "return mare.g.guard_torn or 0").await, 0, "an observer read a config the event did not describe");

@@ -70,11 +70,6 @@ pub(crate) fn catalog(env: &mut TestEnv) -> tempfile::TempDir {
         std::fs::write(d.join("init.lua"), format!("return {{ name = {name:?} }}\n")).unwrap();
     }
     std::fs::write(root.join("plugins/docs/NEWS.md"), "## 1.1.0\n- docs got better\n").unwrap();
-    std::fs::write(
-        root.join("plugins.toml"),
-        "[renamed]\n\"rusty\" = \"rust\"\n[deprecated]\n\"old\" = \"merged into docs\"\n",
-    )
-    .unwrap();
     git(root, &["init", "-q", "-b", "main"]);
     git(root, &["add", "-A"]);
     git(root, &["commit", "-q", "-m", "catalog"]);

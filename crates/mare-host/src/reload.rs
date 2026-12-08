@@ -80,8 +80,8 @@ impl Host {
         }
         let retry = self.reload_retry.take();
         self.reload_pending.borrow_mut().extend(retry);
-        let opt_pending = self.pending_option_reloads.borrow().snapshot_revs();
-        self.reload_pending.borrow_mut().extend(opt_pending.keys().cloned());
+        let opt_pending = self.pending_option_reloads.borrow().snapshot_pending();
+        self.reload_pending.borrow_mut().extend(opt_pending.iter().cloned());
         names.extend(self.reload_pending.borrow().iter().cloned());
         let definitions = self.kernel.def_names();
         self.reload_pending.borrow_mut().retain(|name| definitions.contains(name));
@@ -105,13 +105,13 @@ impl Host {
         {
             let mut pending_reloads = self.pending_option_reloads.borrow_mut();
             let pf = self.plugin_failures.borrow();
-            for (name, &rev) in &opt_pending {
+            for name in &opt_pending {
                 let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == *name);
                 if started.contains(name)
                     || slot_replaced_ok.contains(name)
                     || (!definitions.contains(name) && !has_def_failure)
                 {
-                    pending_reloads.mark_succeeded(name, rev);
+                    pending_reloads.mark_succeeded(name);
                 }
             }
         }
@@ -154,9 +154,9 @@ impl Host {
                                 || (!definitions.iter().any(|d| d == name) && !has_def_failure)
                                 || (is_disabled(&new, name) && !self.kernel.plugin_active(name)))
                     };
-                    for (name, &rev) in &opt_pending {
+                    for name in &opt_pending {
                         if is_settled(name) {
-                            pending_reloads.mark_succeeded(name, rev);
+                            pending_reloads.mark_succeeded(name);
                         } else {
                             self.reload_retry.borrow_mut().insert(name.clone());
                         }
@@ -168,7 +168,7 @@ impl Host {
                         .into_iter()
                         .filter(|name| {
                             is_settled(name)
-                                || (!opt_pending.contains_key(name)
+                                || (!opt_pending.contains(name)
                                     && is_settled_base(name)
                                     && report.kept.iter().any(|k| k == name))
                         })
@@ -328,7 +328,7 @@ impl Host {
         } else {
             vec![]
         };
-        let opt_pending = self.pending_option_reloads.borrow().snapshot_revs();
+        let opt_pending = self.pending_option_reloads.borrow().snapshot_pending();
         let report = self.kernel.reload_report_in_host_transaction(None).await?;
         failures.extend(plugin_failures::package_hook_failures(&self.kernel, &config, "init", &init_problems));
         let reloaded = report.applied;
@@ -352,7 +352,7 @@ impl Host {
                     .and_then(|v| v.as_bool())
                     == Some(false)
             };
-            for (name, &rev) in &opt_pending {
+            for name in &opt_pending {
                 let settled = !failures.iter().any(|f| f.plugin == *name)
                     && !report.failed_plugins.iter().any(|p| p == name)
                     && !report.restored.iter().any(|r| r == name)
@@ -362,7 +362,7 @@ impl Host {
                         || !defs.contains(name)
                         || (is_disabled(name) && !self.kernel.plugin_active(name)));
                 if settled {
-                    pending_reloads.mark_succeeded(name, rev);
+                    pending_reloads.mark_succeeded(name);
                 } else {
                     self.reload_retry.borrow_mut().insert(name.clone());
                 }
@@ -687,17 +687,12 @@ mod tests {
                 .unwrap();
 
                 // Simulate unresolved pending reload for `coldplug` while slot is added with `mode = "boom"`.
-                let items = host.pending_option_reloads.borrow_mut().record_commit(
+                host.pending_option_reloads.borrow_mut().record_commit(
                     &["coldplug".to_string()],
                     &[],
                     &[],
                 );
-                host.pending_option_reloads.borrow_mut().mark_failed(
-                    "coldplug",
-                    items[0].committed_rev,
-                    items[0].attempt,
-                    "prior reload failed",
-                );
+                host.pending_option_reloads.borrow_mut().mark_failed("coldplug");
 
                 std::fs::write(
                     cfg_dir.join("init.lua"),
@@ -714,9 +709,9 @@ mod tests {
                     !report["failures"].as_array().map(|a| a.is_empty()).unwrap_or(true),
                     "failed added slot start must surface failure notice: {report:?}"
                 );
-                let pending_after_fail = host.pending_option_reloads.borrow().snapshot_revs();
+                let pending_after_fail = host.pending_option_reloads.borrow().snapshot_pending();
                 assert!(
-                    pending_after_fail.contains_key("coldplug"),
+                    pending_after_fail.contains("coldplug"),
                     "failed added slot start must NOT clear PendingReloads (report={report:?}, pending={pending_after_fail:?})"
                 );
 
@@ -729,7 +724,7 @@ mod tests {
                 let ok_report = host.reload_config().await.unwrap();
                 assert_eq!(ok_report["failures"], json!([]), "expected clean recovery reload: {ok_report:?}");
                 assert!(
-                    !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    !host.pending_option_reloads.borrow().snapshot_pending().contains("coldplug"),
                     "clean reload must clear PendingReloads"
                 );
 
@@ -786,13 +781,8 @@ mod tests {
                 .unwrap();
 
                 let applies_before: i64 = host.lua().load("return mare._kept_test_applies or 0").eval().unwrap();
-                let items = host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
-                host.pending_option_reloads.borrow_mut().mark_failed(
-                    "coldplug",
-                    items[0].committed_rev,
-                    items[0].attempt,
-                    "prior reload failed",
-                );
+                host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
+                host.pending_option_reloads.borrow_mut().mark_failed("coldplug");
                 host.reload_pending.borrow_mut().insert("coldplug".to_string());
 
                 let report = host.reload_config().await.unwrap();
@@ -800,7 +790,7 @@ mod tests {
                 let applies_after: i64 = host.lua().load("return mare._kept_test_applies or 0").eval().unwrap();
                 assert_eq!(applies_after, applies_before, "unchanged row must be kept without re-applying");
                 assert!(
-                    host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    host.pending_option_reloads.borrow().snapshot_pending().contains("coldplug"),
                     "kept row in apply_rows_report must NOT clear PendingReloads"
                 );
 
@@ -860,13 +850,8 @@ mod tests {
                 .await
                 .unwrap();
 
-                let items = host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
-                host.pending_option_reloads.borrow_mut().mark_failed(
-                    "coldplug",
-                    items[0].committed_rev,
-                    items[0].attempt,
-                    "prior reload failed",
-                );
+                host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
+                host.pending_option_reloads.borrow_mut().mark_failed("coldplug");
 
                 // Recovery puts `coldplug` into `report.started` (`FAILED -> ACTIVE` first apply), NOT `applied`.
                 std::fs::write(
@@ -877,7 +862,7 @@ mod tests {
                 let full_report = host.reload_all().await.unwrap();
                 assert_eq!(full_report["notices"], json!([]), "{full_report:?}");
                 assert!(
-                    !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    !host.pending_option_reloads.borrow().snapshot_pending().contains("coldplug"),
                     "full reload recovering FAILED -> ACTIVE via report.started must clear PendingReloads"
                 );
 
@@ -937,13 +922,8 @@ mod tests {
                 .await
                 .unwrap();
 
-                let items = host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
-                host.pending_option_reloads.borrow_mut().mark_failed(
-                    "coldplug",
-                    items[0].committed_rev,
-                    items[0].attempt,
-                    "prior reload failed",
-                );
+                host.pending_option_reloads.borrow_mut().record_commit(&["coldplug".to_string()], &[], &[]);
+                host.pending_option_reloads.borrow_mut().mark_failed("coldplug");
 
                 // Replace `coldplug.lua` with a failing new definition so `apply_rows_report()`
                 // restores old v1 into `ACTIVE` (Kernel includes it in `report.applied` AND
@@ -977,7 +957,7 @@ mod tests {
                     "restored old definition must NOT be advertised in public reloaded: {fail_report:?}"
                 );
                 assert!(
-                    host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    host.pending_option_reloads.borrow().snapshot_pending().contains("coldplug"),
                     "restored old definition must retain PendingReloads"
                 );
 
@@ -1002,7 +982,7 @@ mod tests {
                     "clean v3 recovery must report coldplug in reloaded: {ok_report:?}"
                 );
                 assert!(
-                    !host.pending_option_reloads.borrow().snapshot_revs().contains_key("coldplug"),
+                    !host.pending_option_reloads.borrow().snapshot_pending().contains("coldplug"),
                     "clean v3 recovery must clear PendingReloads"
                 );
 

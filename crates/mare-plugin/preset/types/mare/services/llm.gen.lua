@@ -175,11 +175,6 @@ function M:explain_lines(ref) end
 ---@return table<string, any>|nil
 function M:explain_params(ref) end
 
---- Compute the crash-guard fingerprint key of a model request.
----@param req table
----@return string
-function M:fingerprint(req) end
-
 --- The session's current model, or with ref any model the providers resolve (hidden ones and ids a provider serves without listing them included); never changes the selection.
 ---@param ref? string
 ---@return {available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: "apply_patch"|"replace", efforts: string[], images: boolean, max_output?: integer, model_id: string, name?: string, parameters: ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, tool_update?: "addition_only", unavailable_reason?: string, wire_route?: string}

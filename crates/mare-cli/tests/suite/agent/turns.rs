@@ -1309,14 +1309,13 @@ async fn repeat_guard_skips_successful_wait_polls_but_flags_repeated_failures() 
 }
 
 /// a real `mare` killed while a model request is in flight; the resumed
-/// retry reuses the stable request id, so the crash guard counts the crash (the old fingerprint
-/// from the history tail changed once `aborted` was appended, and never accumulated).
+/// retry reuses the stable request id from the session's `agent/request` marker.
 #[tokio::test]
 async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counted() {
     local(async {
         let env = TestEnv::new().await;
         let slow = env.cwd.join("slow.json");
-        std::fs::write(&slow, json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }]).to_string()).unwrap();
+        std::fs::write(&slow, json!([{ "text": "x".repeat(40_000), "delay_ms": 20 }]).to_string()).unwrap();
         let mut cmd = mare_cmd();
         cmd.args(["--yolo", "--model", "faux/echo", "-p", "go"])
             .env("MARE_HOME", env.home.path())
@@ -1326,16 +1325,43 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let mut child = ChildGroup::spawn(&mut cmd).unwrap();
-        // wait until the request marker is on disk and the crash guard marks it in flight
-        let guard = env.home.path().join("state/crash-guard.json");
+        // wait until the request marker is on disk in the session log (`state/sessions/<project>/<file>.jsonl`)
+        let sessions_dir = env.home.path().join("state/sessions");
         let t0 = std::time::Instant::now();
         let id = loop {
-            if let Ok(g) = std::fs::read_to_string(&guard)
-                && let Some(i) = g.find("\"req:")
+            if let Ok(projects) = std::fs::read_dir(&sessions_dir)
+                && let Some(found) = projects.filter_map(|e| e.ok()).find_map(|proj| {
+                    let p = proj.path();
+                    if p.is_dir() {
+                        std::fs::read_dir(&p).ok()?.filter_map(|f| f.ok()).find_map(|file| {
+                            let raw = std::fs::read_to_string(file.path()).ok()?;
+                            raw.lines().find_map(|line| {
+                                let v: serde_json::Value = serde_json::from_str(line).ok()?;
+                                if v.get("kind").and_then(serde_json::Value::as_str) == Some("agent/request") {
+                                    v["data"]["request_id"].as_str().map(String::from)
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                    } else {
+                        let raw = std::fs::read_to_string(&p).ok()?;
+                        raw.lines().find_map(|line| {
+                            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+                            if v.get("kind").and_then(serde_json::Value::as_str) == Some("agent/request") {
+                                v["data"]["request_id"].as_str().map(String::from)
+                            } else {
+                                None
+                            }
+                        })
+                    }
+                })
             {
-                break g[i + 5..].split('"').next().unwrap().to_string();
+                break found;
             }
-            assert!(child.0.try_wait().unwrap().is_none(), "mare exited before the request was in flight");
+            if let Some(status) = child.0.try_wait().unwrap() {
+                panic!("mare exited ({status}) before the request was in flight");
+            }
             // a ceiling only (a debug build starting under a loaded machine takes tens of seconds);
             // the marker is the condition
             assert!(t0.elapsed() < std::time::Duration::from_secs(100), "the request never got in flight");
@@ -1351,12 +1377,6 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
             .build()
             .await;
         expose(&h);
-        exec(
-            &h,
-            r#"local orig = mare.crash.begin
-               mare.crash.begin = function(fp) local n = orig(fp) FP, CRASHES = fp, n return n end"#,
-        )
-        .await;
         let pending: String = eval(&h, "local p = A:pending_request() return p and p.request_id or ''").await;
         assert_eq!(pending, id, "resume picks up the interrupted request");
         let res: String = eval(
@@ -1365,9 +1385,6 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
         )
         .await;
         assert_eq!(res, "nil", "the retry succeeded");
-        let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
-        assert_eq!(fp, format!("req:{id}"), "the retry reuses the request id");
-        assert_eq!(crashes, 1, "the crash counts toward the limit");
         let path: String = eval(&h, "return S:info().path").await;
         h.shutdown().await;
         let raw = std::fs::read_to_string(path).unwrap();

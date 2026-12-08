@@ -9,14 +9,10 @@
 ---@field max_overflow_compactions? integer Consecutive context overflow, compact, retry rounds.
 ---@field max_parallel? integer Concurrency-safe tool calls of one turn run in parallel, at most this many at once.
 ---@field max_turns? integer Most model turns in one run.
----@field request_retries? integer Attempts for a request interrupted by a crash, shared with network retries.
----@field request_retry_base_ms? integer First backoff of a request retry.
----@field request_retry_max_ms? integer Largest backoff of a request retry.
 
 --- Options for built-in plugin `agents` (`mare.plugin("agents", { ... })`).
 ---@class (exact) mare.PluginOpts.Agents
 ---@field enabled? boolean Enable or disable this plugin.
----@field preview_min_width? integer The preview pane shows from this terminal width (side by side).
 ---@field refresh_ms? integer The open list refreshes in place this often (only when it changed).
 ---@field split? { min?: integer, ratio?: number } The list's share of the wide screen (mare.ui.select).
 
@@ -78,7 +74,6 @@
 ---@field stages? string[] Compaction stages, in order.
 ---@field summary_max_tokens? number Output cap of a summary request; default headroom.
 ---@field summary_model? string Model ref for local summaries, e.g. a cheaper one.
----@field threshold_percent? number Explicit trigger as a percent of the window.
 ---@field threshold_ratio? number Share of the context window that triggers compaction.
 ---@field threshold_tokens? number Explicit trigger as a token count.
 
@@ -129,8 +124,6 @@
 ---@field max_wakeups? number Consecutive wake-ups of an idle agent without user input (nil = no limit).
 ---@field notify_inline_bytes? integer Completion notices include output up to this size.
 ---@field read_max_bytes? integer Most job_output returns per call.
----@field view_refresh_ms? integer /jobs output view refresh while open.
----@field view_tail_bytes? integer /jobs output view: the last this many bytes.
 ---@field wait_timeout_ms? integer Default wait of job_output.
 ---@field widget? boolean Running-jobs line above the input box.
 
@@ -139,7 +132,6 @@
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field catalog_open_refresh_ms? integer Opening /model refreshes the configured providers' lists older than this.
 ---@field catalog_refresh_ms? integer Age after which a provider's cached model list is refreshed in the background.
----@field crash_limit? integer A request that crashed mare this many times is not sent again.
 ---@field models_dev? boolean Merge models.dev metadata (price, modalities, reasoning, limits) into listed models.
 ---@field models_dev_url? string Where the models.dev metadata is fetched from.
 ---@field overloaded_retries? integer Retries of a 529 / overloaded response.
@@ -299,7 +291,6 @@
 ---@field compress_cold_logs? boolean Compress inactive session logs to .jsonl.gz in the background without deleting data.
 ---@field picker_looks? table<string, any> Looks to add or replace, by name.
 ---@field picker_segments? table<string, any> Custom picker segments by name.
----@field picker_split? table<string, any> The list's share of a wide picker next to its preview.
 ---@field picker_style? string Default /resume look: a built-in one or a name from `picker_looks`.
 ---@field resume_cwd? "ask"|"current"|"session" Directory used when resuming a session recorded in another one.
 ---@field transcript_poll_ms? integer Live refresh of an open sub-session transcript.
@@ -307,8 +298,6 @@
 --- Options for built-in plugin `shell-mode` (`mare.plugin("shell-mode", { ... })`).
 ---@class (exact) mare.PluginOpts.ShellMode
 ---@field enabled? boolean Enable or disable this plugin.
----@field context_max_bytes? integer Bytes of output the model sees (middle-truncated beyond this).
----@field context_max_lines? integer Lines of output the model sees (middle-truncated beyond this).
 ---@field expanded_max_bytes? integer Maximum inline bytes kept per expanded shell-mode block before spilling full output to disk.
 ---@field preview_lines? integer Lines of the collapsed transcript preview; Ctrl+O expands retained output.
 ---@field retained_blocks? integer Recent large shell-mode blocks kept inline-expandable in memory before spilling older blocks.
@@ -317,15 +306,12 @@
 --- Options for built-in plugin `spill` (`mare.plugin("spill", { ... })`).
 ---@class (exact) mare.PluginOpts.Spill
 ---@field enabled? boolean Enable or disable this plugin.
----@field backend? string Name of the spill store backend.
 ---@field cleanup_period_days? integer Days stored spills are kept.
 ---@field root? string Directory of the local spill store.
 
 --- Options for built-in plugin `status` (`mare.plugin("status", { ... })`).
 ---@class (exact) mare.PluginOpts.Status
 ---@field enabled? boolean Enable or disable this plugin.
----@field exit_timeout_ms? integer How long shutdown waits for `exit` hooks in total.
----@field message_max? integer Message length cap.
 ---@field throttle_ms? integer Default per-hook coalescing window.
 ---@field timeout_ms? integer Default per-hook command timeout (the process is killed after it).
 ---@field title? boolean Set the terminal title (OSC 2) from the state.
@@ -338,13 +324,11 @@
 ---@field command? string|table Command (string, run via the shell, or argv table) whose output joins the bar.
 ---@field command_replaces? boolean Replace the built-in segments instead of adding the command's output to them.
 ---@field command_timeout_ms? integer Timeout of `command`.
----@field cwd_min_terminal_width? integer The directory segment shows from this terminal width on.
 ---@field cwd_width? integer Cells of the working directory (longer paths keep their last components).
 ---@field gauge_width? integer Cells of the context usage bar.
 ---@field git_timeout_ms? integer Timeout of git queries.
 ---@field hidden? string[] Segments not shown.
 ---@field layout? string|table The bar's layout: a built-in look, a name in `looks`, or a look table.
----@field layout_margin? integer Cells kept free at the right edge when fitting a layout.
 ---@field layout_opts? table<string, any> Overrides single elements of the layout.
 ---@field looks? table<string, any> Adds or replaces named looks.
 ---@field pr? boolean Show the current branch's pull request via `gh pr view` (when gh is installed).
@@ -356,13 +340,6 @@
 ---@field extra_agent_dirs? string[] Additional agent definition directories; project-relative paths require trust.
 ---@field notify_inline_bytes? integer Completion notices include a sub-agent's output up to this size.
 
---- Options for built-in plugin `tasks` (`mare.plugin("tasks", { ... })`).
----@class (exact) mare.PluginOpts.Tasks
----@field enabled? boolean Enable or disable this plugin.
----@field dock_max_items? integer Maximum visible task rows in the below-editor dock before scrolling.
----@field dock_max_ratio? number Maximum share of screen height the task dock may occupy before scrolling.
----@field dock_redraw_ms? integer Leading/trailing redraw coalescing interval in ms for task progress updates.
-
 --- Options for built-in plugin `theme-default` (`mare.plugin("theme-default", { ... })`).
 ---@class (exact) mare.PluginOpts.ThemeDefault
 ---@field enabled? boolean Enable or disable this plugin.
@@ -370,7 +347,6 @@
 ---@field colors? table<string, any> Palette overrides by base (dark / light).
 ---@field dirs? string[] Theme directories; default `<config dir>/themes`.
 ---@field flavors? table<string, any> Flavors by name.
----@field ratios? table<string, any> Background blend ratios.
 
 --- Options for built-in plugin `tools` (`mare.plugin("tools", { ... })`).
 ---@class (exact) mare.PluginOpts.Tools
@@ -411,7 +387,6 @@
 ---@field preview_lines? integer Compact view (Ctrl+O toggles): lines of command / output shown per tool call.
 ---@field tool_update_interval_ms? integer Refresh of live tool output.
 ---@field widget_area_ratio? number Share of the terminal height the widget area may use, minus the input box and status bar.
----@field widget_reserved_rows? integer Rows kept free of widgets.
 
 --- Options for built-in plugin `update-check` (`mare.plugin("update-check", { ... })`).
 ---@class (exact) mare.PluginOpts.UpdateCheck
@@ -492,7 +467,6 @@
 ---@field status? mare.PluginOpts.Status
 ---@field statusline? mare.PluginOpts.Statusline
 ---@field subagent? mare.PluginOpts.Subagent
----@field tasks? mare.PluginOpts.Tasks
 ---@field ["theme-default"]? mare.PluginOpts.ThemeDefault
 ---@field tools? mare.PluginOpts.Tools
 ---@field ui? mare.PluginOpts.Ui

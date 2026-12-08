@@ -38,7 +38,10 @@ local function cycle_look_style(P)
 	P.view.style = order[at % #order + 1]
 end
 
----@alias session.PickerDeps { PAGE: integer, R: table, view: table, cfg: { picker_split?: { ratio?: number, min?: integer }, picker_style?: string, picker_segments?: any }, ctx: mare.Ctx, S: table, load_transcript: function, index_rows: function, open_elsewhere: function, list_width: function, project_root: function, short_map: function, crashed_marks: function, short_id: function, picker_rows: function, picker_items: (fun(...: any): (mare.SelectItem[], table)), session_preview: function, scan_crashes: function, pick_archived: function, archive_session: function, delete_session: function, tail_cache: table, rename_session: function, refuse_busy: function, after_pick: function, options_line: function }
+---@type { ratio: number, min: integer }
+local PICKER_SPLIT = { ratio = 0.5, min = 76 }
+
+---@alias session.PickerDeps { PAGE: integer, R: table, view: table, cfg: { picker_style?: string, picker_segments?: any }, ctx: mare.Ctx, S: table, load_transcript: function, index_rows: function, open_elsewhere: function, list_width: function, project_root: function, short_map: function, crashed_marks: function, short_id: function, picker_rows: function, picker_items: (fun(...: any): (mare.SelectItem[], table)), session_preview: function, scan_crashes: function, pick_archived: function, archive_session: function, delete_session: function, tail_cache: table, rename_session: function, refuse_busy: function, after_pick: function, options_line: function }
 
 --- The rows of both tabs, one page each (`limit`), and how many more the index holds.
 ---@param P session.PickerDeps
@@ -110,8 +113,8 @@ function M.build_spec(P, st, cur, opts, lists, more, unsupported)
 		title = opts.title or "Resume session",
 		title_right = P.options_line(st),
 		-- List and preview share a wide popup about evenly; the list never narrower than a
-		-- row's title, time and mark plus the border options (data: `picker_split`).
-		split = P.cfg.picker_split or { ratio = 0.5, min = 76 },
+		-- row's title, time and mark plus the border options.
+		split = PICKER_SPLIT,
 		-- A search that starts filled in takes letters as text (j/k/h/l move once it's gone).
 		vim = not st.prefill,
 		filter = st.filter,

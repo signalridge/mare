@@ -99,11 +99,11 @@ optional = ["someone/optional"]
         "options.set",
         json!({ "session_id": sid, "values": { "plugins.timeout": 9, "plugins.veto.mode": "no" } }),
     );
-    assert!(refused["message"].as_str().unwrap_or_default().contains("veto refuses"), "{refused}");
-    let rolled_back =
-        rpc.call("options.get", json!({ "session_id": sid, "keys": ["plugins.timeout", "plugins.veto.mode"] }));
-    assert_eq!(rolled_back["plugins.timeout"], 6, "{rolled_back}");
-    assert_eq!(rolled_back["plugins.veto.mode"], "yes", "{rolled_back}");
+    let refused_msg = refused["message"].as_str().unwrap_or_default();
+    assert!(refused_msg.contains("veto refuses") && refused_msg.contains("plugins.veto.mode"), "{refused}");
+    let after = rpc.call("options.get", json!({ "session_id": sid, "keys": ["plugins.timeout", "plugins.veto.mode"] }));
+    assert_eq!(after["plugins.timeout"], 9, "prior applied option stays committed without rollback: {after}");
+    assert_eq!(after["plugins.veto.mode"], "yes", "refused option did not apply: {after}");
 
     // 1. `plugins.list` lists installed package, commit, parsed `mare-plugin.toml` manifest, and roots.
     let status = rpc.call("plugins.list", json!({}));

@@ -33,7 +33,6 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `news` | boolean | `true` | after mare or an enabled plugin is updated, show its NEWS.md once in the scrollback |
 | `paste_burst` | boolean |  | treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed |
 | `peer` | boolean or table |  | peer socket + registry: false disables; { name = "...", allow = { "agent.prompt", "events.subscribe", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user |
-| `perf` | table |  | cache sizes (entries) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 } |
 | `plugins` | table | `{ allow_insecure = false, concurrency = 8, sources = {  }, timeout = 120, url_format = "https://github.com/%s.git" }` | packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) } |
 | `policy_timeout_ms` | integer | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
@@ -66,15 +65,11 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `max_overflow_compactions` | integer | `3` | Consecutive context overflow, compact, retry rounds. |
 | `max_parallel` | integer | `10` | Concurrency-safe tool calls of one turn run in parallel, at most this many at once. |
 | `max_turns` | integer | `200` | Most model turns in one run. |
-| `request_retries` | integer | `3` | Attempts for a request interrupted by a crash, shared with network retries. |
-| `request_retry_base_ms` | integer | `2000` | First backoff of a request retry. |
-| `request_retry_max_ms` | integer | `60000` | Largest backoff of a request retry. |
 
 ### `agents`
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `preview_min_width` | integer | `84` | The preview pane shows from this terminal width (side by side). |
 | `refresh_ms` | integer | `1000` | The open list refreshes in place this often (only when it changed). |
 | `split.min` | integer | `80` | Narrowest the list may get, in cells. |
 | `split.ratio` | number | `0.5` | Share of the width the list takes. |
@@ -142,7 +137,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `stages` | list | `{ "prune", "offload", "remote", "local" }` | Compaction stages, in order. |
 | `summary_max_tokens` | number |  | Output cap of a summary request; default headroom. |
 | `summary_model` | string |  | Model ref for local summaries, e.g. a cheaper one. |
-| `threshold_percent` | number |  | Explicit trigger as a percent of the window. |
 | `threshold_ratio` | number | `0.8` | Share of the context window that triggers compaction. |
 | `threshold_tokens` | number |  | Explicit trigger as a token count. |
 
@@ -198,8 +192,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `max_wakeups` | number |  | Consecutive wake-ups of an idle agent without user input (nil = no limit). |
 | `notify_inline_bytes` | integer | `2048` | Completion notices include output up to this size. |
 | `read_max_bytes` | integer | `51200` | Most job_output returns per call. |
-| `view_refresh_ms` | integer | `500` | /jobs output view refresh while open. |
-| `view_tail_bytes` | integer | `65536` | /jobs output view: the last this many bytes. |
 | `wait_timeout_ms` | integer | `30000` | Default wait of job_output. |
 | `widget` | boolean | `true` | Running-jobs line above the input box. |
 
@@ -209,7 +201,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 |---|---|---|---|
 | `catalog_open_refresh_ms` | integer | `600000` | Opening /model refreshes the configured providers' lists older than this. |
 | `catalog_refresh_ms` | integer | `86400000` | Age after which a provider's cached model list is refreshed in the background. |
-| `crash_limit` | integer | `3` | A request that crashed mare this many times is not sent again. |
 | `models_dev` | boolean | `true` | Merge models.dev metadata (price, modalities, reasoning, limits) into listed models. |
 | `models_dev_url` | string | `"https://models.dev/api.json"` | Where the models.dev metadata is fetched from. |
 | `overloaded_retries` | integer | `3` | Retries of a 529 / overloaded response. |
@@ -389,7 +380,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `compress_cold_logs` | boolean | `true` | Compress inactive session logs to .jsonl.gz in the background without deleting data. |
 | `picker_looks` | map |  | Looks to add or replace, by name. |
 | `picker_segments` | map |  | Custom picker segments by name. |
-| `picker_split` | map |  | The list's share of a wide picker next to its preview. |
 | `picker_style` | string | `"comfortable"` | Default /resume look: a built-in one or a name from `picker_looks`. |
 | `resume_cwd` | ask\|current\|session | `"ask"` | Directory used when resuming a session recorded in another one. |
 | `transcript_poll_ms` | integer | `500` | Live refresh of an open sub-session transcript. |
@@ -398,8 +388,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `context_max_bytes` | integer | `51200` | Bytes of output the model sees (middle-truncated beyond this). |
-| `context_max_lines` | integer | `2000` | Lines of output the model sees (middle-truncated beyond this). |
 | `expanded_max_bytes` | integer | `65536` | Maximum inline bytes kept per expanded shell-mode block before spilling full output to disk. |
 | `preview_lines` | integer | `5` | Lines of the collapsed transcript preview; Ctrl+O expands retained output. |
 | `retained_blocks` | integer | `20` | Recent large shell-mode blocks kept inline-expandable in memory before spilling older blocks. |
@@ -409,7 +397,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `backend` | string | `"local"` | Name of the spill store backend. |
 | `cleanup_period_days` | integer | `30` | Days stored spills are kept. |
 | `root` | string |  | Directory of the local spill store. |
 
@@ -417,8 +404,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `exit_timeout_ms` | integer | `3000` | How long shutdown waits for `exit` hooks in total. |
-| `message_max` | integer | `120` | Message length cap. |
 | `throttle_ms` | integer | `200` | Default per-hook coalescing window. |
 | `timeout_ms` | integer | `2000` | Default per-hook command timeout (the process is killed after it). |
 | `title` | boolean | `true` | Set the terminal title (OSC 2) from the state. |
@@ -432,13 +417,11 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `command` | string or table |  | Command (string, run via the shell, or argv table) whose output joins the bar. |
 | `command_replaces` | boolean | `false` | Replace the built-in segments instead of adding the command's output to them. |
 | `command_timeout_ms` | integer | `1000` | Timeout of `command`. |
-| `cwd_min_terminal_width` | integer | `100` | The directory segment shows from this terminal width on. |
 | `cwd_width` | integer | `24` | Cells of the working directory (longer paths keep their last components). |
 | `gauge_width` | integer | `6` | Cells of the context usage bar. |
 | `git_timeout_ms` | integer | `10000` | Timeout of git queries. |
 | `hidden` | list | `{}` | Segments not shown. |
 | `layout` | string or table |  | The bar's layout: a built-in look, a name in `looks`, or a look table. |
-| `layout_margin` | integer | `2` | Cells kept free at the right edge when fitting a layout. |
 | `layout_opts` | map |  | Overrides single elements of the layout. |
 | `looks` | map |  | Adds or replaces named looks. |
 | `pr` | boolean | `true` | Show the current branch's pull request via `gh pr view` (when gh is installed). |
@@ -451,14 +434,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `extra_agent_dirs` | list | `{}` | Additional agent definition directories; project-relative paths require trust. |
 | `notify_inline_bytes` | integer | `4096` | Completion notices include a sub-agent's output up to this size. |
 
-### `tasks`
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `dock_max_items` | integer | `5` | Maximum visible task rows in the below-editor dock before scrolling. |
-| `dock_max_ratio` | number | `0.25` | Maximum share of screen height the task dock may occupy before scrolling. |
-| `dock_redraw_ms` | integer | `100` | Leading/trailing redraw coalescing interval in ms for task progress updates. |
-
 ### `theme-default`
 
 | Option | Type | Default | Description |
@@ -467,7 +442,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `colors` | map |  | Palette overrides by base (dark / light). |
 | `dirs` | list |  | Theme directories; default `<config dir>/themes`. |
 | `flavors` | map |  | Flavors by name. |
-| `ratios` | map |  | Background blend ratios. |
 
 ### `tools`
 
@@ -512,7 +486,6 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `preview_lines` | integer | `2` | Compact view (Ctrl+O toggles): lines of command / output shown per tool call. |
 | `tool_update_interval_ms` | integer | `100` | Refresh of live tool output. |
 | `widget_area_ratio` | number | `0.5` | Share of the terminal height the widget area may use, minus the input box and status bar. |
-| `widget_reserved_rows` | integer | `4` | Rows kept free of widgets. |
 
 ### `update-check`
 

@@ -45,15 +45,6 @@ return {
 			default = 20 * 1024 * 1024,
 			desc = "Maximum estimated inline image bytes before offloading older images.",
 		},
-		-- a request interrupted by a crash is retried on resume:
-		-- attempts shared with network retries, backoff from 2 s doubling to 60 s
-		request_retries = {
-			type = "integer",
-			default = 3,
-			desc = "Attempts for a request interrupted by a crash, shared with network retries.",
-		},
-		request_retry_base_ms = { type = "integer", default = 2000, desc = "First backoff of a request retry." },
-		request_retry_max_ms = { type = "integer", default = 60000, desc = "Largest backoff of a request retry." },
 	},
 	apply = function(ctx, cfg)
 		local A = {

@@ -62,6 +62,9 @@ return function(D)
 	end
 
 	--- live view of one job's output (non-consuming tail): the transcript view refreshes in
+	local VIEW_TAIL_BYTES = 64 * 1024
+	local VIEW_REFRESH_MS = 500
+
 	--- place while it stays open, with the status, elapsed time and kill reason on top
 	function view_job(j)
 		local title = "Job " .. j.job_id
@@ -72,7 +75,7 @@ return function(D)
 			if j.kill_reason then
 				lines[#lines + 1] = ui.Line({ ui.Span("stopped: " .. j.kill_reason):hl("MareWarning") })
 			end
-			local out = mare.text.sanitize(j.handle:tail(cfg.view_tail_bytes) or "")
+			local out = mare.text.sanitize(j.handle:tail(VIEW_TAIL_BYTES) or "")
 			lines[#lines + 1] = ui.Paragraph(ui.Line({ ui.Span(out ~= "" and out or "(no output)"):hl("MareMuted") }))
 			return ui.Lines(lines)
 		end
@@ -80,7 +83,7 @@ return function(D)
 		ctx:spawn(function()
 			local last
 			while true do
-				mare.task.sleep(cfg.view_refresh_ms)
+				mare.task.sleep(VIEW_REFRESH_MS)
 				if not (ui.transcript_title and ui.transcript_title() == title) then
 					return
 				end

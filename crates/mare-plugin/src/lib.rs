@@ -206,7 +206,6 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         "mare_lib.lua",
         "mare_lib/baseline_page.lua",
         "mare_lib/context_overflow.lua",
-        "mare_lib/crash_guard_reset.lua",
         "mare_lib/dsml_strip.lua",
         "mare_lib/native_of.lua",
         "mare_lib/repair_tool_order.lua",
@@ -886,7 +885,6 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     job::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
     fs::install(lua, &mare, env.cwd.clone())?;
     http::install(lua, &mare)?;
-    mare_binding::crashguard::install(lua, &mare)?;
     mare_binding::snapshot::install(lua, &mare)?;
     mare_binding::activity::install(lua, &mare)?;
     flags::install(lua, &mare, env.args.get("flags"))?;

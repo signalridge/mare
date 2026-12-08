@@ -746,28 +746,97 @@ async fn command_parser_accepts_question_dot_and_non_ascii_names_but_ignores_pat
     .await
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn startup_spill_cleanup_only_removes_bash_pid_logs() {
+async fn bash_full_output_persists_in_spill_store_and_sweeps_by_retention() {
     local(async {
         let env = TestEnv::new().await;
-        let spill_dir = env.home.path().join("state/spill");
-        std::fs::create_dir_all(&spill_dir).unwrap();
-        let stale_bash = spill_dir.join("bash-999999-s1-20260101-000000-abc123.log");
-        let other_prefix = spill_dir.join("other-999999-s1-20260101-000000-abc123.log");
-        let wrong_ext = spill_dir.join("bash-999999-s1-20260101-000000-abc123.txt");
-        std::fs::write(&stale_bash, "stale bash spill").unwrap();
-        std::fs::write(&other_prefix, "other caller file").unwrap();
-        std::fs::write(&wrong_ext, "non-log file").unwrap();
+        let h = env.host().builtins(&["secrets", "spill"]).no_session().build().await;
+        expose(&h);
+        let reference: String = eval(
+            &h,
+            r#"
+            _G.KEEP_SPILL_STORE = assert(mare.projection.register("RAW_SECRET_VALUE_SPILL_STORE_XYZ"))
+            return _G.KEEP_SPILL_STORE.reference
+            "#,
+        )
+        .await;
 
-        let h = host(&env).await;
-        wait_until(WAIT_SECS, "stale bash spill log removed", || {
-            let p = stale_bash.clone();
+        let r = call(
+            &h,
+            "bash",
+            json!({
+                "command": "for i in $(seq 1 6000); do printf 'line %d %s%s\\n' \"$i\" 'RAW_SECRET_VALUE_' 'SPILL_STORE_XYZ'; done"
+            }),
+        )
+        .await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        assert!(
+            !t.contains("RAW_SECRET_VALUE_SPILL_STORE_XYZ"),
+            "model output must redact registered secret:\n{t}"
+        );
+        let path_str = t
+            .split("full output")
+            .nth(1)
+            .and_then(|s| s.split(": ").nth(1))
+            .and_then(|s| s.split(']').next())
+            .map(str::trim)
+            .expect("expected full output path")
+            .to_owned();
+        let stored_path = std::path::PathBuf::from(&path_str);
+        assert!(
+            stored_path.starts_with(env.home.path().join("state/spill-results")),
+            "expected completed bash spill in spill-results store, got {}",
+            stored_path.display()
+        );
+        let body = std::fs::read_to_string(&stored_path).unwrap();
+        assert!(!body.contains("RAW_SECRET_VALUE_SPILL_STORE_XYZ"), "stored spill leaked raw secret");
+        assert!(body.contains(&reference), "stored spill missing projected ref {reference}: {body}");
+
+        h.shutdown().await;
+        // Completed spills stay in the spill store across clean shutdown rather than deleting on quit.
+        assert!(stored_path.exists(), "stored bash spill must survive clean shutdown");
+
+        // Aged spills in the spill store are cleaned up according to `plugins.spill.cleanup_period_days`.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stored_path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+
+        let h2 = env
+            .host()
+            .builtins(&["spill"])
+            .no_session()
+            .config(json!({ "plugins": { "spill": { "cleanup_period_days": 1 } } }))
+            .build()
+            .await;
+        expose(&h2);
+        let r2 = call(
+            &h2,
+            "bash",
+            json!({ "command": "for i in $(seq 1 3000); do echo \"fresh-line-$i\"; done" }),
+        )
+        .await;
+        let fresh_path = std::path::PathBuf::from(
+            text(&r2)
+                .split("full output")
+                .nth(1)
+                .and_then(|s| s.split(": ").nth(1))
+                .and_then(|s| s.split(']').next())
+                .map(str::trim)
+                .expect("expected fresh full output path"),
+        );
+        wait_until(WAIT_SECS, "spill store retention cleanup removes expired bash spill", || {
+            let p = stored_path.clone();
             async move { !p.exists() }
         })
         .await;
-        assert!(other_prefix.exists(), "startup cleanup must not delete non-bash prefix files");
-        assert!(wrong_ext.exists(), "startup cleanup must not delete non-.log files");
-        h.shutdown().await;
+        assert!(fresh_path.exists(), "fresh stored spill must be retained");
+        h2.shutdown().await;
     })
     .await
 }
@@ -832,34 +901,6 @@ async fn bash_strips_ansi_sequences_end_to_end() {
         let t = text(&r);
         assert!(t.contains("red plain"), "{t:?}");
         assert!(!t.contains('\x1b'), "ANSI escapes must be stripped before reaching the model: {t:?}");
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn bash_startup_cleans_dead_pid_spill_files_and_keeps_live_ones() {
-    local(async {
-        let env = TestEnv::new().await;
-        let spill_dir = env.home.path().join("state/spill");
-        std::fs::create_dir_all(&spill_dir).unwrap();
-        // Spawn and reap a short child to guarantee a dead PID that cannot be alive.
-        let mut dead_child = std::process::Command::new("true").spawn().unwrap();
-        let dead_pid = dead_child.id();
-        let _ = dead_child.wait();
-        let dead_file = spill_dir.join(format!("bash-{dead_pid}-s1-20260101-000000-dead01.log"));
-        let live_file = spill_dir.join(format!("bash-{}-20260101-000000-live01.log", std::process::id()));
-        std::fs::write(&dead_file, "stale output\n").unwrap();
-        std::fs::write(&live_file, "live output\n").unwrap();
-
-        let h = host(&env).await;
-        wait_until(WAIT_SECS, "startup spill cleanup to remove dead PID file", || {
-            let dead = dead_file.clone();
-            async move { !dead.exists() }
-        })
-        .await;
-        assert!(live_file.exists(), "live PID spill file must not be removed");
         h.shutdown().await;
     })
     .await
@@ -1660,71 +1701,33 @@ async fn bash_truncation_line_count_excludes_mare_notes() {
     .await
 }
 
-/// Regression for #787 (security): bash spill files containing registered secrets must not
-/// remain on disk with raw secret values after clean shutdown (`/quit`).
-#[cfg(unix)]
-#[tokio::test]
-async fn bash_spill_cleans_up_own_secret_files_on_shutdown() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env.host().builtins(&["secrets"]).no_session().build().await;
-        expose(&h);
-        eval::<()>(
-            &h,
-            r#"
-            _G.KEEP_SPILL_787 = assert(mare.projection.register("RAW_SECRET_VALUE_SPILL_787_XYZ", "<<SECRET:SPILL_787>>"))
-            "#,
-        )
-        .await;
-
-        let r = call(
-            &h,
-            "bash",
-            json!({
-                "command": "for i in $(seq 1 6000); do printf 'line %d %s%s\\n' \"$i\" 'RAW_SECRET_VALUE_' 'SPILL_787_XYZ'; done"
-            }),
-        )
-        .await;
-        assert!(r["is_error"] != true, "{r}");
-        let t = text(&r);
-        assert!(
-            !t.contains("RAW_SECRET_VALUE_SPILL_787_XYZ"),
-            "model output must redact registered secret:\n{t}"
-        );
-        assert!(t.contains("full output"), "expected flood to spill to disk: {t}");
-
-        h.shutdown().await;
-
-        let spill_dir = env.home.path().join("state/spill");
-        if spill_dir.exists() {
-            for entry in std::fs::read_dir(&spill_dir).unwrap() {
-                let p = entry.unwrap().path();
-                if p.extension().and_then(|e| e.to_str()) == Some("log") {
-                    let body = std::fs::read_to_string(&p).unwrap_or_default();
-                    assert!(
-                        !body.contains("RAW_SECRET_VALUE_SPILL_787_XYZ"),
-                        "raw secret survived shutdown in spill file {}: {} bytes",
-                        p.display(),
-                        body.len()
-                    );
-                }
-            }
-        }
-    })
-    .await
-}
-
 #[cfg(unix)]
 fn read_live_bash_spills(spill_dir: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
     let mut out = Vec::new();
-    if !spill_dir.exists() {
-        return out;
+    if spill_dir.exists() {
+        for entry in std::fs::read_dir(spill_dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("bash-") && n.ends_with(".log")) {
+                let body = std::fs::read_to_string(&p).unwrap_or_default();
+                out.push((p, body));
+            }
+        }
     }
-    for entry in std::fs::read_dir(spill_dir).unwrap() {
-        let p = entry.unwrap().path();
-        if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("bash-") && n.ends_with(".log")) {
-            let body = std::fs::read_to_string(&p).unwrap_or_default();
-            out.push((p, body));
+    if let Some(results_dir) = spill_dir.parent().map(|s| s.join("spill-results"))
+        && results_dir.exists()
+    {
+        for owner_entry in std::fs::read_dir(results_dir).unwrap() {
+            let owner_path = owner_entry.unwrap().path();
+            if !owner_path.is_dir() {
+                continue;
+            }
+            for entry in std::fs::read_dir(owner_path).unwrap() {
+                let p = entry.unwrap().path();
+                if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-bash.txt")) {
+                    let body = std::fs::read_to_string(&p).unwrap_or_default();
+                    out.push((p, body));
+                }
+            }
         }
     }
     out

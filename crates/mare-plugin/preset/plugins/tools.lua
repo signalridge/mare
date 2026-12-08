@@ -163,7 +163,7 @@ return {
 			initial_shell_cwd = nil,
 		}
 		-- services this plugin reads when they are up: D.svc.<name> or nil
-		D.svc = lib.followers(ctx, { "llm", "session", "permissions", "approvals", "agent", "jobs" })
+		D.svc = lib.followers(ctx, { "llm", "session", "permissions", "approvals", "agent", "jobs", "spill" })
 		D.registry = require("tools.registry")(D)
 		local tools = D.registry.tools
 
@@ -264,39 +264,6 @@ return {
 				return ensure_bash_output()[k]
 			end,
 		})
-		-- Remove dead-PID bash spill files in the background without eagerly loading `tools.bash_output`.
-		ctx:spawn(function()
-			local own_start = mare.proc.start_time and mare.proc.start_time()
-			local dir = mare.paths.state .. "/spill"
-			local ok, entries = pcall(mare.fs.list, dir)
-			if not ok or type(entries) ~= "table" then
-				return
-			end
-			for _, e in ipairs(entries) do
-				local name = type(e) == "table" and e.name or e
-				if type(name) == "string" and name:sub(-4) == ".log" then
-					local pid_s, start_s = string.match(name, "^bash%-(%d+)%-s(%d+)%-")
-					local pid = tonumber(pid_s) or tonumber(string.match(name, "^bash%-(%d+)%-"))
-					local start = tonumber(start_s)
-					local is_self = pid == mare.pid and (not start or not own_start or start == own_start)
-					if pid and not is_self and not mare.proc.alive(pid, start) then
-						pcall(mare.fs.remove, dir .. "/" .. name)
-					end
-				end
-			end
-		end)
-		-- Remove this process's retained bash spill files on clean shutdown (`/quit`).
-		ctx:on("app/shutdown", function()
-			local own = type(mare.g) == "table" and mare.g["tools.bash.own_spills"] or nil
-			if type(mare.g) == "table" then
-				mare.g["tools.bash.own_spills"] = nil
-			end
-			if type(own) == "table" and mare.proc and mare.proc.spill_remove then
-				for path in pairs(own) do
-					pcall(mare.proc.spill_remove, "bash", path)
-				end
-			end
-		end)
 		local ensure_bash_run, bash_run_proxy = lib.lazy_group(tools, { "cwd" }, function()
 			return require("tools.bash_run")(D)
 		end, {

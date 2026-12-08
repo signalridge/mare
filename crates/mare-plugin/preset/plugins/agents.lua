@@ -18,11 +18,6 @@ return {
 			default = 1000,
 			desc = "The open list refreshes in place this often (only when it changed).",
 		},
-		preview_min_width = {
-			type = "integer",
-			default = 84,
-			desc = "The preview pane shows from this terminal width (side by side).",
-		},
 		split = {
 			type = "object",
 			desc = "The list's share of the wide screen (mare.ui.select).",

@@ -2,22 +2,14 @@
 -- sees it on the next turn); `!!cmd` runs it without adding anything to the context.
 -- Uses the same shell, prelude and MARE_* environment as the bash tool.
 
+local CONTEXT_MAX_LINES = 2000
+local CONTEXT_MAX_BYTES = 50 * 1024
+
 return {
 	name = "shell-mode",
 	inject = { "tools", "task" },
 	config_schema = {
 		timeout_ms = { type = "integer", default = 600000, desc = "Timeout of a `!cmd` command." },
-		-- what the model sees of the output (middle-truncated beyond this)
-		context_max_lines = {
-			type = "integer",
-			default = 2000,
-			desc = "Lines of output the model sees (middle-truncated beyond this).",
-		},
-		context_max_bytes = {
-			type = "integer",
-			default = 50 * 1024,
-			desc = "Bytes of output the model sees (middle-truncated beyond this).",
-		},
 		-- collapsed transcript preview; recent expanded output stays inline
 		preview_lines = {
 			type = "integer",
@@ -131,7 +123,7 @@ return {
 				end
 				local body = mare.text.truncate(
 					out,
-					{ max_lines = cfg.context_max_lines, max_bytes = cfg.context_max_bytes, keep = "middle" }
+					{ max_lines = CONTEXT_MAX_LINES, max_bytes = CONTEXT_MAX_BYTES, keep = "middle" }
 				)
 				local xml = ('<bash command="%s" exit_code="%d">\n%s\n</bash>'):format(
 					(string.gsub(cmd, '"', "&quot;")),

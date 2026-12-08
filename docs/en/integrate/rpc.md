@@ -128,7 +128,7 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 | Options | `options.get` `{session_id, keys?, describe?}`, `options.set` `{session_id, values}`, `config.describe` `{keys?}` |
 | Extension | `events.list`, `events.subscribe` `{session_id?, scope?, session_epoch?, last_seq?, include?, exclude?}`, `baseline.read`, `tools.register` `{name, description, parameters, callbacks: ["execute"], side_effect?, scope?, session_id?, ...}`, `hooks.subscribe` `{event, session_id?, scope?, callbacks: ["handle"], ...}` |
 | Services | `services.list`, `services.register`, `registrations.release` `{registration_id}`; every remote contract method directly as `service.method` (`theme.*`, `llm.*`, `permissions.*`, `usage.get`, `web.*`, `ui.*`; see `mare rpc schema`) |
-| Output recovery | `spill.list_backends`, `spill.save`, `spill.read`, `spill.delete` |
+| Output recovery | `spill.save`, `spill.read`, `spill.delete` |
 | Lifecycle | `initialize`, `shutdown` |
 | Peer | `peer.info`, `peer.message` (see [Peer sockets](#peer-sockets)) |
 
@@ -172,7 +172,7 @@ Each `tools.register` call registers one tool owned by the connection and return
 
 With `capabilities.callbacks: true`, a host may register a service through `services.register {name, methods, scope?, session_id?}` and receive `{registration_id, name}` (release via `registrations.release`). Service names use lowercase letters, digits, `_` and `-` and cannot collide with protocol roots. For a service that already has a contract (and whose methods can all cross the wire), omit `parameters`, `result`, `order`, `expose`, `access`, and `scope` (or repeat them verbatim). For a new service, declare `parameters`, `result`, optional `order`, `doc`, `optional`, `expose` (`"both"` default, or `"lua"`), `access` (`"primary"` default, `"peer"`, or `"peer_default"`), and `scope` (`"host"` default, `"workspace"`, or `"session"`). `services.list` returns visible remote contract methods; invoke them directly as `service.method`.
 
-Recoverable tool output is stored per session through `spill.list_backends {}`, `spill.save {session_id, content|data_base64, backend?}` (returns `{spill_id, size}`; base64 bytes are capped at 8 MiB decoded), `spill.read {session_id, spill_id, encoding?, offset?, limit?}` (`encoding: "text"|"base64"`, returns `{content|data_base64, next_offset?, size?}`), and `spill.delete {session_id, spill_id}`. Spill IDs are bound to their owning session and never accept or expose host filesystem paths.
+Recoverable tool output is stored per session through `spill.save {session_id, content|data_base64}` (returns `{spill_id, size}`; base64 bytes are capped at 8 MiB decoded), `spill.read {session_id, spill_id, encoding?, offset?, limit?}` (`encoding: "text"|"base64"`, returns `{content|data_base64, next_offset?, size?}`), and `spill.delete {session_id, spill_id}`. Spill IDs are bound to their owning session and never accept or expose host filesystem paths.
 
 ## Callbacks from mare
 

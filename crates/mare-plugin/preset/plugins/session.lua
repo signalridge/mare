@@ -54,8 +54,7 @@ return {
 		-- { { "title", "mark" }, { "time", "dir", sep = " · " } } }` — from title, time, time_col,
 		-- mark, id, dir, branch, messages, labels, input, or your own: `picker_segments = { name =
 		-- function(row, info) return text, highlight end }` (row: the session index row; info:
-		-- {current, open = peer name?, crashed, short = short id}). `picker_split`: the list's
-		-- share of a wide picker next to its preview, `{ ratio = 0.5, min = 76 }` by default.
+		-- {current, open = peer name?, crashed, short = short id}).
 		picker_style = {
 			type = "string",
 			default = "comfortable",
@@ -63,7 +62,6 @@ return {
 		},
 		picker_looks = { type = "map", desc = "Looks to add or replace, by name." },
 		picker_segments = { type = "map", desc = "Custom picker segments by name." },
-		picker_split = { type = "map", desc = "The list's share of a wide picker next to its preview." },
 		compress_cold_logs = {
 			type = "boolean",
 			default = true,

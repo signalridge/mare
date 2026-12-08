@@ -197,7 +197,7 @@ pub const PROTOCOL_METHOD_ERRORS: &[(&str, &str)] = &[
     ("baseline.item_too_large", "a single baseline item exceeds the page byte budget"),
     (
         "options.reload_failed",
-        "the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true | string[], plugins: string[], rolled_back?: string[], unconfirmed?: string[] } (committed is true for pure-plugin batches or the sorted committed key list for mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive option values are never included)",
+        "the option batch committed configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true, plugins: string[] } (plugins lists failed-reload plugins; sensitive option values are never included)",
     ),
 ];
 

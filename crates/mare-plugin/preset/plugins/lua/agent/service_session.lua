@@ -1,9 +1,9 @@
 -- agent.service_session: session revision, adoption, resume, queue, and state methods on the `agent` service.
+local AUTO_RESUME_MAX_AGE_MS = 10 * 60 * 1000
+local AUTO_RESUME_DELAY_MS = 1000
+
 return function(S)
-	local ctx, cfg, A, persist, D, agent = S.ctx, S.cfg, S.A, S.persist, S.D, S.agent
-	local load_notify_reset = require("mare_lib").lazy(function()
-		return require("mare_lib.crash_guard_reset")
-	end)
+	local ctx, A, persist, D, agent = S.ctx, S.A, S.persist, S.D, S.agent
 
 	-- The token belongs to this provider instance. Snapshot the raw table graph because
 	-- messages() exposes mutable tables, including nested message content.
@@ -121,13 +121,10 @@ return function(S)
 			S.on_session_change()
 		end
 	end
-	--- restore a request that never got a reply (session resume after a crash
-	--- four): record `aborted`, count the attempt and persist it first, then retry with backoff
-	--- (TUI: automatically once idle; other frontends: on continue). Past `request_retries` it
-	--- stays "request interrupted" for the user. Half-written tool calls / thinking were never
-	--- stored, so nothing of it runs or is resent. opts.clean: the session was closed cleanly
-	--- after the marker (shutdown mid-request) — not a crash, so the attempt isn't counted
-	--- .
+	--- restore a request that never got a reply (session resume after an interruption):
+	--- record `request-aborted`, then auto-resume at most once in TUI when the interruption
+	--- is at most 10 minutes old. Otherwise notify "request interrupted" and leave it to
+	--- `/continue` or a new prompt.
 	function agent.set_pending_request(self, caller, rec, opts)
 		if type(rec) ~= "table" or type(rec.request_id) ~= "string" then
 			A.resume_request = nil
@@ -136,14 +133,6 @@ return function(S)
 		local prev = math.floor(tonumber(rec.attempt) or 0)
 		local clean = type(opts) == "table" and opts.clean == true
 		local attempt = clean and prev or prev + 1
-		if clean then
-			-- the session closed cleanly: a crash-guard mark still left for this request is no
-			-- crash (the next begin must not count one); earlier real crashes keep their count
-			local ok, reset_path = pcall(mare.crash.release, "req:" .. rec.request_id)
-			if ok and reset_path then
-				load_notify_reset()(reset_path)
-			end
-		end
 		local ok, err = persist({
 			kind = "request-aborted",
 			durable = true,
@@ -152,17 +141,17 @@ return function(S)
 		if not ok then
 			return nil, err
 		end
-		if attempt > cfg.request_retries then
-			A.resume_request = nil
-			local crash_ok, reset_path = pcall(mare.crash.finish, "req:" .. rec.request_id)
-			if crash_ok and reset_path then
-				load_notify_reset()(reset_path)
-			end
+		local lib = require("mare_lib")
+		local now_ms = lib.to_epoch_ms(mare.task.now())
+		local age_ok = type(rec.created_at_ms) == "number"
+			and (now_ms - rec.created_at_ms) >= 0
+			and (now_ms - rec.created_at_ms) <= AUTO_RESUME_MAX_AGE_MS
+		local can_auto_resume = rec.already_resumed ~= true and age_ok
+		A.resume_request = { request_id = rec.request_id, attempt = attempt }
+		if not can_auto_resume then
 			ctx.bus:emit("host/notice", {
 				level = "warning",
-				text = ("the last request was interrupted %d times; not retried automatically — /continue or a new prompt"):format(
-					prev
-				),
+				text = "request interrupted — /continue or a new prompt",
 			})
 			return
 		end
@@ -171,16 +160,14 @@ return function(S)
 		if not ok then
 			return nil, err
 		end
-		A.resume_request = { request_id = rec.request_id, attempt = attempt }
 		ctx.bus:emit("agent/request-resumed", { request_id = rec.request_id, attempt = attempt, clean = clean or nil })
 		if mare.mode == "tui" then
-			local delay = math.min(cfg.request_retry_base_ms * 2 ^ (attempt - 1), cfg.request_retry_max_ms)
 			local expected_seq = A.session_seq
 			local expected_sid = A.session_id
 			local expected_req = rec.request_id
 			local expected_attempt = attempt
 			ctx:spawn(function()
-				mare.task.sleep(delay)
+				mare.task.sleep(AUTO_RESUME_DELAY_MS)
 				if
 					A.session_seq == expected_seq
 					and A.session_id == expected_sid

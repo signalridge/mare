@@ -470,11 +470,12 @@ async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
     local(async {
         for method in ["record_request_aborted", "record_request"] {
             let env = TestEnv::new().await;
+            let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
             let path = env.write_session(
                 "recover-write-failure.jsonl",
                 &[
                     msg("m1", None, "user", "TARGET"),
-                    json!({"type":"custom", "kind":"agent/request", "data":{"request_id":"r1", "attempt":0}}),
+                    json!({"type":"custom", "kind":"agent/request", "created_at_ms": now_ms, "data":{"request_id":"r1", "attempt":0}}),
                 ],
             );
             let h = env.host().build().await;

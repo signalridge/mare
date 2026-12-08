@@ -2,7 +2,7 @@
 //!
 //! Every runtime write (`mare.plugin`, `mare.config_clear`, RPC `options.set`) is a job submitted
 //! to one host-owned queue and answered on a one-shot channel. A worker task runs the jobs one at a
-//! time (`mare._config_run`, Lua: stage → owner apply → publish → settle | abort); a notifier task
+//! time (`mare._config_run`, Lua: stage & validate → owner apply → publish); a notifier task
 //! announces `option/changed` — the only place it is emitted — and then answers. Nothing is held
 //! by the caller, so a caller that is cancelled only drops its reply channel. The core never
 //! branches on a plugin's name.
@@ -27,41 +27,11 @@ struct Job {
     options_txn: Option<(u64, u64)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReloadItem {
-    name: String,
-    pub(crate) committed_rev: u64,
-    pub(crate) attempt: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AttemptStatus {
-    Pending,
-    Running,
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PendingPluginReload {
-    committed_rev: u64,
-    latest_attempt: u64,
-    status: AttemptStatus,
-}
-
-enum ExecutionPlan {
-    Run,
-    Wait(Rc<tokio::sync::Notify>),
-    Succeeded,
-    Failed(String),
-}
-
 #[derive(Default)]
 pub(crate) struct PendingReloads {
-    next_rev: u64,
-    next_attempt: u64,
-    plugins: BTreeMap<String, PendingPluginReload>,
+    plugins: BTreeSet<String>,
+    busy_superseded: BTreeSet<String>,
     locks: BTreeMap<String, Rc<tokio::sync::Mutex<()>>>,
-    waiters: BTreeMap<String, Rc<tokio::sync::Notify>>,
 }
 
 impl PendingReloads {
@@ -70,166 +40,50 @@ impl PendingReloads {
         self.locks.entry(plugin.to_string()).or_insert_with(|| Rc::new(tokio::sync::Mutex::new(()))).clone()
     }
 
-    fn waiter(&mut self, plugin: &str) -> Rc<tokio::sync::Notify> {
-        self.waiters.entry(plugin.to_string()).or_insert_with(|| Rc::new(tokio::sync::Notify::new())).clone()
+    /// Snapshot plugins with an unresolved failed/pending option reload for `/reload`.
+    pub(crate) fn snapshot_pending(&self) -> BTreeSet<String> {
+        self.plugins.clone()
     }
 
-    fn notify(&self, plugin: &str) {
-        if let Some(waiter) = self.waiters.get(plugin) {
-            waiter.notify_waiters();
-        }
-    }
-
-    /// Snapshot current `{ plugin -> committed_rev }` entries for external reload coordination.
-    pub(crate) fn snapshot_revs(&self) -> BTreeMap<String, u64> {
-        self.plugins.iter().map(|(k, v)| (k.clone(), v.committed_rev)).collect()
-    }
-
-    /// Record committed non-live plugin changes (`reload`, advancing `committed_rev`), live-drift
-    /// reconciliation for non-live owners (`reconcile`, preserving existing `committed_rev`), and
-    /// retries for any touched plugin with an unresolved pending reload.
-    pub(crate) fn record_commit(
-        &mut self,
-        reload: &[String],
-        reconcile: &[String],
-        touched: &[String],
-    ) -> Vec<ReloadItem> {
+    /// Record committed non-live plugin changes (`reload`), live-drift reconciliation (`reconcile`),
+    /// and retries for any touched plugin with an unresolved pending reload.
+    pub(crate) fn record_commit(&mut self, reload: &[String], reconcile: &[String], touched: &[String]) -> Vec<String> {
         let mut items = Vec::new();
         let mut scheduled = BTreeSet::new();
-        for name in reload {
-            if !scheduled.insert(name.clone()) {
-                continue;
-            }
-            self.next_rev += 1;
-            let committed_rev = self.next_rev;
-            self.next_attempt += 1;
-            let attempt = self.next_attempt;
-            self.plugins.insert(
-                name.clone(),
-                PendingPluginReload { committed_rev, latest_attempt: attempt, status: AttemptStatus::Pending },
-            );
-            items.push(ReloadItem { name: name.clone(), committed_rev, attempt });
-        }
-        for name in reconcile {
-            if !scheduled.insert(name.clone()) {
-                continue;
-            }
-            self.next_attempt += 1;
-            let attempt = self.next_attempt;
-            if let Some(entry) = self.plugins.get_mut(name) {
-                entry.latest_attempt = attempt;
-                entry.status = AttemptStatus::Pending;
-                items.push(ReloadItem { name: name.clone(), committed_rev: entry.committed_rev, attempt });
-            } else {
-                self.next_rev += 1;
-                let committed_rev = self.next_rev;
-                self.plugins.insert(
-                    name.clone(),
-                    PendingPluginReload { committed_rev, latest_attempt: attempt, status: AttemptStatus::Pending },
-                );
-                items.push(ReloadItem { name: name.clone(), committed_rev, attempt });
+        for name in reload.iter().chain(reconcile.iter()) {
+            self.plugins.insert(name.clone());
+            if scheduled.insert(name.clone()) {
+                items.push(name.clone());
             }
         }
         for name in touched {
-            if scheduled.contains(name) {
-                continue;
-            }
-            if let Some(entry) = self.plugins.get_mut(name) {
-                scheduled.insert(name.clone());
-                self.next_attempt += 1;
-                let attempt = self.next_attempt;
-                entry.latest_attempt = attempt;
-                entry.status = AttemptStatus::Pending;
-                items.push(ReloadItem { name: name.clone(), committed_rev: entry.committed_rev, attempt });
+            if self.plugins.contains(name) && scheduled.insert(name.clone()) {
+                items.push(name.clone());
             }
         }
         items
     }
 
-    /// Decide whether `(committed_rev, attempt)` should execute reload now, wait on a pending/running
-    /// successor, or answer immediately with the successor's settled outcome.
-    fn plan_execution(&mut self, plugin: &str, committed_rev: u64, attempt: u64) -> ExecutionPlan {
-        let Some((entry_rev, entry_attempt, status)) =
-            self.plugins.get(plugin).map(|e| (e.committed_rev, e.latest_attempt, e.status.clone()))
-        else {
-            return ExecutionPlan::Succeeded;
-        };
-        if entry_rev == committed_rev && attempt >= entry_attempt {
-            return ExecutionPlan::Run;
-        }
-        match status {
-            AttemptStatus::Failed(err) => ExecutionPlan::Failed(err),
-            AttemptStatus::Pending | AttemptStatus::Running => ExecutionPlan::Wait(self.waiter(plugin)),
-        }
-    }
-
-    fn mark_running(&mut self, plugin: &str, committed_rev: u64, attempt: u64) {
-        if let Some(entry) = self.plugins.get_mut(plugin)
-            && entry.committed_rev == committed_rev
-            && attempt >= entry.latest_attempt
-        {
-            entry.status = AttemptStatus::Running;
-        }
-    }
-
-    /// Clear a pending reload only if no newer committed revision has superseded `committed_rev`.
-    pub(crate) fn mark_succeeded(&mut self, plugin: &str, committed_rev: u64) {
-        if self.plugins.get(plugin).is_some_and(|entry| entry.committed_rev == committed_rev) {
+    /// Clear a plugin's pending reload once it has applied/settled cleanly, unless a newer commit
+    /// hit a busy reload lock while this reload was in progress.
+    pub(crate) fn mark_succeeded(&mut self, plugin: &str) {
+        if !self.busy_superseded.remove(plugin) {
             self.plugins.remove(plugin);
-            self.notify(plugin);
         }
     }
 
-    /// Record a reload failure only if it belongs to the latest revision and attempt for `plugin`.
-    pub(crate) fn mark_failed(&mut self, plugin: &str, committed_rev: u64, attempt: u64, err: &str) {
-        if let Some(entry) = self.plugins.get_mut(plugin)
-            && entry.committed_rev == committed_rev
-            && attempt >= entry.latest_attempt
-        {
-            entry.status = AttemptStatus::Failed(err.to_owned());
-            self.notify(plugin);
-        }
+    /// Record an unresolved reload failure for `plugin`.
+    pub(crate) fn mark_failed(&mut self, plugin: &str) {
+        self.plugins.insert(plugin.to_owned());
     }
 
-    /// If a notifier batch is dropped or panics while still owning `(committed_rev, attempt)`,
-    /// settle any uncompleted `Pending`/`Running` attempt to `Failed` and wake waiting stale tasks.
-    fn mark_incomplete_failed(&mut self, plugin: &str, committed_rev: u64, attempt: u64, err: &str) {
-        if let Some(entry) = self.plugins.get_mut(plugin)
-            && entry.committed_rev == committed_rev
-            && entry.latest_attempt == attempt
-            && matches!(entry.status, AttemptStatus::Pending | AttemptStatus::Running)
-        {
-            entry.status = AttemptStatus::Failed(err.to_owned());
-            self.notify(plugin);
-        }
+    fn begin_reload(&mut self, plugin: &str) {
+        self.busy_superseded.remove(plugin);
     }
-}
 
-/// Ownership guard created immediately at `record_commit()` so dropping/panicking at any point
-/// (queue drop, `option/changed` yield, mid-batch panic, or reload cancellation) settles every
-/// remaining `Pending`/`Running` attempt in the batch and wakes waiting tasks.
-struct PendingBatchGuard {
-    pending: Rc<RefCell<PendingReloads>>,
-    items: Vec<ReloadItem>,
-}
-
-impl PendingBatchGuard {
-    fn new(pending: Rc<RefCell<PendingReloads>>, items: Vec<ReloadItem>) -> Self {
-        Self { pending, items }
-    }
-}
-
-impl Drop for PendingBatchGuard {
-    fn drop(&mut self) {
-        let mut pending = self.pending.borrow_mut();
-        for item in &self.items {
-            pending.mark_incomplete_failed(
-                &item.name,
-                item.committed_rev,
-                item.attempt,
-                "plugin reload aborted before completion",
-            );
-        }
+    fn mark_busy(&mut self, plugin: &str) {
+        self.plugins.insert(plugin.to_owned());
+        self.busy_superseded.insert(plugin.to_owned());
     }
 }
 
@@ -708,9 +562,8 @@ pub(crate) fn sanitize_config_error(
 /// Announcements of one finished write (or of a direct core option write), then its answer.
 struct Notice {
     notices: Vec<Table>,
-    reload: Vec<ReloadItem>,
+    reload: Vec<String>,
     pre_sensitive: Option<SensitiveSnapshot>,
-    guard: Option<PendingBatchGuard>,
     reply: Option<(Reply, Vec<Value>)>,
     options_txn: Option<(u64, u64)>,
 }
@@ -733,7 +586,6 @@ impl Notifier {
             notices: vec![notice],
             reload: vec![],
             pre_sensitive: None,
-            guard: None,
             reply: None,
             options_txn: None,
         });
@@ -760,7 +612,6 @@ fn start_notifier(host: Weak<Host>, pending: Rc<RefCell<PendingReloads>>) -> Not
 /// Emit `option/changed`, reload affected plugins, and answer the writer (truthfully returning any
 /// structured reload error without rolling back the committed plugin config).
 async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<PendingReloads>>, n: Notice) {
-    let _batch_guard = n.guard;
     let pre_sensitive = n.pre_sensitive;
     let has_reply = n.reply.is_some();
     let notices = n.notices;
@@ -771,112 +622,90 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
         }
         let mut failed_plugins: Vec<String> = Vec::new();
         let mut failed_messages: Vec<String> = Vec::new();
-        for item in &reload {
-            let name = &item.name;
-            loop {
-                let plan = pending.borrow_mut().plan_execution(name, item.committed_rev, item.attempt);
-                match plan {
-                    ExecutionPlan::Succeeded => break,
-                    ExecutionPlan::Failed(prev_err) => {
-                        failed_plugins.push(name.clone());
-                        let msg = if prev_err.starts_with(&format!("plugin {name} reload failed")) {
-                            prev_err
+        for name in &reload {
+            let lock = pending.borrow_mut().plugin_lock(name);
+            let Ok(_guard) = lock.try_lock() else {
+                let busy_err = "reload already in progress; retry afterwards";
+                pending.borrow_mut().mark_busy(name);
+                failed_plugins.push(name.clone());
+                failed_messages.push(format!("plugin {name} reload failed: {busy_err}"));
+                continue;
+            };
+            pending.borrow_mut().begin_reload(name);
+            let definitions = k.def_names();
+            let cfg = k.config();
+            let enabled = cfg
+                .get(mare_shared::PLUGINS_KEY)
+                .and_then(|p| p.get(name))
+                .and_then(|p| p.get("enabled"))
+                .and_then(|v| v.as_bool())
+                != Some(false);
+            if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
+                // Snapshot sensitive config BEFORE reload_report().await so concurrent writes
+                // during async suspension cannot strip secrets that were active at reload time.
+                let pre_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
+                let err = match k.reload_report(Some(name)).await {
+                    Ok(report) => {
+                        if !report.failures.is_empty() {
+                            Some(report.failures.join("; "))
+                        } else if report.failed_plugins.iter().any(|p| p == name)
+                            || report.restored.iter().any(|r| r == name)
+                            || report.kept.iter().any(|k| k == name)
+                        {
+                            Some(format!("plugin {name} did not reload"))
                         } else {
-                            format!("plugin {name} reload failed: {prev_err}")
-                        };
-                        failed_messages.push(msg);
-                        break;
-                    }
-                    ExecutionPlan::Wait(waiter) => {
-                        waiter.notified().await;
-                    }
-                    ExecutionPlan::Run => {
-                        let lock = pending.borrow_mut().plugin_lock(name);
-                        let Ok(_guard) = lock.try_lock() else {
-                            let busy_err = "reload already in progress; retry afterwards";
-                            pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, busy_err);
-                            failed_plugins.push(name.clone());
-                            failed_messages.push(format!("plugin {name} reload failed: {busy_err}"));
-                            break;
-                        };
-                        pending.borrow_mut().mark_running(name, item.committed_rev, item.attempt);
-                        let definitions = k.def_names();
-                        let cfg = k.config();
-                        let enabled = cfg
-                            .get(mare_shared::PLUGINS_KEY)
-                            .and_then(|p| p.get(name))
-                            .and_then(|p| p.get("enabled"))
-                            .and_then(|v| v.as_bool())
-                            != Some(false);
-                        if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
-                            // Snapshot sensitive config BEFORE reload_report().await so concurrent writes
-                            // during async suspension cannot strip secrets that were active at reload time.
-                            let pre_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
-                            let err = match k.reload_report(Some(name)).await {
-                                Ok(report) => {
-                                    if !report.failures.is_empty() {
-                                        Some(report.failures.join("; "))
-                                    } else if report.failed_plugins.iter().any(|p| p == name)
-                                        || report.restored.iter().any(|r| r == name)
-                                        || report.kept.iter().any(|k| k == name)
-                                    {
-                                        Some(format!("plugin {name} did not reload"))
-                                    } else {
-                                        let post_enabled = k
-                                            .config()
-                                            .get(mare_shared::PLUGINS_KEY)
-                                            .and_then(|p| p.get(name))
-                                            .and_then(|p| p.get("enabled"))
-                                            .and_then(|v| v.as_bool())
-                                            != Some(false);
-                                        let post_known = k.def_names().iter().any(|d| d == name);
-                                        let settled = report.applied.iter().any(|a| a == name)
-                                            || report.started.iter().any(|s| s == name)
-                                            || ((!post_enabled || !post_known) && !k.plugin_active(name));
-                                        if settled {
-                                            None
-                                        } else if let Some(pending_note) = report.pending.iter().find(|entry| {
-                                            entry.as_str() == name || entry.starts_with(&format!("{name} "))
-                                        }) {
-                                            Some(format!("plugin {name} is still pending: {pending_note}"))
-                                        } else {
-                                            Some(format!("plugin {name} did not apply"))
-                                        }
-                                    }
-                                }
-                                Err(e) => Some(e.to_string()),
-                            };
-                            if let Some(err) = err {
-                                let post_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
-                                let mut snaps = Vec::with_capacity(3);
-                                if let Some(ref pre_commit) = pre_sensitive {
-                                    snaps.push(pre_commit);
-                                }
-                                snaps.push(&pre_reload_sensitive);
-                                snaps.push(&post_reload_sensitive);
-                                let redacted = sanitize_with_snapshots(&lua, Some(name), None, &snaps, &err);
-                                pending.borrow_mut().mark_failed(name, item.committed_rev, item.attempt, &redacted);
-                                failed_plugins.push(name.clone());
-                                let msg = if redacted.starts_with(&format!("plugin {name} reload failed")) {
-                                    redacted.clone()
-                                } else {
-                                    format!("plugin {name} reload failed: {redacted}")
-                                };
-                                failed_messages.push(msg);
-                                if !has_reply {
-                                    k.add_problem(format!(
-                                        "plugin {name} reload after a runtime option write failed: {redacted}"
-                                    ));
-                                }
+                            let post_enabled = k
+                                .config()
+                                .get(mare_shared::PLUGINS_KEY)
+                                .and_then(|p| p.get(name))
+                                .and_then(|p| p.get("enabled"))
+                                .and_then(|v| v.as_bool())
+                                != Some(false);
+                            let post_known = k.def_names().iter().any(|d| d == name);
+                            let settled = report.applied.iter().any(|a| a == name)
+                                || report.started.iter().any(|s| s == name)
+                                || ((!post_enabled || !post_known) && !k.plugin_active(name));
+                            if settled {
+                                None
+                            } else if let Some(pending_note) = report
+                                .pending
+                                .iter()
+                                .find(|entry| entry.as_str() == name || entry.starts_with(&format!("{name} ")))
+                            {
+                                Some(format!("plugin {name} is still pending: {pending_note}"))
                             } else {
-                                pending.borrow_mut().mark_succeeded(name, item.committed_rev);
+                                Some(format!("plugin {name} did not apply"))
                             }
-                        } else {
-                            pending.borrow_mut().mark_succeeded(name, item.committed_rev);
                         }
-                        break;
                     }
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(err) = err {
+                    let post_reload_sensitive = collect_sensitive_snapshot(&lua, &k, None);
+                    let mut snaps = Vec::with_capacity(3);
+                    if let Some(ref pre_commit) = pre_sensitive {
+                        snaps.push(pre_commit);
+                    }
+                    snaps.push(&pre_reload_sensitive);
+                    snaps.push(&post_reload_sensitive);
+                    let redacted = sanitize_with_snapshots(&lua, Some(name), None, &snaps, &err);
+                    tracing::warn!("plugin {name} reload after runtime option write failed: {redacted}");
+                    pending.borrow_mut().mark_failed(name);
+                    failed_plugins.push(name.clone());
+                    let msg = if redacted.starts_with(&format!("plugin {name} reload failed")) {
+                        redacted.clone()
+                    } else {
+                        format!("plugin {name} reload failed: {redacted}")
+                    };
+                    failed_messages.push(msg);
+                    if !has_reply {
+                        k.add_problem(format!("plugin {name} reload after a runtime option write failed: {redacted}"));
+                    }
+                } else {
+                    pending.borrow_mut().mark_succeeded(name);
                 }
+            } else {
+                pending.borrow_mut().mark_succeeded(name);
             }
         }
         (failed_plugins, failed_messages)
@@ -886,25 +715,18 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
         if !failed_plugins.is_empty() {
             failed_plugins.sort();
             failed_plugins.dedup();
-            let mut unconfirmed: Vec<String> = Vec::new();
             let mut prefix_msg: Option<String> = None;
-            if values.first().is_some_and(Value::is_nil) {
-                if let Some(Value::String(s)) = values.get(1)
-                    && let Ok(text) = s.to_str()
-                {
-                    prefix_msg = Some(sanitize_config_error(&lua, &k, None, None, &text));
-                }
-                if let Some(Value::Table(info)) = values.get(2)
-                    && let Ok(Some(list)) = info.get::<Option<Vec<String>>>("unconfirmed")
-                {
-                    unconfirmed = list;
-                }
+            if values.first().is_some_and(Value::is_nil)
+                && let Some(Value::String(s)) = values.get(1)
+                && let Ok(text) = s.to_str()
+            {
+                prefix_msg = Some(sanitize_config_error(&lua, &k, None, None, &text));
             }
             let combined = match prefix_msg {
                 Some(prev) => format!("{prev}; {}", failed_messages.join("; ")),
                 None => failed_messages.join("; "),
             };
-            let _ = reply.send(reload_failure(&lua, &combined, &failed_plugins, &unconfirmed));
+            let _ = reply.send(reload_failure(&lua, &combined, &failed_plugins));
         } else {
             let _ = reply.send(values);
         }
@@ -1039,19 +861,20 @@ fn start_worker(
                 && let Ok(text) = s.to_str()
             {
                 let safe = sanitize_config_error(&lua, &k, None, Some(SensitiveCandidate::Job(&job_snapshot)), &text);
+                tracing::warn!("runtime config write failed: {safe}");
                 if safe != text.as_ref()
                     && let Ok(safe_str) = lua.create_string(&safe)
                 {
                     outcome.values[1] = Value::String(safe_str);
                 }
+            } else if outcome.values.first().is_some_and(Value::is_nil) {
+                tracing::warn!("runtime config write failed");
             }
             let reload_items = if outcome.committed {
                 pending.borrow_mut().record_commit(&outcome.reload, &outcome.reconcile, &outcome.touched)
             } else {
                 Vec::new()
             };
-            let guard =
-                (!reload_items.is_empty()).then(|| PendingBatchGuard::new(pending.clone(), reload_items.clone()));
             if outcome.notices.is_empty() && reload_items.is_empty() {
                 let _ = reply.send(outcome.values);
             } else {
@@ -1061,7 +884,6 @@ fn start_worker(
                     notices: outcome.notices,
                     reload: reload_items,
                     pre_sensitive,
-                    guard,
                     reply: Some((reply, outcome.values)),
                     options_txn,
                 });
@@ -1074,7 +896,7 @@ fn failure(lua: &mlua::Lua, msg: &str) -> Vec<Value> {
     vec![Value::Nil, lua.create_string(msg).map(Value::String).unwrap_or(Value::Nil)]
 }
 
-fn reload_failure(lua: &mlua::Lua, msg: &str, plugins: &[String], unconfirmed: &[String]) -> Vec<Value> {
+fn reload_failure(lua: &mlua::Lua, msg: &str, plugins: &[String]) -> Vec<Value> {
     let msg_val = lua.create_string(msg).map(Value::String).unwrap_or(Value::Nil);
     let info = lua
         .create_table()
@@ -1086,13 +908,6 @@ fn reload_failure(lua: &mlua::Lua, msg: &str, plugins: &[String], unconfirmed: &
                 plugins_tbl.raw_set(idx + 1, name.as_str())?;
             }
             t.set("plugins", plugins_tbl)?;
-            if !unconfirmed.is_empty() {
-                let unconfirmed_tbl = lua.create_table()?;
-                for (idx, key) in unconfirmed.iter().enumerate() {
-                    unconfirmed_tbl.raw_set(idx + 1, key.as_str())?;
-                }
-                t.set("unconfirmed", unconfirmed_tbl)?;
-            }
             Ok(Value::Table(t))
         })
         .unwrap_or(Value::Nil);
@@ -1157,19 +972,10 @@ fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua) -> mlua::Result<()> {
     let k = kernel.clone();
     mare_shared::lua::core::config::set_option_apply(
         lua,
-        mare_shared::lua::reg::internal_async_fn(
-            lua,
-            move |lua, (path, value, restore): (String, Value, Option<bool>)| {
-                let k = k.clone();
-                async move {
-                    let p = payload(&lua, &path, value)?;
-                    if let (Some(true), Some(Value::Table(t))) = (restore, p.iter().next()) {
-                        t.set("restore", true)?;
-                    }
-                    k.emit_checked("option/apply", p).await
-                }
-            },
-        )?,
+        mare_shared::lua::reg::internal_async_fn(lua, move |lua, (path, value): (String, Value)| {
+            let k = k.clone();
+            async move { k.emit_checked("option/apply", payload(&lua, &path, value)?).await }
+        })?,
     )?;
     // can `value` go into the kernel's config copy? (checked while staging, so publishing cannot fail)
     mare_shared::lua::core::config::set_config_convertible(
@@ -1277,7 +1083,7 @@ mod tests {
         assert_eq!(reload_outcome.reconcile, vec!["coldplug"]);
         assert_eq!(reload_outcome.touched, vec!["statusline"]);
 
-        let rel_fail = reload_failure(&lua, "plugin statusline reload failed: boom", &["statusline".into()], &[]);
+        let rel_fail = reload_failure(&lua, "plugin statusline reload failed: boom", &["statusline".into()]);
         assert!(rel_fail[0].is_nil());
         assert_eq!(rel_fail[1].as_string().unwrap().to_str().unwrap(), "plugin statusline reload failed: boom");
         let info = rel_fail[2].as_table().unwrap();
@@ -1302,59 +1108,25 @@ mod tests {
     }
 
     #[test]
-    fn pending_reloads_tracks_revisions_and_blocks_stale_completions() {
+    fn pending_reloads_tracks_unresolved_plugins_and_clears_on_success() {
         let mut pending = PendingReloads::default();
 
-        // 1. Initial non-live change schedules rev 1 / attempt 1.
+        // 1. Non-live change marks plugin pending.
         let r1 = pending.record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-        assert_eq!(r1, vec![ReloadItem { name: "coldplug".into(), committed_rev: 1, attempt: 1 }]);
-        assert!(matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Run));
-        pending.mark_running("coldplug", 1, 1);
-        pending.mark_failed("coldplug", 1, 1, "rejected");
-        assert_eq!(
-            pending.plugins.get("coldplug"),
-            Some(&PendingPluginReload {
-                committed_rev: 1,
-                latest_attempt: 1,
-                status: AttemptStatus::Failed("rejected".into()),
-            })
-        );
+        assert_eq!(r1, vec!["coldplug"]);
+        assert!(pending.snapshot_pending().contains("coldplug"));
 
-        // 2. Same-value retry with owner reconciliation (`reconcile`) keeps `committed_rev = 1` and bumps attempt.
-        let r2 = pending.record_commit(&[], &["coldplug".into()], &["coldplug".into()]);
-        assert_eq!(r2, vec![ReloadItem { name: "coldplug".into(), committed_rev: 1, attempt: 2 }]);
-        assert!(
-            matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Wait(_)),
-            "superseded attempt 1 must wait while successor attempt 2 is pending"
-        );
-        assert!(matches!(pending.plan_execution("coldplug", 1, 2), ExecutionPlan::Run));
+        // 2. Failure keeps it pending; touching it on a later commit schedules retry.
+        pending.mark_failed("coldplug");
+        assert!(pending.snapshot_pending().contains("coldplug"));
+        let r2 = pending.record_commit(&[], &[], &["coldplug".into()]);
+        assert_eq!(r2, vec!["coldplug"]);
 
-        // Stale attempt 1 failure cannot overwrite attempt 2 once attempt 2 fails or succeeds.
-        pending.mark_running("coldplug", 1, 2);
-        pending.mark_failed("coldplug", 1, 2, "still rejected");
-        pending.mark_failed("coldplug", 1, 1, "stale err");
-        assert_eq!(pending.plugins["coldplug"].status, AttemptStatus::Failed("still rejected".into()));
-        assert!(
-            matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Failed(ref m) if m == "still rejected")
-        );
-
-        // 3. A newer committed change advances `committed_rev` to 2; older rev 1 waits on rev 2 and cannot clear it.
-        let r3 = pending.record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-        assert_eq!(r3, vec![ReloadItem { name: "coldplug".into(), committed_rev: 2, attempt: 3 }]);
-        assert!(matches!(pending.plan_execution("coldplug", 1, 2), ExecutionPlan::Wait(_)));
-        assert!(matches!(pending.plan_execution("coldplug", 2, 3), ExecutionPlan::Run));
-        pending.mark_succeeded("coldplug", 1);
-        assert!(pending.plugins.contains_key("coldplug"), "older rev 1 must not clear rev 2");
-        pending.mark_failed("coldplug", 1, 2, "stale fail");
-        assert_eq!(pending.plugins["coldplug"].status, AttemptStatus::Pending);
-
-        // 4. Matching rev 2 success clears pending state; stale attempt sees Succeeded, late rev 1 cannot resurrect it.
-        pending.mark_succeeded("coldplug", 2);
-        assert!(!pending.plugins.contains_key("coldplug"));
-        assert!(matches!(pending.plan_execution("coldplug", 2, 3), ExecutionPlan::Succeeded));
-        assert!(matches!(pending.plan_execution("coldplug", 1, 1), ExecutionPlan::Succeeded));
-        pending.mark_failed("coldplug", 1, 1, "late");
-        assert!(!pending.plugins.contains_key("coldplug"));
+        // 3. Success clears pending state; subsequent no-op touch does not reschedule.
+        pending.mark_succeeded("coldplug");
+        assert!(!pending.snapshot_pending().contains("coldplug"));
+        let r3 = pending.record_commit(&[], &[], &["coldplug".into()]);
+        assert!(r3.is_empty());
     }
 
     #[tokio::test]
@@ -1808,506 +1580,6 @@ mare.config_sensitive('plugins.secret_alias.cred')
                     "configuration error (details omitted: sensitive configuration is set)"
                 );
 
-                host.shutdown().await;
-                match prev_home {
-                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                    None => unsafe { std::env::remove_var("MARE_HOME") },
-                }
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn pending_batch_guard_panic_unwinding_wakes_stale_waiter_deterministically() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let pending = Rc::new(RefCell::new(PendingReloads::default()));
-                let r1 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-                let r2 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-                let guard = PendingBatchGuard::new(pending.clone(), r2);
-
-                let waiter = match pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt) {
-                    ExecutionPlan::Wait(w) => w,
-                    _ => panic!("stale r1 must wait while r2 is pending"),
-                };
-                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
-                let stale_task = tokio::task::spawn_local({
-                    let pending = pending.clone();
-                    async move {
-                        let notified = waiter.notified();
-                        tokio::pin!(notified);
-                        notified.as_mut().enable();
-                        let _ = ready_tx.send(());
-                        notified.await;
-                        pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt)
-                    }
-                });
-                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx)
-                    .await
-                    .expect("waiter must arm promptly")
-                    .unwrap();
-
-                let panic_task = tokio::task::spawn_local(async move {
-                    let _guard = guard;
-                    panic!("simulated unwind with PendingBatchGuard held");
-                });
-                let join_err = panic_task.await.unwrap_err();
-                assert!(join_err.is_panic(), "expected panic unwind JoinError");
-
-                let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_task)
-                    .await
-                    .expect("stale waiter must wake deterministically after guard unwind")
-                    .unwrap();
-                assert!(
-                    matches!(woke, ExecutionPlan::Failed(ref msg) if msg.contains("aborted")),
-                    "stale waiter must observe failed outcome"
-                );
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn announce_aborted_during_option_changed_settles_pending_and_wakes_stale_waiter() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                struct TempDir(std::path::PathBuf);
-                impl Drop for TempDir {
-                    fn drop(&mut self) {
-                        let _ = std::fs::remove_dir_all(&self.0);
-                    }
-                }
-                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-abort-ev-{}", std::process::id())));
-                let _ = std::fs::remove_dir_all(&dir.0);
-                std::fs::create_dir_all(dir.0.join("config/plugins")).unwrap();
-                std::fs::write(
-                    dir.0.join("config/plugins/coldplug.lua"),
-                    r#"return {
-                        name = "coldplug",
-                        config_schema = { mode = { type = "string", default = "ok" } },
-                        apply = function(ctx)
-                            ctx:on("option/changed", function()
-                                if type(_test_pause_option_changed) == "function" then
-                                    _test_pause_option_changed()
-                                end
-                            end)
-                        end,
-                    }"#,
-                )
-                .unwrap();
-                let prev_home = std::env::var_os("MARE_HOME");
-                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
-
-                let host = crate::Host::new(crate::HostOptions {
-                    cwd: dir.0.clone(),
-                    mode: mare_plugin::Mode::Print,
-                    config: serde_json::json!({ "model": "faux/echo" }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: serde_json::json!({ "no_session": true }),
-                    no_user_plugins: false,
-                })
-                .await
-                .unwrap();
-
-                let lua = host.lua().clone();
-                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-                let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
-                let pause_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
-                    let entered_tx = entered_tx.clone();
-                    async move {
-                        if let Some(tx) = entered_tx.borrow_mut().take() {
-                            let _ = tx.send(());
-                        }
-                        std::future::pending::<()>().await;
-                        Ok(())
-                    }
-                })
-                .unwrap();
-                lua.globals().set("_test_pause_option_changed", pause_fn).unwrap();
-
-                let pending = host.pending_option_reloads.clone();
-                let r1 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-                let r2 = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-                let waiter = match pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt) {
-                    ExecutionPlan::Wait(w) => w,
-                    _ => panic!("r1 must wait on r2"),
-                };
-                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
-                let stale_task = tokio::task::spawn_local({
-                    let pending = pending.clone();
-                    async move {
-                        let notified = waiter.notified();
-                        tokio::pin!(notified);
-                        notified.as_mut().enable();
-                        let _ = ready_tx.send(());
-                        notified.await;
-                        pending.borrow_mut().plan_execution("coldplug", r1[0].committed_rev, r1[0].attempt)
-                    }
-                });
-                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx)
-                    .await
-                    .expect("waiter must arm promptly")
-                    .unwrap();
-
-                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-                let ev_tbl = lua.create_table().unwrap();
-                ev_tbl.set("name", "plugins.coldplug.mode").unwrap();
-                ev_tbl.set("value", "next").unwrap();
-                let guard = PendingBatchGuard::new(pending.clone(), r2.clone());
-                let pre_snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
-                let notice = Notice {
-                    notices: vec![ev_tbl],
-                    reload: r2,
-                    pre_sensitive: Some(pre_snap),
-                    guard: Some(guard),
-                    reply: Some((reply_tx, vec![Value::Boolean(true)])),
-                    options_txn: None,
-                };
-                let announce_task =
-                    tokio::task::spawn_local(announce(lua, host.kernel.clone(), pending.clone(), notice));
-                tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
-                    .await
-                    .expect("option/changed listener must be entered promptly")
-                    .unwrap();
-                announce_task.abort();
-                let err = announce_task.await.unwrap_err();
-                assert!(err.is_cancelled());
-                assert!(reply_rx.await.is_err(), "aborted announce must drop reply sender");
-
-                let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_task)
-                    .await
-                    .expect("stale waiter must wake deterministically on listener abort")
-                    .unwrap();
-                assert!(matches!(woke, ExecutionPlan::Failed(ref msg) if msg.contains("aborted")));
-
-                host.shutdown().await;
-                match prev_home {
-                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                    None => unsafe { std::env::remove_var("MARE_HOME") },
-                }
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn announce_aborted_mid_batch_settles_remaining_plugin_and_wakes_stale_waiter() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                struct TempDir(std::path::PathBuf);
-                impl Drop for TempDir {
-                    fn drop(&mut self) {
-                        let _ = std::fs::remove_dir_all(&self.0);
-                    }
-                }
-                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-abort-mid-{}", std::process::id())));
-                let _ = std::fs::remove_dir_all(&dir.0);
-                std::fs::create_dir_all(dir.0.join("config/plugins")).unwrap();
-                std::fs::write(
-                    dir.0.join("config/plugins/plug_a.lua"),
-                    r#"return { name = "plug_a", config_schema = { mode = { type = "string", default = "ok" } }, apply = function() mare._plug_a_ran = (mare._plug_a_ran or 0) + 1 end }"#,
-                )
-                .unwrap();
-                std::fs::write(
-                    dir.0.join("config/plugins/plug_b.lua"),
-                    r#"return {
-                        name = "plug_b",
-                        config_schema = { mode = { type = "string", default = "ok" } },
-                        apply = function(_, cfg)
-                            if cfg.mode == "pause" then
-                                _test_pause_plug_b()
-                            end
-                        end,
-                    }"#,
-                )
-                .unwrap();
-                let prev_home = std::env::var_os("MARE_HOME");
-                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
-
-                let host = crate::Host::new(crate::HostOptions {
-                    cwd: dir.0.clone(),
-                    mode: mare_plugin::Mode::Print,
-                    config: serde_json::json!({ "model": "faux/echo" }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: serde_json::json!({ "no_session": true }),
-                    no_user_plugins: false,
-                })
-                .await
-                .unwrap();
-
-                let lua = host.lua().clone();
-                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-                let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
-                let pause_b = mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
-                    let entered_tx = entered_tx.clone();
-                    async move {
-                        if let Some(tx) = entered_tx.borrow_mut().take() {
-                            let _ = tx.send(());
-                        }
-                        std::future::pending::<()>().await;
-                        Ok(())
-                    }
-                })
-                .unwrap();
-                lua.globals().set("_test_pause_plug_b", pause_b).unwrap();
-
-                // Commit `plug_b` = "pause" in kernel config so plug_b's reload suspends in apply().
-                let mut cfg = host.kernel.config();
-                cfg["plugins"]["plug_b"]["mode"] = serde_json::json!("pause");
-                host.kernel.set_config(cfg);
-
-                let pending = host.pending_option_reloads.clone();
-                let prior_b = pending.borrow_mut().record_commit(&["plug_b".into()], &[], &["plug_b".into()]);
-                let batch = pending.borrow_mut().record_commit(
-                    &["plug_a".into(), "plug_b".into()],
-                    &[],
-                    &["plug_a".into(), "plug_b".into()],
-                );
-                let waiter_b =
-                    match pending.borrow_mut().plan_execution("plug_b", prior_b[0].committed_rev, prior_b[0].attempt) {
-                        ExecutionPlan::Wait(w) => w,
-                        _ => panic!("prior_b must wait on multi-plugin batch"),
-                    };
-                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
-                let stale_b = tokio::task::spawn_local({
-                    let pending = pending.clone();
-                    async move {
-                        let notified = waiter_b.notified();
-                        tokio::pin!(notified);
-                        notified.as_mut().enable();
-                        let _ = ready_tx.send(());
-                        notified.await;
-                        pending.borrow_mut().plan_execution("plug_b", prior_b[0].committed_rev, prior_b[0].attempt)
-                    }
-                });
-                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx)
-                    .await
-                    .expect("waiter must arm promptly")
-                    .unwrap();
-
-                let applies_before: i64 = lua.load("return mare._plug_a_ran or 0").eval().unwrap();
-                let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
-                let guard = PendingBatchGuard::new(pending.clone(), batch.clone());
-                let pre_snap = collect_sensitive_snapshot(&lua, &host.kernel, None);
-                let notice = Notice {
-                    notices: vec![],
-                    reload: batch,
-                    pre_sensitive: Some(pre_snap),
-                    guard: Some(guard),
-                    reply: Some((reply_tx, vec![Value::Boolean(true)])),
-                    options_txn: None,
-                };
-                let announce_task =
-                    tokio::task::spawn_local(announce(lua.clone(), host.kernel.clone(), pending.clone(), notice));
-                tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
-                    .await
-                    .expect("plug_b apply pause hook must be entered promptly")
-                    .unwrap();
-
-                // Verify `plug_a` already ran and cleared `PendingReloads` BEFORE aborting mid-`plug_b`.
-                let applies_after: i64 = lua.load("return mare._plug_a_ran or 0").eval().unwrap();
-                assert_eq!(applies_after, applies_before + 1, "plug_a must have reloaded before plug_b paused");
-                assert!(!pending.borrow().plugins.contains_key("plug_a"), "settled plug_a must be cleared");
-
-                announce_task.abort();
-                let _ = announce_task.await;
-
-                assert!(!pending.borrow().plugins.contains_key("plug_a"), "settled plug_a must stay cleared");
-                assert!(matches!(
-                    pending.borrow().plugins.get("plug_b").map(|e| &e.status),
-                    Some(AttemptStatus::Failed(m)) if m.contains("aborted")
-                ));
-                let woke = tokio::time::timeout(std::time::Duration::from_secs(2), stale_b)
-                    .await
-                    .expect("plug_b waiter must wake deterministically on mid-batch abort")
-                    .unwrap();
-                assert!(matches!(woke, ExecutionPlan::Failed(ref m) if m.contains("aborted")));
-
-                host.shutdown().await;
-                match prev_home {
-                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                    None => unsafe { std::env::remove_var("MARE_HOME") },
-                }
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn worker_notice_handoff_aborted_or_dropped_wakes_stale_waiter_deterministically() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                struct TempDir(std::path::PathBuf);
-                impl Drop for TempDir {
-                    fn drop(&mut self) {
-                        let _ = std::fs::remove_dir_all(&self.0);
-                    }
-                }
-                let dir = TempDir(std::env::temp_dir().join(format!("mare-txn-worker-guard-{}", std::process::id())));
-                let _ = std::fs::remove_dir_all(&dir.0);
-                std::fs::create_dir_all(dir.0.join("config/plugins")).unwrap();
-                std::fs::write(
-                    dir.0.join("config/plugins/coldplug.lua"),
-                    r#"return {
-                        name = "coldplug",
-                        config_schema = { mode = { type = "string", default = "ok", desc = "mode" } },
-                        apply = function(ctx)
-                            ctx:on("option/changed", function()
-                                if mare._arm_pause_on_changed and type(_test_worker_pause) == "function" then
-                                    _test_worker_pause()
-                                end
-                            end)
-                        end,
-                    }"#,
-                )
-                .unwrap();
-                std::fs::write(dir.0.join("config/init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
-                let prev_home = std::env::var_os("MARE_HOME");
-                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
-
-                let host = crate::Host::new(crate::HostOptions {
-                    cwd: dir.0.clone(),
-                    mode: mare_plugin::Mode::Print,
-                    config: serde_json::json!({}),
-                    load_init: true,
-                    project_trusted: false,
-                    args: serde_json::json!({ "no_session": true }),
-                    no_user_plugins: false,
-                })
-                .await
-                .unwrap();
-
-                let lua = host.lua().clone();
-                let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-                let entered_tx = Rc::new(RefCell::new(Some(entered_tx)));
-                let pause_fn = mare_shared::lua::reg::test_async_fn(&lua, move |_, ()| {
-                    let entered_tx = entered_tx.clone();
-                    async move {
-                        if let Some(tx) = entered_tx.borrow_mut().take() {
-                            let _ = tx.send(());
-                        }
-                        std::future::pending::<()>().await;
-                        Ok(())
-                    }
-                })
-                .unwrap();
-                lua.globals().set("_test_worker_pause", pause_fn).unwrap();
-
-                // Wire real production `start_worker` with an observable notifier channel so we test
-                // actual worker `record_commit()` -> `PendingBatchGuard` -> `Notice` creation -> handoff.
-                let pending = Rc::new(RefCell::new(PendingReloads::default()));
-                let running = Rc::new(std::cell::Cell::new(0u64));
-                let (job_tx, job_rx) = mpsc::unbounded_channel::<Job>();
-                let (notice_tx, mut notice_rx) = mpsc::unbounded_channel::<Notice>();
-                start_worker(Arc::downgrade(&host), job_rx, running, Notifier(notice_tx), pending.clone());
-
-                let make_job = |mode_val: &str| -> Value {
-                    let tbl = lua.create_table().unwrap();
-                    let ops = lua.create_table().unwrap();
-                    let op = lua.create_table().unwrap();
-                    op.set("path", "plugins.coldplug.mode").unwrap();
-                    op.set("kind", "set").unwrap();
-                    op.set("patch", mode_val).unwrap();
-                    ops.raw_set(1, op).unwrap();
-                    tbl.set("ops", ops).unwrap();
-                    Value::Table(tbl)
-                };
-
-                // 1. Seed a prior attempt, submit real Job #1 to `start_worker`, and drop the
-                //    worker-emitted `Notice` directly in transit (proving `start_worker` attached
-                //    `PendingBatchGuard` immediately after `record_commit()`).
-                let prior = pending.borrow_mut().record_commit(&["coldplug".into()], &[], &["coldplug".into()]);
-                let (reply_tx1, reply_rx1) = tokio::sync::oneshot::channel();
-                job_tx.send(Job { job: make_job("next1"), reply: reply_tx1, options_txn: None }).unwrap();
-
-                let notice1 = tokio::time::timeout(std::time::Duration::from_secs(2), notice_rx.recv())
-                    .await
-                    .expect("start_worker must emit Notice #1 promptly")
-                    .expect("notice_rx open");
-                assert!(notice1.guard.is_some(), "start_worker must attach PendingBatchGuard to Notice");
-                assert!(notice1.pre_sensitive.is_some(), "start_worker must attach pre_sensitive snapshot");
-                let rev1 = notice1.reload[0].committed_rev;
-                let att1 = notice1.reload[0].attempt;
-
-                let waiter1 =
-                    match pending.borrow_mut().plan_execution("coldplug", prior[0].committed_rev, prior[0].attempt) {
-                        ExecutionPlan::Wait(w) => w,
-                        _ => panic!("prior attempt must wait on worker-committed Notice #1"),
-                    };
-                let (ready_tx1, ready_rx1) = tokio::sync::oneshot::channel::<()>();
-                let stale1 = tokio::task::spawn_local({
-                    let pending = pending.clone();
-                    async move {
-                        let notified = waiter1.notified();
-                        tokio::pin!(notified);
-                        notified.as_mut().enable();
-                        let _ = ready_tx1.send(());
-                        notified.await;
-                        pending.borrow_mut().plan_execution("coldplug", prior[0].committed_rev, prior[0].attempt)
-                    }
-                });
-                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx1)
-                    .await
-                    .expect("waiter1 must arm promptly")
-                    .unwrap();
-
-                drop(notice1);
-                assert!(reply_rx1.await.is_err(), "dropped Notice #1 must drop reply channel");
-                let woke1 = tokio::time::timeout(std::time::Duration::from_secs(2), stale1)
-                    .await
-                    .expect("stale1 must wake when worker Notice drops pre-announce")
-                    .unwrap();
-                assert!(matches!(woke1, ExecutionPlan::Failed(ref m) if m.contains("aborted")));
-
-                // 2. Submit real Job #2 to `start_worker`, hand real `Notice` #2 to `announce()`,
-                //    and abort `announce()` while awaiting `option/changed` listener.
-                lua.load("mare._arm_pause_on_changed = true").exec().unwrap();
-                let (reply_tx2, reply_rx2) = tokio::sync::oneshot::channel();
-                job_tx.send(Job { job: make_job("next2"), reply: reply_tx2, options_txn: None }).unwrap();
-
-                let notice2 = tokio::time::timeout(std::time::Duration::from_secs(2), notice_rx.recv())
-                    .await
-                    .expect("start_worker must emit Notice #2 promptly")
-                    .expect("notice_rx open");
-                assert!(notice2.guard.is_some(), "Notice #2 must carry PendingBatchGuard");
-
-                let waiter2 = match pending.borrow_mut().plan_execution("coldplug", rev1, att1) {
-                    ExecutionPlan::Wait(w) => w,
-                    _ => panic!("rev1 must wait on worker-committed Notice #2"),
-                };
-                let (ready_tx2, ready_rx2) = tokio::sync::oneshot::channel::<()>();
-                let stale2 = tokio::task::spawn_local({
-                    let pending = pending.clone();
-                    async move {
-                        let notified = waiter2.notified();
-                        tokio::pin!(notified);
-                        notified.as_mut().enable();
-                        let _ = ready_tx2.send(());
-                        notified.await;
-                        pending.borrow_mut().plan_execution("coldplug", rev1, att1)
-                    }
-                });
-                tokio::time::timeout(std::time::Duration::from_secs(2), ready_rx2)
-                    .await
-                    .expect("waiter2 must arm promptly")
-                    .unwrap();
-
-                let announce_task =
-                    tokio::task::spawn_local(announce(lua, host.kernel.clone(), pending.clone(), notice2));
-                tokio::time::timeout(std::time::Duration::from_secs(2), entered_rx)
-                    .await
-                    .expect("worker-handed Notice #2 must enter option/changed listener")
-                    .unwrap();
-                announce_task.abort();
-                assert!(announce_task.await.unwrap_err().is_cancelled());
-                assert!(reply_rx2.await.is_err(), "aborted announce must close reply2");
-
-                let woke2 = tokio::time::timeout(std::time::Duration::from_secs(2), stale2)
-                    .await
-                    .expect("stale2 must wake deterministically when worker Notice aborts in announce")
-                    .unwrap();
-                assert!(matches!(woke2, ExecutionPlan::Failed(ref m) if m.contains("aborted")));
-
-                drop(job_tx);
                 host.shutdown().await;
                 match prev_home {
                     Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },

@@ -74,7 +74,7 @@ mare -p --resume "$id" "now rank them by risk"
 | `/tree` | Browse the session tree and branch from any earlier point. |
 | `/label <text>` | Label the current point in the tree. |
 | `/retry` | Regenerate the last answer on a new branch. The old answer stays at its branch. |
-| `/continue` | Continue an interrupted turn after a crash or kill. |
+| `/continue` | Continue an interrupted turn after a crash or kill (recent first-time interruptions auto-resume once in TUI). |
 | `/archive` | Mark the session archived and start a new one. The file stays. |
 | `/delete` | Delete this session after a confirmation. |
 

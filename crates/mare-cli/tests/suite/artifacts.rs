@@ -648,44 +648,6 @@ async fn verify_contract(id: ArtifactId) {
                 assert_eq!(doc["skills"][0]["description"], "registered skill");
             }
         }
-        ArtifactId::CrashGuard => {
-            let env = TestEnv::new().await;
-            let h = env.host().no_session().build().await;
-            expose(&h);
-            exec(&h, r#"assert(mare.crash.begin("fp-c1") == 0); mare.crash.finish("fp-c1")"#).await;
-            let p = env.home.path().join("state/crash-guard.json");
-            let lp = env.home.path().join("state/crash-guard.lock");
-            assert_dir_private(p.parent().unwrap());
-            assert_file_mode(&p, meta.mode);
-            assert_file_mode(&lp, meta.mode);
-
-            for bad in ["{broken", "[1]", r#"{"version":99,"entries":{}}"#] {
-                std::fs::write(&p, bad).unwrap();
-                let (crashes, reset): (i64, bool) = eval(
-                    &h,
-                    r#"local c, reset = mare.crash.begin("fp-after-corrupt"); mare.crash.finish("fp-after-corrupt"); return c, type(reset) == "string""#,
-                )
-                .await;
-                assert_eq!((crashes, reset), (0, true), "quarantine reset must report on {bad}");
-                let latest =
-                    mare_binding::crashguard::quarantined_backups(p.parent().unwrap()).into_iter().next().unwrap();
-                assert_eq!(std::fs::read_to_string(&latest).unwrap(), bad);
-            }
-
-            // Permission/IO error must NOT quarantine or overwrite crash-guard.json.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let before_cnt = mare_binding::crashguard::quarantined_backups(p.parent().unwrap()).len();
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
-                let ok: bool = eval(&h, r#"return pcall(mare.crash.begin, "fp-perm")"#).await;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-                assert!(!ok, "IO/permission error must error rather than reset");
-                let after_cnt = mare_binding::crashguard::quarantined_backups(p.parent().unwrap()).len();
-                assert_eq!(before_cnt, after_cnt, "permission error must not trigger quarantine");
-            }
-            h.shutdown().await;
-        }
         ArtifactId::PackageLock => {
             let _env = TestEnv::new().await;
             let repo = package_repo("c1pkg", None, "v1.0.0");
@@ -711,7 +673,9 @@ async fn verify_contract(id: ArtifactId) {
             let extras_p = mare_plugin_manager::extras_path(&serde_json::json!({}));
             assert_file_mode(&extras_p, meta.mode);
 
-            for bad in ["[1]", "[]", "{}", "{broken", "42", r#"{"version":99,"plugins":[]}"#] {
+            for bad in
+                ["[1]", "[]", "{}", "{broken", "42", r#"{"version":1,"plugins":[]}"#, r#"{"version":99,"plugins":[]}"#]
+            {
                 std::fs::write(&extras_p, bad).unwrap();
                 assert!(
                     mare_plugin_manager::read_extras(&serde_json::json!({})).is_err(),
@@ -975,10 +939,6 @@ async fn artifact_contract_models_cache() {
 #[tokio::test]
 async fn artifact_contract_skills_cache() {
     local(verify_contract(ArtifactId::SkillsCache)).await;
-}
-#[tokio::test]
-async fn artifact_contract_crash_guard() {
-    local(verify_contract(ArtifactId::CrashGuard)).await;
 }
 #[tokio::test]
 async fn artifact_contract_package_lock() {

@@ -509,7 +509,7 @@ return function(ctx, cfg, defaults)
 			end
 			p = merge(p, user_palette_colors(v.base))
 			if background and cfg.blend_background then
-				p = defaults.blend(p, background, v.base, merge(defaults.ratios, cfg.ratios))
+				p = defaults.blend(p, background, v.base, defaults.ratios)
 			end
 			local wf = ctx.bus:waterfall("theme/palette", {
 				palette = p,

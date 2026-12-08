@@ -10,10 +10,12 @@ return function(D)
 	local service = {}
 	local run_handlers
 
+	local WIDGET_RESERVED_ROWS = 4
+
 	--- rows currently available to the widget area (re-evaluated on every draw / resize)
 	local function widget_max_height(slot)
 		local h = U.height()
-		local limit = math.max(1, math.floor(h * cfg.widget_area_ratio) - cfg.widget_reserved_rows)
+		local limit = math.max(1, math.floor(h * cfg.widget_area_ratio) - WIDGET_RESERVED_ROWS)
 		local slot_max = slot_limits[slot]
 		if slot_max == nil then
 			local layout = mare.o and mare.o.ui and mare.o.ui.layout

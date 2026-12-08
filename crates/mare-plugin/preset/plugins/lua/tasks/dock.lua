@@ -1,5 +1,9 @@
 -- tasks.dock: below-editor live task dock + plain line-oriented progress.
-return function(ctx, cfg, store, view, svc)
+local DOCK_MAX_ITEMS = 5
+local DOCK_MAX_RATIO = 0.25
+local DOCK_REDRAW_MS = 100
+
+return function(ctx, _cfg, store, view, svc)
 	local M = {}
 	local ui = mare.ui
 
@@ -448,8 +452,8 @@ return function(ctx, cfg, store, view, svc)
 	end
 
 	local function compute_caps(nav_count, h, max_h)
-		local max_items = cfg.dock_max_items or 5
-		local ratio_cap = math.max(1, math.floor(h * (cfg.dock_max_ratio or 0.25)))
+		local max_items = DOCK_MAX_ITEMS
+		local ratio_cap = math.max(1, math.floor(h * DOCK_MAX_RATIO))
 		local cap = math.min(max_items, ratio_cap)
 		local mh = tonumber(max_h)
 		if mh and mh > 0 then
@@ -681,7 +685,7 @@ return function(ctx, cfg, store, view, svc)
 	end
 
 	-- ~100ms leading/trailing coalesced redraw scheduler
-	local redraw_ms = cfg.dock_redraw_ms or 100
+	local redraw_ms = DOCK_REDRAW_MS
 	local last_draw_clock = -redraw_ms
 	local pending_timer = false
 

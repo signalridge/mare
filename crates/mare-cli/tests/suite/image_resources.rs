@@ -13,24 +13,7 @@ async fn artifact_image_loads_bytes_saved_by_spill_service() {
             local spill = C.cordis:get("spill")
             local owner = S:info().session_id
             local bytes = "\0\255image from spill service"
-            local saved = {}
-            local backend = { identity = "image-test" }
-            function backend.save_bytes(session_id, content)
-                assert(session_id == owner)
-                saved["image"] = content
-                return { spill_id = "image", size = #content }
-            end
-            function backend.read_bytes(spill_id, opts)
-                assert(opts and opts.session_id == owner)
-                local value = assert(saved[spill_id])
-                return { bytes = value, size = #value, more = false }
-            end
-            function backend.save() error("unused") end
-            function backend.read() error("unused") end
-            function backend.delete(spill_id) saved[spill_id] = nil end
-            function backend.dispose() end
-            KEEP_IMAGE_BACKEND = spill:register("image_test", backend)
-            local artifact = spill:save_bytes(owner, bytes, { backend = "image_test" })
+            local artifact = spill:save_bytes(owner, bytes)
             assert(type(artifact.spill_id) == "string" and artifact.handle == nil)
             artifact.session_id, artifact.sha256 = owner, mare.crypto.sha256(bytes)
             artifact.width, artifact.height = 4, 2
@@ -146,8 +129,6 @@ async fn output_resource_pressure_evicts_and_rematerializes_without_history_byte
             r#"return { name = "test-spill", provide = { "spill" }, apply = function(ctx)
   -- a lightweight spill reader so artifact_image exercises its spill resolver
   require("mare_lib").service(ctx, "spill", {
-    register = function() return function() end end,
-    list_backends = function() return { data = {} } end,
     save = function() error("unused") end,
     read = function() error("unused") end,
     delete = function() return {} end,

@@ -29,7 +29,6 @@ pub const CORE_OPTIONS: &[&str] = &[
     "news",
     "paste_burst",
     "peer",
-    "perf",
     "plugins",
     "policy_timeout_ms",
     "prompt",

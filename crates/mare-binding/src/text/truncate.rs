@@ -404,6 +404,7 @@ mod tests {
                 mare.crypto = {{ random_hex = function() return "abc" end }}
                 mare.proc = {{ spill_write = function() end }}
                 mare.fs = {{ list = function() return {{}} end }}
+                mare.projection = {{ spill_writer = function() return {{ write = function() end, finish = function() end }} end }}
                 local mod = (function() {bash_output_src} end)()({{
                     ctx = {{ on = function() end, spawn = function() end }},
                     cfg = {{ max_lines = 100, max_bytes = 1024 }},

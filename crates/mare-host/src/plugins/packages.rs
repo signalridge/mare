@@ -20,7 +20,7 @@ impl Drop for LuaIntegrityGuard {
     }
 }
 
-/// Packages before plugins load: plugins.json renames, missing packages
+/// Packages before plugins load: missing packages
 /// installed (their progress lines go to `progress`, for the activity area; finished installs
 /// only to the log), the packages' `types/` mirrored for LuaLS; return problems to the caller.
 /// git runs on the blocking pool and stops when `cancel` is cancelled (shutdown) or this future
@@ -39,11 +39,9 @@ pub(crate) async fn install_packages(
     let job = match mare_binding::blocking::spawn(lua, move || {
         let run = || {
             mare_plugin_manager::with_cancel(&token, || {
-                let mut n = mare_plugin_manager::migrate_extras_for(&c2);
-                let pending = mare_plugin_manager::apply_pending_updates_with_progress(&c2, &mut |line| {
+                let mut n = mare_plugin_manager::apply_pending_updates_with_progress(&c2, &mut |line| {
                     tracing::info!("pending plugin update: {line}");
                 });
-                n.extend(pending);
                 let install = mare_plugin_manager::install_missing_with_progress(
                     &c2,
                     &mut |name| tracing::info!("installed package {name}"),

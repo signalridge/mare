@@ -73,7 +73,6 @@ mare が書き込む実行時状態です。再構築できるセッションイ
 | `mcp-oauth/<server>-<hash>.json` | MCP サーバーの OAuth トークン。 |
 | `peers/<pid>.json`、`peers/<pid>.sock` | 実行中のセッションのセッションレジストリとピアソケット。終了時に削除され、古いエントリは整理されます。[RPC](../integrate/rpc.md) を参照。 |
 | `pgroups/` | mare が起動したプロセスグループのレジストリ。クラッシュ後の後始末に使います。 |
-| `crash-guard.json` | mare をクラッシュさせたリクエスト。再開したセッションが同じものを永遠に再送しないようにします。`crash-guard.lock` が保護します。 |
 | `kitty/` | クラッシュ後も、ターミナルのキーボードモードの状態を一貫させておくためのマーカー。Unix のみ。 |
 | `key-conflicts` | 最後に表示したキー競合の警告。繰り返し表示しないために使います。 |
 | `luarc.generated` | mare が最後に書いた `.luarc.json`。 |

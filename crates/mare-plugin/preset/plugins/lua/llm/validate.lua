@@ -1,147 +1,176 @@
 -- llm.validate: declaration validation for providers, wires, and user config `providers.<id>` entries.
 local M = {}
 
-local function check_kind(v, kind)
-	if kind == "nonempty_string" then
-		return type(v) == "string" and v ~= "", "a non-empty string"
-	elseif kind == "string" then
-		return type(v) == "string", "a string"
-	elseif kind == "positive_number" then
-		return type(v) == "number" and v > 0, "a positive number"
-	elseif kind == "positive_integer" then
-		return type(v) == "number" and v > 0 and v < math.huge and math.floor(v) == v, "a positive integer"
-	elseif kind == "nonnegative_number" then
-		return type(v) == "number" and v >= 0, "a non-negative number"
-	elseif kind == "boolean" then
-		return type(v) == "boolean", "a boolean"
-	elseif kind == "tool_update" then
-		return v == "addition_only" or v == false, '"addition_only" or false'
-	elseif kind == "function" then
-		return type(v) == "function", "a function"
-	elseif kind == "table" then
-		return type(v) == "table", "a table"
-	elseif kind == "function_or_table" then
-		return type(v) == "function" or type(v) == "table", "a function or table"
-	elseif kind == "function_or_string" then
-		return type(v) == "function" or type(v) == "string", "a function or string"
-	elseif kind == "string_or_boolean" then
-		return type(v) == "string" or type(v) == "boolean", "a string or boolean"
-	elseif kind == "string_array" then
-		if type(v) ~= "table" then
-			return false, "an array of strings"
-		end
-		local n = #v
-		for k, item in pairs(v) do
-			if math.type(k) ~= "integer" or k < 1 or k > n or type(item) ~= "string" or item == "" then
-				return false, "an array of non-empty strings"
-			end
-		end
-		return true
-	elseif type(kind) == "string" and kind:sub(1, 5) == "enum:" then
-		local allowed = {}
-		for choice in kind:sub(6):gmatch("[^|]+") do
-			if v == choice then
-				return true
-			end
-			allowed[#allowed + 1] = choice
-		end
-		return false, "one of " .. table.concat(allowed, ", ")
-	end
-	return true
-end
+local NONEMPTY_STRING = { type = "string", minLength = 1 }
+local STRING = { type = "string" }
+local POS_NUMBER = { type = "number", exclusiveMinimum = 0 }
+local NONNEG_NUMBER = { type = "number", minimum = 0 }
+local POS_INTEGER = { type = "integer", minimum = 1 }
+local BOOLEAN = { type = "boolean" }
+local TABLE = { type = "object", additionalProperties = true }
+local STRING_OR_BOOL = { oneOf = { STRING, BOOLEAN } }
+local NONEMPTY_STR_ARRAY = { type = "array", items = NONEMPTY_STRING }
+local TOOL_UPDATE = {
+	oneOf = {
+		{ type = "string", enum = { "addition_only" } },
+		{ type = "boolean", enum = { false } },
+	},
+}
+local ANY = {}
 
-local PROVIDER_FIELDS = {
-	provider = "nonempty_string",
-	label = "string",
-	default_model = "string",
-	default_context = "positive_number",
-	default_max_output = "positive_number",
-	default_reasoning = "boolean",
-	tool_update = "tool_update",
-	no_key = "boolean",
-	models = "table",
-	stream = "function",
-	wire = "nonempty_string",
-	endpoint = "function",
-	warm_url = "function",
-	login = "function_or_table",
-	login_label = "string",
-	auth_keys = "string_array",
-	oauth_key = "nonempty_string",
-	oauth_label = "string",
-	revoke = "function",
-	auth_mode = "function_or_string",
-	catalog_target = "function",
-	catalog_scope = "function",
-	catalog = "function",
-	list_models = "function",
-	on_unauthorized = "function",
-	is_configured = "function",
-	prepare = "function",
-	compact = "function",
-	tool_id_policy = "table",
-	route = "nonempty_string",
-	routes = "table",
-	model_routes = "table",
-	models_dev_routes = "boolean",
-	unavailable_for = "function",
-	errors = "table",
-	aliases = "table",
-	model_defaults = "table",
-	hosted_tools = "table",
-	models_dev = "string_or_boolean",
-	reasoning_toggle_off = "boolean",
-	key_prefixes = "string_array",
-	cache_retention = "string",
-	max_request_body_bytes = "positive_integer",
-	replace = "boolean",
+local COST_SCHEMA = {
+	type = "object",
+	additionalProperties = true,
+	properties = {
+		input = { type = "number" },
+		output = { type = "number" },
+		cache_read = { type = "number" },
+		cache_write = { type = "number" },
+	},
 }
 
-local MODEL_FIELDS = {
-	model_id = "nonempty_string",
-	name = "string",
-	route = "nonempty_string",
-	protocol = "string",
-	edit_tool = "string",
-	context_window = "positive_number",
-	context_window_measured = "boolean",
-	max_output = "positive_number",
-	reasoning = "boolean",
-	hidden = "boolean",
-	tool_update = "tool_update",
-	cache_retention = "string",
-	max_output_default = "boolean",
-	efforts = "string_array",
-	default_effort = "string",
-	cost = "table",
-	truncation = "table",
-	input = "string_array",
-	params = "table",
-	effort_map = "table",
-	max_request_body_bytes = "positive_integer",
-	unavailable = "string_or_boolean",
+local LOGIN_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	required = { "methods" },
+	properties = {
+		methods = {
+			type = "array",
+			minItems = 1,
+			items = { type = "string", enum = { "oauth", "device", "api_key" } },
+		},
+	},
 }
 
-local WIRE_FIELDS = {
-	name = "nonempty_string",
-	route = "string",
-	path = "string",
-	auth = "string_array",
-	config = "table",
-	errors = "table",
-	hosted_tools = "string_array",
-	encode = "function",
-	decoder = "function",
-	filter_tools = "function",
-	finalize = "function",
-	is_progress = "function",
-	error = "function",
-	retry = "function",
-	estimate_hints = "table",
-	provider = "function",
-	provider_fields = "table",
-	model_fields = "table",
-	enrich_model = "function",
+local ESTIMATE_HINTS_SCHEMA = {
+	type = "object",
+	additionalProperties = false,
+	properties = {
+		image_types = NONEMPTY_STR_ARRAY,
+		image_mime_keys = NONEMPTY_STR_ARRAY,
+		capped_fields = {
+			type = "object",
+			additionalProperties = { type = "integer", minimum = 0 },
+		},
+	},
+}
+
+local SHARED_PROVIDER_PROPS = {
+	provider = NONEMPTY_STRING,
+	label = STRING,
+	default_model = STRING,
+	default_context = POS_NUMBER,
+	default_max_output = POS_NUMBER,
+	default_reasoning = BOOLEAN,
+	tool_update = TOOL_UPDATE,
+	no_key = BOOLEAN,
+	wire = NONEMPTY_STRING,
+	route = NONEMPTY_STRING,
+	routes = TABLE,
+	model_routes = TABLE,
+	models_dev_routes = BOOLEAN,
+	aliases = TABLE,
+	model_defaults = TABLE,
+	hosted_tools = TABLE,
+	models_dev = STRING_OR_BOOL,
+	reasoning_toggle_off = BOOLEAN,
+	key_prefixes = NONEMPTY_STR_ARRAY,
+	cache_retention = STRING,
+	max_request_body_bytes = POS_INTEGER,
+	replace = BOOLEAN,
+	login_label = STRING,
+}
+
+local PROVIDER_ONLY_STATIC_PROPS = {
+	auth_keys = NONEMPTY_STR_ARRAY,
+	oauth_key = NONEMPTY_STRING,
+	oauth_label = STRING,
+	auth_mode = STRING,
+	login = LOGIN_SCHEMA,
+	tool_id_policy = TABLE,
+	errors = TABLE,
+}
+
+local PROVIDER_FUNC_FIELDS = {
+	stream = true,
+	endpoint = true,
+	warm_url = true,
+	revoke = true,
+	catalog_target = true,
+	catalog_scope = true,
+	catalog = true,
+	list_models = true,
+	on_unauthorized = true,
+	is_configured = true,
+	prepare = true,
+	compact = true,
+	unavailable_for = true,
+}
+
+local MODEL_PROPS = {
+	model_id = NONEMPTY_STRING,
+	name = STRING,
+	route = NONEMPTY_STRING,
+	protocol = STRING,
+	edit_tool = STRING,
+	context_window = POS_NUMBER,
+	context_window_measured = BOOLEAN,
+	max_output = POS_NUMBER,
+	reasoning = BOOLEAN,
+	hidden = BOOLEAN,
+	tool_update = TOOL_UPDATE,
+	cache_retention = STRING,
+	max_output_default = BOOLEAN,
+	efforts = NONEMPTY_STR_ARRAY,
+	default_effort = STRING,
+	cost = COST_SCHEMA,
+	truncation = TABLE,
+	input = NONEMPTY_STR_ARRAY,
+	params = TABLE,
+	effort_map = TABLE,
+	max_request_body_bytes = POS_INTEGER,
+	unavailable = STRING_OR_BOOL,
+}
+
+local DATA_ONLY_STATIC_PROPS = {
+	wire_api = NONEMPTY_STRING,
+	base_url = NONEMPTY_STRING,
+	dialect = STRING,
+	api_key = ANY,
+	api_key_env = STRING,
+	headers = TABLE,
+	query_params = TABLE,
+	proxy = STRING,
+	retries = NONNEG_NUMBER,
+	stream_idle_timeout_ms = POS_NUMBER,
+	connect_timeout_ms = POS_NUMBER,
+	login_hint = STRING,
+	list_models = BOOLEAN,
+	drop_fields = TABLE,
+	transport = STRING,
+}
+
+local WIRE_STATIC_PROPS = {
+	name = NONEMPTY_STRING,
+	route = STRING,
+	path = STRING,
+	auth = NONEMPTY_STR_ARRAY,
+	config = TABLE,
+	errors = TABLE,
+	hosted_tools = NONEMPTY_STR_ARRAY,
+	estimate_hints = ESTIMATE_HINTS_SCHEMA,
+}
+
+local WIRE_FUNC_FIELDS = {
+	encode = true,
+	decoder = true,
+	filter_tools = true,
+	finalize = true,
+	is_progress = true,
+	error = true,
+	retry = true,
+	provider = true,
+	enrich_model = true,
 }
 
 local WIRE_APIS = {
@@ -152,49 +181,51 @@ local WIRE_APIS = {
 }
 M.WIRE_APIS = WIRE_APIS
 
-local DATA_PROVIDER_FIELDS = {
-	provider = "nonempty_string",
-	label = "string",
-	wire = "nonempty_string",
-	wire_api = "nonempty_string",
-	route = "nonempty_string",
-	base_url = "nonempty_string",
-	dialect = "string",
-	default_model = "string",
-	default_context = "positive_number",
-	default_max_output = "positive_number",
-	default_reasoning = "boolean",
-	tool_update = "tool_update",
-	no_key = "boolean",
-	models = "table",
-	models_dev = "string_or_boolean",
-	models_dev_routes = "boolean",
-	reasoning_toggle_off = "boolean",
-	routes = "table",
-	model_routes = "table",
-	aliases = "table",
-	model_defaults = "table",
-	hosted_tools = "table",
-	api_key = "any",
-	api_key_env = "string",
-	headers = "table",
-	query_params = "table",
-	proxy = "string",
-	retries = "nonnegative_number",
-	stream_idle_timeout_ms = "positive_number",
-	connect_timeout_ms = "positive_number",
-	login_hint = "string",
-	login_label = "string",
-	list_models = "boolean",
-	drop_fields = "table",
-	transport = "string",
-	cache_retention = "string",
-	max_request_body_bytes = "positive_integer",
-	key_prefixes = "string_array",
-	replace = "boolean",
+local KIND_SCHEMAS = {
+	nonempty_string = NONEMPTY_STRING,
+	string = STRING,
+	positive_number = POS_NUMBER,
+	positive_integer = POS_INTEGER,
+	nonnegative_number = NONNEG_NUMBER,
+	boolean = BOOLEAN,
+	tool_update = TOOL_UPDATE,
+	table = TABLE,
+	string_or_boolean = STRING_OR_BOOL,
+	string_array = NONEMPTY_STR_ARRAY,
+	any = ANY,
 }
+
+local function merge_props(...)
+	local out = {}
+	for _, tbl in ipairs({ ... }) do
+		if tbl then
+			for k, v in pairs(tbl) do
+				out[k] = v
+			end
+		end
+	end
+	return out
+end
+
+local PROVIDER_STATIC_PROPS = merge_props(SHARED_PROVIDER_PROPS, PROVIDER_ONLY_STATIC_PROPS)
+local DATA_BASE_STATIC_PROPS = merge_props(SHARED_PROVIDER_PROPS, DATA_ONLY_STATIC_PROPS)
+
 --- The wire-independent provider fields every data entry accepts.
+local DATA_PROVIDER_FIELDS = {}
+for k in pairs(DATA_BASE_STATIC_PROPS) do
+	DATA_PROVIDER_FIELDS[k] = true
+end
+DATA_PROVIDER_FIELDS.models = true
 M.DATA_PROVIDER_FIELDS = DATA_PROVIDER_FIELDS
+
+local KNOWN_PROVIDER_FIELDS = {}
+for k in pairs(PROVIDER_STATIC_PROPS) do
+	KNOWN_PROVIDER_FIELDS[k] = true
+end
+for k in pairs(PROVIDER_FUNC_FIELDS) do
+	KNOWN_PROVIDER_FIELDS[k] = true
+end
+KNOWN_PROVIDER_FIELDS.models = true
 
 local function is_array(t)
 	if type(t) ~= "table" then
@@ -211,25 +242,84 @@ local function is_array(t)
 	return count == n
 end
 
-local function check_fields(tbl, schema, scope)
-	for field, kind in pairs(schema) do
-		local val = tbl[field]
-		if val ~= nil then
-			local ok, expected = check_kind(val, kind)
-			if not ok then
-				local got = (type(kind) == "string" and kind:sub(1, 5) == "enum:" and type(val) == "string")
-						and ("%q"):format(val)
-					or type(val)
-				return false, field, ("expected %s for field `%s`, got %s"):format(expected, field, got), scope
-			end
+local function is_plain_map(tbl)
+	return type(tbl) == "table" and (#tbl == 0 or next(tbl, #tbl) ~= nil)
+end
+
+local function schema_for_kind(kind)
+	if KIND_SCHEMAS[kind] then
+		return KIND_SCHEMAS[kind]
+	end
+	if type(kind) == "string" and kind:sub(1, 5) == "enum:" then
+		local allowed = {}
+		for choice in kind:sub(6):gmatch("[^|]+") do
+			allowed[#allowed + 1] = choice
 		end
+		if #allowed > 0 then
+			return { type = "string", enum = allowed }
+		end
+	end
+	return nil
+end
+
+local function wire_extra_schemas(fields)
+	if not fields then
+		return nil, nil
+	end
+	local extra_props, extra_checks = {}, nil
+	for k, kind in pairs(fields) do
+		local sc = schema_for_kind(kind)
+		if sc then
+			extra_props[k] = sc
+		else
+			extra_checks = extra_checks or {}
+			extra_checks[k] = kind
+		end
+	end
+	return extra_props, extra_checks
+end
+
+local function check_extra_kind(v, kind)
+	if kind == "function" then
+		return type(v) == "function", "a function"
+	elseif kind == "function_or_table" then
+		return type(v) == "function" or type(v) == "table", "a function or table"
+	elseif kind == "function_or_string" then
+		return type(v) == "function" or type(v) == "string", "a function or string"
 	end
 	return true
 end
 
-local function is_plain_map(tbl)
-	return type(tbl) == "table" and (#tbl == 0 or next(tbl, #tbl) ~= nil)
+local function build_decl_schema(base_props, required, extra_p_props, extra_m_props)
+	local m_props = merge_props(MODEL_PROPS, extra_m_props)
+	local p_props = merge_props(base_props, extra_p_props)
+	p_props.models = {
+		type = "array",
+		items = {
+			type = "object",
+			additionalProperties = true,
+			required = { "model_id" },
+			properties = m_props,
+		},
+	}
+	return mare.schema.compile_external({
+		type = "object",
+		additionalProperties = true,
+		required = required,
+		properties = p_props,
+	}),
+		p_props,
+		m_props
 end
+
+local DEFAULT_PROVIDER_SCHEMA, DEFAULT_PROVIDER_PROPS, DEFAULT_MODEL_PROPS =
+	build_decl_schema(PROVIDER_STATIC_PROPS, { "provider" }, nil, nil)
+local DEFAULT_DATA_SCHEMA, DEFAULT_DATA_PROPS = build_decl_schema(DATA_BASE_STATIC_PROPS, { "base_url" }, nil, nil)
+local WIRE_SCHEMA = mare.schema.compile_external({
+	type = "object",
+	additionalProperties = true,
+	properties = WIRE_STATIC_PROPS,
+})
 
 local function collect_wire_fields(wire_specs, key)
 	if type(wire_specs) ~= "table" then
@@ -255,14 +345,58 @@ local function collect_wire_fields(wire_specs, key)
 	return out
 end
 
-local function validate_models(models, pname, extra_model_fields)
+local function copy_array_if_empty(val, prop_schema)
+	if prop_schema and prop_schema.type == "array" and type(val) == "table" and is_array(val) and #val == 0 then
+		return mare.json.array({})
+	end
+	if prop_schema == TABLE and type(val) == "table" then
+		return {}
+	end
+	if prop_schema == ANY and (type(val) == "table" or type(val) == "function" or type(val) == "userdata") then
+		return true
+	end
+	return val
+end
+
+local function format_schema_error(err)
+	local s = tostring(err):gsub("^[^\n]*runtime error:%s*", ""):gsub("\n.*$", "")
+	s = s:gsub("%$/models/(%d+)/", function(n)
+		return ("models[%d]."):format(tonumber(n) + 1)
+	end)
+	s = s:gsub("%$/([%w_%.%[%]]+)", "`%1`")
+	return s
+end
+
+local function build_model_static(m, m_props, extra_m_checks, pname, idx)
+	local out = {}
+	for k, v in pairs(m) do
+		if extra_m_checks and extra_m_checks[k] then
+			local ok, expected = check_extra_kind(v, extra_m_checks[k])
+			if not ok then
+				return nil,
+					("models[%d].%s"):format(idx, k),
+					("provider %q (models[%d]): expected %s for field `%s`, got %s"):format(
+						pname,
+						idx,
+						expected,
+						k,
+						type(v)
+					)
+			end
+		elseif type(v) ~= "function" then
+			out[k] = copy_array_if_empty(v, m_props[k])
+		end
+	end
+	return out
+end
+
+local function validate_models_shape(models, pname)
 	local n = #models
 	for k in pairs(models) do
 		if math.type(k) ~= "integer" or k < 1 or k > n then
 			return false, "models", ("provider %q: field `models` must be a list of model tables"):format(pname)
 		end
 	end
-	local unknown = {}
 	for i = 1, n do
 		local m = models[i]
 		if type(m) ~= "table" or (#m > 0) then
@@ -270,61 +404,80 @@ local function validate_models(models, pname, extra_model_fields)
 				("models[%d]"):format(i),
 				("provider %q: field `models[%d]` must be a model table"):format(pname, i)
 		end
-		if type(m.model_id) ~= "string" or m.model_id == "" then
-			return false,
-				("models[%d].model_id"):format(i),
-				("provider %q: field `models[%d].model_id` must be a non-empty string"):format(pname, i)
-		end
-		local ok, field, why = check_fields(m, MODEL_FIELDS)
-		if not ok then
-			return false,
-				("models[%d].%s"):format(i, field),
-				("provider %q (%s): %s"):format(pname, ("models[%d]"):format(i), why)
-		end
-		if extra_model_fields then
-			local eok, efield, ewhy = check_fields(m, extra_model_fields)
-			if not eok then
-				return false,
-					("models[%d].%s"):format(i, efield),
-					("provider %q (%s): %s"):format(pname, ("models[%d]"):format(i), ewhy)
-			end
-		end
-		if m.id ~= nil then
-			return false,
-				("models[%d].id"):format(i),
-				("provider %q: model field `id` was renamed to `model_id`"):format(pname)
-		end
-		if m.vision ~= nil then
-			return false,
-				("models[%d].vision"):format(i),
-				("provider %q: model field `vision` was replaced by `input`"):format(pname)
-		end
-		if m.images ~= nil then
-			return false,
-				("models[%d].images"):format(i),
-				("provider %q: model field `images` is a derived read-only output; use `input` instead"):format(pname)
-		end
-		if m.input_modalities ~= nil then
-			return false,
-				("models[%d].input_modalities"):format(i),
-				("provider %q: model field `input_modalities` was replaced by `input`"):format(pname)
-		end
-		if type(m.cost) == "table" then
-			for _, ck in ipairs({ "input", "output", "cache_read", "cache_write" }) do
-				if m.cost[ck] ~= nil and type(m.cost[ck]) ~= "number" then
-					return false,
-						("models[%d].cost.%s"):format(i, ck),
-						("provider %q: field `models[%d].cost.%s` must be a number"):format(pname, i, ck)
-				end
-			end
-		end
+	end
+	return true
+end
+
+local function collect_unknown_models(models, extra_m)
+	local unknown = {}
+	for i, m in ipairs(models) do
 		for k in pairs(m) do
-			if MODEL_FIELDS[k] == nil and (not extra_model_fields or extra_model_fields[k] == nil) then
+			if MODEL_PROPS[k] == nil and (not extra_m or extra_m[k] == nil) then
 				unknown[#unknown + 1] = ("models[%d].%s"):format(i, tostring(k))
 			end
 		end
 	end
-	return true, nil, nil, unknown
+	return unknown
+end
+
+local function prepare_static_entry(tbl, p_props, m_props, extra_p_checks, extra_m_checks, id_name, allow_mixed_hooks)
+	local out = {}
+	for k, v in pairs(tbl) do
+		if k == "models" then
+			if v ~= nil then
+				if not is_array(v) then
+					return nil, "models", ("provider %q: field `models` must be a list of model tables"):format(id_name)
+				end
+				local mok, mf, mwhy = validate_models_shape(v, id_name)
+				if not mok then
+					return nil, mf, mwhy
+				end
+				local list = mare.json.array({})
+				for i, m in ipairs(v) do
+					local sm, mf2, mwhy2 = build_model_static(m, m_props, extra_m_checks, id_name, i)
+					if not sm then
+						return nil, mf2, mwhy2
+					end
+					list[i] = sm
+				end
+				out.models = list
+			end
+		elseif allow_mixed_hooks and PROVIDER_FUNC_FIELDS[k] then
+			if type(v) ~= "function" then
+				return nil, k, ("expected a function for field `%s`, got %s"):format(k, type(v))
+			end
+		elseif allow_mixed_hooks and k == "auth_mode" then
+			if type(v) ~= "function" and type(v) ~= "string" then
+				return nil, k, ("expected a function or string for field `auth_mode`, got %s"):format(type(v))
+			end
+			if type(v) == "string" then
+				out.auth_mode = v
+			end
+		elseif allow_mixed_hooks and k == "login" then
+			if type(v) == "table" then
+				if type(v.run) ~= "function" then
+					return nil, "login", "field `login.run` — must be a function"
+				end
+				local lc = {}
+				for lk, lv in pairs(v) do
+					if lk ~= "run" then
+						lc[lk] = copy_array_if_empty(lv, lk == "methods" and LOGIN_SCHEMA.properties.methods or nil)
+					end
+				end
+				out.login = lc
+			elseif type(v) ~= "function" then
+				return nil, k, ("expected a function or table for field `login`, got %s"):format(type(v))
+			end
+		elseif extra_p_checks and extra_p_checks[k] then
+			local ok, expected = check_extra_kind(v, extra_p_checks[k])
+			if not ok then
+				return nil, k, ("expected %s for field `%s`, got %s"):format(expected, k, type(v))
+			end
+		elseif type(v) ~= "function" then
+			out[k] = copy_array_if_empty(v, p_props[k])
+		end
+	end
+	return out
 end
 
 --- Validate a provider declaration passed to `llm:register_provider`.
@@ -350,75 +503,35 @@ function M.provider(p, existing_providers, wire_specs)
 	end
 	local extra_p = collect_wire_fields(wire_specs, "provider_fields")
 	local extra_m = collect_wire_fields(wire_specs, "model_fields")
-	local ok, field, why = check_fields(p, PROVIDER_FIELDS)
+	local schema, p_props, m_props = DEFAULT_PROVIDER_SCHEMA, DEFAULT_PROVIDER_PROPS, DEFAULT_MODEL_PROPS
+	local extra_p_checks, extra_m_checks
+	if extra_p or extra_m then
+		local ep_props, ep_checks = wire_extra_schemas(extra_p)
+		local em_props, em_checks = wire_extra_schemas(extra_m)
+		extra_p_checks, extra_m_checks = ep_checks, em_checks
+		schema, p_props, m_props = build_decl_schema(PROVIDER_STATIC_PROPS, { "provider" }, ep_props, em_props)
+	end
+
+	local static_p, bad_field, bad_why =
+		prepare_static_entry(p, p_props, m_props, extra_p_checks, extra_m_checks, pname, true)
+	if not static_p then
+		return false, "provider:" .. pname, ("provider %q: field `%s` — %s"):format(pname, bad_field, bad_why)
+	end
+	local ok, verr = pcall(schema.validate, schema, static_p)
 	if not ok then
-		return false, "provider:" .. pname, ("provider %q: field `%s` — %s"):format(pname, field, why)
+		return false, "provider:" .. pname, ("provider %q: %s"):format(pname, format_schema_error(verr))
 	end
-	if extra_p then
-		local eok, efield, ewhy = check_fields(p, extra_p)
-		if not eok then
-			return false, "provider:" .. pname, ("provider %q: field `%s` — %s"):format(pname, efield, ewhy)
-		end
-	end
-	if type(p.login) == "table" then
-		for k in pairs(p.login) do
-			if k ~= "methods" and k ~= "run" then
-				return false,
-					"provider:" .. pname,
-					("provider %q: field `login.%s` — unknown login field (expected methods, run)"):format(
-						pname,
-						tostring(k)
-					)
-			end
-		end
-		if type(p.login.run) ~= "function" then
-			return false, "provider:" .. pname, ("provider %q: field `login.run` — must be a function"):format(pname)
-		end
-		local methods = p.login.methods
-		if type(methods) ~= "table" or #methods == 0 then
-			return false,
-				"provider:" .. pname,
-				("provider %q: field `login.methods` — must be a non-empty array of login methods"):format(pname)
-		end
-		local valid_methods = { oauth = true, device = true, api_key = true }
-		local n = #methods
-		for i = 1, n do
-			if not valid_methods[methods[i]] then
-				return false,
-					"provider:" .. pname,
-					("provider %q: field `login.methods` — unsupported method %q (expected oauth, device, api_key)"):format(
-						pname,
-						tostring(methods[i])
-					)
-			end
-		end
-		for k, item in pairs(methods) do
-			if math.type(k) ~= "integer" or k < 1 or k > n or not valid_methods[item] then
-				return false,
-					"provider:" .. pname,
-					("provider %q: field `login.methods` — unsupported method %q (expected oauth, device, api_key)"):format(
-						pname,
-						tostring(item)
-					)
-			end
-		end
-	end
-	local unknown_models
-	if p.models ~= nil then
-		local mok, mfield, mwhy, munknown = validate_models(p.models, pname, extra_m)
-		if not mok then
-			return false, "provider:" .. pname, mwhy .. (" (field `%s`)"):format(mfield)
-		end
-		unknown_models = munknown
-	end
+
 	local unknown = {}
 	for k in pairs(p) do
-		if PROVIDER_FIELDS[k] == nil and (not extra_p or extra_p[k] == nil) then
+		if not KNOWN_PROVIDER_FIELDS[k] and (not extra_p or extra_p[k] == nil) then
 			unknown[#unknown + 1] = tostring(k)
 		end
 	end
-	for _, k in ipairs(unknown_models or {}) do
-		unknown[#unknown + 1] = k
+	if p.models ~= nil then
+		for _, k in ipairs(collect_unknown_models(p.models, extra_m)) do
+			unknown[#unknown + 1] = k
+		end
 	end
 	table.sort(unknown)
 	return true, "", "", unknown
@@ -467,84 +580,6 @@ function M.is_declared_provider(caller_plugin, pname)
 		return true
 	end
 	return table.find(mare.plugins.declaring("providers", pname) or {}, caller_plugin) ~= nil
-end
-
-local ESTIMATE_HINT_FIELDS = {
-	image_types = true,
-	image_mime_keys = true,
-	capped_fields = true,
-}
-
-local function validate_estimate_hints(hints, wire_name)
-	if not is_plain_map(hints) then
-		return false, ("register_wire(%s): field `estimate_hints` — expected a hint table"):format(wire_name)
-	end
-	for k in pairs(hints) do
-		if type(k) ~= "string" or not ESTIMATE_HINT_FIELDS[k] then
-			return false,
-				("register_wire(%s): field `estimate_hints.%s` — unknown field (expected image_types, image_mime_keys, capped_fields)"):format(
-					wire_name,
-					tostring(k)
-				)
-		end
-	end
-	for _, list_field in ipairs({ "image_types", "image_mime_keys" }) do
-		local list = hints[list_field]
-		if list ~= nil then
-			if type(list) ~= "table" then
-				return false,
-					("register_wire(%s): field `estimate_hints.%s` — expected a list of non-empty strings, got %s"):format(
-						wire_name,
-						list_field,
-						type(list)
-					)
-			end
-			local n = #list
-			for k in pairs(list) do
-				if math.type(k) ~= "integer" or k < 1 or k > n then
-					return false,
-						("register_wire(%s): field `estimate_hints.%s` — must be a dense list of non-empty strings"):format(
-							wire_name,
-							list_field
-						)
-				end
-			end
-			for i = 1, n do
-				if type(list[i]) ~= "string" or list[i] == "" then
-					return false,
-						("register_wire(%s): field `estimate_hints.%s[%d]` — must be a non-empty string"):format(
-							wire_name,
-							list_field,
-							i
-						)
-				end
-			end
-		end
-	end
-	if hints.capped_fields ~= nil then
-		if not is_plain_map(hints.capped_fields) then
-			return false,
-				("register_wire(%s): field `estimate_hints.capped_fields` — expected a map of field name to non-negative integer"):format(
-					wire_name
-				)
-		end
-		for k, cap in pairs(hints.capped_fields) do
-			if type(k) ~= "string" or k == "" then
-				return false,
-					("register_wire(%s): field `estimate_hints.capped_fields` — keys must be non-empty strings"):format(
-						wire_name
-					)
-			end
-			if math.type(cap) ~= "integer" or cap < 0 then
-				return false,
-					("register_wire(%s): field `estimate_hints.capped_fields.%s` — must be a non-negative integer"):format(
-						wire_name,
-						k
-					)
-			end
-		end
-	end
-	return true
 end
 
 --- Resolve wire name and route from a data/config provider entry (`wire` / `wire_api`).
@@ -598,32 +633,35 @@ function M.data_entry(id, entry, wire_spec)
 	end
 	local extra = collect_wire_fields(wire_spec, "provider_fields")
 	local extra_m = collect_wire_fields(wire_spec, "model_fields")
-	local ok, field, why = check_fields(entry, DATA_PROVIDER_FIELDS)
+	local schema, p_props, m_props = DEFAULT_DATA_SCHEMA, DEFAULT_DATA_PROPS, DEFAULT_MODEL_PROPS
+	local extra_checks, extra_m_checks
+	if extra or extra_m then
+		local ep_props, ep_checks = wire_extra_schemas(extra)
+		local em_props, em_checks = wire_extra_schemas(extra_m)
+		extra_checks, extra_m_checks = ep_checks, em_checks
+		schema, p_props, m_props = build_decl_schema(DATA_BASE_STATIC_PROPS, { "base_url" }, ep_props, em_props)
+	end
+
+	local static_entry, bad_field, bad_why =
+		prepare_static_entry(entry, p_props, m_props, extra_checks, extra_m_checks, id, false)
+	if not static_entry then
+		return false, ("provider %q: %s"):format(id, bad_why), nil, bad_field
+	end
+	local ok, verr = pcall(schema.validate, schema, static_entry)
 	if not ok then
-		return false, ("provider %q: %s"):format(id, why), nil, field
+		return false, ("provider %q: %s"):format(id, format_schema_error(verr))
 	end
-	if extra then
-		local eok, efield, ewhy = check_fields(entry, extra)
-		if not eok then
-			return false, ("provider %q: %s"):format(id, ewhy), nil, efield
-		end
-	end
-	local unknown_models
-	if entry.models ~= nil then
-		local mok, mfield, mwhy, munknown = validate_models(entry.models, id, extra_m)
-		if not mok then
-			return false, mwhy, nil, mfield
-		end
-		unknown_models = munknown
-	end
+
 	local unknown = {}
 	for k in pairs(entry) do
 		if type(k) == "string" and DATA_PROVIDER_FIELDS[k] == nil and (not extra or extra[k] == nil) then
 			unknown[#unknown + 1] = k
 		end
 	end
-	for _, k in ipairs(unknown_models or {}) do
-		unknown[#unknown + 1] = k
+	if entry.models ~= nil then
+		for _, k in ipairs(collect_unknown_models(entry.models, extra_m)) do
+			unknown[#unknown + 1] = k
+		end
 	end
 	table.sort(unknown)
 	return true, nil, unknown
@@ -651,18 +689,23 @@ function M.wire(name, spec)
 	if type(spec.decoder) ~= "function" then
 		return false, key, ("register_wire(%s) needs spec.decoder"):format(name)
 	end
-	local ok, field, why = check_fields(spec, WIRE_FIELDS)
-	if not ok then
-		return false, key, ("register_wire(%s): field `%s` — %s"):format(name, field, why)
-	end
-	if spec.estimate_hints ~= nil then
-		local hok, hwhy = validate_estimate_hints(spec.estimate_hints, name)
-		if not hok then
-			return false, key, hwhy
+	for k in pairs(WIRE_FUNC_FIELDS) do
+		if spec[k] ~= nil and type(spec[k]) ~= "function" then
+			return false,
+				key,
+				("register_wire(%s): field `%s` — expected a function, got %s"):format(name, k, type(spec[k]))
 		end
 	end
 	for _, field_map_name in ipairs({ "provider_fields", "model_fields" }) do
 		if spec[field_map_name] ~= nil then
+			if type(spec[field_map_name]) ~= "table" then
+				return false,
+					key,
+					("register_wire(%s): `%s` must be a table mapping field names to type strings"):format(
+						name,
+						field_map_name
+					)
+			end
 			for k, v in pairs(spec[field_map_name]) do
 				if type(k) ~= "string" or k == "" or type(v) ~= "string" or v == "" then
 					return false,
@@ -674,6 +717,17 @@ function M.wire(name, spec)
 				end
 			end
 		end
+	end
+
+	local static_spec = {}
+	for k, v in pairs(spec) do
+		if WIRE_STATIC_PROPS[k] then
+			static_spec[k] = copy_array_if_empty(v, WIRE_STATIC_PROPS[k])
+		end
+	end
+	local ok, verr = pcall(WIRE_SCHEMA.validate, WIRE_SCHEMA, static_spec)
+	if not ok then
+		return false, key, ("register_wire(%s): %s"):format(name, format_schema_error(verr))
 	end
 	return true, key, ""
 end

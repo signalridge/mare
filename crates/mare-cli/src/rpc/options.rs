@@ -107,10 +107,8 @@ pub(super) async fn options_set(
         }
         Err(SetError::InvalidArguments(msg)) => Err(refuse(proto::ErrorCode::InvalidArguments, msg)),
         Err(SetError::ReloadFailed { message, data }) => {
-            match &data.committed {
-                host_options::CommittedOutcome::All(true) => sync_keys(None),
-                host_options::CommittedOutcome::All(false) => {}
-                host_options::CommittedOutcome::Keys(keys) => sync_keys(Some(keys)),
+            if data.committed {
+                sync_keys(None);
             }
             let wire = proto::RpcError::coded("options.reload_failed", message);
             Err(match serde_json::to_value(&*data) {

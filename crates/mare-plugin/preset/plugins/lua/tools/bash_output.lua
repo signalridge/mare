@@ -7,30 +7,13 @@ return function(D)
 		return D.pipeline.coded_failure(err)
 	end
 
-	-- spill files carry the owning pid and start time; files of processes that no longer exist are
-	-- leftovers of a crash and are removed at startup (mare's own — no
-	-- reference project cleans these up)
-	-- the shell tool's spill files are `<state>/spill/bash-*.log` (mare.proc.spill_* take the prefix)
+	-- streaming bash output uses `<state>/spill/bash-*.log` while running (`projection.stream` /
+	-- `mare.proc.spill_write`), then moves completed spill output into the session spill store.
 	local SPILL = "bash"
-	local OWN_SPILLS = "tools.bash.own_spills"
-	local own_spills = type(mare.g) == "table" and type(mare.g[OWN_SPILLS]) == "table" and mare.g[OWN_SPILLS] or {}
-	local function save_own_spills()
-		if type(mare.g) == "table" then
-			mare.g[OWN_SPILLS] = next(own_spills) ~= nil and own_spills or nil
-		end
-	end
-	local function track_spill(path)
-		if type(path) == "string" and path ~= "" then
-			own_spills[path] = true
-			save_own_spills()
-		end
-	end
 	local function remove_spill(path)
 		if type(path) ~= "string" or path == "" then
 			return
 		end
-		own_spills[path] = nil
-		save_own_spills()
 		pcall(mare.proc.spill_remove, SPILL, path)
 	end
 	local function project_text(s)
@@ -39,9 +22,6 @@ return function(D)
 		end
 		if s == "" then
 			return true, ""
-		end
-		if type(mare.projection) ~= "table" or type(mare.projection.project) ~= "function" then
-			return false, nil
 		end
 		local ok, out = pcall(mare.projection.project, s, { preserve_invalid = true })
 		if ok and type(out) == "string" then
@@ -52,14 +32,38 @@ return function(D)
 	local own_start = mare.proc.start_time and mare.proc.start_time()
 	local function new_spill()
 		local tag = own_start and ("%d-s%d"):format(mare.pid or 0, own_start) or tostring(mare.pid or 0)
-		local path = ("%s/spill/%s-%s-%s-%s.log"):format(
+		return ("%s/spill/%s-%s-%s-%s.log"):format(
 			mare.paths.state,
 			SPILL,
 			tag,
 			mare.date("%Y%m%d-%H%M%S"),
 			mare.crypto.random_hex(3)
 		)
-		track_spill(path)
+	end
+	local function persist_bash_spill(path)
+		if type(path) ~= "string" or path == "" then
+			return path
+		end
+		local ok_r, body = pcall(mare.fs.read, path)
+		if not ok_r or type(body) ~= "string" then
+			return path
+		end
+		local session_svc = D.svc and D.svc.session
+		local info = session_svc and session_svc:info()
+		local owner = (type(info) == "table" and type(info.session_id) == "string" and info.session_id ~= "")
+				and info.session_id
+			or "host"
+		local spill_svc = D.svc and D.svc.spill
+		local ok, saved
+		if spill_svc then
+			ok, saved = pcall(spill_svc.save_owned, spill_svc, owner, body, { suggested_name = "bash.txt" })
+		else
+			ok, saved = pcall(mare.spill.save, owner, body, { suggested_name = "bash.txt" })
+		end
+		if ok and type(saved) == "table" and type(saved.path) == "string" and saved.path ~= "" then
+			remove_spill(path)
+			return saved.path
+		end
 		return path
 	end
 
@@ -146,7 +150,7 @@ return function(D)
 						(r.dropped or 0) > 0 and (", %d bytes omitted"):format(r.dropped) or ""
 					)
 				else
-					trailer[#trailer + 1] = ("[output truncated (%d lines in memory%s); spill file suppressed because streaming projection is unavailable]"):format(
+					trailer[#trailer + 1] = ("[output truncated (%d lines in memory%s); spill file suppressed]"):format(
 						line_count,
 						(r.dropped or 0) > 0 and (", %d bytes omitted"):format(r.dropped) or ""
 					)
@@ -164,6 +168,7 @@ return function(D)
 					spill
 				)
 			else
+				spill = persist_bash_spill(spill)
 				trailer[#trailer + 1] = ("[full output (%d lines in memory%s): %s]"):format(
 					line_count,
 					(r.dropped or 0) > 0 and (", first %d bytes only in the file"):format(r.dropped) or "",
@@ -174,6 +179,8 @@ return function(D)
 			-- mare's own file: never removed as a (sandbox-checked) tool write that would
 			-- read as a denial
 			remove_spill(spill)
+		else
+			spill = persist_bash_spill(spill)
 		end
 		for _, n in ipairs(r.notes or {}) do
 			trailer[#trailer + 1] = n
@@ -184,12 +191,8 @@ return function(D)
 		local trailer_text = nil
 		if #trailer > 0 then
 			local ok_t, projected_t = project_text(table.concat(trailer, "\n"))
-			if ok_t then
-				if projected_t ~= "" then
-					trailer_text = projected_t
-				end
-			else
-				trailer_text = "[output trailer suppressed because projection is unavailable]"
+			if ok_t and projected_t ~= "" then
+				trailer_text = projected_t
 			end
 		end
 		local content = out
@@ -270,9 +273,6 @@ return function(D)
 		---@type mare.ProjectionStream|nil
 		local proj_stream = nil
 		local proj_failed = false
-		local function has_stream_api()
-			return type(mare.projection) == "table" and type(mare.projection.stream) == "function"
-		end
 		local function fail_stream(stream)
 			proj_failed = true
 			if stream then
@@ -295,12 +295,6 @@ return function(D)
 			return true
 		end
 		local function open_spill(initial)
-			if not has_stream_api() then
-				proj_failed = true
-				o.spill = nil
-				o.spill_suppressed = true
-				return
-			end
 			local ok_s, stream = pcall(mare.projection.stream)
 			if not (ok_s and stream) then
 				proj_failed = true

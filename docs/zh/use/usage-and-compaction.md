@@ -21,7 +21,7 @@ mare 按会话累计 token 与费用并记录服务商额度窗口（`usage`）�
 
 ### 自动触发时机
 
-每次请求模型前，mare 按类型优先级计算触发阈值：先看 `tokens`（`model_thresholds.<ref>.tokens` 优先于全局 `threshold_tokens`），再看 `percent`（`model_thresholds.<ref>.percent` 优先于全局 `threshold_percent`），最后看 `ratio`（`model_thresholds.<ref>.ratio` 优先于全局 `threshold_ratio`）。同一类型内按模型配置优先于全局配置，但更高优先级的全局类型（如 `threshold_tokens`）仍优先于按模型设置的 `percent` 或 `ratio`。最终结果始终受本次请求的压力预算上限约束：
+每次请求模型前，mare 按类型优先级计算触发阈值：先看 `tokens`（`model_thresholds.<ref>.tokens` 优先于全局 `threshold_tokens`），再看 `ratio`（`model_thresholds.<ref>.ratio` 优先于全局 `threshold_ratio`）。同一类型内按模型配置优先于全局配置，但更高优先级的全局类型（如 `threshold_tokens`）仍优先于按模型设置的 `ratio`。最终结果始终受本次请求的压力预算上限约束：
 
 `min(configured_threshold, context_window - max_output - headroom_tokens)`
 
@@ -56,12 +56,12 @@ mare 按会话累计 token 与费用并记录服务商额度窗口（`usage`）�
 ```lua
 mare.plugin("compact", {
   auto = true,
-  threshold_percent = 75,              -- 或使用 threshold_tokens = 150000
+  threshold_ratio = 0.75,              -- 或使用 threshold_tokens = 150000
   summary_model = "opencode-go/glm-5.3-flash",
   keep_recent_tokens = 20000,
   stages = { "prune", "offload", "remote", "local" },
   model_thresholds = {
-    ["openai/gpt-6.1-terra"] = { percent = 80, headroom_tokens = 32768 },
+    ["openai/gpt-6.1-terra"] = { ratio = 0.8, headroom_tokens = 32768 },
   },
 })
 ```

@@ -408,7 +408,7 @@ async fn llm_guards_accessor_schema_validate_params_log_and_wire_history() {
             assert(csub == true, "compact must forward subscription flag")
             assert(#usage_events == before_usage + 1, "failed compact usage must be emitted via llm/usage")
 
-            -- Aborting llm:stream via select 4 times must release crash guard and avoid false crash_limit.
+            -- Aborting llm:stream via select 4 times must clean up cleanly and leave streaming functional.
             local base_req = {
                 model = m,
                 messages = { { role = "user", content = { { type = "text", text = "abort-me" } } } },
@@ -429,7 +429,7 @@ async fn llm_guards_accessor_schema_validate_params_log_and_wire_history() {
             end
             abort_mode = false
             local after_aborts = L:stream(base_req, function() end)
-            assert(after_aborts.stop_reason == "stop", "aborted streams must not trigger crash_limit: " .. tostring(after_aborts.error))
+            assert(after_aborts.stop_reason == "stop", "aborted streams must not break subsequent calls: " .. tostring(after_aborts.error))
 
             -- params_log fast_unloaded must return adjustments already recorded before params_api loads.
             assert(L:set_model("probe-guard/m1", { save = false }))

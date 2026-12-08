@@ -70,33 +70,19 @@ pub async fn apply_runtime_defaults(
     }
 }
 
-/// Outcome of `committed` in [`ReloadFailedData`]: `true` when the whole batch was committed,
-/// or the exact list of committed option keys when earlier writes in a mixed batch were rolled back.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(untagged)]
-pub enum CommittedOutcome {
-    All(bool),
-    Keys(Vec<String>),
-}
-
 /// Machine-readable `data` payload for `options.reload_failed`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ReloadFailedData {
     pub kind: &'static str,
-    pub committed: CommittedOutcome,
+    pub committed: bool,
     pub plugins: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rolled_back: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unconfirmed: Option<Vec<String>>,
 }
 
 /// Errors produced by [`set_with_service_caller`].
 pub enum SetError<E> {
     /// Validation or owner refusal (already redacted for safe external reporting).
     InvalidArguments(String),
-    /// Post-commit plugin reload failure (committed plugin options are retained; any earlier
-    /// non-plugin operations in a mixed batch are compensated or reported in `data`).
+    /// Post-commit plugin reload failure (committed options are retained).
     ReloadFailed { message: String, data: Box<ReloadFailedData> },
     /// Unexpected internal error.
     Internal(anyhow::Error),
@@ -256,169 +242,8 @@ async fn precheck_llm_options(
     }
 }
 
-#[derive(Clone)]
-struct ModelEffortSnapshot {
-    canonical_ref: String,
-    session_effort: Option<J>,
-    mem_remembered_effort: Option<J>,
-    disk_remembered_effort: Option<J>,
-}
-
-/// Snapshot the exact underlying per-model storage state (`state.params[ref].effort`, in-memory
-/// `state.remembered[ref].effort`, and persisted `state.json` `model_params[ref].effort`)
-/// without going through resolved/clamped `resolve_params`.
-async fn snapshot_model_effort_storage(kernel: &Kernel, model_ref: &str) -> Result<Option<ModelEffortSnapshot>> {
-    let lua = kernel.lua();
-    let Some(llm_tbl) = crate::ui_wait::service_table_for_kernel(kernel, LLM_SERVICE_NAME) else {
-        return Ok(None);
-    };
-    let probe_fn: Function = lua
-        .load(
-            r#"
-            local llm, ref = ...
-            local m = type(llm.resolve) == "function" and llm:resolve(ref) or nil
-            local canonical = (type(m) == "table" and type(m.ref) == "string" and m.ref) or ref
-            local sel = type(llm.get_selection) == "function" and llm:get_selection() or nil
-            local sess = type(sel) == "table"
-                and type(sel.params) == "table"
-                and type(sel.params[canonical]) == "table"
-                and sel.params[canonical].effort
-                or nil
-            local mem_res = type(m) == "table"
-                and type(llm.resolve_params) == "function"
-                and llm:resolve_params(m, { only = { effort = true }, remembered_only = true })
-                or nil
-            local mem_rem = type(mem_res) == "table"
-                and type(mem_res.wanted) == "table"
-                and mem_res.wanted.effort
-                or nil
-            if type(mare.state) ~= "table" or type(mare.state.read) ~= "function" then
-                error("mare.state.read unavailable")
-            end
-            local st, st_err = mare.state.read()
-            if type(st) ~= "table" then
-                error("state.read failed: " .. tostring(st_err or ("expected table, got " .. type(st))))
-            end
-            local disk_rem = type(st.model_params) == "table"
-                and type(st.model_params[canonical]) == "table"
-                and st.model_params[canonical].effort
-                or nil
-            return canonical, sess, mem_rem, disk_rem
-            "#,
-        )
-        .set_name("@core/options_probe_model_effort")
-        .into_function()?;
-    let (canonical, sess_val, mem_rem_val, disk_rem_val): (String, Value, Value, Value) =
-        probe_fn.call_async((Value::Table(llm_tbl), model_ref)).await?;
-    let to_opt = |v: Value| -> Result<Option<J>> {
-        match v {
-            Value::Nil => Ok(None),
-            other => Ok(Some(mare_shared::lua::lua_to_json(lua, other)?)),
-        }
-    };
-    Ok(Some(ModelEffortSnapshot {
-        canonical_ref: canonical,
-        session_effort: to_opt(sess_val)?,
-        mem_remembered_effort: to_opt(mem_rem_val)?,
-        disk_remembered_effort: to_opt(disk_rem_val)?,
-    }))
-}
-
-/// Restore exact per-model persisted `state.json` `model_params`, in-memory `state.remembered`,
-/// and `state.params[canonical_ref]` explicitly for `snap.canonical_ref` without wiping unrelated
-/// `state.scoped_params` / `state.scoped_cleared`.
-async fn restore_model_effort_storage(kernel: &Kernel, snap: &ModelEffortSnapshot) -> Result<()> {
-    let lua = kernel.lua();
-    let Some(llm_tbl) = crate::ui_wait::service_table_for_kernel(kernel, LLM_SERVICE_NAME) else {
-        anyhow::bail!("llm service unavailable for effort rollback");
-    };
-    let restore_fn: Function = lua
-        .load(
-            r#"
-            local llm, canonical, sess, mem_rem, disk_rem = ...
-            if type(llm.remember_param) ~= "function" then
-                error("llm.remember_param unavailable for effort rollback")
-            end
-            llm:remember_param(canonical, "effort", disk_rem, { strict = true })
-            if mem_rem ~= disk_rem then
-                llm:remember_param(canonical, "effort", mem_rem, { memory_only = true })
-            end
-            if sess ~= nil then
-                if type(llm.restore_selection) ~= "function" then
-                    error("llm.restore_selection unavailable for effort rollback")
-                end
-                llm:restore_selection({ effort = sess, target_model = canonical })
-            else
-                if type(llm.reset_session_effort) ~= "function" then
-                    error("llm.reset_session_effort unavailable for effort rollback")
-                end
-                llm:reset_session_effort({ model = canonical, keep_scopes = true })
-            end
-            "#,
-        )
-        .set_name("@core/options_restore_model_effort")
-        .into_function()?;
-    let to_lua = |opt: &Option<J>| -> Result<Value> {
-        match opt {
-            Some(v) => Ok(json_to_lua(lua, v)?),
-            None => Ok(Value::Nil),
-        }
-    };
-    let sess_lua = to_lua(&snap.session_effort)?;
-    let mem_rem_lua = to_lua(&snap.mem_remembered_effort)?;
-    let disk_rem_lua = to_lua(&snap.disk_remembered_effort)?;
-    restore_fn
-        .call_async::<()>((Value::Table(llm_tbl), snap.canonical_ref.as_str(), sess_lua, mem_rem_lua, disk_rem_lua))
-        .await?;
-    Ok(())
-}
-
-/// Reset transient and remembered effort back to unset on rollback when `effort` had no prior value.
-async fn reset_unset_effort(kernel: &Kernel, model_ref: Option<&str>) -> Result<()> {
-    let lua = kernel.lua();
-    let Some(llm_tbl) = crate::ui_wait::service_table_for_kernel(kernel, LLM_SERVICE_NAME) else {
-        anyhow::bail!("llm service unavailable for effort rollback");
-    };
-    let reset_fn: Function = lua
-        .load(
-            r#"
-            local llm, model_ref = ...
-            if type(llm.reset_session_effort) ~= "function" then
-                error("llm.reset_session_effort unavailable for effort rollback")
-            end
-            llm:reset_session_effort({ model = model_ref, keep_scopes = true })
-            if model_ref ~= nil then
-                if type(llm.remember_param) ~= "function" then
-                    error("llm.remember_param unavailable for effort rollback")
-                end
-                llm:remember_param(model_ref, "effort", nil, { strict = true })
-            end
-            "#,
-        )
-        .set_name("@core/options_reset_effort")
-        .into_function()?;
-    reset_fn.call_async::<()>((Value::Table(llm_tbl), model_ref.map(|s| s.to_owned()))).await?;
-    Ok(())
-}
-
-fn append_compensation_notes(
-    mut msg: String,
-    unconfirmed: &BTreeSet<String>,
-    uncompensated: &BTreeSet<String>,
-) -> String {
-    if !unconfirmed.is_empty() {
-        let list: Vec<&str> = unconfirmed.iter().map(String::as_str).collect();
-        msg = format!("{msg}; rollback unconfirmed: {}", list.join(", "));
-    }
-    if !uncompensated.is_empty() {
-        let list: Vec<&str> = uncompensated.iter().map(String::as_str).collect();
-        msg = format!("{msg}; uncompensated: {}", list.join(", "));
-    }
-    msg
-}
-
-/// Validate (and, unless `validate_only`, transactionally commit with full rollback) a batch of
-/// option updates. `service_set` executes service-backed options (`model`, `effort`).
+/// Validate, apply, and publish a batch of option updates without rolling back prior applied keys.
+/// `service_set` executes service-backed options (`model`, `effort`).
 pub async fn set_with_service_caller<E, F, Fut>(
     kernel: &Kernel,
     values: &Map<String, J>,
@@ -449,7 +274,6 @@ where
 
     let mut plugin_writes: BTreeMap<String, Map<String, J>> = BTreeMap::new();
     let mut manager_writes: BTreeMap<String, J> = BTreeMap::new();
-    let mut plugin_value_keys: BTreeSet<String> = BTreeSet::new();
     let mut dotted: BTreeSet<String> = BTreeSet::new();
     let mut generic = Map::new();
     let is_manager_option: Function = lua
@@ -495,7 +319,6 @@ where
         }
         let own = plugin_writes.entry(plugin.to_string()).or_default();
         merge_leaves(own, first, value);
-        plugin_value_keys.insert(k.clone());
     }
 
     if let Some(name) = manager_writes.keys().find(|name| plugin_writes.contains_key(*name)) {
@@ -597,16 +420,7 @@ where
             }
         };
 
-        let previous = get(kernel, Some(vec!["model".into(), "effort".into()]), false).await.map_err(internal)?;
-        let state_path = touches_llm.then(mare_shared::paths::state_file);
-        let prev_state_bytes = state_path.as_ref().and_then(|p| std::fs::read(p).ok());
-
-        let deepcopy_fn = mare_shared::lua::core::config::deepcopy_fn(lua).map_err(|e| internal(e.into()))?;
         let state_tbl = mare_shared::lua::core::config::state(lua).map_err(|e| internal(e.into()))?;
-        let sync_kernel_val = mare_shared::lua::core::config::opt_sync_kernel_option(lua)
-            .map_err(|e| internal(e.into()))?
-            .map(Value::Function)
-            .unwrap_or(Value::Nil);
         let announce_fn =
             mare_shared::lua::core::config::opt_announce_option_changed(lua).map_err(|e| internal(e.into()))?;
         let build_payload_fn =
@@ -614,130 +428,10 @@ where
         let config_write_val = config_write_fn.map(Value::Function).unwrap_or(Value::Nil);
         let raw: Function = lua
             .load(
-                r#"local deepcopy_fn, state_tbl, sync_kernel_fn, config_write_fn = ...
-            local function restore_sources(internal, path, sources)
-                internal.clear_sources(path)
-                state_tbl.sources = state_tbl.sources or {}
-                if type(sources) == "table" then
-                    for sk, src in pairs(sources) do
-                        state_tbl.sources[sk] = src
-                    end
-                end
-            end
-            return function(op, k, v, kernel_present, kernel_val, expected_seq)
+                r#"local state_tbl, config_write_fn = ...
+            return function(op, k, v)
                 local internal = state_tbl.internal
                 local C = internal and internal.C or mare.config
-                local rb = state_tbl.runtime_base
-                if op == "get" then
-                    local sources = {}
-                    if internal then
-                        sources = internal.sources_at(k)
-                    end
-                    local base = nil
-                    if rb ~= nil then
-                        base = deepcopy_fn(rb[k])
-                    end
-                    return {
-                        existed = C[k] ~= nil,
-                        value = deepcopy_fn(C[k]),
-                        sources = sources,
-                        has_base = rb ~= nil and rb[k] ~= nil,
-                        base = base,
-                    }
-                end
-                if op == "get_manager" then
-                    local path = "plugins." .. k
-                    local had_plugins = type(C.plugins) == "table"
-                    local existed = had_plugins and C.plugins[k] ~= nil
-                    local value = nil
-                    if existed then
-                        value = deepcopy_fn(C.plugins[k])
-                    end
-                    local sources = {}
-                    if internal then
-                        sources = internal.sources_at(path)
-                    end
-                    return {
-                        had_plugins = had_plugins,
-                        existed = existed,
-                        value = value,
-                        sources = sources,
-                    }
-                end
-                if op == "get_plugins_runtime_base" then
-                    local base = nil
-                    if rb ~= nil then
-                        base = deepcopy_fn(rb.plugins)
-                    end
-                    return {
-                        has_base = rb ~= nil and rb.plugins ~= nil,
-                        base = base,
-                    }
-                end
-                if op == "restore" then
-                    local cur_seq = (state_tbl.write_seq and state_tbl.write_seq[k]) or 0
-                    if cur_seq ~= expected_seq then
-                        return false, "superseded by concurrent config write"
-                    end
-                    if v.existed then
-                        C[k] = v.value
-                    else
-                        C[k] = nil
-                    end
-                    if internal then
-                        restore_sources(internal, k, v.sources)
-                    end
-                    if state_tbl.runtime_base ~= nil then
-                        if v.has_base then
-                            state_tbl.runtime_base[k] = v.base
-                        else
-                            state_tbl.runtime_base[k] = nil
-                        end
-                    end
-                    if sync_kernel_fn then
-                        sync_kernel_fn(k, kernel_present, kernel_val)
-                    end
-                    return true, nil
-                end
-                if op == "restore_manager" then
-                    local path = "plugins." .. k
-                    local cur_seq = (state_tbl.write_seq and state_tbl.write_seq[path]) or 0
-                    if cur_seq ~= expected_seq then
-                        return false, "superseded by concurrent config write"
-                    end
-                    if v.existed then
-                        if type(C.plugins) ~= "table" then
-                            C.plugins = {}
-                        end
-                        C.plugins[k] = v.value
-                    elseif type(C.plugins) == "table" then
-                        C.plugins[k] = nil
-                        if not v.had_plugins and next(C.plugins) == nil then
-                            C.plugins = nil
-                        end
-                    end
-                    if internal then
-                        restore_sources(internal, path, v.sources)
-                    end
-                    if sync_kernel_fn then
-                        sync_kernel_fn("plugins", C.plugins ~= nil, C.plugins)
-                    end
-                    return true, nil
-                end
-                if op == "restore_plugins_runtime_base" then
-                    local cur_seq = (state_tbl.write_seq and state_tbl.write_seq.plugins) or 0
-                    if cur_seq ~= expected_seq then
-                        return false, nil
-                    end
-                    if state_tbl.runtime_base ~= nil then
-                        if v.has_base then
-                            state_tbl.runtime_base.plugins = v.base
-                        else
-                            state_tbl.runtime_base.plugins = nil
-                        end
-                    end
-                    return true, nil
-                end
                 if op == "write_seq" then
                     return (state_tbl.write_seq and state_tbl.write_seq[k]) or 0
                 end
@@ -764,19 +458,8 @@ where
             end"#,
             )
             .set_name("@core/options_set")
-            .call((deepcopy_fn, state_tbl, sync_kernel_val, config_write_val))
+            .call((state_tbl, config_write_val))
             .map_err(|e| internal(e.into()))?;
-
-        enum Undo {
-            Service(&'static str, &'static str, &'static str, J),
-            ResetEffort(Option<String>),
-            RestoreEffortStorage(ModelEffortSnapshot),
-            RestoreModel { model: J, prior_effort: Option<ModelEffortSnapshot> },
-            RestoreTargetEffort { snapshot: Option<ModelEffortSnapshot>, fallback_model: Option<String> },
-            Option(String, Value, Option<J>, u64),
-            PluginsRuntimeBase(Value, u64),
-            ManagerOption(String, String, Value, u64),
-        }
 
         fn run_sync_collecting_announcements(
             lua: &mlua::Lua,
@@ -798,61 +481,35 @@ where
             Ok((notices, write_seq))
         }
 
-        let mut done: Vec<Undo> = vec![];
         let mut pending_announcements: Vec<(String, Table, u64)> = Vec::new();
-        let mut uncompensated_keys: BTreeSet<String> = BTreeSet::new();
-        let old_model = previous.get("model").filter(|old| !old.is_null()).cloned();
-        let old_model_effort_snapshot = match old_model.as_ref().and_then(J::as_str) {
-            Some(old_ref) if values.contains_key("model") || values.contains_key("effort") => {
-                snapshot_model_effort_storage(kernel, old_ref).await.map_err(internal)?
-            }
-            _ => None,
-        };
-        let target_model_snapshot = match values.get("model").and_then(J::as_str) {
-            Some(target_ref)
-                if values.contains_key("effort") && Some(target_ref) != old_model.as_ref().and_then(J::as_str) =>
-            {
-                snapshot_model_effort_storage(kernel, target_ref).await.map_err(internal)?
-            }
-            _ => None,
-        };
-
         let result: std::result::Result<(), SetError<E>> = async {
-            // Model admission can compact or fail: it goes first, so nothing else is applied yet.
-            if let Some(v) = values.get("model") {
-                service_set(LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD, v.clone()).await.map_err(SetError::Service)?;
-                if let Some(ref old) = old_model {
-                    done.push(Undo::RestoreModel {
-                        model: old.clone(),
-                        prior_effort: old_model_effort_snapshot.clone(),
-                    });
-                } else {
-                    uncompensated_keys.insert("model".to_string());
-                }
+            if let Some(v) = values.get("model")
+                && let Err(svc_err) = service_set(LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD, v.clone()).await
+            {
+                let safe_reason = super::txn::sanitize_config_error(
+                    lua,
+                    kernel,
+                    None,
+                    Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
+                    &format_service_error(&svc_err),
+                );
+                tracing::warn!("options.set `model` failed: {safe_reason}");
+                return Err(SetError::Service(svc_err));
             }
-            if let Some(v) = values.get("effort") {
-                service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, v.clone()).await.map_err(SetError::Service)?;
-                if values.contains_key("model")
-                    && values.get("model").and_then(J::as_str) != old_model.as_ref().and_then(J::as_str)
-                {
-                    let fallback_model = values.get("model").and_then(J::as_str).map(str::to_owned);
-                    done.push(Undo::RestoreTargetEffort { snapshot: target_model_snapshot.clone(), fallback_model });
-                } else if let Some(ref snap) = old_model_effort_snapshot {
-                    done.push(Undo::RestoreEffortStorage(snap.clone()));
-                } else if let Some(old) = previous.get("effort").filter(|old| !old.is_null()) {
-                    done.push(Undo::Service("effort", LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, old.clone()));
-                } else {
-                    let target_model = values
-                        .get("model")
-                        .and_then(J::as_str)
-                        .or_else(|| previous.get("model").and_then(J::as_str))
-                        .map(str::to_owned);
-                    done.push(Undo::ResetEffort(target_model));
-                }
+            if let Some(v) = values.get("effort")
+                && let Err(svc_err) = service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, v.clone()).await
+            {
+                let safe_reason = super::txn::sanitize_config_error(
+                    lua,
+                    kernel,
+                    None,
+                    Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
+                    &format_service_error(&svc_err),
+                );
+                tracing::warn!("options.set `effort` failed: {safe_reason}");
+                return Err(SetError::Service(svc_err));
             }
             for (k, v) in &generic {
-                let old_kernel = kernel.config().get(k).cloned();
-                let old: Value = raw.call(("get", k.as_str())).map_err(|e| internal(e.into()))?;
                 let (notices, write_seq) = run_sync_collecting_announcements(
                     lua,
                     &raw,
@@ -862,15 +519,10 @@ where
                 )
                 .map_err(|e| internal(e.into()))?;
                 pending_announcements.extend(notices.into_iter().map(|(nk, payload)| (nk, payload, write_seq)));
-                done.push(Undo::Option(k.clone(), old, old_kernel, write_seq));
             }
             if !manager_writes.is_empty() {
-                let rb_snap: Value = raw.call(("get_plugins_runtime_base",)).map_err(|e| internal(e.into()))?;
-                let rb_undo_idx = done.len();
-                done.push(Undo::PluginsRuntimeBase(rb_snap, 0));
                 for (k, v) in &manager_writes {
-                    let old: Value = raw.call(("get_manager", k.as_str())).map_err(|e| internal(e.into()))?;
-                    let (notices, write_seq) = run_sync_collecting_announcements(
+                    let (notices, _write_seq) = run_sync_collecting_announcements(
                         lua,
                         &raw,
                         "manager",
@@ -879,11 +531,7 @@ where
                     )
                     .map_err(|e| internal(e.into()))?;
                     let plugins_seq: u64 = raw.call(("write_seq", "plugins")).map_err(|e| internal(e.into()))?;
-                    if let Some(Undo::PluginsRuntimeBase(_, seq)) = done.get_mut(rb_undo_idx) {
-                        *seq = plugins_seq;
-                    }
                     pending_announcements.extend(notices.into_iter().map(|(nk, payload)| (nk, payload, plugins_seq)));
-                    done.push(Undo::ManagerOption(format!("plugins.{k}"), k.clone(), old, write_seq));
                 }
             }
             if !plugin_writes.is_empty() {
@@ -911,13 +559,6 @@ where
                             .unwrap_or_default();
                         plugins.sort();
                         plugins.dedup();
-                        let mut settle_unconfirmed: Vec<String> = tbl
-                            .get::<Option<Vec<String>>>("unconfirmed")
-                            .map_err(|e| internal(e.into()))?
-                            .unwrap_or_default();
-                        settle_unconfirmed.sort();
-                        settle_unconfirmed.dedup();
-                        let unconfirmed = (!settle_unconfirmed.is_empty()).then_some(settle_unconfirmed);
                         let summary_plugin = (plugins.len() == 1).then(|| plugins[0].as_str());
                         let message = super::txn::sanitize_config_error(
                             lua,
@@ -926,18 +567,22 @@ where
                             Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
                             &err.unwrap_or_else(|| "plugin reload failed".into()),
                         );
+                        tracing::warn!("options.set reload failed: {message}");
                         return Err(SetError::ReloadFailed {
                             message,
-                            data: Box::new(ReloadFailedData {
-                                kind: "reload_failed",
-                                committed: CommittedOutcome::All(true),
-                                plugins,
-                                rolled_back: None,
-                                unconfirmed,
-                            }),
+                            data: Box::new(ReloadFailedData { kind: "reload_failed", committed: true, plugins }),
                         });
                     }
-                    return Err(invalid(err.unwrap_or_else(|| "config write failed".into())));
+                    let safe_err = err.unwrap_or_else(|| "config write failed".into());
+                    let msg = super::txn::sanitize_config_error(
+                        lua,
+                        kernel,
+                        None,
+                        Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
+                        &safe_err,
+                    );
+                    tracing::warn!("options.set apply failed: {msg}");
+                    return Err(SetError::InvalidArguments(msg));
                 }
             }
             Ok(())
@@ -952,192 +597,6 @@ where
                 Ok(fallback)
             }
         };
-
-        if let Err(mut e) = result {
-            let mut rolled_back_llm = false;
-            let mut rolled_back: BTreeSet<String> = BTreeSet::new();
-            let mut unconfirmed: BTreeSet<String> = BTreeSet::new();
-            let mut superseded: BTreeSet<String> = BTreeSet::new();
-            let mut rolled_back_llm_keys: Vec<String> = Vec::new();
-            for undo in done.into_iter().rev() {
-                let (key, restored, was_superseded): (String, Result<()>, bool) = match undo {
-                    Undo::Service(key, service, method, old) => {
-                        rolled_back_llm = true;
-                        let r = service_set(service, method, old)
-                            .await
-                            .map_err(|err| anyhow::anyhow!("{}", format_service_error(&err)));
-                        (key.to_string(), r, false)
-                    }
-                    Undo::ResetEffort(model_ref) => {
-                        rolled_back_llm = true;
-                        ("effort".to_string(), reset_unset_effort(kernel, model_ref.as_deref()).await, false)
-                    }
-                    Undo::RestoreEffortStorage(snap) => {
-                        rolled_back_llm = true;
-                        ("effort".to_string(), restore_model_effort_storage(kernel, &snap).await, false)
-                    }
-                    Undo::RestoreTargetEffort { snapshot, fallback_model } => {
-                        rolled_back_llm = true;
-                        let r = match snapshot {
-                            Some(snap) => restore_model_effort_storage(kernel, &snap).await,
-                            None => reset_unset_effort(kernel, fallback_model.as_deref()).await,
-                        };
-                        ("effort".to_string(), r, false)
-                    }
-                    Undo::RestoreModel { model, prior_effort } => {
-                        rolled_back_llm = true;
-                        let model_res = service_set(LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD, model)
-                            .await
-                            .map_err(|err| anyhow::anyhow!("{}", format_service_error(&err)));
-                        if model_res.is_ok()
-                            && let Some(snap) = prior_effort
-                            && let Err(err) = restore_model_effort_storage(kernel, &snap).await
-                        {
-                            tracing::warn!("options.set rollback effort restore failed: {err}");
-                            rolled_back.remove("effort");
-                            unconfirmed.insert("effort".to_string());
-                        }
-                        ("model".to_string(), model_res, false)
-                    }
-                    Undo::Option(k, old, old_kernel, expected_seq) => {
-                        let (kernel_present, kernel_val) = match old_kernel {
-                            Some(ref json_v) => {
-                                (true, json_to_lua_with_null(lua, json_v).map_err(|e| internal(e.into()))?)
-                            }
-                            None => (false, Value::Nil),
-                        };
-                        match raw.call::<(bool, Option<String>)>((
-                            "restore",
-                            k.as_str(),
-                            old,
-                            kernel_present,
-                            kernel_val,
-                            expected_seq,
-                        )) {
-                            Ok((true, _)) => (k, Ok(()), false),
-                            Ok((false, reason)) => (
-                                k,
-                                Err(anyhow::anyhow!("{}", reason.unwrap_or_else(|| "rollback refused".into()))),
-                                true,
-                            ),
-                            Err(err) => (k, Err(err.into()), false),
-                        }
-                    }
-                    Undo::PluginsRuntimeBase(rb_snap, expected_plugins_seq) => {
-                        let _ = raw.call::<(bool, Option<String>)>((
-                            "restore_plugins_runtime_base",
-                            Value::Nil,
-                            rb_snap,
-                            Value::Nil,
-                            Value::Nil,
-                            expected_plugins_seq,
-                        ));
-                        continue;
-                    }
-                    Undo::ManagerOption(full_key, manager_key, old, expected_seq) => {
-                        match raw.call::<(bool, Option<String>)>((
-                            "restore_manager",
-                            manager_key.as_str(),
-                            old,
-                            Value::Nil,
-                            Value::Nil,
-                            expected_seq,
-                        )) {
-                            Ok((true, _)) => (full_key, Ok(()), false),
-                            Ok((false, reason)) => (
-                                full_key,
-                                Err(anyhow::anyhow!("{}", reason.unwrap_or_else(|| "rollback refused".into()))),
-                                true,
-                            ),
-                            Err(err) => (full_key, Err(err.into()), false),
-                        }
-                    }
-                };
-                match restored {
-                    Ok(()) => {
-                        if rolled_back_llm && matches!(key.as_str(), "model" | "effort") {
-                            rolled_back_llm_keys.push(key.clone());
-                        }
-                        rolled_back.insert(key);
-                    }
-                    Err(why) => {
-                        tracing::warn!("options.set rollback failed: {why}");
-                        if was_superseded {
-                            superseded.insert(key.clone());
-                        }
-                        unconfirmed.insert(key);
-                    }
-                }
-            }
-            if rolled_back_llm && let Some(path) = state_path {
-                let res = match prev_state_bytes {
-                    Some(bytes) => std::fs::write(&path, bytes),
-                    None => match std::fs::remove_file(&path) {
-                        Ok(()) => Ok(()),
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                        Err(err) => Err(err),
-                    },
-                };
-                if let Err(why) = res {
-                    tracing::warn!("options.set state.json rollback failed: {why}");
-                    for key in rolled_back_llm_keys {
-                        rolled_back.remove(&key);
-                        unconfirmed.insert(key);
-                    }
-                }
-            }
-            if let Some(announce) = announce_fn {
-                let mut emitted_plugins = false;
-                let emit_plugins_unconfirmed =
-                    unconfirmed.iter().any(|u| u.starts_with("plugins.") && !superseded.contains(u));
-                for (key, payload, _expected_seq) in pending_announcements {
-                    if key == "plugins" {
-                        if !emitted_plugins && emit_plugins_unconfirmed {
-                            emitted_plugins = true;
-                            let rebuilt = rebuild_plugins_payload(payload)?;
-                            announce.call::<()>(rebuilt).map_err(|e| internal(e.into()))?;
-                        }
-                    } else if unconfirmed.contains(&key) && !superseded.contains(&key) {
-                        announce.call::<()>(payload).map_err(|e| internal(e.into()))?;
-                    }
-                }
-            }
-            match e {
-                SetError::ReloadFailed { ref mut data, .. }
-                    if !rolled_back.is_empty() || !unconfirmed.is_empty() || !uncompensated_keys.is_empty() =>
-                {
-                    if let Some(existing_unconfirmed) = data.unconfirmed.take() {
-                        unconfirmed.extend(existing_unconfirmed);
-                    }
-                    let mut committed_keys = plugin_value_keys;
-                    committed_keys.extend(uncompensated_keys);
-                    data.committed = CommittedOutcome::Keys(committed_keys.into_iter().collect());
-                    data.rolled_back = (!rolled_back.is_empty()).then(|| rolled_back.into_iter().collect());
-                    data.unconfirmed = (!unconfirmed.is_empty()).then(|| unconfirmed.into_iter().collect());
-                }
-                SetError::InvalidArguments(ref mut msg)
-                    if !unconfirmed.is_empty() || !uncompensated_keys.is_empty() =>
-                {
-                    *msg = append_compensation_notes(std::mem::take(msg), &unconfirmed, &uncompensated_keys);
-                }
-                SetError::Service(ref svc_err) if !unconfirmed.is_empty() || !uncompensated_keys.is_empty() => {
-                    let safe_reason = super::txn::sanitize_config_error(
-                        lua,
-                        kernel,
-                        None,
-                        Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
-                        &format_service_error(svc_err),
-                    );
-                    e = SetError::InvalidArguments(append_compensation_notes(
-                        safe_reason,
-                        &unconfirmed,
-                        &uncompensated_keys,
-                    ));
-                }
-                _ => {}
-            }
-            return Err(e);
-        }
 
         if let Some(announce) = announce_fn {
             let last_plugins_idx = pending_announcements.iter().rposition(|(key, _, _)| key == "plugins");
@@ -1158,6 +617,7 @@ where
             }
         }
 
+        result?;
         Ok(SetOutcome { generic, plugin_writes })
     };
 
@@ -1351,7 +811,7 @@ mod tests {
     use crate::{Host, HostOptions};
 
     #[tokio::test]
-    async fn mixed_batch_reload_failure_reports_rolled_back_and_rollback_failed_keys() {
+    async fn mixed_batch_reload_failure_keeps_committed_keys_and_reports_reload_failed() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 struct TempDir(std::path::PathBuf);
@@ -1393,8 +853,6 @@ mod tests {
                 .unwrap();
 
                 let lua = host.lua();
-                // Install a minimal `llm` service so `previous` reports `model = "faux/echo"` and
-                // forward/rollback `service_set` exercises real rollback ordering.
                 let model_calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
                 let calls_ref = model_calls.clone();
                 let values: Map<String, J> = serde_json::from_value(json!({
@@ -1411,7 +869,7 @@ mod tests {
                     move |_service, _method, _value| {
                         let n = calls_ref.get() + 1;
                         calls_ref.set(n);
-                        async move { if n == 1 { Ok(()) } else { Err(anyhow::anyhow!("rollback refused")) } }
+                        async move { Ok(()) }
                     },
                     |e: &anyhow::Error| e.to_string(),
                 )
@@ -1425,10 +883,8 @@ mod tests {
                             *data,
                             ReloadFailedData {
                                 kind: "reload_failed",
-                                committed: CommittedOutcome::Keys(vec!["plugins.coldplug.mode".into()]),
-                                plugins: vec!["coldplug".into()],
-                                rolled_back: Some(vec!["border".into()]),
-                                unconfirmed: Some(vec!["model".into()]),
+                                committed: true,
+                                plugins: vec!["coldplug".into()]
                             }
                         );
                     }
@@ -1436,8 +892,9 @@ mod tests {
                     SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
                 }
 
-                // Wait: verify `border` actually rolled back while `coldplug.mode` stayed committed.
-                assert_eq!(lua.load("return mare.o.border").eval::<String>().unwrap(), "rounded");
+                // Without rollback: `model` was called once, `border` stays `thick`, and `coldplug.mode` stays `boom`.
+                assert_eq!(model_calls.get(), 1);
+                assert_eq!(lua.load("return mare.o.border").eval::<String>().unwrap(), "thick");
                 assert_eq!(host.kernel.config()["plugins"]["coldplug"]["mode"], "boom");
 
                 host.shutdown().await;
@@ -1450,7 +907,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn precommit_refusal_surfaces_host_rollback_unconfirmed_keys() {
+    async fn apply_refusal_sanitizes_secrets_and_reports_unapplied_keys_without_rollback() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 struct TempDir(std::path::PathBuf);
@@ -1473,7 +930,7 @@ mod tests {
                         },
                         apply = function(ctx)
                             ctx:on("option/apply", function(ev)
-                                if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
+                                if ev.name == "plugins.coldplug.live_flag" and ev.value == false then
                                     error("coldplug owner refused")
                                 end
                             end)
@@ -1498,17 +955,15 @@ mod tests {
                 .await
                 .unwrap();
 
-                // 1. Service refusal with sensitive candidate secret + Host model rollback failure.
-                let svc_secret = "precommit-svc-sentinel-91";
+                // 1. Service refusal passes `SetError::Service` without calling later writers or rolling back `model`.
                 let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
                 let calls_ref = calls.clone();
                 let values: Map<String, J> = serde_json::from_value(json!({
                     "model": "faux/echo2",
                     "effort": "high",
-                    "plugins.coldplug.opaque_handle": svc_secret,
+                    "border": "thick",
                 }))
                 .unwrap();
-
                 let svc_err = set_with_service_caller(
                     &host.kernel,
                     &values,
@@ -1516,43 +971,26 @@ mod tests {
                     move |_service, _method, _value| {
                         let n = calls_ref.get() + 1;
                         calls_ref.set(n);
-                        async move {
-                            match n {
-                                1 => Ok(()),
-                                2 => Err(anyhow::anyhow!("effort rejected for {svc_secret}")),
-                                _ => Err(anyhow::anyhow!("rollback refused")),
-                            }
-                        }
+                        async move { if n == 1 { Ok(()) } else { Err(anyhow::anyhow!("effort rejected")) } }
                     },
                     |e: &anyhow::Error| e.to_string(),
                 )
                 .await
                 .err()
-                .expect("service refusal with rollback failure must return Err");
+                .expect("service refusal must return Err");
+                assert!(matches!(svc_err, SetError::Service(_)));
+                assert_eq!(calls.get(), 2, "must not call service again to roll back");
+                assert_eq!(host.lua().load("return mare.o.border").eval::<String>().unwrap(), "rounded");
 
-                match svc_err {
-                    SetError::InvalidArguments(msg) => {
-                        assert!(!msg.contains(svc_secret), "sensitive candidate secret must not leak: {msg}");
-                        assert!(msg.contains("effort rejected for [REDACTED]"), "expected sanitized reason: {msg}");
-                        assert!(
-                            msg.contains("rollback unconfirmed: model"),
-                            "expected unconfirmed rollback key: {msg}"
-                        );
-                    }
-                    SetError::ReloadFailed { message, .. } => {
-                        panic!("expected InvalidArguments, got ReloadFailed: {message}")
-                    }
-                    SetError::Internal(e) | SetError::Service(e) => {
-                        panic!("expected InvalidArguments with rollback unconfirmed details, got: {e:#}")
-                    }
-                }
-
-                // 2. Owner `InvalidArguments` refusal (`plugins.coldplug.live_flag`) + Host model rollback failure.
+                // 2. Owner refusal keeps earlier applied keys and reports the unapplied plugin key.
+                let secret = "precommit-svc-sentinel-91";
                 let calls2 = std::rc::Rc::new(std::cell::Cell::new(0usize));
                 let calls2_ref = calls2.clone();
                 let owner_values: Map<String, J> = serde_json::from_value(json!({
                     "model": "faux/echo2",
+                    "border": "thick",
                     "plugins.coldplug.live_flag": false,
+                    "plugins.coldplug.opaque_handle": secret,
                 }))
                 .unwrap();
                 let owner_err = set_with_service_caller(
@@ -1562,78 +1000,26 @@ mod tests {
                     move |_service, _method, _value| {
                         let n = calls2_ref.get() + 1;
                         calls2_ref.set(n);
-                        async move { if n == 1 { Ok(()) } else { Err(anyhow::anyhow!("rollback refused")) } }
+                        async move { Ok(()) }
                     },
                     |e: &anyhow::Error| e.to_string(),
                 )
                 .await
                 .err()
-                .expect("owner refusal with rollback failure must return Err");
+                .expect("owner refusal must return Err");
                 match owner_err {
                     SetError::InvalidArguments(msg) => {
-                        assert!(msg.contains("coldplug owner refused"), "expected owner refusal reason: {msg}");
-                        assert!(msg.contains("rollback unconfirmed: model"), "expected unconfirmed key: {msg}");
-                    }
-                    SetError::ReloadFailed { message, .. } => {
-                        panic!("expected InvalidArguments, got ReloadFailed: {message}")
-                    }
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
-                }
-
-                // 3. Uncompensated prior model (`old_model == None`) surfaced on pre-commit refusal.
-                let llm_tbl = crate::ui_wait::service_table_for_kernel(&host.kernel, LLM_SERVICE_NAME).unwrap();
-                llm_tbl
-                    .set(
-                        "current",
-                        mare_shared::lua::reg::test_sync_fn(host.lua(), |_, ()| Ok(mlua::Value::Nil)).unwrap(),
-                    )
-                    .unwrap();
-                let mut no_model_cfg = host.kernel.config();
-                if let Some(obj) = no_model_cfg.as_object_mut() {
-                    obj.remove("model");
-                }
-                host.kernel.set_config(no_model_cfg);
-                host.lua().load("mare.config.model = nil").exec().unwrap();
-                let uncomp_values: Map<String, J> = serde_json::from_value(json!({
-                    "model": "faux/echo2",
-                    "plugins.coldplug.live_flag": false,
-                }))
-                .unwrap();
-                let uncomp_err = set_with_service_caller(
-                    &host.kernel,
-                    &uncomp_values,
-                    false,
-                    |_service, _method, _value| async { Ok(()) },
-                    |e: &anyhow::Error| e.to_string(),
-                )
-                .await
-                .err()
-                .expect("owner refusal after uncompensated model set must return Err");
-                match uncomp_err {
-                    SetError::InvalidArguments(msg) => {
+                        assert!(!msg.contains(secret), "{msg}");
                         assert!(msg.contains("coldplug owner refused"), "{msg}");
-                        assert!(msg.contains("uncompensated: model"), "expected uncompensated key: {msg}");
+                        assert!(msg.contains("did not apply: plugins.coldplug.live_flag"), "{msg}");
                     }
                     SetError::ReloadFailed { message, .. } => {
                         panic!("expected InvalidArguments, got ReloadFailed: {message}")
                     }
                     SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
                 }
-
-                // 4. `snapshot_model_effort_storage` fails closed when `mare.state.read()` returns `(nil, err)`
-                //    or when `mare.state.read` itself is missing.
-                host.lua().load(r#"mare.state.read = function() return nil, "corrupt state.json" end"#).exec().unwrap();
-                let snap_err = snapshot_model_effort_storage(&host.kernel, "faux/echo")
-                    .await
-                    .err()
-                    .expect("corrupt state.read must fail closed");
-                assert!(snap_err.to_string().contains("state.read failed"), "{snap_err:#}");
-                host.lua().load("mare.state.read = nil").exec().unwrap();
-                let missing_err = snapshot_model_effort_storage(&host.kernel, "faux/echo")
-                    .await
-                    .err()
-                    .expect("missing mare.state.read must fail closed");
-                assert!(missing_err.to_string().contains("mare.state.read unavailable"), "{missing_err:#}");
+                assert_eq!(calls2.get(), 1, "model must not be rolled back");
+                assert_eq!(host.lua().load("return mare.o.border").eval::<String>().unwrap(), "thick");
 
                 host.shutdown().await;
                 match prev_home {
@@ -1825,25 +1211,24 @@ mod tests {
                 );
                 let prior_kernel_timeout = host.kernel.config().get("policy_timeout_ms").cloned();
 
-                // Refused batch writing generic options (`border`, previously-unset `policy_timeout_ms`) +
-                // manager option (`plugins.timeout`) + refusing plugin option (`plugins.coldplug.live_flag`).
-                let values: Map<String, J> = serde_json::from_value(json!({
+                // Schema-invalid batch writing generic + manager + plugin options writes nothing and emits no events.
+                let bad_values: Map<String, J> = serde_json::from_value(json!({
                     "border": "thick",
-                    "policy_timeout_ms": 1234,
+                    "policy_timeout_ms": -5,
                     "plugins.timeout": 60,
                     "plugins.coldplug.live_flag": false,
                 }))
                 .unwrap();
                 let err = set_with_service_caller(
                     &host.kernel,
-                    &values,
+                    &bad_values,
                     false,
                     |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
                     |e| e.to_string(),
                 )
                 .await
                 .err()
-                .expect("refused batch must fail");
+                .expect("invalid batch must fail");
                 match err {
                     SetError::InvalidArguments(_) => {}
                     SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
@@ -1856,7 +1241,7 @@ mod tests {
                 }
                 while let Some(rec) = ev_cursor.try_recv() {
                     if let mare_kernel::HeadlessRecord::Event(ev) = rec.record {
-                        panic!("refused pre-commit batch must not emit option/changed: {:?}", ev.payload);
+                        panic!("invalid batch must not emit option/changed: {:?}", ev.payload);
                     }
                 }
 
@@ -1871,20 +1256,20 @@ mod tests {
                 assert_eq!(lua.load("return mare.o.policy_timeout_ms").eval::<i64>().unwrap(), 30000);
                 assert!(
                     lua.load("return mare.config_sources().policy_timeout_ms == nil").eval::<bool>().unwrap(),
-                    "refused batch must not leave runtime source on policy_timeout_ms: {:?}",
+                    "invalid batch must not leave runtime source on policy_timeout_ms: {:?}",
                     lua.load("return mare.config_sources().policy_timeout_ms").eval::<mlua::Value>().unwrap()
                 );
                 assert_eq!(
                     host.kernel.config().get("policy_timeout_ms").cloned(),
                     prior_kernel_timeout,
-                    "refused batch must not leave null or stale policy_timeout_ms in kernel.config()"
+                    "invalid batch must not leave null or stale policy_timeout_ms in kernel.config()"
                 );
                 let state_tbl = mare_shared::lua::core::config::state(lua).unwrap();
                 let runtime_base: mlua::Value = state_tbl.raw_get("runtime_base").unwrap();
                 if let mlua::Value::Table(rb) = runtime_base {
                     for k in ["border", "policy_timeout_ms", "plugins"] {
                         let v: mlua::Value = rb.raw_get(k).unwrap();
-                        assert!(v.is_nil(), "refused batch must not leave stale runtime_base[{k}] = {v:?}");
+                        assert!(v.is_nil(), "invalid batch must not leave stale runtime_base[{k}] = {v:?}");
                     }
                 }
 
@@ -2042,7 +1427,8 @@ mod tests {
                 assert_eq!(reentrant_names, vec!["stall_ms"], "re-entrant mare.o write must not be deferred");
 
                 // 2) Concurrent Batch B is spawned concurrently; `options_write_gate` serializes it behind Batch A
-                //    until Batch A releases, after which Batch B fails cleanly and emits ZERO option/changed notices.
+                //    until Batch A releases, after which Batch B applies `policy_timeout_ms` and refuses
+                //    `plugins.coldplug.live_flag` (announcing `policy_timeout_ms`, never `plugins.coldplug.live_flag`).
                 let k_b = host.kernel.clone();
                 let batch_b = tokio::task::spawn_local(async move {
                     let values_b: Map<String, J> = serde_json::from_value(json!({
@@ -2069,19 +1455,20 @@ mod tests {
                 for _ in 0..8 {
                     tokio::task::yield_now().await;
                 }
-                let mut batch_a_names = Vec::new();
+                let mut batch_names = Vec::new();
                 while let Some(rec) = ev_cursor.try_recv() {
                     if let mare_kernel::HeadlessRecord::Event(ev) = rec.record
                         && let Some(name) = ev.payload.get("name").and_then(J::as_str)
                     {
-                        batch_a_names.push(name.to_owned());
+                        batch_names.push(name.to_owned());
                     }
                 }
-                assert!(batch_a_names.contains(&"border".to_owned()), "{batch_a_names:?}");
-                assert!(batch_a_names.contains(&"plugins".to_owned()), "{batch_a_names:?}");
+                assert!(batch_names.contains(&"border".to_owned()), "{batch_names:?}");
+                assert!(batch_names.contains(&"plugins".to_owned()), "{batch_names:?}");
+                assert!(batch_names.contains(&"policy_timeout_ms".to_owned()), "{batch_names:?}");
                 assert!(
-                    !batch_a_names.contains(&"policy_timeout_ms".to_owned()),
-                    "rolled-back Batch B option must not emit: {batch_a_names:?}"
+                    !batch_names.contains(&"plugins.coldplug.live_flag".to_owned()),
+                    "refused option must not emit: {batch_names:?}"
                 );
 
                 // 3) Same-task re-entrant `options.set` inside `service_set` must fail instead of deadlocking.
@@ -2219,138 +1606,6 @@ mod tests {
                     json!("fresh-plugin"),
                     "top-level plugins announcement must reflect post-plugin_writes C.plugins: {plugins_obj}"
                 );
-
-                host.shutdown().await;
-                match prev_home {
-                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                    None => unsafe { std::env::remove_var("MARE_HOME") },
-                }
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn superseded_lua_write_during_plugin_writes_keeps_newer_state_on_rollback() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                struct TempDir(std::path::PathBuf);
-                impl Drop for TempDir {
-                    fn drop(&mut self) {
-                        let _ = std::fs::remove_dir_all(&self.0);
-                    }
-                }
-                let dir = TempDir(std::env::temp_dir().join(format!("mare-opt-superseded-{}", std::process::id())));
-                let _ = std::fs::remove_dir_all(&dir.0);
-                let cfg_dir = dir.0.join("config");
-                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
-                std::fs::write(
-                    cfg_dir.join("plugins/coldplug.lua"),
-                    r#"return {
-                        name = "coldplug",
-                        config_schema = {
-                            live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
-                        },
-                        apply = function(ctx)
-                            ctx:on("option/apply", function(ev)
-                                if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
-                                    mare.o.border = "lua-newer"
-                                    mare.o.terminal.color = "truecolor"
-                                    mare.o.plugins.timeout = 45
-                                    error("coldplug owner refused after lua write")
-                                end
-                            end)
-                        end,
-                    }"#,
-                )
-                .unwrap();
-                std::fs::write(
-                    cfg_dir.join("init.lua"),
-                    "mare.setup { model = 'faux/echo', border = 'rounded', terminal = { color = 'auto' }, plugins = { timeout = 120 } }\n",
-                )
-                .unwrap();
-                let prev_home = std::env::var_os("MARE_HOME");
-                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
-
-                let host = Host::new(HostOptions {
-                    cwd: dir.0.clone(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({}),
-                    load_init: true,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: false,
-                })
-                .await
-                .unwrap();
-
-                let (_h, mut ev_cursor) = host.kernel.open_headless_cursor(std::sync::Arc::new(|name| {
-                    (name == "option/changed")
-                        .then_some(mare_kernel::HeadlessSelection { required: true, selected: true })
-                }));
-
-                let values: Map<String, J> = serde_json::from_value(json!({
-                    "border": "batch-old",
-                    "terminal": { "color": "256" },
-                    "plugins.timeout": 60,
-                    "plugins.coldplug.live_flag": false,
-                }))
-                .unwrap();
-                let err = set_with_service_caller(
-                    &host.kernel,
-                    &values,
-                    false,
-                    |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
-                    |e| e.to_string(),
-                )
-                .await
-                .err()
-                .expect("refused batch must error");
-                match err {
-                    SetError::InvalidArguments(msg) => {
-                        assert!(msg.contains("rollback unconfirmed:"), "{msg}");
-                        assert!(msg.contains("border"), "{msg}");
-                        assert!(msg.contains("terminal"), "{msg}");
-                        assert!(msg.contains("plugins.timeout"), "{msg}");
-                    }
-                    SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
-                }
-
-                for _ in 0..8 {
-                    tokio::task::yield_now().await;
-                }
-                let mut border_vals = Vec::new();
-                let mut terminal_colors = Vec::new();
-                let mut timeout_vals = Vec::new();
-                while let Some(rec) = ev_cursor.try_recv() {
-                    if let mare_kernel::HeadlessRecord::Event(ev) = rec.record {
-                        match ev.payload.get("name").and_then(J::as_str) {
-                            Some("border") => {
-                                border_vals.push(ev.payload["value"].as_str().unwrap_or_default().to_owned());
-                            }
-                            Some("terminal") => {
-                                terminal_colors
-                                    .push(ev.payload["value"]["color"].as_str().unwrap_or_default().to_owned());
-                            }
-                            Some("plugins") => {
-                                timeout_vals.push(ev.payload["value"]["timeout"].as_i64().unwrap_or(-1));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                // Only Lua's newer writes must have been emitted (never Batch A's stale `batch-old` / `256` / `60`).
-                assert_eq!(border_vals, vec!["lua-newer"]);
-                assert_eq!(terminal_colors, vec!["truecolor"]);
-                assert_eq!(timeout_vals, vec![45]);
-
-                let lua = host.lua();
-                assert_eq!(lua.load("return mare.o.border").eval::<String>().unwrap(), "lua-newer");
-                assert_eq!(lua.load("return mare.o.terminal.color").eval::<String>().unwrap(), "truecolor");
-                assert_eq!(lua.load("return mare.o.plugins.timeout").eval::<i64>().unwrap(), 45);
-                assert_eq!(host.kernel.config()["border"], json!("lua-newer"));
-                assert_eq!(host.kernel.config()["terminal"]["color"], json!("truecolor"));
-                assert_eq!(host.kernel.config()["plugins"]["timeout"], json!(45));
 
                 host.shutdown().await;
                 match prev_home {
@@ -2542,133 +1797,6 @@ mod tests {
                     .unwrap();
                 assert!(after_ok, "post-batch spawned ctx.options:set must succeed: {after_err:?}");
                 assert_eq!(host.kernel.config()["border"], json!("after-batch"));
-
-                host.shutdown().await;
-                match prev_home {
-                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                    None => unsafe { std::env::remove_var("MARE_HOME") },
-                }
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn rollback_preserves_concurrent_plugins_runtime_base_and_clear_supersession() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                struct TempDir(std::path::PathBuf);
-                impl Drop for TempDir {
-                    fn drop(&mut self) {
-                        let _ = std::fs::remove_dir_all(&self.0);
-                    }
-                }
-                let dir = TempDir(std::env::temp_dir().join(format!("mare-opt-rb-plugins-{}", std::process::id())));
-                let _ = std::fs::remove_dir_all(&dir.0);
-                let cfg_dir = dir.0.join("config");
-                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
-                std::fs::write(
-                    cfg_dir.join("plugins/coldplug.lua"),
-                    r#"return {
-                        name = "coldplug",
-                        config_schema = {
-                            live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
-                        },
-                        apply = function(ctx)
-                            ctx:on("option/apply", function(ev)
-                                if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
-                                    if mare._mode == "concurrency" then
-                                        mare.o.plugins.concurrency = 4
-                                        error("refuse after concurrent plugins.concurrency write")
-                                    elseif mare._mode == "clear" then
-                                        mare.config_clear("plugins")
-                                        error("refuse after concurrent config_clear")
-                                    end
-                                end
-                            end)
-                        end,
-                    }"#,
-                )
-                .unwrap();
-                std::fs::write(
-                    cfg_dir.join("init.lua"),
-                    "mare.setup { model = 'faux/echo', plugins = { timeout = 120, concurrency = 2 } }\n",
-                )
-                .unwrap();
-                let prev_home = std::env::var_os("MARE_HOME");
-                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
-
-                let host = Host::new(HostOptions {
-                    cwd: dir.0.clone(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({}),
-                    load_init: true,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: false,
-                })
-                .await
-                .unwrap();
-
-                // 1) Concurrent write to a sibling key (`mare.o.plugins.concurrency = 4`) while
-                //    `runtime_base.plugins` was initially `nil`: rollback of `plugins.timeout` must
-                //    succeed, `concurrency` must remain `4`, and `runtime_base.plugins` must stay intact
-                //    so a subsequent `mare.config_clear("plugins")` reverts `concurrency` back to `2`.
-                host.lua().load("mare._mode = 'concurrency'").exec().unwrap();
-                let values_a: Map<String, J> = serde_json::from_value(json!({
-                    "plugins.timeout": 60,
-                    "plugins.coldplug.live_flag": false,
-                }))
-                .unwrap();
-                let err_a = set_with_service_caller(
-                    &host.kernel,
-                    &values_a,
-                    false,
-                    |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
-                    |e| e.to_string(),
-                )
-                .await
-                .err()
-                .expect("batch A must fail");
-                match err_a {
-                    SetError::InvalidArguments(msg) => {
-                        assert!(!msg.contains("rollback unconfirmed:"), "timeout rollback was confirmed: {msg}");
-                    }
-                    SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
-                }
-                assert_eq!(host.lua().load("return mare.o.plugins.timeout").eval::<i64>().unwrap(), 120);
-                assert_eq!(host.lua().load("return mare.o.plugins.concurrency").eval::<i64>().unwrap(), 4);
-
-                host.lua().load("mare.config_clear('plugins')").exec().unwrap();
-                assert_eq!(host.lua().load("return mare.o.plugins.concurrency").eval::<i64>().unwrap(), 2);
-
-                // 2) `mare.config_clear("plugins")` inside `plugin_writes` supersedes an in-flight
-                //    `plugins.timeout` write, so rollback must NOT restore the stale pre-batch `99`.
-                host.lua().load("mare.o.plugins.timeout = 99; mare._mode = 'clear'").exec().unwrap();
-                let values_b: Map<String, J> = serde_json::from_value(json!({
-                    "plugins.timeout": 60,
-                    "plugins.coldplug.live_flag": false,
-                }))
-                .unwrap();
-                let err_b = set_with_service_caller(
-                    &host.kernel,
-                    &values_b,
-                    false,
-                    |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
-                    |e| e.to_string(),
-                )
-                .await
-                .err()
-                .expect("batch B must fail");
-                match err_b {
-                    SetError::InvalidArguments(msg) => {
-                        assert!(msg.contains("rollback unconfirmed:"), "{msg}");
-                        assert!(msg.contains("plugins.timeout"), "{msg}");
-                    }
-                    SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
-                }
-                assert_eq!(host.lua().load("return mare.o.plugins.timeout").eval::<i64>().unwrap(), 120);
 
                 host.shutdown().await;
                 match prev_home {
@@ -2960,133 +2088,6 @@ mod tests {
                     .unwrap();
                 assert!(after_ok, "post-write spawned options.set must succeed: {after_err:?}");
                 assert_eq!(host.kernel.config()["border"], json!("after-write"));
-
-                host.shutdown().await;
-                match prev_home {
-                    Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
-                    None => unsafe { std::env::remove_var("MARE_HOME") },
-                }
-            })
-            .await;
-    }
-
-    #[tokio::test]
-    async fn concurrent_whole_plugins_and_manager_subfield_writes_supersede_rollback() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                struct TempDir(std::path::PathBuf);
-                impl Drop for TempDir {
-                    fn drop(&mut self) {
-                        let _ = std::fs::remove_dir_all(&self.0);
-                    }
-                }
-                let dir = TempDir(std::env::temp_dir().join(format!("mare-opt-plugins-root-{}", std::process::id())));
-                let _ = std::fs::remove_dir_all(&dir.0);
-                let cfg_dir = dir.0.join("config");
-                std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
-                std::fs::write(
-                    cfg_dir.join("plugins/coldplug.lua"),
-                    r#"return {
-                        name = "coldplug",
-                        config_schema = {
-                            live_flag = { type = "boolean", default = true, apply = "live", desc = "live switch" },
-                        },
-                        apply = function(ctx)
-                            ctx:on("option/apply", function(ev)
-                                if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
-                                    if mare._mode == "subfield" then
-                                        mare.o.plugins.sources[1] = "concurrent/repo"
-                                        error("refuse after nested plugins.sources write")
-                                    elseif mare._mode == "whole" then
-                                        mare.o.plugins = { timeout = 99 }
-                                        error("refuse after whole plugins write")
-                                    end
-                                end
-                            end)
-                        end,
-                    }"#,
-                )
-                .unwrap();
-                std::fs::write(
-                    cfg_dir.join("init.lua"),
-                    "mare.setup { model = 'faux/echo', plugins = { timeout = 120, sources = { 'base/repo' } } }\n",
-                )
-                .unwrap();
-                let prev_home = std::env::var_os("MARE_HOME");
-                unsafe { std::env::set_var("MARE_HOME", &dir.0) };
-
-                let host = Host::new(HostOptions {
-                    cwd: dir.0.clone(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({}),
-                    load_init: true,
-                    project_trusted: false,
-                    args: json!({ "no_session": true }),
-                    no_user_plugins: false,
-                })
-                .await
-                .unwrap();
-
-                // 1. Nested table-valued manager subfield write: `mare.o.plugins.sources[1] = ...`
-                //    must bump `write_seq["plugins.sources"]` so rollback does not clobber it.
-                host.lua().load("mare._mode = 'subfield'").exec().unwrap();
-                let values_sub: Map<String, J> = serde_json::from_value(json!({
-                    "plugins.sources": ["batch/repo"],
-                    "plugins.coldplug.live_flag": false,
-                }))
-                .unwrap();
-                let err_sub = set_with_service_caller(
-                    &host.kernel,
-                    &values_sub,
-                    false,
-                    |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
-                    |e| e.to_string(),
-                )
-                .await
-                .err()
-                .expect("subfield batch must fail");
-                match err_sub {
-                    SetError::InvalidArguments(msg) => {
-                        assert!(msg.contains("rollback unconfirmed:"), "{msg}");
-                        assert!(msg.contains("plugins.sources"), "{msg}");
-                    }
-                    SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
-                }
-                assert_eq!(
-                    host.lua().load("return mare.o.plugins.sources[1]").eval::<String>().unwrap(),
-                    "concurrent/repo"
-                );
-                assert_eq!(host.kernel.config()["plugins"]["sources"], json!(["concurrent/repo"]));
-
-                // 2. Whole-root `mare.o.plugins = { timeout = 99 }` must bump every manager `plugins.<k>`
-                //    write_seq so rollback of `plugins.timeout` does not clobber it.
-                host.lua().load("mare._mode = 'whole'").exec().unwrap();
-                let values_whole: Map<String, J> = serde_json::from_value(json!({
-                    "plugins.timeout": 60,
-                    "plugins.coldplug.live_flag": false,
-                }))
-                .unwrap();
-                let err_whole = set_with_service_caller(
-                    &host.kernel,
-                    &values_whole,
-                    false,
-                    |_svc, _m, _v| async { Ok::<(), anyhow::Error>(()) },
-                    |e| e.to_string(),
-                )
-                .await
-                .err()
-                .expect("whole batch must fail");
-                match err_whole {
-                    SetError::InvalidArguments(msg) => {
-                        assert!(msg.contains("rollback unconfirmed:"), "{msg}");
-                        assert!(msg.contains("plugins.timeout"), "{msg}");
-                    }
-                    SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
-                }
-                assert_eq!(host.lua().load("return mare.o.plugins.timeout").eval::<i64>().unwrap(), 99);
-                assert_eq!(host.kernel.config()["plugins"]["timeout"], json!(99));
 
                 host.shutdown().await;
                 match prev_home {

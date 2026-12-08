@@ -98,7 +98,7 @@ The first-run flow starts by itself in the interactive UI whenever no provider h
 - `session files ... damaged` in `mare doctor`: the named file cannot be parsed. Open it read-only or fork it instead of continuing it.
 - `session torn writes`: the last entry was half written (usually after a crash). It is ignored and cut at the next resume.
 - `session index ... degraded`: `/resume` falls back to scanning the session files.
-- After a crash or kill in the middle of a turn, run `/continue` in the resumed session to continue the interrupted turn.
+- After a crash or kill in the middle of a turn, resuming within 10 minutes automatically retries the interrupted request once in the TUI; if the interruption is older or already repeated, mare shows `request interrupted` and you can run `/continue` or send a new prompt.
 
 ## Logs, crash reports and state
 

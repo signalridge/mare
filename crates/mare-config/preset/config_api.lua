@@ -206,10 +206,6 @@ mare.options = mare.options
 		},
 		editor = { type = "string", desc = "editor for Ctrl+G (default $VISUAL / $EDITOR)" },
 		keys = { type = "table", luals_type = "table<string, string|false>", desc = "key -> action shorthand" },
-		perf = {
-			type = "table",
-			desc = "cache sizes (entries) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 }",
-		},
 		models = { type = "table", luals_type = "table<string, table>", desc = "per-model overrides" },
 		providers = {
 			type = "table",

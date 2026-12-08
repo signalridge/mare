@@ -1,28 +1,5 @@
 ---@meta _
--- LuaLS definitions: session store, runtime state, crash marks and reload-surviving globals (entry: types/mare.lua)
-
---- Requests that crash mare (core, survives restarts, bounded to 64 entries —
---- only ended entries are evicted, never a request still recovering).
----@class mare.crash
-mare.crash = {}
---- Durably mark a request in flight (persisted before it returns); a mark a dead process left
---- counts as one crash. The fingerprint is the stable request id (`llm` uses `"req:" .. id`).
----@async
----@param fingerprint string
----@return integer crashes so far
----@return string? quarantined_backup path when a corrupt state file was quarantined and reset
-function mare.crash.begin(fingerprint) end
---- The attempt ended normally: the entry ends (kept, evictable) and its count is cleared.
----@async
----@param fingerprint string
----@return string? quarantined_backup path when a corrupt state file was quarantined and reset
-function mare.crash.finish(fingerprint) end
---- The request was refused, not sent (crash limit): the entry ends (evictable) but keeps its
---- count, so the same request stays refused and the refusal is not counted as another crash.
----@async
----@param fingerprint string
----@return string? quarantined_backup path when a corrupt state file was quarantined and reset
-function mare.crash.release(fingerprint) end
+-- LuaLS definitions: session store, runtime state and reload-surviving globals (entry: types/mare.lua)
 
 ---@class mare.store
 mare.store = {}

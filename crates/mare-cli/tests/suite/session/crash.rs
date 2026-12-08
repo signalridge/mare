@@ -447,7 +447,13 @@ async fn a_clean_close_is_told_from_a_crash_on_resume() {
         assert!(file.iter().any(|l| l.contains(r#""state":"running""#)), "{file:?}");
         assert!(file.last().unwrap().contains(r#""state":"closed""#), "a clean close is the last record: {file:?}");
         // a request marker without a reply, then the clean close (shutdown mid-request)
-        let marker = json!({ "type": "custom", "kind": "agent/request", "data": { "request_id": "r1", "attempt": 1 } });
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let marker = json!({
+            "type": "custom",
+            "kind": "agent/request",
+            "created_at_ms": now_ms,
+            "data": { "request_id": "r1", "attempt": 1 },
+        });
         file.insert(file.len() - 1, marker.to_string());
         std::fs::write(&path, file.join("\n") + "\n").unwrap();
 
@@ -481,70 +487,112 @@ async fn a_clean_close_is_told_from_a_crash_on_resume() {
     .await
 }
 
-/// A clean close in the middle of a model request ends the core crash-guard mark (`release`):
-/// the resumed retry of the same request counts no crash. A clean resume also ends a mark an
-/// older run left behind, keeping the count of earlier real crashes.
+/// Interrupted requests auto-resume at most once when recent (<= 10 minutes old);
+/// repeated interruptions and stale markers notify the user to run `/continue` or a new prompt.
 #[tokio::test]
-async fn a_clean_close_mid_request_counts_no_crash() {
+async fn interrupted_request_auto_resumes_at_most_once_and_only_when_fresh() {
     local(async {
         let env = TestEnv::new().await;
-        let guard = env.home.path().join("state/crash-guard.json");
-        let inflight = |g: &std::path::Path| -> Vec<(String, bool, u64)> {
-            let v: Value =
-                std::fs::read_to_string(g).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-            v["entries"]
-                .as_object()
-                .map(|m| {
-                    m.iter()
-                        .filter(|(k, _)| k.starts_with("req:"))
-                        .map(|(k, e)| (k.clone(), e["inflight"] == true, e["crashes"].as_u64().unwrap_or(0)))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let h = env.host().faux(json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }])).build().await;
-        expose(&h);
-        exec(&h, r#"mare.task.spawn(function() A:prompt("go") end)"#).await;
-        wait_until(10, "the request in flight", || {
-            let g = guard.clone();
-            async move { inflight(&g).iter().any(|e| e.1) }
-        })
-        .await;
-        h.shutdown().await;
-        let entries = inflight(&guard);
-        assert!(
-            !entries.is_empty() && entries.iter().all(|e| !e.1 && e.2 == 0),
-            "released on the clean close: {entries:?}"
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        // 1. Fresh interrupted request -> first resume persists follow-up marker & emits agent/request-resumed;
+        //    if interrupted a second time without finishing, second resume does NOT auto-resume and notifies user.
+        let path = env.write_session(
+            "fresh-interrupted.jsonl",
+            &[
+                msg("m1", None, "user", "hi"),
+                json!({
+                    "type": "custom",
+                    "kind": "agent/request",
+                    "created_at_ms": now_ms,
+                    "data": { "request_id": "r-fresh", "attempt": 1 },
+                }),
+            ],
         );
 
-        // a mark an older run left behind (one real crash before), then a clean close: the
-        // resume ends it and keeps the earlier count
-        let (id, ..) = entries[0].clone();
-        // the cut-off turn may still land its own `finish` after the shutdown: let it
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        mare_binding::crashguard::begin(&guard, &id).unwrap();
-        mare_binding::crashguard::begin(&guard, &id).unwrap();
-        let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
+        let h = env.host().faux(json!([{ "text": "manual-ok" }])).resume().build().await;
         expose(&h);
-        exec(
+        let (pending_id, resumed_recorded): (String, bool) = eval(
             &h,
-            r#"local orig = mare.crash.begin
-               mare.crash.begin = function(fp) local n = orig(fp) FP, CRASHES = fp, n return n end"#,
+            r#"local p = A:pending_request()
+               return p and p.request_id or "", S:info().crashed == true"#,
         )
         .await;
-        let pending: String =
-            eval(&h, "local p = A:pending_request() return p and ('req:' .. p.request_id) or ''").await;
-        assert_eq!(pending, id, "the interrupted request is picked up");
+        assert_eq!(pending_id, "r-fresh");
+        assert!(resumed_recorded);
+        h.shutdown().await;
+
+        let raw_after_first = std::fs::read_to_string(&path).unwrap();
+        let req_count = raw_after_first.lines().filter(|l| l.contains(r#""kind":"agent/request""#)).count();
+        assert_eq!(req_count, 2, "first resume records the single follow-up request marker: {raw_after_first}");
+        // Simulate second crash before finishing by stripping the clean close from shutdown.
+        let mut lines: Vec<&str> = raw_after_first.lines().collect();
+        assert!(lines.pop().unwrap().contains(r#""state":"closed""#));
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+        let h2 = env.host().faux(json!([{ "text": "after-notice" }])).build().await;
+        expose(&h2);
+        global(&h2, "FRESH_PATH", path.to_string_lossy().to_string());
+        let (noticed_repeat, pending_attempt, cont_ok): (String, i64, String) = eval(
+            &h2,
+            r#"local noticed = ""
+               C.cordis:on("host/notice", function(ev) noticed = tostring(ev and ev.text or "") end)
+               S:load({ path = FRESH_PATH })
+               local p = A:pending_request()
+               local attempt = p and p.attempt or -1
+               assert(p and p.request_id == "r-fresh")
+               return noticed, attempt, "ready""#,
+        )
+        .await;
+        assert!(noticed_repeat.contains("request interrupted"), "second resume must notify: {noticed_repeat}");
+        assert_eq!(pending_attempt, 3);
+        assert_eq!(cont_ok, "ready");
+        let req_count_before_continue =
+            std::fs::read_to_string(&path).unwrap().lines().filter(|l| l.contains(r#""kind":"agent/request""#)).count();
+        assert_eq!(req_count_before_continue, 2, "second resume must not auto-resume or write a 3rd request marker");
         let res: String = eval(
-            &h,
+            &h2,
             "local s = A:continue(); local r = s.turn_id and A:wait(s.turn_id) or s; return tostring(r.error)",
         )
         .await;
-        assert_eq!(res, "nil");
-        let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
-        assert_eq!(fp, id);
-        assert_eq!(crashes, 1, "the earlier crash stays counted, the clean close adds none");
-        h.shutdown().await;
+        assert_eq!(res, "nil", "manual /continue still works after auto-resume budget is spent");
+        h2.shutdown().await;
+
+        let lines_after_second = std::fs::read_to_string(&path).unwrap();
+        assert!(lines_after_second.lines().filter(|l| l.contains(r#""kind":"agent/request""#)).count() >= 3);
+
+        // 2. Stale interrupted request (> 10 minutes old) -> emits warning notice, no follow-up request marker,
+        //    and leaves the turn resumable via `/continue`.
+        let stale_ms = now_ms - (11 * 60 * 1000);
+        let stale_path = env.write_session(
+            "stale-interrupted.jsonl",
+            &[
+                msg("m1", None, "user", "old"),
+                json!({
+                    "type": "custom",
+                    "kind": "agent/request",
+                    "created_at_ms": stale_ms,
+                    "data": { "request_id": "r-stale", "attempt": 1 },
+                }),
+            ],
+        );
+        let h3 = env.host().faux(json!([{ "text": "stale-continued" }])).build().await;
+        expose(&h3);
+        global(&h3, "STALE_PATH", stale_path.to_string_lossy().to_string());
+        let (notice_text, cont_err): (String, String) = eval(
+            &h3,
+            r#"local noticed = ""
+               C.cordis:on("host/notice", function(ev) noticed = tostring(ev and ev.text or "") end)
+               S:load({ path = STALE_PATH })
+               local p = A:pending_request()
+               assert(p and p.request_id == "r-stale", "pending request stays available for /continue")
+               local s = A:continue()
+               local r = s.turn_id and A:wait(s.turn_id) or s
+               return noticed, tostring(r.error)"#,
+        )
+        .await;
+        assert!(notice_text.contains("request interrupted"), "stale interruption must notify: {notice_text}");
+        assert_eq!(cont_err, "nil");
+        h3.shutdown().await;
     })
     .await
 }

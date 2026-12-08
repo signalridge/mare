@@ -162,7 +162,6 @@ async fn deny_read_guards_state_workspace_locks_and_spills() {
                     workspace_add = function() return mare.workspace.add(PRIVATE) end,
                     workspace_contains = function() return mare.workspace.contains(PRIVATE) end,
                     peers = function() return mare.peers.list() end,
-                    crash = function() return mare.crash.begin("probe") end,
                     mcp_credentials = function() return mare.mcp.has_credentials("x", "https://example.com") end,
                     mcp_spill = function() return mare.mcp.spill("data") end,
                     mcp_log = function() return mare.mcp.log("x", "info", "data") end,

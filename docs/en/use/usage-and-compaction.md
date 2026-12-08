@@ -21,7 +21,7 @@ The `compact` plugin keeps conversations inside the model's context window while
 
 ### When automatic compaction runs
 
-Before each model request, mare computes the trigger threshold by kind in precedence order: `tokens` (`model_thresholds.<ref>.tokens` else `threshold_tokens`), then `percent` (`model_thresholds.<ref>.percent` else `threshold_percent`), then `ratio` (`model_thresholds.<ref>.ratio` else `threshold_ratio`). Within each kind, a per-model entry wins over the global option, while a global higher-precedence kind (such as `threshold_tokens`) still takes precedence over a per-model `percent` or `ratio`. The result is always capped at the request's pressure budget:
+Before each model request, mare computes the trigger threshold by kind in precedence order: `tokens` (`model_thresholds.<ref>.tokens` else `threshold_tokens`), then `ratio` (`model_thresholds.<ref>.ratio` else `threshold_ratio`). Within each kind, a per-model entry wins over the global option, while a global higher-precedence kind (such as `threshold_tokens`) still takes precedence over a per-model `ratio`. The result is always capped at the request's pressure budget:
 
 `min(configured_threshold, context_window - max_output - headroom_tokens)`
 
@@ -56,12 +56,12 @@ Any single automatic compaction failure sets an exponential backoff (`failure_ba
 ```lua
 mare.plugin("compact", {
   auto = true,
-  threshold_percent = 75,              -- or threshold_tokens = 150000
+  threshold_ratio = 0.75,              -- or threshold_tokens = 150000
   summary_model = "opencode-go/glm-5.3-flash",
   keep_recent_tokens = 20000,
   stages = { "prune", "offload", "remote", "local" },
   model_thresholds = {
-    ["openai/gpt-6.1-terra"] = { percent = 80, headroom_tokens = 32768 },
+    ["openai/gpt-6.1-terra"] = { ratio = 0.8, headroom_tokens = 32768 },
   },
 })
 ```

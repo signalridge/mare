@@ -125,7 +125,7 @@ mare.plugin("images", {
 
 - フォアグラウンドコマンドの実行中に `Ctrl+B` を押すとバックグラウンドへ移せます。
 - モデルからは `run_in_background = true` (対話プロセスなら `tty = true` や `stdin = true`) で起動し、`job_output` (`until = "<regex>"` や `tail = N` に対応)、`job_write`、`job_kill` で操作します。
-- `/jobs` を実行すると実行中・終了済みジョブの一覧、末尾ログ (`view_tail_bytes`) の閲覧、停止ができます。バックグラウンドジョブが終わると、出力の先頭 `notify_inline_bytes` (2048 バイト) 付きでエージェントへ通知が届きます。
+- `/jobs` を実行すると実行中・終了済みジョブの一覧、末尾ログの閲覧、停止ができます。バックグラウンドジョブが終わると、出力の先頭 `notify_inline_bytes` (2048 バイト) 付きでエージェントへ通知が届きます。
 
 ```lua
 mare.plugin("jobs", {

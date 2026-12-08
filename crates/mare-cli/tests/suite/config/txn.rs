@@ -1,20 +1,18 @@
-//! The runtime config write transaction:
-//! one host queue runs each write as stage → owner apply → publish → settle | abort. The cells
+//! One host queue runs each write as stage & validate → owner apply → publish → announce. The cells
 //! below form the transaction matrix; every cell checks the return, the committed value and its source, the
 //! running `cfg` (and that it equals what a restart computes), the owner's live state, the exact
 //! ordered `option/changed` list, and that the queue still answers afterwards.
 //!
 //! Two stand-in owners (fixtures, not product): `own` applies each leaf as `TX.SCRIPT[path]`
-//! says (`ok`, `fail`, `block`, `fail_on_restore`), records every call in `TX.APPLIED` and what
+//! says (`ok`, `fail`, `block`), records every call in `TX.APPLIED` and what
 //! it took in `TX.LIVE` (`TX` is `mare.__tx_test`, shared with the test), reports `TX.LIVE` on `option/current` when `TX.STATEFUL`, and resets
 //! from `cfg` on `test/reset` (like the approvals plugin on `session/new`); `second` only listens
 //! to `option/apply` and follows `TX.SCRIPT2`. Barriers are channels: a blocked apply sends its
 //! path on `TX.arrive` and waits for "ok" / "fail" on `TX.release`.
 //!
-//! Transactional config writes: refused writes leave memory and file untouched; multi-domain
-//! writes are all-or-nothing and announced once in effect; concurrent writes serialize; sibling
-//! secrets are kept; refused activation restores; unset restores default; invalid batches write
-//! nothing. Compensating owner state and per-leaf unconfirmed reporting use controllable owners.
+//! Config writes: refused single writes leave memory and file untouched; multi-domain
+//! writes keep already-applied options without rollback and report unapplied keys; concurrent writes serialize;
+//! sibling secrets are kept; invalid batches write nothing.
 use crate::common::*;
 use serde_json::{Value, json};
 
@@ -57,17 +55,13 @@ return { name = "own",
     ctx:on("option/apply", function(ev)
       if ev.name:sub(1, 12) ~= "plugins.own." then return end
       local act = TX.SCRIPT[ev.name] or "ok"
-      TX.APPLIED[#TX.APPLIED + 1] = { name = ev.name, value = ev.value, restore = ev.restore == true }
-      if act == "fail_on_restore" then
-        if ev.restore then error("own cannot restore " .. ev.name) end
-        act = "ok"
-      end
+      TX.APPLIED[#TX.APPLIED + 1] = { name = ev.name, value = ev.value }
       if act == "block" then
         TX.arrive:send(ev.name)
         if TX.release:recv() == "fail" then error("own refuses " .. ev.name) end
-      elseif act == "spawn_write" and not ev.restore then
+      elseif act == "spawn_write" then
         ctx:parallel("txn/nested"):await()
-      elseif act == "fail" and not ev.restore then
+      elseif act == "fail" then
         error("own refuses " .. ev.name)
       end
       TX.LIVE[ev.name] = ev.value
@@ -95,7 +89,7 @@ return { name = "second",
     local TX = mare.__tx_test
     TX.SCRIPT2 = TX.SCRIPT2 or {}
     ctx:on("option/apply", function(ev)
-      if TX.SCRIPT2[ev.name] == "fail" and not ev.restore then error("second refuses " .. ev.name) end
+      if TX.SCRIPT2[ev.name] == "fail" then error("second refuses " .. ev.name) end
     end)
   end,
 }
@@ -303,7 +297,7 @@ async fn the_owner_view_decides_what_changed() {
     .await
 }
 
-// ---------- B: refusal and rollback ----------
+// ---------- B: refusal without rollback ----------
 
 /// a refused write leaves everything old and announces nothing.
 #[tokio::test]
@@ -312,7 +306,7 @@ async fn a_refused_write_changes_nothing() {
         let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
         exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail'").await;
         let e = write(&h, "mare.plugin('own', { num = 5 })").await;
-        assert!(e.contains("own refuses plugins.own.num") && !e.contains("unconfirmed"), "{e}");
+        assert!(e.contains("own refuses plugins.own.num") && e.contains("did not apply: plugins.own.num"), "{e}");
         let s = state(&h, "num").await;
         assert_eq!(
             (s["committed"].clone(), s["running"].clone(), s["source"].clone()),
@@ -326,42 +320,30 @@ async fn a_refused_write_changes_nothing() {
     .await
 }
 
-/// one plugin's option applies, the other plugin's is refused; the first
-/// owner is brought back (to `nil` when the old value was absent) and everything is old — `false`
-/// stays `false`.
+/// one plugin's option applies, the other plugin's is refused; the first owner stays committed and
+/// is announced, while the refused option is left unchanged and reported as unapplied.
 #[tokio::test]
-async fn a_refused_batch_brings_the_first_owner_back() {
+async fn a_refused_batch_keeps_prior_applied_and_reports_unapplied() {
     local(async {
         for old in DOMAIN {
-            // each value on an option of its type: false → flag, 0 → num, "" / absent → str
-            let (key, new) = match old {
-                "false" => ("flag", "true"),
-                "0" => ("num", "5"),
-                _ => ("str", "'new'"),
+            let (key, new, new_json) = match old {
+                "false" => ("flag", "true", json!(true)),
+                "0" => ("num", "5", json!(5)),
+                _ => ("str", "'new'", json!("new")),
             };
             let init = if old == "nil" { String::new() } else { format!("mare.plugin('own', {{ {key} = {old} }})") };
             let (_env, h) = host(&init).await;
             exec(&h, "RESET() TX.SCRIPT2['plugins.second.opt'] = 'fail'").await;
-            let e = write(&h, &format!("OPT_SET({{ ['plugins.own.{key}'] = {new}, ['plugins.second.opt'] = 'z' }})")).await;
-            assert!(e.contains("second refuses plugins.second.opt"), "{old}: {e}");
+            let e =
+                write(&h, &format!("OPT_SET({{ ['plugins.own.{key}'] = {new}, ['plugins.second.opt'] = 'z' }})")).await;
+            assert!(
+                e.contains("second refuses plugins.second.opt") && e.contains("did not apply: plugins.second.opt"),
+                "{old}: {e}"
+            );
             let s = state(&h, key).await;
-            let expect = match old {
-                "false" => json!(false),
-                "0" => json!(0),
-                "''" => json!(""),
-                _ => json!("<absent>"),
-            };
-            assert_eq!(s["committed"], expect, "{old}");
-            assert_eq!(s["running"], expect, "{old}: the running cfg is strictly the old value");
-            assert_eq!(s["changed"], json!([]), "{old}");
-            let restored: String = eval(&h, "local a = TX.APPLIED[#TX.APPLIED] local v = a.value if v == nil then v = '<nil>' end return mare.json.encode({ a.restore, v })").await;
-            let expect_owner = match old {
-                "false" => "[true,false]".to_string(),
-                "nil" => "[true,\"<nil>\"]".to_string(),
-                "0" => "[true,0]".to_string(),
-                _ => "[true,\"\"]".to_string(),
-            };
-            assert_eq!(restored, expect_owner, "{old}: the owner is told the old value");
+            assert_eq!(s["committed"], new_json, "{old}: prior applied option stays committed");
+            assert_eq!(s["running"], new_json, "{old}: running cfg matches committed");
+            assert_eq!(names(&s["changed"]), vec![format!("plugins.own.{key}")], "{old}: applied key announced");
             exec(&h, "TX.SCRIPT2['plugins.second.opt'] = nil").await;
             tail_ok(&h, 9).await;
             h.shutdown().await;
@@ -370,146 +352,19 @@ async fn a_refused_batch_brings_the_first_owner_back() {
     .await
 }
 
-/// a refused nested update leaves no new leaf in the running cfg.
+/// a refused nested update leaves no new leaf in the running cfg and reports the failing leaf.
 #[tokio::test]
 async fn a_refused_nested_update_leaves_no_new_leaf() {
     local(async {
         let (_env, h) = host("mare.plugin('own', { obj = { a = 1, b = 2 } })").await;
-        exec(&h, "RESET() TX.SCRIPT2['plugins.second.opt'] = 'fail'").await;
-        let e = write(&h, "OPT_SET({ ['plugins.own.obj'] = { c = 9 }, ['plugins.second.opt'] = 'z' })").await;
-        assert!(e.contains("second refuses"), "{e}");
+        exec(&h, "RESET() TX.SCRIPT['plugins.own.obj.c'] = 'fail'").await;
+        let e = write(&h, "OPT_SET({ ['plugins.own.obj'] = { c = 9 } })").await;
+        assert!(e.contains("own refuses plugins.own.obj.c") && e.contains("did not apply: plugins.own.obj.c"), "{e}");
         let s = state(&h, "obj").await;
         assert_eq!(s["running"], json!({ "a": 1, "b": 2 }));
         assert_eq!(s["committed"], json!({ "a": 1, "b": 2 }));
-        exec(&h, "TX.SCRIPT2['plugins.second.opt'] = nil").await;
+        exec(&h, "TX.SCRIPT['plugins.own.obj.c'] = nil").await;
         tail_ok(&h, 10).await;
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// `own` takes the leaf, `second` refuses the same leaf: `own` is brought back (the leaf was
-/// attempted before it was offered).
-#[tokio::test]
-async fn a_later_listener_refusing_brings_the_earlier_back() {
-    local(async {
-        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
-        exec(&h, "RESET() TX.SCRIPT2['plugins.own.num'] = 'fail'").await;
-        let e = write(&h, "mare.plugin('own', { num = 5 })").await;
-        assert!(e.contains("second refuses plugins.own.num"), "{e}");
-        assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.num']").await, 1);
-        exec(&h, "TX.SCRIPT2['plugins.own.num'] = nil").await;
-        tail_ok(&h, 11).await;
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// the owner's live value X differs from the config's C0; a refused batch brings it back to X.
-#[tokio::test]
-async fn the_owner_returns_to_its_own_live_value() {
-    local(async {
-        let (_env, h) = host("mare.plugin('own', { u = 'x' })").await;
-        exec(&h, "TX.STATEFUL = true TX.LIVE['plugins.own.u'] = 'z' RESET() TX.SCRIPT2['plugins.second.opt'] = 'fail'")
-            .await;
-        let e = write(&h, "OPT_SET({ ['plugins.own.u'] = 'y', ['plugins.second.opt'] = 'q' })").await;
-        assert!(e.contains("second refuses"), "{e}");
-        assert_eq!(eval::<String>(&h, "return TX.LIVE['plugins.own.u']").await, "z", "not the config's x");
-        exec(&h, "TX.SCRIPT2['plugins.second.opt'] = nil").await;
-        tail_ok(&h, 12).await;
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// an owner that refuses before changing anything, and reports its live value, is not sent a
-/// restore.
-#[tokio::test]
-async fn an_unchanged_owner_is_not_sent_a_restore() {
-    local(async {
-        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
-        exec(&h, "TX.STATEFUL = true TX.LIVE['plugins.own.num'] = 1 RESET() TX.SCRIPT['plugins.own.num'] = 'fail'")
-            .await;
-        let e = write(&h, "mare.plugin('own', { num = 5 })").await;
-        assert!(e.contains("own refuses") && !e.contains("unconfirmed"), "{e}");
-        let restores: i64 =
-            eval(&h, "local n = 0 for _, a in ipairs(TX.APPLIED) do if a.restore then n = n + 1 end end return n")
-                .await;
-        assert_eq!(restores, 0);
-        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil").await;
-        tail_ok(&h, 13).await;
-        h.shutdown().await;
-    })
-    .await
-}
-
-// ---------- C: compensation failures ----------
-
-/// the restore of `num` fails: the error lists exactly that leaf; config and running cfg are
-/// old, nothing is announced, the owner keeps the new value it could not give back.
-#[tokio::test]
-async fn a_failed_restore_is_listed_and_nothing_is_published() {
-    local(async {
-        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
-        exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail_on_restore' TX.SCRIPT2['plugins.second.opt'] = 'fail'")
-            .await;
-        let e = write(&h, "OPT_SET({ ['plugins.own.num'] = 5, ['plugins.second.opt'] = 'z' })").await;
-        assert!(e.contains("second refuses") && e.contains("owner state unconfirmed: plugins.own.num"), "{e}");
-        let s = state(&h, "num").await;
-        assert_eq!(
-            (s["committed"].clone(), s["running"].clone(), s["changed"].clone()),
-            (json!(1), json!(1), json!([]))
-        );
-        assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.num']").await, 5);
-        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil TX.SCRIPT2['plugins.second.opt'] = nil").await;
-        tail_ok(&h, 14).await;
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// within one object, `b`'s restore fails and `a`'s succeeds: only `obj.b` is unconfirmed.
-#[tokio::test]
-async fn unconfirmed_is_per_leaf() {
-    local(async {
-        let (_env, h) = host("").await;
-        exec(
-            &h,
-            "RESET() TX.SCRIPT['plugins.own.obj.b'] = 'fail_on_restore' TX.SCRIPT2['plugins.second.opt'] = 'fail'",
-        )
-        .await;
-        let e = write(&h, "OPT_SET({ ['plugins.own.obj'] = { a = 7, b = 8 }, ['plugins.second.opt'] = 'z' })").await;
-        assert!(e.ends_with("owner state unconfirmed: plugins.own.obj.b"), "{e}");
-        let live: String =
-            eval(&h, "return mare.json.encode({ TX.LIVE['plugins.own.obj.a'], TX.LIVE['plugins.own.obj.b'] })").await;
-        assert_eq!(live, "[1,8]", "a restored to its default, b kept the new value");
-        let s = state(&h, "obj").await;
-        assert_eq!(
-            (s["committed"].clone(), s["running"].clone(), s["changed"].clone()),
-            (json!("<absent>"), json!({ "a": 1, "b": 2 }), json!([]))
-        );
-        exec(&h, "TX.SCRIPT['plugins.own.obj.b'] = nil TX.SCRIPT2['plugins.second.opt'] = nil").await;
-        tail_ok(&h, 15).await;
-        h.shutdown().await;
-    })
-    .await
-}
-
-/// two plugins applied, a third option refused, one restore fails: the other plugin is fully
-/// restored and only the failing leaf is listed.
-#[tokio::test]
-async fn one_failed_restore_does_not_stop_the_others() {
-    local(async {
-        let (_env, h) = host("mare.plugin('own', { num = 1, str = 's' })").await;
-        exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail_on_restore' TX.SCRIPT2['plugins.second.opt'] = 'fail'")
-            .await;
-        let e =
-            write(&h, "OPT_SET({ ['plugins.own.num'] = 5, ['plugins.own.str'] = 't', ['plugins.second.opt'] = 'z' })")
-                .await;
-        assert!(e.ends_with("owner state unconfirmed: plugins.own.num"), "{e}");
-        assert_eq!(eval::<String>(&h, "return TX.LIVE['plugins.own.str']").await, "s");
-        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil TX.SCRIPT2['plugins.second.opt'] = nil").await;
-        tail_ok(&h, 16).await;
         h.shutdown().await;
     })
     .await

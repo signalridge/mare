@@ -685,24 +685,25 @@ async fn failed_restore_warning_notification_does_not_poison_the_session() {
 async fn auto_resume_timer_does_not_fire_after_switching_to_another_interrupted_session() {
     local(async {
         let env = TestEnv::new().await;
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
         let path_x = env.write_session(
             "sess-x.jsonl",
             &[
                 msg("mx1", None, "user", "PROMPT-X"),
-                json!({"type":"custom", "kind":"agent/request", "data":{"request_id":"req-x", "attempt":0}}),
+                json!({"type":"custom", "kind":"agent/request", "created_at_ms": now_ms, "data":{"request_id":"req-x", "attempt":0}}),
             ],
         );
         let path_y = env.write_session(
             "sess-y.jsonl",
             &[
                 msg("my1", None, "user", "PROMPT-Y"),
-                json!({"type":"custom", "kind":"agent/request", "data":{"request_id":"req-y", "attempt":2}}),
+                json!({"type":"custom", "kind":"agent/request-aborted", "data":{"request_id":"req-y", "attempt":1}}),
+                json!({"type":"custom", "kind":"agent/request", "created_at_ms": now_ms, "data":{"request_id":"req-y", "attempt":2}}),
             ],
         );
         let h = env
             .host()
             .faux(json!([{ "text": "RESUMED" }]))
-            .config(json!({ "plugins": { "agent": { "request_retry_base_ms": 250, "request_retry_max_ms": 5000 } } }))
             .build()
             .await;
         expose(&h);
@@ -716,13 +717,13 @@ async fn auto_resume_timer_does_not_fire_after_switching_to_another_interrupted_
                local started = 0
                C.cordis:on("turn/started", function() started = started + 1 end)
                local ok, err = pcall(function()
-                 -- Load X (attempt 0 -> clean=false -> attempt 1 -> 250ms auto-resume delay),
-                 -- then quickly switch to Y (attempt 2 -> attempt 3 -> 1000ms delay).
+                 -- Load X (fresh marker -> schedules 1000ms auto-resume),
+                 -- then quickly switch to Y (already aborted once -> no auto-resume).
                  S:load({ path = PATH_X })
                  mare.task.sleep(50)
                  S:load({ path = PATH_Y })
-                 -- Wait past X's 250ms timer, well before Y's 1000ms timer.
-                 mare.task.sleep(400)
+                 -- Wait past X's 1000ms timer to confirm X's timer is bound to session X.
+                 mare.task.sleep(1150)
                end)
                mare.mode = orig_mode
                assert(ok, tostring(err))
@@ -730,8 +731,8 @@ async fn auto_resume_timer_does_not_fire_after_switching_to_another_interrupted_
                return started, pr and pr.request_id or "none""#,
         )
         .await;
-        assert_eq!(premature_turns, 0, "session X's 250ms timer must not prematurely continue session Y");
-        assert_eq!(y_pending_req, "req-y", "session Y's pending request should still be waiting for its own backoff");
+        assert_eq!(premature_turns, 0, "session X's auto-resume timer must not continue session Y");
+        assert_eq!(y_pending_req, "req-y", "session Y's pending request stays pending for manual /continue");
         h.shutdown().await;
     })
     .await

@@ -33,8 +33,8 @@ return {
 	config_schema = {
 		auto = { type = "boolean", default = true, desc = "Compact automatically when the threshold is reached." },
 		-- trigger: min(threshold_ratio × window, window − output reserve −
-		-- headroom_tokens); or an explicit percent / token count, also per model:
-		-- model_thresholds = { ["openai/gpt-6.1-terra"] = { percent = 80, headroom_tokens = 32768 } }
+		-- headroom_tokens); or an explicit token count, also per model:
+		-- model_thresholds = { ["openai/gpt-6.1-terra"] = { ratio = 0.8, headroom_tokens = 32768 } }
 		threshold_ratio = {
 			type = "number",
 			default = 0.8,
@@ -45,7 +45,6 @@ return {
 			default = 32768,
 			desc = "Tokens kept free of the window besides the output reserve.",
 		},
-		threshold_percent = { type = "number", desc = "Explicit trigger as a percent of the window." },
 		threshold_tokens = { type = "number", desc = "Explicit trigger as a token count." },
 		model_thresholds = { type = "map", default = {}, desc = "Per-model trigger overrides by model ref." },
 		keep_recent_tokens = {

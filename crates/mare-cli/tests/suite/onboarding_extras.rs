@@ -318,7 +318,7 @@ async fn existing_extras_or_answer_suppress_offer_and_existing_file_is_recorded(
         let _catalog = super::super::packages::catalog(&mut env);
         let env = Box::pin(async move {
             std::fs::create_dir_all(env.config_dir()).unwrap();
-            std::fs::write(env.config_dir().join("plugins.json"), r#"{"version":1,"plugins":[]}"#).unwrap();
+            std::fs::write(env.config_dir().join("plugins.json"), r#"{"version":2,"plugins":[]}"#).unwrap();
             let mut t = start(env, false).await;
             t.until_vt("chosen state", |t| {
                 std::fs::read_to_string(t._env.home.path().join("state/state.json")).is_ok_and(|s| s.contains("chosen"))

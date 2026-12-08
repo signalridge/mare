@@ -195,12 +195,13 @@ return function(ctx, P, L, label_cache_box)
 		return { full = full, short = name and { { name, style } } or full }
 	end
 
+	local CWD_MIN_TERMINAL_WIDTH = 100
 	S.cwd = function()
 		if not P.shown("cwd") then
 			return nil
 		end
 		if L.cwd_mode == "display_path" then
-			if ui.width() < (P.cwd_min_terminal_width or 100) then
+			if ui.width() < CWD_MIN_TERMINAL_WIDTH then
 				return nil
 			end
 			return one(ui.display_path(mare.cwd, P.cwd_width or 24), "MareDim")

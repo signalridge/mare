@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn every_artifact_id_is_registered_once() {
         let items = all();
-        assert_eq!(items.len(), 27, "update exhaustive count when adding/removing ArtifactId");
+        assert_eq!(items.len(), 26, "update exhaustive count when adding/removing ArtifactId");
         let mut seen = HashSet::new();
         for a in items {
             assert!(seen.insert(a.id), "duplicate artifact registration for {:?}", a.id);
