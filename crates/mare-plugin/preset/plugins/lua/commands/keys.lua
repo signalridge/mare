@@ -162,6 +162,20 @@ function M.groups()
 		local g = by_action[act]
 		editor[#editor + 1] = { table.concat(g.keys, " / "), g.desc }
 	end
+	local seen_editor = {}
+	for _, k in ipairs(reachable) do
+		if k.context == "editor" or k.context == "text" or k.context == "global" then
+			seen_editor[k.key .. "\0" .. k.action] = true
+		end
+	end
+	for _, k in ipairs(mare.keymap.list({ context = "editor.history" })) do
+		if not seen_editor[k.key .. "\0" .. k.action] then
+			editor[#editor + 1] = {
+				M.pretty(k.key) .. " (after ↑)",
+				(k.desc or k.action) .. capability_suffix(k.when),
+			}
+		end
+	end
 	local out = {}
 	if #missing > 0 then
 		out[#out + 1] = { title = "No key", entries = missing }

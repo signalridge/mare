@@ -190,6 +190,11 @@ function M.register(ctx, reg)
 	ctx:inject({ "ui" }, function(sub)
 		sub.ui:handler("submit", "commands", { order = 20 }, function(ev)
 			local text = ev.text or ""
+			if string.match(text, "^/%s*$") then
+				ui.notify("Type a command name after / (or /help)", "info")
+				ev.handled = true
+				return true
+			end
 			if string.sub(text, 1, 1) == "/" and not string.find(string.sub(text, 1, 40), "^/%S*/") then
 				local args = string.match(text, "^/%S*%s*(.-)%s*$") or ""
 				local content = {}

@@ -27,7 +27,7 @@ mare -c                    # continue the last session in this directory
 | `Alt+D` | 删除后一个单词。 |
 | `Ctrl+U` / `Ctrl+K` | 剪切到行首 / 行尾。 |
 | `Ctrl+Y`、`Alt+Y` | 粘贴最近剪切的文本；循环切换更早的剪切内容。 |
-| `Ctrl+_` | 撤销输入中的修改。 |
+| `Ctrl+_`、`Ctrl+7` | 撤销输入中的修改。 |
 | `Ctrl+G` | 在外部编辑器中编辑输入。 |
 | `Up` 之后按 `Ctrl+R` | 搜索提示词历史。 |
 | `Tab` | 补全 `@file` 或 `/command`。 |

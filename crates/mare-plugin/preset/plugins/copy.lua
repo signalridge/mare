@@ -346,7 +346,19 @@ return {
 				acp_args = false,
 				description = "Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown",
 				run = function(args)
-					local n = tonumber((args or ""):match("^%s*(%d+)"))
+					local trimmed = (args or ""):match("^%s*(.-)%s*$")
+					local n = nil
+					if trimmed ~= "" then
+						if not trimmed:match("^%d+$") then
+							ui.notify("Usage: /copy [N] (N must be a positive integer)", "warning")
+							return false
+						end
+						n = tonumber(trimmed)
+						if not n or n < 1 then
+							ui.notify("Usage: /copy [N] (N must be a positive integer)", "warning")
+							return false
+						end
+					end
 					ctx:spawn(function()
 						M.last(M, nil, n)
 					end)

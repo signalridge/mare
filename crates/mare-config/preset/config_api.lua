@@ -294,7 +294,7 @@ mare.options = mare.options
 		},
 		paste_burst = {
 			type = "boolean",
-			desc = "treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed",
+			desc = "treat a fast stream of keys as a paste (an Enter inside it inserts a newline and leading `?` does not open key help); default on Windows only, where pastes aren't bracketed",
 		},
 		key_conflicts = {
 			type = "table",

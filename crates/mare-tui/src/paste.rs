@@ -14,7 +14,7 @@ const MIN_CHARS: u16 = 3;
 /// Window after a burst during which Enter inserts a newline instead of submitting.
 const ENTER_SUPPRESS_WINDOW: Duration = Duration::from_millis(120);
 /// Maximum inter-key interval for detecting the start of a paste burst across all platforms.
-const CHAR_INTERVAL: Duration = Duration::from_millis(8);
+pub const CHAR_INTERVAL: Duration = Duration::from_millis(8);
 /// Maximum idle interval between characters that keeps an already-active paste burst alive
 /// (Windows delivers unbracketed pastes in slower chunks).
 #[cfg(not(windows))]
@@ -29,6 +29,7 @@ pub struct PasteBurst {
     last_char: Option<Instant>,
     run: u16,
     window_until: Option<Instant>,
+    pending_help: Option<(char, Instant)>,
 }
 
 impl PasteBurst {
@@ -49,6 +50,29 @@ impl PasteBurst {
         if self.run >= MIN_CHARS {
             self.window_until = Some(now + ENTER_SUPPRESS_WINDOW);
         }
+    }
+
+    /// Hold a leading single-key help char (e.g. `?`) briefly to distinguish a lone keypress from
+    /// the start of an unbracketed paste burst.
+    pub fn hold_help(&mut self, ch: char, now: Instant) {
+        self.pending_help = Some((ch, now));
+    }
+
+    pub fn take_pending_help(&mut self) -> Option<(char, Instant)> {
+        self.pending_help.take()
+    }
+
+    /// Deadline at which a held leading help char should fire as a normal shortcut.
+    pub fn pending_help_deadline(&self) -> Option<Instant> {
+        self.pending_help.map(|(_, at)| at + CHAR_INTERVAL + Duration::from_millis(1))
+    }
+
+    /// Promote a held leading char when a second plain char arrives at paste speed.
+    pub fn promote_pending_help(&mut self, now: Instant) {
+        self.pending_help = None;
+        self.run = 1;
+        self.last_char = Some(now);
+        self.window_until = Some(now + ENTER_SUPPRESS_WINDOW);
     }
 
     fn extend_burst(&mut self, now: Instant) -> bool {
@@ -93,20 +117,46 @@ impl PasteBurst {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct PasteGuard {
+    enabled: bool,
     pasted_at: Option<Instant>,
 }
 
+impl Default for PasteGuard {
+    fn default() -> Self {
+        Self::with_enabled(true)
+    }
+}
+
 impl PasteGuard {
+    pub fn with_enabled(enabled: bool) -> Self {
+        Self { enabled, pasted_at: None }
+    }
+
+    /// Enable post-paste stray-Enter suppression only for Windows Terminal (`WT_SESSION`,
+    /// including WSL) and legacy Windows `conhost`.
+    pub fn for_env(var: &dyn Fn(&str) -> Option<String>) -> Self {
+        Self::with_enabled(should_guard_env(cfg!(windows), var))
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.pasted_at = None;
+        }
+    }
+
     /// A bracketed paste ended.
     pub fn pasted(&mut self, now: Instant) {
-        self.pasted_at = Some(now);
+        if self.enabled {
+            self.pasted_at = Some(now);
+        }
     }
 
     /// An Enter on its own: true = it's the terminal's stray Enter, ignore it.
     pub fn swallow_enter(&mut self, now: Instant) -> bool {
-        let stray = self.pasted_at.is_some_and(|t| now.saturating_duration_since(t) <= GUARD_WINDOW);
+        let stray = self.enabled && self.pasted_at.is_some_and(|t| now.saturating_duration_since(t) <= GUARD_WINDOW);
         self.pasted_at = None; // only the first Enter after a paste
         stray
     }
@@ -115,6 +165,20 @@ impl PasteGuard {
     pub fn clear(&mut self) {
         self.pasted_at = None;
     }
+}
+
+fn should_guard_env(is_windows: bool, var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let wt_session = var("WT_SESSION").is_some_and(|v| !v.is_empty());
+    if wt_session {
+        return true;
+    }
+    if !is_windows {
+        return false;
+    }
+    matches!(
+        crate::termdetect::detect(var),
+        crate::termdetect::TermKind::WindowsTerminal | crate::termdetect::TermKind::LegacyConhost
+    )
 }
 
 fn decode_percent(s: &str) -> String {
@@ -348,11 +412,20 @@ mod tests {
     #[test]
     fn the_stray_enter_right_after_a_bracketed_paste_is_ignored_once() {
         let t0 = Instant::now();
-        let mut g = PasteGuard::default();
+        let mut g = PasteGuard::with_enabled(true);
         g.pasted(t0);
         assert!(g.swallow_enter(t0 + Duration::from_millis(20)));
         assert!(!g.swallow_enter(t0 + Duration::from_millis(30)), "only the first one");
         g.pasted(t0);
         assert!(!g.swallow_enter(t0 + Duration::from_millis(200)), "a deliberate Enter later submits");
+
+        let mut unix = PasteGuard::with_enabled(false);
+        unix.pasted(t0);
+        assert!(!unix.swallow_enter(t0 + Duration::from_millis(20)), "disabled guard never swallows Enter");
+
+        assert!(!should_guard_env(false, &|_| None));
+        assert!(should_guard_env(false, &|k| (k == "WT_SESSION").then(|| "wt-1".into())));
+        assert!(should_guard_env(true, &|_| None));
+        assert!(!should_guard_env(true, &|k| (k == "TERM_PROGRAM").then(|| "WezTerm".into())));
     }
 }

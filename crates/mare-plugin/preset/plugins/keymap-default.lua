@@ -60,7 +60,7 @@ return {
 			{ "text", { "<C-k>" }, "text.kill_line_end" },
 			{ "text", { "<C-y>" }, "text.yank" },
 			{ "text", { "<M-y>" }, "text.yank_pop" },
-			{ "text", { "<C-z>", "<C-_>", "<D-z>" }, "text.undo" },
+			{ "text", { "<C-z>", "<C-_>", "<C-7>", "<D-z>" }, "text.undo" },
 			{ "text", { "<C-S-z>", "<M-S-z>", "<D-S-z>" }, "text.redo" },
 			{ "editor.completion", { "<PageUp>" }, "completion.page_up" },
 			{ "editor.completion", { "<PageDown>" }, "completion.page_down" },

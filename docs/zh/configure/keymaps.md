@@ -198,7 +198,7 @@ mare.setup {
 | `mare.keymap.del(context, key)` | 只移除调用者所在层中 `context` 下 `key` 的最新绑定。下面的那个会恢复。 |
 | `mare.keymap.context(name, { parent })` | 在 `parent` 下声明插件子上下文；`handle:remove()` 删除它、其后代以及里面的绑定。 |
 | `mare.keymap.remove(handle)` | 移除某次 `set` 调用返回的绑定。 |
-| `mare.keymap.list([opts])` | 返回所有仍可触发且未被屏蔽的绑定（同一上下文、同一按键可以有多行，如下表中的两个 `Ctrl+R`），形如 `{ key, context, desc, action, when }`。支持 `list({ context = "editor" })` 和 `list({ snapshot = true })`。 |
+| `mare.keymap.list([opts])` | 返回所有仍可触发且未被屏蔽的绑定（当绑定使用互斥的 `when` 条件或可退让的 Lua 动作时，同一上下文、同一按键可以有多行），形如 `{ key, context, desc, action, when }`。支持 `list({ context = "editor" })` 和 `list({ snapshot = true })`。 |
 | `mare.keymap.hint(action, context)` | 当焦点在 `context` 时能触发 `action` 的按键（`project > user > plugin > default`，同层按 `priority` 与登记先后）。 |
 | `mare.keymap.actions()` | 已登记的核心与 Lua 动作列表（`{ name, desc, contexts, core, essential }`）。 |
 
@@ -241,7 +241,6 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
 | `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
-| `editor` | `Ctrl+R` | `history-search` |  | search input history |
 | `editor` | `Ctrl+R` | `review.viewer` |  | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |
 | `editor` | `Ctrl+T` | `transcript` |  | expanded transcript |
@@ -253,6 +252,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
 | `editor` | `Shift+Tab` | `permissions.cycle` | `!completion_open` | cycle permission mode |
 | `editor` | `Tab` | `complete` |  | complete @file or /command |
+| `editor.history` | `Ctrl+R` | `history-search` |  | search input history |
 | `text` | `Alt+B` | `text.word_left` |  | one word left |
 | `text` | `Alt+Backspace` | `text.delete_word_back` |  | delete the word before the cursor |
 | `text` | `Alt+D` | `text.delete_word_forward` |  | delete the word after the cursor |
@@ -267,6 +267,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `text` | `Alt+Shift+Z` | `text.redo` |  | redo the last undone edit |
 | `text` | `Alt+Y` | `text.yank_pop` |  | cycle older deletions |
 | `text` | `Backspace` | `text.delete_back` |  | delete the character before the cursor |
+| `text` | `Ctrl+7` | `text.undo` |  | undo the last edit |
 | `text` | `Ctrl+_` | `text.undo` |  | undo the last edit |
 | `text` | `Ctrl+A` | `text.line_start` |  | start of line |
 | `text` | `Ctrl+B` | `text.left` |  | one character left |

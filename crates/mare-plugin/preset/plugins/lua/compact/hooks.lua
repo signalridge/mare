@@ -248,6 +248,7 @@ function M.create(ctx, cfg, S, metrics, compact, run_compact)
 		if not mare.ui.connected() then
 			return
 		end
+		mare.ui.working(nil)
 		if ev.cancelled then
 			-- the user's own cancel: a quiet line, never an error popup
 			ui.notify("Compaction cancelled", "info")

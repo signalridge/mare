@@ -316,6 +316,8 @@ pub struct SelectReply {
     /// `item_id` of the chosen item as rendered by the frontend, so callers using `sel:update`
     /// resolve by identity even when the frontend did not apply a concurrent update
     pub item_id: Option<String>,
+    /// True when an extra `key` was pressed while no selectable item was highlighted (e.g. empty list).
+    pub no_item: bool,
 }
 
 /// How a select's list and its preview pane share a wide popup (`mare.ui.select{ split = {

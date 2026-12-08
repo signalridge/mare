@@ -214,7 +214,7 @@ pub fn from_clipboard(max_dim: u32) -> anyhow::Result<Option<Encoded>> {
         // bounded image decoding or encoding runs.
         let raw = {
             let _quiet = crate::clipboard::SuppressStderr::new();
-            let mut cb = arboard::Clipboard::new()?;
+            let mut cb = arboard::Clipboard::new().map_err(|e| crate::clipboard::format_arboard_error(&e, true))?;
             collect_mac_pasteboard_raw(
                 &mut cb,
                 macos_pasteboard_files,
@@ -230,7 +230,7 @@ pub fn from_clipboard(max_dim: u32) -> anyhow::Result<Option<Encoded>> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let mut cb = arboard::Clipboard::new()?;
+        let mut cb = arboard::Clipboard::new().map_err(|e| crate::clipboard::format_arboard_error(&e, true))?;
         clipboard_image(cb.get_image(), max_dim)
     }
 }
@@ -548,7 +548,8 @@ static WSL_NATIVE_IMAGE_READ: crate::clipboard::BoundedNativeSlot =
 fn read_arboard_linux_attempt(wsl: bool, max_dim: u32) -> ClipboardImageAttempt {
     let image_res = if wsl {
         match WSL_NATIVE_IMAGE_READ.run_with_timeout(crate::clipboard::WSL_NATIVE_INIT_TIMEOUT, || {
-            let mut cb = arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
+            let mut cb =
+                arboard::Clipboard::new().map_err(|e| crate::clipboard::format_arboard_error(&e, true).to_string())?;
             Ok(cb.get_image())
         }) {
             Ok(res) => res,
@@ -557,7 +558,7 @@ fn read_arboard_linux_attempt(wsl: bool, max_dim: u32) -> ClipboardImageAttempt 
     } else {
         let mut cb = match arboard::Clipboard::new() {
             Ok(cb) => cb,
-            Err(err) => return ClipboardImageAttempt::Unavailable(err.into()),
+            Err(err) => return ClipboardImageAttempt::Unavailable(crate::clipboard::format_arboard_error(&err, true)),
         };
         cb.get_image()
     };
@@ -568,7 +569,7 @@ fn read_arboard_linux_attempt(wsl: bool, max_dim: u32) -> ClipboardImageAttempt 
             Err(err) => ClipboardImageAttempt::InvalidPayload(err),
         },
         Err(arboard::Error::ContentNotAvailable) => ClipboardImageAttempt::NoImage,
-        Err(err) => ClipboardImageAttempt::Unavailable(err.into()),
+        Err(err) => ClipboardImageAttempt::Unavailable(crate::clipboard::format_arboard_error(&err, false)),
     }
 }
 
@@ -965,7 +966,7 @@ fn clipboard_image(
     let img = match result {
         Ok(img) => img,
         Err(arboard::Error::ContentNotAvailable) => return Ok(None),
-        Err(err) => return Err(err.into()),
+        Err(err) => return Err(crate::clipboard::format_arboard_error(&err, false)),
     };
     Ok(Some(encode_clipboard_rgba(img, max_dim)?))
 }

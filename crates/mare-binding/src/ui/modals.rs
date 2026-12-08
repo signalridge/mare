@@ -193,6 +193,8 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                         let indices = lua.create_sequence_from(r.selected_indices.into_iter().map(|i| i + 1))?;
                         indices.set_metatable(Some(lua.array_metatable()))?;
                         Value::Table(indices)
+                    } else if r.no_item {
+                        Value::Nil
                     } else {
                         Value::Integer((r.index + 1) as i64)
                     };

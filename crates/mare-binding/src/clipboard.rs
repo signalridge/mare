@@ -289,13 +289,27 @@ impl BoundedNativeSlot {
 #[cfg(target_os = "linux")]
 static WSL_NATIVE_COPY: BoundedNativeSlot = BoundedNativeSlot::new("native clipboard copy", "mare-wsl-clipboard-copy");
 
+/// Convert an internal `arboard::Error` into a concise user-facing message.
+pub(crate) fn format_arboard_error(err: &arboard::Error, initializing: bool) -> anyhow::Error {
+    if initializing {
+        return anyhow::anyhow!("no clipboard backend or display available");
+    }
+    let msg = match err {
+        arboard::Error::ClipboardNotSupported => "no clipboard backend available",
+        arboard::Error::ClipboardOccupied => "clipboard is occupied by another application",
+        arboard::Error::ConversionFailure => "clipboard contents could not be decoded",
+        _ => "no clipboard backend or display available",
+    };
+    anyhow::anyhow!(msg)
+}
+
 /// Read text when present; an incompatible or empty clipboard is not an error.
 pub fn read_text() -> anyhow::Result<Option<String>> {
-    let mut clipboard = arboard::Clipboard::new()?;
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| format_arboard_error(&e, true))?;
     match clipboard.get_text() {
         Ok(text) => Ok(Some(text)),
         Err(arboard::Error::ContentNotAvailable) => Ok(None),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(format_arboard_error(&err, false)),
     }
 }
 
@@ -2853,5 +2867,21 @@ mod tests {
         .unwrap_err();
         assert_eq!(err_calls, 1);
         assert!(err2.contains("permission denied"), "{err2}");
+    }
+
+    #[test]
+    fn format_arboard_error_hides_raw_arboard_text() {
+        let init_err = format_arboard_error(
+            &arboard::Error::Unknown {
+                description: "X11 server connection timed out because it was unreachable".into(),
+            },
+            true,
+        )
+        .to_string();
+        assert_eq!(init_err, "no clipboard backend or display available");
+        assert!(!init_err.contains("Unknown error while interacting with the clipboard"));
+
+        let busy_err = format_arboard_error(&arboard::Error::ClipboardOccupied, false).to_string();
+        assert_eq!(busy_err, "clipboard is occupied by another application");
     }
 }

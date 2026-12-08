@@ -302,6 +302,10 @@ impl App {
     pub(super) fn accept_completion(&mut self, c: Completion) {
         if let Some(it) = c.items.get(c.selected) {
             self.ed().replace_current_token_with(&it.insert, it.cursor_offset, it.consume_trailing.as_deref());
+            let cursor = it.cursor_offset.unwrap_or(it.insert.len()).min(it.insert.len());
+            if !it.auto_execute && it.insert.get(..cursor).is_some_and(|prefix| prefix.ends_with('/')) {
+                self.request_completion(false);
+            }
         }
     }
 }

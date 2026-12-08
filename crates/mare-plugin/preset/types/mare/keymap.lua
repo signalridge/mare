@@ -125,7 +125,7 @@ function mare.keymap.actions() end
 --- (`ctx.ui:action` does that when the plugin is disposed).
 ---@param name string
 ---@param fn fun(ev: {key?: string, context?: mare.KeyContext}): boolean?
----@param opts? {desc?: string, contexts?: mare.KeyContext[], priority?: number, owner?: string, layer?: "default"|"plugin", keys?: table<mare.KeyContext, string|{key: string, when?: string|string[], priority?: number}|(string|{key: string, when?: string|string[], priority?: number}|{[1]: string, [2]?: string|string[]})[]>}
+---@param opts? {desc?: string, contexts?: mare.KeyContext[], priority?: number, declines?: boolean, owner?: string, layer?: "default"|"plugin", keys?: table<mare.KeyContext, string|{key: string, when?: string|string[], priority?: number}|(string|{key: string, when?: string|string[], priority?: number}|{[1]: string, [2]?: string|string[]})[]>}
 ---@return {name: string, remove: fun()}
 function mare.keymap.action(name, fn, opts) end
 --- Resolve a key or key sequence along `context`'s lookup chain under optional predicate flags.

@@ -90,8 +90,15 @@ return {
 		end, {
 			desc = "review changes: mare's edits per turn, or git unstaged / staged / last commit",
 			contexts = { "editor" },
+			declines = false,
 			keys = { editor = { key = "<C-r>", priority = 10 } },
 		})
+		local history_search_handle = mare.keymap.set("editor.history", "<C-r>", "history-search")
+		ctx:effect(function()
+			return function()
+				history_search_handle:remove()
+			end
+		end, "review editor.history ctrl+r")
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("review", {

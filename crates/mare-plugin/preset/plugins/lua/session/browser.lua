@@ -558,7 +558,7 @@ return function(deps)
 
 	--- /resume search <text>: streamed, cancellable (Esc) content search across sessions
 	local function search_sessions(query)
-		local list = index_list(true)
+		local list = index_list(true, true)
 		local hits, cancelled = {}, false
 		local off = ctx:on("key/interrupt", function()
 			cancelled = true

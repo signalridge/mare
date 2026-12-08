@@ -27,7 +27,7 @@ mare -c                    # continue the last session in this directory
 | `Alt+D` | 次の単語を削除します。 |
 | `Ctrl+U` / `Ctrl+K` | 行頭 / 行末まで切り取ります。 |
 | `Ctrl+Y`、`Alt+Y` | 最後に切り取ったテキストを貼り付けます。以前の切り取りを順にたどります。 |
-| `Ctrl+_` | 入力内で元に戻します。 |
+| `Ctrl+_`、`Ctrl+7` | 入力内で元に戻します。 |
 | `Ctrl+G` | 外部エディターで入力を編集します。 |
 | `Up` の後の `Ctrl+R` | プロンプト履歴を検索します。 |
 | `Tab` | `@file` や `/command` を補完します。 |

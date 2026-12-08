@@ -220,13 +220,13 @@ impl App {
 
         // Plugin extra `keys` (`mare.ui.select{keys=...}`, ctrl keys and Tab included) win before the chain.
         if let Some(ch) = extra_hit {
-            if selected_is_selectable {
-                if let Some(Modal::Select { items, filter, selected, reply, tab, multi, filter_cache, .. }) =
-                    &mut self.modal
-                {
-                    let filter_str = filter.current_line_str().to_string();
-                    let vis = filter_cache.get(items, *tab, &filter_str);
-                    send_select_reply(reply, items, &vis, (*selected, *tab), &filter_str, Some(ch), *multi);
+            if let Some(Modal::Select { items, filter, selected, reply, tab, multi, filter_cache, .. }) =
+                &mut self.modal
+            {
+                let filter_str = filter.current_line_str().to_string();
+                let vis = filter_cache.get(items, *tab, &filter_str);
+                send_select_reply(reply, items, &vis, (*selected, *tab), &filter_str, Some(ch), *multi);
+                if selected_is_selectable {
                     self.last_key_select = Some(KeyReopenSelect {
                         items: std::mem::take(items),
                         selected: *selected,
@@ -234,10 +234,8 @@ impl App {
                         filter: filter_str,
                     });
                 }
-                self.pop_modal_or_promote_delayed();
-            } else {
-                self.finish_select_key(prev_selected, prev_tab, false);
             }
+            self.pop_modal_or_promote_delayed();
             return false;
         }
 
@@ -314,7 +312,8 @@ impl App {
 
         // Fallbacks: (a) vim count prefix, (b) start search with printable char, (c) Backspace, (d) drop.
         let mut keep_count = false;
-        if let Some(Modal::Select { filter, searching, selected, count, vim, .. }) = &mut self.modal {
+        let mut approval_discarded = false;
+        if let Some(Modal::Select { filter, searching, selected, count, vim, approval, .. }) = &mut self.modal {
             if *vim
                 && !*searching
                 && !key.modifiers.intersects(
@@ -337,7 +336,18 @@ impl App {
                 if filter.is_empty() {
                     *searching = false;
                 }
+            } else if *approval && mare_tui::keys::printable_char(&key).is_some() {
+                approval_discarded = true;
             }
+        }
+        if approval_discarded {
+            self.approval_unhandled_input = true;
+            self.push_notice_for_id(
+                "Approval active — press y/n or ↑/↓ then Enter to decide",
+                "info",
+                Duration::from_secs(3),
+                "approval-focus",
+            );
         }
         self.finish_select_key(prev_selected, prev_tab, keep_count);
         false
@@ -475,6 +485,7 @@ impl App {
             }
             return Some(false);
         }
+        let approval_guard = self.approval_unhandled_input;
         let Some(Modal::Select {
             kind,
             items,
@@ -499,6 +510,7 @@ impl App {
         else {
             return Some(false);
         };
+        let is_approval = *approval;
         let body_max = *body_scroll_max;
         let preview_max = *preview_scroll_max;
         if kind == "confirm" {
@@ -514,11 +526,14 @@ impl App {
             *sel = skip_unselectable(items, &visible, to, down);
         };
         let mut close = false;
+        let mut clear_approval_guard = false;
+        let mut warn_approval_guard = false;
         if *multi && matches!(op, "up" | "down" | "page_up" | "page_down" | "top" | "bottom") {
             *searching = false;
         }
         match op {
             "up" | "down" => {
+                clear_approval_guard = is_approval;
                 if !sel_pos.is_empty() {
                     let m = sel_pos.len();
                     let down = op == "down";
@@ -535,12 +550,26 @@ impl App {
                     };
                 }
             }
-            "page_up" => mv(selected, selected.saturating_sub(10), false),
-            "page_down" => mv(selected, (*selected + 10).min(n.saturating_sub(1)), true),
-            "top" => mv(selected, 0, true),
-            "bottom" => mv(selected, n.saturating_sub(1), false),
+            "page_up" => {
+                clear_approval_guard = is_approval;
+                mv(selected, selected.saturating_sub(10), false);
+            }
+            "page_down" => {
+                clear_approval_guard = is_approval;
+                mv(selected, (*selected + 10).min(n.saturating_sub(1)), true);
+            }
+            "top" => {
+                clear_approval_guard = is_approval;
+                mv(selected, 0, true);
+            }
+            "bottom" => {
+                clear_approval_guard = is_approval;
+                mv(selected, n.saturating_sub(1), false);
+            }
             "accept" => {
-                if *multi || visible.get(*selected).is_some_and(|&i| items[i].is_selectable()) {
+                if is_approval && approval_guard {
+                    warn_approval_guard = true;
+                } else if *multi || visible.get(*selected).is_some_and(|&i| items[i].is_selectable()) {
                     send_select_reply(
                         reply,
                         items,
@@ -605,6 +634,17 @@ impl App {
             self.pending_prefix = None;
             self.pop_modal_or_promote_delayed();
         } else {
+            if clear_approval_guard {
+                self.approval_unhandled_input = false;
+            }
+            if warn_approval_guard {
+                self.push_notice_for_id(
+                    "Approval active — press y/n or ↑/↓ then Enter to decide",
+                    "info",
+                    Duration::from_secs(3),
+                    "approval-focus",
+                );
+            }
             // The key handler clears a consumed count after the action returns.
             self.finish_select_key(prev_selected, prev_tab, true);
         }
@@ -743,22 +783,38 @@ fn send_select_reply(
     let (selected, tab) = position;
     if let Some(r) = reply.take() {
         let index = visible.get(selected).copied().filter(|&i| items[i].is_selectable());
-        let pick = index.or(multi.then_some(0)).map(|index| SelectReply {
-            index,
-            selected_indices: if multi {
-                items
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, item)| (item.checked && item.is_selectable()).then_some(i))
-                    .collect()
-            } else {
-                Vec::new()
-            },
-            tab,
-            key,
-            filter: filter.to_string(),
-            item_id: items.get(index).and_then(|it| it.item_id.clone()),
-        });
+        let selected_indices = if multi {
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| (item.checked && item.is_selectable()).then_some(i))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let pick = if let Some(index) = index {
+            Some(SelectReply {
+                index,
+                selected_indices,
+                tab,
+                key,
+                filter: filter.to_string(),
+                item_id: items.get(index).and_then(|it| it.item_id.clone()),
+                no_item: false,
+            })
+        } else if multi || key.is_some() {
+            Some(SelectReply {
+                index: 0,
+                selected_indices,
+                tab,
+                key,
+                filter: filter.to_string(),
+                item_id: None,
+                no_item: !multi,
+            })
+        } else {
+            None
+        };
         let _ = r.send(pick.ok_or(Dismissed::Cancelled));
     }
 }

@@ -3799,3 +3799,171 @@ async fn at_completion_and_refs_of_roundtrip_whitespace_and_trailing_backslash()
     })
     .await
 }
+
+#[tokio::test]
+async fn issue_815_legacy_ctrl_7_0x1f_undoes_input() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.vt.type_str("abc");
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.key(KeyCode::Right, Modifiers::NONE);
+        t.vt.type_str("def");
+        assert_eq!(t.vt.editor_text(), "abcdef");
+
+        // Legacy Unix 0x1f decodes via termina as Ctrl+7 (`KeyCode::Char('7')` + CONTROL).
+        t.key(KeyCode::Char('7'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "abc", "Ctrl+7 (0x1f) must undo the last input edit");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn issue_816_paste_guard_does_not_swallow_enter_when_disabled() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "PASTE_816_OK" }]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        // Unix non-WT terminals disable PasteGuard: immediate Enter submits right after paste.
+        t.vt.set_paste_guard(false);
+        t.ended = t.vt.turns_ended();
+        t.vt.paste("hello world");
+        assert_eq!(t.vt.editor_text(), "hello world");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("submitted immediately after paste", |s| s.contains("PASTE_816_OK")).await;
+        t.idle().await;
+
+        // When PasteGuard is enabled (Windows Terminal / conhost), Enter within 150ms is swallowed.
+        t.vt.set_paste_guard(true);
+        t.vt.paste("held text");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "held text", "enabled PasteGuard must swallow stray Enter");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn issue_841_second_alt_s_toggles_select_off_and_ctrl_c_exits_select_cleanly() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.key(KeyCode::Char('s'), Modifiers::ALT);
+        t.until("select mode active", |s| s.contains("drag select text")).await;
+
+        t.key(KeyCode::Char('s'), Modifiers::ALT);
+        t.until("second Alt+S exits select mode", |s| !s.contains("drag select text")).await;
+
+        // Enter select mode again, then press Ctrl+C with no selection and non-empty draft.
+        t.vt.type_str("keep draft");
+        t.key(KeyCode::Char('s'), Modifiers::ALT);
+        t.until("select mode active again", |s| s.contains("drag select text")).await;
+        t.ctrl('c');
+        t.until("Ctrl+C exits select mode", |s| !s.contains("drag select text")).await;
+        assert_eq!(t.vt.editor_text(), "keep draft", "Ctrl+C in select mode must not clear draft");
+        assert!(!t.screen().contains("Press Ctrl+C again to exit"), "must not arm quit:\n{}", t.screen());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn issue_843_tab_accepting_directory_completion_requeries_children() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 80, 24, |env| {
+            let src = env.cwd.join("src");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("main.rs"), "fn main() {}\n").unwrap();
+            std::fs::write(src.join("lib.rs"), "pub fn f() {}\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.vt.type_str("@s");
+        t.until("directory candidate shown", |s| s.contains("@src/")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("directory children shown immediately after Tab", |s| {
+            s.contains("@src/main.rs") && s.contains("@src/lib.rs")
+        })
+        .await;
+        assert_eq!(t.vt.editor_text(), "@src/");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn issue_846_unbracketed_paste_burst_starting_with_question_mark_inserts_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        t.vt.set_paste_burst(true);
+
+        tokio::time::pause();
+        t.vt.type_str("?abc def");
+        t.step().await;
+        assert_eq!(t.vt.editor_text(), "?abc def", "fast burst starting with `?` must stay literal");
+        assert!(!t.vt.has_modal(), "Keys modal must not open on unbracketed paste starting with `?`");
+
+        // Clear and verify a single `?` still opens Keys modal once CHAR_INTERVAL elapses.
+        for _ in 0..8 {
+            t.key(KeyCode::Backspace, Modifiers::NONE);
+        }
+        assert_eq!(t.vt.editor_text(), "");
+        t.key(KeyCode::Char('?'), Modifiers::NONE);
+        assert!(!t.vt.has_modal(), "single `?` briefly waits to rule out paste burst");
+        tokio::time::advance(Duration::from_millis(20)).await;
+        t.until("lone `?` opens Keys modal after burst window", |s| s.contains("Keys")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn issue_864_bare_slash_invalid_copy_and_resume_search_current_session() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([{ "text": "alpha token one\n```rust\nfn demo() {}\n```" }]),
+            json!({ "plugins": { "permissions": { "enabled": false } } }),
+            json!({}),
+            100,
+            28,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        // 1. Bare `/` + Enter must not execute `/add-dir` or send `/` to the model.
+        t.vt.type_str("/");
+        t.until("slash completion open", |s| s.contains("/add-dir")).await;
+        let ended_before = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("bare slash notice", |s| s.contains("Type a command name after /")).await;
+        assert!(!t.screen().contains("Workspace"), "bare `/` + Enter must not open /add-dir:\n{}", t.screen());
+        assert_eq!(t.vt.turns_ended(), ended_before, "bare `/` must not reach the model");
+        t.key(KeyCode::Backspace, Modifiers::NONE);
+        t.vt.dismiss_notices();
+
+        // 2. Complete a turn and verify `/copy 0`, `/copy -1`, `/copy abc` reject invalid args.
+        t.submit("hello").await;
+        t.until("turn reply rendered", |s| s.contains("alpha token one")).await;
+        t.idle().await;
+        for bad in ["/copy 0", "/copy -1", "/copy abc"] {
+            t.vt.dismiss_notices();
+            t.submit(bad).await;
+            t.until("usage warning for invalid /copy arg", |s| s.contains("Usage: /copy [N]")).await;
+        }
+
+        // 3. `/resume search alpha` must find the active session itself.
+        t.vt.dismiss_notices();
+        t.submit("/resume search alpha").await;
+        t.until("resume search shows active session", |s| s.contains("Sessions containing \"alpha\"")).await;
+        assert!(!t.screen().contains("No matching sessions"), "{}", t.screen());
+    })
+    .await
+}
