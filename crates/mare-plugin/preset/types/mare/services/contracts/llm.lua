@@ -70,7 +70,6 @@ return {
 			invalid = { doc = "provider rejected the request as invalid" },
 			fatal = { doc = "non-retryable provider failure" },
 			retry_delay_too_long = { doc = "server requested a retry delay above the configured limit" },
-			crash_limit = { doc = "repeated request crash limit reached" },
 			persist = { doc = "session persistence failed before retry" },
 		},
 		methods = {
@@ -854,14 +853,6 @@ return {
 				result = { type = "array", items = { type = "object", additionalProperties = true } },
 				lua_result = "mare.Message[]",
 			},
-			fingerprint = {
-				doc = "Compute the crash-guard fingerprint key of a model request.",
-				lua_unchecked = true,
-				params = object({}),
-				lua = { req = "table" },
-				order = { "req" },
-				result = string,
-			},
 			invalidate_api_key = {
 				doc = "Drop the cached API key for a key-helper provider so the next call re-runs the command.",
 				lua_unchecked = true,
@@ -1243,12 +1234,6 @@ return {
 			},
 		},
 		events = {
-			["crash-limit"] = {
-				doc = "A repeated crash fingerprint reached the safety threshold and was released.",
-				mode = "emit",
-				expose = "lua",
-				data = object({ crashes = integer, fingerprint = string }, { "crashes", "fingerprint" }),
-			},
 			["fallback"] = {
 				doc = "A model request fell back to another model after an error.",
 				mode = "emit",

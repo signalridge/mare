@@ -6,7 +6,6 @@ use mare_shared::artifact::{
 };
 use mare_shared::paths::WriteMode;
 
-use crate::crashguard;
 use crate::spill;
 use crate::state_namespace;
 
@@ -190,21 +189,6 @@ pub const ARTIFACTS: &[Artifact] = &[
         corrupt: CorruptPolicy::Discard,
         mode: WriteMode::Private,
         bound: Bound::SoftCount(64),
-        content: ContentClass::Plain,
-    },
-    Artifact {
-        id: ArtifactId::CrashGuard,
-        root: Root::State,
-        pattern: "crash-guard.json",
-        sidecars: &["crash-guard.lock", "crash-guard.json.bad-*"],
-        owner: "mare-binding::crashguard",
-        format: Format::JsonDoc,
-        version: Some(crashguard::VERSION),
-        write: WriteKind::Atomic,
-        lock: LockKind::FlockTimeoutMs(5000),
-        corrupt: CorruptPolicy::Quarantine,
-        mode: WriteMode::Private,
-        bound: Bound::SoftCount(crashguard::MAX_ENTRIES as u32),
         content: ContentClass::Plain,
     },
     Artifact {

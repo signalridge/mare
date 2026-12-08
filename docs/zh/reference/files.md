@@ -73,7 +73,6 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `mcp-oauth/<server>-<hash>.json` | MCP 服务器的 OAuth 令牌。 |
 | `peers/<pid>.json`、`peers/<pid>.sock` | 运行中会话的会话注册表和对等套接字。退出时移除；过期条目会被清理。见 [RPC](../integrate/rpc.md)。 |
 | `pgroups/` | mare 启动的进程组的注册表，用于崩溃后的清理。 |
-| `crash-guard.json` | 曾使 mare 崩溃的请求，这样恢复的会话不会永远重发某个请求。`crash-guard.lock` 保护它。 |
 | `kitty/` | 在崩溃后保持终端键盘模式状态一致的标记。仅限 Unix。 |
 | `key-conflicts` | 最近一次显示的键位冲突警告，以免重复。 |
 | `luarc.generated` | mare 上次写入的 `.luarc.json`。 |

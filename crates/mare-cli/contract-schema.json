@@ -7092,42 +7092,6 @@
       "type": "object"
     }
   },
-  "spill.list_backends": {
-    "description": "Registered spill storage backends, with which one is currently selected.",
-    "params": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    },
-    "result": {
-      "additionalProperties": false,
-      "properties": {
-        "data": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "selected": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "name",
-              "selected"
-            ],
-            "type": "object"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "data"
-      ],
-      "type": "object"
-    }
-  },
   "spill.read": {
     "description": "Read a UTF-8 text page (default) or base64 byte page (`encoding = \"base64\"`) from a session-owned spill object.",
     "params": {
@@ -7186,9 +7150,6 @@
     "params": {
       "additionalProperties": false,
       "properties": {
-        "backend": {
-          "type": "string"
-        },
         "content": {
           "type": "string"
         },

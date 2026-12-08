@@ -298,34 +298,43 @@ return function(D)
 			D.history.ensure_full()
 		end
 		local eff_branch = branch or "all"
-		local cache_key = table.concat({ "list_records", kind, eff_branch, use_pre_tail and "pt" or "full" }, "|")
-		local function build_records()
-			local rows = mare.json.array({})
-			local function collect(entries)
-				for _, e in ipairs(entries) do
-					if e.type == "custom" and e.kind == kind then
-						if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
-							rows[#rows + 1] = e.data
-						end
+		local rows = mare.json.array({})
+		local row_keys = {}
+		local function collect(entries)
+			for _, e in ipairs(entries) do
+				if e.type == "custom" and e.kind == kind then
+					if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
+						rows[#rows + 1] = e.data
+						row_keys[#row_keys + 1] = (type(e.entry_id) == "string" and e.entry_id ~= "") and e.entry_id
+							or ("idx:" .. tostring(#rows))
 					end
 				end
 			end
-			if use_pre_tail then
-				collect(current and (S.pre_tail_branch_custom or {}) or S.pre_tail_custom)
-			end
-			collect(current and D.history.events_for(S.leaf) or S.list)
-			return mare.projection.project(rows, { preserve_invalid = true })
 		end
-		if D.page_view then
-			return D.page_view(
+		if use_pre_tail then
+			collect(current and (S.pre_tail_branch_custom or {}) or S.pre_tail_custom)
+		end
+		collect(current and D.history.events_for(S.leaf) or S.list)
+		local projected = mare.projection.project(rows, { preserve_invalid = true })
+		local epoch = ctx.kernel:session_epoch()
+		local scope = {
+			session_id = S.id or false,
+			epoch = epoch,
+			kind = kind,
+			branch = eff_branch,
+			leaf = current and (S.leaf or false) or false,
+		}
+		if D.anchor_page_spec then
+			return D.page(
 				"session.list_records",
 				opts,
-				{ kind = kind, branch = eff_branch },
-				cache_key,
-				build_records
+				projected,
+				D.anchor_page_spec(scope, "entry_id", function(_, i)
+					return row_keys[i]
+				end)
 			)
 		end
-		return D.page("session.list_records", opts, build_records(), { kind = kind, branch = eff_branch })
+		return D.page("session.list_records", opts, projected, scope)
 	end
 	-- persist every agent message on the current branch
 	-- persistence barrier: the agent asks before acting on a message (model

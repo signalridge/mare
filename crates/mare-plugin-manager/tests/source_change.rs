@@ -279,6 +279,15 @@ fn a_corrupt_extras_file_is_reported_at_startup() {
     assert!(mare_plugin_manager::read_extras(&serde_json::json!({})).unwrap_err().to_string().contains("newer mare"));
     assert!(mare_plugin_manager::set_extra("x", false, None, &serde_json::json!({})).is_err());
     assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"version":99,"extras":[]}"#);
+    // an unsupported older version is also refused, not rewritten
+    std::fs::write(&p, r#"{"version":1,"plugins":[]}"#).unwrap();
+    assert!(
+        mare_plugin_manager::read_extras(&serde_json::json!({}))
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported version")
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"version":1,"plugins":[]}"#);
 }
 
 fn head_of(dir: &Path) -> String {
@@ -754,28 +763,6 @@ fn doctor_reports_checkout_drift_dirty_orphans_and_missing_recommended_commands(
     assert!(issues.contains("local changes") || issues.contains("dirty"), "{issues}");
     assert!(issues.contains("orphan") && issues.contains(&orphan.display().to_string()), "{issues}");
     assert!(issues.contains("mare-command-that-cannot-exist-482913"), "{issues}");
-}
-
-#[test]
-fn plugin_metadata_renames_migrate_existing_selections() {
-    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _home = fresh_home();
-    let root = catalog_cache_dir();
-    catalog_manifest(&root, "new", "");
-    std::fs::write(root.join("plugins.toml"), "[renamed]\nold = 'new'\n").unwrap();
-    let path = mare_plugin_manager::extras_path(&serde_json::json!({}));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, r#"{"version":1,"plugins":["old"]}"#).unwrap();
-    let notices = mare_plugin_manager::migrate_extras();
-    assert!(notices.iter().any(|notice| notice.contains("old is now new")), "{notices:?}");
-    let selections = mare_plugin_manager::read_extras(&serde_json::json!({})).unwrap().plugins;
-    assert_eq!(
-        selections,
-        [mare_plugin_manager::PluginSelection {
-            source: mare_plugin_manager::DEFAULT_SOURCE.into(),
-            name: "new".into()
-        }]
-    );
 }
 
 #[test]

@@ -140,16 +140,18 @@ fn a_failed_policy_save_or_a_later_refusal_leaves_everything_as_it_was() {
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "untrusted", "the policy stays");
     assert_eq!(records(home.path()), before, "no policy record changed");
 
-    // the live policy now differs from the config: `/approval` changes the session's only
+    // Without rollback, earlier applied plugins (`alpha`, `approvals`) stay committed while the
+    // refusing plugin (`zeta`) is left unchanged and reported as unapplied.
     rpc.call_raw("commands.run", json!({ "line": "/approval ask" }), |_| json!(null));
     assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask");
     let batch = set(
         &mut rpc,
         json!({ "plugins.alpha.extra": "x", "plugins.approvals.policy": "untrusted", "plugins.zeta.mode": "no" }),
     );
-    assert!(batch["error"]["message"].as_str().unwrap_or_default().contains("zeta refuses no"), "{batch}");
-    assert_eq!(get(&mut rpc, "plugins.alpha.extra"), Value::Null, "the key alpha's write introduced is gone");
-    assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "ask", "the live policy returns, not the config's");
+    let batch_msg = batch["error"]["message"].as_str().unwrap_or_default();
+    assert!(batch_msg.contains("zeta refuses no") && batch_msg.contains("plugins.zeta.mode"), "{batch}");
+    assert_eq!(get(&mut rpc, "plugins.alpha.extra"), "x", "prior applied alpha option stays committed");
+    assert_eq!(get(&mut rpc, "plugins.approvals.policy"), "untrusted", "prior applied policy stays committed");
     finish(rpc);
 
     let saved: String = walk(&home.path().join("state"));
@@ -459,7 +461,7 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
         retry_frames.iter().filter(|f| f["params"]["type"] == "option/changed").collect();
     assert!(changed_on_retry.is_empty(), "same-value retry must not emit duplicate option/changed: {retry_frames:?}");
 
-    // 3. Mixed batch rolls back core/model/manager writes and reports exact key lists.
+    // 3. Mixed batch keeps core/model/manager/plugin writes committed without rollback.
     let mixed_err = set(
         &mut rpc,
         json!({
@@ -475,20 +477,15 @@ fn rpc_options_set_post_commit_reload_failure_is_structured_and_retry_is_not_mas
         mixed_err["error"]["data"]["data"],
         json!({
             "kind": "reload_failed",
-            "committed": ["plugins.coldplug.mode"],
-            "plugins": ["coldplug"],
-            "rolled_back": ["border", "model", "plugins.allow_insecure", "plugins.concurrency"]
+            "committed": true,
+            "plugins": ["coldplug"]
         }),
         "{mixed_err}"
     );
-    assert!(
-        mixed_err["error"]["data"]["data"].get("unconfirmed").is_none(),
-        "empty unconfirmed must be omitted: {mixed_err}"
-    );
-    assert_eq!(get(&mut rpc, "model"), "faux/echo");
-    assert_eq!(get(&mut rpc, "border"), "rounded");
-    assert_eq!(get(&mut rpc, "plugins.allow_insecure"), false);
-    assert_eq!(get(&mut rpc, "plugins.concurrency"), 8);
+    assert_eq!(get(&mut rpc, "model"), "faux/echo2");
+    assert_eq!(get(&mut rpc, "border"), "thick");
+    assert_eq!(get(&mut rpc, "plugins.allow_insecure"), true);
+    assert_eq!(get(&mut rpc, "plugins.concurrency"), 4);
     assert_eq!(get(&mut rpc, "plugins.coldplug.mode"), "boom");
 
     // 4. Fixing the option succeeds cleanly.

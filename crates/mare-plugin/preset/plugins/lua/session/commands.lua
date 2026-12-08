@@ -86,7 +86,8 @@ return function(D)
 			local was_busy = ctx.agent:activity().busy
 			local turn_active = D.store.turn_active()
 			local side_pending = D.store.requests_pending(S.id)
-			if turn_active or side_pending then
+			local write_active = D.store.has_active_writes and D.store.has_active_writes()
+			if turn_active or side_pending or write_active then
 				local old_id, old_end = S.id, ended
 				new_pending = true
 				local aborted, abort_err = true, nil
@@ -105,6 +106,12 @@ return function(D)
 						end, old_id)
 						if not drained then
 							return why
+						end
+						if D.store.drain_accepted_writes then
+							D.store.drain_accepted_writes()
+						end
+						if S.id ~= old_id then
+							return "Could not start a new session: the active session changed"
 						end
 						session_svc():create()
 					end)

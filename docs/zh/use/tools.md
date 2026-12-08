@@ -123,7 +123,7 @@ mare.plugin("images", {
 
 - 前台命令运行时按 `Ctrl+B` 把它转入后台。
 - 模型可在 `bash` 里传 `run_in_background = true`（需要交互时加 `tty = true` 或 `stdin = true`），再用 `job_output`（支持 `until = "<正则>"` 或 `tail = N`）、`job_write` 和 `job_kill` 管理。
-- 输入 `/jobs` 查看所有运行中和已结束的任务、查看末尾输出（`view_tail_bytes`）或停止任务。任务结束时，mare 会附带最多 `notify_inline_bytes`（2048 字节）输出通知代理。
+- 输入 `/jobs` 查看所有运行中和已结束的任务、查看末尾输出或停止任务。任务结束时，mare 会附带最多 `notify_inline_bytes`（2048 字节）输出通知代理。
 
 ```lua
 mare.plugin("jobs", {

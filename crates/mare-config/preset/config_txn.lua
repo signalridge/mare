@@ -3,14 +3,12 @@
 -- `{ ops = { { path, kind = "set", patch, dotted } | { path, kind = "clear" } }, at }`.
 --
 --   0 read each owner's live value (`option/current`)                  may yield
---   1 stage: candidate committed and effective values, changed leaves  no shared write
---   2 owner apply per changed leaf (`option/apply`, checked)            may yield; shared state old
---   3 publish: committed value, sources, runtime base, kernel copy,    no yield
---     running `cfg[k]` = effective value
---   4 settle: an owner whose live value drifted during 2 gets the leaves again
---   5 announce the changed leaves (the notifier emits `option/changed`, then answers)
--- A refusal in 2 (or a stale config at 3) publishes nothing: owners that were offered a leaf are
--- brought back to what they had; a leaf that cannot be is listed as unconfirmed.
+--   1 stage & validate: candidate committed/effective values & schema   no shared write
+--   2 owner apply per changed leaf (`option/apply`, checked)            may yield; no rollback
+--   3 publish every completely applied op (`C.plugins`, kernel, cfg)    no yield
+--   4 announce the changed leaves (`option/changed`) and reload non-live plugins
+-- On an apply failure, already-applied ops stay applied and are published/announced; the
+-- failing op and any remaining unapplied ops are left unchanged and reported to the caller.
 --
 -- Rules: snapshots are `{ present, value }`; option values never go through `x and y or z`.
 local mare, core = ...
@@ -142,7 +140,6 @@ end
 local function fail(msg, info, notices)
 	return { ok = false, msg = tostring(msg), info = info, notices = notices }
 end
-local STALE = "configuration changed while this write was being applied; retry"
 
 --- One transaction (called by the config writer, in its transaction scope).
 function state.config_run(job)
@@ -230,55 +227,34 @@ function state.config_run(job)
 			return fail(table.concat(problems, "; "))
 		end
 	end
-	-- 2: owners apply, each leaf marked attempted before it is offered
-	local attempted, failure = {}, nil
-	for _, o in ipairs(ops) do
+	-- 2: owners apply; stop on first failure without rolling back previously applied ops
+	local applied_ops, not_applied, seen_not_applied, failure = {}, {}, {}, nil
+	local function add_not_applied(path)
+		if path and not seen_not_applied[path] then
+			seen_not_applied[path] = true
+			not_applied[#not_applied + 1] = path
+		end
+	end
+	for idx, o in ipairs(ops) do
 		for _, leaf in ipairs(o.changes) do
-			attempted[#attempted + 1] = { o = o, leaf = leaf }
 			local ok, err = pcall(s.option_apply, leaf.path, copy(leaf.new.value))
 			if not ok then
 				failure = err
+				add_not_applied(leaf.path)
+				for j = idx + 1, #ops do
+					add_not_applied(ops[j].path)
+				end
 				break
 			end
 		end
 		if failure then
 			break
 		end
+		applied_ops[#applied_ops + 1] = o
 	end
-	-- 3: stale check, then publish without yielding
-	if not failure then
-		if I().C ~= C then
-			failure = STALE
-		else
-			for _, o in ipairs(ops) do
-				if not equal(((C.plugins or {})[o.p] or {})[o.k], o.old_c.value) then
-					failure = STALE
-					break
-				end
-			end
-		end
-	end
-	if failure then
-		-- abort: bring back every owner that was offered a leaf, in reverse; an owner that
-		-- reports its live value and still has it is left alone
-		local unconfirmed, checked, unchanged = {}, {}, {}
-		for n = #attempted, 1, -1 do
-			local a = attempted[n]
-			local o = a.o
-			if o.live_pre ~= nil and not checked[o] then
-				checked[o] = true
-				unchanged[o] = equal(s.option_current(o.path), o.live_pre)
-			end
-			if not unchanged[o] then
-				if not pcall(s.option_apply, a.leaf.path, copy(a.leaf.old.value), true) then
-					table.insert(unconfirmed, 1, a.leaf.path)
-				end
-			end
-		end
-		return fail(failure, { unconfirmed = unconfirmed })
-	end
+	-- 3: publish every op whose apply succeeded
 	C.plugins = C.plugins or {}
-	for _, o in ipairs(ops) do
+	for _, o in ipairs(applied_ops) do
 		C.plugins[o.p] = C.plugins[o.p] or {}
 		local own = C.plugins[o.p]
 		local old_sources = I().sources_at(o.path)
@@ -314,20 +290,9 @@ function state.config_run(job)
 			running[o.k] = copy(o.new_eff.value)
 		end
 	end
-	-- 4: settle owners whose live value drifted while they applied (e.g. a session reset them)
-	local unconfirmed = {}
-	for _, o in ipairs(ops) do
-		if o.live_pre ~= nil and #o.changes > 0 and not equal(s.option_current(o.path), o.new_eff.value) then
-			for _, leaf in ipairs(o.changes) do
-				if not pcall(s.option_apply, leaf.path, copy(leaf.new.value)) then
-					unconfirmed[#unconfirmed + 1] = leaf.path
-				end
-			end
-		end
-	end
-	-- 5: announce the changed leaves; reload a plugin with a changed option that is not applied live
+	-- 4: announce the changed leaves; reload a plugin with a changed option that is not applied live
 	local notices, reload, reconcile, touched, seen_reload, seen_reconcile, seen_touched = {}, {}, {}, {}, {}, {}, {}
-	for _, o in ipairs(ops) do
+	for _, o in ipairs(applied_ops) do
 		if not seen_touched[o.p] then
 			seen_touched[o.p] = true
 			touched[#touched + 1] = o.p
@@ -350,11 +315,15 @@ function state.config_run(job)
 			end
 		end
 	end
-	if #unconfirmed > 0 then
+	if failure then
+		local msg = tostring(failure):gsub("\nstack traceback:.*", "")
+		if #not_applied > 0 then
+			msg = msg .. "; did not apply: " .. table.concat(not_applied, ", ")
+		end
 		return {
 			ok = false,
-			msg = "committed, but the owner did not confirm " .. table.concat(unconfirmed, ", "),
-			info = { committed = true, unconfirmed = unconfirmed },
+			msg = msg,
+			info = { committed = #applied_ops > 0 or nil, not_applied = not_applied },
 			notices = notices,
 			reload = reload,
 			reconcile = reconcile,
@@ -370,12 +339,9 @@ local function raise(msg, info)
 	if type(info) == "table" and info.kind == "reload_failed" then
 		local data = {
 			kind = "reload_failed",
-			committed = true,
+			committed = info.committed ~= nil and info.committed or true,
 			plugins = info.plugins or {},
 		}
-		if type(info.unconfirmed) == "table" and #info.unconfirmed > 0 then
-			data.unconfirmed = info.unconfirmed
-		end
 		local err = {
 			code = "options.reload_failed",
 			message = text,
@@ -387,11 +353,6 @@ local function raise(msg, info)
 			end,
 		})
 		error(err, 0)
-	end
-	if type(info) == "table" and type(info.unconfirmed) == "table" and #info.unconfirmed > 0 then
-		if not info.committed then
-			text = text .. "; owner state unconfirmed: " .. table.concat(info.unconfirmed, ", ")
-		end
 	end
 	error(text, 0)
 end

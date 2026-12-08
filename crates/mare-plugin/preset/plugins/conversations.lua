@@ -575,7 +575,13 @@ return {
 		local function enqueue_side_turn(text, opts)
 			opts = type(opts) == "table" and opts or {}
 			local side = current
-			if not side or side.owner ~= session_id() or side.cancel:is_cancelled() then
+			local sess = follow_session()
+			if
+				not side
+				or side.owner ~= session_id()
+				or side.cancel:is_cancelled()
+				or (sess and sess.switching and sess:switching())
+			then
 				lib.fail("agent.rejected", "no side conversation is open")
 			end
 			if side.busy and opts.when_busy == "reject" then
@@ -941,6 +947,10 @@ return {
 			end
 			if trimmed ~= "" then
 				ctx:spawn(function()
+					local sess = follow_session()
+					if sess and sess.switching and sess:switching() then
+						return
+					end
 					local ok, started_or_err = pcall(enqueue_side_turn, trimmed)
 					if not ok then
 						notify_ui(

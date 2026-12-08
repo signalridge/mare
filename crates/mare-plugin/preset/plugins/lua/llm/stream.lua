@@ -1,9 +1,8 @@
--- llm.stream: streaming with retries, the crash guard, model fallback, remote compaction;
+-- llm.stream: streaming with retries, model fallback, remote compaction;
 -- part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply.
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local providers, lib, llm = D.providers, D.lib, D.llm
-	local notify_reset = require("mare_lib.crash_guard_reset")
 	local IDLE_MULT = D.IDLE_MULT
 	local params = D.params
 	local classify = D.errors.classify
@@ -96,49 +95,6 @@ return function(D)
 
 	local function err_text(err)
 		return D.errors.summarize_error(err)
-	end
-
-	-- crash-guard marks this process holds (fingerprint -> requests in flight). A clean close
-	-- (dispose: exit, /reload) ends them with `release`: the turn was cut off, mare didn't
-	-- crash, so the next `begin` of the same request must not count one (
-	-- the count of earlier real crashes is kept)
-	local inflight = {}
-	ctx:effect(function()
-		return function()
-			local fps = inflight
-			inflight = {}
-			for fp in pairs(fps) do
-				local ok, res = pcall(mare.crash.release, fp)
-				if not ok then
-					mare.log("warn", "crash guard: " .. tostring(res))
-				else
-					notify_reset(res)
-				end
-			end
-		end
-	end, "llm crash marks")
-
-	--- fingerprint(req) -> the crash-guard key of a request: the stable
-	--- request id when the caller has one (the agent generates it on the first submission and
-	--- reuses it across network and crash retries, so the count accumulates across a resume);
-	--- otherwise (one-off requests, e.g. summaries) session, model and the tail of the history.
-	function llm.fingerprint(_, _, req)
-		if type(req.request_id) == "string" and req.request_id ~= "" then
-			return "req:" .. req.request_id
-		end
-		local msgs = req.messages or {}
-		local tail = {}
-		for i = math.max(1, #msgs - 3), #msgs do
-			tail[#tail + 1] = msgs[i]
-		end
-		local ok, enc = pcall(mare.json.encode, tail)
-		local model = req.model or {}
-		return mare.crypto.sha256(table.concat({
-			tostring(req.session_id or ""),
-			tostring(model.ref or model.id or ""),
-			tostring(#msgs),
-			ok and enc or "",
-		}, "\0"))
 	end
 
 	--- Stream a completion with retries (only before any content arrived).
@@ -334,7 +290,6 @@ return function(D)
 			fatal = true,
 			retry_delay_too_long = true,
 			aborted = true,
-			crash_limit = true,
 			persist = true,
 		}
 		local function safe_error_kind(v)
@@ -442,62 +397,7 @@ return function(D)
 				})
 			end
 		end
-		-- crash guard: durably mark this request in flight; a mark a
-		-- dead process left behind is one crash. Refuse to resend after crash_limit crashes.
-		local fp = llm.fingerprint(nil, nil, req)
-		local inflight_added = false
-		local guarded = false
-		local crash_settled = false
-		local function ended()
-			if not inflight_added then
-				return
-			end
-			inflight_added = false
-			local n = (inflight[fp] or 1) - 1
-			inflight[fp] = n > 0 and n or nil
-		end
-		-- Install `<close>` before `begin` yields so a coroutine abort mid-`begin` also cleans up
-		-- `inflight[fp]` (while Rust's `BeginCancelGuard` releases the on-disk mark).
-		local _crash_guard <close> = lib.guard(function()
-			if guarded and not crash_settled then
-				crash_settled = true
-				local okr, rres = pcall(mare.crash.release, fp)
-				if not okr then
-					mare.log("warn", "crash guard: " .. tostring(rres))
-				else
-					notify_reset(rres)
-				end
-			end
-			ended()
-		end)
-		-- Register before `begin` yields so a clean shutdown arriving mid-`begin` still releases `fp`.
-		inflight[fp] = (inflight[fp] or 0) + 1
-		inflight_added = true
-		-- a state directory that can't be written degrades the guard, not every request
-		local ok_begin, crashes, reset_path = pcall(mare.crash.begin, fp)
-		guarded = ok_begin
-		if not guarded then
-			ended()
-			mare.log("warn", "crash guard unavailable, request sent unguarded: " .. tostring(crashes))
-			crashes = 0
-		else
-			notify_reset(reset_path)
-		end
-		if crashes >= (cfg.crash_limit or 3) then
-			local res = failed({
-				message = (
-					"this request crashed mare %d times in a row; it is not sent again automatically — "
-					.. "change the last message, /model or /compact, then retry"
-				):format(crashes),
-				kind = "crash_limit",
-			}, "crash_limit")
-			ctx.bus:emit("llm/crash-limit", { crashes = crashes, fingerprint = fp })
-			-- not sent: `_crash_guard` releases the mark (evictable, no extra crash next time) while keeping the count
-			return res
-		end
-		-- network retries and crash retries share one attempt count (
-		-- durable): a resumed request starts from the attempts it already used
-		local attempt, overloaded = math.max(0, math.floor(tonumber(req.attempt) or 0)), 0
+		local attempt, overloaded = 0, 0
 		local auth_refreshed = false
 		local reply_capped = false
 		local function before_retry(next_attempt_num, delay_ms, err_res, kind, reset, max_attempts)
@@ -934,19 +834,6 @@ return function(D)
 			end
 		end
 		local ok, res = pcall(attempts)
-		if guarded and not crash_settled then
-			crash_settled = true
-			_crash_guard:disarm()
-			-- the mark stays ours until `finish` is on disk: a close while it is still being
-			-- written releases it (dispose above)
-			local okf, fres = pcall(mare.crash.finish, fp)
-			if not okf then
-				mare.log("warn", "crash guard: " .. tostring(fres))
-			else
-				notify_reset(fres)
-			end
-			ended()
-		end
 		if not ok then
 			error(res, 0)
 		end

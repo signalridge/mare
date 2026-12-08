@@ -73,7 +73,7 @@ pub use effective::health::{diagnostics, installed, needs_install, problems, una
 pub use effective::specs::{DependencyIssues, dependency_issues, disabled_specs, specs};
 pub use extras::catalog::{CatalogEntry, catalog, catalog_for, fetch_catalog, fetch_catalog_for};
 pub use extras::enabled::{Extra, extras, extras_for, install_plugins, plugin_source, set_extra, uninstall_plugins};
-pub use extras::state::{ExtrasFile, PluginSelection, extras_path, migrate_extras, migrate_extras_for, read_extras};
+pub use extras::state::{ExtrasFile, PluginSelection, extras_path, read_extras};
 pub use lock::{LockEntry, LockFile, PROJECT_SCOPE_KEY, lock_path, read_lock, set_project_scope};
 pub use ops::clean::{clean_only, remove_unused};
 pub use ops::report::{

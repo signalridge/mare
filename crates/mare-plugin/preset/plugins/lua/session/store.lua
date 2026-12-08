@@ -1213,6 +1213,10 @@ return function(D)
 		drain_side = sw.drain_side,
 		drain_subagents = sw.drain_subagents,
 		require_idle = sw.require_idle,
+		has_active_writes = function()
+			return active_writes > 0
+		end,
+		drain_accepted_writes = drain_accepted_writes,
 		is_retired = is_retired,
 		turn_active = sw.turn_active,
 		switching = sw.switching,

@@ -104,9 +104,8 @@ function M.create_renderer(ctx, cfg, P, L, label_cache_box)
 			end
 			return out
 		end
-		local room = (ui.width and ui.width() or 80)
-			- (cfg.layout_margin or 2)
-			- (P.external_width and P.external_width() or 0)
+		local LAYOUT_MARGIN = 2
+		local room = (ui.width and ui.width() or 80) - LAYOUT_MARGIN - (P.external_width and P.external_width() or 0)
 		return M.fit(side(L.left), side(L.right), L, room)
 	end
 	-- Each side fits both (the drop order spans the two sides). When the caller brackets a

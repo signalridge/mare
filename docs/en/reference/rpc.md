@@ -1785,16 +1785,6 @@ Result: `EmptyResult`
 
 Result: `object`
 
-#### `spill.list_backends`
-
-No parameters.
-
-Result:
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `data` | `{ name: string, selected: boolean }[]` | yes |  |
-
 #### `spill.read`
 
 | Field | Type | Required | Description |
@@ -1819,7 +1809,6 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `backend` | `string` |  |  |
 | `content` | `string` |  |  |
 | `data_base64` | `string` |  |  |
 | `session_id` | `string` | yes |  |
@@ -3585,4 +3574,4 @@ An error's `data.code` says what failed and `data.data` carries its additional d
 | `baseline.stale` | `-32000` | the baseline handle is unknown, expired, superseded, completed, or from another session epoch |
 | `baseline.unknown_part` | `-32000` | the requested baseline part is not valid for this baseline |
 | `baseline.item_too_large` | `-32000` | a single baseline item exceeds the page byte budget |
-| `options.reload_failed` | `-32000` | the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true \| string[], plugins: string[], rolled_back?: string[], unconfirmed?: string[] } (committed is true for pure-plugin batches or the sorted committed key list for mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive option values are never included) |
+| `options.reload_failed` | `-32000` | the option batch committed configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true, plugins: string[] } (plugins lists failed-reload plugins; sensitive option values are never included) |

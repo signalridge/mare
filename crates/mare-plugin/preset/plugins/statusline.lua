@@ -40,11 +40,6 @@ return {
 			default = 24,
 			desc = "Cells of the working directory (longer paths keep their last components).",
 		},
-		cwd_min_terminal_width = {
-			type = "integer",
-			default = 100,
-			desc = "The directory segment shows from this terminal width on.",
-		},
 		changed_files = {
 			type = "boolean",
 			default = true,
@@ -70,11 +65,6 @@ return {
 		},
 		layout_opts = { type = "map", desc = "Overrides single elements of the layout." },
 		looks = { type = "map", desc = "Adds or replaces named looks." },
-		layout_margin = {
-			type = "integer",
-			default = 2,
-			desc = "Cells kept free at the right edge when fitting a layout.",
-		},
 	},
 	apply = function(ctx, cfg)
 		local hidden = {}
@@ -439,7 +429,6 @@ return {
 						MODE_TEXT = helpers.MODE_TEXT,
 						MODE_STYLE = helpers.MODE_STYLE,
 						cwd_width = cfg.cwd_width,
-						cwd_min_terminal_width = cfg.cwd_min_terminal_width,
 						gauge_width = cfg.gauge_width,
 						mode = function()
 							return ctx:get("permissions") and S.mode or "full-access", S.partial

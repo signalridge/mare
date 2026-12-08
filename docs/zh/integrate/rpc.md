@@ -128,7 +128,7 @@ proc.wait()
 | 选项 | `options.get` `{session_id, keys?, describe?}`、`options.set` `{session_id, values}`、`config.describe` `{keys?}` |
 | 扩展 | `events.list`、`events.subscribe` `{session_id?, scope?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{name, description, parameters, callbacks: ["execute"], side_effect?, scope?, session_id?, ...}`、`hooks.subscribe` `{event, session_id?, scope?, callbacks: ["handle"], ...}` |
 | 服务 | `services.list`、`services.register`、`registrations.release` `{registration_id}`；契约中每个远程方法直接以 `service.method` 调用（`theme.*`、`llm.*`、`permissions.*`、`usage.get`、`web.*`、`ui.*`，见 `mare rpc schema`） |
-| 输出恢复 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.delete` |
+| 输出恢复 | `spill.save`、`spill.read`、`spill.delete` |
 | 生命周期 | `initialize`、`shutdown` |
 | 对等 | `peer.info`、`peer.message`（见[对等套接字](#对等套接字)） |
 
@@ -172,7 +172,7 @@ proc.wait()
 
 声明 `capabilities.callbacks: true` 后，宿主可通过 `services.register {name, methods, scope?, session_id?}` 注册服务并返回 `{registration_id, name}`（通过 `registrations.release` 释放）。服务名使用小写字母、数字、`_` 和 `-`，不能与协议根名冲突。对已有契约且全部方法可跨线传递的服务，省略 `parameters`、`result`、`order`、`expose`、`access`、`scope`（或原样重复）。注册新服务时，每个方法声明 `parameters`、`result` 及可选的 `order`、`doc`、`optional`、`expose`（默认 `"both"`，或 `"lua"`）、`access`（默认 `"primary"`，或 `"peer"`、`"peer_default"`）与 `scope`（默认 `"host"`，或 `"workspace"`、`"session"`）。`services.list` 列出可见的远端契约方法，调用时直接写 `service.method`。
 
-可恢复的工具输出按会话存放，通过 `spill.list_backends {}`、`spill.save {session_id, content|data_base64, backend?}`（返回 `{spill_id, size}`；base64 解码上限 8 MiB）、`spill.read {session_id, spill_id, encoding?, offset?, limit?}`（`encoding: "text"|"base64"`，返回 `{content|data_base64, next_offset?, size?}`）和 `spill.delete {session_id, spill_id}` 操作。`spill_id` 绑定所属会话，且绝不接受或暴露宿主机文件系统路径。
+可恢复的工具输出按会话存放，通过 `spill.save {session_id, content|data_base64}`（返回 `{spill_id, size}`；base64 解码上限 8 MiB）、`spill.read {session_id, spill_id, encoding?, offset?, limit?}`（`encoding: "text"|"base64"`，返回 `{content|data_base64, next_offset?, size?}`）和 `spill.delete {session_id, spill_id}` 操作。`spill_id` 绑定所属会话，且绝不接受或暴露宿主机文件系统路径。
 
 ## 来自 mare 的回调
 

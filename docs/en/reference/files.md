@@ -73,7 +73,6 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `mcp-oauth/<server>-<hash>.json` | OAuth tokens for MCP servers. |
 | `peers/<pid>.json`, `peers/<pid>.sock` | The session registry and peer sockets of running sessions. Removed on exit; stale entries are pruned. See [RPC](../integrate/rpc.md). |
 | `pgroups/` | Registry of process groups started by mare, used to clean up after a crash. |
-| `crash-guard.json` | Requests that crashed mare, so a resumed session does not resend one forever. `crash-guard.lock` guards it. |
 | `kitty/` | Markers that keep terminal keyboard-mode state consistent after a crash. Unix only. |
 | `key-conflicts` | The last key-conflict warning shown, so it is not repeated. |
 | `luarc.generated` | The last `.luarc.json` mare wrote. |

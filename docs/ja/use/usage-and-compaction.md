@@ -21,7 +21,7 @@ mare はセッションごとのトークン数・費用・プロバイダーの
 
 ### 自動コンパクションの条件
 
-mare はモデルリクエストを送る直前に、種別ごとの優先順位でしきい値を求めます。まず `tokens` (`model_thresholds.<ref>.tokens`、なければ `threshold_tokens`)、次に `percent` (`model_thresholds.<ref>.percent`、なければ `threshold_percent`)、最後に `ratio` (`model_thresholds.<ref>.ratio`、なければ `threshold_ratio`) です。同じ種別の中ではモデル別設定が全体設定より優先されますが、より高優先度の全体設定 (例: `threshold_tokens`) はモデル別の `percent` や `ratio` より優先されます。算出結果は常にそのリクエストのプレッシャー予算で上限が掛けられます。
+mare はモデルリクエストを送る直前に、種別ごとの優先順位でしきい値を求めます。まず `tokens` (`model_thresholds.<ref>.tokens`、なければ `threshold_tokens`)、次に `ratio` (`model_thresholds.<ref>.ratio`、なければ `threshold_ratio`) です。同じ種別の中ではモデル別設定が全体設定より優先されますが、より高優先度の全体設定 (例: `threshold_tokens`) はモデル別の `ratio` より優先されます。算出結果は常にそのリクエストのプレッシャー予算で上限が掛けられます。
 
 `min(configured_threshold, context_window - max_output - headroom_tokens)`
 
@@ -56,12 +56,12 @@ mare はモデルリクエストを送る直前に、種別ごとの優先順位
 ```lua
 mare.plugin("compact", {
   auto = true,
-  threshold_percent = 75,              -- または threshold_tokens = 150000
+  threshold_ratio = 0.75,              -- または threshold_tokens = 150000
   summary_model = "opencode-go/glm-5.3-flash",
   keep_recent_tokens = 20000,
   stages = { "prune", "offload", "remote", "local" },
   model_thresholds = {
-    ["openai/gpt-6.1-terra"] = { percent = 80, headroom_tokens = 32768 },
+    ["openai/gpt-6.1-terra"] = { ratio = 0.8, headroom_tokens = 32768 },
   },
 })
 ```

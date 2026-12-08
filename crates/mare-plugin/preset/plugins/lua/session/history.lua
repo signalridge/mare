@@ -235,6 +235,7 @@ return function(D)
 
 	local function apply_entries(entries, defer_hydration)
 		S.known_ids = S.known_ids or {}
+		S.request_aborted = S.request_aborted or {}
 		local consumed = {}
 		for _, e in ipairs(S.list) do
 			if e.input_id then
@@ -289,7 +290,20 @@ return function(D)
 					S.operations[e.data.request_id] = mare.json.decode(mare.json.encode(e.data))
 				end
 			elseif e.type == "custom" and e.kind == "agent/request" then
-				S.pending_request = e.data
+				if type(e.data) == "table" then
+					S.pending_request = {
+						request_id = e.data.request_id,
+						attempt = e.data.attempt,
+						created_at_ms = e.created_at_ms,
+						already_resumed = type(e.data.request_id) == "string"
+							and S.request_aborted[e.data.request_id] == true,
+					}
+				end
+			elseif e.type == "custom" and e.kind == "agent/request-aborted" then
+				if type(e.data) == "table" and type(e.data.request_id) == "string" then
+					S.request_aborted[e.data.request_id] = true
+				end
+				S.pending_request = nil
 			elseif e.type == "custom" and e.kind == "agent/request-end" then
 				S.pending_request = nil
 			elseif e.type == "state" then

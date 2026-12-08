@@ -16,27 +16,8 @@ type AskpassGuard = Option<crate::askpass::Guard>;
 #[cfg(not(unix))]
 type AskpassGuard = ();
 
-/// Cache sizes from the merged config:
-/// `perf = { highlight_cache, markdown_cache, wrap_cache, preview_cache }`.
 const UI_CMD_BATCH_MAX: usize = 64;
 const UI_CMD_BATCH_BUDGET: Duration = Duration::from_millis(4);
-
-fn apply_perf(config: &serde_json::Value) {
-    let perf = config.get("perf");
-    if let Some(n) = perf.and_then(|p| p.get("highlight_cache")).and_then(|v| v.as_u64()) {
-        mare_tui::highlight::set_cache_capacity(n as usize);
-    }
-    for c in [
-        &mare_tui::render::cache::MARKDOWN,
-        &mare_tui::render::cache::WRAP,
-        &mare_tui::render::cache::PREVIEW,
-        &mare_tui::render::cache::CODE_DIFF,
-    ] {
-        if let Some(n) = perf.and_then(|p| p.get(format!("{}_cache", c.name()))).and_then(|v| v.as_u64()) {
-            c.set_capacity(n as usize);
-        }
-    }
-}
 
 fn apply_host_config(app: &mut App, config: &serde_json::Value) {
     // width rules appended in init.lua (`char_widths`)
@@ -57,7 +38,6 @@ fn apply_host_config(app: &mut App, config: &serde_json::Value) {
     if let Some(b) = config.get("paste_burst").and_then(|v| v.as_bool()) {
         app.burst_enabled = b;
     }
-    apply_perf(config);
 }
 
 fn init_app(
@@ -1028,18 +1008,6 @@ pub(crate) async fn resume_hint(host: &Host) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn perf_from_the_merged_config_sets_the_cache_caps() {
-        let cache = &mare_tui::render::cache::PREVIEW;
-        apply_perf(&serde_json::json!({ "perf": { "preview_cache": 1 } }));
-        cache.get_or_insert(1, Vec::new);
-        cache.get_or_insert(2, Vec::new);
-        assert_eq!(cache.len(), 1, "preview_cache = 1 keeps one entry");
-        apply_perf(&serde_json::json!({ "perf": { "preview_cache": 0 } }));
-        assert_eq!(cache.len(), 0, "0 turns the cache off");
-        apply_perf(&serde_json::json!({ "perf": { "preview_cache": 256 } }));
-    }
 
     #[test]
     fn image_hold_select_deadline_suppresses_expired_timer_while_dirty() {

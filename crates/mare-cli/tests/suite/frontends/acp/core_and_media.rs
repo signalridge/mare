@@ -439,7 +439,7 @@ fn acp_image_prompt_returns_internal_when_get_model_fails() {
             "explain_lines", "route_of", "register_wire", "wire",
             "describe_wire", "wire_owner", "remember_param", "note_param",
             "params_log", "subagent_params", "stream", "classify", "http_error",
-            "close_response", "stream_error", "transform_messages", "fingerprint",
+            "close_response", "stream_error", "transform_messages",
             "invalidate_api_key", "complete", "supports_remote_compact",
             "compact_remote", "text_of", "auth_get", "auth_set",
             "refresh_credential", "logged_in", "credential_sources",

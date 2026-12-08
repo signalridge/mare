@@ -138,11 +138,6 @@ return {
 			default = 16 * 1024 * 1024,
 			desc = "Longest SSE event (its lines together); longer is a malformed_response.",
 		},
-		crash_limit = {
-			type = "integer",
-			default = 3,
-			desc = "A request that crashed mare this many times is not sent again.",
-		},
 		-- model catalogue: providers with `list_models` have their listed models cached
 		-- in <state>/models-cache/<provider>.json; read at registration, refreshed in the
 		-- background after ui/ready when older than this; the static table stays the fallback
@@ -350,7 +345,6 @@ return {
 		lib.lazy_group(llm, {
 			"cancel_side_requests",
 			"side_requests_pending",
-			"fingerprint",
 			"stream",
 			"supports_remote_compact",
 			"compact_remote",

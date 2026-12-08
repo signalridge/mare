@@ -307,7 +307,8 @@ return function(ctx, cfg, store, peers, svc)
 		end
 		local spec, maps = build(snap, peer_list, st)
 		local cur = { maps = maps }
-		local wide = (ui.width() or 0) >= (cfg.preview_min_width or 84)
+		local PREVIEW_MIN_WIDTH = 84
+		local wide = (ui.width() or 0) >= PREVIEW_MIN_WIDTH
 		if wide then
 			spec.on_highlight = function(i, t)
 				local a = cur.maps[t] and cur.maps[t][i]

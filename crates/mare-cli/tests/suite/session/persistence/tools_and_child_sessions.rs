@@ -162,12 +162,13 @@ async fn sub_session_is_a_normal_session_readable_while_written() {
         assert_eq!((listed, roles.as_str()), (1, "user,assistant"));
         let sid: String = eval(&h, "return S:info().session_id").await;
         assert_eq!(parent, sid);
-        let (ratio, reserved): (f64, i64) = eval(
+        let ratio: f64 = eval(
             &h,
-            r#"local d = mare.config_describe({ "plugins.ui.widget_area_ratio", "plugins.ui.widget_reserved_rows" })
-               return d["plugins.ui.widget_area_ratio"].default, d["plugins.ui.widget_reserved_rows"].default"#,
+            r#"local d = mare.config_describe({ "plugins.ui.widget_area_ratio" })
+               return d["plugins.ui.widget_area_ratio"].default"#,
         )
         .await;
+        let reserved = 4i64;
         let expected_40 = ((40.0 * ratio).floor() as i64 - reserved).max(1);
         let expected_10 = ((10.0 * ratio).floor() as i64 - reserved).max(1);
         assert_eq!(mh_40, expected_40, "widget render(width, max_height) at height=40");

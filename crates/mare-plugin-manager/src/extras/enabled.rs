@@ -162,8 +162,8 @@ pub fn extras_for(cwd: &Path, cfg: &serde_json::Value) -> Result<Vec<Extra>> {
     let hand = hand_enabled(cfg, &cat);
     let user_path = extras_path(&serde_json::json!({}));
     let path = extras_path(cfg);
-    let user = read_extras_at(&user_path, cfg)?.plugins;
-    let project = if path != user_path { read_extras_at(&path, cfg)?.plugins } else { Vec::new() };
+    let user = read_extras_at(&user_path)?.plugins;
+    let project = if path != user_path { read_extras_at(&path)?.plugins } else { Vec::new() };
     let (enabled, needed_by, _) = effective_extras(cfg, &cat, &listed);
     let conflicts_enabled = |name: &str, m: &Manifest| {
         m.conflicts.iter().any(|c| enabled.contains(c))
@@ -261,9 +261,9 @@ pub fn set_extra(name: &str, on: bool, source: Option<&str>, cfg: &serde_json::V
 fn change_extras(cfg: &serde_json::Value, changes: &[(&str, bool, Option<&str>)]) -> Result<()> {
     let path = extras_path(cfg);
     let _guard = crate::lock::lockfile_guard(&path)?;
-    let mut f = read_extras_at(&path, cfg)?;
+    let mut f = read_extras_at(&path)?;
     let user_path = extras_path(&serde_json::json!({}));
-    let user = if path != user_path { Some(read_extras_at(&user_path, cfg)?) } else { None };
+    let user = if path != user_path { Some(read_extras_at(&user_path)?) } else { None };
     let all = catalog_for(cfg)?;
     for &(name, on, source) in changes {
         let mut combined = user.clone().unwrap_or_default();
@@ -366,9 +366,9 @@ pub(crate) fn implicit_extra_specs(cfg: &serde_json::Value) -> (Vec<PackageSpec>
     let mut required: BTreeMap<bool, Vec<String>> = BTreeMap::new();
     let user_path = extras_path(&serde_json::json!({}));
     let path = extras_path(cfg);
-    let user = read_extras_at(&user_path, cfg).map(|f| f.plugins).unwrap_or_default();
+    let user = read_extras_at(&user_path).map(|f| f.plugins).unwrap_or_default();
     let project =
-        if path != user_path { read_extras_at(&path, cfg).map(|f| f.plugins).unwrap_or_default() } else { Vec::new() };
+        if path != user_path { read_extras_at(&path).map(|f| f.plugins).unwrap_or_default() } else { Vec::new() };
     // A transitive plugin can be required by both scopes, so carry every originating scope.
     let mut scopes: BTreeMap<String, BTreeSet<bool>> = BTreeMap::new();
     let mut pending = Vec::new();

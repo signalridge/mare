@@ -98,7 +98,7 @@ mare 区分警告和错误。
 - `mare doctor` 中的 `session files ... damaged`：指出的文件无法解析。请以只读方式打开它，或分叉它，而不要继续它。
 - `session torn writes`：最后一条记录写到一半（通常发生在崩溃之后）。它会被忽略，并在下次恢复时被截掉。
 - `session index ... degraded`：`/resume` 会退回到扫描会话文件。
-- 在一轮进行中崩溃或被终止后，在恢复的会话中运行 `/continue` 来继续被中断的那一轮。
+- 在一轮进行中崩溃或被终止后，10 分钟内恢复会话会在 TUI 中自动重放该被中断的请求一次；如果中断超过 10 分钟或已自动恢复过一次，mare 会提示 `request interrupted`，你可以运行 `/continue` 或发送新提示词。
 
 ## 日志、崩溃报告和状态
 

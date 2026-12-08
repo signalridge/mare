@@ -87,9 +87,9 @@ async fn provider_empty_oauth_key_is_rejected_without_affecting_valid_providers(
         assert!(
             problems.iter().any(|problem| {
                 problem["key"] == "provider:empty-oauth"
-                    && problem["message"]
-                        .as_str()
-                        .is_some_and(|message| message.contains("oauth_key") && message.contains("non-empty"))
+                    && problem["message"].as_str().is_some_and(|message| {
+                        message.contains("oauth_key") && message.contains("shorter than 1 character")
+                    })
             }),
             "missing actionable oauth_key declaration problem: {status}"
         );

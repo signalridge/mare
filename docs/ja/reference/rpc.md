@@ -1785,16 +1785,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 結果: `object`
 
-#### `spill.list_backends`
-
-パラメーターなし。
-
-結果:
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `data` | `{ name: string, selected: boolean }[]` | はい |  |
-
 #### `spill.read`
 
 | フィールド | 型 | 必須 | 説明 |
@@ -1819,7 +1809,6 @@ Release one registration this connection holds; answered once it is withdrawn.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `backend` | `string` |  |  |
 | `content` | `string` |  |  |
 | `data_base64` | `string` |  |  |
 | `session_id` | `string` | はい |  |
@@ -3585,4 +3574,4 @@ checked against its result schema.
 | `baseline.stale` | `-32000` | the baseline handle is unknown, expired, superseded, completed, or from another session epoch |
 | `baseline.unknown_part` | `-32000` | the requested baseline part is not valid for this baseline |
 | `baseline.item_too_large` | `-32000` | a single baseline item exceeds the page byte budget |
-| `options.reload_failed` | `-32000` | the option batch committed plugin configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true \| string[], plugins: string[], rolled_back?: string[], unconfirmed?: string[] } (committed is true for pure-plugin batches or the sorted committed key list for mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive option values are never included) |
+| `options.reload_failed` | `-32000` | the option batch committed configuration changes, but one or more affected plugins failed to reload afterwards; data = { kind: 'reload_failed', committed: true, plugins: string[] } (plugins lists failed-reload plugins; sensitive option values are never included) |

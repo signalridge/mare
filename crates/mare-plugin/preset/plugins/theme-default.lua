@@ -14,7 +14,6 @@ return {
 		},
 		flavors = { type = "map", desc = "Flavors by name." },
 		colors = { type = "map", desc = "Palette overrides by base (dark / light)." },
-		ratios = { type = "map", desc = "Background blend ratios." },
 		blend_background = {
 			type = "boolean",
 			default = true,

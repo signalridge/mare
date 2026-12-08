@@ -2,7 +2,7 @@
 use crate::common::*;
 
 #[tokio::test]
-async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_ones() {
+async fn public_spill_store_enforces_owner_and_reads_raw_handles() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().builtins(&["spill"]).no_session().build().await;
@@ -11,53 +11,17 @@ async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_one
             &h,
             r#"
             local spill = C.cordis:get("spill")
-            local changes = {}
-            C.cordis:on("spill/backends-changed", function(event) changes[#changes+1] = event.name .. ":" .. event.kind end)
-            local backend = mare.spill.new_local({root="registered-recovery",cleanup_period_days=0})
-            local unregister = spill:register("archive", backend)
-            assert(not pcall(spill.register, spill, "archive", backend))
-            local saved = spill:save_owned("producer", "registered text", {backend="archive"})
-            assert(saved.backend == "archive")
-            local old_custom = backend.save("producer", "unwrapped native handle")
-            assert(not pcall(spill.read_owned, spill, "producer", old_custom.spill_id))
-            assert(not pcall(spill.read_bytes, spill, "producer", old_custom.spill_id))
-            assert(not pcall(spill.delete_owned, spill, "producer", old_custom.spill_id))
-            backend.delete(old_custom.spill_id, { session_id = "producer" })
-            local listing = spill:list_backends().data
-            listing[1].name = "changed copy"
-            assert(spill:list_backends().data[1].name == "archive")
-            assert(spill:read_owned("producer", saved.spill_id).content == "registered text")
+            assert(spill.register == nil and spill.list_backends == nil)
+            local saved = spill:save_owned("producer", "stored text")
+            assert(spill:read_owned("producer", saved.spill_id).content == "stored text")
             assert(not pcall(spill.read_owned, spill, "other-session", saved.spill_id))
-            local image = spill:save_bytes("producer", string.char(0,255), {backend="archive"})
-            assert(spill:read_bytes("producer", image.spill_id).bytes == string.char(0,255))
+            local image = spill:save_bytes("producer", string.char(0, 255))
+            assert(spill:read_bytes("producer", image.spill_id).bytes == string.char(0, 255))
+            assert(not pcall(spill.delete_owned, spill, "other-session", saved.spill_id))
             spill:delete_owned("producer", saved.spill_id)
             spill:delete_owned("producer", image.spill_id)
-            unregister()
-            unregister()
             assert(not pcall(spill.read_owned, spill, "producer", saved.spill_id))
-            local replacement = mare.spill.new_local({root="different-archive",cleanup_period_days=0})
-            local invoked = false
-            local underlying_read = replacement.read
-            replacement.read = function(...) invoked=true; return underlying_read(...) end
-            local unmount = spill:register("archive", replacement)
-            local ok, mismatch = pcall(spill.read_owned, spill, "producer", saved.spill_id)
-            assert(not ok and tostring(mismatch):find("namespace changed",1,true) and not invoked)
-            unmount()
-            assert(not pcall(spill.save_owned, spill, "producer", "x", {backend="missing"}))
-            local broken = mare.spill.new_local({root="broken-recovery",cleanup_period_days=0})
-            local invalid_ref
-            local implementation = {}
-            for key, value in pairs(broken) do implementation[key] = value end
-            implementation.save = function(owner, content)
-                invalid_ref = broken.save(owner, content)
-                invalid_ref.size = -1
-                return invalid_ref
-            end
-            local withdraw = spill:register("broken", implementation)
-            assert(not pcall(spill.save_owned, spill, "producer", "unadvertised", {backend="broken"}))
-            assert(not pcall(broken.read, invalid_ref.spill_id, { session_id = "producer" }))
-            withdraw()
-            assert(table.concat(changes, "|") == "archive:registered|archive:removed|archive:registered|archive:removed|broken:registered|broken:removed")
+            assert(not pcall(spill.read_owned, spill, "producer", "spill:v1:legacy:ns:id"))
             -- a raw spill_id of the default spill store reads through spill; deleting stays with its producer
             local bare = mare.spill.save("producer", "bare text")
             assert(spill:read_owned("producer", bare.spill_id).content == "bare text")
@@ -504,19 +468,12 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
     let sid = init["session"]["session_id"].as_str().expect("session_id").to_string();
     let started = client.call("agent.prompt", json!({ "session_id": sid, "input": "create persistent session" }));
     client.call("agent.wait", json!({ "session_id": sid, "turn_id": started["turn_id"] }));
-    assert_eq!(
-        client.call("spill.list_backends", json!({})),
-        json!({ "data": [{ "name": "local", "selected": true }] })
-    );
     let original = client.call("session.fork", json!({ "session_id": sid }));
     assert!(
         original["session_id"].as_str().is_some_and(|s| !s.is_empty())
             && original["path"].as_str().is_some_and(|s| !s.is_empty()),
         "{original}"
     );
-    client
-        .call_err("spill.save", json!({ "session_id": original["session_id"], "content": "x", "backend": "missing" }));
-
     let mut data: Vec<u8> = (0u8..=255).cycle().take(256 * 511).collect();
     data.extend_from_slice(b"\x00\xff\x89PNG\r\n\x1a\n");
     let saved = client.call(
@@ -524,7 +481,6 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
         json!({
             "session_id": original["session_id"],
             "data_base64": base64::engine::general_purpose::STANDARD.encode(&data),
-            "backend": "local"
         }),
     );
     assert!(saved["size"] == data.len() as u64 && saved.get("path").is_none(), "{saved}");
@@ -776,11 +732,6 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
 
     let (_tmp, home, mut client, init) = spawn_spill_rpc(&["--peer"], None, None);
 
-    assert_eq!(
-        client.call("spill.list_backends", json!({})),
-        json!({ "data": [{ "name": "local", "selected": true }] })
-    );
-
     let missing_sid = client.call_err("spill.save", json!({ "content": "missing sid" }));
     assert_eq!(missing_sid["code"], json!(-32602), "{missing_sid}");
 
@@ -875,7 +826,6 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
         json!({
             "session_id": sid,
             "data_base64": base64::engine::general_purpose::STANDARD.encode(payload),
-            "backend": "local"
         }),
     );
     assert_eq!(bin_saved["size"], json!(payload.len()));
@@ -918,13 +868,14 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
         client.call_err("spill.save", json!({ "session_id": sid, "data_base64": encoded }));
     }
 
-    // Domain error codes: spill.unknown_backend, spill.unknown_spill, and invalid_arguments for malformed locator.
-    let unknown_save =
-        client.call_err("spill.save", json!({ "session_id": sid, "content": "x", "backend": "no-such-backend" }));
-    assert_eq!(unknown_save["data"]["code"], json!("spill.unknown_backend"), "{unknown_save}");
-    let unknown_read =
+    // Domain error codes: spill.unknown_spill, and invalid_arguments for malformed locator.
+    let missing_raw = format!("{}:00000000-0000-0000-0000-000000000000", "0".repeat(64));
+    let missing_locator = format!("spill:v1:{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(missing_raw));
+    let missing_read = client.call_err("spill.read", json!({ "session_id": sid, "spill_id": missing_locator }));
+    assert_eq!(missing_read["data"]["code"], json!("spill.unknown_spill"), "{missing_read}");
+    let legacy_locator =
         client.call_err("spill.read", json!({ "session_id": sid, "spill_id": "spill:v1:no-such-backend:eA:eQ" }));
-    assert_eq!(unknown_read["data"]["code"], json!("spill.unknown_backend"), "{unknown_read}");
+    assert_eq!(legacy_locator["data"]["code"], json!("invalid_arguments"), "{legacy_locator}");
     let bogus_handle = client.call_err("spill.read", json!({ "session_id": sid, "spill_id": "not-a-handle" }));
     assert_eq!(bogus_handle["data"]["code"], json!("invalid_arguments"), "{bogus_handle}");
 
@@ -959,7 +910,6 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());
     peer.call("initialize", json!({ "protocol_version": init["protocol_version"] }));
     for (method, params) in [
-        ("spill.list_backends", json!({})),
         ("spill.save", json!({ "session_id": sid, "content": "from peer" })),
         ("spill.read", json!({ "session_id": sid, "spill_id": bin_saved["spill_id"] })),
         ("spill.delete", json!({ "session_id": sid, "spill_id": bin_saved["spill_id"] })),

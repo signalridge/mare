@@ -128,7 +128,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 | オプション | `options.get` `{session_id, keys?, describe?}`、`options.set` `{session_id, values}`、`config.describe` `{keys?}` |
 | 拡張 | `events.list`、`events.subscribe` `{session_id?, scope?, session_epoch?, last_seq?, include?, exclude?}`、`baseline.read`、`tools.register` `{name, description, parameters, callbacks: ["execute"], side_effect?, scope?, session_id?, ...}`、`hooks.subscribe` `{event, session_id?, scope?, callbacks: ["handle"], ...}` |
 | サービス | `services.list`、`services.register`、`registrations.release` `{registration_id}`。コントラクトのリモートメソッドはすべて直接 `service.method` として提供（`theme.*`、`llm.*`、`permissions.*`、`usage.get`、`web.*`、`ui.*`。`mare rpc schema` を参照） |
-| 出力の復元 | `spill.list_backends`、`spill.save`、`spill.read`、`spill.delete` |
+| 出力の復元 | `spill.save`、`spill.read`、`spill.delete` |
 | ライフサイクル | `initialize`、`shutdown` |
 | ピア | `peer.info`、`peer.message` ([ピアソケット](#ピアソケット) を参照) |
 
@@ -172,7 +172,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 `capabilities.callbacks: true` を宣言したホストは、`services.register {name, methods, scope?, session_id?}` でサービスを登録して `{registration_id, name}` を受け取れます（`registrations.release` で解除）。サービス名は小文字英数字・`_`・`-` から成り、プロトコルのルート名とは重複できません。すでに契約があり全メソッドがワイヤー越しに提供できるサービスでは、`parameters`・`result`・`order`・`expose`・`access`・`scope` を省略する（または完全一致で繰り返す）必要があります。新しいサービスでは各メソッドに `parameters`・`result` と、任意の `order`・`doc`・`optional`・`expose`（既定 `"both"`、または `"lua"`）・`access`（既定 `"primary"`、または `"peer"`・`"peer_default"`）・`scope`（既定 `"host"`、または `"workspace"`・`"session"`）を宣言します。`services.list` は可視なリモート契約メソッドを一覧し、呼び出しは直接 `service.method` で行います。
 
-復元可能なツール出力はセッションごとに管理され、`spill.list_backends {}`、`spill.save {session_id, content|data_base64, backend?}`（`{spill_id, size}` を返却。base64 はデコード後最大 8 MiB）、`spill.read {session_id, spill_id, encoding?, offset?, limit?}`（`encoding: "text"|"base64"`、`{content|data_base64, next_offset?, size?}` を返却）、`spill.delete {session_id, spill_id}` で操作します。`spill_id` は所有セッションに紐づき、ホストのファイルシステムパスを受け取ったり露出したりすることはありません。
+復元可能なツール出力はセッションごとに管理され、`spill.save {session_id, content|data_base64}`（`{spill_id, size}` を返却。base64 はデコード後最大 8 MiB）、`spill.read {session_id, spill_id, encoding?, offset?, limit?}`（`encoding: "text"|"base64"`、`{content|data_base64, next_offset?, size?}` を返却）、`spill.delete {session_id, spill_id}` で操作します。`spill_id` は所有セッションに紐づき、ホストのファイルシステムパスを受け取ったり露出したりすることはありません。
 
 ## mare からのコールバック
 

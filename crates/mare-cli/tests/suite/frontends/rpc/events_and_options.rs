@@ -196,9 +196,6 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
         json!({"reduce_motion": true, "modle": "x"}),
         json!({"reduce_motion": true, "effort": "not-an-effort"}),
         json!({"reduce_motion": true, "plugins.approvals.policy": 42}),
-        // the schema accepts the form, the approvals plugin refuses it when applying (no categories):
-        // the apply is part of the write, so the call fails and the committed reduce_motion rolls back
-        json!({"reduce_motion": true, "plugins.approvals.policy": {"mode": "granular"}}),
     ] {
         let r = rpc
             .call_raw("options.set", json!({ "session_id": sid, "values": values }), |_| panic!("unexpected callback"));
@@ -214,6 +211,23 @@ fn rpc_options_set_validates_the_whole_batch_before_committing() {
     });
     assert!(ok.get("error").is_none(), "{ok}");
     assert_eq!(get(&mut rpc)["reduce_motion"], true);
+
+    // Schema accepts granular without categories, then approvals refuses it in option/apply.
+    // Under #957 (no rollback), earlier applied keys in the batch stay committed while the
+    // refused plugin option remains unchanged.
+    let reset = rpc.call_raw("options.set", json!({"session_id": sid, "values": {"reduce_motion": false}}), |_| {
+        panic!("unexpected callback")
+    });
+    assert!(reset.get("error").is_none(), "{reset}");
+    let apply_refused = rpc.call_raw(
+        "options.set",
+        json!({ "session_id": sid, "values": {"reduce_motion": true, "plugins.approvals.policy": {"mode": "granular"}} }),
+        |_| panic!("unexpected callback"),
+    );
+    assert!(apply_refused["error"].is_object(), "{apply_refused}");
+    let after_refusal = get(&mut rpc);
+    assert_eq!(after_refusal["plugins.approvals.policy"], before["plugins.approvals.policy"], "{after_refusal}");
+    assert_eq!(after_refusal["reduce_motion"], true, "earlier reduce_motion write stays committed: {after_refusal}");
     for null_values in [
         json!({"reduce_motion": null}),
         json!({"plugins.approvals.policy": null}),

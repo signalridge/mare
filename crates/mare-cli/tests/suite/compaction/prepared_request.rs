@@ -646,7 +646,8 @@ async fn budgets_honor_output_cap_and_reject_nonfinite_values() {
     local(async {
         let env = TestEnv::new().await;
         let h = env
-            .host().builtins(&["compact", "usage"])
+            .host()
+            .builtins(&["compact", "usage"])
             .faux(json!([]))
             .config(json!({ "plugins": { "compact": {
             "threshold_ratio": 1, "headroom_tokens": 10000, "stages": ["local"]
@@ -675,7 +676,7 @@ async fn budgets_honor_output_cap_and_reject_nonfinite_values() {
                 local b = metrics.budgets(model, value)
                 invalid = invalid and b == nil
             end
-            for _, name in ipairs({ "threshold_ratio", "threshold_percent", "threshold_tokens", "headroom_tokens", "summary_max_tokens" }) do
+            for _, name in ipairs({ "threshold_ratio", "threshold_tokens", "headroom_tokens", "summary_max_tokens" }) do
                 local old = cfg[name]
                 cfg[name] = 0/0
                 invalid = invalid and not metrics.validate_config()
@@ -686,7 +687,7 @@ async fn budgets_honor_output_cap_and_reject_nonfinite_values() {
                 invalid = invalid and not metrics.validate_config()
             end
             cfg.summary_max_tokens = nil
-            for _, name in ipairs({ "ratio", "percent", "tokens", "headroom_tokens" }) do
+            for _, name in ipairs({ "ratio", "tokens", "headroom_tokens" }) do
                 cfg.model_thresholds = { ["test/big"] = { [name] = 0/0 } }
                 invalid = invalid and not metrics.validate_config()
             end

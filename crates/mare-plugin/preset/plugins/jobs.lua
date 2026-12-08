@@ -45,12 +45,6 @@ return {
 			desc = "SIGTERM, then SIGKILL after this long.",
 		},
 		widget = { type = "boolean", default = true, desc = "Running-jobs line above the input box." },
-		view_tail_bytes = {
-			type = "integer",
-			default = 64 * 1024,
-			desc = "/jobs output view: the last this many bytes.",
-		},
-		view_refresh_ms = { type = "integer", default = 500, desc = "/jobs output view refresh while open." },
 	},
 	apply = function(ctx, cfg)
 		-- structural submodules (plugins/lua/jobs/), loaded here in dependency order

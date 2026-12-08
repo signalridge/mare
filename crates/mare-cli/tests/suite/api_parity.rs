@@ -1447,11 +1447,6 @@ fn spill_contract_is_full_and_derived() {
     let spill = all.get("spill").expect("spill contract missing");
     assert!(!spill.methods.is_empty(), "spill must have a full contract, not name-only");
 
-    let list_backends = spill.methods.get("list_backends").expect("spill.list_backends missing");
-    assert_eq!(list_backends.expose, mare_kernel::contracts::Expose::Both);
-    assert_eq!(list_backends.access, mare_kernel::contracts::Access::Peer);
-    assert_eq!(list_backends.scope, mare_kernel::contracts::Scope::Host);
-
     for (name, expected_access) in [
         ("save", mare_kernel::contracts::Access::Primary),
         ("read", mare_kernel::contracts::Access::Peer),
@@ -1463,17 +1458,14 @@ fn spill_contract_is_full_and_derived() {
         assert_eq!(method.scope, mare_kernel::contracts::Scope::Session, "{name}");
     }
 
-    for name in ["register", "save_owned", "save_bytes", "read_owned", "read_bytes", "delete_owned"] {
+    for name in ["save_owned", "save_bytes", "read_owned", "read_bytes", "delete_owned"] {
         let method = spill.methods.get(name).unwrap_or_else(|| panic!("spill.{name} missing"));
         assert_eq!(method.expose, mare_kernel::contracts::Expose::Lua, "{name}");
         assert!(!method.access_declared, "local-only {name} must not declare access");
-        if name == "register" {
-            assert!(method.registration);
-        }
     }
 
     let derived_methods = derived();
-    for name in ["spill.list_backends", "spill.save", "spill.read", "spill.delete"] {
+    for name in ["spill.save", "spill.read", "spill.delete"] {
         assert!(derived_methods.contains_key(name), "{name} must be derived from contracts");
     }
     assert!(!derived_methods.keys().any(|k| k.starts_with("output.")), "derived methods must not contain output.*");
@@ -1764,7 +1756,6 @@ fn contract_vocabulary_and_shape_invariants() {
         "set_model",
         "set_effort",
         "list_types",
-        "list_backends",
         "list_markdown_presenters",
         "transform_markdown",
         "select",

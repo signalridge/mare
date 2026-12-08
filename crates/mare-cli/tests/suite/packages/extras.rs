@@ -293,7 +293,7 @@ async fn cli_installs_updates_restores_and_uninstalls_a_short_plugin_name() {
 }
 
 #[tokio::test]
-async fn extras_are_recommended_by_project_markers_never_conflicting_and_renames_migrate() {
+async fn extras_are_recommended_by_project_markers_and_never_conflicting() {
     local(async {
         let mut env = TestEnv::new().await;
         let _catalog = catalog(&mut env);
@@ -322,17 +322,6 @@ async fn extras_are_recommended_by_project_markers_never_conflicting_and_renames
         // an explicit `enabled = false` in init.lua wins
         let off = json!({ "packages": [{ "name": "someone/rust-tools", "enabled": false }] });
         assert!(!mare_plugin_manager::specs(&off).iter().any(|s| s.name == "someone/rust-tools"));
-        // the catalog's rename table migrates plugins.json and writes it back
-        std::fs::write(env.config_dir().join("plugins.json"), r#"{"version":1,"plugins":["rusty","old"]}"#).unwrap();
-        let notices = mare_plugin_manager::migrate_extras().join("\n");
-        assert!(notices.contains("rusty is now rust") && notices.contains("old was removed"), "{notices}");
-        assert_eq!(
-            mare_plugin_manager::read_extras(&serde_json::json!({})).unwrap().plugins,
-            [mare_plugin_manager::PluginSelection {
-                source: mare_plugin_manager::DEFAULT_SOURCE.into(),
-                name: "rust".into()
-            }]
-        );
     })
     .await
 }

@@ -5,23 +5,6 @@ return {
 	tags = { "minimal" },
 	provide = { "tasks" },
 	inject = { "task", "bus" },
-	config_schema = {
-		dock_redraw_ms = {
-			type = "integer",
-			default = 100,
-			desc = "Leading/trailing redraw coalescing interval in ms for task progress updates.",
-		},
-		dock_max_items = {
-			type = "integer",
-			default = 5,
-			desc = "Maximum visible task rows in the below-editor dock before scrolling.",
-		},
-		dock_max_ratio = {
-			type = "number",
-			default = 0.25,
-			desc = "Maximum share of screen height the task dock may occupy before scrolling.",
-		},
-	},
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
 		local svc = lib.followers(ctx, { "session", "agent", "ui", "subagent" })

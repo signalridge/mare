@@ -23,7 +23,6 @@ end
 local function check_thresholds(values, label)
 	for _, spec in ipairs({
 		{ "ratio", 0, 1, false },
-		{ "percent", 0, 100, false },
 		{ "tokens", 1, nil, true },
 		{ "headroom_tokens", 0, nil, true },
 	}) do
@@ -31,7 +30,7 @@ local function check_thresholds(values, label)
 		local value = values[key]
 		if value ~= nil then
 			local valid, err = M.number(value, label .. key, spec[2], spec[3], spec[4])
-			if not valid or ((key == "ratio" or key == "percent") and value == 0) then
+			if not valid or (key == "ratio" and value == 0) then
 				return nil, err or ("compaction: invalid " .. label .. key)
 			end
 		end
@@ -48,7 +47,6 @@ function M.validate_config(cfg)
 	end
 	local ok, err = check_thresholds({
 		ratio = cfg.threshold_ratio,
-		percent = cfg.threshold_percent,
 		tokens = cfg.threshold_tokens,
 		headroom_tokens = cfg.headroom_tokens,
 	}, "compact.")
@@ -117,8 +115,6 @@ function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 	local limit
 	if per.tokens or cfg.threshold_tokens then
 		limit = per.tokens or cfg.threshold_tokens
-	elseif per.percent or cfg.threshold_percent then
-		limit = math.floor(window * (per.percent or cfg.threshold_percent) / 100)
 	else
 		limit = math.floor(math.min(window * (per.ratio or cfg.threshold_ratio), pressure))
 	end

@@ -239,32 +239,6 @@ async fn config_views_redact_sensitive_values_without_changing_config() {
 }
 
 #[tokio::test]
-async fn perf_from_init_lua_reaches_the_merged_config() {
-    local(async {
-        let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.config_dir()).unwrap();
-        std::fs::write(env.config_dir().join("init.lua"), "mare.o.perf = { markdown_cache = 7 }").unwrap();
-        let h = env.host().user_config(true).no_session().build().await;
-        // the event loop reads this merged value (not the CLI layer)
-        assert_eq!(h.kernel.config()["perf"]["markdown_cache"], 7);
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
-async fn perf_from_env_reaches_the_merged_config() {
-    local(async {
-        let mut env = TestEnv::new().await;
-        env.set_var("MARE_PERF", r#"{"wrap_cache":9}"#);
-        let h = env.host().user_config(true).no_session().build().await;
-        assert_eq!(h.kernel.config()["perf"]["wrap_cache"], 9);
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
 async fn watchdog_ms_in_init_lua_warns_but_is_not_a_typo() {
     local(async {
         let mut env = TestEnv::new().await;
@@ -418,7 +392,7 @@ async fn diagnostic_config_loader_checks_environment_values_too() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_REDUCE_MOTION", "oops");
-        env.set_var("MARE_PERF", "{bad");
+        env.set_var("MARE_KEYS", "{bad");
         let cfg = mare_plugin::config_load::load(&env.cwd, false).await.unwrap();
         assert!(cfg.value.get("reduce_motion").is_none(), "invalid MARE_REDUCE_MOTION must be pruned: {:?}", cfg.value);
         assert!(
@@ -427,7 +401,7 @@ async fn diagnostic_config_loader_checks_environment_values_too() {
             cfg.warnings
         );
         assert!(
-            cfg.warnings.iter().any(|w| w.contains("MARE_PERF") && w.contains("invalid JSON")),
+            cfg.warnings.iter().any(|w| w.contains("MARE_KEYS") && w.contains("invalid JSON")),
             "{:?}",
             cfg.warnings
         );

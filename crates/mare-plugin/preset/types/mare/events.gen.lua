@@ -476,12 +476,6 @@
 ---@field editor_empty? boolean
 ---@field [string] any
 
---- A repeated crash fingerprint reached the safety threshold and was released.
---- `llm/crash-limit` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@class (exact) mare.event.llm__crash_limit
----@field crashes integer
----@field fingerprint string
-
 --- A model request fell back to another model after an error.
 --- `llm/fallback` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class (exact) mare.event.llm__fallback
@@ -923,12 +917,6 @@
 ---@field target? table<string, any>
 ---@field transition_id string
 ---@field [string] any
-
---- Registered spill storage backends changed.
---- `spill/backends-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
----@class (exact) mare.event.spill__backends_changed
----@field kind string
----@field name string
 
 --- Unified agent status changed.
 --- `status/changed` (`mode = emit`, `delivery = lossy`, `scope = host`, `ignorable = false`, `retain = true`, `on_error = continue`)
@@ -1492,7 +1480,6 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "kernel/reloaded", listener: (fun(data: mare.event.kernel__reloaded, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "kernel/stalled", listener: (fun(data: mare.event.kernel__stalled, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "key/interrupt", listener: (fun(data: mare.event.key__interrupt, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "llm/crash-limit", listener: (fun(data: mare.event.llm__crash_limit, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "llm/fallback", listener: (fun(data: mare.event.llm__fallback, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "llm/login", listener: (fun(data: mare.event.llm__login, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "llm/logout", listener: (fun(data: mare.event.llm__logout, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
@@ -1554,7 +1541,6 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "session/transition-committed", listener: (fun(data: mare.event.session__transition_committed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/transition-completed", listener: (fun(data: mare.event.session__transition_completed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/transition-failed", listener: (fun(data: mare.event.session__transition_failed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
----@overload fun(self: mare.Ctx, name: "spill/backends-changed", listener: (fun(data: mare.event.spill__backends_changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "status/changed", listener: (fun(data: mare.event.status__changed, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "status/exit", listener: (fun(data: mare.event.status__exit, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "status/session", listener: (fun(data: mare.event.status__session, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

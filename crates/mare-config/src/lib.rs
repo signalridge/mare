@@ -77,7 +77,7 @@ pub const CONFIG_INTROSPECT: &str = include_str!("../preset/config_introspect.lu
 pub const CONFIG_TXN: &str = include_str!("../preset/config_txn.lua");
 
 /// Environment layer: `MARE_<OPTION>` for every core option (value parsed as JSON, else string:
-/// `MARE_REDUCE_MOTION=true`, `MARE_PERF='{"highlight_cache":64}'`, `MARE_BORDER=single`).
+/// `MARE_REDUCE_MOTION=true`, `MARE_KEYS='{"ctrl-s":"save"}'`, `MARE_BORDER=single`).
 /// `MARE_EFFORT` is an invocation-only model parameter override. A
 /// value that looks like JSON but doesn't parse is skipped (see [`env_warnings`]).
 pub fn env_overrides() -> Vec<(String, Value)> {

@@ -254,7 +254,8 @@ async fn user_plugin_options_service_validates_and_commits_like_rpc() {
         assert_eq!(own_after_set["a"], 7, "{own_after_set}");
         assert_eq!(own_after_set["b"], 2, "{own_after_set}");
 
-        // 5. Refusal by a plugin owner rolls back earlier core options and model in the same batch.
+        // 5. Refusal by a plugin owner keeps earlier model and core options committed without rollback
+        //    while leaving the refused plugin option unchanged.
         exec(&h, "C.cordis:emit('own/refuse', true)").await;
         let refused = opt_set(json!({
             "values": {
@@ -267,9 +268,9 @@ async fn user_plugin_options_service_validates_and_commits_like_rpc() {
         assert_eq!(refused["ok"], false, "{refused}");
         assert!(refused["err"].as_str().unwrap_or("").contains("own refuses"), "{refused}");
         let got3 = opt_get(json!({ "keys": ["model", "border", "plugins.own.num"] })).await;
-        assert_eq!(got3["model"], "faux/echo2", "model must roll back on batch refusal: {got3}");
-        assert_eq!(got3["border"], "double", "border must roll back on batch refusal: {got3}");
-        assert_eq!(got3["plugins.own.num"], 42, "plugin num must remain unchanged: {got3}");
+        assert_eq!(got3["model"], "faux/echo", "earlier model write stays committed: {got3}");
+        assert_eq!(got3["border"], "single", "earlier border write stays committed: {got3}");
+        assert_eq!(got3["plugins.own.num"], 42, "refused plugin num remains unchanged: {got3}");
 
         h.shutdown().await;
     })
@@ -342,7 +343,7 @@ async fn yielding_reload_concurrent_options_set_does_not_crash_on_missing_config
 }
 
 #[tokio::test]
-async fn options_service_uses_contract_poison_barrier_unified_save_and_effort_rollback() {
+async fn options_service_uses_contract_poison_barrier_and_unified_save() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
@@ -403,8 +404,7 @@ async fn options_service_uses_contract_poison_barrier_unified_save_and_effort_ro
         .unwrap();
         assert_eq!(null_effort["ok"], false, "validate_only must reject effort = mare.json.null: {null_effort}");
 
-        // 3. Initial unset effort (e.g. starting on faux/echo2 where raw_effort() == nil) rolls back
-        //    completely when a batch `{ model = "faux/echo", effort = "high", ["plugins.own.num"] = 77 }` fails.
+        // 3. Partial failure in mixed batch keeps earlier model/effort writes committed without rollback.
         let switch_echo2 = opt_set(json!({ "values": { "model": "faux/echo2" } })).await;
         assert_eq!(switch_echo2["ok"], true, "{switch_echo2}");
         assert!(eval::<bool>(&h, "return C.cordis:get('llm'):raw_effort() == nil").await);
@@ -414,44 +414,23 @@ async fn options_service_uses_contract_poison_barrier_unified_save_and_effort_ro
         }))
         .await;
         assert_eq!(refused_effort["ok"], false, "{refused_effort}");
-        assert!(
-            eval::<bool>(&h, "return C.cordis:get('llm'):raw_effort() == nil").await,
-            "unset effort must roll back to nil when batch fails"
-        );
-        let got_after_refusal = opt_get(json!({ "keys": ["model", "effort"] })).await;
-        assert_eq!(got_after_refusal["model"], "faux/echo2", "model must roll back: {got_after_refusal}");
-        assert!(got_after_refusal.get("effort").is_none(), "effort must remain unset: {got_after_refusal}");
-
-        // Switching to faux/echo afterwards must see its default effort ("medium"), NOT leaked "high".
-        exec(&h, "C.cordis:emit('own/refuse', false)").await;
-        let switch_echo = opt_set(json!({ "values": { "model": "faux/echo" } })).await;
-        assert_eq!(switch_echo["ok"], true, "{switch_echo}");
         assert_eq!(
             eval::<String>(&h, "return tostring(C.cordis:get('llm'):raw_effort())").await,
-            "medium",
-            "rolled-back effort must not leak onto faux/echo"
+            "high",
+            "applied effort stays committed without rollback"
         );
+        let got_after_refusal = opt_get(json!({ "keys": ["model", "effort"] })).await;
+        assert_eq!(got_after_refusal["model"], "faux/echo", "applied model stays committed: {got_after_refusal}");
+        assert_eq!(got_after_refusal["effort"], "high", "applied effort stays committed: {got_after_refusal}");
 
-        // 4. Unified save semantics with RPC: committed model write persists to state.json,
-        //    and a refused batch does NOT leave the failed model in state.json.
+        // 4. Unified save semantics with RPC: committed model write persists to state.json.
+        exec(&h, "C.cordis:emit('own/refuse', false)").await;
         let saved = opt_set(json!({ "values": { "model": "faux/echo2" } })).await;
         assert_eq!(saved["ok"], true, "{saved}");
         let state_after_ok = mare_config::read_state().unwrap().unwrap_or_default();
         assert_eq!(
             state_after_ok["model"], "faux/echo2",
             "ctx.options:set must persist model like RPC options.set: {state_after_ok}"
-        );
-
-        exec(&h, "C.cordis:emit('own/refuse', true)").await;
-        let refused_model = opt_set(json!({
-            "values": { "model": "faux/echo", "plugins.own.num": 88 }
-        }))
-        .await;
-        assert_eq!(refused_model["ok"], false, "{refused_model}");
-        let state_after_fail = mare_config::read_state().unwrap().unwrap_or_default();
-        assert_eq!(
-            state_after_fail["model"], "faux/echo2",
-            "rolled-back batch must not leave failed model in state.json: {state_after_fail}"
         );
 
         // 5. Poisoned session barrier refuses ctx.options:set while allowing read-only ctx.options:get.
@@ -1020,7 +999,7 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         assert_eq!(live_touch_err["ok"], false, "{live_touch_err}");
         assert_eq!(live_touch_err["code"], "options.reload_failed", "{live_touch_err}");
 
-        // 5. Mixed core + model + effort + manager + plugin batch rolls back earlier operations and reports exact keys.
+        // 5. Mixed core + model + effort + manager + plugin batch keeps all writes committed without rollback.
         let mixed_err = opt_set(json!({
             "values": {
                 "model": "faux/echo",
@@ -1038,15 +1017,10 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
             mixed_err["data"],
             json!({
                 "kind": "reload_failed",
-                "committed": ["plugins.coldplug.mode"],
-                "plugins": ["coldplug"],
-                "rolled_back": ["border", "effort", "model", "plugins.allow_insecure", "plugins.concurrency"]
+                "committed": true,
+                "plugins": ["coldplug"]
             }),
             "{mixed_err}"
-        );
-        assert!(
-            mixed_err["data"].get("unconfirmed").is_none(),
-            "empty unconfirmed must be omitted: {mixed_err}"
         );
         let mixed_str = mixed_err.to_string();
         assert!(!mixed_str.contains(secret), "secret must not leak in mixed batch retry: {mixed_str}");
@@ -1054,22 +1028,12 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
             "keys": ["model", "effort", "border", "plugins.allow_insecure", "plugins.concurrency", "plugins.coldplug.mode"]
         }))
         .await;
-        assert_eq!(after_mixed["model"], "faux/echo2", "{after_mixed}");
-        assert!(after_mixed.get("effort").is_none(), "unset effort must roll back: {after_mixed}");
-        assert_eq!(after_mixed["border"], "rounded", "{after_mixed}");
-        assert_eq!(after_mixed["plugins.allow_insecure"], false, "{after_mixed}");
-        assert_eq!(after_mixed["plugins.concurrency"], 8, "{after_mixed}");
+        assert_eq!(after_mixed["model"], "faux/echo", "{after_mixed}");
+        assert_eq!(after_mixed["effort"], "high", "{after_mixed}");
+        assert_eq!(after_mixed["border"], "thick", "{after_mixed}");
+        assert_eq!(after_mixed["plugins.allow_insecure"], true, "{after_mixed}");
+        assert_eq!(after_mixed["plugins.concurrency"], 4, "{after_mixed}");
         assert_eq!(after_mixed["plugins.coldplug.mode"], "boom", "{after_mixed}");
-        assert!(
-            eval::<bool>(
-                &h,
-                "return mare.config.plugins.allow_insecure == false and mare.o.plugins.allow_insecure == false and mare.o.plugins.concurrency == 8"
-            )
-            .await,
-            "explicit false manager option must not collapse to nil on rollback"
-        );
-        assert_eq!(h.kernel.config().pointer("/plugins/allow_insecure"), Some(&json!(false)));
-        assert_eq!(h.kernel.config().pointer("/plugins/concurrency"), None);
 
         // 6. Isolate short (< 4 byte), cross-plugin short sensitive, normal diagnostic recovery,
         //    and non-string non-keyword sensitive checks so none masks another.
@@ -1152,337 +1116,6 @@ async fn options_service_post_commit_reload_failure_is_structured_and_retry_is_n
         assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "ok");
         let steady = opt_set(json!({ "values": { "plugins.coldplug.mode": "ok" } })).await;
         assert_eq!(steady["ok"], true, "{steady}");
-
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
-async fn options_service_mixed_model_effort_rollback_preserves_target_model_effort() {
-    local(async {
-        let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
-        std::fs::write(
-            env.config_dir().join("plugins/altprov.lua"),
-            r#"return {
-              name = "altprov",
-              inject = { "llm" },
-              apply = function(ctx)
-                ctx.llm:register_provider({
-                  provider = "alt",
-                  models_dev = false,
-                  default_model = "one",
-                  is_configured = function() return true end,
-                  models = {
-                    { model_id = "one", name = "Alt One", context_window = 100000, max_output = 4096, reasoning = true, efforts = { "low", "medium", "high" } },
-                  },
-                  stream = function(_, sink) sink({ type = "done" }) end,
-                })
-              end,
-            }"#,
-        )
-        .unwrap();
-        std::fs::write(
-            env.config_dir().join("plugins/coldplug.lua"),
-            r#"return {
-              name = "coldplug",
-              config_schema = {
-                mode = { type = "string", default = "ok", desc = "reloads plugin" },
-              },
-              apply = function(_, cfg)
-                if cfg.mode == "boom" then error("coldplug rejected boom") end
-                mare._coldplug_mode = cfg.mode
-              end,
-            }"#,
-        )
-        .unwrap();
-        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
-        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'alt/one' }\n").unwrap();
-        let h = env.host().user_config(false).no_session().build().await;
-        expose(&h);
-
-        let opt_set = |req: Value| {
-            let h = h.clone();
-            async move {
-                let s: String = eval(
-                    &h,
-                    &format!(
-                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
-                        req.to_string()
-                    ),
-                )
-                .await;
-                serde_json::from_str::<Value>(&s).unwrap()
-            }
-        };
-        let opt_get = |req: Value| {
-            let h = h.clone();
-            async move {
-                let s: String = eval(
-                    &h,
-                    &format!(
-                        "return mare.json.encode(C.cordis:bail('opt_probe/get', mare.json.decode({:?})))",
-                        req.to_string()
-                    ),
-                )
-                .await;
-                serde_json::from_str::<Value>(&s).unwrap()
-            }
-        };
-
-        // Give BOTH models THREE DISTINCT effort layers (disk_rem != mem_rem != session),
-        // plus active transient scope and cleared scope:
-        // - `faux/echo`: disk_rem = "high", mem_rem = "low", session = "medium"
-        // - `alt/one`: disk_rem = "low", mem_rem = "high", session = "medium",
-        //   cleared_sc = cleared (over saved "low"), transient_sc = "high" (save = false), active_scope = "transient_sc"
-        assert_eq!(opt_set(json!({ "values": { "model": "faux/echo", "effort": "high" } })).await["ok"], true);
-        global(&h, "LLM", h.service_table("llm").unwrap());
-        exec(
-            &h,
-            r#"
-            LLM:remember_param("faux/echo", "effort", "low", { memory_only = true })
-            LLM:set_effort("medium", { save = false })
-            "#,
-        )
-        .await;
-        assert_eq!(opt_set(json!({ "values": { "model": "alt/one", "effort": "low" } })).await["ok"], true);
-        exec(
-            &h,
-            r#"
-            LLM:remember_param("alt/one", "effort", "high", { memory_only = true })
-            LLM:set_effort("medium", { save = false })
-            LLM:set_effort("low", { scope_name = "cleared_sc" })
-            LLM:clear_scope("cleared_sc", "alt/one", { save = false })
-            LLM:set_effort("high", { scope_name = "transient_sc", save = false })
-            LLM:set_active_scope("transient_sc")
-            "#,
-        )
-        .await;
-        assert_eq!(eval::<String>(&h, "return LLM:global_effort('alt/one')").await, "medium");
-        assert_eq!(
-            eval::<String>(
-                &h,
-                "return LLM:resolve_params(LLM:resolve('alt/one'), { only = { effort = true }, remembered_only = true }).wanted.effort"
-            )
-            .await,
-            "high"
-        );
-        assert_eq!(
-            eval::<String>(&h, "return mare.state.read().model_params['alt/one'].effort").await,
-            "low"
-        );
-        assert_eq!(eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await, "high");
-        assert_eq!(eval::<Option<String>>(&h, "return LLM:scoped_effort('cleared_sc', 'alt/one')").await, None);
-        assert_eq!(eval::<String>(&h, "return LLM:active_scope()").await, "transient_sc");
-        assert_eq!(eval::<String>(&h, "return LLM:global_effort('faux/echo')").await, "medium");
-        assert_eq!(
-            eval::<String>(
-                &h,
-                "return LLM:resolve_params(LLM:resolve('faux/echo'), { only = { effort = true }, remembered_only = true }).wanted.effort"
-            )
-            .await,
-            "low"
-        );
-        assert_eq!(
-            eval::<String>(&h, "return mare.state.read().model_params['faux/echo'].effort").await,
-            "high"
-        );
-
-        let mixed = opt_set(json!({
-            "values": {
-                "model": "faux/echo",
-                "effort": "low",
-                "plugins.coldplug.mode": "boom",
-            }
-        }))
-        .await;
-        assert_eq!(mixed["ok"], false, "{mixed}");
-        assert_eq!(mixed["code"], "options.reload_failed", "{mixed}");
-        assert_eq!(
-            mixed["data"],
-            json!({
-                "kind": "reload_failed",
-                "committed": ["plugins.coldplug.mode"],
-                "plugins": ["coldplug"],
-                "rolled_back": ["effort", "model"]
-            }),
-            "{mixed}"
-        );
-        assert_eq!(opt_get(json!({ "keys": ["model"] })).await["model"], "alt/one");
-        assert_eq!(eval::<String>(&h, "return LLM:active_scope()").await, "transient_sc");
-        assert_eq!(
-            eval::<String>(&h, "return LLM:global_effort('alt/one')").await,
-            "medium",
-            "prior model session effort must remain 'medium'"
-        );
-        assert_eq!(
-            eval::<String>(
-                &h,
-                "return LLM:resolve_params(LLM:resolve('alt/one'), { only = { effort = true }, remembered_only = true }).wanted.effort"
-            )
-            .await,
-            "high",
-            "prior model in-memory remembered effort must remain 'high'"
-        );
-        assert_eq!(
-            eval::<String>(&h, "return mare.state.read().model_params['alt/one'].effort").await,
-            "low",
-            "prior model disk state.json effort must remain 'low'"
-        );
-        assert_eq!(
-            eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await,
-            "high",
-            "transient scoped effort must not be wiped during rollback"
-        );
-        assert_eq!(
-            eval::<Option<String>>(&h, "return LLM:scoped_effort('cleared_sc', 'alt/one')").await,
-            None,
-            "transiently cleared scope must stay cleared during rollback"
-        );
-        exec(&h, "LLM:reset_session_effort({ model = 'alt/one', keep_scopes = true })").await;
-        assert_eq!(
-            eval::<String>(&h, "return LLM:global_effort('alt/one')").await,
-            "high",
-            "prior model must fall back to its restored in-memory remembered effort 'high'"
-        );
-        assert_eq!(
-            eval::<String>(&h, "return LLM:scoped_effort('transient_sc', 'alt/one')").await,
-            "high",
-        );
-
-        // Switching to `faux/echo` afterwards must preserve ALL THREE of its own layers
-        // (`session = medium`, `mem_rem = low`, `disk_rem = high`), NOT `alt/one`'s or the rolled-back `"low"`.
-        assert_eq!(opt_set(json!({ "values": { "model": "faux/echo" } })).await["ok"], true);
-        assert_eq!(
-            eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
-            "medium",
-            "target model's own session effort 'medium' must remain intact after rollback"
-        );
-        assert_eq!(
-            eval::<String>(
-                &h,
-                "return LLM:resolve_params(LLM:resolve('faux/echo'), { only = { effort = true }, remembered_only = true }).wanted.effort"
-            )
-            .await,
-            "low",
-            "target model's own in-memory remembered effort 'low' must remain intact"
-        );
-        assert_eq!(
-            eval::<String>(&h, "return mare.state.read().model_params['faux/echo'].effort").await,
-            "high",
-            "target model's own disk remembered effort 'high' must remain intact"
-        );
-        exec(&h, "LLM:reset_session_effort({ model = 'faux/echo', keep_scopes = true })").await;
-        assert_eq!(
-            eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
-            "low",
-            "target model must fall back to its own in-memory remembered effort 'low'"
-        );
-
-        // Explicit unknown target model must fail loudly rather than mutating the active current model.
-        let bad_reset = eval::<(bool, String)>(
-            &h,
-            "local ok, err = pcall(function() LLM:reset_session_effort({ model = 'missing/model', keep_scopes = true }) end); return ok, tostring(err or '')",
-        )
-        .await;
-        assert!(!bad_reset.0 && bad_reset.1.contains("unknown_model"), "bad_reset={bad_reset:?}");
-        let bad_restore = eval::<(bool, String)>(
-            &h,
-            "local ok, err = pcall(function() LLM:restore_selection({ effort = 'high', target_model = 'missing/model' }) end); return ok, tostring(err or '')",
-        )
-        .await;
-        assert!(!bad_restore.0 && bad_restore.1.contains("unknown_model"), "bad_restore={bad_restore:?}");
-        assert_eq!(
-            eval::<String>(&h, "return LLM:global_effort('faux/echo')").await,
-            "low",
-            "failed unknown-target calls must not mutate active model effort"
-        );
-
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
-async fn post_commit_reload_skips_stale_delayed_notice_tasks() {
-    local(async {
-        let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
-        std::fs::write(
-            env.config_dir().join("plugins/coldplug.lua"),
-            r#"return {
-              name = "coldplug",
-              config_schema = {
-                mode = { type = "string", default = "init", desc = "reloads plugin" },
-              },
-              apply = function(_, cfg)
-                mare._coldplug_applies = (mare._coldplug_applies or 0) + 1
-                mare._coldplug_mode = cfg.mode
-              end,
-            }"#,
-        )
-        .unwrap();
-        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
-        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
-        let h = env.host().user_config(false).no_session().build().await;
-        expose(&h);
-
-        exec(
-            &h,
-            r#"
-            mare._delayed_entered = false
-            mare._release_delayed = false
-            C.cordis:on("option/changed", function(ev)
-              if ev.name == "plugins.coldplug.mode" and ev.value == "v1" then
-                mare._delayed_entered = true
-                for _ = 1, 2000 do
-                  if mare._release_delayed then break end
-                  mare.task.sleep(5)
-                end
-              end
-            end)
-            "#,
-        )
-        .await;
-
-        let opt_set = |req: Value| {
-            let h = h.clone();
-            async move {
-                let s: String = eval(
-                    &h,
-                    &format!(
-                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
-                        req.to_string()
-                    ),
-                )
-                .await;
-                serde_json::from_str::<Value>(&s).unwrap()
-            }
-        };
-
-        let applies_before: i64 = eval(&h, "return mare._coldplug_applies").await;
-        let first = tokio::task::spawn_local(opt_set(json!({ "values": { "plugins.coldplug.mode": "v1" } })));
-        wait_until(WAIT_SECS, "delayed v1 option/changed gate entered", || async {
-            eval::<bool>(&h, "return mare._delayed_entered == true").await
-        })
-        .await;
-
-        let second = opt_set(json!({ "values": { "plugins.coldplug.mode": "v2" } })).await;
-        assert_eq!(second["ok"], true, "{second}");
-        assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "v2");
-        let applies_after_v2: i64 = eval(&h, "return mare._coldplug_applies").await;
-        assert_eq!(applies_after_v2, applies_before + 1);
-
-        exec(&h, "mare._release_delayed = true").await;
-        let first_res = first.await.unwrap();
-        assert_eq!(first_res["ok"], true, "{first_res}");
-        let applies_final: i64 = eval(&h, "return mare._coldplug_applies").await;
-        assert_eq!(
-            applies_final, applies_after_v2,
-            "stale delayed v1 notice task must not invoke reload_report after v2 superseded it"
-        );
-        assert_eq!(eval::<String>(&h, "return mare._coldplug_mode").await, "v2");
 
         h.shutdown().await;
     })
@@ -1580,117 +1213,6 @@ async fn pending_option_reloads_survive_config_reload_and_sync_with_host_reloads
             eval::<i64>(&h, "return mare._coldplug_applies").await,
             applies_after_full,
             "cleared PendingReloads after full reload must not re-apply on same-value ok write"
-        );
-
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
-async fn post_commit_stale_task_waits_for_running_successor_and_surfaces_failure() {
-    local(async {
-        let env = TestEnv::new().await;
-        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
-        std::fs::write(
-            env.config_dir().join("plugins/coldplug.lua"),
-            r#"return {
-              name = "coldplug",
-              config_schema = {
-                mode = { type = "string", default = "init", desc = "reloads plugin" },
-              },
-              apply = function(_, cfg)
-                mare._coldplug_modes = mare._coldplug_modes or {}
-                mare._coldplug_modes[#mare._coldplug_modes + 1] = cfg.mode
-                if cfg.mode == "boom" then
-                  mare._v2_apply_entered = true
-                  for _ = 1, 2000 do
-                    if mare._release_v2_apply then break end
-                    mare.task.sleep(5)
-                  end
-                  error("coldplug v2 boom")
-                end
-                mare._coldplug_mode = cfg.mode
-              end,
-            }"#,
-        )
-        .unwrap();
-        std::fs::write(env.config_dir().join("plugins/opt_probe.lua"), OPT_PROBE_PLUGIN).unwrap();
-        std::fs::write(env.config_dir().join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
-        let h = env.host().user_config(false).no_session().build().await;
-        expose(&h);
-
-        exec(
-            &h,
-            r#"
-            mare._v1_notice_entered = false
-            mare._release_v1_notice = false
-            mare._v2_apply_entered = false
-            mare._release_v2_apply = false
-            C.cordis:on("option/changed", function(ev)
-              if ev.name == "plugins.coldplug.mode" and ev.value == "v1" then
-                mare._v1_notice_entered = true
-                for _ = 1, 2000 do
-                  if mare._release_v1_notice then break end
-                  mare.task.sleep(5)
-                end
-              end
-            end)
-            "#,
-        )
-        .await;
-
-        let opt_set = |req: Value| {
-            let h = h.clone();
-            async move {
-                let s: String = eval(
-                    &h,
-                    &format!(
-                        "return mare.json.encode(C.cordis:bail('opt_probe/set', mare.json.decode({:?})))",
-                        req.to_string()
-                    ),
-                )
-                .await;
-                serde_json::from_str::<Value>(&s).unwrap()
-            }
-        };
-
-        let first_done = std::rc::Rc::new(std::cell::Cell::new(false));
-        let first_done_ref = first_done.clone();
-        let first_fut = opt_set(json!({ "values": { "plugins.coldplug.mode": "v1" } }));
-        let first = tokio::task::spawn_local(async move {
-            let res = first_fut.await;
-            first_done_ref.set(true);
-            res
-        });
-
-        wait_until(WAIT_SECS, "v1 option/changed entered", || async {
-            eval::<bool>(&h, "return mare._v1_notice_entered == true").await
-        })
-        .await;
-
-        // Start successor v2 (`mode = "boom"`), which blocks inside `coldplug.apply` (`Running`).
-        let second = tokio::task::spawn_local(opt_set(json!({ "values": { "plugins.coldplug.mode": "boom" } })));
-        wait_until(WAIT_SECS, "v2 entered coldplug.apply", || async {
-            eval::<bool>(&h, "return mare._v2_apply_entered == true").await
-        })
-        .await;
-
-        // Release v1 from `option/changed` WHILE v2 is still running: v1 MUST wait (NOT return ok!).
-        exec(&h, "mare._release_v1_notice = true").await;
-        exec(&h, "mare.task.sleep(30)").await;
-        assert!(!first_done.get(), "stale v1 task must NOT answer while successor v2 reload is still running");
-
-        // Release v2 to fail: BOTH v2 and waiting v1 must surface `options.reload_failed`, and v1 must NEVER have applied!
-        exec(&h, "mare._release_v2_apply = true").await;
-        let second_res = tokio::time::timeout(std::time::Duration::from_secs(5), second).await.unwrap().unwrap();
-        let first_res = tokio::time::timeout(std::time::Duration::from_secs(5), first).await.unwrap().unwrap();
-        assert_eq!(second_res["code"], "options.reload_failed", "{second_res}");
-        assert_eq!(first_res["code"], "options.reload_failed", "stale v1 must surface v2 failure: {first_res}");
-        let applied_modes = eval::<String>(&h, "return table.concat(mare._coldplug_modes or {}, ',')").await;
-        assert!(
-            !applied_modes.contains("v1"),
-            "stale v1 must never have been applied during v2 lifecycle: {applied_modes}"
         );
 
         h.shutdown().await;

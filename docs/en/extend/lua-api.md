@@ -292,7 +292,6 @@ Defined in `types/mare/services/llm.gen.lua`.
 | `ctx.llm:efforts()` | Return the built-in effort levels, lowest first ("off" ... "max"). |
 | `ctx.llm:explain_lines(ref)` | Format human-readable explanation lines for the effective parameters of `ref`. |
 | `ctx.llm:explain_params(ref)` | Return the effective parameters, source layers, wire fields, and options for `ref`. |
-| `ctx.llm:fingerprint(req)` | Compute the crash-guard fingerprint key of a model request. |
 | `ctx.llm:get_model(ref)` | The session's current model, or with ref any model the providers resolve (hidden ones and ids a provider serves without listing them included); never changes the selection. |
 | `ctx.llm:get_selection()` | Return the mutable session selection snapshot (`model`, `default_model`, `recent`, `params`) for resume comparison. |
 | `ctx.llm:global_effort(model)` | Return the global unscoped effort clamped to `model`, ignoring `active_scope`. |
@@ -393,7 +392,7 @@ Defined in `types/mare/services/options.gen.lua`.
 | | |
 |---|---|
 | `ctx.options:get(keys, opts)` | Read effective options (or descriptors when opts.describe is true) with live service overrides and shared sensitive-path redaction. |
-| `ctx.options:set(values, opts)` | Validate and transactionally commit a batch of option updates (core options, llm model/effort, and plugins.&lt;plugin&gt;.&lt;option&gt;); pre-commit validation or owner refusal attempts full rollback and raises invalid_arguments (reporting any unconfirmed compensation keys in the message), while post-commit plugin reload failure keeps committed plugin changes, compensates earlier non-plugin writes where possible, and raises options.reload_failed with data = { kind = 'reload_failed', committed = true \| string[], plugins = string[], rolled_back? = string[], unconfirmed? = string[] } (committed is true for pure-plugin batches or the committed key list in mixed batches; optional rolled_back and unconfirmed are omitted when empty, with any rollback/compensation or owner settle failures recorded in unconfirmed; sensitive values are omitted). |
+| `ctx.options:set(values, opts)` | Validate, apply, and publish a batch of option updates (core options, llm model/effort, and plugins.&lt;plugin&gt;.&lt;option&gt;); validation errors raise invalid_arguments without applying, apply failures report the error and unapplied keys without rolling back prior applied options, and post-commit plugin reload failure raises options.reload_failed with data = { kind = 'reload_failed', committed = true, plugins = string[] } (sensitive values are omitted). |
 
 ## ctx.permissions
 
@@ -552,11 +551,9 @@ Defined in `types/mare/services/spill.gen.lua`.
 |---|---|
 | `ctx.spill:delete(spill_id)` | Invalidate and delete a session-owned spill object. |
 | `ctx.spill:delete_owned(session_id, spill_id)` | Delete a spill object owned by an explicit `session_id` (Lua-only). |
-| `ctx.spill:list_backends()` | Registered spill storage backends, with which one is currently selected. |
 | `ctx.spill:read(spill_id, opts)` | Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill object. |
 | `ctx.spill:read_bytes(session_id, spill_id, opts)` | Read raw binary bytes owned by an explicit `session_id` (Lua-only; used by UI image materializers). |
 | `ctx.spill:read_owned(session_id, spill_id, opts)` | Read UTF-8 text owned by an explicit `session_id` (Lua-only). |
-| `ctx.spill:register(name, backend)` | Register a named spill backend; removed automatically on disposal. |
 | `ctx.spill:save(opts)` | Persist UTF-8 text (`content`) or strict padded base64 bytes (`data_base64`, max 8 MiB decoded) in the active session's spill storage. |
 | `ctx.spill:save_bytes(session_id, bytes, opts)` | Save raw binary bytes (max 8 MiB) owned by an explicit `session_id` (Lua-only; includes host `path`). |
 | `ctx.spill:save_owned(session_id, content, opts)` | Save UTF-8 text owned by an explicit `session_id` (Lua-only; includes host `path`). |
@@ -915,16 +912,6 @@ Defined in `types/mare/host/contracts.lua`.
 | `mare.contracts.allows_session_path(caller)` | Whether the explicit caller may address sessions by filesystem path (local/admin owner only). |
 | `mare.contracts.is_remote_admin(caller)` | Whether the explicit caller is permitted to use `requires_remote_admin` features. |
 | `mare.contracts.validate(service, method, value)` | Check `value` against `service.method`'s result contract without calling anything. |
-
-## mare.crash
-
-Defined in `types/mare/store.lua`.
-
-| | |
-|---|---|
-| `mare.crash.begin(fingerprint)` | Durably mark a request in flight (persisted before it returns); a mark a dead process left counts as one crash. The fingerprint is the stable request id (`llm` uses `"req:" .. id`). |
-| `mare.crash.finish(fingerprint)` | The attempt ended normally: the entry ends (kept, evictable) and its count is cleared. |
-| `mare.crash.release(fingerprint)` | The request was refused, not sent (crash limit): the entry ends (evictable) but keeps its count, so the same request stays refused and the refusal is not counted as another crash. |
 
 ## mare.crypto
 

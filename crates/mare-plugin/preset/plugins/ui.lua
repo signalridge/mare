@@ -39,7 +39,6 @@ return {
 			default = 0.5,
 			desc = "Share of the terminal height the widget area may use, minus the input box and status bar.",
 		},
-		widget_reserved_rows = { type = "integer", default = 4, desc = "Rows kept free of widgets." },
 	},
 	apply = function(ctx, cfg)
 		local U = mare.ui

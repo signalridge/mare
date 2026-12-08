@@ -5,9 +5,6 @@ local wakeup = require("agent.wakeup")(outcome)
 local load_typed_err = require("mare_lib").lazy(function()
 	return require("agent.typed_err")
 end)
-local load_notify_reset = require("mare_lib").lazy(function()
-	return require("mare_lib.crash_guard_reset")
-end)
 local poison_reason = mare.task.session_error
 
 local function typed_err(...)
@@ -546,14 +543,8 @@ local function finalize_turn(s, run_session_id, ok, res, turn_id)
 end
 
 local function finish_prompt(s, text, opts, turn_id)
-	-- a new prompt abandons an interrupted request: it won't be retried, its crash mark ends
-	if s.A.resume_request then
-		local okc, reset_path = pcall(mare.crash.finish, "req:" .. s.A.resume_request.request_id)
-		if okc and reset_path then
-			load_notify_reset()(reset_path)
-		end
-		s.A.resume_request = nil
-	end
+	-- a new prompt abandons an interrupted request
+	s.A.resume_request = nil
 	local voters_before_transform = s.D.inputs.has_input_ready_voters()
 	local run_opts = opts
 	if voters_before_transform then
