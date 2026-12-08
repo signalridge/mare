@@ -1,6 +1,6 @@
 ---
 source: crates/mare-cli/tests/suite/tui/overlays.rs
-assertion_line: 65
+assertion_line: 153
 expression: t.snap().await
 ---
 ❯ question one
@@ -23,4 +23,4 @@ worked Ns · 4 tokens · HH:MM
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask mare anything… (@ files, / commands, ? keys)                           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-Enter select Ctrl+F filter Ctrl+E fold Ctrl+T label Ctrl+Y copy Esc cancel…
+ Enter select │ Ctrl+F filter │ Ctrl+E fold │ Ctrl+T label │ Esc cancel …

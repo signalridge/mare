@@ -1,5 +1,6 @@
 ---
 source: crates/mare-cli/tests/suite/tui/dialogs/questions_and_child.rs
+assertion_line: 794
 expression: snap
 ---
 ❯ run selector test
@@ -22,6 +23,6 @@ expression: snap
 ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Queue a message… (Ctrl+S steer now · Esc interrupt)                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
-Enter confirm ↑↓ move y allow once a this session A remember n deny Ctrl+C interrupt Esc cancel…
+ Enter confirm │ Ctrl+T transcript │ y allow once │ n deny │ Ctrl+C interrupt │ Esc cancel …
   ! 测试权限选择器 [general] · Waiting for approval · Ns
   ↓ focus · Enter view · x stop

@@ -1211,3 +1211,70 @@ async fn subagent_request_permissions_dialog_renders_full_paths_purpose_expirati
     })
     .await
 }
+
+/// Issue #936: pressing Esc inside `Other (custom answer)...` returns to the single-select and
+/// multi-select option lists (preserving checked items) rather than cancelling the session.
+#[tokio::test]
+async fn ui_questions_esc_in_custom_other_returns_to_option_list() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                 Q_BACK = mare.ui.questions({
+                   title = "Setup",
+                   questions = {
+                     {
+                       question_id = "q1",
+                       question = "Pick single",
+                       options = { { label = "Alpha" }, { label = "Beta" } },
+                     },
+                     {
+                       question_id = "q2",
+                       question = "Pick multi",
+                       multi_select = true,
+                       options = { { label = "Red" }, { label = "Blue" } },
+                     },
+                   },
+                 })
+               end)"#,
+        )
+        .await;
+
+        // Single-select: enter Other -> Esc returns to q1 list -> pick Alpha.
+        t.until("q1 single-select open", |s| s.contains("Pick single") && s.contains("Alpha")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("q1 custom answer open", |s| s.contains("Enter custom answer")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc returns to q1 single-select list", |s| s.contains("Pick single") && s.contains("Alpha")).await;
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        // Multi-select: check Red -> toggle Other -> Enter opens custom -> Esc returns with Red still checked -> Enter submits.
+        t.until("q2 multi-select open", |s| s.contains("Pick multi") && s.contains("Red")).await;
+        t.key(KeyCode::Char(' '), Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Char(' '), Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("q2 custom answer open", |s| s.contains("Enter custom answer")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("Esc returns to q2 multi-select list", |s| s.contains("Pick multi") && s.contains("Red")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("questions completed", |s| !s.contains("Pick multi")).await;
+
+        assert!(
+            eval::<bool>(
+                &t.vt.host,
+                "return Q_BACK ~= nil and Q_BACK.answers.q1.selected[1] == 'Alpha' and Q_BACK.answers.q2.selected[1] == 'Red'"
+            )
+            .await,
+            "expected Alpha and Red preserved across Esc back from Other"
+        );
+    })
+    .await
+}

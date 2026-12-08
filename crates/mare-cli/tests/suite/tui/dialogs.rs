@@ -1624,3 +1624,46 @@ async fn native_cursor_tracks_focus_in_confirm_and_non_search_select_modals() {
     })
     .await
 }
+
+/// Issue #871: `/mcp` detail dialog on a tight 40x10 terminal surfaces `state:` and `tier:` first,
+/// includes a scroll hint key, and reveals remaining metadata (`transport:`, `source:`) when scrolled.
+#[tokio::test]
+async fn mcp_detail_dialog_shows_key_fields_first_and_scroll_hint_on_short_screen() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 40, 10, |env| {
+            std::fs::write(
+                env.cwd.join(".mcp.json"),
+                json!({
+                    "mcpServers": {
+                        "broken-871": {
+                            "command": "/bin/false",
+                            "tier": "deferred"
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+        })
+        .await;
+        t.until("mcp start approval prompt", |s| s.contains("Start the MCP server")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("mcp start approval dismissed", |s| !s.contains("Start the MCP server")).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("/mcp").await;
+        t.until("mcp picker shows broken-871", |s| s.contains("broken-871")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("mcp detail dialog opens with key metadata", |s| s.contains("state:") && s.contains("tier:")).await;
+        let initial = t.screen();
+        assert!(initial.contains("more (Ctrl+"), "expected scroll hint with key on 40x10 mcp detail:\n{initial}");
+
+        for _ in 0..5 {
+            t.key(KeyCode::Down, Modifiers::CONTROL);
+        }
+        t.until("mcp detail scrolled to transport and source", |s| s.contains("transport:") || s.contains("source:"))
+            .await;
+    })
+    .await
+}

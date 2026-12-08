@@ -277,9 +277,8 @@ impl App {
         if self.transcript.src.is_some() {
             return self.transcript.src_has_animation();
         }
-        let page = self.height.saturating_sub(1).max(1);
         let top = self.transcript.top.unwrap_or(0);
-        let rows = if self.transcript.search.is_some() { page.saturating_sub(1).max(1) } else { page };
+        let rows = self.height.saturating_sub(1 + usize::from(self.transcript.search.is_some())).max(1);
         if let Some((anim, cached_top, cached_rows)) = self.transcript.visible_anim
             && cached_top == top
             && cached_rows == rows
@@ -299,23 +298,13 @@ impl App {
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
         let frame = self.anim_frame();
-        let help = self.view_default_help();
-        let page = self.height.saturating_sub(1).max(1);
         let structured = self.transcript.has_structured_chrome();
-        let body_rows = if structured {
-            let (hdr, btm, _) = self.transcript_chrome_lines(w, &theme, frame);
-            let search_rows = usize::from(self.transcript.search.is_some());
-            self.height.saturating_sub(hdr.len() + btm.len() + search_rows).max(1)
-        } else if self.transcript.search.is_some() {
-            page.saturating_sub(1).max(1)
-        } else {
-            page
-        };
+        let body_rows = self.transcript_body_page_height();
         let vp_rows = Self::transcript_image_viewport_rows(body_rows);
         let _vp = mare_tui::image::viewport_rows(vp_rows);
         if let Some(s) = &self.transcript.src {
             let _measure = mare_tui::image::measure_only();
-            let header_help = if structured { String::new() } else { self.view_keys_help().unwrap_or(help) };
+            let header_help = String::new();
             let theme_gen = mare_shared::style::theme_gen();
 
             if let Node::Lines(children) = &s.node {
@@ -353,11 +342,7 @@ impl App {
                 };
                 let mut prev_iter = prev_children.into_iter();
                 let mut next_children = Vec::with_capacity(children.len());
-                let mut lines = if structured {
-                    Vec::new()
-                } else {
-                    vec![Line::styled(format!(" {} — {header_help}", s.title), theme.fg("dim")), Line::empty()]
-                };
+                let mut lines = if structured { Vec::new() } else { vec![Line::empty()] };
 
                 for child in children {
                     let prev = prev_iter.next();
@@ -406,7 +391,7 @@ impl App {
                     cached_ranges: None,
                 };
             }
-            let mut lines = vec![Line::styled(format!(" {} — {header_help}", s.title), theme.fg("dim")), Line::empty()];
+            let mut lines = vec![Line::empty()];
             lines.extend(render_node(&s.node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
             return TranscriptLines { prefix: Default::default(), suffix: lines, ranges: vec![], cached_ranges: None };
         }
@@ -429,10 +414,7 @@ impl App {
                 theme: (*theme).clone(),
                 blocks: 0,
                 ranges: Default::default(),
-                prefix: std::sync::Arc::new(vec![
-                    Line::styled(format!(" Transcript (expanded) — {help}"), theme.fg("dim")),
-                    Line::empty(),
-                ]),
+                prefix: std::sync::Arc::new(vec![Line::empty()]),
             });
         }
         let c = self.transcript.cache.as_mut().expect("just set");
@@ -486,8 +468,9 @@ impl App {
         }
         mare_tui::modes::set_alt_screen(true);
         mare_tui::modes::set_wheel_mouse(true);
+        let page = self.transcript_body_page_height();
         let n = self.transcript_lines().len();
-        self.transcript.top = Some(n.saturating_sub(self.height.saturating_sub(1)));
+        self.transcript.top = Some(n.saturating_sub(page));
     }
 
     fn view_key_reachable(&self, key: &str) -> bool {
@@ -603,7 +586,15 @@ impl App {
         frame: usize,
     ) -> (Vec<Line>, Vec<Line>, Option<(usize, usize)>) {
         if !self.transcript.has_structured_chrome() {
-            return (vec![], vec![], None);
+            let hdr = match &self.transcript.src {
+                Some(s) => {
+                    let title = s.title.clone();
+                    let help = self.view_keys_help().unwrap_or_else(|| self.view_default_help());
+                    Line::styled(format!(" {title} — {help}"), theme.fg("dim"))
+                }
+                None => Line::styled(format!(" Transcript (expanded) — {}", self.view_default_help()), theme.fg("dim")),
+            };
+            return (vec![hdr], vec![], None);
         }
         let Some(src) = &self.transcript.src else {
             return (vec![], vec![], None);
@@ -676,10 +667,6 @@ impl App {
     }
 
     fn transcript_body_page_height(&mut self) -> usize {
-        if !self.transcript.has_structured_chrome() {
-            let page = self.height.saturating_sub(1).max(1);
-            return if self.transcript.search.is_some() { page.saturating_sub(1).max(1) } else { page };
-        }
         let theme = self.theme();
         let w = self.width.saturating_sub(2).max(20);
         let frame = self.anim_frame();
@@ -718,7 +705,7 @@ impl App {
     ) {
         let resolved_id = id.unwrap_or_else(|| title.clone());
         let same = self.transcript.is_open() && self.transcript.active_view_id() == Some(resolved_id.as_str());
-        let page = if same { self.transcript_body_page_height() } else { self.height.saturating_sub(1).max(1) };
+        let page = self.transcript_body_page_height();
         let at_end = same && self.transcript.top.unwrap_or(0) + page >= self.transcript_lines().len();
         if self.transcript.is_open() && !same {
             self.save_current_view_scroll();
@@ -1128,13 +1115,7 @@ impl App {
         let hdr_len = header_lines.len();
         let btm_len = bottom_lines.len();
         let search_rows = usize::from(self.transcript.search.is_some());
-        let body_rows = if structured {
-            self.height.saturating_sub(hdr_len + btm_len + search_rows).max(1)
-        } else if search_rows > 0 {
-            page.saturating_sub(1).max(1)
-        } else {
-            page
-        };
+        let body_rows = self.height.saturating_sub(hdr_len + btm_len + search_rows).max(1);
         let top = self.transcript.top.unwrap_or(0).min(lines.len().saturating_sub(body_rows));
         // a search reserves a row for its prompt / match count
         let status = self.transcript.search.as_ref().map(|se| {
@@ -1161,7 +1142,7 @@ impl App {
                 screen[i] = hl_row;
             }
         }
-        let body_start = if structured { hdr_len } else { 0 };
+        let body_start = hdr_len;
         for (i, l) in lines.iter().skip(top).take(body_rows).enumerate() {
             if body_start + i < screen.len() {
                 screen[body_start + i] =
@@ -1171,7 +1152,7 @@ impl App {
         // History retains layout/text only; materialize pictures for intersecting blocks.
         if let Some(s) = &self.transcript.src {
             let node = &s.node;
-            let header_offset = if structured { 0 } else { 2 };
+            let header_offset = if structured { 0 } else { 1 };
             let _vp = mare_tui::image::viewport_rows(Self::transcript_image_viewport_rows(body_rows));
             let _window = mare_tui::image::window(
                 top.saturating_sub(header_offset),
@@ -1202,9 +1183,9 @@ impl App {
                     let actual = self.blocks[block].render(width, &theme, frame, true, self.show_reasoning, None);
                     for (index, line) in actual.into_iter().enumerate() {
                         let at = start + index;
-                        if at >= top && at < top + body_rows {
+                        if at >= top && at < top + body_rows && body_start + (at - top) < screen.len() {
                             let prefixed = line.prefixed(vec![Span::raw(" ")]);
-                            screen[at - top] = if query.is_empty() {
+                            screen[body_start + (at - top)] = if query.is_empty() {
                                 prefixed
                             } else {
                                 mare_tui::search::highlight(&prefixed, query, hl)
@@ -1254,7 +1235,11 @@ impl App {
         self.notices.prepare(app_now(), self.modal.is_some() && self.modal_visible_in_current_view());
         if !self.notices.is_empty() {
             let mut no_cursor = None;
-            self.overlay_notices(&mut screen, None, self.width, &theme, set, &mut no_cursor);
+            let bounds = super::render::NoticeTarget::Transcript {
+                safe_top: hdr_len.max(1),
+                safe_bottom: screen.len().saturating_sub(btm_len + search_rows),
+            };
+            self.overlay_notices(&mut screen, bounds, self.width, &theme, set, &mut no_cursor);
         }
         let frame: Vec<String> = screen.iter().map(|l| line_to_ansi(l, self.width, color)).collect();
         let full = self.transcript.frame.len() != frame.len() || self.transcript.frame_width != self.width;

@@ -24,20 +24,20 @@ return function(D, args)
 		local kind, where = transport_of(e)
 		local count = #(e.tools or {})
 		local hint = zero_tools_hint(e, st)
-		local err_str = e.error
-				and st ~= "connected"
-				and (" — " .. lib.sanitize_label(mare.mcp.redact(tostring(e.error))))
-			or ""
+		local err_str = e.error and st ~= "connected" and lib.sanitize_label(mare.mcp.redact(tostring(e.error))) or nil
 		local body = {
-			("state: %s%s"):format(lib.sanitize_label(st), err_str),
-			("source: %s (%s)"):format(lib.sanitize_label(e.source), lib.sanitize_label(e.file)),
-			("transport: %s %s"):format(lib.sanitize_label(kind), lib.sanitize_label(where)),
+			("state: %s"):format(lib.sanitize_label(st)),
 			("tier: %s, %d tools%s"):format(
 				lib.sanitize_label(e.tier),
 				count,
 				hint and (" — " .. lib.sanitize_label(hint)) or ""
 			),
 		}
+		if err_str and err_str ~= "" then
+			body[#body + 1] = "error: " .. err_str
+		end
+		body[#body + 1] = ("transport: %s %s"):format(lib.sanitize_label(kind), lib.sanitize_label(where))
+		body[#body + 1] = ("source: %s (%s)"):format(lib.sanitize_label(e.source), lib.sanitize_label(e.file))
 		if login_pending(e.name) then
 			body[#body + 1] = "login: in progress"
 		end
