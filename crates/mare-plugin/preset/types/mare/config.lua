@@ -30,7 +30,7 @@
 ---@field models? table<string, table> per-model overrides
 ---@field net? table network authorization: { fake_ip = "off"|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it)
 ---@field news? boolean after mare or an enabled plugin is updated, show its NEWS.md once in the scrollback
----@field paste_burst? boolean treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed
+---@field paste_burst? boolean treat a fast stream of keys as a paste (an Enter inside it inserts a newline and leading `?` does not open key help); default on Windows only, where pastes aren't bracketed
 ---@field peer? boolean|table peer socket + registry: false disables; { name = "...", allow = { "agent.prompt", "events.subscribe", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user
 ---@field plugins? table packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) }
 ---@field policy_timeout_ms? integer default timeout for policy/rewrite listeners without explicit timeout_ms (ms)

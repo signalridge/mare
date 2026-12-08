@@ -31,7 +31,7 @@
 | `models` | table |  | per-model overrides |
 | `net` | table | `{ fake_ip = "off" }` | network authorization: { fake_ip = "off"\|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it) |
 | `news` | boolean | `true` | after mare or an enabled plugin is updated, show its NEWS.md once in the scrollback |
-| `paste_burst` | boolean |  | treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed |
+| `paste_burst` | boolean |  | treat a fast stream of keys as a paste (an Enter inside it inserts a newline and leading `?` does not open key help); default on Windows only, where pastes aren't bracketed |
 | `peer` | boolean or table |  | peer socket + registry: false disables; { name = "...", allow = { "agent.prompt", "events.subscribe", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user |
 | `plugins` | table | `{ allow_insecure = false, concurrency = 8, sources = {  }, timeout = 120, url_format = "https://github.com/%s.git" }` | packages: { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), sources = { "owner/repo", … } (more extras catalogs) } |
 | `policy_timeout_ms` | integer | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |

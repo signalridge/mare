@@ -3713,3 +3713,55 @@ async fn windows_ctrl_q_followup_requires_working_condition() {
     })
     .await
 }
+
+#[tokio::test]
+async fn issue_835_stuck_compaction_clears_and_ctrl_c_allows_exit() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([]),
+            json!({ "plugins": { "permissions": { "enabled": false } } }),
+            json!({}),
+            100,
+            24,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        // 1. compact/started -> compact/completed (even with error) clears working state.
+        exec(
+            &t.vt.host,
+            r#"
+            C.cordis:emit("compact/started", { compact_id = "c1", reason = "auto", messages = 1 })
+            "#,
+        )
+        .await;
+        t.until("compacting working line shown", |s| s.contains("Compacting conversation")).await;
+        exec(
+            &t.vt.host,
+            r#"
+            C.cordis:emit("compact/completed", { reason = "auto", changed = false, tokens_before = 10, tokens_after = 10, error = "boom" })
+            "#,
+        )
+        .await;
+        t.until("compacting working line cleared on completion", |s| !s.contains("Compacting conversation")).await;
+        assert!(!t.vt.busy(), "working state must clear after compact/completed");
+
+        // 2. If another working label gets stuck with no active process tree, Esc + Ctrl+C x2 exits cleanly.
+        exec(&t.vt.host, r#"mare.ui.working("Stuck working state")"#).await;
+        t.until("stuck working shown", |s| s.contains("Stuck working state")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("stopping hint shown", |s| s.contains("stopping…")).await;
+        t.ctrl('c');
+        t.until("second Ctrl+C arms quit when no process tree is stopping", |s| {
+            s.contains("Press Ctrl+C again to exit")
+        })
+        .await;
+        assert!(!t.vt.quit_requested());
+        t.ctrl('c');
+        assert!(t.vt.quit_requested(), "third Ctrl+C must exit cleanly instead of looping SIGKILL");
+    })
+    .await
+}

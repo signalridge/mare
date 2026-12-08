@@ -425,3 +425,43 @@ async fn stacked_approval_under_input_modal_requires_cooldown_and_redraw_after_e
     })
     .await
 }
+
+#[tokio::test]
+async fn issue_868_typing_slash_command_plus_enter_does_not_resolve_approval() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.vt.wait_startup_settled().await;
+        t.vt.dismiss_notices();
+
+        exec(&t.vt.host, &spawn_approve_lua("slash-guard-1", false)).await;
+        t.until("approval modal visible", |s| s.contains("Allow once (y)")).await;
+
+        for ch in ['/', 'h', 'e', 'l', 'p'] {
+            t.key(KeyCode::Char(ch), Modifiers::NONE);
+        }
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        assert!(
+            t.vt.notice_texts().iter().any(|n| n.contains("Approval active")),
+            "expected approval-focus notice in notice_texts, got {:?}",
+            t.vt.notice_texts()
+        );
+        assert!(t.vt.has_modal(), "approval modal must stay open after typing `/help` + Enter");
+        assert!(
+            !eval::<bool>(&t.vt.host, "return APPROVAL_DONE == true").await,
+            "typing `/help` + Enter must not approve or deny the tool call"
+        );
+
+        // Navigating explicitly with Down/Up then Enter works as expected.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+            t.vt.drain_pending();
+        }
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return APPROVAL_DECISION").await.as_deref(), Some("allow"));
+        t.until("approval focus notice rendered", |s| s.contains("Approval active")).await;
+    })
+    .await
+}

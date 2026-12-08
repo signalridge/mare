@@ -559,7 +559,7 @@ return function(D)
 
 	--- action(name, fn, opts) — a plugin-scoped named action (mare.keymap.action), gone when
 	--- the plugin is disposed; any default `opts.keys` bound by the plugin are removed with it.
-	---@param opts? {desc?: string, contexts?: mare.KeyContext[], priority?: number, keys?: table<mare.KeyContext, string|{key: string, when?: string|string[], priority?: number}|(string|{key: string, when?: string|string[], priority?: number}|{[1]: string, [2]?: string|string[]})[]>}
+	---@param opts? {desc?: string, contexts?: mare.KeyContext[], priority?: number, declines?: boolean, keys?: table<mare.KeyContext, string|{key: string, when?: string|string[], priority?: number}|(string|{key: string, when?: string|string[], priority?: number}|{[1]: string, [2]?: string|string[]})[]>}
 	function service.action(_, caller, name, fn, opts)
 		local lib = require("mare_lib")
 		local owner, layer = caller_source(lib, caller)
@@ -568,6 +568,7 @@ return function(D)
 			desc = o.desc,
 			contexts = o.contexts,
 			priority = o.priority,
+			declines = o.declines,
 			owner = owner,
 			layer = layer,
 			keys = o.keys,

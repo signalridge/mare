@@ -164,6 +164,7 @@ pub const DEFAULT_TEXT_KEYS: &[(&str, TextOp)] = &[
     ("alt+y", TextOp::YankPop),
     ("ctrl+z", TextOp::Undo),
     ("ctrl+_", TextOp::Undo),
+    ("ctrl+7", TextOp::Undo),
     ("super+z", TextOp::Undo),
     ("ctrl+shift+z", TextOp::Redo),
     ("alt+shift+z", TextOp::Redo),

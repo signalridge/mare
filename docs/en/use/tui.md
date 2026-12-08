@@ -27,7 +27,7 @@ Type a prompt and press Enter to send it.
 | `Alt+D` | Delete the next word. |
 | `Ctrl+U` / `Ctrl+K` | Cut to the start / end of the line. |
 | `Ctrl+Y`, `Alt+Y` | Paste the last cut text; cycle earlier cuts. |
-| `Ctrl+_` | Undo in the input. |
+| `Ctrl+_`, `Ctrl+7` | Undo in the input. |
 | `Ctrl+G` | Edit the input in an external editor. |
 | `Ctrl+R` after `Up` | Search the prompt history. |
 | `Tab` | Complete a `@file` or `/command`. |

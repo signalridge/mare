@@ -174,6 +174,9 @@ struct App {
     /// Prior searchable `Modal::Select` closed via a custom action key (e.g. Ctrl+X / Ctrl+D),
     /// preserved across confirmation dialogs so reopening retains item identity or visible position.
     last_key_select: Option<KeyReopenSelect>,
+    /// True after an approval modal discards unbound printable input (e.g. typing `/help`), so
+    /// a following `Enter` cannot accidentally approve/deny the pending tool call.
+    approval_unhandled_input: bool,
     /// Last time the user typed, edited, submitted, or pasted into the main editor.
     last_editor_activity: Option<Instant>,
     /// True between emitting `input/queue-edit` and receiving the initial editor load from
@@ -664,6 +667,7 @@ impl App {
 
     pub(in crate::app) fn set_modal(&mut self, modal: Option<Modal>) {
         self.modal = modal;
+        self.approval_unhandled_input = false;
         if self.modal.is_some() {
             self.blur_tasks_dock();
         }
@@ -674,6 +678,7 @@ impl App {
     pub(in crate::app) fn take_modal(&mut self) -> Option<Modal> {
         let prev = self.modal.take();
         if prev.is_some() {
+            self.approval_unhandled_input = false;
             self.modal_generation += 1;
             self.prune_paste_queues();
         }

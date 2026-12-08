@@ -168,6 +168,10 @@ impl Vt {
     }
 
     fn drain(&mut self) {
+        let now = app_now();
+        if self.app.pending_burst_deadline().is_some_and(|at| now >= at) {
+            self.app.flush_pending_burst_at(now);
+        }
         if self.app.external_editor_requested {
             self.app.external_editor_requested = false;
             self.app.start_external_editor();
@@ -430,6 +434,10 @@ impl Vt {
     /// machine speed, which is paste speed).
     pub fn set_paste_burst(&mut self, on: bool) {
         self.app.burst_enabled = on;
+    }
+
+    pub fn set_paste_guard(&mut self, on: bool) {
+        self.app.paste_guard.set_enabled(on);
     }
 
     /// Drop the time-based notice cards (they expire on a timer; snapshots must not depend

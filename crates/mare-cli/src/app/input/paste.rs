@@ -400,6 +400,15 @@ impl App {
         }
         let target = self.capture_paste_target();
         if target == PasteTarget::Ignored {
+            if self.is_approval_modal() && !text.is_empty() {
+                self.approval_unhandled_input = true;
+                self.push_notice_for_id(
+                    "Approval active — press y/n or ↑/↓ then Enter to decide",
+                    "info",
+                    Duration::from_secs(3),
+                    "approval-focus",
+                );
+            }
             return;
         }
         let sequence = self.begin_paste(target);

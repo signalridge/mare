@@ -187,6 +187,14 @@ impl App {
                         }
                         if let Some(c) = self.completion.popup.take() {
                             self.completion.invalidate();
+                            if self.ed().raw_text().trim() == "/" && c.selected == 0 {
+                                self.push_notice((
+                                    "Type a command name after / (or /help)".into(),
+                                    "info".into(),
+                                    app_now(),
+                                ));
+                                return true;
+                            }
                             let auto =
                                 c.items.get(c.selected).is_some_and(|i| i.insert.starts_with('/') && i.auto_execute);
                             self.accept_completion(c);
@@ -349,16 +357,58 @@ impl App {
         true
     }
 
+    pub(in crate::app) fn pending_burst_deadline(&self) -> Option<Instant> {
+        self.burst_enabled.then(|| self.burst.pending_help_deadline()).flatten()
+    }
+
+    pub(in crate::app) fn flush_pending_burst_at(&mut self, _now: Instant) -> bool {
+        let Some((held, held_at)) = self.burst.take_pending_help() else {
+            return false;
+        };
+        if self.burst_enabled && self.modal.is_none() && !self.transcript.is_open() && !self.select.active() {
+            self.dispatch_held_help(held, held_at);
+            return true;
+        }
+        false
+    }
+
+    fn dispatch_held_help(&mut self, ch: char, at: Instant) {
+        self.handle_key_inner(KeyEvent::new(KeyCode::Char(ch), Modifiers::NONE), at, false);
+        self.sync_editor_state();
+    }
+
     pub(in crate::app) fn handle_key(&mut self, key: KeyEvent) {
         self.handle_key_at(key, mare_tui::render::clock_now());
     }
 
     pub(in crate::app) fn handle_key_at(&mut self, key: KeyEvent, at: Instant) {
-        self.handle_key_inner(key, at);
+        if key.kind == KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)) {
+            return;
+        }
+        if let Some((held, held_at)) = self.burst.take_pending_help()
+            && self.burst_enabled
+            && self.modal.is_none()
+            && !self.transcript.is_open()
+            && !self.select.active()
+            && !mare_tui::keys::is_ctrl_c(&key)
+        {
+            if modified_text_char(&key).is_none()
+                && mare_tui::keys::printable_char(&key).is_some()
+                && at.saturating_duration_since(held_at) <= mare_tui::paste::CHAR_INTERVAL
+            {
+                self.burst.promote_pending_help(at);
+                let act = self.ed().insert_char(held);
+                self.apply_editor_action(act);
+                self.record_editor_activity(at);
+            } else {
+                self.dispatch_held_help(held, held_at);
+            }
+        }
+        self.handle_key_inner(key, at, true);
         self.sync_editor_state();
     }
 
-    fn handle_key_inner(&mut self, key: KeyEvent, at: Instant) {
+    fn handle_key_inner(&mut self, key: KeyEvent, at: Instant, allow_hold_help: bool) {
         if key.kind == KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)) {
             return;
         }
@@ -382,6 +432,23 @@ impl App {
         let is_modified_text = modified_text_char(&key).is_some();
         let editor_modified_text = self.modal.is_none() && is_modified_text;
         let modal_modified_text = self.modal.is_some() && is_modified_text;
+        if allow_hold_help
+            && self.burst_enabled
+            && self.modal.is_none()
+            && !self.select.active()
+            && self.pending_prefix.is_none()
+            && !self.burst.active(at)
+            && !is_modified_text
+            && mare_tui::keys::printable_char(&key) == Some('?')
+        {
+            let chain = self.current_editor_chain();
+            let refs: Vec<&str> = chain.iter().map(String::as_str).collect();
+            if self.key_selects_action(&refs, "?", "keymap-help") {
+                self.burst.hold_help('?', at);
+                self.blur_tasks_dock();
+                return;
+            }
+        }
         if !editor_modified_text && !modal_modified_text && self.handle_paste_burst_key(key, at) {
             self.blur_tasks_dock();
             return;
@@ -403,14 +470,16 @@ impl App {
         }
         let ks = key_to_string(&key);
         self.last_key_select = None;
-        // The interrupt binding leaves select mode; other keys leave it and keep their normal action.
+        // The interrupt or select-mode toggle binding leaves select mode; other keys leave it and
+        // keep their normal action.
         let select_active = self.select.active();
         if select_active {
             let chain = self.current_editor_chain();
             let refs: Vec<&str> = chain.iter().map(String::as_str).collect();
-            let cancel = self.key_selects_action(&refs, &ks, "interrupt");
+            let stay_off =
+                self.key_selects_action(&refs, &ks, "interrupt") || self.key_selects_action(&refs, &ks, "select-mode");
             self.leave_select_mode();
-            if cancel {
+            if stay_off {
                 return;
             }
         }
@@ -513,10 +582,10 @@ impl App {
         }
         if self.select.active() {
             self.disarm_quit();
-            if self.copy_selection() {
-                return;
+            if !self.copy_selection() {
+                self.leave_select_mode();
             }
-            self.leave_select_mode();
+            return;
         }
         let prev_qmode = self.cancel_queue_mode(true);
         if prev_qmode != mare_tui::queue_keys::OFF {
@@ -526,9 +595,17 @@ impl App {
             return;
         }
         if self.stopping() {
-            self.disarm_quit();
-            mare_binding::stopping::force();
-            self.push_notice(("Force-stopping (SIGKILL)".into(), "warning".into(), now));
+            let killed = mare_binding::stopping::force();
+            if killed > 0 || mare_binding::stopping::active() {
+                self.disarm_quit();
+                self.push_notice(("Force-stopping (SIGKILL)".into(), "warning".into(), now));
+            } else if self.quit_armed.is_some_and(|t| now.saturating_duration_since(t) < QUIT_WINDOW) {
+                self.disarm_quit();
+                self.request_quit();
+            } else {
+                self.quit_armed = Some(now);
+                self.push_notice_for_id(QUIT_HINT, "info", QUIT_WINDOW, QUIT_NOTICE_ID);
+            }
         } else if !self.ed().is_empty() {
             self.disarm_quit();
             self.clear_draft();

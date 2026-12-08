@@ -347,16 +347,16 @@ return function(ctx, cfg, store, peers, svc)
 			end)
 		end
 		local i, tab, key = ui.select(spec)
-		if not i then
-			return
-		end
-		local a = cur.maps[tab or 1] and cur.maps[tab or 1][i]
 		if key == "ctrl+g" then
 			if not (svc.commands and pcall(svc.commands.run, svc.commands, "/resume")) then
 				ui.notify("/resume needs the session plugin", "warning")
 			end
 			return
 		end
+		if not i then
+			return
+		end
+		local a = cur.maps[tab or 1] and cur.maps[tab or 1][i]
 		if not a or a.header then
 			return
 		end

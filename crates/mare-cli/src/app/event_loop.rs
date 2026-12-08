@@ -402,6 +402,7 @@ fn drain_tty_events(
                 super::term::probe::maybe_reprobe_inband(app);
             }
             Some(Ok(tty::TimedEvent { event: Event::FocusOut, .. })) => {
+                app.flush_pending_burst_at(loop_now());
                 app.ui.focused.store(false, Relaxed);
                 app.ui.focus_known.store(true, Relaxed);
                 state.sched.set_focused(false);
@@ -417,6 +418,7 @@ fn drain_tty_events(
                 for k in state.esc_join.flush() {
                     app.handle_key_at(k, at);
                 }
+                app.flush_pending_burst_at(at);
                 app.handle_paste_at(&s, at);
             }
             Some(Ok(tty::TimedEvent { event: Event::Mouse(m), at })) => {
@@ -613,6 +615,7 @@ pub(crate) async fn step_loop(
     }
     if app.suspend_requested {
         app.suspend_requested = false;
+        app.flush_pending_burst_at(loop_now());
         state.esc_join = mare_tui::term_input::EscJoin::default();
         if let Some(es) = state.events.as_mut() {
             es.pause();
@@ -639,6 +642,7 @@ pub(crate) async fn step_loop(
     if app.external_editor_requested {
         app.external_editor_requested = false;
         if app.external_editor.is_none() {
+            app.flush_pending_burst_at(loop_now());
             state.esc_join = mare_tui::term_input::EscJoin::default();
             if let Some(es) = state.events.as_mut() {
                 es.pause();
@@ -678,6 +682,7 @@ pub(crate) async fn step_loop(
     let reflow_pending = reflow_next.is_some();
     let reflow_at = reflow_next.unwrap_or(now);
     let esc_at = if editor_open { None } else { state.esc_join.deadline() };
+    let burst_at = if editor_open { None } else { app.pending_burst_deadline() };
     let hold_at = image_hold_select_deadline(editor_open, state.dirty, app.image_hold_deadline());
     let delayed_prompt_at = if editor_open { None } else { app.delayed_prompt_deadline(now) };
     let theme_osc11_at = if editor_open { None } else { app.theme_osc11_due };
@@ -801,6 +806,7 @@ pub(crate) async fn step_loop(
                 reflow_pending.then_some(reflow_at),
                 delayed_prompt_at,
                 esc_at,
+                burst_at,
                 theme_osc11_at,
                 win_appearance_at,
                 animating.then_some(anim_at),
@@ -811,7 +817,7 @@ pub(crate) async fn step_loop(
             .min()
             .unwrap_or(now)
             .into(),
-        ), if reflow_pending || delayed_prompt_at.is_some() || esc_at.is_some() || theme_osc11_at.is_some() || win_appearance_at.is_some() || animating || hold_at.is_some() => {
+        ), if reflow_pending || delayed_prompt_at.is_some() || esc_at.is_some() || burst_at.is_some() || theme_osc11_at.is_some() || win_appearance_at.is_some() || animating || hold_at.is_some() => {
             let now = loop_now();
             if reflow_pending && now >= reflow_at {
                 match app.reflow.take_due(now, app.width) {
@@ -830,6 +836,10 @@ pub(crate) async fn step_loop(
                 for k in state.esc_join.flush() {
                     app.handle_key(k);
                 }
+                state.urgent = true;
+                state.dirty = true;
+            }
+            if burst_at.is_some_and(|at| now >= at) && app.flush_pending_burst_at(now) {
                 state.urgent = true;
                 state.dirty = true;
             }

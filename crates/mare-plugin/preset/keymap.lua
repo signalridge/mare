@@ -203,13 +203,23 @@ local function all_contexts()
 	return km_host.contexts()
 end
 
+local function action_declines(name)
+	if fns[name] ~= nil or core_declines(name) then
+		return true
+	end
+	local st = actions[name]
+	local a = st and st[#st] or nil
+	return a ~= nil and a.declines ~= false
+end
+
 local function build_binding_list(st, ctx)
 	local list = {}
 	for _, e in ipairs(st or {}) do
 		if e.context == ctx then
-			-- a Lua action or function can decline, so it doesn't hide the bindings below it
+			-- a Lua action or function can decline (unless `declines = false`), so it doesn't hide
+			-- the bindings below it
 			local unbound = e.action == false
-			local lua = not unbound and (fns[e.action] ~= nil or actions[e.action] ~= nil or core_declines(e.action))
+			local lua = not unbound and action_declines(e.action)
 			list[#list + 1] = {
 				action = unbound and "" or e.action,
 				unbound = unbound,
@@ -410,7 +420,7 @@ local function effective_entries_in_context(m, ctx)
 						blocked = blocked | sm
 					elseif (sm & (~blocked & ALL_STATES)) ~= 0 then
 						active[#active + 1] = e
-						local declines = fns[e.action] ~= nil or actions[e.action] ~= nil
+						local declines = action_declines(e.action)
 						if not declines then
 							blocked = blocked | sm
 						end
@@ -439,7 +449,7 @@ local function effective_own_entries(m, ctx)
 					blocked = blocked | sm
 				elseif (sm & (~blocked & ALL_STATES)) ~= 0 then
 					active[#active + 1] = e
-					local declines = fns[e.action] ~= nil or actions[e.action] ~= nil
+					local declines = action_declines(e.action)
 					if not declines then
 						blocked = blocked | sm
 					end
@@ -1965,7 +1975,13 @@ function mare.keymap.action(name, fn, opts)
 	local src = { rank = rank, owner = owner, layer = layer }
 	local st = actions[name] or {}
 	actions[name] = st
-	local a = { fn = fn, desc = opts and opts.desc, contexts = opts and opts.contexts, owner = owner }
+	local a = {
+		fn = fn,
+		desc = opts and opts.desc,
+		contexts = opts and opts.contexts,
+		owner = owner,
+		declines = opts and opts.declines,
+	}
 	st[#st + 1] = a
 	local key_handles = {}
 	local function rollback_action()

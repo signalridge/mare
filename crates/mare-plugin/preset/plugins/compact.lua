@@ -365,6 +365,11 @@ return {
 		ctx:on("compact/completed", function(ev)
 			return get_hooks().on_completed(ev)
 		end)
+		ctx:on("compact/idle", function()
+			if mare.ui.connected() then
+				mare.ui.working(nil)
+			end
+		end)
 		-- Esc / Ctrl+C stop a running compaction without taking over normal interrupts when idle.
 		ctx:inject({ "ui" }, function(sub)
 			sub.ui:handler("interrupt", "compact", { order = 20 }, function()

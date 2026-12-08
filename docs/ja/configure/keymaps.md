@@ -198,7 +198,7 @@ mare.setup {
 | `mare.keymap.del(context, key)` | 呼び出し元のレイヤーにある `context` 内の `key` の最も新しいバインドだけを削除します。下にあったものが戻ります。 |
 | `mare.keymap.context(name, { parent })` | `parent` の下にプラグイン用サブコンテキストを宣言します。`handle:remove()` で子孫とバインドごと削除します。 |
 | `mare.keymap.remove(handle)` | `set` の呼び出しが返したバインドを削除します。 |
-| `mare.keymap.list([opts])` | 到達可能でマスクされていないすべてのバインドを `{ key, context, desc, action, when }` として返します (下の既定表にある 2 つの `Ctrl+R` のように、同じコンテキスト・同じキーで複数行になることがあります)。`list({ context = "editor" })` と `list({ snapshot = true })` を指定できます。 |
+| `mare.keymap.list([opts])` | 到達可能でマスクされていないすべてのバインドを `{ key, context, desc, action, when }` として返します (互いに排他的な `when` 条件や委譲可能な Lua アクションがある場合、同じコンテキスト・同じキーで複数行になることがあります)。`list({ context = "editor" })` と `list({ snapshot = true })` を指定できます。 |
 | `mare.keymap.hint(action, context)` | `context` がフォーカスのとき `action` を起動できるキーを返します (`project > user > plugin > default`、同層内は `priority` と登録順)。 |
 | `mare.keymap.actions()` | 登録済みのコアアクションと Lua アクション (`{ name, desc, contexts, core, essential }`)。 |
 
@@ -241,7 +241,6 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
 | `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
-| `editor` | `Ctrl+R` | `history-search` |  | search input history |
 | `editor` | `Ctrl+R` | `review.viewer` |  | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |
 | `editor` | `Ctrl+T` | `transcript` |  | expanded transcript |
@@ -253,6 +252,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
 | `editor` | `Shift+Tab` | `permissions.cycle` | `!completion_open` | cycle permission mode |
 | `editor` | `Tab` | `complete` |  | complete @file or /command |
+| `editor.history` | `Ctrl+R` | `history-search` |  | search input history |
 | `text` | `Alt+B` | `text.word_left` |  | one word left |
 | `text` | `Alt+Backspace` | `text.delete_word_back` |  | delete the word before the cursor |
 | `text` | `Alt+D` | `text.delete_word_forward` |  | delete the word after the cursor |
@@ -267,6 +267,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `text` | `Alt+Shift+Z` | `text.redo` |  | redo the last undone edit |
 | `text` | `Alt+Y` | `text.yank_pop` |  | cycle older deletions |
 | `text` | `Backspace` | `text.delete_back` |  | delete the character before the cursor |
+| `text` | `Ctrl+7` | `text.undo` |  | undo the last edit |
 | `text` | `Ctrl+_` | `text.undo` |  | undo the last edit |
 | `text` | `Ctrl+A` | `text.line_start` |  | start of line |
 | `text` | `Ctrl+B` | `text.left` |  | one character left |

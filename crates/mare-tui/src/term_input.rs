@@ -424,6 +424,7 @@ pub fn decode_keys(bytes: &[u8]) -> Vec<KeyEvent> {
             '\t' => KeyEvent::new(KeyCode::Tab, Modifiers::NONE),
             '\x7f' | '\x08' => KeyEvent::new(KeyCode::Backspace, Modifiers::NONE),
             c @ '\x01'..='\x1a' => KeyEvent::new(KeyCode::Char((b'a' + (c as u8) - 1) as char), Modifiers::CONTROL),
+            c @ '\x1c'..='\x1f' => KeyEvent::new(KeyCode::Char((b'4' + (c as u8) - 0x1c) as char), Modifiers::CONTROL),
             c if c.is_control() => return None,
             c => KeyEvent::new(KeyCode::Char(c), Modifiers::NONE),
         })
@@ -870,8 +871,8 @@ mod tests {
 
     #[test]
     fn decode_typed_keys() {
-        // "hi", Left, Ctrl+Right, Alt+b, Delete, Ctrl+a, Enter
-        let ks = decode_keys(b"hi\x1b[D\x1b[1;5C\x1bb\x1b[3~\x01\r");
+        // "hi", Left, Ctrl+Right, Alt+b, Delete, Ctrl+a, Ctrl+7 (0x1f), Enter
+        let ks = decode_keys(b"hi\x1b[D\x1b[1;5C\x1bb\x1b[3~\x01\x1f\r");
         let got: Vec<(KeyCode, Modifiers)> = ks.iter().map(|k| (k.code, k.modifiers)).collect();
         assert_eq!(
             got,
@@ -883,6 +884,7 @@ mod tests {
                 (KeyCode::Char('b'), Modifiers::ALT),
                 (KeyCode::Delete, Modifiers::NONE),
                 (KeyCode::Char('a'), Modifiers::CONTROL),
+                (KeyCode::Char('7'), Modifiers::CONTROL),
                 (KeyCode::Enter, Modifiers::NONE),
             ]
         );

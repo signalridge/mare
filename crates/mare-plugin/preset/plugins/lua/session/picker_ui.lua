@@ -199,19 +199,19 @@ end
 
 --- Handle a picker selection or key action. Returns `done, packed_result`.
 function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
-	if not i then
+	if not i and not key then
 		return true
 	end
 	st.prefill = false
 	st.tab, st.filter = tab or 1, filter or ""
-	local a = cur.maps[st.tab] and cur.maps[st.tab][i]
-	if not a or a.header then
+	local a = i and cur.maps[st.tab] and cur.maps[st.tab][i] or nil
+	if a and a.header then
 		return true
 	end
 	-- Only session rows perform a resume action.
 	-- If a host does not honor `disabled`, choosing a diagnostic just reopens the picker.
-	st.sel_id = a.session and a.session.session_id or st.sel_id
-	if a.more then
+	st.sel_id = a and a.session and a.session.session_id or st.sel_id
+	if a and a.more then
 		st.limit = st.limit + P.PAGE
 	elseif key == "ctrl+s" then
 		st.sort = st.sort == "updated" and "created" or "updated"
@@ -219,12 +219,12 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 		st.named = not st.named
 	elseif key == "ctrl+a" then
 		P.pick_archived(st.tab == 2)
-	elseif key == "ctrl+e" and a.session then
+	elseif key == "ctrl+e" and a and a.session then
 		-- Open the highlighted session up in place, or close it.
 		st.expanded = st.expanded ~= a.session.session_id and a.session.session_id or nil
 	elseif key == "ctrl+l" then
 		cycle_look_style(P)
-	elseif key == "ctrl+t" and a.session then
+	elseif key == "ctrl+t" and a and a.session then
 		-- The whole conversation, read-only.
 		local title = a.session.title or a.session.preview or a.session.session_id
 		return true, table.pack(P.load_transcript(a.session.path, title))
@@ -235,32 +235,34 @@ function M.handle_choice(P, st, cur, opts, i, tab, key, filter)
 			ui.notify("/agents needs the agents plugin", "warning")
 		end
 		return true
-	elseif key == "ctrl+x" and a.session then
+	elseif key == "ctrl+x" and a and a.session then
 		if P.archive_session(a.session) then
 			st.preserve_selection = true
 			st.sel_id = nil
 			remove_fixed(opts, a.session)
 		end
-	elseif key == "ctrl+d" and a.session then
+	elseif key == "ctrl+d" and a and a.session then
 		if P.delete_session(a.session) then
 			st.preserve_selection = true
 			st.sel_id = nil
 			P.tail_cache[a.session.path] = nil
 			remove_fixed(opts, a.session)
 		end
-	elseif key == "ctrl+r" and a.session then
+	elseif key == "ctrl+r" and a and a.session then
 		local name = ui.input({ title = "Rename session", placeholder = a.session.title or "" })
 		if name and name ~= "" and P.rename_session(a.session, name) and opts.fixed then
 			a.session.title = name
 		end
-	elseif a.current then
+	elseif a and a.current then
 		ui.notify("Already in this session")
 		return true
-	elseif a.session then
+	elseif a and a.session then
 		if P.refuse_busy("/resume") then
 			return true
 		end
 		return true, table.pack(P.after_pick(a.session, opts))
+	elseif not key then
+		return true
 	end
 	return false
 end

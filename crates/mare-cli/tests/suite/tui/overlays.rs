@@ -2006,3 +2006,96 @@ async fn ctrl_o_ctrl_t_esc_and_side_notice_avoid_corruption_and_occlusion() {
     })
     .await
 }
+
+#[tokio::test]
+async fn issue_814_ctrl_r_after_up_searches_history_and_hotkeys_not_duplicated() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([{ "text": "one" }, { "text": "two" }]),
+            json!({ "plugins": { "permissions": { "enabled": false } } }),
+            json!({}),
+            100,
+            30,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("first prompt").await;
+        t.idle().await;
+        t.submit("second prompt").await;
+        t.idle().await;
+
+        // Pressing Up then Ctrl+R opens history search, not Review changes.
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.ctrl('r');
+        t.until("history search after Up", |s| s.contains("Search history") && s.contains("first prompt")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("history search closed", |s| !s.contains("Search history")).await;
+
+        // Leaving history browsing restores Ctrl+R to Review changes.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.ctrl('r');
+        t.until("review viewer when not browsing history", |s| {
+            s.contains("Review changes") || s.contains("No changes")
+        })
+        .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+
+        // /hotkeys must not duplicate Ctrl+R in Shortcuts, and documents Ctrl+R (after ↑) in Input editor.
+        t.submit("/hotkeys").await;
+        t.until("hotkeys overlay", |s| s.contains("Key bindings") && s.contains("Shortcuts")).await;
+        let hk_top = t.screen();
+        let shortcuts_cr = hk_top.lines().filter(|l| l.contains("Ctrl+R") && !l.contains("after ↑")).count();
+        assert_eq!(shortcuts_cr, 1, "Shortcuts must list Ctrl+R once:\n{hk_top}");
+
+        let mut seen_input_editor = hk_top.contains("Input editor");
+        for _ in 0..8 {
+            let cur = t.screen();
+            seen_input_editor |= cur.contains("Input editor");
+            if cur.contains("Ctrl+R (after ↑)") {
+                break;
+            }
+            t.key(KeyCode::PageDown, Modifiers::NONE);
+            t.step().await;
+        }
+        assert!(seen_input_editor, "expected Input editor section in /hotkeys");
+        t.until("hotkeys overlay shows Ctrl+R (after ↑)", |s| s.contains("Ctrl+R (after ↑)")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn issue_861_agents_empty_list_handles_ctrl_g_to_open_resume() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([]),
+            json!({ "plugins": { "permissions": { "enabled": false } } }),
+            json!({}),
+            100,
+            24,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("/agents").await;
+        t.until("empty agents modal with Ctrl+G hint", |s| {
+            s.contains("Agents") && s.contains("0 agents") && s.contains("Ctrl+G sessions (/resume)")
+        })
+        .await;
+        t.ctrl('g');
+        t.until("Ctrl+G closes empty /agents and triggers /resume", |s| {
+            !s.contains("0 agents") && (s.contains("Resume session") || s.contains("No sessions found"))
+        })
+        .await;
+    })
+    .await
+}
