@@ -80,6 +80,7 @@ mod ui_image_resource;
 
 /// Eagerly triggers `UserData::register` for public `mare-binding` `UserData` types so
 /// parity tests can inspect the runtime registration manifest without creating live handles.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn register_public_userdata(lua: &mlua::Lua) -> mlua::Result<()> {
     use mare_shared::lua::reg::register_userdata;

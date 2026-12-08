@@ -161,6 +161,7 @@ impl App {
         true
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn set_clipboard_reader(
         &mut self,
         reader: impl Fn(bool) -> std::result::Result<Option<ClipboardPaste>, String> + Send + Sync + 'static,

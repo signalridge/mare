@@ -83,10 +83,11 @@ pub use ops::report::{
 pub use ops::restore::{repair_lock, restore, restore_only};
 pub use ops::sync::{install_missing, install_missing_with_progress, sync, sync_only};
 pub use ops::update::{apply_pending_updates_with_progress, queue_pending_updates, update};
+#[cfg(any(test, feature = "test-support"))]
 pub use repo::checkout::worktree_status_call_count;
-pub use repo::hash::{
-    IntegrityCache, content_hash, ensure_integrity_cache, verify_hash_call_count, with_integrity_cache,
-};
+#[cfg(any(test, feature = "test-support"))]
+pub use repo::hash::verify_hash_call_count;
+pub use repo::hash::{IntegrityCache, content_hash, ensure_integrity_cache, with_integrity_cache};
 pub use repo::manifest::{
     Manifest, ManifestDiagnostic, PluginDependencies, PluginPlatform, PluginProvides, Recommended, WebManifest,
     manifest,

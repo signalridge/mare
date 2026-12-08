@@ -139,6 +139,7 @@ pub fn vm_manifest_kinds(lua: &Lua) -> BTreeMap<String, CallableKind> {
 }
 
 /// Snapshot of public Rust-backed Lua callables registered into `lua` via function wrappers.
+#[cfg(any(test, feature = "test-support"))]
 pub fn vm_manifest(lua: &Lua) -> BTreeMap<String, bool> {
     vm_manifest_kinds(lua)
         .into_iter()
@@ -150,6 +151,7 @@ pub fn vm_manifest(lua: &Lua) -> BTreeMap<String, bool> {
 /// Within a single frontend VM or `UserData` type, sync+async remains [`CallableKind::Conflict`].
 /// Across distinct frontends, if **any** frontend implements `name` asynchronously, the merged
 /// required signature is [`CallableKind::Async`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn merge_frontend_manifests<'a>(
     frontends: impl IntoIterator<Item = &'a BTreeMap<String, CallableKind>>,
     userdata: &BTreeMap<String, CallableKind>,
@@ -420,6 +422,7 @@ pub fn coded_async_field_method<T, UDF, F, A, FR, R>(
 }
 
 /// Synchronous counterpart to [`coded_async_field_method`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn coded_sync_field_method<T, UDF, F, A, R>(
     fields: &mut UDF,
     class_name: &str,
@@ -523,6 +526,7 @@ where
 }
 
 /// Create a test-only synchronous Lua function.
+#[cfg(any(test, feature = "test-support"))]
 pub fn test_sync_fn<F, A, R>(lua: &Lua, func: F) -> mlua::Result<Function>
 where
     F: Fn(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
@@ -533,6 +537,7 @@ where
 }
 
 /// Create a test-only mutable synchronous Lua function.
+#[cfg(any(test, feature = "test-support"))]
 pub fn test_sync_fn_mut<F, A, R>(lua: &Lua, func: F) -> mlua::Result<Function>
 where
     F: FnMut(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
@@ -543,6 +548,7 @@ where
 }
 
 /// Create a test-only asynchronous Lua function.
+#[cfg(any(test, feature = "test-support"))]
 pub fn test_async_fn<F, A, FR, R>(lua: &Lua, func: F) -> mlua::Result<Function>
 where
     F: Fn(Lua, A) -> FR + MaybeSend + 'static,

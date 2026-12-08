@@ -269,6 +269,7 @@ impl EventLog {
         self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_limits(&self, limits: EventLogLimits) {
         let mut st = self.lock();
         if limits.max_event_bytes != st.limits.max_event_bytes {
@@ -324,6 +325,7 @@ impl EventLog {
         self.lock().wire_projector = slot;
     }
 
+    #[cfg(test)]
     pub fn set_wire_projector(&self, projector: mare_shared::wire_projection::WireProjector) {
         self.lock().wire_projector.set(projector);
     }
@@ -413,6 +415,7 @@ impl Kernel {
         &self.0.event_log
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_event_log_limits(&self, limits: EventLogLimits) {
         self.0.event_log.set_limits(limits);
     }

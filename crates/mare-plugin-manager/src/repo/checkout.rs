@@ -25,9 +25,11 @@ pub(crate) struct WorktreeStatus {
     entries: String,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 static WORKTREE_STATUS_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Number of actual `git status` worktree invocations performed in this process.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn worktree_status_call_count() -> u64 {
     WORKTREE_STATUS_CALLS.load(std::sync::atomic::Ordering::Relaxed)
@@ -58,6 +60,7 @@ impl WorktreeStatus {
 }
 
 pub(crate) fn worktree_status(o: &PkgOptions, dir: &Path) -> WorktreeStatus {
+    #[cfg(any(test, feature = "test-support"))]
     WORKTREE_STATUS_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (entries, error) = match o.git(Some(dir), &["status", "--porcelain", "--ignored", "--untracked-files=all"]) {
         Ok(entries) => (entries, None),

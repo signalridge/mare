@@ -267,7 +267,7 @@ themes = ["my-themes"]
 pub(crate) static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn git_cmd(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+    let out = crate::git::test_git(dir).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
@@ -503,8 +503,7 @@ fn clean_protects_unpushed_local_commits_on_branch_and_detached_head() {
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
 
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -559,8 +558,7 @@ fn clean_protects_isolated_detached_head_and_tag_only_commits() {
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
 
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -620,8 +618,7 @@ fn clean_removes_clean_checkout_with_off_branch_remote_tag() {
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
 
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -681,8 +678,7 @@ fn clean_preserves_concurrently_reacquired_checkout_reference() {
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
 
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -752,8 +748,7 @@ fn unchanged_startup_reuses_package_integrity_checks() {
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
 
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -808,8 +803,7 @@ fn integrity_cache_recomputes_after_invalidation_and_checkout_mutation() {
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
 
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -826,12 +820,10 @@ fn integrity_cache_recomputes_after_invalidation_and_checkout_mutation() {
     git(&seed, &["init", "-b", "main"]);
     git(&seed, &["add", "."]);
     git(&seed, &["commit", "-m", "v1"]);
-    let rev1 = String::from_utf8(
-        std::process::Command::new("git").current_dir(&seed).args(["rev-parse", "HEAD"]).output().unwrap().stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
+    let rev1 = String::from_utf8(crate::git::test_git(&seed).args(["rev-parse", "HEAD"]).output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
 
     let url = seed.to_string_lossy().to_string();
     let cfg = serde_json::json!({
@@ -874,12 +866,10 @@ fn integrity_cache_recomputes_after_invalidation_and_checkout_mutation() {
     std::fs::write(seed.join("plugins/p.lua"), "return { name = 'p2' }\n").unwrap();
     git(&seed, &["add", "."]);
     git(&seed, &["commit", "-m", "v2"]);
-    let rev2 = String::from_utf8(
-        std::process::Command::new("git").current_dir(&seed).args(["rev-parse", "HEAD"]).output().unwrap().stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
+    let rev2 = String::from_utf8(crate::git::test_git(&seed).args(["rev-parse", "HEAD"]).output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
     assert_ne!(rev1, rev2);
 
     crate::with_integrity_cache(&cache, || {
@@ -921,7 +911,7 @@ fn case_insensitive_checkout_identity_preserves_refs_and_remote_url_casing() {
     // Materialize a real git checkout at `dir_upper` while project A holds a lock entry with
     // `url_upper` (preserving original URL case) and project B checks via `dir_lower`.
     std::fs::create_dir_all(&dir_upper).unwrap();
-    let init = std::process::Command::new("git").current_dir(&dir_upper).args(["init", "-b", "main"]).output().unwrap();
+    let init = crate::git::test_git(&dir_upper).args(["init", "-b", "main"]).output().unwrap();
     assert!(init.status.success());
 
     let lock_a = proj_a.path().join(".mare/mare-lock.json");
@@ -968,8 +958,7 @@ fn pre_checkout_capture_reads_live_head_over_stale_integrity_cache_and_rolls_bac
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
 
     let git = |dir: &std::path::Path, args: &[&str]| -> String {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -1038,8 +1027,7 @@ fn repair_lock_acquires_checkout_locks_in_deterministic_order_and_avoids_deadloc
     unsafe { std::env::set_var("MARE_HOME", home.path()) };
 
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -1175,8 +1163,7 @@ fn clean_uses_pre_delete_refs_snapshot_when_symlinked_mare_home_hides_deleted_ca
     let _ci_guard = crate::lock::set_case_insensitive_for_test(true);
 
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
+        let out = crate::git::test_git(dir)
             .args(args)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")

@@ -683,6 +683,7 @@ pub mod cache {
 
     /// Key for a node, or `None` when its output changes by itself (a spinner animates, an image
     /// registers its sequence with the write exit when drawn).
+    #[cfg(test)]
     pub fn node_key(node: &Node, width: usize) -> Option<u64> {
         node_key_with_expand_key(node, width, Some("ctrl+o"))
     }

@@ -11,11 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PORTED_FILES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("crates/mare-binding/src/outdecode.rs", ("MIT", "Apache-2.0")),
-    ("crates/mare-binding/src/sse/mod.rs", ("MIT", "Apache-2.0")),
-    ("crates/mare-binding/src/sse/parser.rs", ("MIT", "Apache-2.0")),
-    ("crates/mare-binding/src/sse/parser/scan.rs", ("MIT", "Apache-2.0")),
-    ("crates/mare-binding/src/sse/parser/data.rs", ("MIT", "Apache-2.0")),
-    ("crates/mare-binding/src/sse/parser/data_tests.rs", ("MIT", "Apache-2.0")),
     ("crates/mare-binding/src/sse/tests.rs", ("MIT", "Apache-2.0", "eventsource-parser")),
     ("crates/mare-shared/src/redact.rs", ("MIT", "Apache-2.0")),
 )

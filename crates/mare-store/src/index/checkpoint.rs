@@ -91,6 +91,7 @@ impl Index {
     }
 
     /// Record a resume checkpoint (catching the row up first, so it exists).
+    #[cfg(test)]
     pub fn set_checkpoint(&mut self, path: &Path, c: &crate::Checkpoint) -> Result<()> {
         let stamp = crate::stamp(path)?;
         if c.len != stamp.len || c.mtime_ns != stamp.mtime_ns {

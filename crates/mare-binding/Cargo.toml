@@ -9,6 +9,9 @@ repository.workspace   = true
 rust-version.workspace = true
 publish                = false
 
+[features]
+test-support = ["mare-shared/test-support"]
+
 [lints]
 workspace = true
 
@@ -71,7 +74,6 @@ open.workspace = true
 which.workspace = true
 image.workspace = true
 arboard.workspace = true
-similar.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 anyhow.workspace = true

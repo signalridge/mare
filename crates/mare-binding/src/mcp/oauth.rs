@@ -191,6 +191,7 @@ pub struct FileCredentialStore(pub PathBuf);
 
 impl FileCredentialStore {
     /// Save credentials using the production `CredentialStore::save` path.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn save_bearer(&self, access_token: &str) -> Result<(), String> {
         let creds = serde_json::from_value::<StoredCredentials>(serde_json::json!({
             "client_id": "test-client",

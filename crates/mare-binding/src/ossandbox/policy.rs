@@ -234,6 +234,7 @@ impl Policy {
 
     /// The same policy at another level (an approved one-call escalation); `None` for
     /// danger-full-access.
+    #[cfg(test)]
     pub fn with_level(&self, level: Level) -> Option<Self> {
         if level == Level::FullAccess {
             return None;

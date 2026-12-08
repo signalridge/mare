@@ -620,6 +620,7 @@ pub fn set_plugin_effective(lua: &Lua, f: Function) -> mlua::Result<()> {
     state(lua)?.raw_set("plugin_effective", f)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn plugin_effective_fn(lua: &Lua) -> mlua::Result<Function> {
     state(lua)?.raw_get("plugin_effective")
 }
@@ -628,6 +629,7 @@ pub fn set_plugin_kernel_sync(lua: &Lua, f: Function) -> mlua::Result<()> {
     state(lua)?.raw_set("plugin_kernel_sync", f)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn plugin_kernel_sync_fn(lua: &Lua) -> mlua::Result<Function> {
     state(lua)?.raw_get("plugin_kernel_sync")
 }

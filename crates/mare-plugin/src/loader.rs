@@ -74,11 +74,11 @@ macro_rules! builtins {
 }
 
 /// Names of the built-in plugins (load order).
-pub const BUILTIN_NAMES: &[&str] = builtins!(mare_macro::plugin_names);
+pub const BUILTIN_NAMES: &[&str] = builtins!(plugin_names);
 
 /// Built-in plugins precompiled to Lua 5.5 bytecode at build time (what release mare loads).
 #[cfg(not(debug_assertions))]
-pub const BUILTIN_BYTECODE: &[(&str, &[u8])] = builtins!(mare_macro::plugin_bytecode);
+pub const BUILTIN_BYTECODE: &[(&str, &[u8])] = builtins!(plugin_bytecode);
 
 /// Public Lua modules declared with `---@meta <name>` in `preset/types/**/*.lua` (excluding `_`),
 /// generated at build time in both debug and release builds.
@@ -98,7 +98,7 @@ fn module_bytecode() -> &'static [(&'static str, &'static [u8])] {
 /// The scripted `faux` provider: tests, debug builds and `just bench` only —
 /// release builds without the `faux` feature don't ship it.
 #[cfg(all(not(debug_assertions), feature = "faux"))]
-const FAUX: &[(&str, &[u8])] = mare_macro::plugin_bytecode!["provider-faux"];
+const FAUX: &[(&str, &[u8])] = plugin_bytecode!["provider-faux"];
 #[cfg(all(not(debug_assertions), not(feature = "faux")))]
 const FAUX: &[(&str, &[u8])] = &[];
 
@@ -106,7 +106,7 @@ const FAUX: &[(&str, &[u8])] = &[];
 pub fn builtin_text(name: &str) -> Option<std::borrow::Cow<'static, str>> {
     #[cfg(debug_assertions)]
     {
-        std::fs::read_to_string(Path::new(mare_macro::preset_dir!()).join("plugins").join(format!("{name}.lua")))
+        std::fs::read_to_string(Path::new(preset_dir!()).join("plugins").join(format!("{name}.lua")))
             .ok()
             .map(std::borrow::Cow::Owned)
     }
@@ -135,7 +135,7 @@ pub fn builtin_module_texts() -> Vec<(String, std::borrow::Cow<'static, str>)> {
                 }
             }
         }
-        let root = Path::new(mare_macro::preset_dir!()).join("plugins").join("lua");
+        let root = Path::new(preset_dir!()).join("plugins").join("lua");
         let mut out = vec![];
         walk(&root, &root, &mut out);
         out
@@ -183,7 +183,7 @@ pub fn builtin_sources() -> Vec<PluginSource> {
     {
         let dir = std::env::var("MARE_DEV_PLUGINS")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(concat!(mare_macro::preset_dir!(), "/plugins")));
+            .unwrap_or_else(|_| PathBuf::from(concat!(preset_dir!(), "/plugins")));
         let lua_dir = dir.join("lua");
         if lua_dir.is_dir() {
             mare_kernel::set_builtin_lua_dir(lua_dir);

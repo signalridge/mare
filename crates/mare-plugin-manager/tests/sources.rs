@@ -14,18 +14,28 @@ fn have_git() -> bool {
     Command::new("git").arg("--version").output().is_ok()
 }
 
+fn git_cmd(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.current_dir(dir);
+    cmd
+}
+
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = git_cmd(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
         .args(args)
-        .current_dir(dir)
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 fn head(dir: &Path) -> String {
-    let out = Command::new("git").current_dir(dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    let out = git_cmd(dir).args(["rev-parse", "HEAD"]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -296,18 +306,15 @@ fn clone_sets_autocrlf_false_blob_none_and_respects_submodules_flag() {
     let installed = mare_plugin_manager::installed(&cfg);
     assert_eq!(installed.len(), 2);
     for pkg in &installed {
-        let autocrlf = Command::new("git")
-            .args(["-C", &pkg.dir.to_string_lossy(), "config", "--local", "--get", "core.autocrlf"])
-            .output()
-            .unwrap();
+        let autocrlf = git_cmd(&pkg.dir).args(["config", "--local", "--get", "core.autocrlf"]).output().unwrap();
         assert_eq!(
             String::from_utf8_lossy(&autocrlf.stdout).trim(),
             "false",
             "core.autocrlf=false required on {}",
             pkg.name
         );
-        let filter = Command::new("git")
-            .args(["-C", &pkg.dir.to_string_lossy(), "config", "--local", "--get", "remote.origin.partialclonefilter"])
+        let filter = git_cmd(&pkg.dir)
+            .args(["config", "--local", "--get", "remote.origin.partialclonefilter"])
             .output()
             .unwrap();
         assert_eq!(

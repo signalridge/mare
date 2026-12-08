@@ -414,6 +414,7 @@ impl WebRegistry {
     }
 
     /// Snapshot of registered asset mounts (for internal host inspection/tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn assets_snapshot(&self) -> Vec<RegisteredAsset> {
         self.assets.borrow().clone()
     }
@@ -2584,6 +2585,7 @@ impl WebRegistry {
     }
 
     /// Resolve a static asset HTTP request against registered mounts (longest prefix wins).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn resolve_asset(&self, method: &str, req_path: &str) -> AssetResolve {
         match self.prepare_asset_lookup(method, req_path) {
             Ok(prepared) => resolve_prepared_asset(prepared),

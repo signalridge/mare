@@ -96,6 +96,7 @@ impl UserData for PathGlob {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
     mare_shared::lua::reg::register_userdata::<PathGlob>(lua)
 }

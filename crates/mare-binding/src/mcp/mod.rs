@@ -412,6 +412,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn register_userdata(lua: &Lua) -> mlua::Result<()> {
     reg::register_userdata::<McpClient>(lua)?;
     reg::register_userdata::<OAuthLogin>(lua)

@@ -19,6 +19,7 @@ pub fn wait_limit() -> Duration {
 }
 
 /// Change the wait (tests).
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_wait_limit(d: Duration) {
     LIMIT_MS.store(d.as_millis() as u64, Ordering::Relaxed);
 }

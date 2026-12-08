@@ -35,10 +35,10 @@ pub struct TaskHandle {
     outcome: Rc<TaskOutcome>,
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 struct FailNextTaskWrap(std::cell::Cell<bool>);
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_task_wrap(lua: &Lua) {
     lua.set_app_data(FailNextTaskWrap(std::cell::Cell::new(true)));
 }
@@ -61,9 +61,9 @@ impl TaskHandle {
     // allocating the Lua handle fails (injected or real) a registered task must not continue
     // without an owner able to observe it
     fn finish(lua: &Lua, task: Self, abort: &tokio::task::AbortHandle) -> mlua::Result<AnyUserData> {
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, feature = "test-support"))]
         let fail = lua.app_data_ref::<FailNextTaskWrap>().is_some_and(|fail| fail.0.replace(false));
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let fail = false;
         let result = if fail {
             drop(task);

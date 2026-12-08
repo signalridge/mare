@@ -461,6 +461,7 @@ impl Line {
     pub fn new(spans: Vec<Span>) -> Self {
         Self { spans, fill_bg: None, raw: None, priority: 0 }
     }
+    #[cfg(test)]
     pub fn with_priority(mut self, priority: u8) -> Self {
         self.priority = priority;
         self

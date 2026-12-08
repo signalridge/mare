@@ -94,6 +94,7 @@ pub struct Backends<'a> {
 
 /// Pick and run the clipboard copy path for `env` using automatic backend selection; the error
 /// lists every attempt.
+#[cfg(test)]
 pub fn copy_with(text: &str, env: CopyEnvironment, b: &Backends) -> Result<Method, String> {
     copy_with_preference(text, env, BackendPreference::Auto, b)
 }

@@ -178,15 +178,18 @@ pub(crate) fn invalidate_checkout(dir: &Path) {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 static VERIFY_HASH_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Number of actual `verify_hash` content-hash computations performed in this process.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn verify_hash_call_count() -> u64 {
     VERIFY_HASH_CALLS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn compute_verify_hash(o: &PkgOptions, dir: &Path, e: &LockEntry, want: &str) -> HashCheck {
+    #[cfg(any(test, feature = "test-support"))]
     VERIFY_HASH_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let have = match content_hash(dir) {
         Ok(h) => h,

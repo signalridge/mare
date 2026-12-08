@@ -15,17 +15,17 @@ struct State {
     next: u64,
     active: Option<u64>,
     journals: HashMap<u64, HashSet<String>>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_next_completion: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_completion_wrap: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_activations: usize,
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_append: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_close: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_discard_before_release: bool,
 }
 
@@ -56,22 +56,22 @@ pub fn poison_reason(lua: &Lua) -> Option<String> {
 }
 
 /// Test-only injection for the session completion task registration boundary.
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_session_completion(lua: &Lua) {
     gate(lua).state.borrow_mut().fail_next_completion = true;
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_session_completion_wrap(lua: &Lua) {
     gate(lua).state.borrow_mut().fail_completion_wrap = true;
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_completion_wrap_failure(lua: &Lua) -> bool {
     std::mem::take(&mut gate(lua).state.borrow_mut().fail_completion_wrap)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_session_journal_ops(lua: &Lua, activations: usize, append: bool, close: bool) {
     let gate = gate(lua);
     let mut state = gate.state.borrow_mut();
@@ -80,27 +80,27 @@ pub fn fail_session_journal_ops(lua: &Lua, activations: usize, append: bool, clo
     state.fail_close = close;
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_append_failure(lua: &Lua) -> bool {
     std::mem::take(&mut gate(lua).state.borrow_mut().fail_append)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_close_failure(lua: &Lua) -> bool {
     std::mem::take(&mut gate(lua).state.borrow_mut().fail_close)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn fail_next_discard_before_release(lua: &Lua) {
     gate(lua).state.borrow_mut().fail_discard_before_release = true;
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_discard_before_release_failure(lua: &Lua) -> bool {
     std::mem::take(&mut gate(lua).state.borrow_mut().fail_discard_before_release)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn take_completion_failure(lua: &Lua) -> bool {
     std::mem::take(&mut gate(lua).state.borrow_mut().fail_next_completion)
 }
@@ -159,7 +159,7 @@ impl JournalHold {
 
     /// Select the journal used by this session; stale acks from the former session cannot cross.
     pub fn activate(&self) -> mlua::Result<()> {
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, feature = "test-support"))]
         {
             let mut state = self.gate.state.borrow_mut();
             if state.fail_activations > 0 {

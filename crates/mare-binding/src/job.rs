@@ -1102,6 +1102,7 @@ struct ReloadRetainedJobs {
 }
 
 /// Test inspection helper returning `(generation, retained_job_ids)` from `ReloadRetainedJobs`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn retained_jobs_for_test(lua: &Lua) -> Option<(u64, Vec<String>)> {
     lua.app_data_ref::<ReloadRetainedJobs>().map(|retained| {
         let mut ids: Vec<String> = retained.handles.keys().cloned().collect();

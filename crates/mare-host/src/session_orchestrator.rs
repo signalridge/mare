@@ -570,6 +570,7 @@ impl SessionRuntime {
     }
 
     /// Run a configuration mutation on this session's serialized FIFO config queue.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn run_config<F, Fut, T>(&self, f: F) -> Result<T, SessionError>
     where
         F: FnOnce(Arc<Host>) -> Fut + 'static,
@@ -1017,6 +1018,7 @@ impl SessionOrchestrator {
     }
 
     /// Number of currently attached removable [`OrchestratorExt`] layers.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn ext_layer_count(&self) -> usize {
         self.ext_layers.borrow().len()
     }
@@ -1102,6 +1104,7 @@ impl SessionOrchestrator {
     }
 
     /// Current number of cached operation receipts (bounded at [`SESSION_OP_RECEIPT_CAPACITY`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn receipts_len(&self) -> usize {
         self.op_receipts.borrow().len()
     }

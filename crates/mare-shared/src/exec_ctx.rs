@@ -174,6 +174,7 @@ fn scoped_call_future(lua: &Lua, context: Option<Table>, f: Function, args: Mult
 
 /// Run `f(args…)` in a fresh thread tagged with `ctx`. A caller that already runs inside a
 /// context keeps it: nested calls can never drop the tag (only tools-service code enters one).
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
     let ctx = current(lua).unwrap_or(ctx);
     scoped_call(lua, Some(ctx), f, args)?.await

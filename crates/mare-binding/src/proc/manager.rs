@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -24,20 +25,26 @@ use super::super::{exec_ctx, netauth, ossandbox, platform, proc, pty, trees};
 pub const MAX_PROCS_PER_OWNER: usize = 32;
 const IO_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
+#[cfg(any(test, feature = "test-support"))]
 static ACTIVE_PROCS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(test, feature = "test-support"))]
 static ACTIVE_LINGERING_TREES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(test, feature = "test-support"))]
 static LAST_SPAWNED_PID: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn active_proc_count() -> usize {
     ACTIVE_PROCS.load(Ordering::SeqCst)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn active_lingering_tree_count() -> usize {
     ACTIVE_LINGERING_TREES.load(Ordering::SeqCst)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn last_spawned_pid() -> u32 {
     LAST_SPAWNED_PID.load(Ordering::SeqCst)
@@ -47,11 +54,13 @@ struct ProcDropGuard;
 
 impl ProcDropGuard {
     fn new() -> Self {
+        #[cfg(any(test, feature = "test-support"))]
         ACTIVE_PROCS.fetch_add(1, Ordering::SeqCst);
         Self
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for ProcDropGuard {
     fn drop(&mut self) {
         ACTIVE_PROCS.fetch_sub(1, Ordering::SeqCst);
@@ -62,11 +71,13 @@ struct LingeringDropGuard;
 
 impl LingeringDropGuard {
     fn new() -> Self {
+        #[cfg(any(test, feature = "test-support"))]
         ACTIVE_LINGERING_TREES.fetch_add(1, Ordering::SeqCst);
         Self
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for LingeringDropGuard {
     fn drop(&mut self) {
         ACTIVE_LINGERING_TREES.fetch_sub(1, Ordering::SeqCst);
@@ -391,11 +402,11 @@ fn spawn_process(lua: &Lua, mgr: &ProcManager, opts: Table) -> mlua::Result<Mult
             Ok(r) => r,
             Err(e) => return err_tuple(lua, "invalid_arguments", e.to_string()),
         };
-        let pid = raw.pid;
-        let tree_id = raw.tree.identity().cloned();
-        if let Some(p) = pid {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(p) = raw.pid {
             LAST_SPAWNED_PID.store(p, Ordering::SeqCst);
         }
+        let tree_id = raw.tree.identity().cloned();
         let stdin = Arc::new(AsyncMutex::new(raw.stdin.take()));
         let stdout = raw.stdout.take();
         let stderr = raw.stderr.take();

@@ -194,6 +194,7 @@ impl App {
     }
 
     /// Non-blocking completion check for testkit's frame-stepping loop.
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn poll_external_editor_nonblocking(&mut self) -> bool {
         let Some(mut session) = self.external_editor.take() else {
             return false;

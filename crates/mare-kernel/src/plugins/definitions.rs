@@ -650,6 +650,7 @@ impl Kernel {
     /// names that replaced a definition (the caller reloads those, [`Self::reload`], and starts
     /// the new ones, [`Self::start`] skips active plugins) and the refusals. Used when a project
     /// becomes trusted mid-session.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn merge_defs(&self, defs: Vec<PluginDef>) -> (Vec<String>, Vec<OverrideRefusal>) {
         let (replaced, refused) = {
             let mut st = self.st();

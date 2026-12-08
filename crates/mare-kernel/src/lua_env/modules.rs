@@ -825,6 +825,7 @@ end"#,
     }
 
     /// Whether plugin `name`'s `lua/` dir is registered with the module loader (tests).
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn module_dir_registered(&self, name: &str) -> bool {
         self.0.modules.lock().unwrap().dirs.contains_key(name)

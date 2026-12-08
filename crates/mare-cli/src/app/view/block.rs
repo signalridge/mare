@@ -66,11 +66,13 @@ impl Block {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn stored_nodes(&self) -> Option<(Node, Node)> {
         Some((self.node.clone()?, self.expanded.clone()?))
     }
 
     /// The markdown source received so far (streaming answers), if this block has one.
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn source(&self) -> Option<&str> {
         self.md.as_ref().map(|md| md.text())
     }

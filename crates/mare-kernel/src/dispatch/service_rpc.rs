@@ -1303,6 +1303,7 @@ impl Kernel {
     /// Evaluate whether `service` is currently live on this kernel and implements every required
     /// method and contract capability. Returns `Ok(())` when satisfied, or a human-readable
     /// diagnostic reason otherwise.
+    #[cfg(test)]
     pub fn check_service_requirement(
         &self,
         service: &str,

@@ -101,6 +101,7 @@ pub fn leave_bytes_full(main_kitty: bool, alt_kitty: bool, in_alt: bool) -> Vec<
 }
 
 /// Bytes that hand the terminal back (`kitty_pushed` applies to the active screen stacks).
+#[cfg(test)]
 pub fn leave_bytes(kitty_pushed: bool, in_alt: bool) -> Vec<u8> {
     leave_bytes_full(kitty_pushed, kitty_pushed && in_alt, in_alt)
 }

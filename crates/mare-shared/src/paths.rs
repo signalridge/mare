@@ -157,14 +157,19 @@ pub fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::ParentDir => {
-                out.pop();
-            }
             Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) => {}
+                Some(Component::Prefix(_)) if path.has_root() => {}
+                _ => out.push(component),
+            },
             component => out.push(component),
         }
     }
-    out
+    if out.as_os_str().is_empty() && !path.as_os_str().is_empty() { PathBuf::from(".") } else { out }
 }
 
 /// A normalized input spelling and the physical target it names.
@@ -1060,5 +1065,27 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn lexical_normalizes_parent_dirs_without_popping_root_or_leading_parents() {
+        assert_eq!(lexical(Path::new("")), PathBuf::from(""));
+        assert_eq!(lexical(Path::new(".")), PathBuf::from("."));
+        assert_eq!(lexical(Path::new("./a/./b/../c")), PathBuf::from("a/c"));
+        assert_eq!(lexical(Path::new("a/..")), PathBuf::from("."));
+        assert_eq!(lexical(Path::new("..")), PathBuf::from(".."));
+        assert_eq!(lexical(Path::new("../a")), PathBuf::from("../a"));
+        assert_eq!(lexical(Path::new("../../a")), PathBuf::from("../../a"));
+        assert_eq!(lexical(Path::new("a/../../b")), PathBuf::from("../b"));
+        assert_eq!(lexical(Path::new("a/../../../b")), PathBuf::from("../../b"));
+        assert_eq!(lexical(Path::new("/..")), PathBuf::from("/"));
+        assert_eq!(lexical(Path::new("/../../etc")), PathBuf::from("/etc"));
+        assert_eq!(lexical(Path::new("/var/../tmp/a/../../..")), PathBuf::from("/"));
+        #[cfg(windows)]
+        {
+            assert_eq!(lexical(Path::new(r"C:\..\a")), PathBuf::from(r"C:\a"));
+            assert_eq!(lexical(Path::new(r"C:\..\..")), PathBuf::from(r"C:\"));
+            assert_eq!(lexical(Path::new(r"C:a\..\..\b")), PathBuf::from(r"C:..\b"));
+        }
     }
 }

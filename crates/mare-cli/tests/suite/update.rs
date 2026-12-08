@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 use std::io::Write;
+#[cfg(unix)]
 use std::process::Command;
 
 use serde_json::json;
@@ -21,7 +22,7 @@ fn init_git_repo(dir: &std::path::Path, plugin_name: &str, tag: &str) {
         vec!["commit", "-q", "-m", "init"],
         vec!["tag", tag],
     ] {
-        let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+        let out = fixture_git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
     }
 }
@@ -35,7 +36,7 @@ fn commit_tag(dir: &std::path::Path, tag: &str, msg: &str) {
         vec!["commit", "-q", "-m", msg],
         vec!["tag", tag],
     ] {
-        let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+        let out = fixture_git(dir).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
     }
 }
@@ -363,11 +364,11 @@ async fn mare_update_plugins_updates_unpinned_and_respects_pins() {
         let lock: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(env.config_dir().join("mare-lock.json")).unwrap()).unwrap();
         let alpha_v11 = String::from_utf8(
-            Command::new("git").current_dir(repo_a.path()).args(["rev-parse", "v1.1.0^{commit}"]).output().unwrap().stdout,
+            fixture_git(repo_a.path()).args(["rev-parse", "v1.1.0^{commit}"]).output().unwrap().stdout,
         )
         .unwrap();
         let beta_v10 = String::from_utf8(
-            Command::new("git").current_dir(repo_b.path()).args(["rev-parse", "v1.0.0^{commit}"]).output().unwrap().stdout,
+            fixture_git(repo_b.path()).args(["rev-parse", "v1.0.0^{commit}"]).output().unwrap().stdout,
         )
         .unwrap();
         assert_eq!(lock["packages"]["me/alpha"]["commit"], alpha_v11.trim());

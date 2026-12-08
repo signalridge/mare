@@ -409,6 +409,21 @@ fn run_with(
     Ok(String::from_utf8_lossy(&stdout).trim().to_string())
 }
 
+/// Isolated `git` `Command` for unit tests in `dir`, with inherited `GIT_*` variables cleared
+/// so an active hook or worktree (`GIT_DIR` / `GIT_WORK_TREE`) cannot redirect writes into the
+/// developer repository.
+#[cfg(test)]
+pub(crate) fn test_git(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            c.env_remove(key);
+        }
+    }
+    c.current_dir(dir);
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

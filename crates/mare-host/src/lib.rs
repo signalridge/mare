@@ -179,6 +179,7 @@ struct ReloadInfo {
 impl Host {
     /// Synchronize the Lua `NetOriginSource` with the kernel's current session identity so
     /// subsequent `approver(lua)` captures freeze the origin.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn sync_net_origin(&self) {
         let (session_id, session_epoch) = self.kernel.event_log().session_identity();
         mare_binding::netauth::set_origin_source(self.lua(), session_id, session_epoch);
@@ -274,6 +275,7 @@ impl Host {
     }
 
     /// Asynchronously emit a `ui/print` observation event.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn spawn_ui_print(&self, text: &str) {
         self.spawn_ui_print_node(text, None);
     }
@@ -385,6 +387,7 @@ impl Host {
         self.reload.load_init
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_reload_full_incomplete(&self) -> bool {
         self.reload_full_incomplete.get()
     }
@@ -406,6 +409,7 @@ impl ShutdownReport {
 
 /// Eagerly triggers public host `UserData` and child-VM capability registrations for
 /// API-parity inspection without launching a subagent session.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn register_public_host_apis(lua: &mlua::Lua) -> mlua::Result<()> {
     mare_shared::lua::reg::register_userdata::<agent::AgentHandle>(lua)?;

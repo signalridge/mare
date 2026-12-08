@@ -58,6 +58,7 @@ impl State {
 }
 
 impl Custom {
+    #[cfg(test)]
     pub fn is_run_end(&self) -> bool {
         self.kind.as_deref() == Some("agent/run-end")
     }

@@ -77,6 +77,7 @@ impl SessionOpReceipts {
         Self { cap: cap.max(1), entries: VecDeque::with_capacity(cap.min(SESSION_OP_RECEIPT_CAPACITY)) }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }

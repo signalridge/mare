@@ -7,18 +7,24 @@
 //! Host rules and non-public ranges (Apache-2.0); special-range IPv6 checks (NAT64,
 //! 6to4, Teredo, etc.) and fake-IP resolution / local-proxy routing (MIT).
 
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, RwLock};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::RwLock;
+use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Table};
 
 /// Test/debug resolver override: `name -> addresses` (consulted before the system resolver).
+#[cfg(any(test, feature = "test-support"))]
 static RESOLVER: RwLock<Option<HashMap<String, Vec<IpAddr>>>> = RwLock::new(None);
+#[cfg(any(test, feature = "test-support"))]
 static RESOLVER_DELAY: RwLock<Option<std::time::Duration>> = RwLock::new(None);
 
 /// Replace the resolver override (tests: map a fake name to a local server to observe pinning
 /// and the private-address check without real DNS). `None` restores the system resolver.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_resolver_override(map: Option<HashMap<String, Vec<IpAddr>>>) {
     if let Ok(mut g) = RESOLVER.write() {
@@ -27,6 +33,7 @@ pub fn set_resolver_override(map: Option<HashMap<String, Vec<IpAddr>>>) {
 }
 
 /// Optional artificial delay in [`lookup`] (tests: verify fetch timeout covers DNS resolution).
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn set_resolver_delay(delay: Option<std::time::Duration>) {
     if let Ok(mut g) = RESOLVER_DELAY.write() {
@@ -35,6 +42,7 @@ pub fn set_resolver_delay(delay: Option<std::time::Duration>) {
 }
 
 async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(delay) = RESOLVER_DELAY.read().ok().and_then(|g| *g) {
         tokio::time::sleep(delay).await;
     }
@@ -46,8 +54,8 @@ async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
-    let over = RESOLVER.read().ok().and_then(|g| g.as_ref().and_then(|m| m.get(host).cloned()));
-    if let Some(ips) = over {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(ips) = RESOLVER.read().ok().and_then(|g| g.as_ref().and_then(|m| m.get(host).cloned())) {
         return Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect());
     }
     tokio::net::lookup_host((host, port)).await.map(|a| a.collect()).map_err(|e| format!("resolve {host}: {e}"))

@@ -205,6 +205,7 @@ impl MethodSpec {
     pub fn is_host(&self) -> bool {
         self.provider == MethodProvider::Host
     }
+    #[cfg(test)]
     pub fn provider_name(&self) -> &'static str {
         self.provider.as_str()
     }
@@ -1404,6 +1405,7 @@ pub fn rpc_methods_from_contracts<C: std::borrow::Borrow<ServiceContract>>(
 }
 
 /// RPC catalog entries derived from contracts: `service.method` → `{description, params, result}`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn rpc_methods(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String, Json>> {
     Ok(rpc_methods_from_contracts(&parse_contracts(lua, contracts)?))
 }
@@ -1430,6 +1432,7 @@ pub fn rpc_events_from_contracts<C: std::borrow::Borrow<ServiceContract>>(
 }
 
 /// Event catalog entries for `mare rpc schema` (`PROTOCOL_EVENTS` merged with built-in contract `events`).
+#[cfg(any(test, feature = "test-support"))]
 pub fn rpc_events(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String, Json>> {
     rpc_events_from_contracts(&parse_contracts(lua, contracts)?)
 }

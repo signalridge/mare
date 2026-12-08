@@ -139,6 +139,14 @@ jobs:
       - if: needs.plan.outputs.rust_lint == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - if: needs.plan.outputs.rust_lint == 'true'
+        run: cargo clippy --workspace --all-targets --release -- -D warnings
+      - if: needs.plan.outputs.rust_lint == 'true'
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
+        with:
+          tool: cargo-shear
+      - if: needs.plan.outputs.rust_lint == 'true'
+        run: cargo shear
+      - if: needs.plan.outputs.rust_lint == 'true'
         run: |
           python3 scripts/lua_api_wrapper_lint.py --self-test
           python3 scripts/lua_api_wrapper_lint.py

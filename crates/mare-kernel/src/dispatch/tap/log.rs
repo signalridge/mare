@@ -124,6 +124,7 @@ impl ProjectedPayload {
         self.projected.as_ref().unwrap_or(&self.raw)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn invalidate_wire_bounds(&mut self) {
         self.bounded = false;
         self.pre_encoded = None;

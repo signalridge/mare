@@ -465,11 +465,13 @@ impl Renderer {
     }
 
     /// Stage full-scrollback replay rows to flush inside the next synchronized frame.
+    #[cfg(test)]
     pub fn stage_replay(&mut self, rows: &[Line]) {
         self.stage_replay_inner(rows, true, crate::reflow::RebuildTrigger::Resize);
     }
 
     /// Stage visible-tail replay rows (no `CSI 3J`) to flush inside the next synchronized frame.
+    #[cfg(test)]
     pub fn stage_replay_visible(&mut self, rows: &[Line]) {
         self.stage_replay_inner(rows, false, crate::reflow::RebuildTrigger::Resize);
     }

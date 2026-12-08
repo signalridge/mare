@@ -466,6 +466,7 @@ impl Editor {
     }
 
     /// Replace the token before the cursor with `s` (cursor ends after it).
+    #[cfg(test)]
     pub fn replace_current_token(&mut self, s: &str) {
         self.replace_current_token_with(s, None, None);
     }

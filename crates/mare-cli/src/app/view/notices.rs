@@ -88,10 +88,12 @@ impl Notices {
         self.cards.retain(|card| card.id.as_deref() != Some(id));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn texts(&self) -> Vec<String> {
         self.cards.iter().map(|card| card.entry.0.clone()).collect()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn push(&mut self, n: (String, String, Instant)) {
         self.push_inner(n, None, None);
     }
@@ -159,6 +161,7 @@ impl Notices {
         self.cards.iter().map(|card| &card.entry)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn oldest_age(&self, now: Instant) -> Option<Duration> {
         self.cards.iter().map(|card| card.age(now)).max()
     }
@@ -168,6 +171,7 @@ impl Notices {
         self.first_card.as_deref() == Some(text)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::app) fn clear(&mut self) {
         self.cards.clear();
     }
