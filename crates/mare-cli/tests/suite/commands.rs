@@ -3186,3 +3186,129 @@ async fn commands_awaiting_async_is_scoped_strictly_to_active_command_coroutine(
     })
     .await
 }
+
+/// Issue #857: `/effort` accepts `--session` in either position (`/effort high --session` and `/effort --session high`).
+#[tokio::test]
+async fn effort_accepts_session_flag_before_or_after_level() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        let saved_before: String = eval(&h, "return tostring(L:effort())").await;
+
+        exec(&h, r#"N = {} CM:run("/effort high --session")"#).await;
+        let (eff1, notice1): (String, String) = eval(&h, "return tostring(L:effort()), table.concat(N, '\\n')").await;
+        assert_eq!(eff1, "high", "/effort high --session failed: {notice1}");
+        assert!(notice1.contains("this session"), "{notice1}");
+
+        exec(&h, r#"N = {} CM:run("/effort --session low")"#).await;
+        let (eff2, notice2): (String, String) = eval(&h, "return tostring(L:effort()), table.concat(N, '\\n')").await;
+        assert_eq!(eff2, "low", "/effort --session low failed: {notice2}");
+        assert!(notice2.contains("this session"), "{notice2}");
+
+        // Global/saved effort remained unchanged.
+        let (ok_reset, eff_after_reset): (bool, String) =
+            eval(&h, "L:reset_session_effort(); return true, tostring(L:effort())").await;
+        assert!(ok_reset);
+        assert_eq!(eff_after_reset, saved_before, "session-scoped /effort must not persist globally");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #863: Built-in slash commands that accept arguments declare `args` hints (and `auto_execute` where optional).
+#[tokio::test]
+async fn builtin_argument_commands_declare_args_hints() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["approvals", "compact", "conversations", "copy", "mcp", "plugins"]).build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let report: String = eval(
+            &h,
+            r#"
+            local expected = {
+                ["add-dir"] = true,
+                approval = true,
+                btw = true,
+                compact = true,
+                copy = true,
+                export = true,
+                label = false,
+                login = true,
+                logout = true,
+                mcp = true,
+                name = true,
+                plugins = true,
+                reload = true,
+                resume = true,
+                session = true,
+                ["show-reasoning"] = true,
+                undo = true,
+            }
+            local missing = {}
+            for name, want_auto in pairs(expected) do
+                local d = CM:get(name)
+                if not d or type(d.args) ~= "string" or d.args == "" then
+                    missing[#missing + 1] = name .. ":missing_args"
+                elseif d.auto_execute ~= want_auto then
+                    missing[#missing + 1] = name .. ":auto=" .. tostring(d.auto_execute)
+                end
+            end
+            return table.concat(missing, ",")
+            "#,
+        )
+        .await;
+        assert!(report.is_empty(), "command args/auto_execute mismatches: {report}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #884: `/export` omits internal `context_disclosure` entries just like live transcript and Ctrl+T.
+#[tokio::test]
+async fn export_filters_out_context_disclosure_entries() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "echo: hello export" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        h.prompt("hello export", json!({})).await.unwrap();
+
+        let out_path = env.cwd.join("exported.md");
+        global(&h, "OUT_PATH", out_path.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            local msgs = A:list_messages().data
+            local with_disc = {
+                msgs[1],
+                {
+                    role = "user",
+                    context_disclosure = true,
+                    content = { { type = "text", text = "<system-reminder>Available subagent models: none</system-reminder>" } },
+                },
+                msgs[2],
+            }
+            A.list_messages = function() return { data = with_disc } end
+            CM:run("/export " .. OUT_PATH)
+            "#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "exported.md written", || {
+            let p = out_path.clone();
+            async move { p.exists() }
+        })
+        .await;
+        let exported = std::fs::read_to_string(&out_path).unwrap();
+        assert!(exported.contains("hello export"), "{exported}");
+        assert!(exported.contains("echo: hello export"), "{exported}");
+        assert!(!exported.contains("context_disclosure") && !exported.contains("Available subagent models"), "{exported}");
+        h.shutdown().await;
+    })
+    .await
+}

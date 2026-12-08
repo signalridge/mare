@@ -180,7 +180,7 @@ return function(deps)
 		end
 		local ok, err = delete_files(s.path, s.session_id)
 		if not ok then
-			ui.notify("Session not deleted: " .. tostring(err), "warning")
+			ui.notify("Session not deleted: " .. tostring(type(err) == "table" and err.message or err), "warning")
 			return false
 		end
 		ui.notify("Deleted session " .. (short_id(s.session_id) or "?"))
@@ -445,14 +445,11 @@ return function(deps)
 	--- concurrent switch would fail inside `begin_switch` without surfacing a UI notice
 	local function refuse_busy(cmd)
 		if ctx.agent:activity().busy then
-			ui.notify(("A turn is running — interrupt it first (Esc), then %s"):format(cmd), "warning")
+			ui.notify(("%s isn't available while a turn is running (Esc stops it)"):format(cmd), "warning")
 			return true
 		end
 		if deps.switching and deps.switching() then
-			ui.notify(
-				("A session switch is already in progress — wait for it to finish, then %s"):format(cmd),
-				"warning"
-			)
+			ui.notify(("%s isn't available while a session switch is in progress"):format(cmd), "warning")
 			return true
 		end
 		return false

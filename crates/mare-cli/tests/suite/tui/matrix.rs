@@ -377,7 +377,7 @@ fn command_settled(cmd: &str, state: SessionState, snap: &CommandSnapshot, t: &m
             } else if state == SessionState::Empty {
                 has_notice_matching("Nothing to fork yet")
             } else if matches!(state, SessionState::AfterTurn | SessionState::AfterResume) {
-                has_notice_matching("Cannot fork: source has no recorded completed turn")
+                has_notice_matching("No earlier")
             } else {
                 has_notice_matching("Forked to new session")
             }
@@ -471,11 +471,7 @@ async fn check_command_outcome(
     snap: &CommandSnapshot,
     t: &mut Term,
 ) -> Result<(), String> {
-    let expected_command_error = matches!(
-        (cmd, state),
-        ("/clone", SessionState::Empty | SessionState::AfterResume)
-            | ("/fork", SessionState::AfterTurn | SessionState::AfterResume)
-    );
+    let expected_command_error = matches!((cmd, state), ("/clone", SessionState::Empty | SessionState::AfterResume));
     let cmd_name = cmd.split_whitespace().next().unwrap_or(cmd);
     let err_prefix = format!("{cmd_name}: ");
     if !expected_command_error && t.vt.notice_texts().iter().any(|n| n.starts_with(&err_prefix)) {
@@ -594,7 +590,18 @@ async fn matrix_new_and_clear_redraw_welcome_banner_across_states() {
         for cmd in SESSION_RESET_COMMANDS.iter().copied().chain(["/clear"]) {
             for state in SessionState::ALL {
                 let mut t = setup_state(state, &[], json!({})).await;
-                run_slash_until(&mut t, cmd, |t| !t.vt.busy() && invariants::has_welcome_banner(&t.history())).await;
+                if state == SessionState::MidStream {
+                    run_slash_until(&mut t, cmd, |t| t.vt.has_modal()).await;
+                    t.key(KeyCode::Char('y'), Modifiers::NONE);
+                    t.step().await;
+                    t.until_vt(&format!("{cmd} confirmed reset"), |t| {
+                        !t.vt.busy() && !t.vt.has_modal() && invariants::has_welcome_banner(&t.history())
+                    })
+                    .await;
+                } else {
+                    run_slash_until(&mut t, cmd, |t| !t.vt.busy() && invariants::has_welcome_banner(&t.history()))
+                        .await;
+                }
                 let res = check_standard_cell(&mut t, true, |t| {
                     let hist = t.history();
                     if !invariants::has_welcome_banner(&hist) {

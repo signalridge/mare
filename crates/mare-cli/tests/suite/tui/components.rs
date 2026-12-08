@@ -1970,9 +1970,9 @@ async fn reload_while_model_request_active_shows_clean_notice_without_traceback(
             s.replace(['╭', '╮', '╰', '╯', '│', '─'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
         };
         for (cmd, expected) in [
-            ("/reload", "/reload isn't available while a model request is active (Esc stops it)"),
-            ("/reload config", "/reload config isn't available while a model request is active (Esc stops it)"),
-            ("/reload agent", "/reload agent isn't available while a model request is active (Esc stops it)"),
+            ("/reload", "/reload isn't available while a turn is running (Esc stops it)"),
+            ("/reload config", "/reload config isn't available while a turn is running (Esc stops it)"),
+            ("/reload agent", "/reload agent isn't available while a turn is running (Esc stops it)"),
         ] {
             t.vt.dismiss_notices();
             t.submit(cmd).await;
@@ -2015,13 +2015,13 @@ async fn reload_while_model_request_active_shows_clean_notice_without_traceback(
         t.vt.dismiss_notices();
         t.submit("/notifications").await;
         t.until("notifications overlay", |s| {
-            s.contains("Notifications") && flat_text(s).contains("model request is active")
+            s.contains("Notifications") && flat_text(s).contains("while a turn is running")
         })
         .await;
         let overlay = t.screen();
         assert!(!overlay.contains("stack traceback"), "unclipped notification contained traceback:\n{overlay}");
         assert!(!overlay.contains("runtime error:"), "unclipped notification contained runtime error:\n{overlay}");
-        assert!(flat_text(&overlay).contains("/reload agent isn't available while a model request is active"));
+        assert!(flat_text(&overlay).contains("/reload agent isn't available while a turn is running"));
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("notifications closed", |s| !s.contains("Notifications")).await;
 

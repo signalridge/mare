@@ -969,6 +969,8 @@ return {
 			for _, cmd_name in ipairs({ "side", "btw" }) do
 				sub.commands:register(cmd_name, {
 					acp_args = false,
+					args = "[question]",
+					auto_execute = true,
 					description = "Open or control an ephemeral side conversation (/"
 						.. cmd_name
 						.. " [<question> | back | close])",

@@ -9,11 +9,15 @@ return function(ctx, args)
 		return false, "No model service"
 	end
 	local session = false
-	local a = args
-	if a == "--session" or string.find(a, "^%-%-session%s") then
-		session = true
-		a = string.match(a, "^%-%-session%s*(.*)$")
+	local parts = {}
+	for tok in string.gmatch(args or "", "%S+") do
+		if tok == "--session" then
+			session = true
+		else
+			parts[#parts + 1] = tok
+		end
 	end
+	local a = table.concat(parts, " ")
 	if a ~= "" then
 		local used, err, msg = E.set(ctx, a, { session = session })
 		if err then

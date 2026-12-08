@@ -1536,3 +1536,52 @@ async fn concurrent_session_writes_bind_parent_leaf_under_commit_mutex() {
     })
     .await
 }
+
+/// Issue #827: `ctx.session:append_compaction()` with missing or invalid arguments must fail before
+/// writing to the journal so it neither commits a malformed entry nor poisons subsequent writes.
+#[tokio::test]
+async fn append_compaction_rejects_invalid_args_without_poisoning_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "after invalid compaction" }])).build().await;
+        expose(&h);
+        let res: Value = eval::<String>(
+            &h,
+            r#"
+            local ok1, r1, e1 = pcall(function() return S:append_compaction() end)
+            local ok2, r2, e2 = pcall(function() return S:append_compaction("   ", nil, 10) end)
+            local ok3, r3, e3 = pcall(function() return S:append_compaction("valid summary", "not-a-msg", 10) end)
+            local ok4, r4, e4 = pcall(function() return S:append_compaction("valid summary", nil, -5) end)
+            local ok5, r5, e5 = pcall(function() return S:append_compaction("valid summary", nil, 10, nil, "bad-extra") end)
+            local leaf_before = S:leaf()
+            local rec_ok, rec_res = pcall(function() return S:add_record("probe/after", { ok = true }, { sync = true }) end)
+            return mare.json.encode({
+                bad1 = ok1 and r1 == nil and type(e1) == "string",
+                bad2 = ok2 and r2 == nil and type(e2) == "string",
+                bad3 = ok3 and r3 == nil and type(e3) == "string",
+                bad4 = ok4 and r4 == nil and type(e4) == "string",
+                bad5 = ok5 and r5 == nil and type(e5) == "string",
+                leaf_nil = leaf_before == nil,
+                rec_ok = rec_ok and rec_res ~= nil and rec_res ~= false,
+                no_poison = mare.task.session_error() == nil,
+            })
+            "#,
+        )
+        .await
+        .parse()
+        .unwrap();
+        assert_eq!(res["bad1"], true, "{res}");
+        assert_eq!(res["bad2"], true, "{res}");
+        assert_eq!(res["bad3"], true, "{res}");
+        assert_eq!(res["bad4"], true, "{res}");
+        assert_eq!(res["bad5"], true, "{res}");
+        assert_eq!(res["leaf_nil"], true, "{res}");
+        assert_eq!(res["rec_ok"], true, "{res}");
+        assert_eq!(res["no_poison"], true, "{res}");
+
+        let prompt_res = h.prompt("turn after rejected compaction", json!({})).await.unwrap();
+        assert!(prompt_res["error"].is_null(), "subsequent turn must succeed: {prompt_res}");
+        h.shutdown().await;
+    })
+    .await
+}

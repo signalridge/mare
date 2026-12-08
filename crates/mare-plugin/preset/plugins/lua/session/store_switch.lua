@@ -141,12 +141,18 @@ local function requests_pending(st, owner)
 		or (compact and require("mare_lib").callable(compact.busy) and compact:busy())
 end
 
-local function drain_side(st, wait_turn, expected_owner)
+local function drain_side(st, wait_turn, expected_owner, action_desc)
 	local llm = st.D.follow.llm()
 	local compact = st.D.follow.compact()
 	local owner = expected_owner or st.S.id
+	local function fail_msg(reason)
+		if action_desc == false then
+			return reason
+		end
+		return ("Could not %s: %s"):format(action_desc or "start a new session", reason)
+	end
 	if st.S.id ~= owner then
-		return nil, "Could not start a new session: the active session changed"
+		return nil, fail_msg("the active session changed")
 	end
 	local function side_pending()
 		return llm and require("mare_lib").callable(llm.side_requests_pending) and llm:side_requests_pending(owner)
@@ -175,18 +181,18 @@ local function drain_side(st, wait_turn, expected_owner)
 	local deadline = mare.task.clock() + 1000
 	while pending() do
 		if st.S.id ~= owner then
-			return nil, "Could not start a new session: the active session changed"
+			return nil, fail_msg("the active session changed")
 		end
 		if mare.task.clock() >= deadline then
 			if wait_turn and wait_turn() then
-				return nil, "Could not start a new session: the previous turn did not stop in time"
+				return nil, fail_msg("the previous turn did not stop in time")
 			end
 			return nil, "Cannot switch sessions: side requests did not stop in time"
 		end
 		mare.task.sleep(10)
 	end
 	if st.S.id ~= owner then
-		return nil, "Could not start a new session: the active session changed"
+		return nil, fail_msg("the active session changed")
 	end
 	return true
 end
@@ -709,8 +715,8 @@ return function(opts)
 	end, "session switch state")
 
 	return {
-		drain_side = function(wait_turn, expected_owner)
-			return drain_side(st, wait_turn, expected_owner)
+		drain_side = function(wait_turn, expected_owner, action_desc)
+			return drain_side(st, wait_turn, expected_owner, action_desc)
 		end,
 		drain_subagents = function()
 			local lib = require("mare_lib")
@@ -724,13 +730,17 @@ return function(opts)
 					ok, err = pcall(mare.subagent.drain_session)
 				end
 				if not ok then
-					lib.fail("busy", "Cannot switch sessions: " .. tostring(err))
+					local msg = (type(err) == "table" and type(err.message) == "string") and err.message
+						or one_line_err(err)
+					lib.fail("busy", "Cannot switch sessions: " .. msg)
 				end
 			end
 			if st.D.run_session_drains then
 				local ok_res, err_res = pcall(st.D.run_session_drains)
 				if not ok_res then
-					lib.fail("busy", "Cannot switch sessions: " .. tostring(err_res))
+					local msg = (type(err_res) == "table" and type(err_res.message) == "string") and err_res.message
+						or one_line_err(err_res)
+					lib.fail("busy", "Cannot switch sessions: " .. msg)
 				end
 			end
 		end,

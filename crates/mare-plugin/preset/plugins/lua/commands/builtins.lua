@@ -155,6 +155,8 @@ local function register_core(ctx, commands, stacks, registry)
 	})
 
 	reg("export", {
+		args = "[path]",
+		auto_execute = true,
 		description = "Export the conversation as Markdown (/export [path])",
 		run = function(args)
 			return require("commands.export")(ctx, args)
@@ -220,6 +222,8 @@ local function register_browse_and_reasoning(ctx, commands, run_local)
 
 	local show_reasoning = false
 	reg("show-reasoning", {
+		args = "[on|off]",
+		auto_execute = true,
 		description = "Toggle showing full reasoning instead of “Thought for N s”",
 		availability = "tui",
 		acp_args = false,
@@ -299,6 +303,8 @@ local function register_ops(ctx, commands)
 	})
 
 	reg("reload", {
+		args = "[plugin|config]",
+		auto_execute = true,
 		description = "Reload plugins (/reload [plugin]) or the configuration (/reload config)",
 		run = function(args)
 			return require("commands.reload")(ctx, args)
@@ -329,6 +335,8 @@ local function register_ops(ctx, commands)
 	})
 
 	reg("login", {
+		args = "[provider]",
+		auto_execute = true,
 		description = "Log in to a provider (/login [provider])",
 		acp_args = false,
 		run = function(args)
@@ -338,6 +346,8 @@ local function register_ops(ctx, commands)
 
 	reg("add-dir", {
 		acp_args = "<path>",
+		args = "[path]",
+		auto_execute = true,
 		description = "Add a directory to the workspace (/add-dir <path>)",
 		run = function(args)
 			return require("commands.add_dir")(ctx, args)
@@ -353,6 +363,8 @@ local function register_ops(ctx, commands)
 	})
 
 	reg("logout", {
+		args = "[provider]",
+		auto_execute = true,
 		description = "Remove a provider's stored credentials (/logout [provider])",
 		acp_args = "provider",
 		complete = function(prefix)
