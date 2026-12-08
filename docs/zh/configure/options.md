@@ -51,7 +51,7 @@
 | `ui` | table | `{ layout = { regions = {  } }, stopping = { spinner = true }, tool_call = { spinner = "braille" }, working = { elapsed = "auto", glyph = "ember", interrupt_hint = true, label = "glint", preset = "combined", sep = "dot", text_throttle_ms = 250, tips = true, tokens = true, tools = "still" } }` | UI configuration: { layout = { ... }, working = ..., tool_call = { ... }, stopping = { ... } } |
 | `update_check` | boolean or string | `"notify"` | check GitHub releases for a newer mare: "notify" \| "auto" (stage standalone updates) \| false (at most daily, interactive sessions; nothing else is sent) |
 | `watchdog_ms` | integer | `10000` | **仅限单次调用.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |
-| `webserver` | table | `{ accept_partial = {  }, allowed_origins = {  }, auto_install = true, enabled = false, host = "127.0.0.1", plain_http = false, port = 0, remote_admin = false, trusted_hosts = {  }, ui_package = "signalridge/mare-web" }` | Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, accept_partial } |
+| `webserver` | table | `{ accept_partial = {  }, allowed_origins = {  }, auto_install = true, enabled = false, host = "127.0.0.1", plain_http = false, port = 0, trusted_hosts = {  }, ui_package = "signalridge/mare-web" }` | Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, tls_cert?, tls_key?, plain_http?, accept_partial } |
 
 ## 插件选项
 

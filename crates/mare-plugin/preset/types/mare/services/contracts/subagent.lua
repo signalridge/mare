@@ -125,7 +125,6 @@ return {
 				doc = "Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				registration = true,
 				params = object({ definition = type_definition, replace = boolean }, { "definition" }),

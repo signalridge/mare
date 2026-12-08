@@ -325,7 +325,6 @@ pub(super) fn spawn_ws_rpc(
     rpc: Rc<RpcRuntime>,
     on_upgrade: hyper::upgrade::OnUpgrade,
     opts: WsTransportOptions,
-    local_admin: bool,
     peer_addr: SocketAddr,
     origin: Option<String>,
     auth: Arc<AuthState>,
@@ -371,24 +370,12 @@ pub(super) fn spawn_ws_rpc(
         tracing::info!(
             target: "mare::web_audit",
             remote = %peer_addr,
-            local_admin,
             ?origin,
             "ws rpc session opened"
         );
         let reader = ChannelMessageReader::new(inbound_rx);
         let stop = shutdown.cancelled_owned();
-        serve_with_io(
-            rpc,
-            reader,
-            out_tx,
-            writer,
-            Some(close_code_hint),
-            Principal::Owner { remote_admin: local_admin },
-            false,
-            true,
-            None,
-            stop,
-        )
-        .await;
+        serve_with_io(rpc, reader, out_tx, writer, Some(close_code_hint), Principal::Owner, false, true, None, stop)
+            .await;
     });
 }

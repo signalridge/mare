@@ -135,7 +135,6 @@ return {
 				doc = "Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				params = object({ line = string, input = command_input, session_id = string }, { "line" }),
 				order = { "line", "input", "..." },
 				result = object({ result = {} }),
@@ -145,7 +144,6 @@ return {
 				doc = "Register a slash command or alias (`alias_of`) owned by the caller; `acp_args = false` hides it from ACP and a string advertises an argument-required form. Set `submits_prompt` for handlers returning the agent submission identity; remote callers must pass `replace = true` to overwrite an existing name, and releasing a registration restores any previous definition.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				registration = true,
 				params = object({
 					name = string,

@@ -3005,7 +3005,6 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `plugin` | `string` | 是 |  |
 | `provenance` | `mare.WebProvenanceInfo` |  |  |
 | `ready` | `boolean` | 是 |  |
-| `requires_remote_admin` | `boolean` | 是 |  |
 | `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | 是 |  |
 | `scope` | `"session" \| "host"` | 是 |  |
 | `slot` | `string` | 是 |  |
@@ -3045,7 +3044,6 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | `icon` | `string` |  |  |
 | `order` | `integer` |  |  |
 | `panel_id` | `string` | 是 |  |
-| `requires_remote_admin` | `boolean` |  |  |
 | `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
 | `scope` | `"session" \| "host"` |  |  |
 | `slot` | `string` | 是 |  |

@@ -3005,7 +3005,6 @@ Result:
 | `plugin` | `string` | yes |  |
 | `provenance` | `mare.WebProvenanceInfo` |  |  |
 | `ready` | `boolean` | yes |  |
-| `requires_remote_admin` | `boolean` | yes |  |
 | `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` | yes |  |
 | `scope` | `"session" \| "host"` | yes |  |
 | `slot` | `string` | yes |  |
@@ -3045,7 +3044,6 @@ Result:
 | `icon` | `string` |  |  |
 | `order` | `integer` |  |  |
 | `panel_id` | `string` | yes |  |
-| `requires_remote_admin` | `boolean` |  |  |
 | `requires_services` | `{ capabilities?: string[], methods?: string[], optional_methods?: string[], service: string }[]` |  |  |
 | `scope` | `"session" \| "host"` |  |  |
 | `slot` | `string` | yes |  |

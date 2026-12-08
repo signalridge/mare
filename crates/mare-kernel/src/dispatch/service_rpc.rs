@@ -1259,18 +1259,16 @@ impl Kernel {
         None
     }
 
-    /// Evaluate whether `service` satisfies a web panel's RPC service requirement for a caller with
-    /// `remote_admin` privileges: required methods must be implemented, exported to RPC
-    /// (`expose = "both"`), and allowed for the caller's `remote_admin` status, while
+    /// Evaluate whether `service` satisfies a web panel's RPC service requirement: required methods
+    /// must be implemented and exported to RPC (`expose = "both"`), while
     /// `requires_capabilities` and explicit `capabilities` verify implementation presence.
     pub fn check_service_requirement_for_rpc(
         &self,
         service: &str,
         methods: &[String],
         capabilities: &[String],
-        remote_admin: bool,
     ) -> Result<(), String> {
-        self.check_service_requirement_inner(service, methods, capabilities, true, remote_admin, None)
+        self.check_service_requirement_inner(service, methods, capabilities, true, None)
     }
 
     /// Variant of [`Self::check_service_requirement_for_rpc`] that also checks per-caller
@@ -1280,10 +1278,9 @@ impl Kernel {
         service: &str,
         methods: &[String],
         capabilities: &[String],
-        remote_admin: bool,
         caller: Option<u64>,
     ) -> Result<(), String> {
-        self.check_service_requirement_inner(service, methods, capabilities, true, remote_admin, caller)
+        self.check_service_requirement_inner(service, methods, capabilities, true, caller)
     }
 
     /// Resolve a Lua service caller value (numeric `ctx_id` or Cordis `Context`) to its numeric `ctx_id`.
@@ -1310,7 +1307,7 @@ impl Kernel {
         methods: &[String],
         capabilities: &[String],
     ) -> Result<(), String> {
-        self.check_service_requirement_inner(service, methods, capabilities, false, true, None)
+        self.check_service_requirement_inner(service, methods, capabilities, false, None)
     }
 
     fn check_service_requirement_inner(
@@ -1319,10 +1316,9 @@ impl Kernel {
         methods: &[String],
         capabilities: &[String],
         rpc_only: bool,
-        remote_admin: bool,
         caller: Option<u64>,
     ) -> Result<(), String> {
-        let mut pending_access_checks: Vec<(&str, &'static str, bool)> = Vec::new();
+        let mut pending_access_checks: Vec<(&str, &'static str)> = Vec::new();
         let caller_access = {
             let state = self.st();
             let caller_access =
@@ -1346,9 +1342,7 @@ impl Kernel {
                         return Err(format!("service '{service}' method '{method}' is not exported to RPC"));
                     }
                     if caller_access.is_some() {
-                        pending_access_checks.push((method.as_str(), spec.access_name(), spec.admin));
-                    } else if spec.admin && !remote_admin {
-                        return Err(format!("service '{service}' method '{method}' requires remote_admin privilege"));
+                        pending_access_checks.push((method.as_str(), spec.access_name()));
                     }
                 }
                 for cap_name in &spec.requires_capabilities {
@@ -1371,15 +1365,12 @@ impl Kernel {
         };
 
         if let Some(access) = caller_access {
-            for (method, spec_access, is_admin) in pending_access_checks {
-                if !access.is_peer && is_admin && !remote_admin {
-                    return Err(format!("service '{service}' method '{method}' requires remote_admin privilege"));
-                }
+            for (method, spec_access) in pending_access_checks {
                 if !(access.allows)(service, method, spec_access) {
                     if access.is_peer {
                         return Err(format!("service '{service}' method '{method}' is not allowed for peer caller"));
                     }
-                    return Err(format!("service '{service}' method '{method}' requires remote_admin privilege"));
+                    return Err(format!("service '{service}' method '{method}' is not allowed for caller"));
                 }
             }
         }
@@ -1395,39 +1386,7 @@ impl Kernel {
             }
             None => {
                 st.caller_access.remove(&ctx);
-                st.caller_remote_admin.remove(&ctx);
             }
-        }
-    }
-
-    /// Register or clear the connection-level remote-admin authorizer for `ctx_id`.
-    pub fn set_caller_remote_admin(&self, ctx: u64, allows: Option<CallerPathAuthorizer>) {
-        let mut st = self.st();
-        match allows {
-            Some(allows) => {
-                st.caller_remote_admin.insert(ctx, allows);
-            }
-            None => {
-                st.caller_remote_admin.remove(&ctx);
-            }
-        }
-    }
-
-    /// Whether `caller` is permitted to access `requires_remote_admin` features.
-    pub fn caller_is_remote_admin(&self, caller: Option<u64>) -> bool {
-        let Some(caller_id) = caller else {
-            return true;
-        };
-        let st = self.st();
-        if let Some(authorizer) = st.caller_remote_admin.get(&caller_id).cloned() {
-            drop(st);
-            return authorizer();
-        }
-        let access = st.caller_access.get(&caller_id).cloned();
-        drop(st);
-        match access {
-            None => true,
-            Some(access) => !access.is_peer && (access.allows_session_path)(),
         }
     }
 
@@ -1437,7 +1396,7 @@ impl Kernel {
     }
 
     /// Whether `caller` is permitted to address sessions by filesystem path (unified with
-    /// `Op::SessionLoadByPath`: local/admin owners only; never peers or non-admin remote owners).
+    /// `Op::SessionLoadByPath`: owners only; never peers).
     pub fn allows_session_path(&self, caller: Option<u64>) -> bool {
         let Some(caller_id) = caller else {
             return true;
@@ -2969,16 +2928,10 @@ mod tests {
     }
 
     #[test]
-    fn check_service_requirement_tracks_live_services_methods_capabilities_and_remote_admin() {
+    fn check_service_requirement_tracks_live_services_methods_and_capabilities() {
         let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
         let lua = k.lua();
         let provider = k.open_owner("metrics_prov", "user").unwrap();
-        let caller = k.open_owner("rpc_caller", "user").unwrap();
-
-        // Caller remote_admin defaults true when unset, respects explicit override.
-        assert!(k.caller_is_remote_admin(Some(caller)));
-        k.set_caller_remote_admin(caller, Some(Rc::new(|| false)));
-        assert!(!k.caller_is_remote_admin(Some(caller)));
 
         // Missing service fails cleanly.
         assert_eq!(
@@ -3044,7 +2997,7 @@ mod tests {
     }
 
     #[test]
-    fn check_service_requirement_for_rpc_enforces_expose_both_and_remote_admin() {
+    fn check_service_requirement_for_rpc_enforces_expose_both_and_peer_access() {
         let k = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
         let lua = k.lua();
         let provider = k.open_owner("rpc_svc_prov", "user").unwrap();
@@ -3054,7 +3007,7 @@ mod tests {
                     contract = {
                         capabilities = {
                             lua_cap = { doc = "lua only cap", method = "local_only" },
-                            admin_cap = { doc = "admin rpc cap", method = "admin_op" },
+                            primary_cap = { doc = "primary rpc cap", method = "primary_op" },
                             public_cap = { doc = "public rpc cap", method = "public_op" },
                         },
                         methods = {
@@ -3065,11 +3018,10 @@ mod tests {
                                 order = {},
                                 result = { type = "boolean" },
                             },
-                            admin_op = {
-                                doc = "admin rpc method",
+                            primary_op = {
+                                doc = "primary rpc method",
                                 expose = "both",
                                 access = "primary",
-                                admin = true,
                                 params = { type = "object", properties = {}, additionalProperties = false },
                                 order = {},
                                 result = { type = "boolean" },
@@ -3098,7 +3050,7 @@ mod tests {
             .eval()
             .unwrap();
         let impl_tbl = lua.create_table().unwrap();
-        for m in ["local_only", "admin_op", "public_op", "peer_guarded"] {
+        for m in ["local_only", "primary_op", "public_op", "peer_guarded"] {
             impl_tbl
                 .set(m, mare_shared::lua::reg::test_sync_fn(lua, |_, _: mlua::MultiValue| Ok(true)).unwrap())
                 .unwrap();
@@ -3109,23 +3061,17 @@ mod tests {
 
         // Direct Lua requirement still sees all implemented methods, whereas explicit RPC `methods`
         // reject `expose = "lua"` and check caller authorization. Capabilities remain internal
-        // implementation prerequisites (backing methods need not be RPC-exported or non-admin).
+        // implementation prerequisites (backing methods need not be RPC-exported).
         assert!(k.check_service_requirement("svc", &["local_only".into()], &[]).is_ok());
         assert_eq!(
-            k.check_service_requirement_for_rpc("svc", &["local_only".into()], &[], true),
+            k.check_service_requirement_for_rpc("svc", &["local_only".into()], &[]),
             Err("service 'svc' method 'local_only' is not exported to RPC".to_string())
         );
-        assert!(k.check_service_requirement_for_rpc("svc", &[], &["lua_cap".into()], false).is_ok());
-        assert!(k.check_service_requirement_for_rpc("svc", &[], &["admin_cap".into()], false).is_ok());
-        assert_eq!(
-            k.check_service_requirement_for_rpc("svc", &["admin_op".into()], &[], false),
-            Err("service 'svc' method 'admin_op' requires remote_admin privilege".to_string())
-        );
-        assert!(k.check_service_requirement_for_rpc("svc", &["admin_op".into()], &[], true).is_ok());
+        assert!(k.check_service_requirement_for_rpc("svc", &[], &["lua_cap".into()]).is_ok());
+        assert!(k.check_service_requirement_for_rpc("svc", &[], &["primary_cap".into()]).is_ok());
+        assert!(k.check_service_requirement_for_rpc("svc", &["primary_op".into()], &[]).is_ok());
         // `public_op` requires `lua_cap` internally; because `local_only` is implemented, readiness succeeds.
-        assert!(
-            k.check_service_requirement_for_rpc("svc", &["public_op".into()], &["public_cap".into()], false).is_ok()
-        );
+        assert!(k.check_service_requirement_for_rpc("svc", &["public_op".into()], &["public_cap".into()]).is_ok());
 
         // Restricted peer caller: `peer_default` passes, `peer` passes only when allowlisted, `primary` fails.
         let peer_caller = k.open_owner("peer_caller", "user").unwrap();
@@ -3144,14 +3090,13 @@ mod tests {
                 "svc",
                 &["public_op".into(), "peer_guarded".into()],
                 &["lua_cap".into()],
-                false,
                 Some(peer_caller),
             )
             .is_ok()
         );
         assert_eq!(
-            k.check_service_requirement_for_rpc_caller("svc", &["admin_op".into()], &[], false, Some(peer_caller)),
-            Err("service 'svc' method 'admin_op' is not allowed for peer caller".to_string())
+            k.check_service_requirement_for_rpc_caller("svc", &["primary_op".into()], &[], Some(peer_caller)),
+            Err("service 'svc' method 'primary_op' is not allowed for peer caller".to_string())
         );
     }
 
@@ -3179,7 +3124,7 @@ mod tests {
                 let mut rev_rx = k.subscribe_services_changed();
                 let _ = rev_rx.borrow_and_update();
 
-                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[], true).is_err());
+                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[]).is_err());
 
                 let globals = k.lua().globals();
                 globals.set("__test_booted", booted).unwrap();
@@ -3206,7 +3151,7 @@ mod tests {
 
                 assert!(rev_rx.has_changed().unwrap(), "providing a plain Cordis service must bump service_revision");
                 let _ = rev_rx.borrow_and_update();
-                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[], true).is_ok());
+                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[]).is_ok());
 
                 k.lua().load("__test_fiber:dispose()").exec().unwrap();
                 for _ in 0..20 {
@@ -3217,7 +3162,7 @@ mod tests {
                 }
 
                 assert!(rev_rx.has_changed().unwrap(), "disposing a plain Cordis provider must bump service_revision");
-                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[], true).is_err());
+                assert!(k.check_service_requirement_for_rpc("plain_cordis_svc", &[], &[]).is_err());
             })
             .await;
     }

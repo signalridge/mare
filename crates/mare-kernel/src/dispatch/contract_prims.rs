@@ -231,13 +231,6 @@ pub(crate) fn contracts_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) ->
     )?;
     let k = kernel.clone();
     t.set(
-        "is_remote_admin",
-        mare_shared::lua::reg::internal_sync_fn(lua, move |_, caller: Option<u64>| {
-            Ok(Kernel::from_weak(&k).ok_or_else(gone)?.caller_is_remote_admin(caller))
-        })?,
-    )?;
-    let k = kernel.clone();
-    t.set(
         "service_changed",
         mare_shared::lua::reg::internal_sync_fn(lua, move |_, name: String| {
             if let Some(kernel) = Kernel::from_weak(&k) {

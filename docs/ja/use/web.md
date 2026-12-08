@@ -88,8 +88,6 @@ mare token rotate --accept-partial fs_host_protect
 - 非ループバックの TLS / 平文 HTTP: 非ループバックのバインド (ワイルドカード `0.0.0.0`、`[::]`、`*` およびホスト名を含む) には `tls_cert` と `tls_key`、または `plain_http = true` が必要です。ループバック (`127.0.0.1`、`[::1]`、`localhost`) では TLS も `plain_http = true` も不要です。ワイルドカードバインド時の `mare web url` はローカルのループバック URL (`127.0.0.1` または `[::1]`) を出力します。
 - `Host` 検証: ループバックではループバックの `Host` を許可します。具体的な非ループバックではバインドした IP とポートを自動信頼し、リバースプロキシ・ワイルドカード経由・独自ホスト名は `trusted_hosts` に追加します。
 - `Origin` 検証: `Sec-Fetch-Site: cross-site` は `allowed_origins` 確認前に `403` を返します。その他のクロスオリジン要求は `allowed_origins` に登録が必要です。
-- ローカル管理者と `remote_admin = false`: TCP 接続元 IP、`Host` ヘッダー、バインドアドレスの 3 つがすべてループバックの場合のみローカル管理者権限が付きます。非ループバック接続は既定で `remote_admin = false` となり、管理メソッド (`options.set`、`services.register`、`workspace.set_trust`、`subagent.register_type`、`hooks.subscribe`)、応答者リース (`capabilities.approvals` / `elicitation` / `ui`、`ui.attach { responder: true }`)、任意パスでの `session.load { path }` を禁止し、復元されるプリセット・サンドボックス・追加ディレクトリをホスト上限に抑えます。
-- 同一ホストのリバースプロキシ: mare は `X-Forwarded-For` / `Forwarded` を信頼しません。同一ホストのプロキシが外部トラフィックを `127.0.0.1:<port>` へ転送し `Host` をループバックに書き換えると、リモート接続がローカル管理者と判定されます。SSH トンネル / Tailscale / WireGuard を使うか、具体的な非ループバック IP に TLS と `remote_admin = false` でバインドしてください。
 
 ### コンテナでの利用と公開デプロイ
 
@@ -111,7 +109,6 @@ mare.setup {
     tls_key = "/etc/mare/key.pem",
     trusted_hosts = { "mare.internal:8443" },
     allowed_origins = { "https://mare.internal:8443" },
-    remote_admin = false,
   },
 }
 ```

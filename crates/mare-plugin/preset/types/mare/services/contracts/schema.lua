@@ -7,7 +7,6 @@
 -- arguments; a trailing "..." collects the remaining parameters into the final opts table), `result`
 -- (JSON Schema, unless `registration = true`), `expose` = lua (default) | both,
 -- `provider` = plugin (default) | host, `access` = primary (default) | peer | peer_default (remote only),
--- `admin` = true (requires admin privilege on remote RPC),
 -- `scope` = host (default) | workspace | session, `registration` (Lua returns a disposer,
 -- JSON callers get {registration_id}), `optional`. The kernel derives the Lua proxy guard, LuaLS types,
 -- and the RPC adapter from it.
@@ -216,7 +215,6 @@ local panel_spec_v1 = object({
 	entry = string,
 	scope = { type = "string", enum = { "session", "host" } },
 	requires_services = { type = "array", items = panel_service_requirement },
-	requires_remote_admin = boolean,
 	order = integer,
 }, { "panel_id", "title", "slot", "entry" })
 panel_spec_v1.title = "mare.PanelSpecV1"

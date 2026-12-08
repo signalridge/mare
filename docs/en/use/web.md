@@ -88,8 +88,6 @@ mare token rotate --accept-partial fs_host_protect
 - Non-loopback TLS / plain HTTP: Non-loopback binds (including wildcards such as `0.0.0.0`, `[::]`, or `*`, and hostnames) require `tls_cert` and `tls_key` unless you set `plain_http = true`. Loopback binds (`127.0.0.1`, `[::1]`, `localhost`) do not require TLS or `plain_http = true`. For wildcard binds, `mare web url` prints the local loopback URL (`127.0.0.1` or `[::1]`).
 - `Host` check: Loopback binds accept loopback `Host` headers. Concrete non-loopback binds trust their bound IP and port automatically; list reverse-proxied, wildcard-accessed, or custom hostnames in `trusted_hosts`.
 - `Origin` check: `Sec-Fetch-Site: cross-site` returns `403` before `allowed_origins` is checked. Other cross-origin browser requests require an entry in `allowed_origins`.
-- Local admin vs `remote_admin = false`: Local admin WebSocket rights require all three to be loopback: TCP peer IP, `Host` header, and listener bind address. Connecting from localhost to a non-loopback bind keeps `remote_admin = false`. While `remote_admin = false`, remote owners cannot call admin methods (`options.set`, `services.register`, `workspace.set_trust`, `subagent.register_type`, `hooks.subscribe`), cannot claim responder leases (`capabilities.approvals` / `elicitation` / `ui` or `ui.attach { responder: true }`), cannot call `session.load { path }`, and have restored presets, sandbox modes, and extra directories capped to the host ceiling.
-- Same-host reverse proxy: Because mare ignores forwarded headers (`X-Forwarded-For`, `Forwarded`), a reverse proxy on the same host forwarding remote traffic to `127.0.0.1:<port>` with a loopback `Host` header satisfies all three loopback checks and grants remote callers local admin rights. Reach a loopback listener over SSH tunnel / Tailscale / WireGuard, or bind a concrete non-loopback IP with TLS and `remote_admin = false`.
 
 ### Containers and public deployment
 
@@ -111,7 +109,6 @@ mare.setup {
     tls_key = "/etc/mare/key.pem",
     trusted_hosts = { "mare.internal:8443" },
     allowed_origins = { "https://mare.internal:8443" },
-    remote_admin = false,
   },
 }
 ```

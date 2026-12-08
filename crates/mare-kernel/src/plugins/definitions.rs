@@ -184,15 +184,7 @@ fn parse_lua_panels(plugin_name: &str, value: Value) -> anyhow::Result<Vec<mare_
                     let key = ks.to_str()?;
                     if !matches!(
                         &*key,
-                        "panel_id"
-                            | "title"
-                            | "icon"
-                            | "slot"
-                            | "entry"
-                            | "scope"
-                            | "requires_services"
-                            | "requires_remote_admin"
-                            | "order"
+                        "panel_id" | "title" | "icon" | "slot" | "entry" | "scope" | "requires_services" | "order"
                     ) {
                         anyhow::bail!("plugin `{plugin_name}`: `web.panels[{i}]` has unknown field `{key}`");
                     }
@@ -233,14 +225,6 @@ fn parse_lua_panels(plugin_name: &str, value: Value) -> anyhow::Result<Vec<mare_
                     &format!("plugin `{plugin_name}`: web.panels[{i}].requires_services"),
                     entry_tbl.raw_get("requires_services")?,
                 )?;
-                let requires_remote_admin = match entry_tbl.raw_get::<Value>("requires_remote_admin")? {
-                    Value::Nil => false,
-                    Value::Boolean(b) => b,
-                    other => anyhow::bail!(
-                        "plugin `{plugin_name}`: `web.panels[{i}].requires_remote_admin` must be a boolean, got {}",
-                        other.type_name()
-                    ),
-                };
                 let order = match entry_tbl.raw_get::<Value>("order")? {
                     Value::Nil => 0,
                     Value::Integer(n) => i32::try_from(n).map_err(|_| {
@@ -259,7 +243,6 @@ fn parse_lua_panels(plugin_name: &str, value: Value) -> anyhow::Result<Vec<mare_
                     entry: req_str("entry")?,
                     scope,
                     requires_services,
-                    requires_remote_admin,
                     order,
                 });
             }
@@ -830,7 +813,6 @@ mod tests {
                                 requires_services = {
                                     { service = "usage", methods = { "list", "get" }, optional_methods = { "reset" } },
                                 },
-                                requires_remote_admin = false,
                                 order = 20,
                             },
                             {
@@ -858,7 +840,6 @@ mod tests {
         // Defaults on second panel
         assert_eq!(web.panels[1].slot, "future_slot");
         assert_eq!(web.panels[1].scope, mare_shared::web_panel::PanelScope::Host);
-        assert!(!web.panels[1].requires_remote_admin);
         assert_eq!(web.panels[1].order, 0);
 
         // Plugin forgery, invalid entry, wildcards, and unknown fields are rejected

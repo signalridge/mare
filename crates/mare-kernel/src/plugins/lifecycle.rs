@@ -194,7 +194,6 @@ impl Kernel {
                 held.keys().filter_map(|reg_id| st.callback_lifetimes.remove(reg_id)).collect();
             st.callback_channels.remove(&id);
             st.caller_access.remove(&id);
-            st.caller_remote_admin.remove(&id);
             let r: Vec<_> = held.into_values().collect();
             (r, owner_disposers, lifetime_tokens, plugin)
         };

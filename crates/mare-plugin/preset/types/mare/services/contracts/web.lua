@@ -52,7 +52,6 @@ return {
 				doc = "Register a search backend owned by the caller; removed on release or disconnect.",
 				expose = "both",
 				access = "peer",
-				admin = true,
 				registration = true,
 				params = object({
 					provider_id = { type = "string", minLength = 1, maxLength = 64 },
@@ -73,7 +72,6 @@ return {
 				doc = "Register a fetch backend owned by the caller; removed on release or disconnect.",
 				expose = "both",
 				access = "peer",
-				admin = true,
 				registration = true,
 				params = object({
 					provider_id = { type = "string", minLength = 1, maxLength = 64 },

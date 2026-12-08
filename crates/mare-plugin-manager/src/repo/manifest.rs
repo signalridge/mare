@@ -178,7 +178,6 @@ slot = "sidebar"
 entry = "panels/overview.html"
 scope = "session"
 requires_services = [{ service = "usage", methods = ["list", "get"] }]
-requires_remote_admin = false
 order = 20
 "#,
         )

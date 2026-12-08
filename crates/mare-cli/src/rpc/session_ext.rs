@@ -19,8 +19,8 @@ use crate::session_addr::{SelectorError, resolve_session};
 use super::{Conn, RpcRuntime};
 
 /// Build an [`OrchestratorCaller`] for an RPC wire connection via the single
-/// [`OrchestratorCaller::from_access`] constructor (owner-only `unrestricted`, admin-only
-/// `allow_path` / uncapped restore).
+/// [`OrchestratorCaller::from_access`] constructor (owner-only `unrestricted` / `allow_path` /
+/// uncapped restore).
 pub(super) fn caller_for_conn(conn: &Conn, anchor: &Arc<Host>) -> OrchestratorCaller {
     let ctx_id = conn
         .anchor_ctx
@@ -28,8 +28,7 @@ pub(super) fn caller_for_conn(conn: &Conn, anchor: &Arc<Host>) -> OrchestratorCa
         .as_ref()
         .and_then(|(weak, id)| weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, anchor)).then_some(*id));
     let receipt_scope = if conn.is_owner() { "primary".to_owned() } else { format!("rpc:peer:{}", conn.id.0) };
-    let is_admin = super::access::authorize(conn, anchor, super::access::Op::SessionLoadByPath).is_allowed();
-    OrchestratorCaller::from_access(anchor, ctx_id, Some(conn.id), conn.is_owner(), is_admin, receipt_scope)
+    OrchestratorCaller::from_access(anchor, ctx_id, Some(conn.id), conn.is_owner(), receipt_scope)
 }
 
 /// Convert an [`OrchestratorError`] into a wire [`proto::RpcError`].
@@ -85,8 +84,7 @@ impl OrchestratorExt for RpcSessionExt {
         let conn_id = rpc.conn_id_for_ctx(host, ctx_id)?;
         let conn = rpc.conn_by_id(conn_id)?;
         let receipt_scope = if conn.is_owner() { "primary".to_owned() } else { format!("rpc:peer:{}", conn.id.0) };
-        let is_admin = super::access::authorize(&conn, host, super::access::Op::SessionLoadByPath).is_allowed();
-        Some(CallerIdentity { conn_id: Some(conn.id), is_owner: conn.is_owner(), is_admin, receipt_scope })
+        Some(CallerIdentity { conn_id: Some(conn.id), is_owner: conn.is_owner(), receipt_scope })
     }
 
     fn conn_id_for_ctx(&self, host: &Arc<Host>, ctx_id: u64) -> Option<mare_host::ConnId> {

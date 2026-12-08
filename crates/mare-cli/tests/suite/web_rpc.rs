@@ -49,7 +49,6 @@ fn webserver_contract_exists_with_api_unification_shapes() {
     assert!(ws.methods["register_assets"].registration);
     assert_eq!(ws.methods["register_panel"].access, mare_kernel::contracts::Access::Primary);
     assert!(ws.methods["register_panel"].registration);
-    assert!(ws.methods["register_panel"].admin);
 
     for (mname, spec) in &ws.methods {
         let text = serde_json::to_string(&spec.result).unwrap();

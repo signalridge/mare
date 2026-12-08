@@ -687,7 +687,7 @@ async fn ui_attach_responder_survives_reattach_and_unrelated_set_capabilities_an
 }
 
 #[tokio::test]
-async fn losing_can_answer_and_disconnect_clear_responder_and_release_answerer() {
+async fn withdrawing_ui_responder_and_disconnect_clear_responder_and_release_answerer() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let _host_guard = HOST_LOCK.lock().await;
@@ -698,8 +698,7 @@ async fn losing_can_answer_and_disconnect_clear_responder_and_release_answerer()
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } },
-                    "webserver": { "remote_admin": true }
+                    "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -717,7 +716,7 @@ async fn losing_can_answer_and_disconnect_clear_responder_and_release_answerer()
                 rpc.clone(),
                 rsr,
                 rsw,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -740,72 +739,68 @@ async fn losing_can_answer_and_disconnect_clear_responder_and_release_answerer()
             .await;
             assert!(read_reply(&mut rcr, 1).await.get("error").is_none());
 
-            let set_remote_admin = |enabled: bool| {
-                let mut cfg = rt.host.kernel.config();
-                cfg["webserver"] = json!({ "remote_admin": enabled });
-                rt.host.kernel.set_config(cfg);
-            };
-
-            // 1. Acquire per-session UI responder, then revoke `remote_admin` and re-attach without `responder`.
+            // 1. Acquire per-session UI responder, then re-attach with `responder: false`.
             rpc_send(
                 &mut rcw,
                 json!({"jsonrpc":"2.0","id":10,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
             )
             .await;
             assert_eq!(read_reply(&mut rcr, 10).await["result"]["responder"], json!(true));
-            let holder = rt.host.answerer.holder().expect("remote admin must hold answerer");
+            let holder = rt.host.answerer.holder().expect("owner must hold answerer");
             assert!(rt.host.shell.is_responder(holder));
 
-            set_remote_admin(false);
             rpc_send(
                 &mut rcw,
-                json!({"jsonrpc":"2.0","id":11,"method":"ui.attach","params":{"session_id":sid,"viewport":{"width":90,"height":30}}}),
+                json!({"jsonrpc":"2.0","id":11,"method":"ui.attach","params":{"session_id":sid,"responder":false,"viewport":{"width":90,"height":30}}}),
             )
             .await;
             let reatt = read_reply(&mut rcr, 11).await;
             assert!(reatt.get("error").is_none(), "{reatt}");
             assert_eq!(reatt["result"]["responder"], json!(false), "{reatt}");
-            assert!(!rt.host.shell.is_responder(holder), "re-attach without answerer authority must clear responder");
+            assert!(!rt.host.shell.is_responder(holder), "re-attach with responder=false must clear responder");
             assert!(
                 rt.host.answerer.holder().is_none(),
                 "re-attach dropping responder from true to false must release host.answerer"
             );
 
-            // 2. Re-acquire responder, revoke `remote_admin`, and call `connection.set_capabilities`.
-            set_remote_admin(true);
+            // 2. Enable `ui: true` + acquire responder, then withdraw `ui` via `connection.set_capabilities`.
             rpc_send(
                 &mut rcw,
-                json!({"jsonrpc":"2.0","id":12,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+                json!({"jsonrpc":"2.0","id":12,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":true,"approvals":false,"elicitation":false}}}),
             )
             .await;
-            assert_eq!(read_reply(&mut rcr, 12).await["result"]["responder"], json!(true));
+            assert!(read_reply(&mut rcr, 12).await.get("error").is_none());
+            rpc_send(
+                &mut rcw,
+                json!({"jsonrpc":"2.0","id":13,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+            )
+            .await;
+            assert_eq!(read_reply(&mut rcr, 13).await["result"]["responder"], json!(true));
             assert_eq!(rt.host.answerer.holder(), Some(holder));
             assert!(rt.host.shell.is_responder(holder));
 
-            set_remote_admin(false);
             rpc_send(
                 &mut rcw,
-                json!({"jsonrpc":"2.0","id":13,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
+                json!({"jsonrpc":"2.0","id":14,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":true,"ui":false,"approvals":false,"elicitation":false}}}),
             )
             .await;
-            assert!(read_reply(&mut rcr, 13).await.get("error").is_none());
+            assert!(read_reply(&mut rcr, 14).await.get("error").is_none());
             assert!(
                 !rt.host.shell.is_responder(holder),
-                "losing can_answer during set_capabilities must clear per-session responder"
+                "withdrawing ui capability during set_capabilities must clear per-session responder"
             );
             assert!(
                 rt.host.answerer.holder().is_none(),
-                "losing can_answer during set_capabilities must release host.answerer"
+                "withdrawing ui capability during set_capabilities must release host.answerer"
             );
 
             // 3. Re-acquire responder and disconnect: responder and answerer must both be cleared.
-            set_remote_admin(true);
             rpc_send(
                 &mut rcw,
-                json!({"jsonrpc":"2.0","id":14,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
+                json!({"jsonrpc":"2.0","id":15,"method":"ui.attach","params":{"session_id":sid,"responder":true}}),
             )
             .await;
-            assert_eq!(read_reply(&mut rcr, 14).await["result"]["responder"], json!(true));
+            assert_eq!(read_reply(&mut rcr, 15).await["result"]["responder"], json!(true));
             assert_eq!(rt.host.answerer.holder(), Some(holder));
             assert!(rt.host.shell.is_responder(holder));
 
@@ -1513,7 +1508,7 @@ async fn disconnect_releases_external_editor_lock_before_inflight_grace() {
                 rpc.clone(),
                 sr1,
                 sw1,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -1565,7 +1560,7 @@ async fn disconnect_releases_external_editor_lock_before_inflight_grace() {
                 rpc.clone(),
                 sr2,
                 sw2,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -2211,7 +2206,7 @@ async fn callback_editor_multi_client_responder_disconnect_releases_lock_and_bro
                 rpc.clone(),
                 sr1,
                 sw1,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -2225,7 +2220,7 @@ async fn callback_editor_multi_client_responder_disconnect_releases_lock_and_bro
                 rpc.clone(),
                 sr2,
                 sw2,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -4332,7 +4327,7 @@ async fn rpc_ui_attach_race_with_detach_does_not_reinsert_client() {
                 rpc.clone(),
                 sr1,
                 sw1,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -4426,7 +4421,7 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
                 rpc.clone(),
                 sr2,
                 sw2,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -4506,7 +4501,7 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
                 rpc.clone(),
                 sr3,
                 sw3,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -4596,7 +4591,7 @@ async fn single_overlay_slot_and_responder_close_overlay_prevent_stale_reload_re
                 rpc.clone(),
                 sr4,
                 sw4,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -4648,8 +4643,7 @@ async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } },
-                    "webserver": { "remote_admin": true }
+                    "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -4707,7 +4701,7 @@ async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -4723,7 +4717,7 @@ async fn questions_and_select_survive_transient_disconnect_and_tab_handover() {
                 rpc.clone(),
                 sr_ctrl,
                 sw_ctrl,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -5110,8 +5104,7 @@ async fn select_handle_update_before_live_handover_delivers_updated_items_to_sec
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } },
-                    "webserver": { "remote_admin": true }
+                    "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -5157,7 +5150,7 @@ async fn select_handle_update_before_live_handover_delivers_updated_items_to_sec
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     owns_lifecycle,
                     None,
                     std::future::pending(),
@@ -5338,8 +5331,7 @@ async fn select_handle_close_wakes_parked_select_immediately() {
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } },
-                    "webserver": { "remote_admin": true }
+                    "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -5381,7 +5373,7 @@ async fn select_handle_close_wakes_parked_select_immediately() {
                 rpc.clone(),
                 sr_ctrl,
                 sw_ctrl,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -5401,7 +5393,7 @@ async fn select_handle_close_wakes_parked_select_immediately() {
                 rpc.clone(),
                 sr1,
                 sw1,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -5474,8 +5466,7 @@ async fn ui_attach_viewport_await_race_returns_responder_false_and_emits_revocat
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } },
-                    "webserver": { "remote_admin": true }
+                    "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -5515,7 +5506,7 @@ async fn ui_attach_viewport_await_race_returns_responder_false_and_emits_revocat
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -5634,8 +5625,7 @@ async fn ui_attach_flush_events_await_revocation_returns_responder_false() {
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } },
-                    "webserver": { "remote_admin": true }
+                    "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -5654,7 +5644,7 @@ async fn ui_attach_flush_events_await_revocation_returns_responder_false() {
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -5762,8 +5752,7 @@ async fn revoked_ui_attach_wakes_parked_request_on_sibling_session_immediately()
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "plugins": { "permissions": { "enabled": false } },
-                    "webserver": { "remote_admin": true }
+                    "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
                 project_trusted: true,
@@ -5805,7 +5794,7 @@ async fn revoked_ui_attach_wakes_parked_request_on_sibling_session_immediately()
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     owner,
                     None,
                     std::future::pending(),

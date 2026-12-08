@@ -51,8 +51,7 @@ mod schema;
 mod tests;
 
 pub use schema::{
-    MethodAccess, method_access, method_admin, protocol_admin_methods, protocol_components, protocol_methods, schema,
-    schema_text, validate_schema_at,
+    MethodAccess, method_access, protocol_components, protocol_methods, schema, schema_text, validate_schema_at,
 };
 mod registrations;
 /// Host tool registration, invocation, and incremental progress wire types.

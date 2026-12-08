@@ -818,165 +818,6 @@ async fn cross_host_baseline_handle_ownership_and_revocation() {
 }
 
 #[tokio::test]
-async fn remote_admin_scope_all_denied_when_any_target_host_forbids_it() {
-    tokio::task::LocalSet::new().run_until(async {
-        let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
-        let dir2 = tempfile::tempdir().unwrap();
-        let rt1 = rpc.manager.session(&s1).unwrap();
-        let rt2 = second_runtime(&rpc, dir2.path()).await;
-        for (host, value) in [(&rt1.host, true), (&rt2.host, false)] {
-            let mut config = host.kernel.config();
-            config["webserver"] = json!({"remote_admin": value});
-            host.kernel.set_config(config);
-        }
-        let (client, server) = tokio::io::duplex(65536);
-        let (sr, sw) = tokio::io::split(server);
-        let web_task = tokio::task::spawn_local(super::serve_inner(
-            rpc.clone(), sr, sw, Principal::Owner { remote_admin: false }, false, None, std::future::pending(),
-        ));
-        let (reader, mut writer) = tokio::io::split(client);
-        let mut reader = BufReader::new(reader);
-        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"callbacks":true}}})).await;
-        assert!(read_reply(&mut reader, 1).await.get("error").is_none());
-
-        rpc_send(
-            &mut writer,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools.register",
-                "params": {
-                    "scope": "all",
-                    "name": "remote_tool",
-                    "description": "d",
-                    "parameters": { "type": "object", "properties": {} },
-                    "callbacks": ["execute"]
-                }
-            }),
-        )
-        .await;
-        let reply = read_reply(&mut reader, 2).await;
-        assert_eq!(reply["error"]["data"]["code"], "denied", "scope=all tools.register must be denied if any host forbids remote_admin: {reply}");
-        let tools2 = call_service(&rt2.host, "tools", "list", vec![]).await.unwrap();
-        let has_remote_tool = tools2
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|t| t.get("name").and_then(J::as_str) == Some("remote_tool"));
-        assert!(!has_remote_tool, "denied scope=all tools.register leaked tool onto rt2: {tools2}");
-
-        drop((writer, reader));
-        web_task.await.unwrap();
-        drop((cw, cr));
-        task.await.unwrap();
-        let _ = rpc.manager.shutdown_all().await;
-    }).await;
-}
-
-#[tokio::test]
-async fn workspace_trust_checks_remote_admin_for_every_session_in_workspace() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let (_home, _hg, dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
-            let rt1 = rpc.manager.session(&s1).unwrap();
-            let rt2 = second_runtime(&rpc, dir.path()).await;
-            assert_eq!(rt1.workspace, rt2.workspace);
-            assert!(rt1.host.is_project_trusted() && rt2.host.is_project_trusted());
-            for (host, enabled) in [(&rt1.host, true), (&rt2.host, false)] {
-                let mut config = host.kernel.config();
-                config["webserver"] = json!({"remote_admin": enabled});
-                host.kernel.set_config(config);
-            }
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let web_task = tokio::task::spawn_local(super::serve_inner(
-                rpc.clone(),
-                sr,
-                sw,
-                Principal::Owner { remote_admin: false },
-                false,
-                None,
-                std::future::pending(),
-            ));
-            let (reader, mut writer) = tokio::io::split(client);
-            let mut reader = BufReader::new(reader);
-            rpc_send(
-                &mut writer,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
-            )
-            .await;
-            assert!(read_reply(&mut reader, 1).await.get("error").is_none());
-            let params = json!({"cwd": dir.path(), "trusted": false, "save": false});
-            rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":2,"method":"workspace.set_trust","params":params})).await;
-            let denied = read_reply(&mut reader, 2).await;
-            assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
-            assert!(
-                rt1.host.is_project_trusted() && rt2.host.is_project_trusted(),
-                "denial must not modify either host"
-            );
-
-            let mut config = rt2.host.kernel.config();
-            config["webserver"]["remote_admin"] = json!(true);
-            rt2.host.kernel.set_config(config);
-            rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":3,"method":"workspace.set_trust","params":params})).await;
-            let allowed = read_reply(&mut reader, 3).await;
-            assert!(allowed.get("error").is_none(), "{allowed}");
-            assert!(!rt1.host.is_project_trusted() && !rt2.host.is_project_trusted());
-            drop((writer, reader));
-            web_task.await.unwrap();
-            drop((cw, cr));
-            task.await.unwrap();
-            let _ = rpc.manager.shutdown_all().await;
-        })
-        .await;
-}
-
-#[tokio::test]
-async fn remote_admin_is_checked_on_the_target_host() {
-    tokio::task::LocalSet::new().run_until(async {
-        let (_home, _hg, _dir, _guard, rpc, cr, cw, task, s1) = setup_manager_rpc().await;
-        let dir2 = tempfile::tempdir().unwrap();
-        let rt1 = rpc.manager.session(&s1).unwrap();
-        let rt2 = second_runtime(&rpc, dir2.path()).await;
-        let s2 = rt2.session_id.clone();
-        for (host, value) in [(&rt1.host, true), (&rt2.host, false)] {
-            let mut config = host.kernel.config();
-            config["webserver"] = json!({"remote_admin":value});
-            host.kernel.set_config(config);
-        }
-        // A nonlocal Web owner has no unconditional local-admin privilege.
-        let (client, server) = tokio::io::duplex(65536);
-        let (sr, sw) = tokio::io::split(server);
-        let web_task = tokio::task::spawn_local(super::serve_inner(
-            rpc.clone(), sr, sw, Principal::Owner { remote_admin: false }, false, None, std::future::pending(),
-        ));
-        let (reader, mut writer) = tokio::io::split(client);
-        let mut reader = BufReader::new(reader);
-        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}})).await;
-        assert!(read_reply(&mut reader, 1).await.get("error").is_none());
-        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":2,"method":"options.set","params":{"session_id":s1,"values":{"effort":"high"}}})).await;
-        let allowed = read_reply(&mut reader, 2).await;
-        assert!(allowed.get("error").is_none(), "target host allows remote admin: {allowed}");
-        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":3,"method":"options.set","params":{"session_id":s2,"values":{"effort":"high"}}})).await;
-        let denied = read_reply(&mut reader, 3).await;
-        assert_eq!(denied["error"]["data"]["code"], "denied", "target host denies remote admin: {denied}");
-        for (host, value) in [(&rt1.host, false), (&rt2.host, true)] {
-            let mut config = host.kernel.config();
-            config["webserver"] = json!({"remote_admin":value});
-            host.kernel.set_config(config);
-        }
-        rpc_send(&mut writer, json!({"jsonrpc":"2.0","id":4,"method":"options.set","params":{"session_id":s2,"values":{"effort":"high"}}})).await;
-        let allowed = read_reply(&mut reader, 4).await;
-        assert!(allowed.get("error").is_none(), "target admin grant must be live: {allowed}");
-        drop((writer, reader));
-        web_task.await.unwrap();
-        drop((cw, cr));
-        task.await.unwrap();
-        let _ = rpc.manager.shutdown_all().await;
-    }).await;
-}
-
-#[tokio::test]
 async fn authorization_rechecks_resolved_target_host_when_fallback_differs_from_anchor() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -984,16 +825,13 @@ async fn authorization_rechecks_resolved_target_host_when_fallback_differs_from_
             let rt1 = rpc.manager.session(&s1).unwrap();
             let rt2 = second_runtime(&rpc, dir.path()).await;
 
-            // Anchor (rt1) allows remote_admin and peer commands.run / session.update,
-            // while target (rt2) denies both.
+            // Anchor (rt1) allows peer commands.run / session.update, while target (rt2) denies both.
             {
                 let mut c1 = rt1.host.kernel.config();
-                c1["webserver"] = json!({"remote_admin": true});
                 c1["peer"] = json!({"allow": ["commands.run", "session.update"]});
                 rt1.host.kernel.set_config(c1);
 
                 let mut c2 = rt2.host.kernel.config();
-                c2["webserver"] = json!({"remote_admin": false});
                 c2["peer"] = json!({"allow": []});
                 rt2.host.kernel.set_config(c2);
             }
@@ -1019,42 +857,8 @@ async fn authorization_rechecks_resolved_target_host_when_fallback_differs_from_
                 .call::<()>((s2_svc, drifted_sid))
                 .unwrap();
 
-            // 1. Protocol options.set (admin = true) via remote non-admin owner must be denied on rt2.
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let web_task = tokio::task::spawn_local(super::serve_inner(
-                rpc.clone(),
-                sr,
-                sw,
-                Principal::Owner { remote_admin: false },
-                false,
-                None,
-                std::future::pending(),
-            ));
-            let (reader, mut writer) = tokio::io::split(client);
-            let mut reader = BufReader::new(reader);
-            rpc_send(
-                &mut writer,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
-            )
-            .await;
-            assert!(read_reply(&mut reader, 1).await.get("error").is_none());
-
-            rpc_send(
-                &mut writer,
-                json!({"jsonrpc":"2.0","id":2,"method":"options.set","params":{"session_id":drifted_sid,"values":{"effort":"high"}}}),
-            )
-            .await;
-            let denied_protocol = read_reply(&mut reader, 2).await;
-            assert_eq!(
-                denied_protocol["error"]["data"]["code"], "denied",
-                "protocol options.set resolved via fallback must authorize against resolved host rt2: {denied_protocol}"
-            );
-            drop((writer, reader));
-            web_task.await.unwrap();
-
-            // 2. Scope::Host fallback_named_rt (commands.run) & Scope::Session contract (session.update) via peer
-            //    must both be denied on rt2 even when anchor allows them.
+            // Scope::Host fallback_named_rt (commands.run) & Scope::Session contract (session.update) via peer
+            // must both be denied on rt2 even when anchor allows them.
             let (p_client, p_server) = tokio::io::duplex(65536);
             let (psr, psw) = tokio::io::split(p_server);
             let peer_task = tokio::task::spawn_local(super::serve_inner(
@@ -3715,121 +3519,6 @@ async fn peer_session_multi_host_target_restrictions() {
 }
 
 #[tokio::test]
-async fn remote_owner_runtime_remote_admin_toggle_updates_permitted_for_caller() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let host_guard = HOST_LOCK.lock().await;
-            let home = tempfile::tempdir().unwrap();
-            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
-            std::fs::write(
-                home.path().join("config/plugins/admin-probe.lua"),
-                r#"return {
-    name = "admin-probe",
-    provide = { "admin-probe" },
-    contracts = {
-        ["admin-probe"] = {
-            methods = {
-                check_logout = {
-                    doc = "Return whether llm.logout is permitted for caller",
-                    expose = "both",
-                    access = "peer_default",
-                    scope = "session",
-                    params = { type = "object", properties = {}, additionalProperties = false },
-                    order = {},
-                    result = { type = "object", properties = { allowed = { type = "boolean" } }, required = { "allowed" } },
-                },
-            },
-        },
-    },
-    apply = function(ctx)
-        local Probe = require("cordis").class("AdminProbe", mare.Service)
-        function Probe:constructor(c)
-            Probe.super.constructor(self, c, "admin-probe")
-        end
-        function Probe:check_logout()
-            return { allowed = mare.contracts.permitted("llm", "logout", self.ctx) }
-        end
-        ctx:plugin(Probe)
-    end,
-}
-"#,
-            )
-            .unwrap();
-
-            let opts = mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "webserver": { "remote_admin": true },
-                    "plugins": { "permissions": { "enabled": false } }
-                }),
-                load_init: false,
-                project_trusted: true,
-                args: json!({}),
-                no_user_plugins: false,
-            };
-            let manager = mare_host::HostManager::new();
-            let rt = manager.create_session(opts.clone()).await.unwrap();
-            assert!(rt.host.kernel.problems().is_empty(), "host problems: {:?}", rt.host.kernel.problems());
-            let s1 = rt.session_id.clone();
-            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
-
-            // Connect a non-admin remote owner (`Principal::Owner { remote_admin: false }`) while
-            // `webserver.remote_admin` is `true`, so `conn.session_ctxs[s1]` caches `ctx_id`.
-            let (rc, rs) = tokio::io::duplex(65536);
-            let (rsr, rsw) = tokio::io::split(rs);
-            let remote_task = tokio::task::spawn_local(super::serve_inner(
-                rpc.clone(),
-                rsr,
-                rsw,
-                super::Principal::Owner { remote_admin: false },
-                false,
-                None,
-                std::future::pending(),
-            ));
-            let (rcr, mut rcw) = tokio::io::split(rc);
-            let mut rcr = BufReader::new(rcr);
-            rpc_send(&mut rcw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}})).await;
-            assert!(read_reply(&mut rcr, 1).await.get("error").is_none());
-
-            rpc_send(
-                &mut rcw,
-                json!({"jsonrpc":"2.0","id":2,"method":"admin-probe.check_logout","params":{"session_id":s1}}),
-            )
-            .await;
-            let before = read_reply(&mut rcr, 2).await;
-            assert_eq!(before["result"]["allowed"], true, "remote_admin=true should allow llm.logout: {before}");
-
-            // Toggle `webserver.remote_admin` to `false` at runtime on `rt.host.kernel`.
-            let mut updated_cfg = rt.host.kernel.config();
-            updated_cfg["webserver"]["remote_admin"] = json!(false);
-            rt.host.kernel.set_config(updated_cfg);
-
-            // Same remote connection (reusing cached `ctx_id`) must see `permitted_for_caller` drop to `false` synchronously.
-            rpc_send(
-                &mut rcw,
-                json!({"jsonrpc":"2.0","id":3,"method":"admin-probe.check_logout","params":{"session_id":s1}}),
-            )
-            .await;
-            let after = read_reply(&mut rcr, 3).await;
-            assert_eq!(
-                after["result"]["allowed"], false,
-                "disabling webserver.remote_admin must revoke cached remote owner ctx_id permissions: {after}"
-            );
-
-            drop(rcw);
-            drop(rcr);
-            tokio::time::timeout(Duration::from_secs(5), remote_task).await.unwrap().unwrap();
-            let _ = rpc.manager.shutdown_all().await;
-            drop(host_guard);
-        })
-        .await;
-}
-
-#[tokio::test]
 async fn rpc_load_locked_session_cancelled_select_returns_cancelled_not_session_id_mismatch() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -5955,133 +5644,6 @@ async fn peer_default_session_calls_never_escape_project_after_owner_switches_de
 }
 
 #[tokio::test]
-async fn plugin_admin_true_method_is_denied_for_non_admin_remote_owner() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let _guard = HOST_LOCK.lock().await;
-            let home = tempfile::tempdir().unwrap();
-            let _hg = EnvGuard::set("MARE_HOME", home.path());
-            let dir = tempfile::tempdir().unwrap();
-            let plugins = home.path().join("config/plugins");
-            std::fs::create_dir_all(&plugins).unwrap();
-            std::fs::write(
-                plugins.join("vault.lua"),
-                r#"return {
-  name = "vault",
-  provide = { "vault" },
-  contracts = {
-    vault = {
-      doc = "Test plugin declaring an admin-gated remote method.",
-      methods = {
-        secret = {
-          doc = "Privileged operation requiring remote_admin.",
-          expose = "both",
-          admin = true,
-          scope = "host",
-          params = { type = "object", properties = {}, additionalProperties = false },
-          order = {},
-          result = { type = "object", properties = { ok = { type = "boolean" } }, required = { "ok" }, additionalProperties = false },
-        },
-        public_info = {
-          doc = "Non-admin owner operation.",
-          expose = "both",
-          scope = "host",
-          params = { type = "object", properties = {}, additionalProperties = false },
-          order = {},
-          result = { type = "object", properties = { ok = { type = "boolean" } }, required = { "ok" }, additionalProperties = false },
-        },
-      },
-    },
-  },
-  apply = function(ctx)
-    local Vault = require("cordis").class("Vault", mare.Service)
-    function Vault:constructor(c)
-      Vault.super.constructor(self, c, "vault")
-    end
-    function Vault:secret() return { ok = true } end
-    function Vault:public_info() return { ok = true } end
-    ctx:plugin(Vault)
-  end,
-}"#,
-            )
-            .unwrap();
-
-            let opts = mare_host::HostOptions {
-                cwd: dir.path().to_owned(),
-                mode: mare_plugin::Mode::Print,
-                config: json!({
-                    "model": "faux/echo",
-                    "shutdown_grace_ms": 50,
-                    "webserver": { "remote_admin": false },
-                    "plugins": { "permissions": { "enabled": false } }
-                }),
-                load_init: false,
-                project_trusted: true,
-                args: json!({}),
-                no_user_plugins: false,
-            };
-            let mgr = mare_host::HostManager::new();
-            let s1 = mgr.create_session(opts.clone()).await.unwrap();
-            assert!(
-                s1.host.kernel.service_provider("vault").is_some(),
-                "vault plugin with admin=true contract must load cleanly"
-            );
-            let rpc = RpcRuntime::new(mgr, opts, s1.host.clone(), Some(s1.session_id.clone()), false);
-
-            let (client, server) = tokio::io::duplex(65536);
-            let (sr, sw) = tokio::io::split(server);
-            let (cr, mut cw) = tokio::io::split(client);
-            let mut cr = BufReader::new(cr);
-            let task = tokio::task::spawn_local(super::serve_inner(
-                rpc.clone(),
-                sr,
-                sw,
-                Principal::Owner { remote_admin: false },
-                false,
-                None,
-                std::future::pending(),
-            ));
-
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
-            )
-            .await;
-            assert!(read_reply(&mut cr, 1).await["error"].is_null());
-
-            // Plugin method declaring `admin = true` MUST be rejected when remote_admin = false.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"vault.secret","params":{}})).await;
-            let secret_rep = read_reply(&mut cr, 2).await;
-            assert_eq!(
-                secret_rep["error"]["data"]["code"], "denied",
-                "plugin admin=true method must be denied for non-admin remote owner: {secret_rep}"
-            );
-
-            // Non-admin method on the same plugin MUST succeed.
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"vault.public_info","params":{}})).await;
-            let pub_rep = read_reply(&mut cr, 3).await;
-            assert_eq!(pub_rep["result"]["ok"], true, "non-admin method must succeed: {pub_rep}");
-
-            // Built-in workspace.set_trust (admin=true) MUST also be denied.
-            rpc_send(
-                &mut cw,
-                json!({"jsonrpc":"2.0","id":4,"method":"workspace.set_trust","params":{"cwd":dir.path().to_string_lossy(),"trusted":true}}),
-            )
-            .await;
-            let ws_rep = read_reply(&mut cr, 4).await;
-            assert_eq!(
-                ws_rep["error"]["data"]["code"], "denied",
-                "workspace.set_trust must be denied for non-admin remote owner: {ws_rep}"
-            );
-
-            drop((cw, cr));
-            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
-            let _ = rpc.manager.shutdown_all().await;
-        })
-        .await;
-}
-
-#[tokio::test]
 async fn concurrent_create_response_precedes_new_session_events() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -6587,7 +6149,6 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
             let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
                 json!({
                     "model": "faux/echo",
-                    "webserver": { "remote_admin": false },
                     "plugins": {
                         "permissions": {
                             "enabled": true,
@@ -6688,7 +6249,7 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
                 "unknown preset must return permissions.unknown_preset: {bad}"
             );
 
-            // 5. Remote owner with webserver.remote_admin=false can read (get/list) but cannot mutate (set).
+            // 5. Additional owner connection can read (get/list) and mutate (set).
             let (rc, rs) = tokio::io::duplex(65536);
             let (rsr, rsw) = tokio::io::split(rs);
             let (rcr, mut rcw) = tokio::io::split(rc);
@@ -6697,7 +6258,7 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
                 rpc.clone(),
                 rsr,
                 rsw,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -6712,7 +6273,7 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
             rpc_send(&mut rcw, json!({"jsonrpc":"2.0","id":21,"method":"permissions.get","params":{"session_id":s1}}))
                 .await;
             let r_get = read_reply(&mut rcr, 21).await;
-            assert!(r_get["error"].is_null(), "remote non-admin owner must read permissions.get: {r_get}");
+            assert!(r_get["error"].is_null(), "owner must read permissions.get: {r_get}");
             assert_eq!(r_get["result"]["preset"], "auto");
 
             rpc_send(
@@ -6721,7 +6282,7 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
             )
             .await;
             let r_list = read_reply(&mut rcr, 22).await;
-            assert!(r_list["error"].is_null(), "remote non-admin owner must read permissions.list: {r_list}");
+            assert!(r_list["error"].is_null(), "owner must read permissions.list: {r_list}");
 
             rpc_send(
                 &mut rcw,
@@ -6729,14 +6290,13 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
             )
             .await;
             let r_set = read_reply(&mut rcr, 23).await;
-            assert_eq!(
-                r_set["error"]["data"]["code"], "denied",
-                "remote non-admin owner must be denied permissions.set: {r_set}"
-            );
-            assert!(
-                r_set["error"]["message"].as_str().unwrap_or_default().contains("remote_admin"),
-                "expected remote_admin denial reason: {r_set}"
-            );
+            assert!(r_set["error"].is_null(), "owner must be allowed permissions.set: {r_set}");
+            rpc_send(
+                &mut rcw,
+                json!({"jsonrpc":"2.0","id":24,"method":"permissions.set","params":{"session_id":s1,"name":"auto"}}),
+            )
+            .await;
+            assert!(read_reply(&mut rcr, 24).await["error"].is_null());
 
             // 6. Peer connection: denied by default; peer.allow grants get/list, never set (access=primary).
             let (pc, ps) = tokio::io::duplex(65536);
@@ -6776,13 +6336,10 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
                 "peer permissions.get must omit admin-only rules and grants: {p_get}"
             );
 
-            // llm.list_auth_keys requires admin: denied for remote non-admin owner and peers, allowed for local admin.
+            // llm.list_auth_keys is primary: allowed for owner connections and denied for peers.
             rpc_send(&mut rcw, json!({"jsonrpc":"2.0","id":29,"method":"llm.list_auth_keys","params":{}})).await;
             let r_keys = read_reply(&mut rcr, 29).await;
-            assert_eq!(
-                r_keys["error"]["data"]["code"], "denied",
-                "remote non-admin owner must be denied llm.list_auth_keys: {r_keys}"
-            );
+            assert!(r_keys["error"].is_null(), "owner must be allowed llm.list_auth_keys: {r_keys}");
             rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":37,"method":"llm.list_auth_keys","params":{}})).await;
             let p_keys = read_reply(&mut pcr, 37).await;
             assert_eq!(
@@ -6791,7 +6348,7 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
             );
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":38,"method":"llm.list_auth_keys","params":{}})).await;
             let o_keys = read_reply(&mut cr, 38).await;
-            assert!(o_keys["error"].is_null(), "local admin owner must be allowed llm.list_auth_keys: {o_keys}");
+            assert!(o_keys["error"].is_null(), "primary owner must be allowed llm.list_auth_keys: {o_keys}");
             rpc_send(&mut pcw, json!({"jsonrpc":"2.0","id":35,"method":"permissions.list","params":{"session_id":s1}}))
                 .await;
             assert!(read_reply(&mut pcr, 35).await["error"].is_null(), "peer.allow must grant permissions.list");
@@ -7029,18 +6586,18 @@ async fn sync_session_tracking_replaces_stale_host_on_same_session_id_reload() {
         .await;
 }
 
-/// A `remote_admin = false` remote owner must NOT probe, read, archive, unarchive, or delete
+/// A peer connection must NOT probe, read, archive, unarchive, or delete
 /// sessions by arbitrary filesystem path via `session.get` / `archive` / `unarchive` / `delete`,
 /// by-id lookups must not trigger path-access checks, and `session.snapshot` receipts must be
 /// caller-scoped and invalidated on `session/deleted`.
 #[tokio::test]
-async fn remote_admin_false_cannot_access_or_delete_sessions_by_path_and_snapshot_receipts_are_scoped_and_cleaned() {
+async fn peer_cannot_access_or_delete_sessions_by_path_and_snapshot_receipts_are_scoped_and_cleaned() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let (_home, _hg, _dir, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
                 json!({
                     "model": "faux/echo",
-                    "webserver": { "remote_admin": false },
+                    "peer": { "allow": ["session.get", "session.archive", "session.unarchive", "session.delete"] },
                     "plugins": { "permissions": { "enabled": false } }
                 }),
                 json!({}),
@@ -7065,14 +6622,14 @@ async fn remote_admin_false_cannot_access_or_delete_sessions_by_path_and_snapsho
             std::fs::write(&victim_path, format!("{victim_header}\n")).unwrap();
             let victim_str = victim_path.to_string_lossy().to_string();
 
-            // Connect a remote owner with `remote_admin = false`.
+            // Connect a peer even with session.* grants in `peer.allow`.
             let (r_client, r_server) = tokio::io::duplex(131072);
             let (rsr, rsw) = tokio::io::split(r_server);
             let remote_task = tokio::task::spawn_local(super::serve_inner(
                 rpc.clone(),
                 rsr,
                 rsw,
-                Principal::Owner { remote_admin: false },
+                Principal::Peer,
                 false,
                 None,
                 std::future::pending(),
@@ -7086,7 +6643,7 @@ async fn remote_admin_false_cannot_access_or_delete_sessions_by_path_and_snapsho
             .await;
             let _ = read_reply(&mut rcr, 1).await;
 
-            // All four path-addressing calls MUST be denied for remote_admin=false owner.
+            // All four path-addressing calls MUST be denied for peers.
             for (id, method) in [
                 (10, "session.get"),
                 (11, "session.archive"),
@@ -7101,17 +6658,13 @@ async fn remote_admin_false_cannot_access_or_delete_sessions_by_path_and_snapsho
                 let rep = read_reply(&mut rcr, id).await;
                 assert!(
                     rep.get("error").is_some(),
-                    "remote_admin=false must NOT allow `{method}` by arbitrary filesystem path: {rep}"
-                );
-                assert_eq!(
-                    rep["error"]["data"]["code"], "denied",
-                    "`{method}` by path must fail with denied: {rep}"
+                    "peer must NOT allow `{method}` by arbitrary filesystem path: {rep}"
                 );
             }
-            assert!(victim_path.exists(), "victim.jsonl must not be deleted by remote_admin=false");
+            assert!(victim_path.exists(), "victim.jsonl must not be deleted by peer");
             assert!(victim_atts.join("keep.txt").exists(), "sibling attachments dir must not be deleted");
             let lines = std::fs::read_to_string(&victim_path).unwrap().lines().count();
-            assert_eq!(lines, 1, "victim.jsonl must not be modified by remote_admin=false archive/unarchive");
+            assert_eq!(lines, 1, "victim.jsonl must not be modified by peer archive/unarchive");
 
             // Also test session.snapshot receipt invalidation on session.delete.
             rpc_send(
@@ -8133,7 +7686,7 @@ async fn session_close_if_unused_respects_other_clients_live_jobs_and_closes_idl
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -8831,7 +8384,7 @@ async fn two_tabs_sequentially_detaching_and_switching_away_allows_if_unused_clo
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),

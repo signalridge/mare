@@ -22,8 +22,8 @@ use crate::{Kernel, KernelInner, ServiceCallError};
 /// One connection's reverse authorization/capability state, set by its frontend.
 pub trait RemoteChannel {
     /// Why the connection's hooks on `event` (registered via `service.method`) are no longer
-    /// delivered to (what the session granted is checked again on every delivery: a peer's grant,
-    /// `remote_admin`, or the event's publicity withdrawn), or None.
+    /// delivered to (what the session granted is checked again on every delivery: a peer's grant
+    /// or the event's publicity withdrawn), or None.
     fn revoked(&self, _service: &str, _method: &str, _event: &str) -> Option<String> {
         None
     }

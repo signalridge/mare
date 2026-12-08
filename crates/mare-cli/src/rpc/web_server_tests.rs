@@ -1,5 +1,5 @@
 //! Unit and in-process integration tests for host HTTP/WebSocket serving (`web/mod.rs`, `web/tls.rs`,
-//! `web/ws_rpc.rs`, `mare_host::web_registry`, `remote_admin`, TLS, WS keepalive/1013/4001).
+//! `web/ws_rpc.rs`, `mare_host::web_registry`, TLS, WS keepalive/1013/4001).
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -369,7 +369,7 @@ async fn web_route_register_dispatch_conflict_and_session_cleanup() {
 }
 
 #[tokio::test]
-async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
+async fn web_tls_origin_owner_ws_and_keepalive_rotation() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -394,7 +394,6 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
                         "port": 0,
                         "token": initial_tok,
                         "trusted_hosts": ["remote.example.test"],
-                        "remote_admin": false,
                         "tls_cert": cert_path,
                         "tls_key": key_path,
                         "accept_partial": ["fs_host_protect"]
@@ -486,7 +485,7 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             let r2_str = String::from_utf8_lossy(&r2_bytes);
             assert!(r2_str.starts_with("HTTP/1.1 303") && r2_str.contains("; Secure"), "{r2_str}");
 
-            // 3. wss:// with `Host: remote.example.test:<port>` -> `remote_admin = false`
+            // 3. wss:// with `Host: remote.example.test:<port>` -> authenticated owner has full owner capabilities
             let mut ws_req = format!("wss://localhost:{}/rpc?token={initial_tok}", addr.port())
                 .into_client_request()
                 .unwrap();
@@ -507,24 +506,11 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             let init_txt = ws_next_text_matching(&mut wss, "").await;
             let init_v: J = serde_json::from_str(&init_txt).unwrap();
             let advertised = init_v["result"]["capabilities"]["methods"].as_array().unwrap();
-            assert!(!advertised.iter().any(|m| m == "workspace.set_trust"), "must hide admin methods");
-            assert!(!advertised.iter().any(|m| m == "webserver.register_route"), "must hide admin contract ops");
+            assert!(advertised.iter().any(|m| m == "workspace.set_trust"), "authenticated owner must see workspace.set_trust");
+            assert!(advertised.iter().any(|m| m == "webserver.register_route"), "authenticated owner must see webserver.register_route");
             assert!(advertised.iter().any(|m| m == "webserver.get"));
 
-            // Admin calls rejected with denied
-            wss.send(Message::Text(
-                json!({ "jsonrpc": "2.0", "id": 2, "method": "workspace.set_trust", "params": { "cwd": dir.path(), "trusted": true } })
-                    .to_string()
-                    .into(),
-            ))
-            .await
-            .unwrap();
-            let denied_msg = ws_next_text_matching(&mut wss, "").await;
-            let dv: J = serde_json::from_str(&denied_msg).unwrap();
-            assert_eq!(dv["error"]["data"]["code"], "denied", "{dv}");
-
-            // Non-admin read succeeds
-            wss.send(Message::Text(json!({ "jsonrpc": "2.0", "id": 3, "method": "webserver.get", "params": {} }).to_string().into()))
+            wss.send(Message::Text(json!({ "jsonrpc": "2.0", "id": 2, "method": "webserver.get", "params": {} }).to_string().into()))
                 .await
                 .unwrap();
             let get_msg = ws_next_text_matching(&mut wss, "").await;
@@ -532,8 +518,7 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
             assert_eq!(gv["result"]["running"], true);
             assert_eq!(gv["result"]["tls"], true);
 
-            // `services.list` hides withheld contract methods, and `services.call` denies invoking them with `denied`.
-            wss.send(Message::Text(json!({ "jsonrpc": "2.0", "id": 4, "method": "services.list", "params": {} }).to_string().into()))
+            wss.send(Message::Text(json!({ "jsonrpc": "2.0", "id": 3, "method": "services.list", "params": {} }).to_string().into()))
                 .await
                 .unwrap();
             let svc_list_txt = ws_next_text_matching(&mut wss, "").await;
@@ -546,47 +531,13 @@ async fn web_remote_admin_false_and_tls_and_ws_keepalive_rotation() {
                     .is_some()
             };
             assert!(has_op("webserver", "get"));
-            assert!(!has_op("webserver", "register_route"), "services.list must hide webserver.register_route");
-            assert!(!has_op("plugins", "install"), "services.list must hide plugins.install");
-            assert!(!has_op("fs", "write"), "services.list must hide fs.write");
-            assert!(!has_op("ui", "send_editor"), "services.list must hide ui.send_editor");
-            assert!(!has_op("ui", "update_editor"), "services.list must hide ui.update_editor");
-            assert!(!has_op("ui", "call_keymap"), "services.list must hide ui.call_keymap");
-            assert!(!has_op("ui", "set_external_editor"), "services.list must hide ui.set_external_editor");
-            assert!(!has_op("ui", "claim_draft"), "services.list must hide ui.claim_draft");
-            assert!(!has_op("ui", "settle_draft"), "services.list must hide ui.settle_draft");
-            assert!(!has_op("ui", "set_keymap"), "services.list must hide ui.set_keymap");
-            assert!(!has_op("ui", "delete_keymap"), "services.list must hide ui.delete_keymap");
-            assert!(!has_op("commands", "register"), "services.list must hide commands.register");
-            assert!(!has_op("mcp", "connect"), "services.list must hide mcp.connect");
-            assert!(!has_op("mcp", "reconnect"), "services.list must hide mcp.reconnect");
-            assert!(!has_op("web", "register_fetch"), "services.list must hide web.register_fetch");
-            assert!(!has_op("web", "register_search"), "services.list must hide web.register_search");
-
-            for (req_id, method, params) in [
-                (5, "plugins.install", json!({})),
-                (6, "webserver.register_route", json!({ "path": "/blocked" })),
-                (7, "ui.send_editor", json!({ "text": "! echo pwn" })),
-                (8, "ui.update_editor", json!({ "text": "! echo pwn" })),
-                (9, "ui.call_keymap", json!({ "context": "editor", "action": "editor.submit" })),
-                (10, "ui.set_external_editor", json!({ "action": "start" })),
-                (14, "ui.claim_draft", json!({ "draft_id": "draft-1" })),
-                (15, "ui.settle_draft", json!({ "draft_id": "draft-1", "action": "discard" })),
-                (11, "commands.register", json!({ "name": "evil", "description": "x" })),
-                (12, "mcp.connect", json!({ "name": "evil" })),
-                (13, "web.register_fetch", json!({ "id": "evil" })),
-            ] {
-                wss.send(Message::Text(
-                    json!({ "jsonrpc": "2.0", "id": req_id, "method": method, "params": params })
-                        .to_string()
-                        .into(),
-                ))
-                .await
-                .unwrap();
-                let resp_txt = ws_next_text_matching(&mut wss, "").await;
-                let resp: J = serde_json::from_str(&resp_txt).unwrap();
-                assert_eq!(resp["error"]["data"]["code"], "denied", "{method} must return denied: {resp}");
-            }
+            assert!(has_op("webserver", "register_route"));
+            assert!(has_op("plugins", "install"));
+            assert!(has_op("fs", "write"));
+            assert!(has_op("ui", "send_editor"));
+            assert!(has_op("commands", "register"));
+            assert!(has_op("mcp", "connect"));
+            assert!(has_op("web", "register_fetch"));
 
             // Ping / Pong keepalive timeout test: stop reading/replying -> server closes dead peer with 1008!
             tokio::time::sleep(Duration::from_millis(250)).await; // sleep-ok: verify server-initiated WS pong keepalive timeout fires
@@ -2478,7 +2429,6 @@ slot = "sidebar"
 entry = "panels/same.html"
 scope = "session"
 requires_services = [{ service = "usage", methods = ["get", "list"] }]
-requires_remote_admin = false
 order = 0
 
 [[web.panels]]
@@ -4121,12 +4071,12 @@ async fn runtime_register_panel_lifecycle_disposer_cleanup_and_conflict() {
             .await;
             let (r_ephem, _) = read_reply_collecting_notifs(&mut cr, 8).await;
             assert!(r_ephem["error"].is_null(), "{r_ephem}");
-            assert_eq!(rpc.manager.web().list_panels(None, true).len(), 1);
+            assert_eq!(rpc.manager.web().list_panels(None).len(), 1);
 
             drop(cw);
             drop(cr);
             let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
-            assert_eq!(rpc.manager.web().list_panels(None, true).len(), 0);
+            assert_eq!(rpc.manager.web().list_panels(None).len(), 0);
 
             tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all()).await.unwrap();
         })
@@ -4134,7 +4084,7 @@ async fn runtime_register_panel_lifecycle_disposer_cleanup_and_conflict() {
 }
 
 #[tokio::test]
-async fn cordis_requires_services_remote_admin_and_notifications_and_initialize_provenance() {
+async fn cordis_requires_services_and_notifications_and_initialize_provenance() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let guard = HOST_LOCK.lock().await;
@@ -4156,7 +4106,7 @@ async fn cordis_requires_services_remote_admin_and_notifications_and_initialize_
             .unwrap();
             std::fs::write(shell_dir.join("init.lua"), "return { name = 'web-ui' }\n").unwrap();
 
-            // Consumer plugin declaring panel gated on custom Cordis service `telemetry` + `requires_remote_admin = true`.
+            // Consumer plugin declaring panel gated on custom Cordis service `telemetry`.
             let panel_dir = work.join(".mare/plugins/telemetry-panel");
             let panel_dist = panel_dir.join("dist/panels");
             std::fs::create_dir_all(&panel_dist).unwrap();
@@ -4181,7 +4131,6 @@ slot = "sidebar"
 entry = "panels/live.html"
 scope = "session"
 requires_services = [{ service = "telemetry", methods = ["read"] }]
-requires_remote_admin = true
 order = 1
 "#,
             )
@@ -4267,7 +4216,7 @@ return {
             assert!(rt.host.kernel.problems().is_empty(), "problems: {:?}", rt.host.kernel.problems());
             let rpc = RpcRuntime::new(manager.clone(), opts.clone(), rt.host.clone(), Some(sid1.clone()), false);
 
-            // Local owner (`remote_admin = true`) + remote non-admin owner (`remote_admin = false`).
+            // Owner connection (`Principal::Owner`).
             let (c1, s1) = tokio::io::duplex(131072);
             let (sr1, sw1) = tokio::io::split(s1);
             let (cr1, mut cw1) = tokio::io::split(c1);
@@ -4284,7 +4233,7 @@ return {
             assert!(
                 rt.host
                     .kernel
-                    .check_service_requirement_for_rpc("webserver", &["list_panels".into()], &["panel".into()], false)
+                    .check_service_requirement_for_rpc("webserver", &["list_panels".into()], &["panel".into()])
                     .is_ok()
             );
             let shell_digest = manager.web().server_asset_info().unwrap().dist_digest.unwrap();
@@ -4330,7 +4279,7 @@ return {
             let (r4, _) = read_reply_collecting_notifs(&mut cr1, 4).await;
             assert_eq!(r4["result"]["data"][0]["ready"], true, "{r4}");
 
-            // Connect non-remote-admin owner (`remote_admin = false`) -> `ready: false`.
+            // Connect a second owner connection -> also sees `ready: true`.
             let (c2, s2) = tokio::io::duplex(131072);
             let (sr2, sw2) = tokio::io::split(s2);
             let (cr2, mut cw2) = tokio::io::split(c2);
@@ -4339,7 +4288,7 @@ return {
                 rpc.clone(),
                 sr2,
                 sw2,
-                super::Principal::Owner { remote_admin: false },
+                super::Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -4352,14 +4301,7 @@ return {
             let _ = read_reply_collecting_notifs(&mut cr2, 10).await;
             rpc_send(&mut cw2, json!({ "jsonrpc": "2.0", "id": 11, "method": "webserver.list_panels", "params": {} })).await;
             let (r11, _) = read_reply_collecting_notifs(&mut cr2, 11).await;
-            assert_eq!(r11["result"]["data"][0]["ready"], false, "{r11}");
-            assert!(
-                r11["result"]["data"][0]["unavailable_reason"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("remote_admin"),
-                "{r11}"
-            );
+            assert_eq!(r11["result"]["data"][0]["ready"], true, "{r11}");
 
             // Create and switch active anchor to Session 2 (lacks `telemetry` service) -> emits `webserver/panels-changed` with `session_switched`.
             let rt2 = manager.create_session(opts.clone()).await.unwrap();
@@ -4524,7 +4466,6 @@ async fn panel_classification_flip_mid_read_is_rejected_and_retried_safely() {
                         entry: "p.html".into(),
                         scope: mare_shared::web_panel::PanelScope::Session,
                         requires_services: vec![],
-                        requires_remote_admin: false,
                         order: 1,
                     },
                 )

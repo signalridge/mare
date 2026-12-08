@@ -444,7 +444,6 @@ return {
 				doc = "Bind or mask a key sequence in a context for the caller's lifetime.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				registration = true,
 				release_on = "ui_detach",
@@ -463,7 +462,6 @@ return {
 				doc = "Delete the topmost runtime keymap binding of a key sequence in a context.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				order = { "context", "key" },
 				params = object({
@@ -480,7 +478,6 @@ return {
 				doc = "Dispatch a key sequence or named keymap action in the session runtime.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				order = { "context", "key", "action" },
 				params = object({
@@ -517,7 +514,6 @@ return {
 				doc = "Synchronize the external editor draft state and broadcast updated state to attached frontends.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				order = { "text", "..." },
 				params = object({
@@ -559,7 +555,6 @@ return {
 				doc = "Submit the current editor buffer (or override text) to the session's agent lane. In RPC mode, consuming a shared draft records a session-and-epoch-scoped offer (`draft_id` on `input/submit`) that expires immediately when dispatch finishes or is cancelled unless claimed; in local fallback, `restore_local_draft` prepends a consumed draft back on dispatch/submission failure.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				order = { "text", "..." },
 				params = {
@@ -582,7 +577,6 @@ return {
 				doc = "Acquire, commit, or cancel the per-session external editor lock.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				order = { "action", "text" },
 				params = object({
@@ -600,7 +594,6 @@ return {
 				doc = "Claim ownership of a submitted editor draft before dispatching asynchronous work. Unclaimed offers expire immediately when `input/submit` dispatch returns or is cancelled; claims require matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC) and return `{ claimed = false }` if expired, already claimed, or mismatched.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				order = { "draft_id" },
 				params = {
@@ -627,7 +620,6 @@ return {
 				doc = 'Restore or discard a claimed editor draft once its submission settles. Scoped to matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC); single-use settlement returns `{ settled = false }` on duplicates, unclaimed/expired offers, or session/epoch mismatches, while `action = "restore"` fails with `busy` (retaining the claim) when an external editor lock is held and local `restore_local_draft` handles non-RPC fallback recovery.',
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				order = { "draft_id", "action" },
 				params = {

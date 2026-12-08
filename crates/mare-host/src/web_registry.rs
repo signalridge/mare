@@ -122,8 +122,6 @@ pub struct WebPanelInfo {
     pub requires_services: Vec<mare_shared::web_panel::PanelServiceRequirement>,
     #[serde(default)]
     pub methods: Vec<String>,
-    #[serde(default)]
-    pub requires_remote_admin: bool,
     pub order: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_epoch: Option<String>,
@@ -1099,20 +1097,14 @@ impl WebRegistry {
     }
 
     /// Evaluate and list all declarative + runtime web panels deterministically sorted by
-    /// `(order, plugin, panel_id)`, gating `requires_services` against `kernel` and
-    /// `requires_remote_admin` against `remote_admin`.
-    pub fn list_panels(&self, kernel: Option<&Kernel>, remote_admin: bool) -> Vec<WebPanelInfo> {
-        self.list_panels_for_caller(kernel, remote_admin, None)
+    /// `(order, plugin, panel_id)`, gating `requires_services` against `kernel`.
+    pub fn list_panels(&self, kernel: Option<&Kernel>) -> Vec<WebPanelInfo> {
+        self.list_panels_for_caller(kernel, None)
     }
 
     /// Evaluate and list all panels for a specific caller `ctx_id` (checking peer/owner `CallerAccess`
     /// policies on `kernel` when `caller` is `Some(ctx_id)`).
-    pub fn list_panels_for_caller(
-        &self,
-        kernel: Option<&Kernel>,
-        remote_admin: bool,
-        caller: Option<u64>,
-    ) -> Vec<WebPanelInfo> {
+    pub fn list_panels_for_caller(&self, kernel: Option<&Kernel>, caller: Option<u64>) -> Vec<WebPanelInfo> {
         let assets = self.assets.borrow();
         let mut by_key: BTreeMap<(String, String), WebPanelInfo> = BTreeMap::new();
 
@@ -1124,7 +1116,7 @@ impl WebRegistry {
             let provenance = Some(asset.provenance_info());
             for panel in &asset.panels {
                 let entry_url = resolve_panel_entry_url(Some(asset), None, &panel.entry);
-                let (ready, unavailable_reason, methods) = eval_panel_for_caller(panel, kernel, remote_admin, caller);
+                let (ready, unavailable_reason, methods) = eval_panel_for_caller(panel, kernel, caller);
                 by_key.insert(
                     (plugin.clone(), panel.panel_id.clone()),
                     WebPanelInfo {
@@ -1138,7 +1130,6 @@ impl WebRegistry {
                         scope: panel.scope.as_str().to_string(),
                         requires_services: panel.requires_services.clone(),
                         methods,
-                        requires_remote_admin: panel.requires_remote_admin,
                         order: panel.order,
                         asset_epoch: Some(asset.asset_epoch.clone()),
                         dist_digest: asset.dist_digest.clone(),
@@ -1160,7 +1151,7 @@ impl WebRegistry {
             }
             let asset = find_asset_for_runtime_panel(&assets, rp);
             let entry_url = resolve_panel_entry_url(asset, rp.deferred_prefix.as_deref(), &rp.spec.entry);
-            let (ready, unavailable_reason, methods) = eval_panel_for_caller(&rp.spec, kernel, remote_admin, caller);
+            let (ready, unavailable_reason, methods) = eval_panel_for_caller(&rp.spec, kernel, caller);
             by_key.insert(
                 key,
                 WebPanelInfo {
@@ -1174,7 +1165,6 @@ impl WebRegistry {
                     scope: rp.spec.scope.as_str().to_string(),
                     requires_services: rp.spec.requires_services.clone(),
                     methods,
-                    requires_remote_admin: rp.spec.requires_remote_admin,
                     order: rp.spec.order,
                     asset_epoch: asset.map(|a| a.asset_epoch.clone()),
                     dist_digest: asset.and_then(|a| a.dist_digest.clone()),
@@ -1192,15 +1182,8 @@ impl WebRegistry {
 
     /// Deterministic readiness snapshot `(plugin, panel_id, ready, unavailable_reason)` used to
     /// detect availability changes driven by Cordis service changes or session switches.
-    pub fn panel_readiness_fingerprint(
-        &self,
-        kernel: Option<&Kernel>,
-        remote_admin: bool,
-    ) -> Vec<(String, String, bool, Option<String>)> {
-        self.list_panels(kernel, remote_admin)
-            .into_iter()
-            .map(|p| (p.plugin, p.panel_id, p.ready, p.unavailable_reason))
-            .collect()
+    pub fn panel_readiness_fingerprint(&self, kernel: Option<&Kernel>) -> Vec<(String, String, bool, Option<String>)> {
+        self.list_panels(kernel).into_iter().map(|p| (p.plugin, p.panel_id, p.ready, p.unavailable_reason)).collect()
     }
 
     /// Service/method pair gating RPC panel-list queries and `webserver/panels-changed` delivery.
@@ -1213,10 +1196,9 @@ impl WebRegistry {
     pub fn panel_readiness_fingerprint_for_caller(
         &self,
         kernel: Option<&Kernel>,
-        remote_admin: bool,
         caller: Option<u64>,
     ) -> Vec<PanelReadinessFingerprint> {
-        self.list_panels_for_caller(kernel, remote_admin, caller)
+        self.list_panels_for_caller(kernel, caller)
             .into_iter()
             .map(|p| (p.plugin, p.panel_id, p.ready, p.unavailable_reason, p.methods))
             .collect()
@@ -2943,13 +2925,9 @@ fn find_deferred_declarative_web(
 fn eval_panel_for_caller(
     panel: &PanelSpecV1,
     kernel: Option<&Kernel>,
-    remote_admin: bool,
     caller: Option<u64>,
 ) -> (bool, Option<String>, Vec<String>) {
     let mut reasons = Vec::new();
-    if panel.requires_remote_admin && !remote_admin {
-        reasons.push("requires remote_admin privilege".to_string());
-    }
     if !panel.requires_services.is_empty() {
         match kernel {
             Some(k) => {
@@ -2958,7 +2936,6 @@ fn eval_panel_for_caller(
                         &req.service,
                         &req.methods,
                         &req.capabilities,
-                        remote_admin,
                         caller,
                     ) {
                         reasons.push(reason);
@@ -2986,7 +2963,6 @@ fn eval_panel_for_caller(
                     &req.service,
                     std::slice::from_ref(opt_method),
                     &[],
-                    remote_admin,
                     caller,
                 )
                 .is_ok()
@@ -3073,7 +3049,7 @@ pub(crate) fn install_lua(
         &tbl,
         "mare.webserver",
         "list_panels",
-        move |lua, (session_id, remote_admin, caller): (Option<String>, Option<bool>, Value)| {
+        move |lua, (session_id, caller): (Option<String>, Value)| {
             if let Some(requested_sid) = session_id {
                 let trimmed = requested_sid.trim();
                 let current_sid = sid_panels.borrow();
@@ -3087,7 +3063,7 @@ pub(crate) fn install_lua(
             }
             let k = Kernel::from_weak(&k_panels);
             let caller_id = k.as_ref().and_then(|kernel| kernel.resolve_lua_caller_id(&caller));
-            let panels = reg_panels.list_panels_for_caller(k.as_ref(), remote_admin.unwrap_or(true), caller_id);
+            let panels = reg_panels.list_panels_for_caller(k.as_ref(), caller_id);
             let val = serde_json::to_value(panels)
                 .map_err(|e| mlua::Error::external(format!("failed to serialize panels: {e}")))?;
             mare_shared::lua::json_to_lua(lua, &val)
@@ -3317,7 +3293,6 @@ mod tests {
         slot: &str,
         entry: &str,
         order: i32,
-        requires_remote_admin: bool,
         requires_services: Vec<mare_shared::web_panel::PanelServiceRequirement>,
     ) -> PanelSpecV1 {
         PanelSpecV1 {
@@ -3328,7 +3303,6 @@ mod tests {
             entry: entry.to_string(),
             scope: mare_shared::web_panel::PanelScope::Session,
             requires_services,
-            requires_remote_admin,
             order,
         }
     }
@@ -3355,7 +3329,7 @@ mod tests {
         let kernel = Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
         let sid = Rc::new(RefCell::new(Some("sess-1".to_string())));
 
-        let decl_spec = panel_spec("z_decl", "Declarative", "main", "decl.html", 20, true, vec![]);
+        let decl_spec = panel_spec("z_decl", "Declarative", "main", "decl.html", 20, vec![]);
         registry
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/alpha".to_string(),
@@ -3409,7 +3383,6 @@ mod tests {
             "sidebar",
             "rt.html",
             5,
-            false,
             vec![mare_shared::web_panel::PanelServiceRequirement {
                 service: "svc_a".to_string(),
                 methods: vec!["ping".to_string()],
@@ -3423,7 +3396,7 @@ mod tests {
         assert!(revs.0 > 0 && revs.1 > 0);
 
         // Unified listing sorts by (order, plugin, panel_id) and evaluates readiness.
-        let panels_admin = registry.list_panels(Some(&kernel), true);
+        let panels_admin = registry.list_panels(Some(&kernel));
         assert_eq!(panels_admin.len(), 2);
         assert_eq!(panels_admin[0].plugin, "beta");
         assert_eq!(panels_admin[0].panel_id, "a_rt");
@@ -3443,11 +3416,6 @@ mod tests {
         assert_eq!(panels_admin[1].provenance.as_ref().unwrap().release_tag.as_deref(), Some("v1.0.0"));
         assert!(panels_admin[1].ready);
 
-        // Non-remote-admin caller sees `requires_remote_admin = true` panel gated cleanly.
-        let panels_non_admin = registry.list_panels(Some(&kernel), false);
-        assert!(!panels_non_admin[1].ready);
-        assert_eq!(panels_non_admin[1].unavailable_reason.as_deref(), Some("requires remote_admin privilege"));
-
         // Runtime panel entry gets security `is_panel_entry = true` during HTTP resolve.
         match registry.resolve_asset("GET", "/plugins/beta/rt.html") {
             AssetResolve::File { is_panel_entry, cache_control, .. } => {
@@ -3459,12 +3427,7 @@ mod tests {
 
         // Conflict with declarative panel key returns webserver.panel_conflict + records kernel problem.
         let conflict_err = registry
-            .register_panel(
-                1,
-                Some(&kernel),
-                "alpha",
-                panel_spec("z_decl", "Dup", "main", "decl.html", 1, false, vec![]),
-            )
+            .register_panel(1, Some(&kernel), "alpha", panel_spec("z_decl", "Dup", "main", "decl.html", 1, vec![]))
             .unwrap_err();
         match conflict_err {
             ServiceCallError::Coded(ev) => assert_eq!(ev.code, "webserver.panel_conflict"),
@@ -3474,7 +3437,7 @@ mod tests {
 
         // Disposer unregister removes runtime panel and leaves declarative panel intact.
         assert!(registry.unregister_panel(&reg_id));
-        let after_unreg = registry.list_panels(Some(&kernel), true);
+        let after_unreg = registry.list_panels(Some(&kernel));
         assert_eq!(after_unreg.len(), 1);
         assert_eq!(after_unreg[0].panel_id, "z_decl");
     }
@@ -3526,10 +3489,10 @@ mod tests {
         registry.insert_registered_asset(make_shared_decl(2)).unwrap();
 
         // Co-ownership across host 1 and host 2 with identical spec deduplicates in list_panels.
-        let spec = panel_spec("co", "Co-Owned", "sidebar", "p.html", 1, false, vec![]);
+        let spec = panel_spec("co", "Co-Owned", "sidebar", "p.html", 1, vec![]);
         registry.register_panel(1, Some(&k1), "shared", spec.clone()).unwrap();
         registry.register_panel(2, Some(&k2), "shared", spec.clone()).unwrap();
-        assert_eq!(registry.list_panels(Some(&k1), true).len(), 1);
+        assert_eq!(registry.list_panels(Some(&k1)).len(), 1);
 
         // Host 3 registering same key with different title conflicts and poisons both hosts.
         let mut diff_spec = spec.clone();
@@ -3542,9 +3505,9 @@ mod tests {
 
         // Removing host 1 keeps co-owned panel live for host 2; removing host 2 drops it.
         registry.remove_host(1);
-        assert_eq!(registry.list_panels(Some(&k2), true).len(), 1);
+        assert_eq!(registry.list_panels(Some(&k2)).len(), 1);
         registry.remove_host(2);
-        assert_eq!(registry.list_panels(Some(&k2), true).len(), 0);
+        assert_eq!(registry.list_panels(Some(&k2)).len(), 0);
 
         // Enforce MAX_PANELS_PER_PLUGIN = 64.
         let lim_dir = dir.path().join("lim");
@@ -3565,16 +3528,11 @@ mod tests {
             .unwrap();
         for i in 0..MAX_PANELS_PER_PLUGIN {
             registry
-                .register_panel(
-                    10,
-                    Some(&k1),
-                    "lim",
-                    panel_spec(&format!("p{i}"), "P", "sidebar", "p.html", 0, false, vec![]),
-                )
+                .register_panel(10, Some(&k1), "lim", panel_spec(&format!("p{i}"), "P", "sidebar", "p.html", 0, vec![]))
                 .unwrap();
         }
         let over_plugin = registry
-            .register_panel(10, Some(&k1), "lim", panel_spec("p_overflow", "P", "sidebar", "p.html", 0, false, vec![]))
+            .register_panel(10, Some(&k1), "lim", panel_spec("p_overflow", "P", "sidebar", "p.html", 0, vec![]))
             .unwrap_err();
         match over_plugin {
             ServiceCallError::Coded(ev) => assert_eq!(ev.code, "webserver.panel_limit_reached"),
@@ -3607,19 +3565,14 @@ mod tests {
                         10,
                         Some(&k1),
                         pname.clone(),
-                        panel_spec(&format!("bp{i}"), "B", "sidebar", "p.html", 0, false, vec![]),
+                        panel_spec(&format!("bp{i}"), "B", "sidebar", "p.html", 0, vec![]),
                     )
                     .unwrap();
             }
         }
         // Now at 64 + 3*64 = 256 runtime panels globally -> next registration fails.
         let over_global = registry
-            .register_panel(
-                10,
-                Some(&k1),
-                "bulk-3",
-                panel_spec("overflow", "Overflow", "sidebar", "p.html", 0, false, vec![]),
-            )
+            .register_panel(10, Some(&k1), "bulk-3", panel_spec("overflow", "Overflow", "sidebar", "p.html", 0, vec![]))
             .unwrap_err();
         match over_global {
             ServiceCallError::Coded(ev) => assert_eq!(ev.code, "webserver.panel_limit_reached"),
@@ -3669,16 +3622,16 @@ mod tests {
             })
             .unwrap();
 
-        let spec = panel_spec("second", "Second Mount Panel", "sidebar", "second.html", 1, false, vec![]);
+        let spec = panel_spec("second", "Second Mount Panel", "sidebar", "second.html", 1, vec![]);
         let _reg = registry.register_panel(1, Some(&kernel), "multi", spec).unwrap();
-        let listed = registry.list_panels(Some(&kernel), true);
+        let listed = registry.list_panels(Some(&kernel));
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].entry_url, "/plugins/multi-2/second.html");
 
         // Unregistering `m2` leaves the runtime panel unbacked (`m1` does not contain `second.html`):
         // it must NOT stay active/ready with `entry_url = "/second.html"`.
         assert!(registry.unregister_asset(&id2));
-        assert!(registry.list_panels(Some(&kernel), true).is_empty());
+        assert!(registry.list_panels(Some(&kernel)).is_empty());
         assert!(registry.unregister_asset(&id1));
 
         // Simulate declarative mount replacement (`/reload config` / `sync_declarative_assets`):
@@ -3729,9 +3682,9 @@ mod tests {
         let decl_id_1 = registry.insert_registered_asset(make_decl(None)).unwrap();
         registry.synced_hosts.borrow_mut().insert(1);
         let _rt_plug = registry
-            .register_panel(1, Some(&kernel), "plug", panel_spec("dyn", "Dyn", "sidebar", "dyn.html", 2, false, vec![]))
+            .register_panel(1, Some(&kernel), "plug", panel_spec("dyn", "Dyn", "sidebar", "dyn.html", 2, vec![]))
             .unwrap();
-        assert_eq!(registry.list_panels(Some(&kernel), true).len(), 1);
+        assert_eq!(registry.list_panels(Some(&kernel)).len(), 1);
 
         // Simulate reload replacing the declarative mount with a brand-new `asset_id` (`decl_id_2`).
         registry.assets.borrow_mut().retain(|a| a.asset_id != decl_id_1);
@@ -3741,7 +3694,7 @@ mod tests {
         registry.reconcile_global_panels();
 
         // Runtime panel must rebind to `decl_id_2` cleanly and retain `is_panel_entry = true`.
-        let after_reload = registry.list_panels(Some(&kernel), true);
+        let after_reload = registry.list_panels(Some(&kernel));
         assert_eq!(after_reload.len(), 1);
         assert!(after_reload[0].entry_url.starts_with("/_mare/assets/v1/"));
         match registry.resolve_asset("GET", "/plugins/plug/dyn.html") {
@@ -3756,7 +3709,7 @@ mod tests {
         registry.assets.borrow_mut().retain(|a| a.asset_id != decl_id_2);
         let _decl_id_bad = registry.insert_registered_asset(make_decl(Some("tampered".to_string()))).unwrap();
         registry.reconcile_global_panels();
-        assert!(registry.list_panels(Some(&kernel), true).is_empty());
+        assert!(registry.list_panels(Some(&kernel)).is_empty());
 
         // Also test deferred `register_panel` before `sync_declarative_assets` when `sync_declarative_assets`
         // finds NO active declarative mount for the plugin -> `rp.active` becomes false once synced.
@@ -3771,16 +3724,16 @@ mod tests {
             host_id: 99,
             plugin: "def_plug".to_string(),
             source_root: dunce::canonicalize(&def_dir).ok(),
-            spec: panel_spec("def", "Def", "sidebar", "panel.html", 1, false, vec![]),
+            spec: panel_spec("def", "Def", "sidebar", "panel.html", 1, vec![]),
             asset_id: None,
             deferred_prefix: Some("/plugins/def_plug".to_string()),
             active: true,
         });
-        assert!(registry.list_panels(Some(&k_unsynced), true).iter().any(|p| p.plugin == "def_plug"));
+        assert!(registry.list_panels(Some(&k_unsynced)).iter().any(|p| p.plugin == "def_plug"));
         // Once host 99 syncs with no backing mount present, deferred unbacked panel is suppressed.
         registry.sync_declarative_assets(99, Rc::new(RefCell::new(None)), &k_unsynced, &serde_json::json!({}), false);
         assert!(
-            !registry.list_panels(Some(&k_unsynced), true).iter().any(|p| p.plugin == "def_plug"),
+            !registry.list_panels(Some(&k_unsynced)).iter().any(|p| p.plugin == "def_plug"),
             "rejected/missing deferred mount after sync must suppress runtime panel"
         );
     }
@@ -3817,10 +3770,10 @@ mod tests {
                 1,
                 Some(&kernel),
                 "quar",
-                panel_spec("q", "Quarantined", "sidebar", "panel.html", 1, false, vec![]),
+                panel_spec("q", "Quarantined", "sidebar", "panel.html", 1, vec![]),
             )
             .unwrap();
-        assert_eq!(registry.list_panels(Some(&kernel), true).len(), 1);
+        assert_eq!(registry.list_panels(Some(&kernel)).len(), 1);
 
         // Second mount for `quar` on the same host has `integrity_error` -> `reconcile_global_panels` suppresses `rp.active`.
         let bad_b = registry
@@ -3857,7 +3810,7 @@ mod tests {
             .unwrap();
         registry.reconcile_global_panels();
         assert!(
-            registry.list_panels(Some(&kernel), true).is_empty(),
+            registry.list_panels(Some(&kernel)).is_empty(),
             "suppressed runtime panel must not be listed while integrity_error exists"
         );
 
@@ -3873,7 +3826,7 @@ mod tests {
         // Replace mount B with a conflicting declarative panel declaration for `(quar, q)` (`mixed_conflict`)
         // -> runtime panel remains suppressed (`rp.active == false`) AND mount A still classifies as panel entry.
         registry.unregister_asset(&bad_b);
-        let conflict_spec = panel_spec("q", "Declarative Conflict", "main", "panel.html", 2, false, vec![]);
+        let conflict_spec = panel_spec("q", "Declarative Conflict", "main", "panel.html", 2, vec![]);
         let _decl_c = registry
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/quar-c".to_string(),
@@ -3907,7 +3860,7 @@ mod tests {
             })
             .unwrap();
         registry.reconcile_global_panels();
-        assert!(registry.list_panels(Some(&kernel), true).is_empty());
+        assert!(registry.list_panels(Some(&kernel)).is_empty());
         assert!(!registry.panel_conflicts().is_empty());
         match registry.resolve_asset("GET", "/plugins/quar-a/panel.html") {
             AssetResolve::File { is_panel_entry, cache_control, .. } => {
@@ -3954,7 +3907,7 @@ mod tests {
                 1,
                 Some(&kernel),
                 "sym",
-                panel_spec("a", "Alias", "sidebar", "panels/alias.html", 1, false, vec![]),
+                panel_spec("a", "Alias", "sidebar", "panels/alias.html", 1, vec![]),
             )
             .unwrap_err();
         match alias_err {
@@ -3968,7 +3921,7 @@ mod tests {
                 1,
                 Some(&kernel),
                 "sym",
-                panel_spec("d", "Direct", "sidebar", "panels/direct.html", 1, false, vec![]),
+                panel_spec("d", "Direct", "sidebar", "panels/direct.html", 1, vec![]),
             )
             .unwrap();
         match registry.resolve_asset("GET", "/plugins/sym/panels/direct.html") {
@@ -4054,12 +4007,7 @@ mod tests {
 
         // Host 2 has a DIFFERENT `source_root` (`src_b`) and must NOT cross-bind to Host 1's `src_a` mount.
         let cross_err = registry
-            .register_panel(
-                2,
-                Some(&k2),
-                "shared_name",
-                panel_spec("p2", "Cross", "sidebar", "only_a.html", 1, false, vec![]),
-            )
+            .register_panel(2, Some(&k2), "shared_name", panel_spec("p2", "Cross", "sidebar", "only_a.html", 1, vec![]))
             .unwrap_err();
         match cross_err {
             ServiceCallError::Coded(ev) => assert_eq!(ev.code, "webserver.invalid_asset_dir"),
@@ -4068,14 +4016,9 @@ mod tests {
 
         // Host 1 registers against its own `src_a` mount (`only_a.html`).
         registry
-            .register_panel(
-                1,
-                Some(&k1),
-                "shared_name",
-                panel_spec("p1", "Own A", "sidebar", "only_a.html", 1, false, vec![]),
-            )
+            .register_panel(1, Some(&k1), "shared_name", panel_spec("p1", "Own A", "sidebar", "only_a.html", 1, vec![]))
             .unwrap();
-        assert_eq!(registry.list_panels(Some(&k1), true).len(), 1);
+        assert_eq!(registry.list_panels(Some(&k1)).len(), 1);
 
         // Reload updates `mount`'s directory so `only_a.html` is no longer present -> `rp.asset_id` clears
         // and `rp.active` flips to false cleanly.
@@ -4088,7 +4031,7 @@ mod tests {
             assets[0].asset_epoch = registry.alloc_id("epoch");
         }
         registry.reconcile_global_panels();
-        assert!(registry.list_panels(Some(&k1), true).is_empty());
+        assert!(registry.list_panels(Some(&k1)).is_empty());
         assert!(registry.runtime_panels.borrow().iter().all(|rp| rp.asset_id.is_none() && !rp.active));
         let _ = sid_2;
     }
@@ -4159,7 +4102,7 @@ entry = "b.html"
                 1,
                 Some(&kernel),
                 "conflict-plug",
-                panel_spec("dup", "Runtime", "sidebar", "a.html", 1, false, vec![]),
+                panel_spec("dup", "Runtime", "sidebar", "a.html", 1, vec![]),
             )
             .unwrap_err();
         match rt_err {
@@ -4173,17 +4116,17 @@ entry = "b.html"
             host_id: 1,
             plugin: "conflict-plug".to_string(),
             source_root: dunce::canonicalize(&pkg).ok(),
-            spec: panel_spec("dup", "Runtime", "sidebar", "a.html", 1, false, vec![]),
+            spec: panel_spec("dup", "Runtime", "sidebar", "a.html", 1, vec![]),
             asset_id: None,
             deferred_prefix: Some("/plugins/conflict-plug".to_string()),
             active: true,
         });
         registry.reconcile_global_panels();
-        assert!(registry.list_panels(Some(&kernel), true).is_empty());
+        assert!(registry.list_panels(Some(&kernel)).is_empty());
     }
 
     #[tokio::test]
-    async fn list_panels_gates_lua_only_and_admin_service_requirements() {
+    async fn list_panels_gates_lua_only_and_allows_exported_service_requirements() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
@@ -4209,10 +4152,9 @@ entry = "b.html"
                                         order = {},
                                         result = { type = "boolean" },
                                     },
-                                    admin_op = {
-                                        doc = "admin rpc",
+                                    rpc_op = {
+                                        doc = "exported rpc",
                                         expose = "both",
-                                        admin = true,
                                         params = { type = "object", properties = {}, additionalProperties = false },
                                         order = {},
                                         result = { type = "boolean" },
@@ -4224,7 +4166,7 @@ entry = "b.html"
                             local lib = require("mare_lib")
                             lib.service(ctx, "gated_svc", {
                                 lua_only = function() return true end,
-                                admin_op = function() return true end,
+                                rpc_op = function() return true end,
                             })
                         end,
                     }
@@ -4270,7 +4212,6 @@ entry = "b.html"
                             "sidebar",
                             "p.html",
                             1,
-                            false,
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "gated_svc".into(),
                                 methods: vec!["lua_only".into()],
@@ -4286,15 +4227,14 @@ entry = "b.html"
                         Some(kernel),
                         "gated",
                         panel_spec(
-                            "admin_req",
-                            "Admin Req",
+                            "rpc_req",
+                            "RPC Req",
                             "sidebar",
                             "p.html",
                             2,
-                            false,
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "gated_svc".into(),
-                                methods: vec!["admin_op".into()],
+                                methods: vec!["rpc_op".into()],
                                 optional_methods: vec![],
                                 capabilities: vec![],
                             }],
@@ -4302,23 +4242,14 @@ entry = "b.html"
                     )
                     .unwrap();
 
-                let non_admin = registry.list_panels(Some(kernel), false);
+                let panels = registry.list_panels(Some(kernel));
                 assert!(
-                    non_admin[0].unavailable_reason.as_deref().unwrap_or_default().contains("not exported to RPC"),
-                    "non_admin={non_admin:?}, problems={:?}",
+                    panels[0].unavailable_reason.as_deref().unwrap_or_default().contains("not exported to RPC"),
+                    "panels={panels:?}, problems={:?}",
                     kernel.problems()
                 );
-                assert!(!non_admin[0].ready);
-                assert!(!non_admin[1].ready);
-                assert!(
-                    non_admin[1].unavailable_reason.as_deref().unwrap_or_default().contains("requires remote_admin"),
-                    "non_admin={non_admin:?}, problems={:?}",
-                    kernel.problems()
-                );
-
-                let admin = registry.list_panels(Some(kernel), true);
-                assert!(!admin[0].ready);
-                assert!(admin[1].ready);
+                assert!(!panels[0].ready);
+                assert!(panels[1].ready, "panels={panels:?}");
             })
             .await;
     }
@@ -4467,7 +4398,7 @@ entry = "b.html"
         let asset_b =
             registry.insert_registered_asset(make_decl(2, "/plugins/same-b", &dist_b, canon_b.clone())).unwrap();
 
-        let identical_spec = panel_spec("main", "Same", "sidebar", "p.html", 1, false, vec![]);
+        let identical_spec = panel_spec("main", "Same", "sidebar", "p.html", 1, vec![]);
         registry.register_panel(1, Some(&k1), "same_name", identical_spec.clone()).unwrap();
 
         // Different source_root with identical `(plugin, panel_id, PanelSpecV1)` must conflict, never dedup.
@@ -4491,8 +4422,8 @@ entry = "b.html"
         });
         let conflicts = registry.reconcile_global_panels();
         assert!(!conflicts.is_empty());
-        assert!(registry.list_panels(Some(&k1), true).is_empty());
-        assert!(registry.list_panels(Some(&k2), true).is_empty());
+        assert!(registry.list_panels(Some(&k1)).is_empty());
+        assert!(registry.list_panels(Some(&k2)).is_empty());
         let _ = (asset_a, canon_a);
     }
 
@@ -4597,7 +4528,6 @@ entry = "b.html"
                             "sidebar",
                             "p.html",
                             1,
-                            false,
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "cap_svc".into(),
                                 methods: vec!["public_cap_op".into()],
@@ -4618,7 +4548,6 @@ entry = "b.html"
                             "sidebar",
                             "p.html",
                             2,
-                            false,
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "cap_svc".into(),
                                 methods: vec!["primary_op".into()],
@@ -4630,7 +4559,7 @@ entry = "b.html"
                     .unwrap();
 
                 // Owner sees both panels ready despite `lua_cap` being backed by an `expose = "lua"` method.
-                let owner_panels = registry.list_panels_for_caller(Some(kernel), false, None);
+                let owner_panels = registry.list_panels_for_caller(Some(kernel), None);
                 assert!(owner_panels[0].ready, "{owner_panels:?}");
                 assert!(owner_panels[1].ready, "{owner_panels:?}");
 
@@ -4644,7 +4573,7 @@ entry = "b.html"
                         allows_session_path: Rc::new(|| false),
                     }),
                 );
-                let peer_panels = registry.list_panels_for_caller(Some(kernel), false, Some(peer_ctx));
+                let peer_panels = registry.list_panels_for_caller(Some(kernel), Some(peer_ctx));
                 assert!(peer_panels[0].ready, "{peer_panels:?}");
                 assert!(!peer_panels[1].ready, "{peer_panels:?}");
                 assert!(
@@ -4713,7 +4642,7 @@ entry = "b.html"
             host_id: 1,
             plugin: "def_none".to_string(),
             source_root: dunce::canonicalize(&d_def).ok(),
-            spec: panel_spec("n1", "None Epoch", "sidebar", "p.html", 1, false, vec![]),
+            spec: panel_spec("n1", "None Epoch", "sidebar", "p.html", 1, vec![]),
             asset_id: None,
             deferred_prefix: Some("/plugins/def_none".to_string()),
             active: true,
@@ -4726,7 +4655,7 @@ entry = "b.html"
         // 2. Batch changing BOTH a panel with `Some(epoch)` and a panel with `None` must emit `asset_epoch: None`.
         let before_assets_2 = registry.assets_signature();
         let before_panels_2 = registry.panels_signature();
-        let decl_spec = panel_spec("d1", "Decl Epoch", "main", "d.html", 2, false, vec![]);
+        let decl_spec = panel_spec("d1", "Decl Epoch", "main", "d.html", 2, vec![]);
         registry
             .insert_registered_asset(PreparedMountRegistration {
                 prefix: "/plugins/decl_p".to_string(),
@@ -4764,7 +4693,7 @@ entry = "b.html"
             host_id: 1,
             plugin: "def_none".to_string(),
             source_root: dunce::canonicalize(&d_def).ok(),
-            spec: panel_spec("n2", "None Epoch 2", "sidebar", "p.html", 3, false, vec![]),
+            spec: panel_spec("n2", "None Epoch 2", "sidebar", "p.html", 3, vec![]),
             asset_id: None,
             deferred_prefix: Some("/plugins/def_none".to_string()),
             active: true,
@@ -5040,7 +4969,6 @@ return {
                             "sidebar",
                             "p.html",
                             1,
-                            false,
                             vec![mare_shared::web_panel::PanelServiceRequirement {
                                 service: "ops".into(),
                                 methods: vec!["snapshot".into()],
@@ -5057,7 +4985,7 @@ return {
                     .unwrap();
 
                 // Owner retains mandatory + all remote-exported implemented optional methods.
-                let owner_panels = registry.list_panels_for_caller(Some(kernel), true, None);
+                let owner_panels = registry.list_panels_for_caller(Some(kernel), None);
                 assert!(owner_panels[0].ready, "{owner_panels:?}");
                 assert_eq!(
                     owner_panels[0].methods,
@@ -5075,7 +5003,7 @@ return {
                         allows_session_path: Rc::new(|| false),
                     }),
                 );
-                let ro_panels = registry.list_panels_for_caller(Some(kernel), false, Some(p_ro));
+                let ro_panels = registry.list_panels_for_caller(Some(kernel), Some(p_ro));
                 assert!(ro_panels[0].ready, "{ro_panels:?}");
                 assert_eq!(ro_panels[0].methods, vec!["ops.snapshot"], "{ro_panels:?}");
 
@@ -5091,7 +5019,7 @@ return {
                         allows_session_path: Rc::new(|| false),
                     }),
                 );
-                let insp_panels = registry.list_panels_for_caller(Some(kernel), false, Some(p_insp));
+                let insp_panels = registry.list_panels_for_caller(Some(kernel), Some(p_insp));
                 assert!(insp_panels[0].ready, "{insp_panels:?}");
                 assert_eq!(insp_panels[0].methods, vec!["ops.inspect", "ops.snapshot"], "{insp_panels:?}");
 
@@ -5105,7 +5033,7 @@ return {
                         allows_session_path: Rc::new(|| false),
                     }),
                 );
-                let blocked_panels = registry.list_panels_for_caller(Some(kernel), false, Some(p_no_read));
+                let blocked_panels = registry.list_panels_for_caller(Some(kernel), Some(p_no_read));
                 assert!(!blocked_panels[0].ready, "{blocked_panels:?}");
                 assert!(blocked_panels[0].unavailable_reason.is_some(), "{blocked_panels:?}");
                 assert!(blocked_panels[0].methods.is_empty(), "{blocked_panels:?}");

@@ -48,7 +48,7 @@ pub async fn serve_manager<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let principal = if primary { Principal::Owner { remote_admin: true } } else { Principal::Peer };
+    let principal = if primary { Principal::Owner } else { Principal::Peer };
     serve_inner(rpc, reader, writer, principal, primary, peer_pid, stop).await
 }
 
@@ -801,7 +801,6 @@ pub(crate) async fn serve_with_io<R>(
         tracing::info!(
             target: "mare::web_audit",
             conn_id = conn.id.0,
-            local_admin = conn.is_remote_admin(),
             "ws rpc session closed"
         );
     }

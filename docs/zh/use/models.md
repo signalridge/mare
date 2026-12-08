@@ -55,7 +55,7 @@ mare logout openai                      # 清理本地凭据（仅对 openai-cod
 - `login = { methods = { "oauth", "device", "api_key" }, run = function(io) ... end }`：声明支持的登录方式，mare 会在调用 `run(io)`（`io` 提供 `say`、`ask`、`choose`、`method` 以及可选的 `key`）之前校验 `--oauth` / `--device-auth` / `--with-api-key`。调用方未指定 `method` 时（例如 `/login <provider>`），`run(io)` 收到的 `io.method` 为 `nil`；只有显式传入 `method = "auto"` 时才会预先解析出具体登录方式。
 - `auth_keys = { ... }`：列出该 provider 在 `auth.json` 中拥有的全部凭据键名（默认 `{ provider }`）。例如 `openai` 声明 `auth_keys = { "openai-codex", "openai" }`，`mare logout openai` 会将这两条本地凭据从 `auth.json` 中一并删除；其中远端令牌吊销仅对 `openai-codex` OAuth 令牌尽力尝试，独立粘贴保存的 OpenAI API Key 仅从本地移除，不会在 OpenAI 服务端自动吊销。
 
-Lua 插件可以通过 `ctx.llm:auth_keys(prefix?)`（返回 `auth.json` 中按字典序排列的凭据键名数组，支持按字面前缀过滤）或 `ctx.llm:list_auth_keys(prefix?)`（返回 `{ data = string[] }`）列出已保存的凭据键名。RPC 侧的 `llm.list_auth_keys`（`{ prefix? } -> { data: string[] }`）、`llm.login` 和 `llm.logout` 属于 primary 管理员方法（仅限 owner/admin 连接调用，不对 peer 开放；`llm.list_auth_keys` 仅返回键名，不返回任何密钥值，也不会执行密钥命令），而 `llm.list_providers` 可按需授权给 peer 客户端。
+Lua 插件可以通过 `ctx.llm:auth_keys(prefix?)`（返回 `auth.json` 中按字典序排列的凭据键名数组，支持按字面前缀过滤）或 `ctx.llm:list_auth_keys(prefix?)`（返回 `{ data = string[] }`）列出已保存的凭据键名。RPC 侧的 `llm.list_auth_keys`（`{ prefix? } -> { data: string[] }`）、`llm.login` 和 `llm.logout` 属于 primary 方法（仅限 owner 连接调用，不对 peer 开放；`llm.list_auth_keys` 仅返回键名，不返回任何密钥值，也不会执行密钥命令），而 `llm.list_providers` 可按需授权给 peer 客户端。
 
 非交互使用时，改为设置环境变量；不会向磁盘写入任何内容：
 

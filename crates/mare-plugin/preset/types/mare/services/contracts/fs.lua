@@ -67,7 +67,6 @@ return {
 				expose = "both",
 				confined = true,
 				access = "primary",
-				admin = true,
 				params = object({
 					path = string,
 					data_base64 = string,

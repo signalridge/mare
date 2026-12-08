@@ -55,7 +55,7 @@ mare logout openai                      # ローカル認証情報を削除 (OAu
 - `login = { methods = { "oauth", "device", "api_key" }, run = function(io) ... end }`: 対応するログイン方式を宣言します。mare は `run(io)` (`io` は `say`、`ask`、`choose`、`method`、任意の `key` を提供) を呼ぶ前に `--oauth` / `--device-auth` / `--with-api-key` の妥当性を検証します。`/login <provider>` のように `method` を省略した呼び出しでは `io.method` は `nil` のまま渡され、`method = "auto"` を明示した場合にのみ具体的な方式が解決されて渡されます。
 - `auth_keys = { ... }`: そのプロバイダーが `auth.json` 内で所有するキー一覧 (既定は `{ provider }`)。たとえば `openai` は `auth_keys = { "openai-codex", "openai" }` を宣言しているため、`mare logout openai` は両方のローカルエントリを `auth.json` から削除します。ただしサーバー側のトークン失効は `openai-codex` の OAuth トークンに対してベストエフォートで行うだけで、別途貼り付けた OpenAI API キーはローカルから消えるのみで OpenAI 側では失効されません。
 
-Lua プラグインは `ctx.llm:auth_keys(prefix?)`（`auth.json` に保存されている認証キー名のソート済み配列を返す。リテラル接頭辞での絞り込み可）または `ctx.llm:list_auth_keys(prefix?)`（`{ data = string[] }` を返す）でキー名を取得できます。RPC 側では `llm.list_auth_keys`（`{ prefix? } -> { data: string[] }`）、`llm.login`、`llm.logout` は primary かつ管理操作メソッド（owner / 管理者接続のみ呼び出し可能でピア接続には非公開。`llm.list_auth_keys` はキー名だけを返し、シークレット値は返さずキー取得コマンドも実行しません）であり、ピア接続に許可できるのは `llm.list_providers` です。
+Lua プラグインは `ctx.llm:auth_keys(prefix?)`（`auth.json` に保存されている認証キー名のソート済み配列を返す。リテラル接頭辞での絞り込み可）または `ctx.llm:list_auth_keys(prefix?)`（`{ data = string[] }` を返す）でキー名を取得できます。RPC 側では `llm.list_auth_keys`（`{ prefix? } -> { data: string[] }`）、`llm.login`、`llm.logout` は primary メソッド（owner 接続のみ呼び出し可能でピア接続には非公開。`llm.list_auth_keys` はキー名だけを返し、シークレット値は返さずキー取得コマンドも実行しません）であり、ピア接続に許可できるのは `llm.list_providers` です。
 
 非対話での利用では、代わりに環境変数を設定します。ディスクには何も書き込まれません。
 

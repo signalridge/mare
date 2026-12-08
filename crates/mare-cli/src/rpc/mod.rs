@@ -127,17 +127,13 @@ impl Drop for PendingGuard<'_> {
 /// (`mare_host::AnswererSlot`) and process shutdown ownership.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Principal {
-    Owner { remote_admin: bool },
+    Owner,
     Peer,
 }
 
 impl Principal {
     pub(super) fn is_owner(self) -> bool {
-        matches!(self, Self::Owner { .. })
-    }
-
-    pub(super) fn is_remote_admin(self) -> bool {
-        matches!(self, Self::Owner { remote_admin: true })
+        matches!(self, Self::Owner)
     }
 }
 
@@ -1686,18 +1682,6 @@ impl Conn {
         self.principal.is_owner()
     }
 
-    pub(super) fn is_remote_admin(&self) -> bool {
-        self.principal.is_remote_admin()
-    }
-
-    /// A local owner is always administrative; a remote owner uses the target host's live policy.
-    pub(super) fn is_remote_admin_on(&self, host: &Host) -> bool {
-        self.is_owner()
-            && (self.principal.is_remote_admin()
-                || host.kernel.config().get("webserver").and_then(|v| v.get("remote_admin")).and_then(J::as_bool)
-                    == Some(true))
-    }
-
     pub(super) fn is_remote_transport(&self) -> bool {
         self.remote_transport
     }
@@ -1767,7 +1751,6 @@ impl Conn {
         }
         let ctx_id = host.kernel.open_owner("<root>", "root").map_err(|e| failure(e.into()))?;
         host.kernel.set_caller_access(ctx_id, services::caller_access(self, host));
-        host.kernel.set_caller_remote_admin(ctx_id, services::caller_remote_admin(self, host));
         let fiber_uid = tree_hooks::connect_host(self, session_id, host, ctx_id).await;
         if self.closed.get() {
             tree_hooks::disconnect_host(host, ctx_id).await;
