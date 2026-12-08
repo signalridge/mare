@@ -44,6 +44,10 @@ local function normalize_url(url, max_url_length)
 end
 
 local MAX_DETAIL_CHARS = 500
+local MAX_URL_LENGTH = 8192
+local MAX_HTML_TAGS = 100000
+local MAX_HTML_NODES = 50000
+local MAX_HTML_DEPTH = 128
 
 local FAILURE_CLASSES = {
 	{
@@ -254,7 +258,6 @@ return function(request, call, config)
 	local cfg = config or {}
 	local MAX_RESPONSE = cfg.max_response_bytes or 5000000
 	local MAX_OUTPUT = cfg.max_output_bytes or 100000
-	local MAX_URL_LENGTH = cfg.max_url_length or 8192
 	local response
 	local ok, result = pcall(function()
 		local url = normalize_url(request.url, MAX_URL_LENGTH)
@@ -326,9 +329,9 @@ return function(request, call, config)
 		if mime == "text/html" or mime == "application/xhtml+xml" then
 			local html_ok, md, html_trunc = pcall(mare.text.html_to_markdown, body, {
 				max_output_bytes = math.min(MAX_OUTPUT, 1000000),
-				max_tags = cfg.max_html_tags,
-				max_nodes = cfg.max_html_nodes,
-				max_depth = cfg.max_html_depth,
+				max_tags = MAX_HTML_TAGS,
+				max_nodes = MAX_HTML_NODES,
+				max_depth = MAX_HTML_DEPTH,
 			})
 			if not html_ok then
 				error("WEB_HTML_ERROR: " .. tostring(md), 0)

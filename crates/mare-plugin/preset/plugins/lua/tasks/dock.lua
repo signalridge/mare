@@ -267,7 +267,7 @@ return function(ctx, _cfg, store, view, svc)
 				ui.Line(spans),
 			}
 			if not store.is_terminal(t.status) and t.started_at_ms then
-				local now_ms = (mare.task and mare.task.now and mare.task.now()) or (os.time() * 1000)
+				local now_ms = mare.task.now()
 				items[#items + 1] = ui.Span(" · "):hl("MareDim")
 				items[#items + 1] = ui.Elapsed(math.max(0, now_ms - t.started_at_ms), { style = "MareDim" })
 			elseif t.ended_at_ms and t.started_at_ms then
@@ -324,7 +324,7 @@ return function(ctx, _cfg, store, view, svc)
 			items[#items + 1] = ui.Span(" · " .. right_txt):hl("MareDim")
 		end
 		if not store.is_terminal(t.status) and t.started_at_ms then
-			local now_ms = (mare.task and mare.task.now and mare.task.now()) or (os.time() * 1000)
+			local now_ms = mare.task.now()
 			items[#items + 1] = ui.Span(" · "):hl("MareDim")
 			items[#items + 1] = ui.Elapsed(math.max(0, now_ms - t.started_at_ms), { style = "MareDim" })
 		elseif t.ended_at_ms and t.started_at_ms then

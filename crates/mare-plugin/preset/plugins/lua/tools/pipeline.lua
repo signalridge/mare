@@ -501,19 +501,15 @@ return function(D)
 	end
 
 	local function clock_ms()
-		if mare.task and mare.task.clock then
-			local ok_clk, now = pcall(mare.task.clock)
-			if ok_clk and type(now) == "number" then
-				return now
-			end
+		local ok_clk, now = pcall(mare.task.clock)
+		if ok_clk and type(now) == "number" then
+			return now
 		end
 		return 0
 	end
 	---@param info mare.ExecRecordInfo
 	local function record_exec_boundary(info)
-		if mare.exec and mare.exec.record then
-			pcall(mare.exec.record, info)
-		end
+		pcall(mare.exec.record, info)
 	end
 
 	-- One public service boundary covers refusals, errors and results alike. Partial chunks

@@ -343,7 +343,7 @@ return function(D)
 				end
 				local entry = { key = k, lock = l }
 				acquired[#acquired + 1] = entry
-				if shared and mare.lock and mare.lock.key then
+				if shared then
 					local ok_ext, ext_or_err = pcall(mare.lock.key, "fs:" .. k, { cancel = cancel })
 					if not ok_ext then
 						release_acquired()
@@ -383,6 +383,9 @@ return function(D)
 	--- write; opts.mode sets the file mode (a moved file keeps its source's mode)
 	function tools.fs_commit(_, _, path, content, cur, tool, opts)
 		return commit(mare.fs.resolve(path), content, cur, tool, opts)
+	end
+	function tools.edit_max_bytes()
+		return cfg.edit_max_bytes
 	end
 
 	return {

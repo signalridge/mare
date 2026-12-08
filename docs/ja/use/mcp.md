@@ -72,7 +72,7 @@ mare.plugin("mcp", {
 | `description` | モデルに表示され、サーバーのツールを見つける手がかりになります。 |
 | `startup_timeout_ms`、`call_timeout_ms` | 既定値は 60,000 (最大 300,000) と 120,000。進捗通知で呼び出しのタイムアウトがリセットされます。 |
 
-MCP プラグインのオプションは、`tier` (既定は `deferred`)、`startup_timeout_ms`、`call_timeout_ms`、`text_limit` です。`tool_search` の既定の結果数 (5) は `plugins.tools.search_results` で変更できます。`text_limit` (20 KiB) より長い結果は途中で切り詰められ、全文は結果に示された非公開ファイルに保存されます。
+MCP プラグインのオプションは、`tier` (既定は `deferred`)、`startup_timeout_ms`、`call_timeout_ms`、`text_limit` です。`tool_search` は既定で 5 件の結果を返します (呼び出しごとに `max_results` で上書きできます)。`text_limit` (20 KiB) より長い結果は途中で切り詰められ、全文は結果に示された非公開ファイルに保存されます。
 
 ## プロジェクトのサーバーを承認する
 

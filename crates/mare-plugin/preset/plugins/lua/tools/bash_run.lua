@@ -3,6 +3,9 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
+	local BASH_READ_BYTES = 4 * 1024 * 1024
+	local LIVE_TAIL_BYTES = 4096
+	local UPDATE_INTERVAL_MS = 150
 	local tools = D.registry.tools
 	local new_spill, clean_output, bash_result =
 		D.bash_output.new_spill, D.bash_output.clean_output, D.bash_output.bash_result
@@ -94,11 +97,11 @@ return function(D)
 			env_exclude = tools.env_policy(tools, ctx).env_exclude,
 			on_output = function(chunk)
 				tail = tail .. chunk
-				if #tail > 2 * cfg.live_tail_bytes then
-					tail = string.sub(tail, -cfg.live_tail_bytes)
+				if #tail > 2 * LIVE_TAIL_BYTES then
+					tail = string.sub(tail, -LIVE_TAIL_BYTES)
 				end
 				local now = mare.task.clock()
-				if t.update and now - last > cfg.update_interval_ms then
+				if t.update and now - last > UPDATE_INTERVAL_MS then
 					last = now
 					t.update({ output = tail })
 				end
@@ -227,7 +230,7 @@ return function(D)
 			end
 			st = h:wait({ timeout_ms = math.min(150, left), cancel = t.cancel })
 			if t.update then
-				t.update({ output = h:tail(cfg.live_tail_bytes) })
+				t.update({ output = h:tail(LIVE_TAIL_BYTES) })
 			end
 			if st.state == "exited" or st.cancelled or st.background_left then
 				break
@@ -249,7 +252,7 @@ return function(D)
 		if st and st.cancelled and st.state ~= "exited" then
 			-- the tool call itself was cancelled (Esc): the command goes with it
 			J:cancel(job.job_id, "cancelled")
-			local r = h:read({ max_bytes = cfg.bash_read_bytes })
+			local r = h:read({ max_bytes = BASH_READ_BYTES })
 			local out, binary = clean_output(r.text or "")
 			return bash_result(a, {
 				out = out,
@@ -267,7 +270,7 @@ return function(D)
 			-- outlived the timeout, went silent or was sent away: keep it running as a
 			-- background job
 			J:background(job.job_id)
-			local r = h:read({ max_bytes = cfg.bash_read_bytes })
+			local r = h:read({ max_bytes = BASH_READ_BYTES })
 			local out = clean_output(r.text or "")
 			local head
 			if why == "detached" then
@@ -307,7 +310,7 @@ return function(D)
 				},
 			}
 		end
-		local r = h:read({ max_bytes = cfg.bash_read_bytes })
+		local r = h:read({ max_bytes = BASH_READ_BYTES })
 		local denial, report
 		if h.sandbox_denied then
 			denial = h:sandbox_denied(r.text or "")

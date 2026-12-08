@@ -1169,3 +1169,31 @@ async fn failed_plugin_reload_and_repeated_failures_inspection_stay_bounded_in_t
     })
     .await
 }
+
+#[tokio::test]
+async fn raw_provide_conflict_at_runtime_names_both_plugins_and_files() {
+    local(async {
+        let env = TestEnv::new().await;
+        let a = write_plugin(
+            &env,
+            "raw-a",
+            r#"return { name = "raw-a", apply = function(ctx) ctx:provide("undeclared_slot", { who = "a" }) end }"#,
+        );
+        let b = write_plugin(
+            &env,
+            "raw-b",
+            r#"return { name = "raw-b", apply = function(ctx) ctx:provide("undeclared_slot", { who = "b" }) end }"#,
+        );
+        let h = host(&env).await;
+        let who: String = eval(&h, r#"return C.cordis:get("undeclared_slot").who"#).await;
+        let p = problems(&h);
+        h.shutdown().await;
+        assert_eq!(who, "a");
+        for f in [&a, &b] {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            assert!(p.contains(&name), "the problem names {name}: {p}");
+        }
+        assert!(p.contains("raw-a") && p.contains("raw-b"), "{p}");
+    })
+    .await
+}

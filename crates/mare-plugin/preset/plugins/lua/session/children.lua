@@ -124,18 +124,12 @@ return function(D)
 					pcall(close_fn, file)
 				end
 				local st = mare.fs.stat(path)
-				if
-					st
-					and st.size > 0
-					and coroutine.isyieldable()
-					and mare.store
-					and type(mare.store.delete) == "function"
-				then
+				if st and st.size > 0 and coroutine.isyieldable() then
 					pcall(mare.store.delete, path)
 				end
 				local run_dir = ("%s/agents/%s"):format(dir, dir_run)
 				if mare.fs.stat(run_dir) ~= nil then
-					if coroutine.isyieldable() and mare.fs and type(mare.fs.remove) == "function" then
+					if coroutine.isyieldable() then
 						pcall(mare.fs.remove, run_dir)
 					else
 						pcall(os.remove, run_dir)
@@ -312,11 +306,9 @@ return function(D)
 	end
 
 	local function read_child_header(path)
-		if mare.store and type(mare.store.read_header) == "function" then
-			local ok, hdr = pcall(mare.store.read_header, path)
-			if ok and type(hdr) == "table" then
-				return true, hdr
-			end
+		local ok, hdr = pcall(mare.store.read_header, path)
+		if ok and type(hdr) == "table" then
+			return true, hdr
 		end
 		return false, nil
 	end

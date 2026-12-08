@@ -33,7 +33,6 @@ return {
 	provide = { "tools" },
 	inject = { "bus", "policy", "task", "kernel" },
 	config_schema = {
-		search_results = { type = "integer", default = 5, desc = "Default result count of tool_search." },
 		edit_mode = {
 			type = "enum",
 			choices = { "auto", "apply_patch", "replace" },
@@ -50,11 +49,6 @@ return {
 		timeout_ms = { type = "integer", default = 600000, desc = "Generic per-tool timeout." },
 		bash_timeout_ms = { type = "integer", default = 120000, desc = "Default bash timeout." },
 		bash_max_timeout_ms = { type = "integer", default = 600000, desc = "Largest bash timeout a call may ask for." },
-		bash_read_bytes = {
-			type = "integer",
-			default = 4 * 1024 * 1024,
-			desc = "Most output a finished command returns from its job buffer.",
-		},
 		max_lines = { type = "integer", default = MAX_LINES, desc = "Tool output truncation: lines." },
 		max_bytes = { type = "integer", default = MAX_BYTES, desc = "Tool output truncation: bytes." },
 		max_line_chars = {
@@ -62,34 +56,12 @@ return {
 			default = 500,
 			desc = "Search output: per-line cap.",
 		},
-		read_max_line_bytes = {
-			type = "integer",
-			default = 2000,
-			desc = "Read: lines longer than this are cut on a UTF-8 boundary.",
-		},
-		image_max_dim = { type = "integer", default = 2000, desc = "Images read by `read` are downscaled to fit." },
-		-- files at or above this size are read by streaming the requested window; edit /
-		-- apply_patch refuse larger files
-		read_stream_min_bytes = {
-			type = "integer",
-			default = 10 * 1024 * 1024,
-			desc = "Files at or above this size are read by streaming the requested window.",
-		},
+		-- edit / apply_patch refuse larger files
 		edit_max_bytes = {
 			type = "integer",
 			default = 10 * 1024 * 1024,
 			desc = "Largest file edit / apply_patch accept.",
 		},
-		-- the persistent shell keeps at most this much of one command's output in memory; the
-		-- rest goes to a spill file
-		shell_buffer_bytes = {
-			type = "integer",
-			default = 1024 * 1024,
-			desc = "Output of one command the persistent shell keeps in memory.",
-		},
-		ls_limit = { type = "integer", default = 500, desc = "Default `ls` entry limit." },
-		live_tail_bytes = { type = "integer", default = 4096, desc = "Running-command output shown in the UI." },
-		update_interval_ms = { type = "integer", default = 150, desc = "UI update throttle for running commands." },
 		cancel_grace_ms = {
 			type = "integer",
 			default = 2000,
@@ -239,15 +211,23 @@ return {
 		})
 		D.file_guard = select(
 			2,
-			lib.lazy_group(tools, { "observe", "observation", "with_file_lock", "fs_guard", "fs_commit" }, function()
-				return require("tools.file_guard")(D)
-			end, {
-				fast_unloaded = {
-					observation = function()
-						return nil
-					end,
-				},
-			})
+			lib.lazy_group(
+				tools,
+				{ "observe", "observation", "with_file_lock", "fs_guard", "fs_commit", "edit_max_bytes" },
+				function()
+					return require("tools.file_guard")(D)
+				end,
+				{
+					fast_unloaded = {
+						observation = function()
+							return nil
+						end,
+						edit_max_bytes = function()
+							return cfg.edit_max_bytes
+						end,
+					},
+				}
+			)
 		)
 		D.file_tools = require("tools.file_tools")(D)
 		D.shell_env = select(

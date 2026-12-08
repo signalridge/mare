@@ -165,7 +165,7 @@ return function(D)
 			model_fields = spec.model_fields and snapshot(spec.model_fields) or nil,
 		}
 		local release_hint
-		if type(spec.estimate_hints) == "table" and mare.text and mare.text.register_estimate_hint then
+		if type(spec.estimate_hints) == "table" then
 			local hint_ns = caller_plugin or "host"
 			local h = spec.estimate_hints
 			release_hint = mare.text.register_estimate_hint("wire:" .. hint_ns .. ":" .. name, {

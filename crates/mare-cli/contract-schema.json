@@ -7765,9 +7765,19 @@
           "type": "object"
         },
         "cwd": {
+          "minLength": 1,
           "type": "string"
         },
         "effort": {
+          "enum": [
+            "off",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
           "type": "string"
         },
         "fork": {
@@ -7795,9 +7805,12 @@
           "type": "array"
         },
         "model": {
+          "minLength": 1,
           "type": "string"
         },
         "name": {
+          "maxLength": 128,
+          "minLength": 1,
           "type": "string"
         },
         "output_schema": {
@@ -7813,6 +7826,7 @@
           "type": "string"
         },
         "prompt": {
+          "minLength": 1,
           "type": "string"
         },
         "run_id": {
@@ -7835,6 +7849,7 @@
         },
         "tools": {
           "items": {
+            "minLength": 1,
             "type": "string"
           },
           "type": "array"
@@ -7970,6 +7985,7 @@
           "type": "string"
         },
         "timeout_ms": {
+          "minimum": 0,
           "type": "integer"
         },
         "session_id": {

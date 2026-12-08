@@ -1983,7 +1983,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `config` | `object` |  |  |
 | `cwd` | `string` |  |  |
-| `effort` | `string` |  |  |
+| `effort` | `"off" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` |  |  |
 | `fork` | `"none" \| "all" \| integer` |  |  |
 | `label` | `string` |  |  |
 | `messages` | `object[]` |  |  |

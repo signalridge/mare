@@ -66,7 +66,7 @@ return function(D)
 	end
 
 	function tools.output_channel(_, caller)
-		local cur = mare.exec and mare.exec.current and mare.exec.current() or nil
+		local cur = mare.exec.current()
 		local call_id = type(cur) == "table" and cur.tool_call_id or nil
 		local stack = call_id and active_executions[call_id] or nil
 		local spec = stack and stack[#stack] or nil

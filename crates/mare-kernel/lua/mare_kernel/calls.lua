@@ -101,11 +101,39 @@ end
 ---up its chain (fibers_up) that has one: a child service or follower is its row's.
 M.owners = setmetatable({}, { __mode = "k" })
 
+local ENTRY_KEY = require("cordis.symbols").symbolFor("cordis.entry")
+
+local function registrant_label(ctx)
+	local fiber_name = ctx and ctx.fiber and ctx.fiber.name or "root"
+	local entry = ctx and ctx[ENTRY_KEY]
+	local opts = entry and entry.options
+	local name = (opts and (opts.id or opts.name)) or fiber_name
+	local path = opts and opts.path
+	local origin = opts and opts.origin
+	if path then
+		return string.format("%s (%s)", name, path)
+	elseif origin and origin ~= "" then
+		return string.format("%s (<%s>)", name, origin)
+	end
+	return string.format("<%s>", name)
+end
+
 ---One slot per service: a name already provided in `ctx` is refused with a code, never
 ---with cordis's message text (mare.Service's constructor).
 function M.refuse_taken(ctx, name, level)
-	if ctx.reflect:getImpl(name, false) then
-		error(M.coded("already_provided", ("service `%s` is already provided"):format(name)), level + 1)
+	local existing = ctx.reflect:getImpl(name, false)
+	if existing then
+		error(
+			M.coded(
+				"already_provided",
+				("service `%s` is already provided by %s (attempted by %s)"):format(
+					name,
+					registrant_label(existing.ctx),
+					registrant_label(ctx)
+				)
+			),
+			level + 1
+		)
 	end
 end
 

@@ -536,13 +536,7 @@ async fn commands_waiting_for_input_get_empty_stdin_and_a_stall_hint() {
 async fn a_flooded_persistent_shell_stays_bounded() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env
-            .host()
-            .builtins(&["jobs"])
-            .no_session()
-            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 65536 } } }))
-            .build()
-            .await;
+        let h = env.host().builtins(&["jobs"]).no_session().build().await;
         expose(&h);
         let r =
             call(&h, "bash", json!({ "command": "yes 0123456789 | head -c 3000000; echo; echo END-OF-FLOOD" })).await;
@@ -1746,7 +1740,6 @@ async fn bash_live_spill_files_project_split_secrets_before_shutdown() {
             .host()
             .builtins(&["secrets"])
             .no_session()
-            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128 } } }))
             .build()
             .await;
         expose(&h);
@@ -1761,7 +1754,7 @@ async fn bash_live_spill_files_project_split_secrets_before_shutdown() {
             &h,
             "bash",
             json!({
-                "command": "printf '%0200d\\n' 0; sleep 0.2; printf 'RAW_SECRET_PERSIST_'; sleep 0.2; printf 'SPLIT_787_ABC\\n'; for i in $(seq 1 350); do echo \"pad-$i\"; done"
+                "command": "printf '%0200d\\n' 0; sleep 0.2; printf 'RAW_SECRET_PERSIST_'; sleep 0.2; printf 'SPLIT_787_ABC\\n'; head -c 1100000 /dev/zero | tr '\\0' 'p'; echo"
             }),
         )
         .await;
@@ -2024,7 +2017,6 @@ async fn bash_persistent_spill_suppressed_when_projection_stream_missing() {
             .host()
             .builtins(&["secrets"])
             .no_session()
-            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128 } } }))
             .build()
             .await;
         expose(&h);
@@ -2041,7 +2033,7 @@ async fn bash_persistent_spill_suppressed_when_projection_stream_missing() {
             &h,
             "bash",
             json!({
-                "command": "printf 'RAW_SECRET_NO_'; printf 'STREAM_W8\\n'; for i in $(seq 1 350); do echo \"pad-$i\"; done"
+                "command": "printf 'RAW_SECRET_NO_'; printf 'STREAM_W8\\n'; head -c 1100000 /dev/zero | tr '\\0' 'p'; echo"
             }),
         )
         .await;
@@ -2067,7 +2059,6 @@ async fn bash_persistent_midrun_projection_failure_not_advertised_as_full_output
             .host()
             .builtins(&["secrets"])
             .no_session()
-            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 128 } } }))
             .build()
             .await;
         expose(&h);
@@ -2096,7 +2087,7 @@ async fn bash_persistent_midrun_projection_failure_not_advertised_as_full_output
             &h,
             "bash",
             json!({
-                "command": "printf 'RAW_SECRET_MIDRUN_'; printf '1_W8\\n'; for i in $(seq 1 200); do echo \"chunk1-$i\"; done; sleep 0.2; printf 'RAW_SECRET_MIDRUN_'; printf '2_W8\\n'; for i in $(seq 1 200); do echo \"chunk2-$i\"; done"
+                "command": "printf 'RAW_SECRET_MIDRUN_'; printf '1_W8\\n'; head -c 1100000 /dev/zero | tr '\\0' 'a'; echo; sleep 0.2; printf 'RAW_SECRET_MIDRUN_'; printf '2_W8\\n'; head -c 1100000 /dev/zero | tr '\\0' 'b'; echo"
             }),
         )
         .await;
@@ -2114,7 +2105,7 @@ async fn bash_persistent_midrun_projection_failure_not_advertised_as_full_output
 }
 
 /// Regression: output above the display limit (`max_lines`/`max_bytes`) but below the accumulator
-/// spill cap (`shell_buffer_bytes`) when both `mare.projection.stream` and
+/// spill cap (1 MiB) when both `mare.projection.stream` and
 /// `mare.projection.project` are unavailable must suppress the spill file, write zero spill files
 /// to disk, and never advertise `"full output"`.
 #[cfg(unix)]
@@ -2126,7 +2117,7 @@ async fn bash_persistent_below_acc_cap_spill_suppressed_when_projection_missing(
             .host()
             .builtins(&["secrets"])
             .no_session()
-            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 65536, "max_lines": 20 } } }))
+            .config(json!({ "plugins": { "tools": { "max_lines": 20 } } }))
             .build()
             .await;
         expose(&h);
@@ -2179,7 +2170,7 @@ async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_outpu
             .host()
             .builtins(&["secrets"])
             .no_session()
-            .config(json!({ "plugins": { "tools": { "shell_buffer_bytes": 512, "max_lines": 20 } } }))
+            .config(json!({ "plugins": { "tools": { "max_lines": 20 } } }))
             .build()
             .await;
         expose(&h);
@@ -2208,7 +2199,7 @@ async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_outpu
             &h,
             "bash",
             json!({
-                "command": "printf 'RAW_SECRET_WRITE_'; printf 'FAIL_W9\\n'; for i in $(seq 1 200); do echo \"s1-$i\"; done; sleep 0.1; for i in $(seq 1 200); do echo \"s2-$i\"; done"
+                "command": "printf 'RAW_SECRET_WRITE_'; printf 'FAIL_W9\\n'; head -c 1100000 /dev/zero | tr '\\0' 'a'; echo; sleep 0.1; head -c 1100000 /dev/zero | tr '\\0' 'b'; echo"
             }),
         )
         .await;
@@ -2224,7 +2215,7 @@ async fn bash_persistent_native_spill_write_failure_not_advertised_as_full_outpu
         assert!(!combined.contains(secret), "partial spill leaked secret: {combined}");
 
         // Post-run `spill_write` failure in `bash_run.lua` (output strictly above max_lines and
-        // strictly below shell_buffer_bytes so the accumulator never opens a streaming spill).
+        // strictly below 1 MiB so the accumulator never opens a streaming spill).
         eval::<()>(
             &h,
             r#"

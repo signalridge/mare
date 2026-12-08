@@ -2,10 +2,10 @@
 //! order, apply / dispose and hot reload.
 
 mod definitions;
+pub(crate) mod inject_cycle;
 mod lifecycle;
 pub(crate) mod overrides;
 pub(crate) mod prims;
-pub(crate) mod provide_check;
 pub(crate) mod reload;
 pub(crate) mod rows;
 pub(crate) mod stalls;

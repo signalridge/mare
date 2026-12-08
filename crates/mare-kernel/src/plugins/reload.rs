@@ -303,7 +303,7 @@ impl Kernel {
         // an unchanged member is not named)
         let cycles = {
             let refs: Vec<&PluginDef> = new_defs.iter().collect();
-            super::provide_check::cycles(&refs)
+            super::inject_cycle::cycles(&refs)
         };
         if let Some(n) = name
             && let Some(c) = cycles.iter().find(|c| c.path.iter().any(|p| p == n))

@@ -275,7 +275,6 @@ def bench_anim_unfocused(home, cwd):
     t0 = rows[0][1] if rows and rows[0][1] is not None else 0.0
     return {"total": gap_stats(rows), "unfocused_window": gap_stats([r for r in rows if r[1] is not None and (r[1] - t0) >= 1200.0]), **_anim_meta(late, lm, slow)}
 def bench_anim_heavy_output(home, cwd):
-    with open(f"{home}/config/init.lua", "a") as f: f.write('mare.plugin("tools", { live_tail_bytes = 5000000 })\n')
     cmd = "python3 -c 'import sys,time; c=\"0123456789abcdef\"*4+\"\\n\"; block=c*256; [(sys.stdout.write(block), sys.stdout.flush(), time.sleep(0.02)) for _ in range(120)]'"
     steps = [{"tool_calls": [{"name": "bash", "arguments": {"command": cmd, "description": "heavy live output"}}]}, {"text": "ANIM_HEAVY_DONE"}]
     rows, late, lm, slow, _ = _run_anim(home, cwd, "ANIM_HEAVY_DONE", steps=steps, timeout=60, full_access=True)

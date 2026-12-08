@@ -399,6 +399,15 @@ return {
 					env_exclude = { type = "array", items = string },
 				}, { "env_include", "env_exclude" }, true),
 			},
+			edit_max_bytes = {
+				doc = "Maximum file size accepted by edit and apply_patch.",
+				expose = "lua",
+				optional = true,
+				poisoned = "allow",
+				params = object({}),
+				order = {},
+				result = integer,
+			},
 			executor = {
 				doc = "Look up the registered executor backend for an exposure kind, or nil.",
 				optional = true,

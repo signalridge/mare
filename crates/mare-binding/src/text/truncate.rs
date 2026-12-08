@@ -527,11 +527,8 @@ mod tests {
                         effect = function() end,
                     }},
                     cfg = {{
-                        shell_buffer_bytes = 4096,
                         bash_timeout_ms = 1000,
                         bash_max_timeout_ms = 1000,
-                        update_interval_ms = 1000,
-                        live_tail_bytes = 512,
                         stall_ms = 0,
                     }},
                     svc = {{

@@ -95,13 +95,11 @@ return {
 		local active_watchers = {}
 		local unloading_for_reload = false
 		local unloading_gen = 0
-		local unload_cancel = mare.task and mare.task.token and mare.task.token() or nil
+		local unload_cancel = mare.task.token()
 		local kernel = ctx.kernel
 		local attach_background_watcher
-		local carried_watchers = type(mare.g) == "table" and mare.g[WATCHERS_CARRY] or nil
-		if type(mare.g) == "table" then
-			mare.g[WATCHERS_CARRY] = nil
-		end
+		local carried_watchers = mare.g[WATCHERS_CARRY]
+		mare.g[WATCHERS_CARRY] = nil
 		ctx:on("kernel/before-reload", function(ev)
 			if type(ev) == "table" and type(ev.plugins) == "table" then
 				for _, pname in ipairs(ev.plugins) do
@@ -122,7 +120,7 @@ return {
 					if unload_cancel then
 						unload_cancel:cancel()
 					end
-					if unloading_for_reload and next(active_watchers) ~= nil and type(mare.g) == "table" then
+					if unloading_for_reload and next(active_watchers) ~= nil then
 						mare.g[WATCHERS_CARRY] = {
 							generation = unloading_gen,
 							watchers = active_watchers,
@@ -499,9 +497,7 @@ return {
 				if done ~= nil and done.status ~= "interrupted" then
 					ended_recorded[id] = true
 				end
-				local live_ok, live = pcall(function()
-					return mare.subagent and mare.subagent.get and mare.subagent.get(id)
-				end)
+				local live_ok, live = pcall(mare.subagent.get, id)
 				if live_ok and live then
 					local cw = carry_map and carry_map[id] or nil
 					local owner = current_session_owner()
@@ -594,9 +590,7 @@ return {
 					and w.owner.session_epoch == cur_info.session_epoch
 				if same_session and not notices[id] and not ended_recorded[id] then
 					cw_box.watchers[id] = nil
-					local ok_live, live = pcall(function()
-						return mare.subagent and mare.subagent.get and mare.subagent.get(id)
-					end)
+					local ok_live, live = pcall(mare.subagent.get, id)
 					if ok_live and live then
 						attach_background_watcher(
 							id,
@@ -712,14 +706,12 @@ return {
 		if cli_name ~= nil then
 			local carry_key = "subagent.cli_type"
 			local kernel = ctx.kernel
-			local carried = type(mare.g) == "table" and mare.g[carry_key] or nil
-			if type(mare.g) == "table" then
-				mare.g[carry_key] = nil
-			end
+			local carried = mare.g[carry_key]
+			mare.g[carry_key] = nil
 			if ctx.effect then
 				ctx:effect(function()
 					return function()
-						if cli_owner and type(mare.g) == "table" then
+						if cli_owner then
 							mare.g[carry_key] = {
 								session_id = cli_owner.session_id,
 								name = cli_name,
@@ -864,37 +856,11 @@ return {
 			error(msg ~= "" and msg or err, 0)
 		end
 
-		local function require_runtime()
-			if not (mare.subagent and mare.subagent.start) then
-				lib.fail("unavailable", "subagent runtime is unavailable")
-			end
-		end
-
 		---@param opts { prompt: string, type?: string, fork?: mare.SubagentFork, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, description?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, approval_policy?: string, approval_policy_ceilings?: string[], approval_review_required?: boolean, required_services?: string[], no_session?: boolean, agent_label?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[] }
 		---@param tool_context? mare.ToolContext
 		local function start_impl(opts, tool_context)
-			require_runtime()
-			-- Validate options first (before touching tree state or capacity limits) so
-			-- refusal precedence is deterministic: arguments -> tree state -> capacity/depth.
-			if type(opts) ~= "table" then
-				lib.fail("invalid_arguments", "subagent start requires an options table")
-			end
-			if type(opts.prompt) ~= "string" then
-				lib.fail("invalid_arguments", "subagent start requires a string prompt")
-			end
-			if opts.tools ~= nil then
-				if type(opts.tools) ~= "table" then
-					lib.fail("invalid_arguments", "tools must be an array of strings")
-				end
-				local n = #opts.tools
-				for k, v in pairs(opts.tools) do
-					if math.type(k) ~= "integer" or k < 1 or k > n or type(v) ~= "string" then
-						lib.fail("invalid_arguments", "tools must be a dense array of strings")
-					end
-				end
-			end
 			local fork = opts.fork or "none"
-			if fork ~= "none" and fork ~= "all" and (math.type(fork) ~= "integer" or fork < 1) then
+			if math.type(fork) == "integer" and fork < 1 then
 				lib.fail("invalid_arguments", "fork must be none, all, or a positive integer")
 			end
 			if fork ~= "none" and opts.messages ~= nil then
@@ -902,11 +868,7 @@ return {
 			end
 			local resolved_cwd = nil
 			if opts.cwd ~= nil then
-				local raw_cwd = opts.cwd
-				if type(raw_cwd) ~= "string" or raw_cwd == "" then
-					return lib.fail("invalid_arguments", "subagent cwd must be a non-empty string")
-				end
-				local candidate = raw_cwd
+				local candidate = opts.cwd --[[@as string]]
 				local is_abs = candidate:sub(1, 1) == "/"
 					or candidate:match("^%a:[/\\]") ~= nil
 					or candidate:sub(1, 2) == "\\\\"
@@ -931,15 +893,6 @@ return {
 				end
 			end
 			local type_name = opts.type or "general"
-			if opts.effort ~= nil and (type(opts.effort) ~= "string" or not VALID_EFFORTS[opts.effort]) then
-				lib.fail(
-					"invalid_arguments",
-					("invalid subagent effort %q; expected one of: %s"):format(
-						tostring(opts.effort),
-						table.concat(EFFORT_ENUM, ", ")
-					)
-				)
-			end
 			discovery.ensure_discovered()
 			local def = types.get(type_name)
 			if not def then
@@ -1162,7 +1115,7 @@ return {
 			-- `call_tool` is only the non-native child's invocation adapter (`call_tool.enabled(model)`
 			-- suppresses it on native child requests). A native parent cannot see `call_tool` in its
 			-- own declarations, so grant the adapter separately when discovery authority requires it.
-			local tool_allowed = mare.subagent and mare.subagent.tool_allowed
+			local tool_allowed = mare.subagent.tool_allowed
 			if
 				parent_is_native
 				and needs_call_proxy
@@ -1192,7 +1145,7 @@ return {
 			if #denied_list > 0 then
 				resolved.tool_ceiling_denied = denied_list
 			end
-			local execution = mare.exec and mare.exec.current and mare.exec.current() or nil
+			local execution = mare.exec.current()
 			local cancel = tool_context and tool_context.cancel or (execution and execution.cancel)
 			local run_cancel = tool_context and (tool_context --[[@as table]]).run_cancel
 			if (cancel and cancel:is_cancelled()) or (run_cancel and run_cancel:is_cancelled()) then
@@ -1361,11 +1314,10 @@ return {
 			end,
 			---@param opts? {cursor?: string, limit?: integer}
 			list = function(_, _, opts)
-				local raw = (mare.subagent and mare.subagent.list and mare.subagent.list()) or {}
+				local raw = mare.subagent.list() or {}
 				return lib.paginate(with_lost(raw), opts)
 			end,
 			get = function(_, _, subagent_id)
-				require_runtime()
 				local info = mare.subagent.get(subagent_id)
 				if not info and find_lost(subagent_id) then
 					return lib.copy_deep(find_lost(subagent_id))
@@ -1376,7 +1328,6 @@ return {
 				return info
 			end,
 			get_transcript = function(_, _, subagent_id)
-				require_runtime()
 				local ok, reader_or_err = pcall(mare.subagent.open_transcript, subagent_id)
 				if not ok then
 					local info = find_lost(subagent_id)
@@ -1422,12 +1373,6 @@ return {
 			end,
 			---@param opts? mare.SubagentWaitOpts
 			wait = function(_, _, subagent_id, opts)
-				require_runtime()
-				if type(opts) == "table" and opts.timeout_ms ~= nil then
-					if math.type(opts.timeout_ms) ~= "integer" or opts.timeout_ms < 0 then
-						lib.fail("invalid_arguments", "invalid timeout_ms: must be >= 0")
-					end
-				end
 				local ok, res = pcall(mare.subagent.wait, subagent_id, opts)
 				if not ok then
 					local msg = lib.clean_error(res)
@@ -1444,7 +1389,6 @@ return {
 				return res
 			end,
 			steer = function(_, _, subagent_id, text)
-				require_runtime()
 				local ok, delivered = pcall(mare.subagent.steer, subagent_id, text)
 				if not ok and find_lost(subagent_id) then
 					delivered = false
@@ -1457,7 +1401,6 @@ return {
 				return {}
 			end,
 			cancel = function(_, _, subagent_id)
-				require_runtime()
 				local ok, err = pcall(mare.subagent.cancel, subagent_id)
 				if not ok and find_lost(subagent_id) then
 					return {}
@@ -1478,12 +1421,9 @@ return {
 				return false
 			end
 			if non_whitespace_re == nil then
-				non_whitespace_re = (mare and mare.text and mare.text.regex and mare.text.regex("\\S")) or false
+				non_whitespace_re = mare.text.regex("\\S")
 			end
-			if non_whitespace_re then
-				return non_whitespace_re:is_match(s)
-			end
-			return s:match("%S") ~= nil
+			return non_whitespace_re:is_match(s)
 		end
 		-- Treat omitted-like optional overrides at the model-callable `subagent` tool entry as nil:
 		-- `type` and `model` treat empty or whitespace-only strings as omitted, while `effort` and
@@ -1551,7 +1491,7 @@ return {
 				return {
 					type = "object",
 					properties = {
-						prompt = { type = "string", description = "Task instructions for the subagent" },
+						prompt = { type = "string", minLength = 1, description = "Task instructions for the subagent" },
 						type = {
 							type = "string",
 							enum = names,
@@ -1562,8 +1502,13 @@ return {
 							description = "none, all, or a positive number of completed parent turns",
 						},
 						description = { type = "string", description = "Short 3-5 word summary of the task" },
-						name = { type = "string", description = "Optional unique name for this subagent" },
-						cwd = { type = "string", description = "Optional working directory" },
+						name = {
+							type = "string",
+							minLength = 1,
+							maxLength = 128,
+							description = "Optional unique name for this subagent",
+						},
+						cwd = { type = "string", minLength = 1, description = "Optional working directory" },
 						model = {
 							type = "string",
 							description = "Optional model ref override. Omit to inherit the current default unless the user or project instructions request a specific model.",
@@ -1575,7 +1520,7 @@ return {
 						},
 						tools = {
 							type = "array",
-							items = { type = "string" },
+							items = { type = "string", minLength = 1 },
 							description = "Optional tool allowlist for the subagent",
 						},
 						system = { type = "string", description = "Optional system prompt override" },
@@ -1608,9 +1553,6 @@ return {
 				end,
 			},
 			execute = function(a, t)
-				if not (mare.subagent and mare.subagent.start) then
-					return { content = "subagent runtime is unavailable", is_error = true }
-				end
 				a = strip_empty_overrides(a) or a
 				---@type { prompt: string, type?: string, fork?: mare.SubagentFork, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, description?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, approval_policy?: string, approval_policy_ceilings?: string[], approval_review_required?: boolean, required_services?: string[], no_session?: boolean, agent_label?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[] }
 				local opts = {
@@ -1723,7 +1665,7 @@ return {
 			},
 			summary = function(a)
 				local target = a.id
-				if target and mare.subagent and mare.subagent.get then
+				if target then
 					local ok, info = pcall(mare.subagent.get, target)
 					if ok and type(info) == "table" then
 						target = info.label or info.name or target
@@ -1858,7 +1800,7 @@ return {
 				return "SubagentList"
 			end,
 			execute = function()
-				local list = with_lost(mare.subagent and mare.subagent.list and mare.subagent.list() or {})
+				local list = with_lost(mare.subagent.list() or {})
 				if #list == 0 then
 					return { content = "No subagents." }
 				end

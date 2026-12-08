@@ -51,28 +51,6 @@ async fn read_truncates_single_lines_over_2000_bytes_on_utf8_boundaries() {
 }
 
 #[tokio::test]
-async fn read_line_cap_follows_the_tools_option() {
-    local(async {
-        let env = TestEnv::new().await;
-        std::fs::write(env.cwd.join("long.txt"), format!("{}\nshort\n", "x".repeat(300))).unwrap();
-        let h = env
-            .host()
-            .no_session()
-            .config(json!({ "plugins": { "tools": { "read_max_line_bytes": 100 } } }))
-            .build()
-            .await;
-        expose(&h);
-        let r = call(&h, "read", json!({ "path": "long.txt" })).await;
-        let t = text(&r);
-        let lines: Vec<&str> = t.lines().collect();
-        assert_eq!(lines[0], format!("{} ... [line truncated at 100 bytes]", "x".repeat(100)), "{t}");
-        assert_eq!(lines[1], "short", "{t}");
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
 async fn read_of_an_image_returns_an_image_block() {
     local(async {
         let env = TestEnv::new().await;

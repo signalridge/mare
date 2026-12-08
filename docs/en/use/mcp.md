@@ -72,7 +72,7 @@ A project entry that has no `command`, `url` or `type` is an override of the use
 | `description` | Shown to the model to help it find the server's tools. |
 | `startup_timeout_ms`, `call_timeout_ms` | Defaults 60,000 (at most 300,000) and 120,000. Progress notifications reset the call timeout. |
 
-MCP plugin options are `tier` (default `deferred`), `startup_timeout_ms`, `call_timeout_ms` and `text_limit`. Set `plugins.tools.search_results` to change the default number of `tool_search` results (5). Results longer than `text_limit` (20 KiB) are cut in the middle, and the full text is saved to a private file named in the result.
+MCP plugin options are `tier` (default `deferred`), `startup_timeout_ms`, `call_timeout_ms` and `text_limit`. `tool_search` returns 5 results by default (override per call with `max_results`). Results longer than `text_limit` (20 KiB) are cut in the middle, and the full text is saved to a private file named in the result.
 
 ## Approving project servers
 

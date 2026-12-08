@@ -14,13 +14,13 @@ use std::collections::{HashMap, HashSet};
 
 use mlua::{Function, Lua, Table, Value};
 
-use super::provide_check;
+use super::inject_cycle;
 use crate::{Kernel, KernelInner};
 
 impl Kernel {
-    /// The rows for the current definitions and config. A definition refused by the static provide
-    /// check ([`provide_check`]) is left out (it is in [`Self::refused_definitions`]); its conflict
-    /// is recorded as a problem once.
+    /// The rows for the current definitions and config. A definition refused by the static
+    /// inject-cycle check ([`inject_cycle`]) is left out (it is in [`Self::refused_definitions`]);
+    /// its cycle is recorded as a problem once.
     pub(crate) fn plugin_rows(&self) -> mlua::Result<Table> {
         crate::lua_env::modules::ModuleScan::scope(|| self.plugin_rows_scanned())
     }
@@ -31,15 +31,17 @@ impl Kernel {
             let st = self.st();
             (st.defs.clone(), st.declared.clone())
         };
-        // refused statically: a second provider of a service, a member of an inject cycle
-        let refused = provide_check::refusals(&defs);
+        // refused statically: members of an inject cycle
+        let def_refs: Vec<&crate::PluginDef> = defs.iter().collect();
+        let cycles = inject_cycle::cycles(&def_refs);
         let existing_problems: HashSet<String> = self.problems().into_iter().collect();
-        for (_, msg, _) in &refused {
-            if !existing_problems.contains(msg) {
-                self.add_problem(msg.clone());
+        for c in &cycles {
+            let msg = c.message();
+            if !existing_problems.contains(&msg) {
+                self.add_problem(msg);
             }
         }
-        let refused_names: HashSet<&str> = refused.iter().map(|(name, _, _)| name.as_str()).collect();
+        let refused_names: HashSet<&str> = cycles.iter().map(|c| c.plugin.as_str()).collect();
         let cache = self.row_cache()?;
         let failed = mare_shared::lua::core::config::plugin_failed(lua)?;
         // `plugins.<name>.enabled = false` turns a definition off; at startup the host leaves it
@@ -109,7 +111,7 @@ impl Kernel {
 }
 
 impl Kernel {
-    /// The definitions refused by the static provide check or same-origin duplication, for
+    /// The definitions refused by the static inject-cycle check or same-origin duplication, for
     /// `--dump` / `/plugins`: `{ { id, origin, path, refused }, ... }`. Same-origin duplicates
     /// stay in [`Kernel::problems`] too.
     pub(crate) fn refused_definitions(&self) -> mlua::Result<Table> {
@@ -119,9 +121,15 @@ impl Kernel {
             let st = self.st();
             let by_name: HashMap<&str, &crate::PluginDef> = st.defs.iter().map(|d| (d.name.as_str(), d)).collect();
             let mut refused = vec![];
-            for (name, _, reason) in provide_check::refusals(&st.defs) {
-                let Some(d) = by_name.get(name.as_str()).copied() else { continue };
-                refused.push((d.name.clone(), d.source.origin.as_str().to_string(), path_of(&d.source.path), reason));
+            let def_refs: Vec<&crate::PluginDef> = st.defs.iter().collect();
+            for c in inject_cycle::cycles(&def_refs) {
+                let Some(d) = by_name.get(c.plugin.as_str()).copied() else { continue };
+                refused.push((
+                    d.name.clone(),
+                    d.source.origin.as_str().to_string(),
+                    path_of(&d.source.path),
+                    c.reason(),
+                ));
             }
             // Same-origin duplicate definitions: declared but not effective while an earlier
             // lower-origin definition stays active. Lower-origin definitions replaced by a

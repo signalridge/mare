@@ -650,6 +650,7 @@ Defined in `types/mare/services/tools.gen.lua`.
 | `ctx.tools:definitions(model, names, opts)` | Build wire-ready tool declaration tables for `model` (optionally filtered to `names`). Pass `{ include_deferred_candidates = true }` in `opts` only from request-build pipelines that run hooks/constraints and immediately finalize via `bind_declarations`. Pass `explicit_declarations` when filtering against a synthesized child tool ceiling. |
 | `ctx.tools:disable(name)` | Disable tool `name` for this session. |
 | `ctx.tools:discovery_sources()` | Discovery source identities advertised by registered lazy search sources. |
+| `ctx.tools:edit_max_bytes()` | Maximum file size accepted by edit and apply_patch. |
 | `ctx.tools:edit_mode(model)` | Active edit tool strategy for `model` (`apply_patch` or `replace`). |
 | `ctx.tools:enable(name)` | Re-enable a previously disabled tool `name`. |
 | `ctx.tools:env_policy()` | Return the `{env_include, env_exclude}` filter for child processes. |

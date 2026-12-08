@@ -33,10 +33,7 @@ return function(ctx, svc)
 	end
 
 	local function now_ms()
-		if mare.task and mare.task.now then
-			return mare.task.now()
-		end
-		return os.time() * 1000
+		return mare.task.now()
 	end
 
 	local function is_terminal(status)

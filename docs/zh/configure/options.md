@@ -448,7 +448,6 @@
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `bash_max_timeout_ms` | integer | `600000` | Largest bash timeout a call may ask for. |
-| `bash_read_bytes` | integer | `4194304` | Most output a finished command returns from its job buffer. |
 | `bash_timeout_ms` | integer | `120000` | Default bash timeout. |
 | `cancel_grace_ms` | integer | `2000` | After cancellation, how long a tool may take to stop by itself. |
 | `edit_max_bytes` | integer | `10485760` | Largest file edit / apply_patch accept. |
@@ -456,25 +455,17 @@
 | `env.exclude` | list | `{}` | More names to drop. |
 | `env.include` | list | `{}` | Names to keep despite the scrubbing. |
 | `env.set` | map | `{}` | Name to value, added after scrubbing. |
-| `image_max_dim` | integer | `2000` | Images read by `read` are downscaled to fit. |
-| `live_tail_bytes` | integer | `4096` | Running-command output shown in the UI. |
-| `ls_limit` | integer | `500` | Default `ls` entry limit. |
 | `max_bytes` | integer | `51200` | Tool output truncation: bytes. |
 | `max_line_chars` | integer | `500` | Search output: per-line cap. |
 | `max_lines` | integer | `2000` | Tool output truncation: lines. |
 | `powershell` | string or boolean | `"auto"` | PowerShell tool: "auto" (on Windows), true, false or "replace". |
 | `prelude` | string or table |  | String or list run before every shell command (bash tool, `!cmd`), e.g. 'eval "$(mise env -s bash)"'. |
 | `read_before_edit` | boolean | `true` | Require a read of a file in this session before editing or overwriting it. |
-| `read_max_line_bytes` | integer | `2000` | Read: lines longer than this are cut on a UTF-8 boundary. |
-| `read_stream_min_bytes` | integer | `10485760` | Files at or above this size are read by streaming the requested window. |
-| `search_results` | integer | `5` | Default result count of tool_search. |
 | `shell` | string |  | Path of the shell; default $SHELL (bash/zsh) or bash; Windows: Git Bash. |
-| `shell_buffer_bytes` | integer | `1048576` | Output of one command the persistent shell keeps in memory. |
 | `shell_login` | boolean | `true` | Start Unix bash/zsh shells as login shells (`-lc`/`-l`); set false for non-login shells (`-c`). |
 | `shell_session` | string | `"persistent"` | "persistent" (one shell per agent) or "fresh" (a new shell per call). |
 | `stall_ms` | integer | `30000` | A command silent this long is returned as "still running"; 0 = only the timeout. |
 | `timeout_ms` | integer | `600000` | Generic per-tool timeout. |
-| `update_interval_ms` | integer | `150` | UI update throttle for running commands. |
 
 ### `ui`
 
@@ -523,13 +514,9 @@
 
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `max_html_depth` | integer | `128` | Maximum DOM nesting depth during conversion. |
-| `max_html_nodes` | integer | `50000` | Maximum DOM node count traversed during conversion. |
-| `max_html_tags` | integer | `100000` | Maximum HTML tag count parsed during conversion. |
 | `max_output_bytes` | integer | `100000` | Maximum extracted text/markdown output size in bytes. |
 | `max_redirects` | integer | `5` | Maximum number of HTTP redirects to follow. |
 | `max_response_bytes` | integer | `5000000` | Maximum raw HTTP response body size in bytes. |
-| `max_url_length` | integer | `8192` | Maximum allowed URL length in bytes. |
 | `redirect` | string | `"same-origin"` | Redirect policy: same-origin, follow, or manual. |
 | `timeout_ms` | integer | `30000` | Overall fetch request timeout in milliseconds. |
 | `user_agent` | string | `"mare-web-fetch/1"` | User-Agent header sent on fetch requests. |

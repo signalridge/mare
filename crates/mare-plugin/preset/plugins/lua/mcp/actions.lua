@@ -142,7 +142,7 @@ return function(D)
 		end
 	end
 	local function wait_entry(target)
-		if target and not target.done and mare.task and mare.task.channel then
+		if target and not target.done then
 			local tx, rx = mare.task.channel(1)
 			target.waiters[#target.waiters + 1] = tx
 			rx:recv()
@@ -348,7 +348,7 @@ return function(D)
 			finished = false,
 			done = false,
 			waiters = {},
-			token = mare.task and mare.task.token and mare.task.token() or nil,
+			token = mare.task.token(),
 		}
 		active_logins[name] = entry
 		local ok, err
@@ -635,9 +635,7 @@ return function(D)
 							args[i] = arg
 						end
 					end
-					if mare.json and mare.json.copy_metadata then
-						mare.json.copy_metadata(item.arguments, args)
-					end
+					mare.json.copy_metadata(item.arguments, args)
 					item.arguments = args
 				end
 				prompts[#prompts + 1] = item

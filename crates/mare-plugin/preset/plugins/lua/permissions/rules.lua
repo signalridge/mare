@@ -22,7 +22,7 @@ return function(D)
 			end
 		end
 		local parse_shell = (shell == "powershell" or shell == "pwsh") and "powershell" or "bash"
-		local parsed = mare.text and mare.text.shell_parse and mare.text.shell_parse(argv, { shell = parse_shell })
+		local parsed = mare.text.shell_parse(argv, { shell = parse_shell })
 		if not parsed or parsed.script ~= nil then
 			return nil, true
 		end
@@ -1083,7 +1083,7 @@ return function(D)
 			then
 				return true, seg
 			end
-			if mare.text and mare.text.redact and mare.text.redact(raw) ~= raw then
+			if mare.text.redact(raw) ~= raw then
 				return true, seg
 			end
 			if raw ~= "" then

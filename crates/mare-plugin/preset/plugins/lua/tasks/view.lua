@@ -152,7 +152,7 @@ return function(ctx, store, svc)
 		---@type mare.Node[]
 		local items = { ui.Line(spans) }
 		if not store.is_terminal(task.status) and task.started_at_ms then
-			local now_ms = (mare.task and mare.task.now and mare.task.now()) or (os.time() * 1000)
+			local now_ms = mare.task.now()
 			items[#items + 1] = ui.Span(" · "):hl("MareDim")
 			items[#items + 1] = ui.Elapsed(math.max(0, now_ms - task.started_at_ms), { style = "MareDim" })
 		elseif task.ended_at_ms and task.started_at_ms then
@@ -797,7 +797,7 @@ return function(ctx, store, svc)
 			end
 			return true
 		end
-		local cancel_tok = mare.task and mare.task.token and mare.task.token() or nil
+		local cancel_tok = mare.task.token()
 		local confirm_state = { task_id = target_id, token = cancel_tok, handle = nil }
 		open_confirm = confirm_state
 		local task_kind = task.kind or "task"

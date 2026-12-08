@@ -210,9 +210,11 @@ describe("web-fetch-http", function()
 			return run({ "\xff" })
 		end)
 		expect_err("WEB_HTML_ERROR", function()
-			return run({ "<div><div><p>err</p></div></div>" }, { ["content-type"] = "text/html" }, 200, {
-				max_html_depth = 1,
-			})
+			return run(
+				{ string.rep("<div>", 130) .. "<p>err</p>" .. string.rep("</div>", 130) },
+				{ ["content-type"] = "text/html" },
+				200
+			)
 		end)
 		read_error = "transport: stream timed out"
 		expect_err("WEB_FETCH_TIMEOUT", function()
@@ -231,10 +233,10 @@ describe("web-fetch-http", function()
 			{ "https://user@example.test/file", "WEB_BLOCKED_URL" },
 			{ "https://example.test/with space", "WEB_INVALID_URL" },
 			{ "https://example.test/\nline", "WEB_INVALID_URL" },
-			{ "https://example.test/" .. string.rep("a", 30), "WEB_INVALID_URL" },
+			{ "https://example.test/" .. string.rep("a", 8200), "WEB_INVALID_URL" },
 		}) do
 			expect_err(case[2], function()
-				return run({ "unread" }, nil, 200, { max_url_length = 40 }, case[1])
+				return run({ "unread" }, nil, 200, nil, case[1])
 			end)
 		end
 		expect.eq(http_calls, calls_before)
@@ -286,10 +288,6 @@ describe("web-fetch-http", function()
 			{ "max_output_bytes", 1, 1000000 },
 			{ "timeout_ms", 1, 2147483647 },
 			{ "max_redirects", 0, 20 },
-			{ "max_url_length", 1, 65536 },
-			{ "max_html_tags", 1, 100000 },
-			{ "max_html_nodes", 1, 50000 },
-			{ "max_html_depth", 1, 128 },
 		}) do
 			for _, invalid in ipairs({ limit[2] - 1, limit[2] + 0.5, limit[3] + 1 }) do
 				host:load("web-fetch-http", { [limit[1]] = invalid })

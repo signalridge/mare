@@ -2532,7 +2532,8 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
             r#"
             local captured
             mare = mare or {}
-            mare.task = { channel = function() return {}, {} end }
+            mare.g = mare.g or {}
+            mare.task = { channel = function() return {}, {} end, token = function() return {} end }
             package.loaded['subagent.types'] = function()
                 return { get = function() end, list = function() end, register = function() end }
             end
@@ -3922,6 +3923,39 @@ async fn subagent_models_excludes_embedding_and_faux_models() {
         assert!(!msg.contains("nomic-embed"), "must exclude embedding model with type=embeddings: {msg}");
         assert!(!msg.contains("bge-m3-embed"), "must exclude embedding model by id: {msg}");
         assert!(!msg.contains("faux/"), "must exclude faux test provider: {msg}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn subagent_start_contract_rejects_empty_prompt_oversized_name_and_invalid_bounds() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(json!([])).no_session().build().await;
+        expose(&h);
+        let ok: bool = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local function assert_invalid(label, args)
+                local ok, err = pcall(function() return svc:start(args) end)
+                assert(not ok, label .. " must fail")
+                assert(type(err) == "table" and err.code == "invalid_arguments", label .. ": got " .. tostring(err))
+            end
+            assert_invalid("empty prompt", { prompt = "" })
+            assert_invalid("empty name", { prompt = "x", name = "" })
+            assert_invalid("long name", { prompt = "x", name = string.rep("a", 300) })
+            assert_invalid("empty model", { prompt = "x", model = "" })
+            assert_invalid("invalid effort", { prompt = "x", effort = "extreme" })
+            assert_invalid("zero fork", { prompt = "x", fork = 0 })
+            assert_invalid("empty cwd", { prompt = "x", cwd = "" })
+            assert_invalid("empty tool entry", { prompt = "x", tools = { "" } })
+            return true
+            "#,
+        )
+        .await;
+        assert!(ok);
         h.shutdown().await;
     })
     .await;

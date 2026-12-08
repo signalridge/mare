@@ -10,7 +10,7 @@ Every built-in tool in mare is registered by Lua plugins (`tools`, `tools-apply-
 | `write` | `tools` | Create or overwrite files, capturing a snapshot before overwrite. Writes atomically for ordinary files, and in place (`atomic = false`) when the file has multiple hard links so the other links stay linked. |
 | `edit` | `tools` | Exact string replacement (`old_string`, `new_string`, `replace_all`). Active when `edit_mode = "replace"`, or under `"auto"` when neither the model's `edit_tool` nor the provider default selects `apply_patch`. |
 | `apply_patch` | `tools-apply-patch` | Multi-file patch format (`*** Begin Patch` / `*** End Patch`). Active when `edit_mode = "apply_patch"`, or under `"auto"` when selected by the model's `edit_tool` or provider default (built-in matching covers GPT and Codex). Explicit `edit_mode` always wins. |
-| `ls` | `tools` | List directory entries up to `ls_limit` (default `500`), including dotfiles. |
+| `ls` | `tools` | List directory entries (up to `500` by default), including dotfiles. |
 | `bash` | `tools` | Run commands in a persistent or job-tracked shell inside the OS sandbox. |
 | `powershell` | `tools` | Run PowerShell commands on Windows (`powershell = "auto"` by default, or `"replace"` to swap in for `bash`). |
 | `job_output`, `job_list`, `job_write`, `job_kill` | `jobs` | Read, list, feed stdin/EOF to, or stop background jobs. |
@@ -102,7 +102,7 @@ mare.plugin("images", {
 
 ## Output spilling (`spill`)
 
-- Shell command logs: When `bash` output exceeds `shell_buffer_bytes` (`1 MiB`) or the truncation limit (`2000` lines / `50 KiB`), full output streams to `~/.local/state/mare/spill/bash-*.log` and the truncated tool result cites that path. Logs from exited processes are cleaned up automatically.
+- Shell command logs: When `bash` output exceeds the `1 MiB` in-memory shell buffer or the truncation limit (`2000` lines / `50 KiB`), full output streams to `~/.local/state/mare/spill/bash-*.log` and the truncated tool result cites that path. Logs from exited processes are cleaned up automatically.
 - Session-scoped `spill` service: Tools, renderers, and RPC hosts store private text or binary blobs (up to `8 MiB` per object) via `spill.save` / `spill.read`, scoped to the owning `session_id` and pruned after `cleanup_period_days` (default `30`).
 
 ## `!` shell mode and background jobs
