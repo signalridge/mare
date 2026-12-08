@@ -911,6 +911,14 @@ async fn agents_hint_gates_on_editor_empty_and_follows_rebind_repro_779() {
         exec(&t.vt.host, r#"mare.keymap.remove(REBOUND_AGENTS)"#).await;
         t.key(KeyCode::Char('u'), Modifiers::CONTROL);
         t.until("clearing editor restores ← for agents", |s| s.contains("← for agents")).await;
+
+        // #850: Focusing the tasks dock suppresses `← for agents` while `editor.tasks` captures ←/→,
+        // and blurring the dock restores `← for agents`.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focusing tasks dock suppresses ← for agents", |s| s.contains("Esc") && !s.contains("← for agents"))
+            .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("blurring tasks dock restores ← for agents", |s| s.contains("← for agents")).await;
     })
     .await
 }

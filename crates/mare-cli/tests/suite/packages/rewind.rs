@@ -1806,3 +1806,66 @@ async fn repro_233_rewind_warns_when_later_turn_in_suffix_ran_shell() {
     })
     .await
 }
+
+/// Issue #879: shell-only turns are flagged in `/diff` and explained cleanly in `/rewind`
+/// instead of reporting "No file changes by tools in this session yet".
+#[cfg(unix)]
+#[tokio::test]
+async fn diff_and_rewind_surface_shell_only_turns_clearly() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo hi > shell_out.txt" } }] },
+            { "text": "shell done" }
+        ]);
+        let h = env.host().builtins(&["changes", "commands"]).faux(script).build_exposed().await;
+        h.prompt("run shell command only", json!({})).await.unwrap();
+        assert!(env.cwd.join("shell_out.txt").exists());
+
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        exec(
+            &h,
+            r#"
+            DIFF_TITLE, DIFF_BODY = "", ""
+            DIFF_NOTES = {}
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, level)
+                DIFF_NOTES[#DIFF_NOTES + 1] = tostring(level or "info") .. ":" .. tostring(msg)
+            end
+            mare.ui.overlay = function(t, node)
+                DIFF_TITLE = tostring(t or "")
+                DIFF_BODY = mare.ui.render_text(node, 100)
+            end
+            CMD:run("/diff")
+            "#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "/diff overlay to render", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return DIFF_TITLE ~= ''").await }
+        })
+        .await;
+        exec(&h, r#"CMD:run("/rewind")"#).await;
+        wait_until(WAIT_SECS, "/rewind notice", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #DIFF_NOTES > 0").await }
+        })
+        .await;
+        let (overlay_title, overlay_body, notes): (String, String, Vec<String>) =
+            eval(&h, "return DIFF_TITLE, DIFF_BODY, DIFF_NOTES").await;
+
+        assert_eq!(overlay_title, "Changes by turn");
+        assert!(
+            overlay_body.contains("ran shell commands") && overlay_body.contains("shell commands only"),
+            "/diff must flag shell-only turns:\n{overlay_body}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("warning:") && n.contains("only shell commands ran") && n.contains("/undo")),
+            "/rewind must warn about shell-only turns:\n{notes:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

@@ -75,18 +75,21 @@ return function(ctx, cfg, running, mark_end, retained)
 			return true
 		end
 		-- Shell mode: the command shows as "! cmd", output hangs below it
+		local text = string.gsub(out, "%s+$", "")
+		local empty_fail = text == "" and code ~= nil and code ~= 0
+		if text == "" then
+			text = empty_fail and ("[exit %d]"):format(code) or "(no output)"
+		end
 		local head = ui.Paragraph(
 			ui.Line({
 				ui.Span(private and "!! " or "! "):hl(code == 0 and "MareAccent" or "MareError"),
 				ui.Span(cmd):hl("MareToolName"),
+				ui.Span((not empty_fail and code ~= nil and code > 0) and (" (exit %d)"):format(code) or "")
+					:hl("MareError"),
 				ui.Span(private and "  (not added to context)" or ""):hl("MareDim"),
 			}),
 			{ ui.Span("  ") }
 		)
-		local text = string.gsub(out, "%s+$", "")
-		if text == "" then
-			text = "(no output)"
-		end
 		local _, preview_info = mare.text.truncate(text, {
 			max_lines = preview_lines,
 			max_bytes = 4096,

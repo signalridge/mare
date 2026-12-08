@@ -484,10 +484,16 @@ async fn subagent_view_cancel_confirmation_decline_and_accept_readonly() {
         })
         .await;
 
-        // Trigger Alt+x again and accept ("Cancel task").
+        // Trigger Alt+x again: Enter defaults to No (keeps running), then Alt+x + 'y' cancels.
         t.key(KeyCode::Char('x'), Modifiers::ALT);
         t.until("cancel confirmation dialog reappears", |s| s.contains("Cancel task?")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Enter on cancel confirm defaults to No", |s| !s.contains("Cancel task?") && !s.contains("Read-only"))
+            .await;
+
+        t.key(KeyCode::Char('x'), Modifiers::ALT);
+        t.until("cancel confirmation dialog opens for y", |s| s.contains("Cancel task?")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
         t.until("cancelled child becomes read-only", |s| {
             s.contains("Read-only — subagent cancelled") || s.contains("Cancelling subagent")
         })
@@ -539,7 +545,7 @@ async fn subagent_view_cancel_confirmation_decline_and_accept_readonly() {
         t.until("failcancel-wf open", |s| s.contains("failcancel-wf")).await;
         t.key(KeyCode::Char('x'), Modifiers::ALT);
         t.until("cancel confirm shown for failcancel-wf", |s| s.contains("Cancel task?")).await;
-        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
         t.until("failed cancel reverts Cancelling and reports error", |s| {
             s.contains("Could not stop") && !s.contains("Cancelling")
         })
@@ -578,7 +584,7 @@ async fn subagent_view_cancel_confirmation_decline_and_accept_readonly() {
         t.until("failcancel-sub view open", |s| s.contains("Steer failcancel-sub")).await;
         t.key(KeyCode::Char('x'), Modifiers::ALT);
         t.until("cancel confirm shown for failcancel-sub", |s| s.contains("Cancel task?")).await;
-        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
         t.until("subagent.cancel=false reverts Cancelling and keeps view live", |s| {
             s.contains(r#"Could not stop "failcancel-sub""#)
                 && s.contains("Steer failcancel-sub")

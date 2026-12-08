@@ -255,6 +255,14 @@ return {
 				order = {},
 				result = boolean,
 			},
+			dock_focused = {
+				doc = "Return whether the below-editor tasks dock currently has keyboard focus (Lua-only).",
+				expose = "lua",
+				scope = "session",
+				params = object({}),
+				order = {},
+				result = boolean,
+			},
 			open_task = {
 				doc = "Open the transcript/inspection view for `task_id` (Lua-only).",
 				expose = "lua",

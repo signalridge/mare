@@ -108,13 +108,15 @@ function mare.ui.UserMessage:render(text)
 end
 ```
 
-Components you can override include `UserMessage`, `AssistantMessage` (`render`, `marker`), `Reasoning`, `TurnEnd`, `Notice`, `ToolCall`, `Status`, `Editor`, `Logo`, `Working`, and the overlay pieces `KeyHints`, `Tabs`, `Select` and `Confirm`. Components run when a message starts or finishes and when it is invalidated, never per streamed token.
+Components you can override include `UserMessage`, `AssistantMessage` (`render`, `marker`), `Reasoning`, `TurnEnd`, `Notice`, `ToolCall`, `Status`, `Editor`, `Logo`, `Working`, and the overlay pieces `KeyHints`, `Tabs`, `Select` and `Confirm`. Components run when a message starts or finishes and when it is invalidated, never per streamed token (`AssistantMessage:marker()` applies when an assistant block finishes and on replay; streaming tokens use the core bullet until finished).
 
 `ui.Span`, `ui.Line`, `ui.Lines`, `ui.Gap`, `ui.Paragraph`, `ui.Row`, `ui.Block`, `ui.Markdown` and the rest build the nodes a component returns; the [Lua API](../extend/lua-api.md) page lists them.
 
 ### Tool renderers
 
 `mare.ui.renderer(kind, { compact = fn, expanded = fn })` changes how one tool's finished result is drawn. `kind` is `"tool:<name>"`. `compact` is used in the scrollback and `expanded` in the transcript (`Ctrl+T`); both receive `(call, result)` and return a node. The function returns a remove function.
+
+Consecutive exploration calls (`read`, `ls`, `search`, `find`, `glob`) merge into a grouped summary row in compact view (`ToolCall:header` still receives the group summary); registering a `compact` renderer for `"tool:<name>"` or overriding `ToolCall:render` renders that tool individually in compact view as well.
 
 ```lua
 mare.ui.renderer("tool:bash", {

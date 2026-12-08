@@ -108,13 +108,15 @@ function mare.ui.UserMessage:render(text)
 end
 ```
 
-可以覆盖的组件包括 `UserMessage`、`AssistantMessage`（`render`、`marker`）、`Reasoning`、`TurnEnd`、`Notice`、`ToolCall`、`Status`、`Editor`、`Logo`、`Working`，以及浮层部件 `KeyHints`、`Tabs`、`Select` 和 `Confirm`。组件在消息开始或结束以及失效时运行，绝不会对每个流式 token 运行。
+可以覆盖的组件包括 `UserMessage`、`AssistantMessage`（`render`、`marker`）、`Reasoning`、`TurnEnd`、`Notice`、`ToolCall`、`Status`、`Editor`、`Logo`、`Working`，以及浮层部件 `KeyHints`、`Tabs`、`Select` 和 `Confirm`。组件在消息开始或结束以及失效时运行，绝不会对每个流式 token 运行（`AssistantMessage:marker()` 在助手消息完成和回放时生效；流式输出期间使用核心圆点）。
 
 `ui.Span`、`ui.Line`、`ui.Lines`、`ui.Gap`、`ui.Paragraph`、`ui.Row`、`ui.Block`、`ui.Markdown` 等用于构建组件返回的节点；[Lua API](../extend/lua-api.md) 页面列出了它们。
 
 ### 工具渲染器
 
 `mare.ui.renderer(kind, { compact = fn, expanded = fn })` 改变某个工具的最终结果的绘制方式。`kind` 是 `"tool:<name>"`。`compact` 用于回滚缓冲区，`expanded` 用于对话记录（`Ctrl+T`）；两者都接收 `(call, result)` 并返回一个节点。该函数返回一个移除函数。
+
+连续的探索调用（`read`、`ls`、`search`、`find`、`glob`）在紧凑视图中会合并为一条摘要行（`ToolCall:header` 仍会收到分组摘要）；为 `"tool:<name>"` 注册 `compact` 渲染器或覆盖 `ToolCall:render` 后，该工具在紧凑视图中也会单独渲染。
 
 ```lua
 mare.ui.renderer("tool:bash", {

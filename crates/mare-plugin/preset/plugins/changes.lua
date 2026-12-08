@@ -253,15 +253,16 @@ return {
 		local rel = require("mare_lib").rel
 
 		local changes = {}
-		local function project_turns(raw_turns)
+		local function project_turns(raw_turns, include_shell_only)
 			local out = {}
 			for _, t in ipairs(raw_turns or {}) do
 				local m = turns_meta[t.turn] or {}
-				if #t.files > 0 then
+				local shell = m.shell or t.shell or false
+				if #t.files > 0 or (include_shell_only and shell) then
 					out[#out + 1] = {
 						turn = t.turn,
 						label = m.text and mare.text.trunc_width((m.text:gsub("%s+", " ")), 60) or ("turn " .. t.turn),
-						shell = m.shell or t.shell or false,
+						shell = shell,
 						files = t.files,
 					}
 				end
@@ -295,8 +296,7 @@ return {
 		--- backup at the turn's start, `new` = what that turn's last write left behind (its
 		--- recorded result); `adds` / `dels` counted; nothing loaded for `missing` files, and an
 		--- `unavailable` result (its backup was trimmed) is marked rather than substituted
-		function changes.diffs(_, _)
-			local list = changes.turns(changes, ctx)
+		local function populate_diffs(list)
 			for i, t in ipairs(list) do
 				for _, f in ipairs(t.files) do
 					if not f.missing then
@@ -367,6 +367,10 @@ return {
 			return list
 		end
 
+		function changes.diffs(_, _)
+			return populate_diffs(changes.turns(changes, ctx))
+		end
+
 		--- rewind(turn, {force}) -> result table (restored, conflicts, missing, refused, failed)
 		---@param opts? mare.SnapshotRestoreOpts
 		function changes.rewind(_, _, turn, opts)
@@ -424,7 +428,7 @@ return {
 		end
 
 		local function show_diff()
-			local list = changes.diffs(changes, ctx)
+			local list = populate_diffs(project_turns(mare.snapshot.turns() or {}, true))
 			if #list == 0 then
 				ui.notify("No file changes by tools in this session yet")
 				return
@@ -438,8 +442,16 @@ return {
 					t.shell and ui.Span("  · ran shell commands: other changes may not be recorded"):hl("MareWarning")
 						or ui.Span(""),
 				})
-				for _, f in ipairs(t.files) do
-					nodes[#nodes + 1] = file_node(f)
+				if #t.files == 0 and t.shell then
+					nodes[#nodes + 1] = ui.Line({
+						ui.Span("  (shell commands only — file changes by shell tools are not snapshotted)")
+							:hl("MareDim"),
+					})
+					nodes[#nodes + 1] = ui.Line({})
+				else
+					for _, f in ipairs(t.files) do
+						nodes[#nodes + 1] = file_node(f)
+					end
 				end
 			end
 			mare.ui.overlay("Changes by turn", ui.Lines(nodes))
@@ -581,7 +593,22 @@ return {
 			local suffix_shell_by_turn = suffix_shell_map(raw_turns)
 			local list = project_turns(raw_turns)
 			if #list == 0 then
-				ui.notify("Nothing to rewind: no file changes by tools in this session")
+				local has_shell = false
+				for _, t in ipairs(raw_turns) do
+					local m = turns_meta[t.turn] or {}
+					if t.shell or m.shell then
+						has_shell = true
+						break
+					end
+				end
+				if has_shell then
+					ui.notify(
+						"Nothing to rewind: only shell commands ran (shell side effects are not snapshotted; use /undo for conversation)",
+						"warning"
+					)
+				else
+					ui.notify("Nothing to rewind: no file changes by tools in this session")
+				end
 				return
 			end
 			local pick

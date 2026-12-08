@@ -5,8 +5,12 @@ return function(D)
 	local classify = D.classify.classify
 	local W = require("ui.working")
 	local projector = require("mare_lib.transcript_projector")
-	local group_node, bash_node, tool_node, unwrap_call_tool =
-		D.tool_nodes.group_node, D.tool_nodes.bash_node, D.tool_nodes.tool_node, D.tool_nodes.unwrap_call_tool
+	local group_node, bash_node, tool_node, unwrap_call_tool, should_bypass_group =
+		D.tool_nodes.group_node,
+		D.tool_nodes.bash_node,
+		D.tool_nodes.tool_node,
+		D.tool_nodes.unwrap_call_tool,
+		D.tool_nodes.should_bypass_group
 
 	local handlers = {}
 	local function on(ev_name, fn)
@@ -196,7 +200,11 @@ return function(D)
 			if not ok or type(marker) ~= "string" or utf8.len(marker) == nil then
 				marker = "● "
 			end
-			view = { projected = base_node ~= nil, marker = marker, rest = string.rep(" ", mare.text.width(marker)) }
+			view = {
+				projected = base_node ~= nil or marker ~= "● ",
+				marker = marker,
+				rest = string.rep(" ", mare.text.width(marker)),
+			}
 			presentation_views[key] = view
 			if not replay then
 				turn_documents[key] = true
@@ -276,9 +284,19 @@ return function(D)
 			or body:match("^Tool call denied:%s*(.+)$")
 			or body:match("^Tool call denied %((.+)%)$")
 			or body:match("^Tool call blocked:%s*(.+)$")
+		if not reason then
+			local trimmed = body:match("^%s*(.-)%s*$") or ""
+			if
+				trimmed ~= ""
+				and not trimmed:match("^Tool call denied%.?$")
+				and not trimmed:match("^Tool call denied by the user%.?$")
+			then
+				reason = trimmed:match("^[^\r\n]+")
+			end
+		end
 		reason = reason and reason:match("^%s*(.-)%s*$") or nil
 		if reason and reason ~= "" then
-			return mare.text.sanitize(reason)
+			return mare.text.trunc_width(mare.text.sanitize(reason), 120)
 		end
 		return nil
 	end
@@ -500,14 +518,17 @@ return function(D)
 	--- a replayed `!cmd`: "! cmd" with its output hanging below, the way shell-mode showed it
 	--- live — never the raw tag
 	local function push_shell(cmd, code, body)
+		local text = string.gsub(body or "", "%s+$", "")
+		local empty_fail = text == "" and code ~= nil and code ~= 0
+		if text == "" then
+			text = empty_fail and ("[exit %d]"):format(code) or "(no output)"
+		end
 		local head = ui.Line({
 			ui.Span("! "):hl(code == 0 and "MareAccent" or "MareError"),
 			ui.Span(cmd):hl("MareToolName"),
+			ui.Span((not empty_fail and code ~= nil and code > 0) and (" (exit %d)"):format(code) or "")
+				:hl("MareError"),
 		})
-		local text = string.gsub(body or "", "%s+$", "")
-		if text == "" then
-			text = "(no output)"
-		end
 		local function node(expanded)
 			local b = U.ToolCall:result_text(text, code ~= 0, true)
 			if not expanded then
@@ -1287,7 +1308,7 @@ return function(D)
 			cur.tools[call.id] = { call = call, deferred = true, policy = policy, last = 0 }
 		else
 			local kind, label = classify(call)
-			if kind ~= "Unknown" then
+			if kind ~= "Unknown" and not should_bypass_group(call) then
 				-- joins (or starts) the exploration group; no separate block
 				local item = { call = call, kind = kind, label = label }
 				if not group then
@@ -1688,7 +1709,7 @@ return function(D)
 					else
 						-- the same blocks the live view drew: exploration groups, "Ran cmd", tool cards
 						local kind, label = classify(call)
-						if kind ~= "Unknown" then
+						if kind ~= "Unknown" and not should_bypass_group(call) then
 							if not group then
 								group = { id = U.push("tool", {}), items = {} }
 							end

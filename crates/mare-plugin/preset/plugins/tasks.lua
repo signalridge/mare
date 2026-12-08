@@ -219,6 +219,9 @@ return {
 				end
 				return unsub
 			end,
+			dock_focused = function(_, _)
+				return store.dock_focused()
+			end,
 			current_view = function(_, _)
 				local v = view_inst and view_inst.current() or nil
 				if not v then

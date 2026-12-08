@@ -8,10 +8,10 @@
 
 ### 用 `/diff` 和 `Ctrl+R` 查看改动
 
-- `/diff` 打开浮层，按最新到最旧的顺序列出每轮通过 mare 工具修改的文件、增删行数和统一 diff。
+- `/diff` 打开浮层，按最新到最旧的顺序列出每轮通过 mare 工具修改的文件、增删行数和统一 diff，并标出只执行过 shell 命令、未做快照的轮次。
 - `Ctrl+R`（或 `/review changes`）打开多视角改动查看器：可切换查看 mare 按轮次的改动（`turns`），以及 git 的工作区未暂存（`unstaged`）、已暂存（`staged`）和最近一次提交（`committed`）。超过 `collapse_lines`（默认 400 行）的 diff 初始处于折叠状态。
 
-如果某一轮里执行过 shell 命令（`bash`、`powershell` 或 `shell`），mare 会标出提示，因为 shell 命令修改的文件无法由文件守卫记录快照。
+如果某一轮里执行过 shell 命令（`bash`、`powershell` 或 `shell`），mare 会在 `/diff` 和 `/rewind` 中标出提示，因为 shell 命令修改的文件无法由文件守卫记录快照；仅运行过 shell 命令而无文件工具编辑的轮次无法通过 `/rewind` 恢复文件（若只需回退对话，请使用 `/undo`）。
 
 ### 用 `/rewind` 恢复文件
 

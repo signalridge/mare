@@ -2048,3 +2048,147 @@ async fn reload_while_model_request_active_shows_clean_notice_without_traceback(
     })
     .await
 }
+
+/// Issue #831: Documented `ToolCall:header`, `mare.ui.renderer("tool:bash" / "tool:read", ...)`, and
+/// `AssistantMessage:marker()` overrides apply for bash, exploration tools, and plain assistant replies.
+#[cfg(unix)]
+#[tokio::test]
+async fn custom_tool_hooks_and_assistant_marker_apply_across_bash_exploration_and_plain_replies() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [
+                    { "name": "bash", "arguments": { "command": "echo bash_ok" } },
+                    { "name": "read", "arguments": { "path": "hello.txt" } },
+                    { "name": "write", "arguments": { "path": "w.txt", "content": "written\n" } }
+                ]
+            },
+            { "text": "assistant_plain_reply" }
+        ]);
+        let cfg_full = json!({
+            "plugins": {
+                "permissions": { "enabled": true, "preset": "full-access", "untrusted_preset": "full-access" }
+            }
+        });
+        let mut t = Term::with_all_builtins(script, cfg_full, json!({}), 100, 30, |env| {
+            std::fs::write(env.cwd.join("hello.txt"), "hello world\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.ToolCall:header(summary, state)
+                return ui.Line({ ui.Span("CUSTOM_TC_HEADER:" .. tostring(summary) .. ":" .. tostring(state)):hl("MareToolOk") })
+            end
+            mare.ui.renderer("tool:bash", {
+                compact = function() return ui.Line({ ui.Span("CUSTOM_BASH_RENDERER"):hl("MareAccent") }) end,
+                expanded = function() return ui.Line({ ui.Span("CUSTOM_BASH_EXPANDED"):hl("MareAccent") }) end,
+            })
+            mare.ui.renderer("tool:read", {
+                compact = function() return ui.Line({ ui.Span("CUSTOM_READ_RENDERER"):hl("MareAccent") }) end,
+                expanded = function() return ui.Line({ ui.Span("CUSTOM_READ_EXPANDED"):hl("MareAccent") }) end,
+            })
+            function mare.ui.AssistantMessage:marker()
+                return ">> "
+            end
+            "#,
+        )
+        .await;
+
+        t.submit("run all tools").await;
+        t.until("plain reply rendered", |s| s.contains("assistant_plain_reply")).await;
+        t.idle().await;
+
+        let hist = t.history();
+        assert!(hist.contains("CUSTOM_TC_HEADER:Bash(echo bash_ok):ok"), "bash header missing:\n{hist}");
+        assert!(hist.contains("CUSTOM_BASH_RENDERER"), "bash renderer missing:\n{hist}");
+        assert!(hist.contains("CUSTOM_TC_HEADER:Read(hello.txt):ok"), "read header missing:\n{hist}");
+        assert!(hist.contains("CUSTOM_READ_RENDERER"), "read renderer missing:\n{hist}");
+        assert!(hist.contains("CUSTOM_TC_HEADER:Write(w.txt):ok"), "write header missing:\n{hist}");
+        assert!(hist.contains(">> assistant_plain_reply"), "assistant marker missing:\n{hist}");
+
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("transcript shows custom bash and read expanded renderers", |s| {
+            s.contains("CUSTOM_BASH_EXPANDED") && s.contains("CUSTOM_READ_EXPANDED")
+        })
+        .await;
+    })
+    .await
+}
+
+/// Issue #838: Failed non-denied tool call headers never display past-tense success verbs
+/// (`Wrote`, `Patched`, `Fetched`), and collapsed denied tool rows surface denial reasons cleanly.
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_tool_verbs_and_collapsed_denied_reasons_render_cleanly() {
+    local(async {
+        let script_err = json!([
+            {
+                "tool_calls": [
+                    { "name": "write", "arguments": { "path": "notes.txt", "content": "overwrite" } },
+                    { "name": "web_fetch", "arguments": { "url": "http://127.0.0.1:9/blocked" } }
+                ]
+            },
+            { "text": "handled errors" }
+        ]);
+        let cfg_full = json!({
+            "plugins": {
+                "permissions": { "enabled": true, "preset": "full-access", "untrusted_preset": "full-access" }
+            }
+        });
+        let mut t = Term::with_all_builtins(script_err, cfg_full, json!({}), 110, 30, |env| {
+            std::fs::write(env.cwd.join("notes.txt"), "existing unread\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+        t.submit("fail tools").await;
+        t.until("errors handled", |s| s.contains("handled errors")).await;
+        t.idle().await;
+
+        let err_hist = t.history();
+        assert!(!err_hist.contains("Wrote notes.txt"), "failed write must not say Wrote:\n{err_hist}");
+        assert!(err_hist.contains("Write(notes.txt)"), "failed write header missing:\n{err_hist}");
+        assert!(
+            !err_hist.contains("Fetched http://127.0.0.1:9/blocked"),
+            "failed web_fetch must not say Fetched:\n{err_hist}"
+        );
+        assert!(
+            err_hist.contains("web_fetch(http://127.0.0.1:9/blocked)"),
+            "failed web_fetch header missing:\n{err_hist}"
+        );
+
+        let replay_msgs = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "patch" }] },
+            {
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_call",
+                    "id": "p1",
+                    "name": "apply_patch",
+                    "arguments": { "input": "*** Begin Patch\n*** Update File: missing.txt\n@@\n-a\n+b\n*** End Patch\n" }
+                }],
+                "stop_reason": "tool_use"
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "p1",
+                "tool_name": "apply_patch",
+                "is_error": true,
+                "details": { "denied": true },
+                "content": [{ "type": "text", "text": "Patch rejected: missing.txt does not exist" }]
+            },
+            { "role": "assistant", "content": [{ "type": "text", "text": "done" }] }
+        ]);
+        t.vt.host.emit_json("session/loaded", json!({ "messages": replay_msgs })).await;
+        t.until("replayed denied patch", |s| s.contains("done")).await;
+        let denied_hist = t.history();
+        assert!(
+            denied_hist.contains("— denied: Patch rejected: missing.txt does not exist"),
+            "collapsed denied row must display denial reason:\n{denied_hist}"
+        );
+    })
+    .await
+}

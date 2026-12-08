@@ -1615,3 +1615,103 @@ async fn dock_burst_cancel_guard_leaf_space_collapsed_left_and_parent_backfill()
     })
     .await;
 }
+
+/// Issues #848, #849, #851:
+/// - #848: `summary_only` at `max_height = 1` / `40x10` includes an accurate `/agents` hint without `↓`.
+/// - #849: `x` + `Enter` on `Cancel task?` defaults to `No` and keeps the workflow running; `x` + `y` stops it.
+/// - #851: Cancelling a workflow while children remain running keeps the workflow grouping row (`✗` / `cancelled · stopping`)
+///   until all active children finish, rather than promoting active children to top-level rows.
+#[tokio::test]
+async fn dock_summary_hint_safe_cancel_default_and_cancelled_workflow_grouping() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 26, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"
+            WF_CANCEL_CALLED = 0
+            local ts = C.cordis:get("tasks")
+            ts:register({
+                task_id = "wf-pipe",
+                kind = "workflow",
+                type = "pipeline",
+                label = "build-pipeline",
+                phase = "running",
+                cancellable = true,
+                callbacks = {
+                    cancel = function()
+                        WF_CANCEL_CALLED = WF_CANCEL_CALLED + 1
+                        ts:finish("wf-pipe", "cancelled")
+                    end,
+                },
+            })
+            ts:register({ task_id = "ch-alpha", kind = "subagent", type = "coder", label = "child-alpha", parent_id = "wf-pipe" })
+            ts:register({ task_id = "ch-beta", kind = "subagent", type = "tester", label = "child-beta", parent_id = "wf-pipe" })
+            "#,
+        )
+        .await;
+        t.until("workflow and children render", |s| {
+            s.contains("▾ build-pipeline") && s.contains("child-alpha") && s.contains("child-beta")
+        })
+        .await;
+
+        // #848: `max_height = 1` summary_only shows `/agents` hint and no unreachable `↓`.
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 1 } } })"#).await;
+        t.until("max_height=1 summary shows /agents hint", |s| s.contains("● 3 agents · /agents")).await;
+        assert!(!t.screen().contains("↓"), "summary_only must not show ↓:\n{}", t.screen());
+
+        // Restore normal height, focus workflow, and verify `x` + `Enter` defaults to No (#849).
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
+        t.until("workflow rows restored", |s| s.contains("▾ build-pipeline") && s.contains("child-beta")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("focused on build-pipeline", |s| s.contains("▸ ▾ build-pipeline")).await;
+        t.key(KeyCode::Char('x'), Modifiers::NONE);
+        t.until("cancel confirm opens", |s| s.contains("Cancel task?")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Enter defaults to No and closes modal", |s| !s.contains("Cancel task?")).await;
+        let cancel_count_after_enter: i64 = eval(&t.vt.host, "return WF_CANCEL_CALLED").await;
+        assert_eq!(cancel_count_after_enter, 0, "x + Enter must default to No without cancelling");
+
+        // Explicit `x` + `y` cancels the workflow while children remain running (#851).
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("refocused on build-pipeline", |s| s.contains("▸ ▾ build-pipeline")).await;
+        t.key(KeyCode::Char('x'), Modifiers::NONE);
+        t.until("cancel confirm reopens", |s| s.contains("Cancel task?")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("workflow marked cancelled/stopping while children stay grouped", |s| {
+            s.contains("✗ build-pipeline")
+                && s.contains("cancelled · stopping")
+                && s.contains("child-alpha")
+                && s.contains("child-beta")
+        })
+        .await;
+        let screen = t.screen();
+        let wf_row = screen.lines().find(|l| l.contains("build-pipeline")).unwrap();
+        let child_row = screen.lines().find(|l| l.contains("child-alpha")).unwrap();
+        let wf_indent = wf_row.find("✗").unwrap_or(0);
+        let child_indent = child_row.find("child-alpha").unwrap_or(0);
+        assert!(
+            child_indent > wf_indent,
+            "active child must stay indented under cancelled workflow row:\n{screen}"
+        );
+
+        // Once all active children finish, the cancelled workflow row clears from the dock.
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:finish("ch-alpha", "cancelled")
+            ts:finish("ch-beta", "cancelled")
+            "#,
+        )
+        .await;
+        t.until("cancelled workflow disappears once all children terminate", |s| {
+            !s.contains("build-pipeline") && !s.contains("child-alpha") && !s.contains("child-beta")
+        })
+        .await;
+    })
+    .await;
+}

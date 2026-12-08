@@ -13,6 +13,7 @@ return function(ctx, svc)
 	local changed_listeners = {}
 	local progress_listeners = {}
 	local redraw_listeners = {}
+	local dock_focused = false
 
 	local cur_sid, cur_epoch = nil, nil
 	local function refresh_session_identity()
@@ -280,6 +281,7 @@ return function(ctx, svc)
 		asking = nil
 		asking_request_id = nil
 		queue = {}
+		dock_focused = false
 		if had_state then
 			emit_changed("reset", nil)
 		else
@@ -922,6 +924,19 @@ return function(ctx, svc)
 
 	function M.aggregate_metrics(t)
 		return aggregate_descendants(t)
+	end
+
+	function M.dock_focused()
+		return dock_focused
+	end
+
+	function M.set_dock_focused(on)
+		on = on == true
+		if dock_focused == on then
+			return
+		end
+		dock_focused = on
+		notify_listeners(redraw_listeners, { immediate = true, reason = "focus" })
 	end
 
 	function M.on_redraw(fn)
