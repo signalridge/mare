@@ -687,6 +687,11 @@ fn web_contract_validates_params_wraps_list_providers_and_maps_error_codes() {
 
     let empty_queries = c.call_raw("web.search", json!({ "queries": [] }), |_| json!(null));
     assert_eq!(empty_queries["error"]["data"]["code"], json!("invalid_arguments"), "{empty_queries}");
+    let empty_msg = empty_queries["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        empty_msg.contains("at least 1 query") && !empty_msg.contains("exceeds configured query limit"),
+        "empty queries must not falsely report exceeding limit: {empty_queries}"
+    );
 
     let missing_search = c.call_raw("web.search", json!({ "queries": ["hello"] }), |_| json!(null));
     assert_eq!(missing_search["error"]["data"]["code"], json!("unavailable"), "{missing_search}");

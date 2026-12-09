@@ -175,7 +175,7 @@ mare.config_sensitive("plugins.probe.private_value")
     assert_eq!(dr["border"]["default"], "rounded");
     assert_eq!(dr["border"]["source"]["layer"], "user");
     assert!(dr["border"]["source"]["where"].as_str().unwrap().contains("init.lua"), "{dr}");
-    assert_eq!(dr["border"]["type"], "string");
+    assert_eq!(dr["border"]["type"], "enum");
     assert_eq!(dr["border"]["redacted"], false);
     assert!(dr["border"]["description"].as_str().unwrap().contains("borders"));
 

@@ -76,7 +76,10 @@ function BusService:constructor(ctx, config)
 		local fast = FAST[mode]
 		rawset(self, mode, function(proxy, event, ...)
 			if type(event) ~= "string" then
-				error(("bus:%s: the event name must be a string"):format(mode), 2)
+				error(
+					calls.coded("invalid_arguments", ("bus:%s: the event name must be a string"):format(mode)),
+					0
+				)
 			end
 			if check_dispatch then
 				local owner, known = resolve_bus_owner(proxy)

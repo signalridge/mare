@@ -417,3 +417,99 @@ async fn native_file_apis_reject_nul_before_policy_and_io() {
     })
     .await
 }
+
+#[tokio::test]
+async fn wave3e_public_api_bad_args_and_fs_rpc_clean_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().all_builtins().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "JOBS", h.service_table("jobs").unwrap());
+        global(&h, "AGENT", h.service_table("agent").unwrap());
+        global(&h, "BUS", h.service_table("bus").unwrap());
+
+        let report: String = eval(
+            &h,
+            r#"
+            local function call_err(fn)
+                local ok, err = pcall(fn)
+                assert(not ok, "expected error")
+                return type(err) == "table" and tostring(err.message or err.code) or tostring(err)
+            end
+
+            local fs_true = call_err(function() return mare.fs.read(true) end)
+            local fs_num = call_err(function() return mare.fs.read(123) end)
+            local fs_val, fs_missing_err, fs_missing_kind = mare.fs.read("definitely_missing_wave3e.txt")
+            local json_err = call_err(function() return mare.json.encode_strict() end)
+            local j_res, j_err = JOBS:start()
+            local a_append = call_err(function() return AGENT:append() end)
+            local a_qcustom = call_err(function() return AGENT:queue_custom() end)
+            local bus_err = call_err(function() return BUS:emit() end)
+            local eff_err = call_err(function() return C.cordis:effect(5) end)
+
+            return mare.json.encode({
+                fs_true = fs_true,
+                fs_num = fs_num,
+                fs_val_nil = fs_val == nil,
+                fs_missing_err = tostring(fs_missing_err),
+                fs_missing_kind = tostring(fs_missing_kind),
+                json_err = json_err,
+                j_res_nil = j_res == nil,
+                j_err = tostring(j_err),
+                a_append = a_append,
+                a_qcustom = a_qcustom,
+                bus_err = bus_err,
+                eff_err = eff_err,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        for key in ["fs_true", "fs_num", "json_err", "a_append", "a_qcustom", "bus_err", "eff_err"] {
+            let s = v[key].as_str().unwrap_or("");
+            assert!(
+                !s.contains("stack traceback:")
+                    && !s.contains("__mlua_async_poll")
+                    && !s.contains(".lua:")
+                    && !s.contains("expected string or number"),
+                "{key} leaked internal error/traceback: {s}"
+            );
+        }
+        assert!(v["fs_num"].as_str().unwrap().contains("expected string, got integer"), "{v}");
+        assert_eq!(v["fs_val_nil"], json!(true));
+        assert_eq!(v["fs_missing_kind"], json!("not_found"));
+        let missing = v["fs_missing_err"].as_str().unwrap();
+        assert!(missing.contains("definitely_missing_wave3e.txt") && !missing.contains("(os error "), "{v}");
+        assert_eq!(v["j_res_nil"], json!(true));
+        assert!(v["j_err"].as_str().unwrap().contains("spec table"), "{v}");
+    })
+    .await;
+
+    // Also check RPC `ui.get_keymap` unknown context & `fs.write` denied (no double `sandbox:` prefix).
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\" }\n").unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args(["--permission", "auto", "--trust", "--no-session", "--rpc"])
+        .env("MARE_HOME", &home)
+        .stderr(std::process::Stdio::null());
+    let mut rpc = crate::common::rpc::RpcClient::spawn_cmd(&mut cmd);
+    let _ = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
+
+    let km_err = rpc.call_raw("ui.get_keymap", json!({ "context": "zzz_nonexistent" }), |_| json!(null));
+    assert_eq!(km_err["error"]["data"]["code"], json!("invalid_arguments"), "{km_err}");
+    let km_msg = km_err["error"]["message"].as_str().unwrap_or("");
+    assert!(!km_msg.contains("stack traceback:") && !km_msg.contains("runtime error:"), "{km_err}");
+
+    let fs_err =
+        rpc.call_raw("fs.write", json!({ "path": "/etc/nonexistent_wave3e_probe_xyz", "data_base64": "eA==" }), |_| {
+            json!(null)
+        });
+    let fs_msg = fs_err["error"]["message"].as_str().unwrap_or("");
+    assert_eq!(fs_msg.matches("sandbox:").count(), 1, "expected single sandbox prefix: {fs_err}");
+    let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
+    rpc.wait_exit();
+}

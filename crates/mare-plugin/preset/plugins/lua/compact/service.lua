@@ -134,6 +134,9 @@ function M.create(ctx, cfg, S, metrics)
 	--- measure({ by_source = true }) -> the per-source breakdown {system, instructions, skills,
 	--- tools, messages, tool_results, images, total} (lua/compact/context.lua)
 	function compact.measure(_, _, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "compact.measure options must be a table")
+		end
 		if type(opts) == "table" and opts.by_source then
 			return breakdown_mod().breakdown()
 		end
@@ -164,6 +167,9 @@ function M.create(ctx, cfg, S, metrics)
 	--- image offload, then the request is sent again). opts.keep: images left inline
 	--- (default offload_keep_images; 0 = all). Persisted like the stage; nothing to offload → 0.
 	function compact.offload_images(_, _, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			return nil, "compact.offload_images options must be a table"
+		end
 		opts = opts or {}
 		if S.busy then
 			return nil, "already compacting"
@@ -206,6 +212,12 @@ function M.create(ctx, cfg, S, metrics)
 	--- run(instructions?, opts?) → {status, tokens_before, tokens_after, summary?, dropped?}
 	--- Public entrypoint: accepts manual compaction or `summarize_only` (`reason` may only be `"manual"`).
 	function compact.run(_, _, instructions, opts)
+		if instructions ~= nil and type(instructions) ~= "string" then
+			require("mare_lib").fail("invalid_arguments", "compact.run instructions must be a string")
+		end
+		if opts ~= nil and type(opts) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "compact.run options must be a table")
+		end
 		if opts and opts.reason ~= nil and opts.reason ~= "manual" then
 			require("mare_lib").fail("invalid_arguments", "compact.run only accepts manual compaction")
 		end

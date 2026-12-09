@@ -58,16 +58,16 @@ return {
 				return copy(value)
 			end
 			if type(value) ~= "table" or value.mode ~= "granular" or type(value.categories) ~= "table" then
-				error("approval policy must be ask, never, untrusted, or {mode='granular', categories={...}}")
+				error("approval policy must be ask, never, untrusted, or {mode='granular', categories={...}}", 0)
 			end
 			for key in pairs(value) do
 				if key ~= "mode" and key ~= "categories" then
-					error("unknown approval policy field: " .. tostring(key))
+					error("unknown approval policy field: " .. tostring(key), 0)
 				end
 			end
 			for key, allowed in pairs(value.categories) do
 				if type(key) ~= "string" or key == "" or type(allowed) ~= "boolean" then
-					error("invalid approval category")
+					error("invalid approval category", 0)
 				end
 			end
 			return copy(value)
@@ -742,7 +742,9 @@ return {
 					if args == "" then
 						mare.ui.notify("Approval policy: " .. mare.json.encode(policy), "info")
 					else
-						set(args)
+						local updated = set(args)
+						local label = type(updated) == "string" and updated or mare.json.encode(updated)
+						mare.ui.notify("Approval policy: " .. label, "info")
 					end
 				end,
 			})

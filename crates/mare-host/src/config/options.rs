@@ -1074,14 +1074,17 @@ mod tests {
                     }
                 };
 
-                for int_key in [
-                    "watchdog_ms",
-                    "lua_memory_mb",
-                    "policy_timeout_ms",
-                    "shutdown_grace_ms",
-                    "stall_ms",
-                    "slow_callback_table_rows",
-                ] {
+                for startup_only_key in ["watchdog_ms", "lua_memory_mb"] {
+                    assert!(
+                        check(startup_only_key, json!(0)).await.is_err(),
+                        "{startup_only_key} must reject runtime set"
+                    );
+                    assert!(
+                        check(startup_only_key, json!(128)).await.is_err(),
+                        "{startup_only_key} must reject runtime set"
+                    );
+                }
+                for int_key in ["policy_timeout_ms", "shutdown_grace_ms", "stall_ms", "slow_callback_table_rows"] {
                     assert!(check(int_key, json!(-1)).await.is_err(), "{int_key} must reject -1");
                     assert!(check(int_key, json!(1.5)).await.is_err(), "{int_key} must reject fractional 1.5");
                     assert!(check(int_key, json!(1000.0)).await.is_err(), "{int_key} must reject float 1000.0");
@@ -1716,11 +1719,11 @@ mod tests {
                             ctx:on("option/apply", function(ev)
                                 if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
                                     local ok1, err1 = pcall(function()
-                                        return ctx.options:set({ border = "direct-nested" })
+                                        return ctx.options:set({ border = "double" })
                                     end)
                                     local h_in = mare.task.spawn(function()
                                         return pcall(function()
-                                            return ctx.options:set({ border = "spawn-nested" })
+                                            return ctx.options:set({ border = "thick" })
                                         end)
                                     end)
                                     local ok2, err2 = h_in:wait()
@@ -1730,7 +1733,7 @@ mod tests {
                                             mare.task.sleep(5)
                                         end
                                         return pcall(function()
-                                            return ctx.options:set({ border = "after-batch" })
+                                            return ctx.options:set({ border = "hidden" })
                                         end)
                                     end)
                                 end
@@ -1760,7 +1763,7 @@ mod tests {
                 .unwrap();
 
                 let values: Map<String, J> = serde_json::from_value(json!({
-                    "border": "batch-ok",
+                    "border": "single",
                     "plugins.coldplug.live_flag": false,
                 }))
                 .unwrap();
@@ -1796,7 +1799,7 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(after_ok, "post-batch spawned ctx.options:set must succeed: {after_err:?}");
-                assert_eq!(host.kernel.config()["border"], json!("after-batch"));
+                assert_eq!(host.kernel.config()["border"], json!("hidden"));
 
                 host.shutdown().await;
                 match prev_home {
@@ -1831,7 +1834,7 @@ mod tests {
                         apply = function(ctx)
                             ctx:on("option/apply", function(ev)
                                 if ev.name == "plugins.coldplug.live_flag" and ev.value == false and not ev.restore then
-                                    mare.o.border = "lua-newer"
+                                    mare.o.border = "double"
                                 end
                             end)
                         end,
@@ -1861,7 +1864,7 @@ mod tests {
                 }));
 
                 let values: Map<String, J> = serde_json::from_value(json!({
-                    "border": "batch-ok",
+                    "border": "single",
                     "plugins.coldplug.live_flag": false,
                 }))
                 .unwrap();
@@ -1889,8 +1892,8 @@ mod tests {
                         border_vals.push(ev.payload["value"].as_str().unwrap_or_default().to_owned());
                     }
                 }
-                assert_eq!(border_vals, vec!["lua-newer"]);
-                assert_eq!(host.kernel.config()["border"], json!("lua-newer"));
+                assert_eq!(border_vals, vec!["double"]);
+                assert_eq!(host.kernel.config()["border"], json!("double"));
 
                 host.shutdown().await;
                 match prev_home {
@@ -1932,11 +1935,11 @@ mod tests {
                                         mare.task.sleep(5)
                                     end
                                     local ok1, err1 = pcall(function()
-                                        return ctx.options:set({ border = "direct-in-apply" })
+                                        return ctx.options:set({ border = "single" })
                                     end)
                                     local h_in = mare.task.spawn(function()
                                         return pcall(function()
-                                            return ctx.options:set({ border = "spawn-in-apply" })
+                                            return ctx.options:set({ border = "double" })
                                         end)
                                     end)
                                     local ok2, err2 = h_in:wait()
@@ -1951,7 +1954,7 @@ mod tests {
                                             mare.task.sleep(5)
                                         end
                                         return pcall(function()
-                                            return ctx.options:set({ border = "after-write" })
+                                            return ctx.options:set({ border = "thick" })
                                         end)
                                     end)
                                 end
@@ -1960,7 +1963,7 @@ mod tests {
                                 if mare._test_changed_set and ev.name == "plugins.coldplug.live_flag" then
                                     mare._test_changed_set = false
                                     local ok3, err3 = pcall(function()
-                                        return ctx.options:set({ border = "from-changed" })
+                                        return ctx.options:set({ border = "hidden" })
                                     end)
                                     mare._changed_result = { ok = ok3, err = tostring(err3) }
                                 end
@@ -2019,7 +2022,7 @@ mod tests {
                 let k_a = host.kernel.clone();
                 let batch_a = tokio::task::spawn_local(async move {
                     let values_a: Map<String, J> = serde_json::from_value(json!({
-                        "border": "mixed-a",
+                        "border": "single",
                         "plugins.coldplug.live_flag": true,
                     }))
                     .unwrap();
@@ -2087,7 +2090,7 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(after_ok, "post-write spawned options.set must succeed: {after_err:?}");
-                assert_eq!(host.kernel.config()["border"], json!("after-write"));
+                assert_eq!(host.kernel.config()["border"], json!("thick"));
 
                 host.shutdown().await;
                 match prev_home {

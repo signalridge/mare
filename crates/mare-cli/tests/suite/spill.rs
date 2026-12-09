@@ -902,9 +902,13 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
     );
     let removed_read = client.call_err("spill.read", json!({ "session_id": sid, "spill_id": text_saved["spill_id"] }));
     assert_eq!(removed_read["data"]["code"], json!("spill.unknown_spill"), "{removed_read}");
+    let read_msg = removed_read["message"].as_str().unwrap_or("");
+    assert!(!read_msg.contains("runtime error:") && !read_msg.contains("(os error "), "{removed_read}");
     let removed_again =
         client.call_err("spill.delete", json!({ "session_id": sid, "spill_id": text_saved["spill_id"] }));
     assert_eq!(removed_again["data"]["code"], json!("spill.unknown_spill"), "{removed_again}");
+    let del_msg = removed_again["message"].as_str().unwrap_or("");
+    assert!(!del_msg.contains("runtime error:") && !del_msg.contains("(os error "), "{removed_again}");
 
     // access = "primary": peer clients are denied on every spill.* RPC method.
     let mut peer = crate::common::rpc::PeerClient::connect(&home, client.pid());

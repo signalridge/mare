@@ -33,7 +33,7 @@ const PROBE: &str = r#"return { name = "NAME",
   end }"#;
 
 const USER_INIT: &str = r#"
-mare.setup { model = "faux/echo", icons = "always", slow_callback_table_rows = 5, modle = "typo" }
+mare.setup { model = "faux/echo", icons = "nerd", slow_callback_table_rows = 5, modle = "typo" }
 mare.o.editor = 42 -- wrong type: warns, still set
 mare.plugin("probe", { a = { x = 1, y = 2 }, list = { 1, 2, 3 } })
 mare.plugin("probe2", { n = 1, cb = function() return 42 end })
@@ -83,7 +83,7 @@ async fn setup(env: &mut TestEnv) -> Arc<Host> {
     std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
     std::fs::write(
         env.cwd.join(".mare/init.lua"),
-        r#"mare.setup { icons = "never", slow_callback_table_rows = 7 }
+        r#"mare.setup { icons = "ascii", slow_callback_table_rows = 7 }
            mare.plugin("probe", { a = { y = 3 }, list = { 9 } })"#,
     )
     .unwrap();

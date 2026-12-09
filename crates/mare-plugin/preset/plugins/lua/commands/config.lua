@@ -4,6 +4,13 @@
 --- "auto (OSC 11 …)|dark|light"), or nil
 ---@return string[]|nil
 local function M_choices(def)
+	if type(def.choices) == "table" and #def.choices > 0 then
+		local out = {}
+		for _, c in ipairs(def.choices) do
+			out[#out + 1] = c
+		end
+		return out
+	end
 	if def.type ~= "string" or type(def.desc) ~= "string" then
 		return nil
 	end
@@ -205,7 +212,7 @@ return function(ctx, args)
 			v = def.default
 		end
 		local editable = not (def.sensitive or def.invocation_only or mare.config_is_sensitive(k))
-			and (def.type == "string" or def.type == "number" or def.type == "boolean")
+			and (def.type == "string" or def.type == "enum" or def.type == "number" or def.type == "boolean")
 		opt_items[#opt_items + 1] = {
 			label = ("%-14s"):format(k),
 			detail = show(k, v, def, true),
@@ -270,7 +277,7 @@ return function(ctx, args)
 		def.sensitive
 		or def.invocation_only
 		or mare.config_is_sensitive(k)
-		or (def.type ~= "string" and def.type ~= "number" and def.type ~= "boolean")
+		or (def.type ~= "string" and def.type ~= "enum" and def.type ~= "number" and def.type ~= "boolean")
 	then
 		return
 	end

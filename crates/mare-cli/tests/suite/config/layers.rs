@@ -55,7 +55,7 @@ async fn layers_apply_in_precedence_order_and_record_sources() {
         let c = h.kernel.config();
         assert_eq!(c["model"], "faux/echo", "user init.lua beats state.json");
         assert_eq!(c["theme_name"], "x", "state.json fills unset keys");
-        assert_eq!(c["icons"], "never", "project beats user");
+        assert_eq!(c["icons"], "ascii", "project beats user");
         assert_eq!(c["slow_callback_table_rows"], 9, "env beats project");
         assert_eq!(c["editor"], "vim", "cli beats env");
         let (model, notify, scroll, editor, state): (String, String, String, String, String) = eval(

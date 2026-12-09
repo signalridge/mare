@@ -86,10 +86,9 @@ function M.refuse(ctx, name, def, should_notify)
 end
 
 function M.format_error(v)
-	if type(v) == "table" and v.message ~= nil then
-		return tostring(v.message)
-	end
-	return tostring(v)
+	local raw = (type(v) == "table" and v.message ~= nil) and tostring(v.message) or tostring(v)
+	local cleaned = require("mare_lib").clean_error(raw)
+	return cleaned ~= "" and cleaned or raw
 end
 
 local function has_extra_keys(t, skip)
@@ -126,7 +125,7 @@ local function parse_outcome(res, extra)
 		local ok_val
 		if res.ok ~= nil then
 			ok_val = res.ok == true
-		elseif res.kind == "error" then
+		elseif res.kind == "error" or res.status == "rejected" or res.status == "error" then
 			ok_val = false
 		else
 			ok_val = true
@@ -136,11 +135,16 @@ local function parse_outcome(res, extra)
 			msg = tostring(res.message)
 		elseif res.error ~= nil then
 			msg = tostring(res.error)
+		elseif res.reason ~= nil then
+			msg = tostring(res.reason)
 		elseif res.text ~= nil then
 			msg = tostring(res.text)
 		end
-		local has_payload = (res.ok == nil and res.kind == nil)
-			or has_extra_keys(res, { ok = true, kind = true, message = true, error = true, text = true })
+		local has_payload = (res.ok == nil and res.kind == nil and res.status == nil)
+			or has_extra_keys(
+				res,
+				{ ok = true, kind = true, status = true, message = true, error = true, reason = true, text = true }
+			)
 		return ok_val, msg, has_payload and res or nil, false
 	end
 	if type(res) == "string" then

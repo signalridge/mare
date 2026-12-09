@@ -11,14 +11,14 @@ fn page_bytes(path: &Path, cursor: u64, limit: usize) -> Result<BytePage, SpillE
     if limit == 0 || limit > MAX_BYTES {
         return Err(("invalid_arguments", "spill byte limit must be 1..8388608".into()));
     }
-    let mut file = open_read(path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
-    let size = file.metadata().map_err(|e| ("spill.unknown_spill", e.to_string()))?.len();
+    let mut file = open_read(path).map_err(unknown_spill_err)?;
+    let size = file.metadata().map_err(unknown_spill_err)?.len();
     if cursor > size {
         return Err(("invalid_arguments", "spill byte cursor exceeds output size".into()));
     }
-    file.seek(SeekFrom::Start(cursor)).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+    file.seek(SeekFrom::Start(cursor)).map_err(unknown_spill_err)?;
     let mut bytes = Vec::with_capacity((size - cursor).min(limit as u64) as usize);
-    file.take(limit as u64).read_to_end(&mut bytes).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+    file.take(limit as u64).read_to_end(&mut bytes).map_err(unknown_spill_err)?;
     let next = cursor + bytes.len() as u64;
     Ok((bytes, next < size, next, size))
 }
@@ -88,7 +88,7 @@ pub(super) fn install(lua: &Lua, api: &Table, store: std::sync::Arc<local::Store
                     return coded_result(&lua, "denied", &e.to_string());
                 }
                 let paged = tokio::task::spawn_blocking(move || {
-                    validate(&base, &path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+                    validate(&base, &path).map_err(unknown_spill_err)?;
                     page_bytes(&path, cursor, limit)
                 })
                 .await

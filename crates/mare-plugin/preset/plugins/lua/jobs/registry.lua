@@ -230,6 +230,9 @@ return function(D)
 	--- track(spec) -> job: register anything with the handle interface as a job.
 	--- spec = {kind, description, handle, owner?, background?}
 	function service.track(_, _, spec)
+		if type(spec) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "jobs.track requires a spec table")
+		end
 		local kind = spec.kind or "job"
 		local sid, sepoch = session_identity(D.svc.session)
 		local launch_sid, launch_epoch = session_identity(D.svc.session)
@@ -272,6 +275,9 @@ return function(D)
 	--- start(spec) -> job | nil, err: run a process as a job.
 	--- spec = {kind="bash", description, cmd, args, input, cwd, env, spill, owner, background}
 	function service.start(self, caller, spec)
+		if type(spec) ~= "table" then
+			return nil, "jobs.start requires a spec table"
+		end
 		local owner = spec.owner or owner_of(nil)
 		if running_count(owner) >= cfg.max_running then
 			return nil, ("too many background jobs running (%d); stop one with job_kill first"):format(cfg.max_running)
@@ -329,7 +335,10 @@ return function(D)
 	--- list(opts?) -> { data = jobs in start order (without internal handle), next_cursor? }
 	---@param opts? {owner?: string, cursor?: string, limit?: integer}
 	function service.list(_, _, opts)
-		local o = type(opts) == "table" and opts or {}
+		if opts ~= nil and type(opts) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "jobs.list options must be a table")
+		end
+		local o = opts or {}
 		local owner = o.owner
 		local data = {}
 		for _, j in ipairs(raw_list(owner)) do
@@ -355,6 +364,9 @@ return function(D)
 	--- cancel(job_id, reason?, opts?) — SIGTERM the process group, SIGKILL after kill_grace_ms.
 	--- Idempotent for already-ended jobs; raises `jobs.unknown_job` if unknown.
 	function service.cancel(_, _, id, reason, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "jobs.cancel options must be a table")
+		end
 		local j = jobs[id]
 		if not j or not belongs_to_current(j) then
 			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
@@ -392,6 +404,9 @@ return function(D)
 
 	--- Non-consuming byte-offset read for the public `jobs.read` service contract.
 	function service.read(_, _, id, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "jobs.read options must be a table")
+		end
 		local j = jobs[id]
 		if not j or not belongs_to_current(j) then
 			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
@@ -462,6 +477,9 @@ return function(D)
 	--- write(id, data, opts?) -> ok, err: write to a running job's stdin (or PTY) and optionally
 	--- close stdin (`opts.eof = true`).
 	function service.write(self, caller, id, data, opts)
+		if opts ~= nil and type(opts) ~= "table" then
+			return false, "jobs.write options must be a table"
+		end
 		local j = service.get(self, caller, id, owner_of(caller))
 		if not j then
 			return false, "no such job"

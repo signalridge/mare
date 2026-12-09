@@ -3205,6 +3205,10 @@ async fn commands_awaiting_async_is_scoped_strictly_to_active_command_coroutine(
     .await
 }
 
+    })
+    .await
+}
+
 /// Issue #857: `/effort` accepts `--session` in either position (`/effort high --session` and `/effort --session high`).
 #[tokio::test]
 async fn effort_accepts_session_flag_before_or_after_level() {
@@ -3327,6 +3331,148 @@ async fn export_filters_out_context_disclosure_entries() {
         assert!(exported.contains("echo: hello export"), "{exported}");
         assert!(!exported.contains("context_disclosure") && !exported.contains("Available subagent models"), "{exported}");
         h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().all_builtins().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        let summary: String = eval(
+            &h,
+            r#"
+            local function run_err(cmd)
+                local ok, err = pcall(function() return CM:run(cmd) end)
+                assert(not ok, cmd .. " expected error, got ok")
+                return type(err) == "table" and tostring(err.message or err.code) or tostring(err)
+            end
+
+            -- #854: clean slash command errors without internal file:line or kernel.reload prefix
+            local e_ask = run_err("/approval ASK")
+            local e_bogus = run_err("/approval bogus")
+            local e_wmode = run_err("/web mode bogus")
+            local e_wsearch = run_err("/web search")
+            CM:run("/reload nosuchplugin")
+            mare.task.sleep(50)
+
+            -- #856: /approval <policy> emits confirmation notice
+            CM:run("/approval never")
+            CM:run("/approval untrusted")
+            CM:run("/approval ask")
+
+            -- #858: /web search|fetch <nonexistent> rejects unknown provider
+            local e_ws_missing = run_err("/web search nonexistent_provider_xyz")
+            local e_wf_missing = run_err("/web fetch nonexistent_provider_xyz")
+
+            -- #859: /mcp missing server prints usage; /export omits (os error N)
+            CM:run("/mcp login")
+            CM:run("/mcp reconnect")
+            CM:run("/export /dev/null/wave3e_out.md")
+            mare.task.sleep(100)
+
+            -- #859: rejected command table outcome is normalized cleanly and rejects contract runs
+            CM:register("_wave3e_reject_probe", {
+                description = "probe",
+                run = function() return { status = "rejected", reason = "blocked here" } end,
+            })
+            local e_rejected = run_err("/_wave3e_reject_probe")
+            local norm_rejected = require("commands.availability").normalize_result({
+                status = "rejected",
+                reason = "blocked here",
+            })
+
+            -- #860: kernel/doctor reports formatted web search/fetch backend strings
+            local checks = {}
+            C.cordis:get("bus"):emit("kernel/doctor", checks)
+            local web_checks = {}
+            for _, c in ipairs(checks) do
+                if c.name == "web search backends" or c.name == "web fetch backends" then
+                    web_checks[c.name] = tostring(c.detail)
+                end
+            end
+
+            -- #859: ui/tool_nodes strips denied:, WEB_*, and (os error N) on error card
+            local D = { ctx = C.cordis, cfg = { preview_lines = 3 }, U = mare.ui }
+            local tn = require("ui.tool_nodes")(D)
+            local card = tn.tool_node(
+                { id = "1", name = "web_fetch", arguments = { url = "https://example.test" } },
+                { is_error = true, content = { { type = "text", text = "denied: WEB_BLOCKED_URL: blocked (os error 13)" } } },
+                true
+            )
+            local card_text = mare.ui.render_text(card, 120)
+
+            return mare.json.encode({
+                e_ask = e_ask,
+                e_bogus = e_bogus,
+                e_wmode = e_wmode,
+                e_wsearch = e_wsearch,
+                e_ws_missing = e_ws_missing,
+                e_wf_missing = e_wf_missing,
+                e_rejected = e_rejected,
+                norm_rejected = norm_rejected,
+                notices = N,
+                web_checks = web_checks,
+                card_text = card_text,
+            })
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+
+        let v: Value = serde_json::from_str(&summary).unwrap();
+        for key in ["e_ask", "e_bogus", "e_wmode", "e_wsearch"] {
+            let s = v[key].as_str().unwrap_or("");
+            assert!(!s.contains(".lua:"), "{key} leaked file:line: {s}");
+        }
+        assert!(v["e_ask"].as_str().unwrap().contains("approval policy must be"), "{v}");
+        assert!(v["e_wmode"].as_str().unwrap().contains("usage: /web mode"), "{v}");
+        assert!(v["e_wsearch"].as_str().unwrap().contains("usage: /web search"), "{v}");
+
+        assert!(v["e_ws_missing"].as_str().unwrap().contains("unknown search backend"), "{v}");
+        assert!(v["e_wf_missing"].as_str().unwrap().contains("unknown fetch backend"), "{v}");
+        assert_eq!(v["e_rejected"], json!("blocked here"), "{v}");
+        assert_eq!(v["norm_rejected"]["ok"], json!(false), "{v}");
+        assert_eq!(v["norm_rejected"]["message"], json!("blocked here"), "{v}");
+
+        let joined_notices = v["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined_notices.contains("Approval policy: never"), "{joined_notices}");
+        assert!(joined_notices.contains("Approval policy: untrusted"), "{joined_notices}");
+        assert!(joined_notices.contains("Approval policy: ask"), "{joined_notices}");
+        assert!(joined_notices.contains("usage: /mcp login <server>"), "{joined_notices}");
+        assert!(joined_notices.contains("usage: /mcp reconnect <server>"), "{joined_notices}");
+        assert!(
+            joined_notices.contains("Reload failed:")
+                && joined_notices.contains("nosuchplugin")
+                && !joined_notices.contains("kernel.reload failed:"),
+            "{joined_notices}"
+        );
+        assert!(
+            joined_notices.contains("Export failed:") && !joined_notices.contains("(os error "),
+            "{joined_notices}"
+        );
+
+        let search_detail = v["web_checks"]["web search backends"].as_str().unwrap_or("");
+        let fetch_detail = v["web_checks"]["web fetch backends"].as_str().unwrap_or("");
+        assert_eq!(search_detail, "none", "{v}");
+        assert!(!fetch_detail.contains("table: 0x") && fetch_detail.contains("http-text"), "{v}");
+
+        let card_text = v["card_text"].as_str().unwrap_or("");
+        assert!(
+            !card_text.contains("WEB_BLOCKED_URL:") && !card_text.contains("denied:") && !card_text.contains("(os error "),
+            "error card must strip internal codes/os error suffixes: {card_text}"
+        );
     })
     .await
 }

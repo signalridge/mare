@@ -535,6 +535,21 @@ fn strict_config_refuses_tui_startup_with_exit_code_2() {
         dumb_out.contains("--strict-config") && dumb_out.contains("scrol_lines"),
         "TERM=dumb --strict-config must report the config warning: {dumb_out:?}"
     );
+
+    // 4. `#824`: plugin `apply()` failure under `--strict-config` also exits 2 in TUI mode.
+    let mut p_plugin = MareCmd::new()
+        .faux(json!([]))
+        .init_tail("mare.plugin('compact', { threshold_tokens = 0.25 })\n")
+        .arg("--strict-config")
+        .no_term_probe()
+        .pty(100, 30);
+    let plugin_code = p_plugin.wait_exit_code(15);
+    let plugin_out = p_plugin.text();
+    assert_eq!(plugin_code, Some(2), "TUI --strict-config on plugin apply failure must exit 2; output: {plugin_out:?}");
+    assert!(
+        plugin_out.contains("--strict-config") && plugin_out.contains("compact"),
+        "TUI --strict-config must report the plugin setup failure: {plugin_out:?}"
+    );
 }
 
 /// `--profile-startup --strict-config` must still enforce strict configuration checks and exit

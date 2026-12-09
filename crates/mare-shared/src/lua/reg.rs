@@ -13,9 +13,121 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Mutex, OnceLock};
 
-use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MaybeSend, Table, UserData, UserDataFields, UserDataMethods};
+use mlua::{
+    FromLuaMulti, Function, IntoLuaMulti, Lua, MaybeSend, MultiValue, Table, UserData, UserDataFields, UserDataMethods,
+    Value,
+};
 
 const VM_MANIFEST_KEY: &str = "mare.lua_api.manifest";
+const CLEAN_TRAMPOLINE_KEY: &str = "mare.lua_api.clean_trampoline";
+
+fn friendly_rust_type(rust_ty: &str) -> String {
+    let trimmed = rust_ty.trim();
+    let short = trimmed.rsplit("::").next().unwrap_or(trimmed);
+    match short {
+        "String" | "LuaString" | "str" | "Cow<str>" => "string".into(),
+        "bool" => "boolean".into(),
+        "Table" => "table".into(),
+        "Function" => "function".into(),
+        "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize" | "usize" => "integer".into(),
+        "f32" | "f64" => "number".into(),
+        "Vec<String>" | "Vec<alloc::string::String>" => "string[]".into(),
+        s if s.starts_with("Vec<") => "array".into(),
+        s if s.starts_with("Option<") => {
+            let inner = s.strip_prefix("Option<").and_then(|r| r.strip_suffix('>')).unwrap_or(s);
+            friendly_rust_type(inner)
+        }
+        other => other.to_owned(),
+    }
+}
+
+fn format_conversion_cause(err: &mlua::Error) -> String {
+    match err {
+        mlua::Error::FromLuaConversionError { from, to, message } => {
+            let expected = friendly_rust_type(to);
+            match message {
+                Some(msg) if !msg.starts_with("expected string or number") => {
+                    format!("expected {expected}, got {from} ({msg})")
+                }
+                _ => format!("expected {expected}, got {from}"),
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+fn format_arg_error(public_name: &str, err: mlua::Error) -> mlua::Error {
+    match &err {
+        mlua::Error::BadArgument { pos, cause, .. } => {
+            mlua::Error::runtime(format!("{public_name}: bad argument #{pos} ({})", format_conversion_cause(cause)))
+        }
+        mlua::Error::FromLuaConversionError { .. } => {
+            mlua::Error::runtime(format!("{public_name}: bad argument ({})", format_conversion_cause(&err)))
+        }
+        _ => err,
+    }
+}
+
+fn parse_args<A: FromLuaMulti>(lua: &Lua, public_name: &str, args: MultiValue) -> mlua::Result<A> {
+    A::from_lua_multi(args, lua).map_err(|e| format_arg_error(public_name, e))
+}
+
+fn is_uncatchable_error(err: &mlua::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<mlua::Error>(),
+            Some(mlua::Error::MemoryError(_) | mlua::Error::StackError | mlua::Error::SyntaxError { .. })
+        )
+    })
+}
+
+fn clean_error_text(raw: &str) -> String {
+    let mut s = raw;
+    while let Some(rest) = s.strip_prefix("runtime error: ") {
+        s = rest;
+    }
+    s.split("\nstack traceback:").next().unwrap_or(s).trim_end().to_owned()
+}
+
+fn settle_to_lua_pair(lua: &Lua, res: mlua::Result<MultiValue>) -> mlua::Result<MultiValue> {
+    match res {
+        Ok(mut mv) => {
+            mv.push_front(Value::Boolean(true));
+            Ok(mv)
+        }
+        Err(err) => {
+            if is_uncatchable_error(&err) {
+                return Err(err);
+            }
+            if let Some(tbl) = crate::lua_error::recall_mlua_error(lua, &err) {
+                return Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::Table(tbl)]));
+            }
+            if let Some(coded) = err.chain().find_map(|cause| cause.downcast_ref::<crate::errors::Coded>()) {
+                let tbl = crate::lua_error::error_value(lua, coded.code, &coded.message, Value::Nil)?;
+                return Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::Table(tbl)]));
+            }
+            let msg = clean_error_text(&err.to_string());
+            Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::String(lua.create_string(&msg)?)]))
+        }
+    }
+}
+
+fn wrap_clean(lua: &Lua, inner: Function) -> mlua::Result<Function> {
+    let trampoline = if let Ok(f) = lua.named_registry_value::<Function>(CLEAN_TRAMPOLINE_KEY) {
+        f
+    } else {
+        let f: Function = lua
+            .load(
+                "local function check(ok, ...) if not ok then error(..., 0) end return ... end\n\
+                 return function(f) return function(...) return check(f(...)) end end",
+            )
+            .set_name("@core/reg_clean")
+            .eval()?;
+        lua.set_named_registry_value(CLEAN_TRAMPOLINE_KEY, &f)?;
+        f
+    };
+    trampoline.call(inner)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallableKind {
@@ -187,18 +299,30 @@ where
     R: IntoLuaMulti,
 {
     record_public(Some(lua), public_name, false);
-    lua.create_function(func)
+    let name = public_name.to_owned();
+    let inner = lua.create_function(move |lua, args: MultiValue| {
+        let res =
+            parse_args::<A>(lua, &name, args).and_then(|parsed| func(lua, parsed).and_then(|r| r.into_lua_multi(lua)));
+        settle_to_lua_pair(lua, res)
+    })?;
+    wrap_clean(lua, inner)
 }
 
 /// Register a public mutable synchronous Lua function under `public_name`.
-pub fn sync_fn_mut<F, A, R>(lua: &Lua, public_name: &str, func: F) -> mlua::Result<Function>
+pub fn sync_fn_mut<F, A, R>(lua: &Lua, public_name: &str, mut func: F) -> mlua::Result<Function>
 where
     F: FnMut(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
     A: FromLuaMulti,
     R: IntoLuaMulti,
 {
     record_public(Some(lua), public_name, false);
-    lua.create_function_mut(func)
+    let name = public_name.to_owned();
+    let inner = lua.create_function_mut(move |lua, args: MultiValue| {
+        let res =
+            parse_args::<A>(lua, &name, args).and_then(|parsed| func(lua, parsed).and_then(|r| r.into_lua_multi(lua)));
+        settle_to_lua_pair(lua, res)
+    })?;
+    wrap_clean(lua, inner)
 }
 
 /// Register a public asynchronous Lua function under `public_name`.
@@ -210,7 +334,19 @@ where
     R: IntoLuaMulti,
 {
     record_public(Some(lua), public_name, true);
-    lua.create_async_function(func)
+    let name = public_name.to_owned();
+    let inner = lua.create_async_function(move |lua, args: MultiValue| {
+        let parsed = parse_args::<A>(&lua, &name, args);
+        let fut = parsed.map(|p| func(lua.clone(), p));
+        async move {
+            let res = match fut {
+                Ok(f) => f.await.and_then(|r| r.into_lua_multi(&lua)),
+                Err(e) => Err(e),
+            };
+            settle_to_lua_pair(&lua, res)
+        }
+    })?;
+    wrap_clean(lua, inner)
 }
 
 /// Opaque inner callable handed to [`wrapped_async_fn`] / [`wrapped_sync_fn`] builders so a thin
@@ -347,11 +483,14 @@ where
 {
     let full = format!("{class_name}:{name}");
     record_public(None, &full, false);
-    methods.add_method(name, method);
+    methods.add_method(name, move |lua, this, args: MultiValue| {
+        let parsed = parse_args::<A>(lua, &full, args)?;
+        method(lua, this, parsed)
+    });
 }
 
 /// Register a public mutable synchronous `UserData` method under `"{class_name}:{name}"`.
-pub fn sync_method_mut<T, UDM, M, A, R>(methods: &mut UDM, class_name: &str, name: &str, method: M)
+pub fn sync_method_mut<T, UDM, M, A, R>(methods: &mut UDM, class_name: &str, name: &str, mut method: M)
 where
     UDM: UserDataMethods<T>,
     M: FnMut(&Lua, &mut T, A) -> mlua::Result<R> + MaybeSend + 'static,
@@ -360,7 +499,10 @@ where
 {
     let full = format!("{class_name}:{name}");
     record_public(None, &full, false);
-    methods.add_method_mut(name, method);
+    methods.add_method_mut(name, move |lua, this, args: MultiValue| {
+        let parsed = parse_args::<A>(lua, &full, args)?;
+        method(lua, this, parsed)
+    });
 }
 
 /// Register a public asynchronous `UserData` method under `"{class_name}:{name}"`.
@@ -374,7 +516,11 @@ where
 {
     let full = format!("{class_name}:{name}");
     record_public(None, &full, true);
-    methods.add_async_method(name, method);
+    methods.add_async_method(name, move |lua, this, args: MultiValue| {
+        let parsed = parse_args::<A>(&lua, &full, args);
+        let fut = parsed.map(|p| method(lua, this, p));
+        async move { fut?.await }
+    });
 }
 
 /// Register a public mutable asynchronous `UserData` method under `"{class_name}:{name}"`.
@@ -388,7 +534,11 @@ where
 {
     let full = format!("{class_name}:{name}");
     record_public(None, &full, true);
-    methods.add_async_method_mut(name, method);
+    methods.add_async_method_mut(name, move |lua, this, args: MultiValue| {
+        let parsed = parse_args::<A>(&lua, &full, args);
+        let fut = parsed.map(|p| method(lua, this, p));
+        async move { fut?.await }
+    });
 }
 
 /// Register a public `UserData` field getter that constructs and caches a `wrap_coded` async
@@ -459,7 +609,12 @@ where
     R: IntoLuaMulti,
 {
     record_service(service, method, true);
-    lua.create_async_function(func)
+    let label = format!("{service}.{method}");
+    lua.create_async_function(move |lua, args: MultiValue| {
+        let parsed = parse_args::<A>(&lua, &label, args);
+        let fut = parsed.map(|p| func(lua, p));
+        async move { fut?.await }
+    })
 }
 
 /// Synchronous counterpart to [`service_async_fn`].
@@ -470,7 +625,11 @@ where
     R: IntoLuaMulti,
 {
     record_service(service, method, false);
-    lua.create_function(func)
+    let label = format!("{service}.{method}");
+    lua.create_function(move |lua, args: MultiValue| {
+        let parsed = parse_args::<A>(lua, &label, args)?;
+        func(lua, parsed)
+    })
 }
 
 /// Create a non-public synchronous Lua function (internal/private/bridge helper).

@@ -917,6 +917,14 @@
                   "null"
                 ]
               },
+              "choices": {
+                "description": "allowed enum values, when the option declares a fixed set of choices",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": true
+              },
               "sensitive": {
                 "type": "boolean",
                 "default": false

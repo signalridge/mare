@@ -1104,20 +1104,24 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     // `mare.caller_site(skip)` skips that many more frames first: a plugin's `config_api` function
     // names its caller's line, not its own.
     mare_shared::lua::reg::set_sync_fn(lua, &mare, "mare", "caller_site", |lua, skip: Option<usize>| {
-        for level in 1 + skip.unwrap_or(0).min(16)..32 {
-            let found = lua.inspect_stack(level, |d| {
+        let mut to_skip = skip.unwrap_or(0).min(16);
+        for level in 1..32 {
+            let entry = lua.inspect_stack(level, |d| {
                 let src = d.source();
-                let s = src.source.as_deref().unwrap_or("");
-                if s.starts_with('@') && !s.starts_with("@core/") && !s.starts_with("@preset/") {
-                    Some(format!("{}:{}", &s[1..], d.current_line().unwrap_or(0)))
-                } else {
-                    None
-                }
+                let s = src.source.as_deref().unwrap_or("").to_owned();
+                let line = d.current_line().unwrap_or(0);
+                (s, line)
             });
-            match found {
-                Some(Some(w)) => return Ok(Some(w)),
-                Some(None) => continue,
-                None => break,
+            let Some((s, line)) = entry else { break };
+            if s == "@core/reg_clean" {
+                continue;
+            }
+            if to_skip > 0 {
+                to_skip -= 1;
+                continue;
+            }
+            if s.starts_with('@') && !s.starts_with("@core/") && !s.starts_with("@preset/") {
+                return Ok(Some(format!("{}:{}", &s[1..], line)));
             }
         }
         Ok(None)

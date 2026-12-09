@@ -450,6 +450,53 @@ slot_preset_enabled = function(name, overrides)
 	return false, "preset " .. preset
 end
 
+local function entry_type_label(e)
+	if type(e) ~= "table" then
+		return nil
+	end
+	if type(e.type) == "table" then
+		return table.concat(e.type, "|")
+	elseif e.type == "union" then
+		-- the forms: an enum shows its words, anything else its type
+		local forms = {}
+		for _, v in ipairs(e.variants or {}) do
+			forms[#forms + 1] = (v.type == "enum" and v.choices) and table.concat(v.choices, "|") or entry_type_label(v)
+		end
+		return table.concat(forms, "|")
+	end
+	return e.type
+end
+
+local function copy_choices(e)
+	if type(e) ~= "table" or type(e.choices) ~= "table" or #e.choices == 0 then
+		return nil
+	end
+	local out = {}
+	for i = 1, #e.choices do
+		out[i] = e.choices[i]
+	end
+	return out
+end
+
+local function core_meta(k)
+	if type(k) ~= "string" or not mare.options then
+		return nil
+	end
+	local direct = mare.options[k]
+	if direct then
+		return direct
+	end
+	if not k:find(".", 1, true) then
+		return nil
+	end
+	local parts = split_dots(k)
+	local entry = mare.options[parts[1]]
+	for i = 2, #parts do
+		entry = (type(entry) == "table" and type(entry.fields) == "table") and entry.fields[parts[i]] or nil
+	end
+	return entry
+end
+
 local function plugin_meta(k)
 	if type(k) ~= "string" then
 		return nil, nil
@@ -457,7 +504,7 @@ local function plugin_meta(k)
 	if k == "plugins.preset" then
 		local entry = cfg.plugin_preset_entry
 		local ty = (type(entry) == "table" and entry.choices) and table.concat(entry.choices, "|") or "enum"
-		return nil, ty, (type(entry) == "table" and entry.desc) or "Plugin-set preset."
+		return nil, ty, (type(entry) == "table" and entry.desc) or "Plugin-set preset.", copy_choices(entry)
 	end
 	local name, rest = k:match("^plugins%.([^%.]+)%.(.+)$")
 	if not name then
@@ -466,7 +513,7 @@ local function plugin_meta(k)
 	if rest == "enabled" then
 		local slots = S().plugin_slots
 		if type(slots) == "table" and slots[name] then
-			return true, "boolean", "Whether this plugin slot is active."
+			return true, "boolean", "Whether this plugin slot is active.", nil
 		end
 	end
 	local parts = split_dots(rest)
@@ -477,27 +524,14 @@ local function plugin_meta(k)
 	for i = 2, #parts do
 		entry = (type(entry) == "table" and type(entry.fields) == "table") and entry.fields[parts[i]] or nil
 	end
-	local function label(e)
-		if type(e.type) == "table" then
-			return table.concat(e.type, "|")
-		elseif e.type == "union" then
-			-- the forms: an enum shows its words, anything else its type
-			local forms = {}
-			for _, v in ipairs(e.variants or {}) do
-				forms[#forms + 1] = (v.type == "enum" and v.choices) and table.concat(v.choices, "|") or label(v)
-			end
-			return table.concat(forms, "|")
-		end
-		return e.type
-	end
-	local ty = entry and label(entry) or nil
+	local ty = entry_type_label(entry)
 	if ty and entry and entry.nullable then
 		ty = ty .. "|null"
 	end
 	if ty == nil and def ~= nil then
 		ty = type(def)
 	end
-	return def, ty, entry and entry.desc or nil
+	return def, ty, entry and entry.desc or nil, copy_choices(entry)
 end
 
 --- Every declared plugin option, leaf by leaf (`plugins.<plugin>.<path>`; an object's fields are
@@ -576,8 +610,8 @@ function mare.config_describe(keys, opts)
 	end
 	local out = {}
 	for _, k in ipairs(target_keys) do
-		local def = mare.options and mare.options[k]
-		local pdef, ptype, pdesc = plugin_meta(k)
+		local def = core_meta(k)
+		local pdef, ptype, pdesc, pchoices = plugin_meta(k)
 		-- a false default is a default: never `x and false or y`
 		local def_raw = pdef
 		if def and def.default ~= nil then
@@ -606,16 +640,15 @@ function mare.config_describe(keys, opts)
 			end
 			src = { layer = preset_layer or "default" }
 		end
-		local ty = (def and def.type) or ptype
-		if type(ty) == "table" then
-			ty = table.concat(ty, "|")
-		end
+		local ty = entry_type_label(def) or ptype
+		local choices = copy_choices(def) or pchoices
 		out[k] = {
 			effective = eff_safe,
 			default = def_safe,
 			source = src,
 			description = (def and def.desc) or pdesc,
 			type = ty,
+			choices = choices,
 			sensitive = (def and def.sensitive == true) or mare.config_is_sensitive(k),
 			redacted = eff_redacted or def_redacted,
 		}

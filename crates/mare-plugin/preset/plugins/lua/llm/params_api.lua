@@ -46,7 +46,7 @@ return function(D)
 			local copy = table.copy(req)
 			local ok, err = P.resolve_request(copy, route)
 			if not ok then
-				error({ message = err, kind = "invalid" }, 0)
+				lib.fail("invalid_arguments", err)
 			end
 			copy.params = mare.projection.project(copy.params)
 			local applied = P.apply(copy, wire, route, opts)

@@ -57,6 +57,9 @@ pub struct OptionDescriptor {
     pub description: Option<String>,
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub value_type: Option<String>,
+    /// allowed enum values, when the option declares a fixed set of choices
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<Value>>,
     #[serde(default)]
     pub sensitive: bool,
     #[serde(default)]

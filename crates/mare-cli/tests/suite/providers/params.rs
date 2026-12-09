@@ -1741,3 +1741,40 @@ async fn params_wire_deep_copy_and_merge_preserve_empty_json_array_markers() {
     })
     .await
 }
+
+#[tokio::test]
+async fn wave3e_params_set_for_invalid_arg_uses_clean_coded_error() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        expose(&h);
+        let out: String = eval(
+            &h,
+            r#"
+            local m = assert(LLM:resolve("openai/gpt-6.1-terra"))
+            local ok, err = pcall(function()
+                return LLM:apply_params(
+                    { model = m, params = { effort = "bogus_wave3e" } },
+                    { body = {}, headers = {} },
+                    { prepare = true }
+                )
+            end)
+            assert(not ok, "apply_params with invalid effort must fail")
+            return mare.json.encode({
+                is_table = type(err) == "table",
+                code = type(err) == "table" and err.code or nil,
+                msg = type(err) == "table" and err.message or tostring(err),
+            })
+            "#,
+        )
+        .await;
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["is_table"], json!(true), "{parsed}");
+        assert_eq!(parsed["code"], json!("invalid_arguments"), "{parsed}");
+        let msg = parsed["msg"].as_str().unwrap_or("");
+        assert!(!msg.contains("table: 0x") && !msg.contains("params_api.lua:"), "{parsed}");
+        h.shutdown().await;
+    })
+    .await
+}
