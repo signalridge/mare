@@ -111,6 +111,10 @@ class EventReferencePageTests(unittest.TestCase):
         errors_section = page.split("## Error codes", 1)[1]
         for code in ("baseline.stale", "baseline.unknown_part", "baseline.item_too_large"):
             self.assertIn(f"| `{code}` | `-32000` |", errors_section)
+        self.assertIn("| `methods` | `map<string, MethodSpec>` | yes |", page)
+        self.assertNotIn("`map&lt;", page)
+        self.assertEqual(gen_docs.cell("plugins.<plugin>.<option>"), "plugins.&lt;plugin&gt;.&lt;option&gt;")
+        self.assertEqual(gen_docs.code_cell("map<string, MethodSpec>"), "`map<string, MethodSpec>`")
 
 class EventCatalogBinaryTests(unittest.TestCase):
     def test_standalone_scripts_find_siblings_with_isolated_python(self):

@@ -89,7 +89,7 @@ proc.wait()
 
 ![mare RPC、WebSocket 与 ACP 会话流程：initialize 握手、事件环恢复与基线追平、turn 流式事件、审批回调及关闭](../../assets/diagrams/rpc-session-flow.svg)
 
-`initialize` 必须是第一个请求，且每条连接最多成功一次。在连接上 `initialize` 成功之前，除 `shutdown` 之外的任何其他请求都会以 `-32600` 失败。后续能力变更请使用 `connection.set_capabilities`。
+`initialize` 必须是第一个请求，且每条连接最多成功一次。在连接上 `initialize` 成功之前，除 `shutdown` 之外的任何其他请求都会以 `-32600` 失败。后续能力变更请使用 `connection.set_capabilities`。本页中的**主连接（primary connection）**均指由宿主创建的主 stdio 或本地所有者 RPC 连接，以区别于对等套接字连接（`<state>/peers/<pid>.sock`）。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
@@ -104,7 +104,7 @@ proc.wait()
 |---|---|
 | `protocol_version` | 必填的 `major.minor`。缺失、null、非字符串、格式错误或不同的主版本会以 `invalid_arguments` / `unsupported_version` 失败（可修正后重试 `initialize`）。 |
 | `client` | `{name, version?}`，仅供参考。 |
-| `capabilities` | 你会回答的回调：`callbacks`（工具、钩子、服务、provider、web 与渲染器的统一 `callback.call`）、`ui`、`approvals`、`elicitation`。默认全部为 `false`。mare 绝不会发送你没有声明的回调。 |
+| `capabilities` | 你会回答的回调：`callbacks`（工具、钩子、服务、provider、web 与渲染器的统一 `callback.call`）、`ui`、`approvals`、`elicitation`。在 `initialize` 中省略时默认全部为 `false`（而 `connection.set_capabilities` 要求同时提供全部四个布尔字段，传入部分字段会以 `-32602` 拒绝）。mare 绝不会发送你没有声明的回调。 |
 | `callback_timeout_ms` | 普通回调的期限（毫秒）。默认 30000，钳制到 `1..=3600000`。 |
 | `approval_timeout_ms` | 人工审批的期限。没有它时，审批会无期限地等待。 |
 
@@ -166,7 +166,7 @@ proc.wait()
 
 ### 钩子
 
-`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true` 让监听器排在先前注册的监听器之前。不要向 `hooks.subscribe` 传 `mode` 参数：内核会根据 `event` 推断分发模式（`agent/queue` 和 `status/changed` 为 `emit`；`request/prepare` 为 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 为 `waterfall`；`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点为 `policy`），并在 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）中传给回调。
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` 需要 `capabilities.callbacks: true`，并返回 `{registration_id}`（通过 `registrations.release` 释放）。`prepend: true` 让监听器排在先前注册的监听器之前。不要向 `hooks.subscribe` 传 `mode` 参数：内核会根据 `event` 推断分发模式（`queue/changed` 和 `status/changed` 为 `emit`；`request/prepare` 为 `serial`；`request/build`、`tool/result` 和 `tool/rewrite` 为 `waterfall`；`request/ready`、`tool/before`、`tool/approval` 和 `net/approval` 等决策点为 `policy`），并在 `callback.call`（`callback: "handle"`，`arguments: {event, mode, args}`）中传给回调。只能订阅已声明且允许远程参与的协议/契约事件（`agent/queue` 等进程本地事件会以 `-32602` 拒绝）。
 
 ### 服务与输出恢复
 
@@ -174,13 +174,18 @@ proc.wait()
 
 可恢复的工具输出按会话存放，通过 `spill.save {session_id, content|data_base64}`（返回 `{spill_id, size}`；base64 解码上限 8 MiB）、`spill.read {session_id, spill_id, encoding?, offset?, limit?}`（`encoding: "text"|"base64"`，返回 `{content|data_base64, next_offset?, size?}`）和 `spill.delete {session_id, spill_id}` 操作。`spill_id` 绑定所属会话，且绝不接受或暴露宿主机文件系统路径。
 
+### 终端会话（`terminal.*`）
+
+- `terminal.create`：`buffer_bytes` 最小值为 `1024`（最大 `4194304`）。可选字段 `name` 仅在调用方**存活中**的终端之间要求唯一——终端关闭（`terminal.close`）后即可立即复用同一名称。
+- `terminal.read`：`offset` 和 `count` 仅在 `emulate = true` 且未传 `output_offset` 时用于按 VT 屏幕/回滚行分页；否则会忽略 `offset` 和 `count`（传入 `output_offset` 时改为按字节切片读取原始流）。
+
 ## 来自 mare 的回调
 
 mare 以请求的形式发送这些回调。对每一个都要用结果或错误来回答。
 
 | 回调 | 参数 | 结果 |
 |---|---|---|
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | 该登记声明的返回值：宿主工具为 `{content, is_error?, terminate?}`（工具批次全部设置 `terminate: true` 时，除非 `agent/turn-stopping` 继续，否则停止运行）；钩子为 `null`、`{"next":true}` 或 `{"value":...}`；服务/provider/web/渲染器为其声明的 JSON 结果 |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | 该登记声明的返回值：宿主工具为 `{content, is_error?, terminate?}`（工具批次全部设置 `terminate: true` 时，除非 `agent/turn-stopping` 继续，否则停止运行）；钩子按模式回答：`emit` 可返回 `null`（忽略）；`serial` / `parallel` / `policy` 为 `{"value"?: ...}`（省略或 `null` 表示返回 `nil` 或弃权）；`waterfall` / `tool/rewrite` 为 `{"next":true}`、`{"next":true,"value":...}` 或 `{"value":...}`；服务/provider/web/渲染器为其声明的 JSON 结果 |
 | `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{session_id, turn_id?, server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}`（`null` = 已取消） |
@@ -207,7 +212,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 ### 钩子的回答
 
-`waterfall` 用 `{"next":true}` 原样继续，用 `{"next":true,"value":...}` 改写后传给下一个监听器，或用 `{"value":...}` 短路；`{}` 会产生 `invalid_result`。`tool/rewrite` 的 `value` 是包含 `arguments` 的调用对象，例如 `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。`policy` 决策放在 `value` 中，例如 `{"value":{"decision":"allow"}}`（也可以是 `ask`、`deny`，并附带可选投票字段）。缺少 `value` 表示弃权；未知决定或字段、其他无效回答、超时、断开或撤回 `capabilities.callbacks` 都会拒绝，第一个 deny 会停止分发。
+对于 `emit` 钩子，任何返回值（包括 `null`）都会被忽略。对于 `serial` 和 `parallel` 钩子，应返回 `{"value": ...}`（或 `{}` / `{"value": null}` 以返回 `nil`）；直接返回 `null` 会以 `invalid_result` 失败。`waterfall` 用 `{"next":true}` 原样继续，用 `{"next":true,"value":...}` 改写后传给下一个监听器，或用 `{"value":...}` 短路；`{}` 或 `null` 会产生 `invalid_result`。`tool/rewrite` 的 `value` 是包含 `arguments` 的调用对象，例如 `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。`policy` 决策放在 `value` 中，例如 `{"value":{"decision":"allow"}}`（也可以是 `ask`、`deny`，并附带可选投票字段）；`{}` 或 `{"value": null}` 表示弃权，而直接返回 `null` 会以 `invalid_result` 失败。缺少 `value` 表示弃权；未知决定或字段、其他无效回答、超时、断开或撤回 `capabilities.callbacks` 都会拒绝，第一个 deny 会停止分发。
 
 ### 取消与超时
 
@@ -256,7 +261,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 |---|---|---|
 | `parse_error` | `-32700` | 解析错误。 |
 | `invalid_request` | `-32600` | 无效请求：也包括 `initialize` 之前的调用、重复的进行中 id、超长的行。 |
-| `method_not_found` | `-32601` | 未知方法，或 peer socket 上不允许的方法。 |
+| `method_not_found` | `-32601` | 未知方法（或未启用/未注册的服务方法）。 |
 | `invalid_arguments` | `-32602` | 参数无效。 |
 | `internal` | `-32603` | 内部错误；消息有长度上限，不带原始错误值。 |
 | `cancelled` | `-32800` | 已取消（`$/cancel_request`、归属释放、关闭）。 |
@@ -265,7 +270,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `unsupported_version` | `-32000` | 不支持的协议版本。 |
 | `request_id_conflict` | `-32000` | `agent.prompt` 的 `request_id` 被不同内容重复使用。 |
 | `unsupported` | `-32000` | 不支持的能力或媒体输入；`data.data.capability` 说明是哪一项。 |
-| `timed_out`、`disconnected`、`denied` | `-32000` | 服务调用超时、回调断开、对本连接不允许。远端实现返回的错误没有结构化码时为 `internal`。 |
+| `timed_out`、`disconnected`、`denied` | `-32000` | 服务调用超时、回调断开、对本连接不允许（例如对等套接字上不允许调用的已知方法或事件订阅）。远端实现返回的错误没有结构化码时为 `internal`。 |
 
 ## 限制
 
@@ -283,7 +288,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 交互式会话还会监听 `<state>/peers/<pid>.sock`，用 `--peer` 启动的 `--rpc` 或无界面运行也会如此。同一用户的其他程序可以与它通信。该套接字使用本协议的一个最小权限子集：
 
 - 套接字在 0700 目录中，权限为 0600（目录为符号链接或属主非当前用户时不监听）。accept 时 mare 会校验连接进程的用户 id（Linux `SO_PEERCRED`、macOS `getpeereid`）并断开其他用户。在 Windows 上，传输是 DACL 仅允许当前用户 SID 与 SYSTEM（拒绝远程客户端）的命名管道，随机 128 位管道名写入套接字路径处的端点文件并由客户端校验。
-- 对等方可以调用 `initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（仅限显式指定 `status/changed`）和 `shutdown`（只结束该连接）。其他一切都以 `-32601`（或更宽泛的 `events.subscribe` 过滤条件返回 `denied`）失败。
+- 对等方可以调用 `initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（仅限显式指定 `status/changed`）和 `shutdown`（只结束该连接）。本连接不允许的已知方法（以及更宽泛的 `events.subscribe` 过滤条件）以 `-32000`（`data.code = "denied"`）失败；未知方法以 `-32601`（`method_not_found`）失败。
 - 要允许更多，在 `peer` 选项中列出精确方法名称（例如用 `"events.subscribe"` 开放完整事件流）；不接受通配符或前缀：
 
 ```lua
@@ -296,7 +301,7 @@ mare.setup {
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
-| `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
+| `peer.info` | `{}` | `{name, pid, cwd, version, allowed, delivery_modes}`（`delivery_modes` 为 `["trigger_turn", "queue_only"]`） |
 | `status.get` | `{}` | 统一状态，形状与 `status/changed` 相同。 |
 | `peer.message` | `{from: {name?, pid?, cwd?, session_id?}, text, queue_only?, policy?}` | `{message_id, status}` |
 

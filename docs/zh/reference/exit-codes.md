@@ -59,10 +59,10 @@ esac
 | `mare token rotate` | 成功为 0，失败为 1。 |
 | `mare web url` | 成功为 0（打印带 `?token=` 的登录链接），没有运行中的监听服务或令牌读取失败时为 1。 |
 | `mare login`、`mare logout`、`mare model refresh` | 成功为 0，失败为 1；宿主无法启动或 `--with-api-key` 在标准输入上没有密钥时为 2。 |
-| `mare mcp ...` | 0；当操作报告配置错误或失败时为 1。 |
+| `mare mcp ...` | `mare mcp list` 在成功或仅非必需服务器连接失败时返回 0，在配置错误、项目审批错误或 `required` 服务器失败时返回 1。其他 `mare mcp ...` 子命令在成功时返回 0，在配置、连接或操作失败时返回 1。 |
 | `mare peer send` | 接收会话接受消息后为 0（打印 `held`、`delivered` 或 `handled`）。目标缺失、消息被拒绝或 30 秒内没有回答时为 1。 |
 | `mare sandbox status` | 0。带 `--require-full` 时，除非所有沙箱隔离能力都已完全强制执行，否则为 1（目前在 Windows 上即使增强自检通过也会因未强制每次调用的网络隔离而返回 1）。 |
 | `mare sandbox setup` | 成功为 0，失败为 1。在 Windows 以外的平台为 2。 |
 | `mare trust`、`mare init`、`mare runtime`、`mare plugin ...`、`mare completion`、`mare rpc schema` | 成功为 0。任何错误都报告在标准错误上，退出码为 1。 |
 
-命令行解析器自身的参数错误（例如未知的子命令）以 2 退出。导致进程结束的崩溃会在 `<state>/crashes/` 下写入报告并以非零状态退出（见[文件](files.md)）。
+命令行解析器自身的参数错误（例如未知参数或无法识别的嵌套子命令，如 `mare session bogus`）以 2 退出。顶层的非选项词（例如 `mare bogus`）会被当作提示词文本而不是子命令名。导致进程结束的崩溃会在 `<state>/crashes/` 下写入报告并以非零状态退出（见[文件](files.md)）。

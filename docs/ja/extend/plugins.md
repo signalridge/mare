@@ -61,7 +61,7 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
 | `inject` | 文字列のリスト | このプラグインが必要とするサービス。すべてに提供元ができるまで、起動せずに待ちます。 |
 | `provide` | 文字列のリスト | 提供するサービス (`mare.Service`。[サービスとイベント](services-and-events.md) を参照)。有効な 2 つのプラグインが同じものを宣言することはできません。読み込み順で後のものが拒否され、エラーは両方のファイルを示します。 |
 | `contracts` | テーブル | 新たに定義するサービスのメソッド一覧。[サービスとイベント](services-and-events.md) を参照。 |
-| `config_schema` | テーブル | プラグインのオプションを 1 項目ずつ宣言します: `{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。`apply` が `cfg` として受け取る既定値と、すべての入口 (init.lua、`--set`、`MARE_*`、実行時の `mare.plugin` 書き込み) で行うチェックはここから決まります。無効な値は報告され、既定値が残ります。`type = "union", variants = {…}` は、いずれか 1 つの形にちょうど一致する値を受け付けます。`on_invalid = "fail"` は、既定値に戻す代わりにプラグインを起動させません (承認ポリシーのような制限的な設定向け)。実行時の書き込みは、まず `option/apply` で所有プラグインに渡され (そこでのエラー、たとえば保存の失敗で書き込みは失敗し、何も変わりません)、反映後に `option/changed` で通知されます。ユーザーは `mare.plugin(name, {...})` でオプションを設定します。 |
+| `config_schema` | テーブル | プラグインのオプションを 1 項目ずつ宣言します: `{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。`apply` が `cfg` として受け取る既定値と、すべての入口 (init.lua、`--set`、`MARE_*`、実行時の `mare.plugin` 書き込み) で行うチェックはここから決まります。既定 (`on_invalid = "warn_default"`) では無効な値は報告され、スキーマ既定値に戻ります。`type = "union", variants = {…}` は、いずれか 1 つの形にちょうど一致する値を受け付けます。`on_invalid = "error"` はエラーを報告してリロード時に以前の実行中の値を保ちます。`on_invalid = "fail"` はさらに起動時にもプラグインを起動させません (承認ポリシーのような制限的な設定向け)。実行時の書き込みは、まず `option/apply` で所有プラグインに渡され (そこでのエラー、たとえば保存の失敗で書き込みは失敗し、何も変わりません)、反映後に `option/changed` で通知されます。ユーザーは `mare.plugin(name, {...})` でオプションを設定します。 |
 | `config_api` | テーブル | `init.lua` で `mare.<name>` になる関数。後述。 |
 | `apply` | 関数 | `apply(ctx, cfg)`。起動時と再読み込みのたびに実行されます。yield できます。 |
 | `required` | 真偽値 | 起動に失敗すると、完全な `/reload` が成功するまで、すべてのモデルリクエストが拒否されます。 |
@@ -175,13 +175,13 @@ mare.setup { plugins = { preset = "minimal" } }
 mare.plugin("jobs", { enabled = true }) -- 必要なものを戻す
 ```
 
-`minimal` は、`minimal` タグも `provider` タグも持たない組み込みプラグインをすべてオフにします。`minimal` タグ付きのものは `agent`、`agent-approvals`、`approval-review-model`、`approvals`、`baseline`、`commands`、`context`、`conversations`、`fs`、`keymap-default`、`llm`、`permissions`、`session`、`statusline`、`theme-default`、`tools`、`ui`、`webserver` で、さらに `provider` タグ付きの組み込みプロバイダー (`provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`、およびデバッグビルドまたは `faux` 機能有効時の `provider-faux`) も残ります。組み込みを置き換えたプラグインや、パッケージ・ユーザー・プロジェクトのプラグインは影響を受けません。どのレイヤーでも明示した `enabled` はプリセットより優先されます。未知のプリセット名は設定エラーで、報告されたうえでプリセットなしとして扱われます (`--strict-config` では起動を拒否)。`preset` は予約語のため、この名前のプラグインは作れません。
+`minimal` は、`minimal` タグも `provider` タグも持たない組み込みプラグインをすべてオフにします。`minimal` タグ付きのものは `agent`、`agent-approvals`、`approval-review-model`、`approvals`、`commands`、`context`、`conversations`、`fs`、`keymap-default`、`llm`、`permissions`、`session`、`statusline`、`tasks`、`theme-default`、`tools`、`ui`、`webserver` で、さらに `provider` タグ付きの組み込みプロバイダー (`provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`、およびデバッグビルドまたは `faux` 機能有効時の `provider-faux`) も残ります。組み込みを置き換えたプラグインや、パッケージ・ユーザー・プロジェクトのプラグインは影響を受けません。どのレイヤーでも明示した `enabled` はプリセットより優先されます。未知のプリセット名は設定エラーで、報告されたうえでプリセットなしとして扱われます (`--strict-config` では起動を拒否)。`preset` は予約語のため、この名前のプラグインは作れません。
 
 組み込みプラグインを分野別に示します。
 
 | 分野 | プラグイン |
 |---|---|
-| コア | `agent`、`baseline`、`cells`、`compact`、`context`、`conversations`、`fs`、`jobs`、`llm`、`mcp`、`message`、`proc`、`query`、`query-disk`、`session`、`spill`、`subagent`、`terminal`、`tools`、`tools-apply-patch`、`web`、`web-fetch-http`、`webserver` |
+| コア | `agent`、`cells`、`compact`、`context`、`conversations`、`fs`、`jobs`、`llm`、`mcp`、`message`、`proc`、`query`、`query-disk`、`session`、`spill`、`subagent`、`tasks`、`terminal`、`tools`、`tools-apply-patch`、`web`、`web-fetch-http`、`webserver` |
 | プロバイダー | `provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`、`provider-faux` (デバッグビルド、または `faux` フィーチャーを有効にしたリリースビルドのみ) |
 | 安全性 | `permissions`、`approvals`、`approval-review-model`、`agent-approvals`、`repeat-guard` |
 | インターフェース | `ui`、`statusline`、`theme-default`、`keymap-default`、`commands`、`copy`、`images`、`file-ref`、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status` |

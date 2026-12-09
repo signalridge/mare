@@ -59,10 +59,10 @@ esac
 | `mare token rotate` | 0 on success, 1 on failure. |
 | `mare web url` | 0 on success (prints the `?token=` login URL), 1 when no listener is running or token lookup fails. |
 | `mare login`, `mare logout`, `mare model refresh` | 0 on success, 1 on failure, 2 when the host could not start or `--with-api-key` has no key on stdin. |
-| `mare mcp ...` | 0, or 1 when the action reports a config error or a failure. |
+| `mare mcp ...` | `mare mcp list` exits 0 on success or when only non-required servers fail to connect, and 1 on config errors, project approval errors, or `required` server failures. Other `mare mcp ...` subcommands exit 0 on success or 1 on config, connection, or action failures. |
 | `mare peer send` | 0 once the receiving session accepted the message (it prints `held`, `delivered` or `handled`). 1 for a missing target, a refused message or no answer within 30 seconds. |
 | `mare sandbox status` | 0. With `--require-full`, 1 unless all sandbox isolation capabilities are fully enforced (currently exits 1 on Windows even when the enhanced self-test passes because per-call network isolation is not enforced). |
 | `mare sandbox setup` | 0 on success, 1 on failure. 2 on platforms other than Windows. |
 | `mare trust`, `mare init`, `mare runtime`, `mare plugin ...`, `mare completion`, `mare rpc schema` | 0 on success. Any error is reported on stderr with exit code 1. |
 
-Argument errors from the command-line parser itself, such as an unknown subcommand, exit with 2. A crash that ends the process writes a report under `<state>/crashes/` and exits non-zero (see [Files](files.md)).
+Argument errors from the command-line parser itself, such as an unknown flag or an unrecognized nested subcommand (for example `mare session bogus`), exit with 2. Top-level non-flag words (such as `mare bogus`) are parsed as prompt text rather than a subcommand name. A crash that ends the process writes a report under `<state>/crashes/` and exits non-zero (see [Files](files.md)).

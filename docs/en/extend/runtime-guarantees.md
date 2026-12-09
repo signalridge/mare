@@ -57,7 +57,7 @@ Each promise has a key. To find the tests for a promise, search for its key: `rg
 | Key | Promise |
 |---|---|
 | `config-change-restarts-only-its-plugin` | Changing one plugin's options restarts that plugin only. |
-| `rejected-config-keeps-the-previous-one` | A plugin config that its schema rejects keeps the previous config running; a corrected edit applies. |
+| `rejected-config-keeps-the-previous-one` | By default (`on_invalid = "warn_default"`), a rejected option warns and falls back to its schema default; options with `on_invalid = "error"` (or `"fail"`) keep the previous running config on reload. A corrected edit applies. |
 | `cancelled-reload-waits-for-disposal` | A reload cancelled while a cleanup is running does not leave a half-disposed plugin: retrying waits for that disposal first. |
 | `full-reload-keeps-startup-and-session` | A full `/reload` restarts every plugin without replaying startup (no second `app/ready`, no second `session/start`) and keeps the session the user is in. |
 | `reload-rereads-plugin-modules` | Reloading a plugin drops the modules it `require`d, so edited module files are read again. |

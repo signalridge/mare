@@ -31,10 +31,15 @@ mare.plugin("tools", {
   edit_mode = "auto",        -- "auto" | "apply_patch" | "replace"
   read_before_edit = true,
   bash_timeout_ms = 120000,
+  stall_ms = 30000,
   max_lines = 2000,
   max_bytes = 50 * 1024,
 })
 ```
+
+### Bash 超时与自动转入后台
+
+`bash` 调用默认使用 `bash_timeout_ms`（120000 毫秒），单次调用也可传 `timeout_ms`（受 `bash_max_timeout_ms` 上限 600000 毫秒约束），同时还会通过 `stall_ms`（30000 毫秒；`0` 表示关闭静默检测）监控无输出超时。在 `jobs` 插件启用时（默认如此），命令超出超时或 `stall_ms`（或用户按 `Ctrl+B`）**不会**直接杀死进程，而是将其转入后台任务（返回 `is_error = false`，并发出 `jobs/changed` 事件），代理之后可用 `job_output` 查看输出或用 `job_kill` 终止它。如果命令运行在持久 bash shell 中，转入后台同时会重置持久 shell，使下一次 `bash` 调用在全新环境中启动（保留最后有效的工作目录）。仅当 `jobs` 插件被禁用或不可用时，`bash` 才会在超时时直接杀死命令（`is_error = true`）。
 
 ### 禁用工具或注册命令工具
 

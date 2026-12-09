@@ -31,10 +31,15 @@ mare.plugin("tools", {
   edit_mode = "auto",        -- "auto" | "apply_patch" | "replace"
   read_before_edit = true,
   bash_timeout_ms = 120000,
+  stall_ms = 30000,
   max_lines = 2000,
   max_bytes = 50 * 1024,
 })
 ```
+
+### Bash タイムアウトとバックグラウンド昇格
+
+`bash` 呼び出しは、呼び出し側で `timeout_ms` を指定しない限り既定で `bash_timeout_ms` (120000 ms、上限は `bash_max_timeout_ms` の 600000 ms) を使い、あわせて `stall_ms` (30000 ms、`0` で無出力検出を無効化) による無出力監視も行います。`jobs` プラグインが有効な場合 (既定)、タイムアウトや `stall_ms` を超過しても (あるいは `Ctrl+B` で切り離しても) コマンドは**強制終了されません**。実行中のコマンドはバックグラウンドジョブに昇格し (`is_error = false`、`jobs/changed` を発行)、エージェントは `job_output` で出力を確認したり `job_kill` で停止したりできます。コマンドが永続 bash シェルで動いていた場合、バックグラウンド昇格時に永続シェルもリセットされ、次の `bash` 呼び出しは新しい環境 (直近の有効な作業ディレクトリは維持) で開始します。タイムアウト時にコマンドを強制終了 (`is_error = true`) するのは、`jobs` が無効または利用できない場合だけです。
 
 ### ツールの無効化とコマンドツールの追加
 

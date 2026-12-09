@@ -223,6 +223,8 @@ mare.keymap.set("editor", "<C-y>", "review.viewer")
 mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 ```
 
+注意：`background`（`Ctrl+B`）只将智能体正在运行的 `bash` 工具命令转入后台任务；它不会将交互式 `!cmd` shell 模式命令转入后台（后者请按 `Esc` 中断）。
+
 <!-- BEGIN GENERATED KEYMAPS (scripts/gen_docs.py) -->
 | 上下文 | 按键 | 动作 | 条件 | 说明 |
 |---|---|---|---|---|

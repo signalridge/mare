@@ -223,6 +223,8 @@ mare.keymap.set("editor", "<C-y>", "review.viewer")
 mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 ```
 
+注: `background` (`Ctrl+B`) はエージェントが実行中の `bash` ツールコマンドをバックグラウンドジョブに移します。対話的な `!cmd` シェルモードコマンドは対象外です（`Esc` で中断してください）。
+
 <!-- BEGIN GENERATED KEYMAPS (scripts/gen_docs.py) -->
 | コンテキスト | キー | アクション | 条件 | 説明 |
 |---|---|---|---|---|

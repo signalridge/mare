@@ -125,7 +125,7 @@ mare.plugin("permissions", {
 })
 ```
 
-`decision` 是 `allow`、`prompt`（总是询问）或 `forbidden`（总是拒绝）。多条规则匹配时，最严格的生效：先是 `forbidden`，然后是 `prompt`，最后是 `allow`。可选字段有 `cwd`（如 `~/src/**` 这样的 glob）、`scope`（`network`、`write:<path>`、`all`）、`deny_args` 和 `expires`。用“Allow and remember”保存的规则存放在 `~/.local/state/mare/permissions.json` 中，多个会话可以安全地共用它；可以编辑它，或设置 `rules_file` 来移动它。
+`decision` 是 `allow`、`prompt`（总是询问）或 `forbidden`（总是拒绝），且每条规则必须至少指定一个匹配项（`argv`、`tool`、`path` 或 `op`；`tool` 不能与 `argv` 同时使用，`path`/`op` 也不能与 `argv` 同时使用）。多条规则匹配时，最严格的生效：先是 `forbidden`，然后是 `prompt`，最后是 `allow`。可选字段有 `path`（路径 glob）、`op`（`"read"`、`"write"`、`"create"` 或 `"delete"`）、`cwd`（如 `~/src/**` 这样的 glob）、`scope`（`"all"`、`"danger-full-access"`、`"network"`、`"workspace-write"`、`"network:<...>"` 或 `"write:<path>"`）、`deny_args`、`justification`、`name`、`description` 和 `expires`（`"session"` 或 `"never"`）。用“Allow and remember”保存的规则存放在 `~/.local/state/mare/permissions.json` 中，多个会话可以安全地共用它；可以编辑它，或设置 `rules_file` 来移动它。
 
 ## 项目信任
 

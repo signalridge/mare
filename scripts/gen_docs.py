@@ -215,6 +215,12 @@ def cell(text: str) -> str:
     return "`".join(parts).replace("|", "\\|")
 
 
+def code_cell(text: str) -> str:
+    """One inline-code span: escape pipes without HTML-escaping angle brackets."""
+    s = text.replace("\n", " ").strip().replace("|", "\\|")
+    return f"`` {s} ``" if "`" in s else f"`{s}`"
+
+
 def header(lang: str, key: str) -> list[str]:
     return [
         f"# {STRINGS[key + '.title'][lang]}",
@@ -515,9 +521,9 @@ def gen_options(lua: str, lang: str) -> str:
         if flag == "invocation":
             desc = f"**{STRINGS['options.invocation'][lang]}.** {desc}"
         out.append(
-            f"| `{name}` | {cell(ty)} | {('`' + cell(default) + '`') if default else ''} | {cell(desc)} |"
+            f"| `{name}` | {cell(ty)} | {code_cell(default) if default else ''} | {cell(desc)} |"
         )
-    out += render_plugin_options_md(lua, lang, cell)
+    out += render_plugin_options_md(lua, lang, cell, code_cell)
     return "\n".join(out) + "\n"
 
 
@@ -732,7 +738,7 @@ def gen_lua_api(lang: str) -> str:
         ]
         out += ["| | |", "|---|---|"]
         for sig, summary, _ in entries:
-            out.append(f"| `{cell(sig)}` | {cell(summary)} |")
+            out.append(f"| {code_cell(sig)} | {cell(summary)} |")
         out.append("")
     return "\n".join(out).rstrip() + "\n"
 
@@ -833,7 +839,7 @@ def rpc_fields(catalog: dict, schema: dict, lang: str) -> list[str]:
                 desc + f" (default `{json.dumps(prop['default'], ensure_ascii=False)}`)"
             ).strip()
         out.append(
-            f"| `{name}` | `{cell(rpc_type(prop))}` | {yes if name in required else ''} | {cell(desc)} |"
+            f"| `{name}` | {code_cell(rpc_type(prop))} | {yes if name in required else ''} | {cell(desc)} |"
         )
     out.append("")
     return out
@@ -870,7 +876,7 @@ def rpc_entry(
                 else (result.get("title") if isinstance(result, dict) else None)
             )
             if label:
-                out += [f"{STRINGS['rpc.result'][lang]}: `{cell(label)}`", ""]
+                out += [f"{STRINGS['rpc.result'][lang]}: {code_cell(label)}", ""]
             else:
                 out += [f"{STRINGS['rpc.result'][lang]}:", ""]
             out += rpc_fields(catalog, result, lang)
@@ -885,7 +891,7 @@ def rpc_entry(
                             and item_schema.get("properties")
                             and item_title not in direct_result_titles
                         ):
-                            out += [f"`{fname}[]` (`{cell(item_title)}`):", ""]
+                            out += [f"`{fname}[]` ({code_cell(item_title)}):", ""]
                             out += rpc_fields(catalog, item_schema, lang)
         else:
             label = (
@@ -893,7 +899,7 @@ def rpc_entry(
                 if isinstance(result, dict) and "$ref" in result
                 else (result.get("title") if isinstance(result, dict) else None) or rpc_type(result)
             )
-            out += [f"{STRINGS['rpc.result'][lang]}: `{cell(label)}`", ""]
+            out += [f"{STRINGS['rpc.result'][lang]}: {code_cell(label)}", ""]
     if errors := spec.get("errors"):
         out += [f"{STRINGS['rpc.method_errors'][lang]}: " + ", ".join(f"`{e}`" for e in errors), ""]
     return out
@@ -1018,7 +1024,7 @@ def gen_events(catalog: dict, lang: str, contract_events: list[dict] | None = No
 
 
 def update_keymaps_doc(rel: str, keymaps: list[dict], lang: str) -> str:
-    return _update_keymaps_doc(ROOT, rel, keymaps, STRINGS["keymaps.cols"][lang], cell)
+    return _update_keymaps_doc(ROOT, rel, keymaps, STRINGS["keymaps.cols"][lang], cell, code_cell)
 
 
 def stale_pages(pages: dict[str, str]) -> list[str]:

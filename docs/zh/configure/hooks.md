@@ -46,16 +46,22 @@ return {
 
 ### 常用生命周期与策略点
 
-| 事件 / 策略点 | 类型 | 常见用途 |
-|---|---|---|
-| `app/ready`、`app/shutdown` | 通知 | 启动完成初始化，或退出前清理资源 |
-| `session/started`、`session/loaded`、`session/changed` | 通知 | 响应会话新建、恢复与切换 |
-| `input/submit`、`input/transform` | 通知 / 瀑布流 | 记录或改写用户提交的输入文本 |
-| `request/prepare`、`request/ready`、`request/build` | 检查 / 策略 / 严格瀑布流 | 拦截或修改发往模型的请求 |
-| `context/system`、`context/transform` | 瀑布流 | 动态拼接系统提示词或调整消息列表 |
-| `tool/rewrite`、`tool/before`、`tool/approval`、`tool/after` | 改写 / 策略 / 瀑布流 | 清洗工具参数、拒绝危险调用或加工工具输出 |
-| `turn/started`、`turn/completed`、`agent/settled` | 通知 | 跟踪轮次起止（先发 `turn/completed`，其监听器全部返回后再发携带 `busy` 的 `agent/settled`） |
-| `option/changed`、`reload/completed` | 通知 | 响应运行时配置变更与热重载 |
+并非所有钩子点都使用 `mare.on`：**总线事件**（通知 / 检查 / 瀑布流）使用 `mare.on` / `ctx:on`；**策略点**（策略）必须使用 `mare.policy.voter` / `ctx.policy:voter`；`tool/rewrite`（改写）仅限插件通过 `ctx.policy:rewriter` 注册（`init.lua` 中 `mare.policy.rewriter` 为 `nil`）。对策略点或改写点调用 `mare.on` 会静默成功但永远不会触发。
+
+| 事件 / 策略点 | 类型 | 订阅方式 | 常见用途 |
+|---|---|---|---|
+| `app/ready`、`app/shutdown` | 通知 | `mare.on` / `ctx:on` | 启动完成初始化，或退出前清理资源 |
+| `session/started`、`session/loaded`、`session/changed` | 通知 | `mare.on` / `ctx:on` | 响应会话新建、恢复与切换 |
+| `input/submit` | 通知（仅交互式 UI；`mare -p` / `--json` 不触发） | `mare.on` / `ctx:on` | 监听交互式 TUI/UI 的输入提交 |
+| `input/transform` | 瀑布流 | `mare.on` / `ctx:on` | 在轮次开始前检查或改写用户输入（包括无界面 `-p`） |
+| `request/prepare`、`request/build` | 检查 / 严格瀑布流 | `mare.on` / `ctx:on` | 刷新状态或修改发往模型的请求 |
+| `request/ready` | 策略 | `mare.policy.voter` / `ctx.policy:voter` | 在发起提供方 I/O 前拦截请求 |
+| `context/system`、`context/transform` | 瀑布流 | `mare.on` / `ctx:on` | 动态拼接系统提示词或调整消息列表 |
+| `tool/rewrite` | 改写（仅插件） | `ctx.policy:rewriter` | 在策略检查和执行前清洗或改写工具参数 |
+| `tool/before`、`tool/approval` | 策略 | `mare.policy.voter` / `ctx.policy:voter` | 拒绝危险调用或介入审批门控 |
+| `tool/after` | 瀑布流 | `mare.on` / `ctx:on` | 加工工具输出 |
+| `turn/started`、`turn/completed`、`agent/settled` | 通知 | `mare.on` / `ctx:on` | 跟踪轮次起止（先发 `turn/completed`，其监听器全部返回后再发携带 `busy` 的 `agent/settled`） |
+| `option/changed`、`reload/completed` | 通知 | `mare.on` / `ctx:on` | 响应运行时配置变更与热重载 |
 
 ### 出错处理
 

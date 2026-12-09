@@ -125,7 +125,7 @@ mare.plugin("permissions", {
 })
 ```
 
-`decision` は `allow`、`prompt` (常に確認)、`forbidden` (常に拒否) のいずれかです。複数のルールが一致した場合は、最も厳しいものが優先されます。`forbidden`、`prompt`、`allow` の順です。任意のフィールドは、`cwd` (`~/src/**` のようなグロブ)、`scope` (`network`、`write:<path>`、`all`)、`deny_args`、`expires` です。"Allow and remember" で保存されたルールは `~/.local/state/mare/permissions.json` にあり、複数のセッションが安全に共有できます。このファイルを編集するか、`rules_file` を設定して場所を移動できます。
+`decision` は `allow`、`prompt` (常に確認)、`forbidden` (常に拒否) のいずれかで、各ルールには少なくとも 1 つの条件 (`argv`、`tool`、`path`、`op`) が必要です (`tool` と `argv` の併用、および `path`/`op` と `argv` の併用はできません)。複数のルールが一致した場合は、最も厳しいものが優先されます (`forbidden`、`prompt`、`allow` の順)。任意のフィールドは、`path` (パスグロブ)、`op` (`"read"`、`"write"`、`"create"`、`"delete"`)、`cwd` (`~/src/**` のようなグロブ)、`scope` (`"all"`、`"danger-full-access"`、`"network"`、`"workspace-write"`、`"network:<...>"`、`write:<path>`)、`deny_args`、`justification`、`name`、`description`、`expires` (`"session"` または `"never"`) です。"Allow and remember" で保存されたルールは `~/.local/state/mare/permissions.json` にあり、複数のセッションが安全に共有できます。このファイルを編集するか、`rules_file` を設定して場所を移動できます。
 
 ## プロジェクトの信頼
 

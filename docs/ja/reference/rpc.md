@@ -466,7 +466,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `options` | `map&lt;string, OptionDescriptor&gt;` | はい |  |
+| `options` | `map<string, OptionDescriptor>` | はい |  |
 | `warnings` | `string[]` |  |  |
 
 ### connection
@@ -900,7 +900,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `arguments` | `map&lt;string, string&gt;` |  |  |
+| `arguments` | `map<string, string>` |  |  |
 | `name` | `string` | はい |  |
 | `server` | `string` | はい |  |
 
@@ -1300,7 +1300,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `name` | `string` | はい |  |
-| `methods` | `map&lt;string, MethodSpec&gt;` | はい |  |
+| `methods` | `map<string, MethodSpec>` | はい |  |
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
@@ -2153,7 +2153,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `cols` | `integer` |  | Terminal columns (1..500, default 80). |
 | `cwd` | `string` |  |  |
 | `emulate` | `boolean` |  |  |
-| `env` | `map&lt;string, string&gt;` |  |  |
+| `env` | `map<string, string>` |  |  |
 | `name` | `string` |  | Optional unique name within this owner (1..128 bytes). |
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
@@ -2305,12 +2305,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `appearance` | `"dark" \| "light"` | はい |  |
 | `component` | `any` | はい |  |
 | `dark` | `string` | はい |  |
-| `icons` | `map&lt;string, string&gt;` | はい |  |
+| `icons` | `map<string, string>` | はい |  |
 | `light` | `string` | はい |  |
 | `preference` | `string` | はい |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | はい |  |
-| `styles` | `map&lt;string, object&gt;` | はい |  |
+| `styles` | `map<string, object>` | はい |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.get`
@@ -2325,12 +2325,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `appearance` | `"dark" \| "light"` | はい |  |
 | `component` | `any` | はい |  |
 | `dark` | `string` | はい |  |
-| `icons` | `map&lt;string, string&gt;` | はい |  |
+| `icons` | `map<string, string>` | はい |  |
 | `light` | `string` | はい |  |
 | `preference` | `string` | はい |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | はい |  |
-| `styles` | `map&lt;string, object&gt;` | はい |  |
+| `styles` | `map<string, object>` | はい |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.list`
@@ -2357,12 +2357,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `appearance` | `"dark" \| "light"` | はい |  |
 | `component` | `any` | はい |  |
 | `dark` | `string` | はい |  |
-| `icons` | `map&lt;string, string&gt;` | はい |  |
+| `icons` | `map<string, string>` | はい |  |
 | `light` | `string` | はい |  |
 | `preference` | `string` | はい |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | はい |  |
-| `styles` | `map&lt;string, object&gt;` | はい |  |
+| `styles` | `map<string, object>` | はい |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.register`
@@ -2384,7 +2384,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `layer_id` | `string` | はい |  |
-| `styles` | `map&lt;string, object&gt;` | はい |  |
+| `styles` | `map<string, object>` | はい |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |
 
@@ -2409,12 +2409,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `appearance` | `"dark" \| "light"` | はい |  |
 | `component` | `any` | はい |  |
 | `dark` | `string` | はい |  |
-| `icons` | `map&lt;string, string&gt;` | はい |  |
+| `icons` | `map<string, string>` | はい |  |
 | `light` | `string` | はい |  |
 | `preference` | `string` | はい |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | はい |  |
-| `styles` | `map&lt;string, object&gt;` | はい |  |
+| `styles` | `map<string, object>` | はい |  |
 | `syntax` | `string` |  |  |
 
 ### tools
@@ -2844,7 +2844,7 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `context_tokens` | `integer` | はい |  |
-| `rate_limits` | `map&lt;string, { credits?: string, limit_name?: string, primary?: object, reached?: string, received_at_ms: integer, secondary?: object }&gt;` | はい |  |
+| `rate_limits` | `map<string, { credits?: string, limit_name?: string, primary?: object, reached?: string, received_at_ms: integer, secondary?: object }>` | はい |  |
 | `totals` | `object` | はい |  |
 
 ### web
@@ -3497,7 +3497,7 @@ checked against its result schema.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `answers` | `map&lt;string, UiQuestionAnswer&gt;` |  | (default `{}`) |
+| `answers` | `map<string, UiQuestionAnswer>` |  | (default `{}`) |
 | `dismissed` | `boolean \| null` |  |  |
 | `reason` | `string \| null` |  |  |
 | `note` | `string \| null` |  |  |

@@ -59,10 +59,10 @@ esac
 | `mare token rotate` | 成功なら 0、失敗なら 1。 |
 | `mare web url` | 成功なら 0 (`?token=` 付きログイン URL を出力)、リスナー未起動またはトークン読み取り失敗時は 1。 |
 | `mare login`、`mare logout`、`mare model refresh` | 成功なら 0、失敗なら 1。ホストを起動できなかった、または `--with-api-key` で stdin にキーがない場合は 2。 |
-| `mare mcp ...` | 0。アクションが設定エラーや失敗を報告した場合は 1。 |
+| `mare mcp ...` | `mare mcp list` は成功時や非必須サーバーのみの接続失敗時は 0、設定エラー・プロジェクト承認エラー・`required` サーバーの失敗時は 1 を返します。その他の `mare mcp ...` サブコマンドは成功時に 0、設定・接続・操作の失敗時に 1 を返します。 |
 | `mare peer send` | 受信側のセッションがメッセージを受け入れたら 0 (`held`、`delivered`、`handled` を出力)。宛先がない、メッセージが拒否された、30 秒以内に応答がない場合は 1。 |
 | `mare sandbox status` | 0。`--require-full` を指定すると、すべてのサンドボックス分離機能が完全に強制されていない限り 1（現在は Windows で拡張セルフテストに成功しても、呼び出しごとのネットワーク分離が強制されないため 1 を返します）。 |
 | `mare sandbox setup` | 成功なら 0、失敗なら 1。Windows 以外のプラットフォームでは 2。 |
 | `mare trust`、`mare init`、`mare runtime`、`mare plugin ...`、`mare completion`、`mare rpc schema` | 成功なら 0。エラーは stderr に報告され、終了コード 1。 |
 
-不明なサブコマンドなど、コマンドラインパーサー自体の引数エラーは 2 で終了します。プロセスを終了させるクラッシュは、`<state>/crashes/` の下にレポートを書き、0 以外で終了します ([ファイル](files.md) を参照)。
+不明なフラグや認識できないネストしたサブコマンド（例: `mare session bogus`）など、コマンドラインパーサー自体の引数エラーは 2 で終了します。トップレベルのフラグ以外の語（例: `mare bogus`）はサブコマンド名ではなくプロンプト文字列として解釈されます。プロセスを終了させるクラッシュは、`<state>/crashes/` の下にレポートを書き、0 以外で終了します ([ファイル](files.md) を参照)。

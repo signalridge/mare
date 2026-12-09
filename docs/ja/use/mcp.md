@@ -119,7 +119,7 @@ mare.plugin("permissions", {
 ## サーバーを管理する
 
 ```sh
-mare mcp list                 # connect to every enabled server; print state, tools and errors (exit 1 on required server problems)
+mare mcp list                 # connect to every enabled server; print state, tools and errors (exit 1 on config, approval, or required server problems)
 mare mcp list-tools github    # a server's tools with their input schemas
 mare mcp disable github       # turn a server off in this project
 mare mcp enable github

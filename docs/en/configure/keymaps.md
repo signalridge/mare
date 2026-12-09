@@ -223,6 +223,8 @@ mare.keymap.set("editor", "<C-y>", "review.viewer")
 mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 ```
 
+Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a background job; it does not background interactive `!cmd` shell-mode commands (cancel those with `Esc`).
+
 <!-- BEGIN GENERATED KEYMAPS (scripts/gen_docs.py) -->
 | Context | Key | Action | When | Description |
 |---|---|---|---|---|

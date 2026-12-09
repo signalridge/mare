@@ -89,7 +89,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 
 ![Mare RPC, WebSocket, and ACP session lifecycle showing initialize, ring resume vs baseline catch-up, turn streaming, approvals, and shutdown](../../assets/diagrams/rpc-session-flow.svg)
 
-`initialize` must be the first request and runs at most once per connection. Any other request except `shutdown` fails with `-32600` until an `initialize` has succeeded on the connection. Use `connection.set_capabilities` to change capabilities later on the same connection.
+`initialize` must be the first request and runs at most once per connection. Any other request except `shutdown` fails with `-32600` until an `initialize` has succeeded on the connection. Use `connection.set_capabilities` to change capabilities later on the same connection. Throughout this page, **the primary connection** means the main stdio or local-owner RPC connection, as distinct from peer socket connections (`<state>/peers/<pid>.sock`).
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
@@ -104,7 +104,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 |---|---|
 | `protocol_version` | Required `major.minor`. Missing, null, non-string, malformed, or different major fails with `invalid_arguments` / `unsupported_version` (and lets you retry `initialize`). |
 | `client` | `{name, version?}`, informational. |
-| `capabilities` | The callbacks you answer: `callbacks` (`callback.call` for tools, hooks, services, providers, web and renderers), `ui`, `approvals`, `elicitation`. All default to `false`. mare never sends a callback you did not declare. |
+| `capabilities` | The callbacks you answer: `callbacks` (`callback.call` for tools, hooks, services, providers, web and renderers), `ui`, `approvals`, `elicitation`. All default to `false` on `initialize` (whereas `connection.set_capabilities` requires all four boolean fields and rejects partial objects with `-32602`). mare never sends a callback you did not declare. |
 | `callback_timeout_ms` | Deadline for ordinary callbacks (ms). Default 30000, clamped to `1..=3600000`. |
 | `approval_timeout_ms` | Deadline for human approvals. Without it an approval waits with no deadline. |
 
@@ -166,7 +166,7 @@ Each `tools.register` call registers one tool owned by the connection and return
 
 ### Hooks
 
-`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` requires `capabilities.callbacks: true` and returns `{registration_id}` (release via `registrations.release`). `prepend: true` puts the listener before earlier listeners. Do not pass a `mode` parameter to `hooks.subscribe`: the kernel infers the dispatch mode from `event` (`emit` for `agent/queue` and `status/changed`; `serial` for `request/prepare`; `waterfall` for `request/build`, `tool/result`, and `tool/rewrite`; `policy` for decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval`) and passes it in `callback.call` (`callback: "handle"`, `arguments: {event, mode, args}`).
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` requires `capabilities.callbacks: true` and returns `{registration_id}` (release via `registrations.release`). `prepend: true` puts the listener before earlier listeners. Do not pass a `mode` parameter to `hooks.subscribe`: the kernel infers the dispatch mode from `event` (`emit` for `queue/changed` and `status/changed`; `serial` for `request/prepare`; `waterfall` for `request/build`, `tool/result`, and `tool/rewrite`; `policy` for decision points such as `request/ready`, `tool/before`, `tool/approval`, and `net/approval`) and passes it in `callback.call` (`callback: "handle"`, `arguments: {event, mode, args}`). Only declared protocol/contract events exposed for remote participation can be subscribed (process-local events such as `agent/queue` are rejected with `-32602`).
 
 ### Services and output recovery
 
@@ -174,13 +174,18 @@ With `capabilities.callbacks: true`, a host may register a service through `serv
 
 Recoverable tool output is stored per session through `spill.save {session_id, content|data_base64}` (returns `{spill_id, size}`; base64 bytes are capped at 8 MiB decoded), `spill.read {session_id, spill_id, encoding?, offset?, limit?}` (`encoding: "text"|"base64"`, returns `{content|data_base64, next_offset?, size?}`), and `spill.delete {session_id, spill_id}`. Spill IDs are bound to their owning session and never accept or expose host filesystem paths.
 
+### Terminal sessions (`terminal.*`)
+
+- `terminal.create`: `buffer_bytes` must be at least `1024` (maximum `4194304`). Optional `name` uniqueness is enforced only across **live** terminals owned by the caller — once a terminal is closed (`terminal.close`), its name can be reused immediately.
+- `terminal.read`: `offset` and `count` only page VT screen/scrollback lines when `emulate = true` and `output_offset` is omitted; otherwise `offset` and `count` are ignored (`output_offset` slices raw stream bytes instead).
+
 ## Callbacks from mare
 
 mare sends these as requests. Answer each with a result or an error.
 
 | Callback | Params | Result |
 |---|---|---|
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | Declared return value for the registration: for tools `{content, is_error?, terminate?}` (when every result of a batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues); for hooks `null`, `{"next":true}`, or `{"value":...}`; for registered services/providers/web/renderers their declared JSON result |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | Declared return value for the registration: for tools `{content, is_error?, terminate?}` (when every result of a batch sets `terminate: true`, the run stops unless `agent/turn-stopping` continues); for hooks, `null` (ignored) on `emit`, `{"value"?: ...}` (omitted/`null` `value` returns `nil` or abstains) on `serial`/`parallel`/`policy`, or `{"next":true}` / `{"next":true,"value":...}` / `{"value":...}` on `waterfall` / `tool/rewrite`; for registered services/providers/web/renderers their declared JSON result |
 | `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{session_id, turn_id?, server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = cancelled) |
@@ -207,7 +212,7 @@ No answer, an invalid answer, a timeout or a disconnect counts as `deny`. A deci
 
 ### Hook answers
 
-For `waterfall`, reply `{"next":true}` to continue unchanged, `{"next":true,"value":...}` to rewrite and pass to the next listener, or `{"value":...}` to short-circuit; `{}` is `invalid_result`. For `tool/rewrite`, `value` is the call object with its `arguments` field, for example `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`. For `policy`, put the decision in `value`, for example `{"value":{"decision":"allow"}}` (also `ask` or `deny`, with optional vote fields). An absent value abstains; an unknown decision or field, other invalid answers, timeouts, disconnects, or withdrawal of `capabilities.callbacks` deny. The first deny stops dispatch.
+For `emit` hooks, any reply (including `null`) is ignored. For `serial` and `parallel` hooks, reply with `{"value": ...}` (or `{}` / `{"value": null}` to return `nil`); bare `null` fails with `invalid_result`. For `waterfall`, reply `{"next":true}` to continue unchanged, `{"next":true,"value":...}` to rewrite and pass to the next listener, or `{"value":...}` to short-circuit; `{}` or `null` is `invalid_result`. For `tool/rewrite`, `value` is the call object with its `arguments` field, for example `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`. For `policy`, put the decision in `value`, for example `{"value":{"decision":"allow"}}` (also `ask` or `deny`, with optional vote fields); `{}` or `{"value": null}` abstains, whereas bare `null` fails with `invalid_result`. An absent value abstains; an unknown decision or field, other invalid answers, timeouts, disconnects, or withdrawal of `capabilities.callbacks` deny. The first deny stops dispatch.
 
 ### Cancellation and timeouts
 
@@ -256,7 +261,7 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 |---|---|---|
 | `parse_error` | `-32700` | Parse error. |
 | `invalid_request` | `-32600` | Invalid request: also a call before `initialize`, a duplicate in-flight id, or a line over the size limit. |
-| `method_not_found` | `-32601` | Unknown method, or a method not allowed on a peer socket. |
+| `method_not_found` | `-32601` | Unknown method (or a disabled/unregistered service method). |
 | `invalid_arguments` | `-32602` | Invalid params. |
 | `internal` | `-32603` | Internal error; the message is bounded and carries no raw error value. |
 | `cancelled` | `-32800` | Cancelled (`$/cancel_request`, owner release, shutdown). |
@@ -265,7 +270,7 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 | `unsupported_version` | `-32000` | Unsupported protocol version. |
 | `request_id_conflict` | `-32000` | A `agent.prompt` `request_id` was reused with different content. |
 | `unsupported` | `-32000` | Unsupported capability or media input; `data.data.capability` names it. |
-| `timed_out`, `disconnected`, `denied` | `-32000` | Service call timeout, callback disconnect, refusal for this connection. A remote implementation's error without a structured code is `internal`. |
+| `timed_out`, `disconnected`, `denied` | `-32000` | Service call timeout, callback disconnect, refusal for this connection (such as a known method or subscription not allowed on a peer socket). A remote implementation's error without a structured code is `internal`. |
 
 ## Limits
 
@@ -283,7 +288,7 @@ Outbound peer clients are constructed in Lua through `mare.peers` (owned by the 
 An interactive session also listens on `<state>/peers/<pid>.sock`, and `--rpc` or headless runs do too when started with `--peer`. Other programs of the same user can talk to it. The socket speaks a least-privilege subset of this protocol:
 
 - The socket is mode 0600 in a 0700 directory (if the directory is a symlink or owned by another user, the session does not listen). On accept, mare verifies the connecting user id (Linux `SO_PEERCRED`, macOS `getpeereid`) and disconnects other users. On Windows the transport is a named pipe whose DACL admits only the current user's SID and SYSTEM (rejecting remote clients), with a random 128-bit pipe name written to the endpoint file at the socket path and verified by clients before use.
-- A peer may call `initialize`, `peer.info`, `status.get`, `peer.message`, `events.subscribe` (explicitly `status/changed` only), and `shutdown` (which ends only that connection). Everything else fails with `-32601` (or `denied` for broader `events.subscribe` filters).
+- A peer may call `initialize`, `peer.info`, `status.get`, `peer.message`, `events.subscribe` (explicitly `status/changed` only), and `shutdown` (which ends only that connection). Known methods not allowed on this connection (and broader `events.subscribe` filters) fail with `-32000` (`data.code = "denied"`); unknown methods fail with `-32601` (`method_not_found`).
 - To allow more, list exact method names (such as `"events.subscribe"` for the full event stream) in the `peer` option; wildcards and prefixes are not accepted:
 
 ```lua
@@ -296,7 +301,7 @@ mare.setup {
 
 | Method | Params | Result |
 |---|---|---|
-| `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
+| `peer.info` | `{}` | `{name, pid, cwd, version, allowed, delivery_modes}` (`delivery_modes` lists `["trigger_turn", "queue_only"]`) |
 | `status.get` | `{}` | The unified status, the same shape as `status/changed`. |
 | `peer.message` | `{from: {name?, pid?, cwd?, session_id?}, text, queue_only?, policy?}` | `{message_id, status}` |
 

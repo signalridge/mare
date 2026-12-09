@@ -89,7 +89,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ![mare RPC・WebSocket・ACP セッションフロー：initialize ハンドシェイク、リング再開とベースライン追いつき、ターンストリーミング、承認コールバック、終了](../../assets/diagrams/rpc-session-flow.svg)
 
-`initialize` は最初のリクエストであり、接続につき 1 回だけ実行できます。接続で `initialize` が成功するまで、`shutdown` を除く他のリクエストは `-32600` で失敗します。後続の能力変更には `connection.set_capabilities` を使ってください。
+`initialize` は最初のリクエストであり、接続につき 1 回だけ実行できます。接続で `initialize` が成功するまで、`shutdown` を除く他のリクエストは `-32600` で失敗します。後続の能力変更には `connection.set_capabilities` を使ってください。このページにおける**プライマリ接続**とは、ピアソケット接続 (`<state>/peers/<pid>.sock`) とは区別される、メインの stdio またはローカル所有者 RPC 接続を指します。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
@@ -104,7 +104,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 |---|---|
 | `protocol_version` | 必須の `major.minor`。欠落、null、文字列以外、不正な値、異なるメジャーバージョンは `invalid_arguments` / `unsupported_version` で失敗します（修正して再試行できます）。 |
 | `client` | `{name, version?}`。情報提供用。 |
-| `capabilities` | 応答できるコールバック: `callbacks`（ツール、フック、サービス、プロバイダー、Web、レンダラー向けの統一 `callback.call`）、`ui`、`approvals`、`elicitation`。すべて既定は `false` です。mare は、宣言していないコールバックを送りません。 |
+| `capabilities` | 応答できるコールバック: `callbacks`（ツール、フック、サービス、プロバイダー、Web、レンダラー向けの統一 `callback.call`）、`ui`、`approvals`、`elicitation`。`initialize` では省略時はすべて `false` になりますが、`connection.set_capabilities` では 4 つの真偽値フィールドすべてが必須で、部分的なオブジェクトは `-32602` で拒否されます。mare は、宣言していないコールバックを送りません。 |
 | `callback_timeout_ms` | 通常のコールバックの期限（ミリ秒）。既定は 30000、`1..=3600000` にクランプ。 |
 | `approval_timeout_ms` | 人による承認の期限。指定しない場合、承認は期限なしで待ちます。 |
 
@@ -166,7 +166,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ### フック
 
-`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true` は先に登録されたリスナーより前に置きます。`hooks.subscribe` に `mode` パラメーターは渡しません。カーネルが `event` からディスパッチモード（`agent/queue` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`・`tool/result`・`tool/rewrite` は `waterfall`、`request/ready`・`tool/before`・`tool/approval`・`net/approval` などの判断点は `policy`）を判定し、`callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送します。
+`hooks.subscribe {event, prepend?, timeout_ms?, scope?, session_id?, callbacks: ["handle"]}` の購読には `capabilities.callbacks: true` が必要で、`{registration_id}` を返します（`registrations.release` で解除します）。`prepend: true` は先に登録されたリスナーより前に置きます。`hooks.subscribe` に `mode` パラメーターは渡しません。カーネルが `event` からディスパッチモード（`queue/changed` と `status/changed` は `emit`、`request/prepare` は `serial`、`request/build`・`tool/result`・`tool/rewrite` は `waterfall`、`request/ready`・`tool/before`・`tool/approval`・`net/approval` などの判断点は `policy`）を判定し、`callback.call`（`callback: "handle"`、`arguments: {event, mode, args}`）で配送します。リモート参加を許可する宣言済みプロトコル/コントラクトイベントのみ購読できます（`agent/queue` などのプロセスローカルイベントは `-32602` で拒否されます）。
 
 ### サービスと出力の復元
 
@@ -174,13 +174,18 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 復元可能なツール出力はセッションごとに管理され、`spill.save {session_id, content|data_base64}`（`{spill_id, size}` を返却。base64 はデコード後最大 8 MiB）、`spill.read {session_id, spill_id, encoding?, offset?, limit?}`（`encoding: "text"|"base64"`、`{content|data_base64, next_offset?, size?}` を返却）、`spill.delete {session_id, spill_id}` で操作します。`spill_id` は所有セッションに紐づき、ホストのファイルシステムパスを受け取ったり露出したりすることはありません。
 
+### ターミナルセッション (`terminal.*`)
+
+- `terminal.create`: `buffer_bytes` は最小 `1024`（最大 `4194304`）です。任意の `name` の一意性は同じ所有者の**稼働中**のターミナル間でのみ強制されるため、閉じた (`terminal.close`) ターミナルの名前はすぐに再利用できます。
+- `terminal.read`: `offset` と `count` は、`emulate = true` かつ `output_offset` が省略された場合にのみ VT 行ページングに使われ、それ以外では無視されます（`output_offset` 指定時は生ストリームのバイト単位スライスになります）。
+
 ## mare からのコールバック
 
 mare はこれらをリクエストとして送ります。それぞれに、結果またはエラーで応答してください。
 
 | コールバック | パラメーター | 結果 |
 |---|---|---|
-| `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, is_error?, terminate?}`。バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止。フックは `null`・`{"next":true}`・`{"value":...}`、サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
+| `callback.call` | `{registration_id, callback, session_id?, turn_id?, tool_call_id?, caller_id?, arguments}` | 登録時に宣言された戻り値（ツールは `{content, is_error?, terminate?}`。バッチのすべてが `terminate: true` なら `agent/turn-stopping` が続行しない限り停止。フックはモードに応じ、`emit` は `null`（無視）、`serial`・`parallel`・`policy` は `{"value"?: ...}`（省略・`null` は `nil` または棄権）、`waterfall`・`tool/rewrite` は `{"next":true}`・`{"next":true,"value":...}`・`{"value":...}`。サービス/プロバイダー/Web/レンダラーは宣言済み JSON 結果） |
 | `approval.request` | `{session_id, turn_id?, kind: "tool"\|"network", approval_id?, tool_call_id?, tool?, arguments, command?, diff?, host?, cwd, reason?, side_effect?, unconfined, proposed_amendment?, requested_permissions?, scope?}` | `{decision, permissions?, scope?, amendment?, reason?}` |
 | `mcp.elicitation` | `{session_id, turn_id?, server, request_id?, mode?, message, requested_schema?, url?, elicitation_id?, _meta?}` | `{action, content?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |
@@ -207,7 +212,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 ### フックの応答
 
-`waterfall` では、続行に `{"next":true}`、値を書き換えて次のリスナーに渡す場合は `{"next":true,"value":...}`、短絡に `{"value":...}` を返します。`{}` は `invalid_result` です。`tool/rewrite` の `value` は `arguments` を含む呼び出しオブジェクトです。例: `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。`policy` 判断は `{"value":{"decision":"allow"}}` のように返します（`ask`、`deny` や任意の投票フィールドも可）。`value` がない場合は棄権、未知の判断やフィールド、不正な応答、タイムアウト、切断、`capabilities.callbacks` の撤回は deny です。最初の deny でディスパッチが停止します。
+`emit` フックでは、応答値（`null` を含む）は無視されます。`serial` と `parallel` フックでは `{"value": ...}`（または `nil` を返す `{}` / `{"value": null}`）で応答してください。生の `null` は `invalid_result` で失敗します。`waterfall` では、続行に `{"next":true}`、値を書き換えて次のリスナーに渡す場合は `{"next":true,"value":...}`、短絡に `{"value":...}` を返します。`{}` や `null` は `invalid_result` です。`tool/rewrite` の `value` は `arguments` を含む呼び出しオブジェクトです。例: `{"value":{"id":"call-1","name":"tool","arguments":{"key":"new"}}}`。`policy` 判断は `{"value":{"decision":"allow"}}` のように返します（`ask`、`deny` や任意の投票フィールドも可）。`{}` や `{"value": null}` は棄権になり、生の `null` は `invalid_result` で失敗します。`value` がない場合は棄権、未知の判断やフィールド、不正な応答、タイムアウト、切断、`capabilities.callbacks` の撤回は deny です。最初の deny でディスパッチが停止します。
 
 ### 取り消しとタイムアウト
 
@@ -256,7 +261,7 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 |---|---|---|
 | `parse_error` | `-32700` | パースエラー。 |
 | `invalid_request` | `-32600` | 不正なリクエスト。`initialize` 前の呼び出し、実行中 id の重複、サイズ上限を超える行も含みます。 |
-| `method_not_found` | `-32601` | 不明なメソッド、または peer ソケットで許可されていないメソッド。 |
+| `method_not_found` | `-32601` | 不明なメソッド（または無効・未登録のサービスメソッド）。 |
 | `invalid_arguments` | `-32602` | 不正なパラメーター。 |
 | `internal` | `-32603` | 内部エラー。メッセージには上限があり、元のエラー値は含みません。 |
 | `cancelled` | `-32800` | 取消 (`$/cancel_request`、所有者の解放、終了)。 |
@@ -265,7 +270,7 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 | `unsupported_version` | `-32000` | 非対応のプロトコルバージョン。 |
 | `request_id_conflict` | `-32000` | `agent.prompt` の `request_id` が異なる内容で再利用された。 |
 | `unsupported` | `-32000` | 非対応の機能またはメディア入力。`data.data.capability` が対象を示します。 |
-| `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、この接続には許可されない。構造化コードのないリモート実装のエラーは `internal` です。 |
+| `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、この接続には許可されない（ピアソケットで許可されていない既知メソッドやイベント購読など）。構造化コードのないリモート実装のエラーは `internal` です。 |
 
 ## 制限
 
@@ -283,7 +288,7 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 対話型セッションは `<state>/peers/<pid>.sock` でもリッスンします。`--rpc` またはヘッドレスの実行も、`--peer` を付けて起動するとリッスンします。同じユーザーの他のプログラムが、これを通じて通信できます。ソケットは、このプロトコルの最小権限のサブセットを扱います。
 
 - ソケットは、モード 0700 のディレクトリ内のモード 0600 のファイルです（ディレクトリがシンボリックリンクまたは他ユーザー所有の場合はリッスンしません）。接続時に mare は相手のユーザー ID を検証し（Linux `SO_PEERCRED`、macOS `getpeereid`）、別ユーザーを切断します。Windows では DACL が現在ユーザーの SID と SYSTEM のみを許可する（リモートクライアント拒否）名前付きパイプを使い、ランダムな 128 ビット名をソケットパスのエンドポイントファイルに書いてクライアント側で検証します。
-- ピアが呼び出せるのは、`initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（`status/changed` 明示指定のみ）、`shutdown` (その接続だけを終了) です。それ以外は `-32601`（またはより広い `events.subscribe` フィルタでは `denied`）で失敗します。
+- ピアが呼び出せるのは、`initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（`status/changed` 明示指定のみ）、`shutdown` (その接続だけを終了) です。この接続で許可されていない既知メソッド（およびより広い `events.subscribe` フィルタ）は `-32000`（`data.code = "denied"`）で失敗し、未知メソッドは `-32601`（`method_not_found`）で失敗します。
 - 許可を広げるには、`peer` オプションに正確なメソッド名（イベントストリーム全体なら `"events.subscribe"`）を列挙します。ワイルドカードやプレフィックス指定は受け付けません。
 
 ```lua
@@ -296,7 +301,7 @@ mare.setup {
 
 | メソッド | パラメーター | 結果 |
 |---|---|---|
-| `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
+| `peer.info` | `{}` | `{name, pid, cwd, version, allowed, delivery_modes}` (`delivery_modes` は `["trigger_turn", "queue_only"]`) |
 | `status.get` | `{}` | 統合された状態。`status/changed` と同じ形。 |
 | `peer.message` | `{from: {name?, pid?, cwd?, session_id?}, text, queue_only?, policy?}` | `{message_id, status}` |
 

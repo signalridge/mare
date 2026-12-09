@@ -18,7 +18,7 @@ See [Files](../reference/files.md) for the full file layout.
 - At semantic boundaries (for example when a message is complete) the file is flushed to disk with `fsync`. A batch that fails to write or sync is rolled back to its previous length.
 - A line that ends in a newline but does not parse is treated as corruption. mare never opens such a file for writing or rewrites it; you can view it read-only or fork from a stable snapshot.
 - One process writes a session at a time, enforced with a lock file next to the session. If another process has it open, mare offers a read-only view or a fork instead.
-- mare records a `running` marker when it opens a session and a `closed` marker on a clean exit. A session whose last marker is `running` was interrupted. It shows as crashed in the `/resume` picker, and `/continue` resumes an interrupted turn.
+- mare records a `running` marker when it opens a session and a `closed` marker on a clean exit. A session whose last marker is `running` was interrupted. It shows as crashed in the `/resume` picker; resuming within 10 minutes automatically retries the interrupted request once in the TUI, and older, repeated, or non-TUI interruptions can be resumed manually with `/continue`.
 
 ## Resume and continue
 
@@ -35,8 +35,8 @@ mare -r ./some/session.jsonl # by file path
 | Option | Meaning |
 | --- | --- |
 | `-c`, `--continue` | Continue the most recent session in this directory. |
-| `-r`, `--resume [VALUE]` | Resume by id, name, `-N` or path. Without a value, open the picker. |
-| `--all` | With `-c` or `-r`, look at sessions of every directory. |
+| `-r`, `--resume [VALUE]` | Resume by id, name, `-N` or path. Without a value, open the picker. In headless runs, `-r <id\|name\|prefix>` searches all directories by default. |
+| `--all` | With `-c`, `-r -N`, or the interactive `-r` picker, look at sessions of every directory instead of only the current directory. |
 | `--fork-session` | With `-c` or `-r`, continue in a copy and leave the original untouched. |
 | `--session-id ID` | Use this id for a new session: 8 to 64 letters, digits, `-` or `_`. Fails if the id exists. |
 | `--name NAME` | Name the new or resumed session. |
@@ -103,7 +103,7 @@ For the four compaction stages (`prune`, `offload`, `remote`, `local`), threshol
 ### Export and copy
 
 - `/export [path]` writes the conversation as redacted Markdown with private file permissions (`0600` on Unix). Without a path the file is `mare-session-<date>-<time>.md` in the working directory. `/export-md` is an alias.
-- `/copy` copies the last response to the clipboard as Markdown source. If it has code blocks, a picker offers each block or the full response; `w` in the picker writes the choice to a file and `a` remembers "always copy the full response". `/copy 2` copies the second-to-last response. The clipboard path uses OSC 52 over SSH.
+- `/copy` copies the last response to the clipboard as Markdown source. If it has code blocks, a picker offers each block or the full response; `Ctrl+W` in the picker writes the choice to a file and `Ctrl+A` remembers "always copy the full response". `/copy 2` copies the second-to-last response. The clipboard path uses OSC 52 over SSH.
 
 ### Deleting sessions
 

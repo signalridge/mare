@@ -125,7 +125,7 @@ mare.plugin("permissions", {
 })
 ```
 
-`decision` is `allow`, `prompt` (always ask) or `forbidden` (always deny). When several rules match, the strictest wins: `forbidden`, then `prompt`, then `allow`. Optional fields are `cwd` (a glob such as `~/src/**`), `scope` (`network`, `write:<path>`, `all`), `deny_args` and `expires`. Rules saved with "Allow and remember" live in `~/.local/state/mare/permissions.json`, which several sessions share safely; edit it or set `rules_file` to move it.
+`decision` is `allow`, `prompt` (always ask) or `forbidden` (always deny), and each rule must match at least one selector (`argv`, `tool`, `path`, or `op`; `tool` cannot be combined with `argv`, and `path`/`op` cannot be combined with `argv`). When several rules match, the strictest wins: `forbidden`, then `prompt`, then `allow`. Optional fields are `path` (path glob), `op` (`"read"`, `"write"`, `"create"`, or `"delete"`), `cwd` (a glob such as `~/src/**`), `scope` (`"all"`, `"danger-full-access"`, `"network"`, `"workspace-write"`, `"network:<...>"`, or `"write:<path>"`), `deny_args`, `justification`, `name`, `description`, and `expires` (`"session"` or `"never"`). Rules saved with "Allow and remember" live in `~/.local/state/mare/permissions.json`, which several sessions share safely; edit it or set `rules_file` to move it.
 
 ## Project trust
 

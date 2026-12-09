@@ -171,24 +171,25 @@ function mare.subagent.uncarried(value) end
 ---@param token integer
 ---@return table|nil rule
 function mare.subagent.take_rule(token) end
---- In a sub-agent sharing its parent's permission configuration (the tools service calls it):
---- lift the inherited ceiling for this allowed call when the parent's rules allow it too.
+--- Subagent-only (`nil` in the main host VM). In a sub-agent sharing its parent's permission configuration
+--- (the tools service calls it): lift the inherited ceiling for this allowed call when the parent's rules allow it too.
 ---@async
 ---@param call table the frozen call (id, approval_key, name, arguments, cwd)
 ---@param info table
 ---@return boolean lifted
 function mare.subagent.rule_lift(call, info) end
---- In a sub-agent (used by `permissions.sensitive`): returns whether the root session
---- currently suppresses credential path reminders (`full-access` preset or disabled `permissions`).
+--- Subagent-only (`nil` in the main host VM). In a sub-agent (used by `permissions.sensitive`):
+--- returns whether the root session currently suppresses credential path reminders (`full-access` preset or disabled `permissions`).
 ---@async
 ---@return boolean suppressed
 function mare.subagent.sensitive_suppressed() end
---- Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted.
+--- Subagent-only (`nil` in the main host VM). Apply host-owned scoped grants to a frozen call's ceiling.
+--- No caller-supplied grant is trusted.
 ---@param call table
 ---@return boolean lifted
 function mare.subagent.permission_lift(call) end
---- Commit the intersection of a pending host approval and the effective permissions.
---- No matching pending approval means no grant; turn/session lifetime remains host-owned.
+--- Subagent-only (`nil` in the main host VM). Commit the intersection of a pending host approval and
+--- the effective permissions. No matching pending approval means no grant; turn/session lifetime remains host-owned.
 ---@param call table
 ---@param permissions mare.PermissionProfile
 ---@param scope? "turn"|"session"

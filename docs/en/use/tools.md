@@ -31,10 +31,15 @@ mare.plugin("tools", {
   edit_mode = "auto",        -- "auto" | "apply_patch" | "replace"
   read_before_edit = true,
   bash_timeout_ms = 120000,
+  stall_ms = 30000,
   max_lines = 2000,
   max_bytes = 50 * 1024,
 })
 ```
+
+### Bash timeouts and background promotion
+
+`bash` calls default to `bash_timeout_ms` (120000 ms) unless the call sets `timeout_ms` (capped by `bash_max_timeout_ms`, 600000 ms), and also watch for silence via `stall_ms` (30000 ms; `0` disables silence detection). When the `jobs` plugin is active (the default), exceeding the timeout or `stall_ms` (or pressing `Ctrl+B`) does **not** kill the command: it promotes the running command to a background job (`is_error = false`, emitting `jobs/changed`) so the agent can inspect it with `job_output` or stop it with `job_kill`. When the command ran in the persistent bash shell, that promotion also resets the persistent shell so the next `bash` call starts with a fresh environment (keeping the last valid working directory). Only when `jobs` is disabled or unavailable does `bash` kill the command on timeout (`is_error = true`).
 
 ### Disabling or adding command tools
 

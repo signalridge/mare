@@ -1,6 +1,6 @@
 # ローカル WebSocket / HTTP リスナー
 
-mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.2 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。mare 単体にフロントエンドアプリは同梱されておらず、UI はプラグインや外部クライアントがこれらのエンドポイント越しに提供します。
+mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.2 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。`mare` バイナリ自体はフロントエンドアプリを内蔵していませんが、`--web` または `--web-listen` を起動した際に `/` や `/ui` をマウントする Web UI プラグインが見つからない場合、`--no-web-ui`、`webserver.auto_install = false`、または（未クローン時の）`MARE_OFFLINE=1` が指定されていなければ自動的に `signalridge/mare-web` (`webserver.ui_package`) をインストールします。Web UI プラグインがマウントされていない場合、`/` は組み込みの `/ui/` リカバリーページへリダイレクトします。
 
 ## リスナーの起動
 
@@ -8,15 +8,21 @@ mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webs
 
 ```sh
 mare --web                          # 127.0.0.1:0 にバインド (OS 割り当ての空きポート)
+mare --web --no-web-ui              # signalridge/mare-web の自動インストールをスキップ
+MARE_OFFLINE=1 mare --web           # オフライン時はクローンをスキップし /ui/ リカバリーページを提供
 mare --web-listen 127.0.0.1:7432    # 指定した HOST:PORT にバインド
+mare --web-listen "[::1]:7432"      # IPv6 リテラルは [...] で囲む
 mare --rpc                          # webserver.enabled = true ならリスナーも起動
 ```
+
+`--web-listen` で IPv6 リテラルを指定する場合は `[HOST]:PORT` のように角括弧で囲む必要があります (囲まない場合は終了コード `2` で失敗します)。
 
 ```lua
 -- ~/.config/mare/init.lua (`mare --rpc` 実行時に有効)
 mare.setup {
   webserver = {
     enabled = true,
+    auto_install = true,            -- false にすると mare-web の自動取得を無効化
     host = "127.0.0.1",
     port = 7432,
   },
@@ -36,11 +42,12 @@ mare web url
 | パス | 認証 | 役割 |
 |---|---|---|
 | `/readyz`, `/healthz` | 不要 | ヘルスチェック (`GET` は `{"status":"ready"}` を返し、`HEAD` はステータス `200`・空ボディを返す) |
-| `/rpc`, `/` (WebSocket upgrade) | 必要 | JSON-RPC 2.0 エンベロープによる双方向 mare RPC プロトコル 3.2 ストリーム (1 テキストフレーム 1 JSON オブジェクト、バイナリフレームは `1003` で切断)。接続終了や切断時は待機中のコールバックをキャンセルし、その接続が所有する購読と登録を解放する |
-| プラグインルート (`webserver.register_route`) | 必要 | Lua プラグインまたは RPC から登録された動的 HTTP ハンドラー (`GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`ANY`、上限 256 件) |
-| 静的アセット (`web = { dir }`) | 必要 | プラグイン定義または `webserver.register_assets` でマウントされた静的ファイル (上限 64 マウント、1 ファイル最大 32 MiB) |
+| `/rpc`, `/` (WebSocket upgrade) | 必要 | JSON-RPC 2.0 エンベロープによる双方向 mare RPC プロトコル 3.2 ストリーム (1 テキストフレーム 1 JSON オブジェクト、メッセージ上限 `64 MiB`、バイナリフレームは `1003` で切断)。接続終了や切断時は待機中のコールバックをキャンセルし、その接続が所有する購読と登録を解放する |
+| プラグインルート (`webserver.register_route`) | 必要 | Lua プラグインまたは RPC から登録された動的 HTTP ハンドラー (`GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`ANY`、上限 256 件、既定のリクエストボディ上限 `16 MiB`) |
+| 静的アセット (`web = { dir }`) | 必要 | プラグイン定義または `webserver.register_assets` でマウントされた静的ファイル (上限 64 マウント、1 ファイル最大 `32 MiB`) |
+| `/ui/` リカバリーページ | 必要 | `/` や `/ui/` に Web UI プラグインがマウントされていない場合に提供されるセットアップ案内ページ (`/` は `/ui/` へリダイレクト) |
 
-プラグインルートで `/readyz`、`/healthz`、`/rpc` を上書きすることはできません。
+プラグインルートで `/readyz`、`/healthz`、`/rpc` を上書きすることはできません。画像リソースおよびプロンプト添付画像は 1 枚あたり最大 `8 MiB` (画像キャッシュ上限 `32 MiB`) です。
 
 ## 認証とトークンローテーション
 
