@@ -445,14 +445,21 @@ mod tests {
         assert_eq!(git_branch(dir.path()).as_deref(), Some("trunk"));
     }
 
+    fn test_git() -> std::process::Command {
+        let mut cmd = std::process::Command::new("git");
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        cmd
+    }
+
     #[test]
     fn reftable_resolves_symbolic_branch_detached_head_and_linked_worktree() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("rt");
-        let init = std::process::Command::new("git")
-            .args(["init", "-q", "--ref-format=reftable", "-b", "feat/reftable"])
-            .arg(&repo)
-            .output();
+        let init = test_git().args(["init", "-q", "--ref-format=reftable", "-b", "feat/reftable"]).arg(&repo).output();
         let Ok(init) = init else { return };
         if !init.status.success() {
             // Older git without --ref-format=reftable
@@ -466,37 +473,24 @@ mod tests {
             vec!["config", "user.email", "test@example.com"],
             vec!["commit", "--allow-empty", "-q", "-m", "init"],
         ] {
-            let out = std::process::Command::new("git").current_dir(&repo).args(args).output().unwrap();
+            let out = test_git().current_dir(&repo).args(args).output().unwrap();
             assert!(out.status.success(), "{out:?}");
         }
         let oid = String::from_utf8(
-            std::process::Command::new("git")
-                .current_dir(&repo)
-                .args(["rev-parse", "--verify", "HEAD"])
-                .output()
-                .unwrap()
-                .stdout,
+            test_git().current_dir(&repo).args(["rev-parse", "--verify", "HEAD"]).output().unwrap().stdout,
         )
         .unwrap();
         let short_oid = oid.trim()[..7].to_string();
 
         // Linked worktree on its own reftable branch
         let wt = dir.path().join("wt");
-        let wt_out = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args(["worktree", "add", "-q", "-b", "wt/branch"])
-            .arg(&wt)
-            .output()
-            .unwrap();
+        let wt_out =
+            test_git().current_dir(&repo).args(["worktree", "add", "-q", "-b", "wt/branch"]).arg(&wt).output().unwrap();
         assert!(wt_out.status.success(), "{wt_out:?}");
         assert_eq!(git_branch(&wt).as_deref(), Some("wt/branch"));
 
         // Detached HEAD returns 7-char OID prefix
-        let det = std::process::Command::new("git")
-            .current_dir(&wt)
-            .args(["checkout", "-q", "--detach", "HEAD"])
-            .output()
-            .unwrap();
+        let det = test_git().current_dir(&wt).args(["checkout", "-q", "--detach", "HEAD"]).output().unwrap();
         assert!(det.status.success(), "{det:?}");
         assert_eq!(git_branch(&wt).as_deref(), Some(short_oid.as_str()));
     }
@@ -547,11 +541,7 @@ mod tests {
 
         // Exercise `run_git_head_query` against a real repository.
         let dir = tempfile::tempdir().unwrap();
-        let init = std::process::Command::new("git")
-            .args(["init", "-q", "-b", "feat/query"])
-            .arg(dir.path())
-            .output()
-            .unwrap();
+        let init = test_git().args(["init", "-q", "-b", "feat/query"]).arg(dir.path()).output().unwrap();
         assert!(init.status.success(), "{init:?}");
         let gitdir = dir.path().join(".git");
         assert_eq!(

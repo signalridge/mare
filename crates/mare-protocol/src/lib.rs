@@ -815,7 +815,7 @@ pub struct EventParams {
     /// opaque in-memory epoch identifier that rotates on every session create, load, or switch
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_epoch: Option<String>,
-    /// per-session, per-epoch sequence number (1-based, contiguous)
+    /// per-session, per-epoch sequence number in the unfiltered session EventLog (1-based; filtered streams omit unselected events, and only `lagged` indicates missed events)
     #[serde(default)]
     pub seq: u64,
     /// run (prompt) the event belongs to — matches `agent.prompt` `turn_id`

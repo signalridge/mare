@@ -229,7 +229,7 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 
 | 通知 | パラメーター | 備考 |
 |---|---|---|
-| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` は `agent.prompt` の結果と一致します。`seq` は `(session_id, session_epoch)` ごとに連続増加します。 |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` は `agent.prompt` の結果と一致します。`seq` はフィルタ適用前の `(session_id, session_epoch)` `EventLog` シーケンス番号（1 始まりで単調増加）です。`include`/`exclude` や公開範囲フィルタで選択外のイベントは省略されるため配信される `seq` には欠番が生じますが、正常であり、欠落を示すのは `lagged` のみです。 |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | `mode = "baseline"` の `events.subscribe` 応答直後、またはカーソル追い出し時の `lagged` 直後に送られます。 |
 | `lagged` | `{from_seq, to_seq}` | 新しい `snapshot` を再作成する前の追い出し範囲。 |
 | `dropped` | `{count}` | ストリームから省略された未保持 `lossy` または拒否イベントの件数。 |

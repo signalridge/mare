@@ -58,7 +58,34 @@ Declare the name in `provide` and its methods in `contracts`, then provide it in
 return {
   name = "greeter",
   provide = { "greeter" },
-  contracts = { greeter = { required = { "greet", "remember" } } },
+  contracts = {
+    greeter = {
+      methods = {
+        greet = {
+          doc = "Greet someone by name.",
+          params = {
+            type = "object",
+            properties = { who = { type = "string" } },
+            required = { "who" },
+            additionalProperties = false,
+          },
+          order = { "who" },
+          result = { type = "string" },
+        },
+        remember = {
+          doc = "Remember someone until the calling plugin goes away.",
+          params = {
+            type = "object",
+            properties = { who = { type = "string" } },
+            required = { "who" },
+            additionalProperties = false,
+          },
+          order = { "who" },
+          registration = true,
+        },
+      },
+    },
+  },
   apply = function(ctx)
     local known = {}
     local Greeter = require("cordis").class("Greeter", mare.Service)
@@ -94,7 +121,7 @@ return {
 
 A service is checked against its contract before it is published. With no contract, or a required method missing, it is refused: the service is not provided, and the reason is recorded as the plugin's problem. A contract for a name the built-ins already define cannot be redeclared.
 
-A contract can also describe each method, which publishes it to callers outside Lua. Instead of the `required` list, give `methods`: per method a `doc`, `params` and `result` JSON Schemas, the positional `order`, and `expose = "both"`. The kernel checks arguments and results against the schemas and derives the JSON adapter from the contract, and the method becomes the RPC method `service.method`.
+Every service contract declares a `methods` table (name-only `required` lists are not supported). For each method, `doc` and `result` (omitted when `registration = true`, which uses a fixed registration result) are required. `expose` defaults to `"lua"` (in-process only); set `expose = "both"` to also publish it to JSON/RPC callers as `service.method`, with arguments and results checked against the schemas. `params` defaults to `{ type = "object", additionalProperties = false }` (no parameters), and `order` defaults to `{}` when `params` has no properties (or lists the positional Lua parameter names matching `params.properties`).
 
 For a registration method (`registration = true`), you can also set `registration_context = true` in the contract so the kernel passes a `mare.RegistrationContext` (`id`, `on_abort`, `on_commit`) after the declared parameters. Registering `on_abort` lets a provider clean up initialized resources if setup fails or is cancelled before commit (any cleanup function returned by `on_abort` is spawned asynchronously via `spawn_local`, so abort completion does not wait for it), while `on_commit` runs once the registration commits (throwing during initial commit rolls back and disposes the registration; callbacks registered after commit run immediately and propagate errors without rollback).
 

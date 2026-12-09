@@ -385,7 +385,7 @@ unsafe fn errno_location() -> *mut libc::c_int {
     unsafe { libc::__error() }
 }
 
-#[allow(dead_code)]
+#[cfg(all(test, unix))]
 pub(crate) fn list_dir_entries(
     dir: &Path,
     policy: Option<&crate::ossandbox::Policy>,

@@ -232,6 +232,46 @@ mare test -f "text_stats"         # 按完整用例名子串过滤
 
 如果你在 mare 仓库的检出副本中开发内置插件，`just run` 会启动 debug 构建，每次启动都会从磁盘读取 `crates/mare-plugin/preset/plugins/*.lua`。编辑文件后执行 `/reload` 即可，不需要重新编译。
 
+## 本地开发包工作流（内置 `plugin-authoring` 技能）
+
+mare 内置了 `plugin-authoring` 技能（解压到 `~/.local/share/mare/runtime/skills/plugin-authoring/SKILL.md`，并在 `/skills` 与 `<available_skills>` 中列出），用于指导智能体仅使用公开入口编写、加载与重载本地 Lua 插件工具：
+
+1. **声明已批准的本地开发包**：在 `~/.config/mare/init.lua`（或受信任的 `.mare/init.lua`）中添加：
+
+   ```lua
+   mare.plugins.add {
+     { dir = "~/code/my-tools" },
+   }
+   ```
+
+2. **编写插件并注册工具**：写入 `~/code/my-tools/plugins/local_tagger.lua`：
+
+   ```lua
+   return {
+     name = "local_tagger",
+     inject = { "tools" },
+     apply = function(ctx)
+       ctx.tools:register("tag_text", {
+         snippet = "Tag text with a versioned prefix",
+         description = "Return the input text prefixed with a tag.",
+         parameters = {
+           type = "object",
+           properties = { text = { type = "string", description = "Text to tag" } },
+           required = { "text" },
+         },
+         side_effect = "read",
+         execute = function(args)
+           return { content = "v1:" .. tostring(args.text or "") }
+         end,
+       })
+     end,
+   }
+   ```
+
+3. **加载并在下一轮调用**：执行 `/reload` 让 mare 发现新插件，然后在下一轮模型对话中调用 `tag_text`（返回 `"v1:hello"`）。
+4. **修改并重载**：把 `"v1:"` 改为 `"v2:"` 并执行 `/reload local_tagger`（`/reload <name>` 会重新读取插件入口文件；缓存的 `require(...)` 子模块会保留在 `package.loaded` 中，直到执行完整 `/reload`）。再次调用 `tag_text` 并观察到 `"v2:hello"`。
+5. **验证重载失败回滚**：故意在 `local_tagger.lua` 中制造语法错误并执行 `/reload local_tagger`。mare 会在通知和 `/plugins` 中报告加载错误，同时保留先前正常工作的 `v2` 工具继续服务，后续请求仍可调用 `tag_text`，直到你修复文件并再次重载。
+
 ## 作为包发布
 
 包就是一个 git 仓库。把插件放进 `plugins/`：
