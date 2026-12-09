@@ -493,6 +493,79 @@ async fn config_describe_and_redact_share_slash_config_rules() {
 }
 
 #[tokio::test]
+async fn config_redact_keeps_query_plugin_env_include_exclude_and_empty_maps() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"mare.setup({
+                model = "faux/echo",
+                providers = {
+                    custom = {
+                        base_url = "https://example.invalid/v1",
+                        headers = {},
+                    },
+                },
+            })
+            mare.plugin("query", { enabled = false })
+            mare.plugin("query-disk", { enabled = false })
+            mare.plugin("tools", {
+                env = {
+                    include = { "GH_TOKEN" },
+                    exclude = { "AWS_SECRET_ACCESS_KEY" },
+                },
+            })"#,
+        )
+        .unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        expose(&h);
+        let desc_json: String = eval(
+            &h,
+            r#"return mare.json.encode(mare.config_describe({
+                "plugins.query",
+                "plugins.query.enabled",
+                "plugins.tools.env",
+                "plugins.tools.env.include",
+                "plugins.tools.env.exclude",
+                "plugins.tools.env.set",
+                "providers",
+            }))"#,
+        )
+        .await;
+        let desc: serde_json::Value = serde_json::from_str(&desc_json).unwrap();
+        assert_eq!(desc["plugins.query.enabled"]["effective"], false, "{desc}");
+        assert_eq!(desc["plugins.query.enabled"]["redacted"], false, "{desc}");
+        assert_eq!(desc["plugins.query"]["effective"]["enabled"], false, "{desc}");
+        assert_eq!(desc["plugins.query"]["redacted"], false, "{desc}");
+        assert_eq!(desc["plugins.tools.env.include"]["effective"], serde_json::json!(["GH_TOKEN"]), "{desc}");
+        assert_eq!(desc["plugins.tools.env.include"]["redacted"], false, "{desc}");
+        assert_eq!(
+            desc["plugins.tools.env.exclude"]["effective"],
+            serde_json::json!(["AWS_SECRET_ACCESS_KEY"]),
+            "{desc}"
+        );
+        assert_eq!(desc["plugins.tools.env.exclude"]["redacted"], false, "{desc}");
+        assert_eq!(desc["plugins.tools.env.set"]["effective"], serde_json::json!({}), "{desc}");
+        assert_eq!(desc["plugins.tools.env.set"]["redacted"], false, "{desc}");
+        assert_eq!(desc["providers"]["effective"]["custom"]["headers"], serde_json::json!({}), "{desc}");
+        assert_eq!(desc["providers"]["redacted"], false, "{desc}");
+
+        // Non-empty `plugins.tools.env.set` MUST still redact.
+        let redacted_set_json: String = eval(
+            &h,
+            r#"local v, r = mare.config_redact("plugins.tools.env.set", { API_SECRET = "secret-val" }); return mare.json.encode({ v = v, r = r })"#,
+        )
+        .await;
+        let rs: serde_json::Value = serde_json::from_str(&redacted_set_json).unwrap();
+        assert_eq!(rs["v"], "[REDACTED]", "{rs}");
+        assert_eq!(rs["r"], true, "{rs}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn state_json_merges_by_leaf_and_runs_config_validation() {
     local(async {
         let env = TestEnv::new().await;

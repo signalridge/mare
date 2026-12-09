@@ -46,7 +46,16 @@ pub fn namespace(lua: &Lua, name: &str) -> mlua::Result<Table> {
 
 fn ensure_namespaces(lua: &Lua, core: &Table) -> mlua::Result<()> {
     for name in ["config", "keymap", "ui"] {
-        let _ = ensure_subtable(lua, core, name)?;
+        let sub = ensure_subtable(lua, core, name)?;
+        if name == "keymap" && matches!(sub.raw_get::<Value>("normalize_key_seq")?, Value::Nil) {
+            let f = lua.create_function(|_, raw: String| {
+                Ok(match crate::bindings::normalize_key_sequence(&raw) {
+                    Ok(norm) => (Some(norm), None),
+                    Err(err) => (None, Some(err)),
+                })
+            })?;
+            sub.raw_set("normalize_key_seq", f)?;
+        }
     }
     Ok(())
 }

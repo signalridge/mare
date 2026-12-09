@@ -1532,6 +1532,114 @@ async fn options_set_propagates_to_subsequent_session_create_and_fork() {
 }
 
 #[tokio::test]
+async fn reload_config_on_anchor_session_clears_runtime_defaults_for_session_create() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', plugins = { permissions = { enabled = false }, approvals = { policy = 'ask' } } })\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({}),
+                load_init: true,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // Capture baseline defaults on `s1` before runtime overrides.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"options.get","params":{"session_id":s1,"keys":["plugins.approvals.policy","model"]}}),
+            )
+            .await;
+            let base_opts = read_reply(&mut cr, 2).await["result"].clone();
+
+            // Set runtime overrides via `options.set` on the anchor session.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": {
+                            "plugins.approvals.policy": "never",
+                            "model": "faux/echo2"
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            // Session created before reload inherits runtime overrides.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.create","params":{}})).await;
+            let s2 = read_reply(&mut cr, 4).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"options.get","params":{"session_id":s2,"keys":["plugins.approvals.policy","model"]}}),
+            )
+            .await;
+            let g2 = read_reply(&mut cr, 5).await["result"].clone();
+            assert_eq!(g2["plugins.approvals.policy"], "never", "{g2}");
+            assert_eq!(g2["model"], "faux/echo2", "{g2}");
+
+            // Running `/reload config` on the anchor session resets both `s1` and `runtime_defaults`.
+            let s1_rt = rpc.manager.session(&s1).unwrap();
+            let before_epoch = s1_rt.host.reload_epoch();
+            s1_rt.host.reload_config().await.unwrap();
+            assert!(s1_rt.host.reload_epoch() > before_epoch);
+
+            // A newly created session after anchor `/reload config` must NOT inherit stale pre-reload overrides.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.create","params":{}})).await;
+            let s3 = read_reply(&mut cr, 6).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"options.get","params":{"session_id":s3,"keys":["plugins.approvals.policy","model"]}}),
+            )
+            .await;
+            let g3 = read_reply(&mut cr, 7).await["result"].clone();
+            assert_eq!(g3["plugins.approvals.policy"], base_opts["plugins.approvals.policy"], "{g3}");
+            assert_eq!(g3["model"], base_opts["model"], "{g3}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn abort_on_other_session_does_not_cancel_in_flight_mcp_elicitation() {
     tokio::task::LocalSet::new()
         .run_until(async {

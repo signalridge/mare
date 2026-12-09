@@ -263,73 +263,6 @@ return function(D)
 		end
 	end
 
-	--- logout(provider) -> removed auth.json keys, kept sources: every stored credential of the
-	--- provider goes (`openai` = the API key and the ChatGPT login), each token revoked first
-	--- where the provider can (best effort:55). Environment
-	--- variables and init.lua keys can't be removed here: they're returned so callers say so.
-	function llm.logout(_, caller, name)
-		local p = providers[name]
-		local guard = D.auth_store.lock_auth({ timeout_ms = 30000 })
-		local ok, res = pcall(function()
-			local t, rerr = read_auth()
-			if not t then
-				error(rerr, 0)
-			end
-			local removed, warnings = {}, {}
-			for _, key in ipairs(auth_keys(name)) do
-				local v = t[key]
-				if v ~= nil then
-					if p and p.revoke and type(v) == "table" then
-						local okr, rerr2 = pcall(p.revoke, key, v)
-						if not okr then
-							warnings[#warnings + 1] = ("could not revoke %s: %s"):format(key, tostring(rerr2))
-							mare.log("warn", warnings[#warnings])
-						end
-					end
-					llm.auth_set(llm, caller, key, nil, { locked = true })
-					removed[#removed + 1] = key
-				end
-			end
-			return { removed = removed, warnings = warnings }
-		end)
-		guard:release()
-		if not ok then
-			error(res, 0)
-		end
-		key_cache[name] = nil
-		res.kept = {}
-		for _, s in ipairs(llm.credential_sources(llm, caller, name)) do
-			res.kept[#res.kept + 1] = s.source
-		end
-		ctx.bus:emit("llm/providers-changed")
-		ctx.bus:emit("llm/logout", { provider = name, removed = res.removed })
-		return {
-			removed = mare.json.array(res.removed),
-			warnings = mare.json.array(res.warnings),
-			kept = mare.json.array(res.kept),
-		}
-	end
-	--- providers with something stored in auth.json (the /logout picker)
-	function llm.logged_in(_, caller)
-		local t, err = read_auth()
-		if not t then
-			error(err, 0)
-		end
-		local out = {}
-		for _, p in ipairs(all_providers()) do
-			for _, key in ipairs(auth_keys(p.name)) do
-				if t[key] ~= nil then
-					out[#out + 1] = p.name
-					break
-				end
-			end
-		end
-		return out
-	end
-
-	-- `mare login [provider] [--with-api-key] [--device-auth]`, `mare login status`,
-	-- `mare logout [provider]`, `mare model refresh`:
-	-- the CLI emits `login/cli` with its own say / ask and reads the exit code back
 	local function is_explicitly_configured(name)
 		if type(mare.config.providers) == "table" and mare.config.providers[name] ~= nil then
 			return true
@@ -366,6 +299,118 @@ return function(D)
 		end
 		return false
 	end
+
+	local function is_known_provider(name)
+		if providers[name] ~= nil then
+			return true
+		end
+		if D.directory and type(D.directory.status) == "function" and D.directory.status(name) ~= nil then
+			return true
+		end
+		return is_explicitly_configured(name)
+	end
+
+	local function known_provider_names()
+		local seen, names = {}, {}
+		for _, prov in ipairs(all_providers()) do
+			if prov.name and not seen[prov.name] then
+				seen[prov.name] = true
+				names[#names + 1] = prov.name
+			end
+		end
+		if D.directory and type(D.directory.known_names) == "function" then
+			for _, n in ipairs(D.directory.known_names() or {}) do
+				if type(n) == "string" and n ~= "" and not seen[n] then
+					seen[n] = true
+					names[#names + 1] = n
+				end
+			end
+		end
+		table.sort(names)
+		return names
+	end
+
+	--- logout(provider) -> removed auth.json keys, kept sources: every stored credential of the
+	--- provider goes (`openai` = the API key and the ChatGPT login), each token revoked first
+	--- where the provider can (best effort:55). Environment
+	--- variables and init.lua keys can't be removed here: they're returned so callers say so.
+	function llm.logout(_, caller, name)
+		if type(name) ~= "string" or name == "" then
+			lib.fail("invalid_arguments", "provider must be a non-empty string")
+		end
+		local p = providers[name]
+		local guard = D.auth_store.lock_auth({ timeout_ms = 30000 })
+		local ok, res = pcall(function()
+			local t, rerr = read_auth()
+			if not t then
+				error(rerr, 0)
+			end
+			local removed, warnings = {}, {}
+			local has_stored = false
+			for _, key in ipairs(auth_keys(name)) do
+				local v = t[key]
+				if v ~= nil then
+					has_stored = true
+					if p and p.revoke and type(v) == "table" then
+						local okr, rerr2 = pcall(p.revoke, key, v)
+						if not okr then
+							warnings[#warnings + 1] = ("could not revoke %s: %s"):format(key, tostring(rerr2))
+							mare.log("warn", warnings[#warnings])
+						end
+					end
+					llm.auth_set(llm, caller, key, nil, { locked = true })
+					removed[#removed + 1] = key
+				end
+			end
+			if not has_stored and not is_known_provider(name) then
+				return { unknown = true }
+			end
+			return { removed = removed, warnings = warnings }
+		end)
+		guard:release()
+		if not ok then
+			error(res, 0)
+		end
+		if res.unknown then
+			lib.fail(
+				"llm.unknown_provider",
+				("unknown provider: %s (known: %s)"):format(name, table.concat(known_provider_names(), ", "))
+			)
+		end
+		key_cache[name] = nil
+		res.kept = {}
+		for _, s in ipairs(llm.credential_sources(llm, caller, name)) do
+			res.kept[#res.kept + 1] = s.source
+		end
+		ctx.bus:emit("llm/providers-changed")
+		ctx.bus:emit("llm/logout", { provider = name, removed = res.removed })
+		return {
+			removed = mare.json.array(res.removed),
+			warnings = mare.json.array(res.warnings),
+			kept = mare.json.array(res.kept),
+		}
+	end
+	--- providers with something stored in auth.json (the /logout picker)
+	function llm.logged_in(_, caller)
+		local t, err = read_auth()
+		if not t then
+			error(err, 0)
+		end
+		local out = {}
+		for _, p in ipairs(all_providers()) do
+			for _, key in ipairs(auth_keys(p.name)) do
+				if t[key] ~= nil then
+					out[#out + 1] = p.name
+					break
+				end
+			end
+		end
+		return out
+	end
+
+	-- `mare login [provider] [--with-api-key] [--device-auth]`, `mare login status`,
+	-- `mare logout [provider]`, `mare model refresh`:
+	-- the CLI emits `login/cli` with its own say / ask and reads the exit code back
 
 	local function on_cli(req)
 		local lio = llm.login_io(llm, ctx, { say = req.say, ask = req.ask, key = req.key, method = req.method })
@@ -426,7 +471,8 @@ return function(D)
 			end
 			local ok, res = pcall(llm.logout, llm, ctx, name)
 			if not ok then
-				return fail(tostring(res))
+				local code = type(res) == "table" and res.code == "llm.unknown_provider" and 2 or 1
+				return fail(res, code)
 			end
 			for _, w in ipairs(res.warnings) do
 				lio.say("warning: " .. w)

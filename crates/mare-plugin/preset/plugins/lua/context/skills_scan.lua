@@ -83,12 +83,18 @@ return function(D)
 		return nil
 	end
 
+	local function default_skill_dirs()
+		local user_skills = (mare.paths and mare.paths.config and (mare.paths.config .. "/skills"))
+			or "~/.config/mare/skills"
+		return { user_skills, "~/.agents/skills", ".mare/skills", ".agents/skills" }
+	end
+
 	--- every skill directory as {root, project}: the configured ones (project-level =
 	--- relative, loaded only in trusted projects), then installed packages', then bundled runtime
 	--- skills (first name wins, so user/project/package skills always shadow bundled ones)
 	local function skill_roots()
 		local out = {}
-		for _, dir in ipairs(cfg.skill_dirs or {}) do
+		for _, dir in ipairs(cfg.skill_dirs or default_skill_dirs()) do
 			local project = lib.is_project_relative(dir)
 			local root = project and resolve_project_skill_dir(dir) or lib.resolve_project_dir(dir)
 			if root then

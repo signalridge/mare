@@ -794,6 +794,153 @@ pub fn is_reserved(normalized_key: &str) -> bool {
     normalized_key == "ctrl+c"
 }
 
+fn parse_key_token(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_lowercase();
+    if s.is_empty() {
+        return Err("key token must be non-empty".into());
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut sup = false;
+
+    // Split on '+' or '-' while keeping a trailing literal '+'/'-' key (e.g. "ctrl++", "ctrl+-").
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = s.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if (c == '+' || c == '-') && !cur.is_empty() && i + 1 < chars.len() {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    parts.push(cur);
+    let key = parts.pop().ok_or_else(|| "empty key token".to_string())?;
+    for m in parts {
+        match m.as_str() {
+            "ctrl" | "control" | "c" | "ctl" => ctrl = true,
+            "alt" | "meta" | "m" | "opt" | "option" | "a" => alt = true,
+            "shift" | "s" => shift = true,
+            "super" | "cmd" | "command" | "win" | "d" => sup = true,
+            _ => return Err(format!("unknown modifier {m:?} in {raw:?}")),
+        }
+    }
+
+    let mut single_char: Option<char> = None;
+    let key_name: String = match key.as_str() {
+        "esc" | "escape" => "esc".into(),
+        "enter" | "return" | "cr" | "ret" => "enter".into(),
+        "tab" => "tab".into(),
+        "backtab" => {
+            shift = true;
+            "tab".into()
+        }
+        "backspace" | "bs" | "bksp" => "backspace".into(),
+        "delete" | "del" => "delete".into(),
+        "insert" | "ins" => "insert".into(),
+        "up" => "up".into(),
+        "down" => "down".into(),
+        "left" => "left".into(),
+        "right" => "right".into(),
+        "home" => "home".into(),
+        "end" => "end".into(),
+        "pageup" | "pgup" => "pageup".into(),
+        "pagedown" | "pgdn" | "pgdown" => "pagedown".into(),
+        "space" | "spc" => {
+            single_char = Some(' ');
+            "space".into()
+        }
+        "lt" => {
+            single_char = Some('<');
+            "<".into()
+        }
+        "gt" => {
+            single_char = Some('>');
+            ">".into()
+        }
+        k if k.len() > 1 && k.starts_with('f') && k[1..].parse::<u8>().is_ok_and(|n| n >= 1) => {
+            let n: u8 = k[1..].parse().map_err(|_| format!("invalid function key {k:?}"))?;
+            format!("f{n}")
+        }
+        k => {
+            let mut it = k.chars();
+            let c = it.next().ok_or_else(|| format!("missing key name in {raw:?}"))?;
+            if it.next().is_some() {
+                return Err(format!("unknown key {k:?} in {raw:?}"));
+            }
+            single_char = Some(c);
+            c.to_lowercase().to_string()
+        }
+    };
+
+    let mut out = String::new();
+    if ctrl {
+        out.push_str("ctrl+");
+    }
+    if alt {
+        out.push_str("alt+");
+    }
+    if shift {
+        let printable_symbol = matches!(single_char, Some(c) if !c.is_alphabetic() && c != ' ');
+        if !printable_symbol {
+            out.push_str("shift+");
+        }
+    }
+    if sup {
+        out.push_str("super+");
+    }
+    out.push_str(&key_name);
+    Ok(out)
+}
+
+/// Validate and canonicalize a key sequence (e.g. `"<C-t>"` -> `"ctrl+t"`, `"<C-x>g"` -> `"ctrl+x g"`).
+/// Rejects empty strings, unclosed `<...>`, unknown modifiers, and unrecognized key names (such as `"<C-Foo>"`).
+pub fn normalize_key_sequence(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("key must be a non-empty string".into());
+    }
+    let mut tokens = Vec::new();
+    for chunk in trimmed.split_whitespace() {
+        if !chunk.contains('<') {
+            tokens.push(parse_key_token(chunk)?);
+            continue;
+        }
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            if rest.starts_with('<') {
+                let bytes = rest.as_bytes();
+                let mut close = None;
+                let mut idx = 1;
+                while idx < bytes.len() {
+                    if bytes[idx] == b'>' {
+                        let is_mod_literal_gt =
+                            idx >= 2 && matches!(bytes[idx - 1], b'-' | b'+') && bytes.get(idx + 1) == Some(&b'>');
+                        if !is_mod_literal_gt {
+                            close = Some(idx);
+                            break;
+                        }
+                    }
+                    idx += 1;
+                }
+                let end = close.ok_or_else(|| format!("invalid key {raw:?}: unclosed '<'"))?;
+                let inner = &rest[1..end];
+                if inner.is_empty() {
+                    return Err(format!("invalid key {raw:?}: empty '<>'"));
+                }
+                tokens.push(parse_key_token(inner)?);
+                rest = &rest[end + 1..];
+            } else {
+                let ch_len = rest.chars().next().map_or(1, char::len_utf8);
+                tokens.push(parse_key_token(&rest[..ch_len])?);
+                rest = &rest[ch_len..];
+            }
+        }
+    }
+    Ok(tokens.join(" "))
+}
+
 /// A canonical key (`ctrl+t`, `alt+left`, `esc`) as a hint shows it — `Ctrl+T`, `Alt+←`, `Esc`:
 /// modifiers and named keys capitalised, a single letter upper-cased, arrows as glyphs. The same
 /// rules as the `/keys` list (`commands/keys.lua` `M.pretty`), so every label built from
@@ -1222,5 +1369,22 @@ mod tests {
         assert_eq!(km.action_key_label("toggle-expand", "editor").as_deref(), Some("Ctrl+G"));
         km.set("editor", "ctrl+x".into(), vec![entry(3, 2)]);
         assert_eq!(km.action_key_label("toggle-expand", "editor").as_deref(), Some("Ctrl+X"));
+    }
+
+    #[test]
+    fn normalize_key_sequence_validates_and_rejects_invalid_tokens() {
+        assert_eq!(normalize_key_sequence("<C-t>").unwrap(), "ctrl+t");
+        assert_eq!(normalize_key_sequence("<C-x>g").unwrap(), "ctrl+x g");
+        assert_eq!(normalize_key_sequence("g g").unwrap(), "g g");
+        assert_eq!(normalize_key_sequence("<C->>").unwrap(), "ctrl+>");
+        assert_eq!(normalize_key_sequence("<lt>").unwrap(), "<");
+        assert_eq!(normalize_key_sequence("<C-lt>").unwrap(), "ctrl+<");
+        assert!(normalize_key_sequence("").is_err());
+        assert!(normalize_key_sequence("   ").is_err());
+        assert!(normalize_key_sequence("<C-Foo>").is_err());
+        assert!(normalize_key_sequence("<C-x").is_err());
+        assert!(normalize_key_sequence("<>").is_err());
+        assert!(normalize_key_sequence("hyper+x").is_err());
+        assert!(normalize_key_sequence("f0").is_err());
     }
 }

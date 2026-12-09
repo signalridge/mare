@@ -92,11 +92,12 @@ return {
 			default = 32 * 1024,
 			desc = "Byte cap of the project documents.",
 		},
+		-- skill directories: project ones (relative paths) load only in trusted projects
+		-- (nil = `<config dir>/skills`, `~/.agents/skills`, `.mare/skills`, `.agents/skills`)
 		skill_dirs = {
 			type = "list",
 			items = { type = "string" },
-			default = { "~/.config/mare/skills", "~/.agents/skills", ".mare/skills", ".agents/skills" },
-			desc = "Directories skills are loaded from.",
+			desc = "Directories skills are loaded from; nil = `<config dir>/skills`, `~/.agents/skills`, `.mare/skills`, `.agents/skills`.",
 		},
 		-- "" = unset (a string default, so `mare.plugin("context", { … })` knows these keys)
 		append = {

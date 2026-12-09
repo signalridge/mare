@@ -105,7 +105,11 @@ pub(crate) fn init_logging() {
         mare_shared::logfile::MAX_BYTES,
         mare_shared::logfile::KEEP,
     )));
-    let filter = tracing_subscriber::EnvFilter::try_from_env("MARE_LOG").unwrap_or_else(|_| "info".into());
+    let filter = std::env::var("MARE_LOG")
+        .ok()
+        .filter(|v| !v.trim().is_empty() && mare_config::validate_mare_log(v).is_ok())
+        .and_then(|v| tracing_subscriber::EnvFilter::try_new(v.trim()).ok())
+        .unwrap_or_else(|| "info".into());
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(writer).try_init();
 }
 

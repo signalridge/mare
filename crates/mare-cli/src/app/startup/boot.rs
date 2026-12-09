@@ -117,7 +117,7 @@ pub(in crate::app) async fn boot_host(
     }
 
     if strict_config {
-        let strict_err = crate::report_config_warnings(&host, true).err().or_else(|| host.config_error());
+        let strict_err = crate::report_config_warnings(&host, true).await.err().or_else(|| host.config_error());
         if let Some(message) = strict_err {
             if let Some(input) = boot_input.as_mut() {
                 input.renderer.erase();

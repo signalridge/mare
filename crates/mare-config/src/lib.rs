@@ -91,11 +91,36 @@ pub fn env_overrides() -> Vec<(String, Value)> {
         .collect()
 }
 
-/// Syntax problems in the `MARE_<OPTION>` layer (values that look like JSON but do not parse).
+/// Validate a `MARE_LOG` directive string, rejecting syntax errors and unrecognized bare words
+/// that `EnvFilter` would otherwise treat as target names instead of log levels.
+pub fn validate_mare_log(val: &str) -> Result<(), String> {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    tracing_subscriber::EnvFilter::try_new(trimmed).map_err(|e| e.to_string())?;
+    for part in trimmed.split(',') {
+        let dir = part.trim();
+        if dir.is_empty() || dir.contains('=') || dir.contains('[') {
+            continue;
+        }
+        let lower = dir.to_ascii_lowercase();
+        let is_level = matches!(lower.as_str(), "trace" | "debug" | "info" | "warn" | "error" | "off");
+        if !is_level && !lower.starts_with("mare") {
+            return Err(format!(
+                "unrecognized directive {dir:?} (expected trace|debug|info|warn|error|off or target=level)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Syntax and documented-value problems in `MARE_<OPTION>` and standalone `MARE_*` environment
+/// variables (`MARE_COLOR`, `MARE_WIDTH_METHOD`, `MARE_OFFLINE`, `MARE_SANDBOX_BACKEND`, `MARE_LOG`).
 /// Option names and types use the shared Lua registry checker during evaluation.
 /// Redacted via `mare_shared::redact::redact_str` so malformed credential values never leak.
 pub fn env_warnings() -> Vec<String> {
-    CORE_OPTIONS
+    let mut warnings: Vec<String> = CORE_OPTIONS
         .iter()
         .copied()
         .filter_map(|name| {
@@ -106,7 +131,57 @@ pub fn env_warnings() -> Vec<String> {
                 Ok(_) => None,
             }
         })
-        .collect()
+        .collect();
+
+    if let Ok(v) = std::env::var("MARE_COLOR") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() && mare_shared::style::ColorMode::parse(trimmed).is_none() {
+            warnings.push(mare_shared::redact::redact_str(&format!(
+                "MARE_COLOR: invalid value {trimmed:?} (expected truecolor|256|16|none; ignored)"
+            )));
+        }
+    }
+    if let Ok(v) = std::env::var("MARE_WIDTH_METHOD") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() && mare_shared::style::WidthMethod::parse(trimmed).is_none() {
+            warnings.push(mare_shared::redact::redact_str(&format!(
+                "MARE_WIDTH_METHOD: invalid value {trimmed:?} (expected unicode|wcwidth; ignored)"
+            )));
+        }
+    }
+    if let Ok(v) = std::env::var("MARE_OFFLINE") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() && mare_shared::env::parse_env_bool(trimmed).is_none() {
+            warnings.push(mare_shared::redact::redact_str(&format!(
+                "MARE_OFFLINE: invalid boolean {trimmed:?} (expected 1|0|true|false|yes|no|on|off; ignored)"
+            )));
+        }
+    }
+    if let Ok(v) = std::env::var("MARE_SANDBOX_BACKEND") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            #[cfg(target_os = "linux")]
+            let valid = matches!(trimmed, "none" | "landlock");
+            #[cfg(not(target_os = "linux"))]
+            let valid = matches!(trimmed, "none");
+            if !valid {
+                #[cfg(target_os = "linux")]
+                let expected = "none|landlock";
+                #[cfg(not(target_os = "linux"))]
+                let expected = "none";
+                warnings.push(mare_shared::redact::redact_str(&format!(
+                    "MARE_SANDBOX_BACKEND: invalid value {trimmed:?} (expected {expected}; ignored)"
+                )));
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("MARE_LOG")
+        && let Err(e) = validate_mare_log(&v)
+    {
+        warnings.push(mare_shared::redact::redact_str(&format!("MARE_LOG: {e} (using info)")));
+    }
+
+    warnings
 }
 
 /// An override value: JSON when it parses, else the plain string. Something that is clearly
@@ -324,5 +399,34 @@ mod tests {
         let mut base = serde_json::json!({"ui": {"theme": "dark"}});
         merge_json(&mut base, serde_json::json!("plain"));
         assert_eq!(base, serde_json::json!("plain"));
+    }
+
+    #[test]
+    fn env_warnings_validates_standalone_mare_env_vars() {
+        // SAFETY: nextest runs each test in its own process.
+        unsafe {
+            std::env::set_var("MARE_COLOR", "bogus");
+            std::env::set_var("MARE_WIDTH_METHOD", "bogus");
+            std::env::set_var("MARE_OFFLINE", "maybe");
+            std::env::set_var("MARE_SANDBOX_BACKEND", "bogus");
+            std::env::set_var("MARE_LOG", "bogus");
+        }
+        let warns = env_warnings();
+        for var in ["MARE_COLOR", "MARE_WIDTH_METHOD", "MARE_OFFLINE", "MARE_SANDBOX_BACKEND", "MARE_LOG"] {
+            assert!(warns.iter().any(|w| w.contains(var)), "missing warning for {var}: {warns:?}");
+        }
+
+        // Valid values produce zero warnings.
+        unsafe {
+            std::env::set_var("MARE_COLOR", "256");
+            std::env::set_var("MARE_WIDTH_METHOD", "unicode");
+            std::env::set_var("MARE_OFFLINE", "0");
+            std::env::set_var("MARE_SANDBOX_BACKEND", "none");
+            std::env::set_var("MARE_LOG", "debug,mare_host=trace");
+        }
+        let clean = env_warnings();
+        for var in ["MARE_COLOR", "MARE_WIDTH_METHOD", "MARE_OFFLINE", "MARE_SANDBOX_BACKEND", "MARE_LOG"] {
+            assert!(!clean.iter().any(|w| w.contains(var)), "unexpected warning for valid {var}: {clean:?}");
+        }
     }
 }

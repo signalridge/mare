@@ -223,6 +223,24 @@ async fn thinking_adjusts_unsupported_levels_out_loud_and_remembers_one_per_mode
     .await
 }
 
+/// Emitting `ui/ready` on TUI startup notifies immediately if the active effort had to be clamped (#883).
+#[tokio::test]
+async fn startup_effort_clamp_notifies_on_ui_ready() {
+    local(async {
+        let env = TestEnv::new().await;
+        let models = json!({ "faux/echo": { "effort": { "options": { "low": {}, "high": {} }, "default": "high" } } });
+        let h = env.host().faux(json!([])).config(json!({ "models": models, "effort": "xhigh" })).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        exec(&h, r#"mare.config_sources = function() return { effort = { layer = "cli" } } end"#).await;
+        h.kernel.emit_json("ui/ready", json!({})).await;
+        let n = notices(&h).await;
+        assert!(n.contains("doesn't support effort xhigh") && n.contains("using high"), "{n}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Model parameters in the commands: /model's preview of the current model
 /// lists value ← source, wire fields and options; /effort on a model with other parameters names
 /// them; the choice lands in state.json `model_params`; /profile lists clamps.

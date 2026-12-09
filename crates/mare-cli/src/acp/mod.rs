@@ -709,7 +709,7 @@ async fn start_host(
         no_user_plugins: base_opts.no_user_plugins,
     };
     let host = Host::new_with_orchestrator(o, orchestrator).await.map_err(|e| AcpErr::Internal(e.to_string()))?;
-    if let Err(msg) = crate::report_config_warnings(&host, strict_config) {
+    if let Err(msg) = crate::report_config_warnings(&host, strict_config).await {
         let err = AcpErr::InvalidParams(msg).with_projector(&host);
         host.shutdown().await;
         return Err(err);

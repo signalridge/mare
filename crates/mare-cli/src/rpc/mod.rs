@@ -142,6 +142,8 @@ impl Principal {
 /// writes into the `cli` config layer).
 #[derive(Clone, Debug, Default)]
 pub(super) struct RuntimeDefaults {
+    pub anchor_session_id: Option<String>,
+    pub anchor_reload_epoch: Option<u64>,
     pub model: Option<J>,
     pub effort: Option<J>,
     pub options: serde_json::Map<String, J>,
@@ -406,6 +408,12 @@ impl RpcRuntime {
             let Some(rpc) = weak.upgrade() else { return };
             if rpc.anchor_session_id.borrow().as_deref() == Some(old_sid) {
                 *rpc.anchor_session_id.borrow_mut() = Some(new_sid.to_owned());
+            }
+            {
+                let mut defaults = rpc.runtime_defaults.borrow_mut();
+                if defaults.anchor_session_id.as_deref() == Some(old_sid) {
+                    defaults.anchor_session_id = Some(new_sid.to_owned());
+                }
             }
             rpc.cancel_parked_waits_for_session(old_sid);
             let conns: Vec<Rc<Conn>> = rpc.connections.borrow().values().filter_map(Weak::upgrade).collect();

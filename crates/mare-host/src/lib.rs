@@ -229,6 +229,11 @@ impl Host {
         dirs.call(())
     }
 
+    /// Monotonic reload counter incremented whenever `reload_config()` or `reload_all_pass()` runs.
+    pub fn reload_epoch(&self) -> u64 {
+        self.reload_epoch.get()
+    }
+
     /// Current effective host config JSON.
     pub fn config(&self) -> serde_json::Value {
         self.kernel.config()

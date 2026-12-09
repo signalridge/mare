@@ -123,24 +123,51 @@ function M.step(ctx, dir)
 	M.set(ctx, nxt)
 end
 
+local notified_adjustment = {}
+
+local function notify_once(m, raw, eff_or_tag, msg)
+	if not ui.connected() then
+		return
+	end
+	local key = ("%s\0%s\0%s"):format(tostring(m.ref), tostring(raw), tostring(eff_or_tag))
+	if notified_adjustment[key] then
+		return
+	end
+	notified_adjustment[key] = true
+	ui.notify(msg, "warning")
+end
+
 --- after a model switch: restore the effort remembered for it, else say when the current
 --- effort is adjusted to what the model supports (llm clamps per request)
 ---@param m mare.Model
 function M.on_model_changed(ctx, m)
-	local levels = M.levels(m, ctx:get("llm"))
+	local llm = ctx:get("llm")
+	local levels = M.levels(m, llm)
 	if not levels then
+		local sources = mare.config_sources and mare.config_sources() or {}
+		local source = sources.effort and sources.effort.layer
+		if (source == "cli" or (type(source) == "string" and source:find("^env "))) and mare.config.effort ~= nil then
+			local raw = mare.config.effort
+			if llm.note_param then
+				llm:note_param(m, { param = "effort", from = raw, to = nil, kind = "unsupported" })
+			end
+			notify_once(
+				m,
+				raw,
+				"unsupported",
+				("%s doesn't support effort %s — ignoring effort"):format(m.ref, tostring(raw))
+			)
+		end
 		return
 	end
-	local raw = ctx:get("llm"):raw_effort()
-	local eff = ctx:get("llm"):effort()
+	local raw = llm:raw_effort()
+	local eff = llm:effort()
 	if raw and eff and raw ~= eff then
 		-- recorded for /profile (llm.params_log) whether or not a UI is connected
-		if ctx:get("llm").note_param then
-			ctx:get("llm"):note_param(m, { param = "effort", from = raw, to = eff, kind = "switch" })
+		if llm.note_param then
+			llm:note_param(m, { param = "effort", from = raw, to = eff, kind = "switch" })
 		end
-		if ui.connected() then
-			ui.notify(("%s doesn't support effort %s — using %s"):format(m.ref, raw, eff), "info")
-		end
+		notify_once(m, raw, eff, ("%s doesn't support effort %s — using %s"):format(m.ref, raw, eff))
 	end
 end
 

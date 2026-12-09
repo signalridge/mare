@@ -25,6 +25,95 @@ fn color_ref(v: Value) -> Option<Color> {
     }
 }
 
+fn validate_color_ref(theme: &Theme, v: Value, field: &str) -> Result<Color, String> {
+    match v {
+        Value::String(s) => {
+            let name = s.to_str().map_err(|e| format!("{field}: invalid UTF-8 string: {e}"))?;
+            if let Some(c) = Color::parse(&name) {
+                return Ok(c);
+            }
+            if theme.styles.contains_key(theme.canonical(&name)) {
+                return Ok(Color::Theme(theme_name_id(&name)));
+            }
+            Err(format!("{field}: invalid color {name:?}"))
+        }
+        Value::Integer(n) => {
+            let idx =
+                u8::try_from(n).map_err(|_| format!("{field}: ANSI color index must be between 0 and 255, got {n}"))?;
+            Ok(Color::Ansi(idx))
+        }
+        other => Err(format!("{field}: expected color string or integer (0..255), got {}", other.type_name())),
+    }
+}
+
+fn validate_style_name(theme: &Theme, name: &str, field: &str) -> Result<Style, String> {
+    if theme.styles.contains_key(theme.canonical(name)) {
+        return Ok(Style::named(name));
+    }
+    if Color::parse(name).is_some() {
+        return Ok(Style::named(name));
+    }
+    Err(format!("{field}: unknown style or color {name:?}"))
+}
+
+/// Strictly validate and resolve a `mare.ui.style(name, spec)` specification.
+/// Rejects unknown keys, invalid colors, out-of-range ANSI indices, non-boolean style flags,
+/// and non-string/non-table specs.
+pub fn validate_style_spec(theme: &Theme, v: &Value) -> Result<Style, String> {
+    match v {
+        Value::String(s) => {
+            let name = s.to_str().map_err(|e| format!("invalid UTF-8 style name: {e}"))?;
+            validate_style_name(theme, &name, "spec")
+        }
+        Value::Table(t) => {
+            let mut st = match t.raw_get::<Value>("hl").map_err(|e| e.to_string())? {
+                Value::Nil => Style::default(),
+                Value::String(s) => {
+                    let name = s.to_str().map_err(|e| format!("hl: invalid UTF-8 string: {e}"))?;
+                    validate_style_name(theme, &name, "hl")?
+                }
+                other => return Err(format!("hl: expected style name string, got {}", other.type_name())),
+            };
+            for pair in t.pairs::<Value, Value>() {
+                let (k, val) = pair.map_err(|e| e.to_string())?;
+                let key = match k {
+                    Value::String(s) => s.to_str().map_err(|e| e.to_string())?.to_string(),
+                    other => return Err(format!("style keys must be strings, got {}", other.type_name())),
+                };
+                match key.as_str() {
+                    "hl" => {}
+                    "fg" => st.fg = Some(validate_color_ref(theme, val, "fg")?),
+                    "bg" => st.bg = Some(validate_color_ref(theme, val, "bg")?),
+                    "bold" | "dim" | "italic" | "underline" | "strike" | "reverse" => {
+                        let Value::Boolean(b) = val else {
+                            return Err(format!("{key}: expected boolean, got {}", val.type_name()));
+                        };
+                        st = match key.as_str() {
+                            "bold" => st.with_bold(b),
+                            "dim" => st.with_dim(b),
+                            "italic" => st.with_italic(b),
+                            "underline" => st.with_underline(b),
+                            "strike" => st.with_strike(b),
+                            "reverse" => st.with_reverse(b),
+                            _ => unreachable!(),
+                        };
+                    }
+                    "link" => {
+                        let Value::String(s) = val else {
+                            return Err(format!("link: expected string, got {}", val.type_name()));
+                        };
+                        let url = s.to_str().map_err(|e| format!("link: invalid UTF-8 string: {e}"))?;
+                        st = st.link(&url);
+                    }
+                    unknown => return Err(format!("unknown style field {unknown:?}")),
+                }
+            }
+            Ok(st)
+        }
+        other => Err(format!("style spec must be a table or style name string, got {}", other.type_name())),
+    }
+}
+
 pub fn style_from(_theme: &Theme, v: &Value) -> Style {
     let mut st = Style::default();
     let Value::Table(t) = v else {

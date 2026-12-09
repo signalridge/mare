@@ -9,7 +9,7 @@ use mare_shared::bindings::{CORE_ACTIONS, Entry, When};
 use mare_shared::style::{Color, ColorMode, no_color_env};
 use mare_shared::ui::{EditorStateSnapshot, EditorSyncOp};
 
-use super::{UiCmd, UiShared, non_neg_int, style_from};
+use super::{UiCmd, UiShared, non_neg_int};
 
 fn pos_to_table(lua: &Lua, (row, col): (usize, usize)) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -448,7 +448,9 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         match spec {
             Some(v) => {
                 let mut th = s.theme.write().unwrap();
-                let st = style_from(&th, &v).resolve(&th);
+                let st = crate::ui_node::validate_style_spec(&th, &v)
+                    .map_err(|err| mlua::Error::runtime(format!("mare.ui.style: {err}")))?
+                    .resolve(&th);
                 th.set_style(&name, st);
                 drop(th);
                 mare_shared::style::theme_changed();
@@ -471,6 +473,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 t.set("dim", st.dim)?;
                 t.set("underline", st.underline)?;
                 t.set("strike", st.strike)?;
+                t.set("reverse", st.reverse)?;
                 Ok(Value::Table(t))
             }
         }
@@ -489,11 +492,12 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         km: &mare_shared::bindings::Keymap,
         s: &UiShared,
         context: &str,
-        norm_key: &str,
+        raw_or_norm_key: &str,
         when: &Value,
         action: Option<&str>,
         check_printable: bool,
     ) -> Result<When, String> {
+        let norm_key = mare_shared::bindings::normalize_key_sequence(raw_or_norm_key)?;
         for token in norm_key.split_whitespace() {
             let normalized = s.normalize_key(token);
             if mare_shared::bindings::is_reserved(&normalized) {
@@ -503,7 +507,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 ));
             }
         }
-        km.check_binding_target(context, norm_key, action)?;
+        km.check_binding_target(context, &norm_key, action)?;
         let names: Vec<String> = match when {
             Value::Nil => vec![],
             Value::String(st) => vec![st.to_string_lossy()],
@@ -512,7 +516,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         };
         let parsed = When::parse(names.iter().map(String::as_str))?;
         if check_printable && parsed.all == 0 && parsed.none == 0 {
-            let first_key = norm_key.split_whitespace().next().unwrap_or(norm_key);
+            let first_key = norm_key.split_whitespace().next().unwrap_or(&norm_key);
             if mare_shared::bindings::is_printable_key_name(first_key)
                 && let Some(def) = km.context_def(context)
                 && !def.swallow_printable
@@ -635,7 +639,10 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 let when: Value = item.get("when")?;
                 let action: Option<String> = item.get("action")?;
                 let check_printable: bool = item.get::<Option<bool>>("check_printable")?.unwrap_or(false);
-                let norm = normalize_seq_with(&s, &raw_key);
+                let norm = match mare_shared::bindings::normalize_key_sequence(&raw_key) {
+                    Ok(n) => n,
+                    Err(e) => return Ok((Value::Nil, Some(e))),
+                };
                 let parsed =
                     match validate_binding_spec(&km, &s, &context, &norm, &when, action.as_deref(), check_printable) {
                         Ok(w) => w,
