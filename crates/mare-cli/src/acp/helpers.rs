@@ -25,6 +25,10 @@ pub(super) fn resolve_cwd(cwd: &Path, default_cwd: &Path) -> Result<PathBuf, Str
     if !target.is_absolute() {
         return Err(format!("cwd must be an absolute path: {}", target.display()));
     }
+    let meta = std::fs::metadata(target).map_err(|e| format!("cwd is not accessible: {} ({e})", target.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("cwd must be an existing directory: {}", target.display()));
+    }
     Ok(target.to_path_buf())
 }
 
@@ -163,6 +167,9 @@ fn is_declared_image_mime(mime_type: Option<&str>) -> bool {
 
 /// Extract ordered text and image blocks from an ACP `session/prompt` request.
 pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<ExtractedPrompt, String> {
+    if blocks.is_empty() {
+        return Err("prompt must not be empty".into());
+    }
     let mut texts = Vec::new();
     let mut images = Vec::new();
     let mut content = Vec::new();

@@ -1679,3 +1679,84 @@ async fn tight_terminal_approval_with_preview_keeps_choices_preview_and_hints() 
     })
     .await
 }
+
+/// Issue #869: MCP elicitation preserves wire `property_order`, adds `(idx/total)` + input placeholders,
+/// and notifies when the user cancels a prompt with Esc.
+#[tokio::test]
+async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cancel() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({}), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"
+            NOTIFY_LOGS = {}
+            local orig_notify = mare.ui.notify
+            mare.ui.notify = function(msg, lvl, opts)
+                NOTIFY_LOGS[#NOTIFY_LOGS + 1] = msg
+                return orig_notify(msg, lvl, opts)
+            end
+            mare.task.spawn(function()
+                local elicit = require("mcp.elicit").elicit
+                local client = {
+                    respond = function(_, _id, r)
+                        ELICIT_ORDER_RES = r
+                    end,
+                }
+                elicit(
+                    { name = "demo" },
+                    client,
+                    {
+                        id = "req-869-1",
+                        property_order = { "zebra", "alpha" },
+                        params = {
+                            mode = "form",
+                            message = "Configure server",
+                            requestedSchema = {
+                                type = "object",
+                                properties = {
+                                    alpha = { type = "string", title = "Alpha" },
+                                    zebra = { type = "string", title = "Zebra" },
+                                },
+                            },
+                        },
+                    }
+                )
+            end)
+            "#,
+        )
+        .await;
+
+        t.until("elicit overview open", |s| s.contains("MCP demo asks for input") && s.contains("Answer")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("zebra requested first (1/2) with placeholder", |s| {
+            s.contains("Zebra (1/2)") && s.contains("Enter value")
+        })
+        .await;
+        t.vt.type_str("z-val");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        t.until("alpha requested second (2/2)", |s| s.contains("Alpha (2/2)")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("cancelled elicit responded", |t| {
+            eval::<bool>(&t.vt.host, "return ELICIT_ORDER_RES ~= nil").now_or_never().unwrap_or(false)
+        })
+        .await;
+
+        let action: String = eval(&t.vt.host, "return ELICIT_ORDER_RES.action").await;
+        assert_eq!(action, "cancel");
+        let cancelled_notice: bool = eval(
+            &t.vt.host,
+            r#"
+            for _, m in ipairs(NOTIFY_LOGS) do
+                if type(m) == "string" and m:find("Cancelled demo input request", 1, true) then
+                    return true
+                end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(cancelled_notice, "expected Cancelled demo input request notice");
+    })
+    .await
+}

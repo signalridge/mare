@@ -200,7 +200,8 @@ async fn plugin_cli(action: &PluginCmd, cli: &Cli, cwd: &Path) -> Result<()> {
     }
     let cfg = cfg.value;
     let action = action.clone();
-    mare_plugin::pkg_binding::run_cli(move |log| {
+    let to_stderr = !matches!(action, PluginCmd::List { .. } | PluginCmd::Check { .. });
+    mare_plugin::pkg_binding::run_cli_to(to_stderr, move |log| {
         let install = matches!(&action, PluginCmd::Install { .. });
         match action {
             PluginCmd::Sync => mare_plugin_manager::sync(&cfg, log),

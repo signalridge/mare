@@ -2734,3 +2734,109 @@ async fn mcp_connect_reconnect_and_cli_login_strip_tracebacks_and_use_stderr() {
         );
     }
 }
+
+/// Issue #890 & #891: project `.mcp.json` resolves relative `cwd` against project root, checks missing
+/// `cwd` / `env_file` (exiting 1 in `mare mcp list`), and surfaces clean exit code + stderr without
+/// `ProgressTrackingTransport` wrappers when a stdio server exits before completing MCP init.
+#[test]
+fn project_cwd_env_file_validation_and_clean_stdio_init_error() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let subdir = project.path().join("nested/sub");
+    let srv_work = project.path().join("srv_work");
+    let git_init = std::process::Command::new("git").args(["init", "-q"]).current_dir(project.path()).status().unwrap();
+    assert!(git_init.success());
+    std::fs::create_dir_all(&subdir).unwrap();
+    std::fs::create_dir_all(&srv_work).unwrap();
+    std::fs::write(srv_work.join(".env"), "TEST_890_TOKEN=ok\n").unwrap();
+
+    // 1. Valid project-relative cwd + env_file from nested subdir, plus broken cwd/env_file and crashing stdio.
+    std::fs::write(
+        project.path().join(".mcp.json"),
+        json!({
+            "mcpServers": {
+                "good-rel": {
+                    "command": fake_mcp_bin(),
+                    "args": ["scripted", "{}"],
+                    "cwd": "srv_work",
+                    "env_file": ".env"
+                },
+                "missing-cwd": {
+                    "command": fake_mcp_bin(),
+                    "args": ["scripted", "{}"],
+                    "cwd": "no-such-dir"
+                },
+                "missing-env": {
+                    "command": fake_mcp_bin(),
+                    "args": ["scripted", "{}"],
+                    "cwd": "srv_work",
+                    "env_file": "missing.env"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let out = mare_cmd()
+        .args(["--trust", "--approve-mcps", "mcp", "list"])
+        .current_dir(&subdir)
+        .env("MARE_HOME", home.path())
+        .run_output();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "mcp list with broken cwd/env_file must exit 1:\nstdout={stdout}\nstderr={stderr}"
+    );
+    assert!(stdout.contains("good-rel"), "expected good-rel in list:\n{stdout}");
+    assert!(stdout.contains("missing-cwd") && stdout.contains("missing-env"), "expected broken entries:\n{stdout}");
+
+    // 2. #891: crashing stdio server in eager connect includes exit status and stderr without wrapper noise.
+    let home2 = tempfile::tempdir().unwrap();
+    let proj2 = tempfile::tempdir().unwrap();
+    let git_init2 = std::process::Command::new("git").args(["init", "-q"]).current_dir(proj2.path()).status().unwrap();
+    assert!(git_init2.success());
+    std::fs::write(
+        proj2.path().join(".mcp.json"),
+        json!({
+            "mcpServers": {
+                "boom-stdio": {
+                    "command": "sh",
+                    "args": ["-c", "echo boom_891_stderr >&2; exit 42"],
+                    "tier": "eager"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let out2 = mare_cmd()
+        .args(["--trust", "--approve-mcps", "-p", "--model", "faux/echo", "--no-session", "hello"])
+        .current_dir(proj2.path())
+        .env("MARE_HOME", home2.path())
+        .stdin(std::process::Stdio::null())
+        .run_output();
+    let list2 = mare_cmd()
+        .args(["--trust", "--approve-mcps", "mcp", "list"])
+        .current_dir(proj2.path())
+        .env("MARE_HOME", home2.path())
+        .run_output();
+    let combined = format!(
+        "{}\n{}\n{}\n{}",
+        String::from_utf8_lossy(&out2.stderr),
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&list2.stderr),
+        String::from_utf8_lossy(&list2.stdout)
+    );
+    assert!(
+        combined.contains("boom_891_stderr") && (combined.contains("42") || combined.contains("exited")),
+        "expected stderr + exit code diagnostic for crashing stdio:\n{combined}"
+    );
+    assert!(
+        !combined.contains("ProgressTrackingTransport"),
+        "must strip internal ProgressTrackingTransport wrapper:\n{combined}"
+    );
+}

@@ -289,10 +289,18 @@ impl UserData for McpClient {
                 conn::Event::ResourcesChanged => serde_json::json!({ "type": "resources_changed" }),
                 conn::Event::Reconnected => serde_json::json!({ "type": "reconnected" }),
                 conn::Event::Elicit { id, params, cancel } => {
+                    let order: Vec<&str> = params
+                        .pointer("/requestedSchema/properties")
+                        .and_then(serde_json::Value::as_object)
+                        .map(|m| m.keys().map(String::as_str).collect())
+                        .unwrap_or_default();
                     let event =
                         json_to_lua(&lua, &serde_json::json!({ "type": "elicit", "id": id, "params": params }))?;
                     if let Value::Table(table) = &event {
                         table.set("cancel", crate::task::Token(cancel))?;
+                        if !order.is_empty() {
+                            table.set("property_order", lua.create_sequence_from(order)?)?;
+                        }
                     }
                     return Ok(event);
                 }

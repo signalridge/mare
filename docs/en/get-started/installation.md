@@ -301,9 +301,9 @@ When the version changes, mare re-extracts its built-in plugins and types into `
 | Directory | Default | Contents |
 | --- | --- | --- |
 | Config | `~/.config/mare` | `init.lua`, `.luarc.json`, `auth.json` (credentials), `mare-lock.json` (package lock), `plugins/` (your plugins) |
-| State | `~/.local/state/mare` | `state.json` (runtime choices), `trust.json`, `sessions/`, `log/`, `crashes/` |
+| State | `~/.local/state/mare` | `state.json` (runtime choices), `trust.json`, `sessions/`, `log/` (created lazily on first log entry), `crashes/` |
 | Data | `~/.local/share/mare` | `runtime/` (built-in plugins and types), `packages/` |
-| Cache | `~/.cache/mare` | `luac/` (compiled Lua bytecode cache) |
+| Cache | `~/.cache/mare` | `luac/` (compiled Lua bytecode cache, created lazily for user/third-party modules) |
 
 `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` move the corresponding directory (mare appends `mare`). Setting `MARE_HOME` puts `config`, `state`, `data` and `cache` under one directory instead, which is useful for trying a clean setup without touching your real one. `mare runtime` prints the runtime directory.
 

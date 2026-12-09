@@ -216,7 +216,8 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
                 if pre_json {
                     return Ok(crate::headless::usage_error(true, &msg));
                 }
-                return Err(anyhow::anyhow!(msg));
+                eprintln!("mare: {msg}");
+                return Ok(2);
             }
         },
         None => match std::env::current_dir() {
@@ -226,7 +227,8 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
                 if pre_json {
                     return Ok(crate::headless::usage_error(true, &msg));
                 }
-                return Err(anyhow::anyhow!(msg));
+                eprintln!("mare: {msg}");
+                return Ok(2);
             }
         },
     };
@@ -237,9 +239,22 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
     }
 
     let mode = resolve_mode(&cli);
+    let report_usage_for_mode = |err: &str| {
+        if matches!(mode, Mode::Print | Mode::Json) {
+            return crate::headless::usage_error(mode == Mode::Json, err);
+        }
+        eprintln!("mare: {err}");
+        2
+    };
     if cli.print && cli.mode.as_deref() == Some("rpc") {
         eprintln!("mare: --print cannot be used with --mode rpc");
         return Ok(2);
+    }
+    if cli.stream_deltas && mode != Mode::Json {
+        return Ok(report_usage_for_mode("--stream-deltas requires --json or --mode json"));
+    }
+    if cli.fork_session && !cli.continue_ && cli.resume.is_none() {
+        return Ok(report_usage_for_mode("--fork-session goes with -c or --resume"));
     }
     if (cli.web || cli.web_listen.is_some()) && mode != Mode::Rpc {
         return Ok(crate::headless::usage_error(
@@ -277,8 +292,8 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
         Ok(v) => v,
         Err(e) => {
             let msg = format!("{e:#}");
-            if mode == Mode::Json {
-                return Ok(crate::headless::usage_error(true, &msg));
+            if matches!(mode, Mode::Print | Mode::Json) {
+                return Ok(crate::headless::usage_error(mode == Mode::Json, &msg));
             }
             if cli.effort.as_deref().is_some_and(|eff| !is_valid_effort_name(eff)) {
                 eprintln!("mare: {msg}");

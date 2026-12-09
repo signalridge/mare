@@ -11,8 +11,8 @@ The process exit codes of `mare` for headless runs, RPC and ACP servers, the int
 | Code | `settled.reason` | Meaning |
 |---|---|---|
 | 0 | `completed` | The turn finished without an error. |
-| 1 | `error` | A provider, tool or runtime error. Also a session that `-c` or `--resume` could not find, and SIGTERM or SIGHUP. |
-| 2 | `usage` | Bad arguments or configuration: an unknown flag, no prompt, an unreadable stdin, a failing `init.lua`, a config warning under `--strict-config`, or a trust problem. The run never started. |
+| 1 | `error` | A provider, tool or runtime error. Also a session that `-c` or `--resume` could not find, an unknown `--agent` type, a blocking startup plugin failure (such as `on_invalid = "fail"`), and SIGTERM or SIGHUP. |
+| 2 | `usage` | Bad arguments or configuration: an unknown flag, incompatible or invalid flag values (such as `--session-id` format or duplicate id, `--fork-session` / `--all` without `-c`/`--resume`, `--stream-deltas` without `--json`, `--no-session` with `-c`/`--resume`/`--fork-session`/`--session-id`, or empty `-m`/`--name`/`--append-system-prompt`), no prompt, an unreadable stdin, corrupt `state.json` or failing `init.lua`, a config warning under `--strict-config`, or a trust problem. The run never started. |
 | 3 | `approval_unavailable` | An approval was answered with "deny and stop" (`abort`) and the turn was stopped. |
 | 4 | `max_turns` | `--max-turns` was reached. |
 | 4 | `timeout` | `--timeout` was reached. |

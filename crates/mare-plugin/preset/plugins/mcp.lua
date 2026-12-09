@@ -678,7 +678,7 @@ return {
 						local is_enabled, enabled_err = enabled(e)
 						local _, approved_err = D.approvals.approved(e)
 						local st = state_of(e)
-						if enabled_err or approved_err then
+						if enabled_err or approved_err or e.problem or e.rejected then
 							req.code = 1
 						elseif e.srv.required and is_enabled and st ~= "connected" and st ~= "disabled" then
 							req.code = 1
@@ -713,7 +713,7 @@ return {
 				end
 			end)
 			if not ok then
-				say_err("error: " .. require("mare_lib").clean_error(err))
+				say_err("mare: " .. require("mare_lib").clean_error(err))
 				req.code = 1
 			end
 		end)

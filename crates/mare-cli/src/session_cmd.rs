@@ -318,6 +318,11 @@ async fn session_archive(cwd: &Path, session: &str) -> Result<i32> {
 async fn session_unarchive(cwd: &Path, session: &str) -> Result<i32> {
     let shown = mare_shared::ansi::label(session, usize::MAX);
     with_resolved_session(cwd, session, true, |host, path| async move {
+        let got = call_service(&host, "session", "get", vec![J::String(path.clone())]).await?;
+        if got.get("archived").and_then(J::as_bool) != Some(true) {
+            eprintln!("mare: session `{shown}` is not archived");
+            return Ok(1);
+        }
         let _ = call_service(&host, "session", "unarchive", vec![J::String(path)]).await?;
         crate::signals::write_stdout_line(&format!("unarchived {shown}"))?;
         Ok(0)

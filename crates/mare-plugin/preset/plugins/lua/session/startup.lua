@@ -247,6 +247,7 @@ return function(D)
 			local ok, ierr = use_id(args.session_id)
 			if not ok then
 				err = ierr
+				err_code = "usage"
 			end
 		end
 		if args.name and not err and not named_by_fork then

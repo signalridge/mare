@@ -1875,3 +1875,42 @@ async fn model_refresh_softens_optional_offline_local_providers_and_writes_expli
         "raw Lua error details leaked to stderr:\nstderr={stderr_fail}"
     );
 }
+
+/// Issue #916: `how_to_login` suggests `/login <name>` when `mare.mode == "rpc"` and UI is
+/// connected (`mare.ui.connected()`), and `mare login <name>` when no UI is connected.
+#[tokio::test]
+async fn rpc_connected_ui_suggests_slash_login_in_status_lines() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut builder = env.host().faux(json!([{ "text": "ok" }])).no_session();
+        builder.opts.mode = mare_plugin::Mode::Rpc;
+        let h = builder.build().await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (disconnected, connected): (String, String) = eval(
+            &h,
+            r#"
+            local function collect()
+                local out = {}
+                for _, l in ipairs(LLM:status_lines()) do
+                    out[#out + 1] = l.text
+                end
+                return table.concat(out, "\n")
+            end
+            local orig_connected = mare.ui and mare.ui.connected
+            mare.ui = mare.ui or {}
+            mare.ui.connected = function() return false end
+            local off = collect()
+            mare.ui.connected = function() return true end
+            local on = collect()
+            if orig_connected then mare.ui.connected = orig_connected end
+            return off, on
+            "#,
+        )
+        .await;
+        assert!(disconnected.contains("`mare login google`"), "disconnected rpc should suggest CLI: {disconnected}");
+        assert!(connected.contains("run /login google"), "connected rpc UI should suggest slash command: {connected}");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -104,7 +104,8 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
     // directories and permissions: `--fix` only creates what's missing and tightens modes
     // (dirs 0700, credential / session files 0600) — nothing else is ever changed
     for (name, detail, ok) in fs_checks(fix) {
-        r.line(ok, name, &detail);
+        let warn = name == "directories" && !ok;
+        r.check(ok, warn, name, &detail);
     }
 
     check_terminal(&mut r);
@@ -524,7 +525,7 @@ fn session_index(r: &mut Report, root: &Path) {
     };
     let ok = !warn && note.is_empty() && rows == files as i64;
     let detail = format!("{state}: {rows} rows, {files} session files ({} journal){note}", ix.journal_mode());
-    r.check(ok, true, "session index", &detail);
+    r.check(ok, warn, "session index", &detail);
 }
 
 /// Directory and permission checks; with `fix`, create missing directories and set 0700 / 0600.
@@ -584,7 +585,7 @@ fn fs_checks_with_metadata(
         if missing.is_empty() {
             "present".into()
         } else {
-            format!("missing: {} (mare doctor --fix creates them)", missing.join(", "))
+            format!("missing: {} (created lazily on first use; mare doctor --fix creates them)", missing.join(", "))
         },
         missing.is_empty(),
     ));

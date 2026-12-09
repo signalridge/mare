@@ -1780,3 +1780,46 @@ async fn invalid_non_string_bash_command_replays_cleanly_on_session_loaded_and_r
     })
     .await
 }
+
+/// Issue #870 & #872: Startup MCP approval dialog ignores keystrokes (no search filter trap) and
+/// `/mcp` surfaces `config_errors` directly in the dialog body when `.mcp.json` has invalid entries.
+#[tokio::test]
+async fn startup_mcp_approval_ignores_typing_and_slash_mcp_shows_config_errors() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 80, 24, |env| {
+            std::fs::write(
+                env.cwd.join(".mcp.json"),
+                json!({
+                    "mcpServers": {
+                        "valid-870": { "command": "/bin/false", "tier": "deferred" },
+                        "bad name 872": { "command": "/bin/false" }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+        })
+        .await;
+
+        t.until("mcp start approval prompt", |s| s.contains("Start the MCP server")).await;
+        t.vt.type_str("zzz");
+        t.step().await;
+        let after_typing = t.screen();
+        assert!(
+            after_typing.contains("Start the MCP server") && !after_typing.contains("zzz"),
+            "startup MCP approval must not capture typing into a search filter:\n{after_typing}"
+        );
+
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("mcp start approval dismissed", |s| !s.contains("Start the MCP server")).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("/mcp").await;
+        t.until("mcp picker shows config error and valid server", |s| {
+            s.contains("valid-870") && s.contains("bad name 872")
+        })
+        .await;
+    })
+    .await
+}

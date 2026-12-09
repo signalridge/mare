@@ -286,3 +286,42 @@ fn cli_session_fork_empty_session_prints_single_clean_error() {
     assert!(!stderr.contains("branch has no effort record"), "spurious effort warning:\n{stderr}");
     assert!(!stderr.contains("invalid_arguments:"), "raw error code leaked:\n{stderr}");
 }
+
+/// Issue #918: session CLI/startup validation exits with code 2 on malformed/duplicate
+/// `--session-id`, `--no-session` conflicts, standalone `--fork-session`, and corrupt `state.json`.
+#[test]
+fn session_usage_errors_and_corrupt_state_exit_2() {
+    let s = Sessions::new();
+
+    // 1. `--no-session` conflicting with `-c` and `--fork-session` alone -> exit 2.
+    for args in [
+        &["--no-session", "-c", "-p", "--model", "faux/echo", "hi"][..],
+        &["--fork-session", "-p", "--model", "faux/echo", "hi"][..],
+        &["--session-id", "bad/slash", "-p", "--model", "faux/echo", "hi"][..],
+    ] {
+        let out = s.run(&s.work, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?} must exit 2, stderr={}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    // 2. Duplicate `--session-id` -> exit 2.
+    let first = s.run(&s.work, &["--session-id", "dup-0918", "-p", "--model", "faux/echo", "--yolo", "one"]);
+    assert!(first.status.success(), "stderr={}", String::from_utf8_lossy(&first.stderr));
+    let dup = s.run(&s.work, &["--session-id", "dup-0918", "-p", "--model", "faux/echo", "--yolo", "two"]);
+    assert_eq!(
+        dup.status.code(),
+        Some(2),
+        "duplicate --session-id must exit 2, stderr={}",
+        String::from_utf8_lossy(&dup.stderr)
+    );
+
+    // 3. Corrupt `state/state.json` exits 2 in headless `-p` mode (matching `--json`).
+    std::fs::create_dir_all(s.home.join("state")).unwrap();
+    std::fs::write(s.home.join("state/state.json"), "{corrupt json").unwrap();
+    let corrupt = s.run(&s.work, &["-p", "--model", "faux/echo", "hi"]);
+    assert_eq!(
+        corrupt.status.code(),
+        Some(2),
+        "corrupt state.json must exit 2 in -p mode, stderr={}",
+        String::from_utf8_lossy(&corrupt.stderr)
+    );
+}

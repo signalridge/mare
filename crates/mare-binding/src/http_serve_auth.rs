@@ -35,6 +35,7 @@ pub struct AuthState {
     source: TokenSource,
     cookie_name: String,
     secure_cookie: bool,
+    persistent_hmac_cookies: bool,
     inner: Mutex<AuthInner>,
 }
 
@@ -46,6 +47,55 @@ pub enum AuthOutcome {
 
 pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && bool::from(a.ct_eq(b))
+}
+
+fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5cu8; BLOCK];
+    for i in 0..BLOCK {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let inner = Sha256::new().chain_update(ipad).chain_update(msg).finalize();
+    let outer = Sha256::new().chain_update(opad).chain_update(inner).finalize();
+    outer.into()
+}
+
+fn sign_hmac_cookie(cookie_name: &str, token: &str) -> String {
+    let mut nonce = [0u8; 16];
+    rand::fill(&mut nonce[..]);
+    let nonce_b64 = URL_SAFE_NO_PAD.encode(nonce);
+    let msg = format!("mare-host-session:v1:{cookie_name}:{nonce_b64}");
+    let mac = hmac_sha256(token.as_bytes(), msg.as_bytes());
+    let mac_b64 = URL_SAFE_NO_PAD.encode(mac);
+    format!("{nonce_b64}.{mac_b64}")
+}
+
+fn verify_hmac_cookie(cookie_name: &str, token: &str, value: &str) -> bool {
+    let Some((nonce_b64, mac_b64)) = value.split_once('.') else {
+        return false;
+    };
+    if nonce_b64.is_empty() || mac_b64.is_empty() || URL_SAFE_NO_PAD.decode(nonce_b64).is_err() {
+        return false;
+    }
+    let Ok(provided_mac) = URL_SAFE_NO_PAD.decode(mac_b64) else {
+        return false;
+    };
+    if provided_mac.len() != 32 {
+        return false;
+    }
+    let msg = format!("mare-host-session:v1:{cookie_name}:{nonce_b64}");
+    let expected_mac = hmac_sha256(token.as_bytes(), msg.as_bytes());
+    ct_eq(&provided_mac, &expected_mac)
 }
 
 /// Generate a 32-byte OS-CSPRNG token encoded as unpadded base64url.
@@ -214,6 +264,7 @@ impl AuthState {
             source,
             cookie_name: SESSION_COOKIE_NAME.to_string(),
             secure_cookie: false,
+            persistent_hmac_cookies: false,
             inner: Mutex::new(AuthInner { last_token: initial, ..Default::default() }),
         })
     }
@@ -224,6 +275,12 @@ impl AuthState {
 
     pub fn set_secure_cookie(&mut self, secure: bool) {
         self.secure_cookie = secure;
+    }
+
+    /// Enable stateless HMAC-SHA256 cookies keyed off the active host token so browser sessions
+    /// survive host restarts while the host token remains unchanged (and invalidate on rotation).
+    pub fn set_persistent_hmac_cookies(&mut self, enabled: bool) {
+        self.persistent_hmac_cookies = enabled;
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -314,12 +371,18 @@ impl AuthState {
             authed_via = Some("header");
         }
 
-        // 3. In-memory HttpOnly session cookie
+        // 3. HttpOnly session cookie (stateless HMAC-signed for host webserver, else in-memory)
         if authed_via.is_none()
             && let Some(session_id) = extract_session_cookie(headers, &self.cookie_name)
-            && inner.sessions.iter().any(|s| ct_eq(s.as_bytes(), session_id.as_bytes()))
         {
-            authed_via = Some("cookie");
+            let valid = if self.persistent_hmac_cookies {
+                verify_hmac_cookie(&self.cookie_name, &expected, session_id)
+            } else {
+                inner.sessions.iter().any(|s| ct_eq(s.as_bytes(), session_id.as_bytes()))
+            };
+            if valid {
+                authed_via = Some("cookie");
+            }
         }
 
         if let Some(via) = authed_via {
@@ -383,11 +446,16 @@ impl AuthState {
                         );
                         return (AuthOutcome::Denied(invalid_redirect_path_response()), None);
                     };
-                    let session_id = generate_token();
-                    if inner.sessions.len() >= MAX_COOKIE_SESSIONS {
-                        inner.sessions.pop_front();
-                    }
-                    inner.sessions.push_back(session_id.clone());
+                    let session_id = if self.persistent_hmac_cookies {
+                        sign_hmac_cookie(&self.cookie_name, &expected)
+                    } else {
+                        let id = generate_token();
+                        if inner.sessions.len() >= MAX_COOKIE_SESSIONS {
+                            inner.sessions.pop_front();
+                        }
+                        inner.sessions.push_back(id.clone());
+                        id
+                    };
                     tracing::info!(
                         target: "mare::http_auth",
                         remote = %peer_addr,

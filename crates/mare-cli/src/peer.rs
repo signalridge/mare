@@ -464,12 +464,14 @@ where
     let deadline = tokio::time::Instant::now() + timeout;
 
     // 1. Complete the `initialize` handshake before sending `peer.message`.
+    let mut buffered_notifications = Vec::new();
     let _ = request_over_stream(
         &mut w,
         &mut lines,
         socket,
         deadline,
         timeout,
+        &mut buffered_notifications,
         StreamRequest {
             id: 1,
             method: mare_protocol::methods::INITIALIZE,
@@ -494,6 +496,7 @@ where
         socket,
         deadline,
         timeout,
+        &mut buffered_notifications,
         StreamRequest {
             id: 2,
             method: mare_protocol::methods::PEER_MESSAGE,
@@ -503,7 +506,56 @@ where
     )
     .await?;
     let status = response.pointer("/result/status").and_then(J::as_str).unwrap_or("sent");
+    if status == "held"
+        && let Some(message_id) = response.pointer("/result/message_id").and_then(J::as_str)
+    {
+        if let Some(outcome) = check_buffered_message_status(&buffered_notifications, message_id, socket)? {
+            return Ok(outcome);
+        }
+        loop {
+            let line = match tokio::time::timeout_at(deadline, lines.next_line()).await {
+                Ok(Ok(Some(line))) => line,
+                Ok(Ok(None)) => anyhow::bail!("{socket} closed the connection before deciding held message"),
+                Ok(Err(e)) => return Err(e.into()),
+                Err(_) => return Ok("held".to_string()),
+            };
+            let Ok(msg) = serde_json::from_str::<J>(&line) else { continue };
+            if let Some(outcome) = check_message_status(&msg, message_id, socket)? {
+                return Ok(outcome);
+            }
+        }
+    }
     Ok(status.to_string())
+}
+
+fn check_buffered_message_status(messages: &[J], message_id: &str, socket: &str) -> Result<Option<String>> {
+    for msg in messages {
+        if let Some(outcome) = check_message_status(msg, message_id, socket)? {
+            return Ok(Some(outcome));
+        }
+    }
+    Ok(None)
+}
+
+fn check_message_status(msg: &J, message_id: &str, socket: &str) -> Result<Option<String>> {
+    if msg.get("method").and_then(J::as_str) != Some(mare_protocol::methods::PEER_MESSAGE_STATUS) {
+        return Ok(None);
+    }
+    let params = &msg["params"];
+    if params.get("message_id").and_then(J::as_str) != Some(message_id) {
+        return Ok(None);
+    }
+    match params.get("status").and_then(J::as_str) {
+        Some("rejected") => {
+            let reason = params.get("reason").and_then(J::as_str).filter(|s| !s.is_empty());
+            match reason {
+                Some(why) => anyhow::bail!("{socket}: message rejected ({why})"),
+                None => anyhow::bail!("{socket}: message rejected"),
+            }
+        }
+        Some(other) => Ok(Some(other.to_string())),
+        None => Ok(None),
+    }
 }
 
 struct StreamRequest<'a> {
@@ -519,6 +571,7 @@ async fn request_over_stream<R>(
     socket: &str,
     deadline: tokio::time::Instant,
     timeout: std::time::Duration,
+    buffered_notifications: &mut Vec<J>,
     request: StreamRequest<'_>,
 ) -> Result<J>
 where
@@ -545,6 +598,9 @@ where
             .ok_or_else(|| anyhow::anyhow!("{socket} closed the connection"))?;
         let Ok(response) = serde_json::from_str::<J>(&line) else { continue };
         if response.get("id").and_then(J::as_u64) != Some(request.id) {
+            if response.get("method").and_then(J::as_str) == Some(mare_protocol::methods::PEER_MESSAGE_STATUS) {
+                buffered_notifications.push(response);
+            }
             continue;
         }
         if let Some(error) = response.get("error") {
@@ -660,5 +716,60 @@ mod tests {
         guard.disarm();
         drop(guard);
         assert!(sock.exists(), "disarmed guard must preserve socket file");
+    }
+
+    #[tokio::test]
+    async fn send_over_stream_waits_for_held_message_status() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        for (terminal_status, detail, expect_ok) in
+            [("rejected", Some("blocked by peer policy"), false), ("delivered", None, true)]
+        {
+            let (client, server) = tokio::io::duplex(4096);
+            let server_task = tokio::spawn(async move {
+                let (r, mut w) = tokio::io::split(server);
+                let mut lines = BufReader::new(r).lines();
+                // 1. Handshake (`initialize`)
+                let init_line = lines.next_line().await.unwrap().unwrap();
+                let init_req: serde_json::Value = serde_json::from_str(&init_line).unwrap();
+                let init_resp = serde_json::json!({ "jsonrpc": "2.0", "id": init_req["id"], "result": {} });
+                w.write_all(format!("{init_resp}\n").as_bytes()).await.unwrap();
+                w.flush().await.unwrap();
+
+                // 2. `peer.message` -> `"held"`
+                let msg_line = lines.next_line().await.unwrap().unwrap();
+                let msg_req: serde_json::Value = serde_json::from_str(&msg_line).unwrap();
+                let resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": msg_req["id"],
+                    "result": { "ok": true, "status": "held", "message_id": "m-42" }
+                });
+                w.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+                let mut notif = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "peer.message_status",
+                    "params": { "message_id": "m-42", "status": terminal_status }
+                });
+                if let Some(d) = detail {
+                    notif["params"]["reason"] = serde_json::json!(d);
+                }
+                w.write_all(format!("{notif}\n").as_bytes()).await.unwrap();
+                w.flush().await.unwrap();
+                let _ = lines.next_line().await;
+            });
+
+            let res =
+                super::send_over_stream(client, "mock-peer", "hello".to_owned(), std::time::Duration::from_secs(2))
+                    .await;
+            server_task.await.unwrap();
+            if expect_ok {
+                let status = res.unwrap_or_else(|e| panic!("expected delivery, got {e:#}"));
+                assert_eq!(status, "delivered");
+            } else {
+                let err = res.expect_err("rejected held message must error");
+                let msg = format!("{err:#}");
+                assert!(msg.contains("rejected") && msg.contains("blocked by peer policy"), "got: {msg}");
+            }
+        }
     }
 }

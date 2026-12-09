@@ -3504,3 +3504,74 @@ fn strict_config_rejects_ambiguous_keys_unknown_flavor_and_broken_themes() {
     assert!(err3.contains("no-such-flavor"), "{err3}");
     assert!(err3.contains("incomplete"), "{err3}");
 }
+
+/// Issue #892 & #901: CLI flag validation (exit 2) preserves `--tools ""`, routes non-query
+/// `mare plugin` failures cleanly to stderr, enforces `mare:` error prefix on `-C`, and exits 1
+/// when `mare session unarchive` is called on a non-archived session.
+#[test]
+fn cli_flag_validation_and_error_stream_consistency() {
+    let home = tempfile::tempdir().unwrap();
+
+    // #892: invalid flag combinations and empty non-tools string flags exit 2; `--tools ""` allowed.
+    for bad in [
+        &["-p", "--all", "hi"][..],
+        &["-p", "--stream-deltas", "hi"][..],
+        &["-p", "-m", "", "hi"][..],
+        &["-p", "--name", "", "hi"][..],
+        &["-p", "--append-system-prompt", "", "hi"][..],
+    ] {
+        let out = mare_cmd().args(bad).env("MARE_HOME", home.path()).stdin(Stdio::null()).run_output();
+        assert_eq!(out.status.code(), Some(2), "{bad:?} must exit 2, stderr={}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    let zero_tools = mare_cmd()
+        .args(["-p", "--no-session", "--model", "faux/echo", "--tools", "", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(
+        zero_tools.status.success(),
+        "--tools \"\" must remain valid: {}",
+        String::from_utf8_lossy(&zero_tools.stderr)
+    );
+
+    // #901: `-C /nonexistent` prefixes stderr with `mare:` and exits 2.
+    let bad_c = mare_cmd()
+        .args(["-C", "/no-such-mare-dir-901", "-p", "hi"])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert_eq!(bad_c.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&bad_c.stderr).contains("mare:"),
+        "-C error must start with mare:: {}",
+        String::from_utf8_lossy(&bad_c.stderr)
+    );
+
+    // #901: `mare session unarchive` on a non-archived session exits 1 cleanly.
+    let created = mare_cmd()
+        .args(["--session-id", "unarch-901", "-p", "--model", "faux/echo", "--yolo", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(created.status.success());
+    let unarch = mare_cmd().args(["session", "unarchive", "unarch-901"]).env("MARE_HOME", home.path()).run_output();
+    assert_eq!(unarch.status.code(), Some(1), "unarchiving active session must exit 1");
+    assert!(String::from_utf8_lossy(&unarch.stderr).contains("is not archived"));
+
+    // #901: `mare plugin install` error goes to stderr, never stdout.
+    let plug = mare_cmd()
+        .args(["plugin", "install", "https://example.invalid/nonexistent-plugin.git"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_OFFLINE", "1")
+        .run_output();
+    assert!(!plug.status.success());
+    assert!(
+        plug.stdout.is_empty(),
+        "mare plugin install error must not write to stdout: {:?}",
+        String::from_utf8_lossy(&plug.stdout)
+    );
+    assert!(!String::from_utf8_lossy(&plug.stderr).trim().is_empty());
+}

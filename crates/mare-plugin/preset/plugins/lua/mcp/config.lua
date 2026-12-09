@@ -285,11 +285,38 @@ return function(D)
 
 	--- the effective, expanded spec of an entry; fills e.missing
 	local function resolve(e)
+		e.problem = nil
 		local raw = e.raw
 		local missing = {}
 		local defer_env = (e.source == "project" and (not mare.trusted or not approved(e)))
 			or (e.source == "env" and not approved(e))
 		local srv = defer_env and copy_tree(raw) or expand_tree(raw, missing)
+		if
+			type(srv.cwd) == "string"
+			and srv.cwd ~= ""
+			and not srv.cwd:match("^/")
+			and not srv.cwd:match("^%a:[/\\]")
+		then
+			local cwd_base = (
+				e.source == "project"
+				and mare.project
+				and type(mare.project.root) == "string"
+				and mare.project.root ~= ""
+			)
+					and mare.project.root
+				or mare.cwd
+			srv.cwd = cwd_base .. "/" .. srv.cwd
+		end
+		if not defer_env and type(srv.cwd) == "string" and srv.command then
+			if srv.cwd == "" then
+				e.problem = "cwd must not be empty"
+			else
+				local st, _, stat_code = mare.fs.stat(srv.cwd, { strict = true })
+				if stat_code == "not_found" or (st and st.kind ~= "dir") then
+					e.problem = "cwd is not an existing directory: " .. srv.cwd
+				end
+			end
+		end
 		-- env_file (relative to the server's cwd or the project), then env over it.
 		-- Project-supplied `env_file` is never resolved before trust and approval, and is
 		-- confined strictly within `mare.project.root`.
@@ -368,9 +395,6 @@ return function(D)
 				end
 			end
 		end
-		if type(srv.cwd) == "string" and not srv.cwd:match("^/") and not srv.cwd:match("^%a:[/\\]") then
-			srv.cwd = mare.cwd .. "/" .. srv.cwd
-		end
 		local list = {}
 		for k in pairs(missing) do
 			list[#list + 1] = k
@@ -404,6 +428,8 @@ return function(D)
 				)
 		elseif e.source == "project" and e.srv.command and not mare.trusted then
 			return "untrusted", "project stdio servers start only in a trusted project"
+		elseif e.problem then
+			return "error", e.problem
 		end
 		return nil
 	end
