@@ -440,6 +440,10 @@ async fn wave3e_public_api_bad_args_and_fs_rpc_clean_errors() {
             local fs_true = call_err(function() return mare.fs.read(true) end)
             local fs_num = call_err(function() return mare.fs.read(123) end)
             local fs_val, fs_missing_err, fs_missing_kind = mare.fs.read("definitely_missing_wave3e.txt")
+            local _, fs_file_err, fs_file_kind = mare.fs.read("file")
+            local _, fs_dir_err, fs_dir_kind = mare.fs.read("dir")
+            local _, st_file_err, st_file_kind = mare.fs.stat("file", { strict = true })
+            local _, st_dir_err, st_dir_kind = mare.fs.stat("dir", { strict = true })
             local json_err = call_err(function() return mare.json.encode_strict() end)
             local j_res, j_err = JOBS:start()
             local a_append = call_err(function() return AGENT:append() end)
@@ -453,6 +457,14 @@ async fn wave3e_public_api_bad_args_and_fs_rpc_clean_errors() {
                 fs_val_nil = fs_val == nil,
                 fs_missing_err = tostring(fs_missing_err),
                 fs_missing_kind = tostring(fs_missing_kind),
+                fs_file_err = tostring(fs_file_err),
+                fs_file_kind = tostring(fs_file_kind),
+                fs_dir_err = tostring(fs_dir_err),
+                fs_dir_kind = tostring(fs_dir_kind),
+                st_file_err = tostring(st_file_err),
+                st_file_kind = tostring(st_file_kind),
+                st_dir_err = tostring(st_dir_err),
+                st_dir_kind = tostring(st_dir_kind),
                 json_err = json_err,
                 j_res_nil = j_res == nil,
                 j_err = tostring(j_err),
@@ -482,6 +494,16 @@ async fn wave3e_public_api_bad_args_and_fs_rpc_clean_errors() {
         assert_eq!(v["fs_missing_kind"], json!("not_found"));
         let missing = v["fs_missing_err"].as_str().unwrap();
         assert!(missing.contains("definitely_missing_wave3e.txt") && !missing.contains("(os error "), "{v}");
+        for (err_key, kind_key, expected_prefix) in [
+            ("fs_file_err", "fs_file_kind", "cannot read file:"),
+            ("fs_dir_err", "fs_dir_kind", "cannot read dir:"),
+            ("st_file_err", "st_file_kind", "cannot stat file:"),
+            ("st_dir_err", "st_dir_kind", "cannot stat dir:"),
+        ] {
+            assert_eq!(v[kind_key], json!("not_found"), "{v}");
+            let msg = v[err_key].as_str().unwrap();
+            assert!(msg.starts_with(expected_prefix) && !msg.contains("(os error "), "{err_key}: {v}");
+        }
         assert_eq!(v["j_res_nil"], json!(true));
         assert!(v["j_err"].as_str().unwrap().contains("spec table"), "{v}");
     })

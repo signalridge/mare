@@ -168,7 +168,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         match f.call::<MultiValue>(args) {
             Ok(value) => Ok(value),
             Err(err) => {
-                crate::exec_gate::poison(lua, format!("agent publication failed: {err}"));
+                let raw = err.to_string();
+                let first_line = raw.lines().next().unwrap_or("unknown error");
+                let summary = first_line.strip_prefix("runtime error: ").unwrap_or(first_line);
+                crate::exec_gate::poison(lua, format!("agent publication failed: {summary}"));
                 Err(err)
             }
         }

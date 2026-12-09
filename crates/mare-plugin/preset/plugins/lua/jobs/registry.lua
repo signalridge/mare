@@ -364,12 +364,12 @@ return function(D)
 	--- cancel(job_id, reason?, opts?) — SIGTERM the process group, SIGKILL after kill_grace_ms.
 	--- Idempotent for already-ended jobs; raises `jobs.unknown_job` if unknown.
 	function service.cancel(_, _, id, reason, opts)
-		if opts ~= nil and type(opts) ~= "table" then
-			require("mare_lib").fail("invalid_arguments", "jobs.cancel options must be a table")
-		end
 		local j = jobs[id]
 		if not j or not belongs_to_current(j) then
 			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
+		end
+		if opts ~= nil and type(opts) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "jobs.cancel options must be a table")
 		end
 		if j.status ~= "running" then
 			return {}
@@ -404,12 +404,12 @@ return function(D)
 
 	--- Non-consuming byte-offset read for the public `jobs.read` service contract.
 	function service.read(_, _, id, opts)
-		if opts ~= nil and type(opts) ~= "table" then
-			require("mare_lib").fail("invalid_arguments", "jobs.read options must be a table")
-		end
 		local j = jobs[id]
 		if not j or not belongs_to_current(j) then
 			require("mare_lib").fail("jobs.unknown_job", "unknown job: " .. tostring(id))
+		end
+		if opts ~= nil and type(opts) ~= "table" then
+			require("mare_lib").fail("invalid_arguments", "jobs.read options must be a table")
 		end
 		local max = resolve_read_max(opts)
 		local raw_offset = opts and tonumber(opts.offset)
@@ -477,12 +477,12 @@ return function(D)
 	--- write(id, data, opts?) -> ok, err: write to a running job's stdin (or PTY) and optionally
 	--- close stdin (`opts.eof = true`).
 	function service.write(self, caller, id, data, opts)
-		if opts ~= nil and type(opts) ~= "table" then
-			return false, "jobs.write options must be a table"
-		end
 		local j = service.get(self, caller, id, owner_of(caller))
 		if not j then
 			return false, "no such job"
+		end
+		if opts ~= nil and type(opts) ~= "table" then
+			return false, "jobs.write options must be a table"
 		end
 		if j.status ~= "running" then
 			return false, ("job %s is not running [status: %s]"):format(j.job_id, status_text(j))

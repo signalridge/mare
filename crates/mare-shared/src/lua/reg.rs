@@ -73,12 +73,28 @@ fn parse_args<A: FromLuaMulti>(lua: &Lua, public_name: &str, args: MultiValue) -
 }
 
 fn is_uncatchable_error(err: &mlua::Error) -> bool {
-    err.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<mlua::Error>(),
-            Some(mlua::Error::MemoryError(_) | mlua::Error::StackError | mlua::Error::SyntaxError { .. })
-        )
-    })
+    match err {
+        mlua::Error::MemoryError(_) | mlua::Error::StackError | mlua::Error::SyntaxError { .. } => true,
+        mlua::Error::CallbackError { cause, .. } => is_uncatchable_error(cause),
+        _ => err.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<mlua::Error>(),
+                Some(mlua::Error::MemoryError(_) | mlua::Error::StackError | mlua::Error::SyntaxError { .. })
+            )
+        }),
+    }
+}
+
+fn should_propagate_raw(err: &mlua::Error) -> bool {
+    match err {
+        mlua::Error::ExternalError(_) | mlua::Error::CallbackError { .. } => true,
+        _ => err.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<mlua::Error>(),
+                Some(mlua::Error::ExternalError(_) | mlua::Error::CallbackError { .. })
+            )
+        }),
+    }
 }
 
 fn clean_error_text(raw: &str) -> String {
@@ -86,7 +102,7 @@ fn clean_error_text(raw: &str) -> String {
     while let Some(rest) = s.strip_prefix("runtime error: ") {
         s = rest;
     }
-    s.split("\nstack traceback:").next().unwrap_or(s).trim_end().to_owned()
+    s.trim_end().to_owned()
 }
 
 fn settle_to_lua_pair(lua: &Lua, res: mlua::Result<MultiValue>) -> mlua::Result<MultiValue> {
@@ -105,6 +121,9 @@ fn settle_to_lua_pair(lua: &Lua, res: mlua::Result<MultiValue>) -> mlua::Result<
             if let Some(coded) = err.chain().find_map(|cause| cause.downcast_ref::<crate::errors::Coded>()) {
                 let tbl = crate::lua_error::error_value(lua, coded.code, &coded.message, Value::Nil)?;
                 return Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::Table(tbl)]));
+            }
+            if should_propagate_raw(&err) {
+                return Err(err);
             }
             let msg = clean_error_text(&err.to_string());
             Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::String(lua.create_string(&msg)?)]))

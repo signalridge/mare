@@ -60,7 +60,7 @@ impl FsFailure {
     /// Attach operation and path context to OS filesystem failures (without `(os error N)` suffixes)
     /// while leaving sandbox denial and already-contextualized messages untouched.
     pub fn with_context(self, op: &str, path: &str) -> Self {
-        if self.kind == FsErrorKind::Denied || (!path.is_empty() && self.message.contains(path)) {
+        if self.kind == FsErrorKind::Denied || self.message.starts_with("cannot ") {
             return self;
         }
         let clean = match self.message.rfind(" (os error ") {
