@@ -1677,6 +1677,7 @@
 | `ui.ToolCall:render(call, result, expanded, info)` |  |
 | `ui.ToolCall:running(label)` | The head of a running call: a spinner, or a steady pending dot when `still` is set. |
 | `ui.ToolCall:has_diff(node)` | Whether `node` is, or holds, a diff (edit / write / apply_patch results). |
+| `ui.has_custom_tool_call(part)` | Whether `ui.ToolCall.header` or `ui.ToolCall.render` has been customized. |
 | `ui.status(id, spec)` | Register or update a status bar segment; returns a release function. |
 | `ui.status_redraw(id)` | Redraw one registered status segment (`id`) or all of them (`nil`). |
 | `ui.Editor:apply()` |  |

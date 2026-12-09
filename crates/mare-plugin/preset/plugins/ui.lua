@@ -49,8 +49,6 @@ return {
 			ctx = ctx,
 			cfg = cfg,
 			U = U,
-			default_tool_header = U.ToolCall.header,
-			default_tool_render = U.ToolCall.render,
 		}
 		D.service = require("ui.service")(D)
 

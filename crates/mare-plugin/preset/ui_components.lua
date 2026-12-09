@@ -602,6 +602,27 @@ function ui.ToolCall:render(call, result, expanded, info)
 	return ui.Lines({ head, self:body(node) })
 end
 
+local default_tool_header = ui.ToolCall.header
+local default_tool_render = ui.ToolCall.render
+
+--- Whether `ui.ToolCall.header` or `ui.ToolCall.render` was replaced/wrapped after preset load.
+---@param part? "header"|"render"
+---@return boolean
+function ui.has_custom_tool_call(part)
+	local tc = type(ui.ToolCall) == "table" and ui.ToolCall or nil
+	if tc == nil then
+		return false
+	end
+	if part == "header" then
+		return tc.header ~= nil and tc.header ~= default_tool_header
+	end
+	if part == "render" then
+		return tc.render ~= nil and tc.render ~= default_tool_render
+	end
+	return (tc.header ~= nil and tc.header ~= default_tool_header)
+		or (tc.render ~= nil and tc.render ~= default_tool_render)
+end
+
 ---------------------------------------------------------------------------
 -- status bar: single status-segment registration surface
 ---------------------------------------------------------------------------

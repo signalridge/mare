@@ -54,11 +54,11 @@ return function(D)
 	end
 
 	local function has_custom_tool_render()
-		return D.default_tool_render ~= nil and U.ToolCall.render ~= D.default_tool_render
+		return U.has_custom_tool_call ~= nil and U.has_custom_tool_call("render")
 	end
 
 	local function has_custom_tool_header()
-		return D.default_tool_header ~= nil and U.ToolCall.header ~= D.default_tool_header
+		return U.has_custom_tool_call ~= nil and U.has_custom_tool_call("header")
 	end
 
 	local function should_bypass_group(call)

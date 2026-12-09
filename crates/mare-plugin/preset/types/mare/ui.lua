@@ -835,6 +835,11 @@ function ui.ToolCall:running(label) end
 ---@return boolean
 function ui.ToolCall:has_diff(node) end
 
+--- Whether `ui.ToolCall.header` or `ui.ToolCall.render` has been customized.
+---@param part? "header"|"render"
+---@return boolean
+function ui.has_custom_tool_call(part) end
+
 --- Register or update a status bar segment; returns a release function.
 ---@param id string
 ---@param spec {align?: "left"|"right", order?: number, keep?: boolean, render: fun(width: integer): mare.Node|nil}

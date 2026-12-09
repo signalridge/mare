@@ -2118,6 +2118,100 @@ async fn custom_tool_hooks_and_assistant_marker_apply_across_bash_exploration_an
     .await
 }
 
+/// Issue #831: `ToolCall:header` and `ToolCall:render` overridden in `init.lua` (before `ui`
+/// plugin apply) independently take effect across `bash`, `read` (exploration group), and `write`
+/// without `mare.ui.renderer(...)`.
+#[cfg(unix)]
+#[tokio::test]
+async fn init_lua_tool_call_header_and_render_apply_independently() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [
+                    { "name": "bash", "arguments": { "command": "echo bash_ok" } },
+                    { "name": "read", "arguments": { "path": "hello.txt" } },
+                    { "name": "write", "arguments": { "path": "w.txt", "content": "written\n" } }
+                ]
+            },
+            { "text": "done_init_tools" }
+        ]);
+        let cfg_full = json!({
+            "plugins": {
+                "permissions": { "enabled": true, "preset": "full-access", "untrusted_preset": "full-access" }
+            }
+        });
+
+        // 1. init.lua overrides ToolCall:header only (no ToolCall:render, no mare.ui.renderer).
+        {
+            let init_header = r#"
+function mare.ui.ToolCall:header(summary, state)
+    return ui.Line({ ui.Span("INIT_HEADER:" .. tostring(summary) .. ":" .. tostring(state)):hl("MareToolOk") })
+end
+"#;
+            let mut t = Term::with_all_builtins(script.clone(), cfg_full.clone(), json!({}), 100, 30, |env| {
+                std::fs::write(env.cwd.join("hello.txt"), "hello world\n").unwrap();
+                std::fs::create_dir_all(env.config_dir()).unwrap();
+                std::fs::write(env.config_dir().join("init.lua"), init_header).unwrap();
+            })
+            .await;
+            t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+            t.submit("run tools with init header").await;
+            t.until("reply rendered", |s| s.contains("done_init_tools")).await;
+            t.idle().await;
+
+            let hist = t.history();
+            assert!(hist.contains("INIT_HEADER:Bash(echo bash_ok):ok"), "init header missing for bash:\n{hist}");
+            assert!(!hist.contains("Ran echo bash_ok"), "bash fell back to built-in header:\n{hist}");
+            assert!(hist.contains("INIT_HEADER:Read 1 file:ok"), "init header missing for exploration group:\n{hist}");
+            assert!(hist.contains("INIT_HEADER:Write(w.txt):ok"), "init header missing for write:\n{hist}");
+
+            t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+            t.until("expanded transcript shows init header on read", |s| s.contains("INIT_HEADER:Read(hello.txt):ok"))
+                .await;
+        }
+
+        // 2. init.lua overrides ToolCall:render only (no ToolCall:header, no mare.ui.renderer).
+        {
+            let init_render = r#"
+function mare.ui.ToolCall:render(call, _result, expanded, info)
+    local tag = expanded and "INIT_RENDER_EXPANDED:" or "INIT_RENDER:"
+    return ui.Line({ ui.Span(tag .. tostring(call.name) .. ":" .. tostring(info.summary)):hl("MareAccent") })
+end
+"#;
+            let mut t = Term::with_all_builtins(script, cfg_full, json!({}), 100, 30, |env| {
+                std::fs::write(env.cwd.join("hello.txt"), "hello world\n").unwrap();
+                std::fs::create_dir_all(env.config_dir()).unwrap();
+                std::fs::write(env.config_dir().join("init.lua"), init_render).unwrap();
+            })
+            .await;
+            t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+            t.submit("run tools with init render").await;
+            t.until("reply rendered", |s| s.contains("done_init_tools")).await;
+            t.idle().await;
+
+            let hist = t.history();
+            assert!(hist.contains("INIT_RENDER:bash:Bash(echo bash_ok)"), "init render missing for bash:\n{hist}");
+            assert!(hist.contains("INIT_RENDER:read:Read(hello.txt)"), "init render missing for read:\n{hist}");
+            assert!(
+                !hist.contains("Read 1 file"),
+                "read stayed grouped instead of using init ToolCall:render:\n{hist}"
+            );
+            assert!(hist.contains("INIT_RENDER:write:Write(w.txt)"), "init render missing for write:\n{hist}");
+
+            t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+            t.until("expanded transcript shows init render for all tools", |s| {
+                s.contains("INIT_RENDER_EXPANDED:bash:Bash(echo bash_ok)")
+                    && s.contains("INIT_RENDER_EXPANDED:read:Read(hello.txt)")
+                    && s.contains("INIT_RENDER_EXPANDED:write:Write(w.txt)")
+            })
+            .await;
+        }
+    })
+    .await
+}
+
 /// Issue #838: Failed non-denied tool call headers never display past-tense success verbs
 /// (`Wrote`, `Patched`, `Fetched`), and collapsed denied tool rows surface denial reasons cleanly.
 #[cfg(unix)]
