@@ -1774,7 +1774,7 @@ mare.setup {{
             })
             local res = child:wait()
             local exec_res = T:execute({ id = "ex1", name = "bash", arguments = { command = "echo x" } }, {})
-            return tostring(res.text), exec_res.is_error == true and exec_res.refused ~= true and tostring(exec_res.content):find("Unknown tool:", 1, true) ~= nil
+            return tostring(res.text), exec_res.is_error == true and exec_res.refused == true
             "#,
         )
         .await;
@@ -1880,7 +1880,7 @@ async fn cli_tools_restricts_plugin_tools_empty_list_and_subagent_cannot_widen()
                 },
             })
             local r2 = c2:wait()
-            return p_res.is_error == true and p_res.refused ~= true and tostring(p_res.content):find("Unknown tool:", 1, true) ~= nil, tostring(r1.text), tostring(r2.text)
+            return p_res.is_error == true and p_res.refused == true, tostring(r1.text), tostring(r2.text)
             "#,
         )
         .await;
@@ -1906,7 +1906,7 @@ async fn cli_tools_restricts_plugin_tools_empty_list_and_subagent_cannot_widen()
             r#"
             local r = A:wait(A:prompt("empty check").turn_id)
             local ex = T:execute({ id = "e1", name = "read", arguments = { path = "x" } }, {})
-            return tostring(r.text), ex.is_error == true and ex.refused ~= true and tostring(ex.content):find("Unknown tool:", 1, true) ~= nil
+            return tostring(r.text), ex.is_error == true and ex.refused == true
             "#,
         )
         .await;

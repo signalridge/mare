@@ -100,7 +100,17 @@ return function(D)
 	--- output clipped to its last lines with a "… N more lines" hint above them (ctrl+o / ctrl+t
 	--- show everything); a failed command has the error style and its exit code
 	local function bash_node(call, res, expanded, live)
-		local cmd = (call.arguments or {}).command or ""
+		local args = (type(call) == "table" and type(call.arguments) == "table") and call.arguments or nil
+		local raw_cmd = args and args.command
+		local cmd
+		if raw_cmd == nil then
+			cmd = ""
+		elseif type(raw_cmd) == "string" then
+			cmd = raw_cmd
+		else
+			local ok, encoded = pcall(mare.json.encode, raw_cmd)
+			cmd = (ok and type(encoded) == "string") and encoded or tostring(raw_cmd)
+		end
 		local cmd_lines = {}
 		for l in string.gmatch(cmd .. "\n", "(.-)\n") do
 			cmd_lines[#cmd_lines + 1] = l

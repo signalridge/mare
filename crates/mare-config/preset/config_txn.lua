@@ -351,7 +351,7 @@ function state.config_run(job)
 				end
 			else
 				s.remember_base(o.path, o.old_c.present, o.old_c.value, old_sources)
-				s.sources[o.path] = { layer = s.layer_runtime, at = job.at }
+				s.sources[o.path] = { layer = s.layer_runtime, where = job.at }
 				for _, al in ipairs(o.changes) do
 					I().clear_sources(al.path)
 					local v = get_in(o.new_c.value, al.keys)

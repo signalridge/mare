@@ -361,7 +361,13 @@ async fn nested_partial_apply_commits_applied_prefix_and_keeps_remaining_leaves(
     local(async {
         let (_env, h) = host("mare.plugin('own', { obj = { a = 1, b = 2, c = 3 } })").await;
         exec(&h, "RESET() TX.SCRIPT['plugins.own.obj.b'] = 'fail'").await;
-        let e = write(&h, "mare.plugin('own', { obj = { a = 10, b = 20, c = 30 } })").await;
+        let e: String = h
+            .lua()
+            .load("return W(function() mare.plugin('own', { obj = { a = 10, b = 20, c = 30 } }) end)")
+            .set_name("@partial_write.lua")
+            .eval_async()
+            .await
+            .unwrap();
         assert!(
             e.contains("own refuses plugins.own.obj.b")
                 && e.contains("did not apply: plugins.own.obj.b, plugins.own.obj.c"),
@@ -373,6 +379,29 @@ async fn nested_partial_apply_commits_applied_prefix_and_keeps_remaining_leaves(
         assert_eq!(h.kernel.config().pointer("/plugins/own/obj"), Some(&json!({ "a": 10, "b": 2, "c": 3 })));
         assert_eq!(names(&s["changed"]), vec!["plugins.own.obj.a"]);
         assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.obj.a']").await, 10);
+        let src_and_desc: Value = serde_json::from_str(
+            &eval::<String>(
+                &h,
+                "return mare.json.encode({ sources = mare.config_sources(), desc = mare.config_describe('plugins.own.obj') })",
+            )
+            .await,
+        )
+        .unwrap();
+        assert_eq!(
+            src_and_desc["sources"]["plugins.own.obj"]["where"].as_str(),
+            Some("partial_write.lua:1"),
+            "partial-apply parent source must record `where`: {src_and_desc}"
+        );
+        assert_eq!(
+            src_and_desc["desc"]["plugins.own.obj"]["source"]["where"].as_str(),
+            Some("partial_write.lua:1"),
+            "mare.config_describe must preserve parent `where`: {src_and_desc}"
+        );
+        assert_eq!(
+            src_and_desc["desc"]["plugins.own.obj.a"]["source"]["where"].as_str(),
+            Some("partial_write.lua:1"),
+            "mare.config_describe must preserve applied leaf `where`: {src_and_desc}"
+        );
         exec(&h, "TX.SCRIPT['plugins.own.obj.b'] = nil").await;
         tail_ok(&h, 11).await;
         h.shutdown().await;

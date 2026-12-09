@@ -651,7 +651,7 @@ async fn malformed_apply_patch_preserves_parser_reason_before_execution() {
 
             let r = call(&h, "apply_patch", json!({ "input": bad })).await;
             assert_eq!(r["is_error"], true, "expected error for malformed patch {bad:?}: {r}");
-            assert!(r["refused"] != true, "malformed patch must be an argument error, not a policy denial: {r}");
+            assert_eq!(r["refused"], true, "malformed patch must fail before execution in access/validation: {r}");
             let t = text(&r);
             assert!(t.contains("Invalid arguments:"), "expected pre-exec refusal label for {bad:?}, got: {t}");
             assert!(

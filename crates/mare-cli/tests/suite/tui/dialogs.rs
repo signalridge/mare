@@ -1697,3 +1697,33 @@ async fn invalid_tool_arguments_render_real_error_instead_of_denied_in_compact_t
     })
     .await
 }
+
+/// Regression for #990/#103: non-string `bash.command` (e.g. an array) must render safely via
+/// `bash_node` in compact transcript without crashing on `cmd .. "\n"` or dropping the card.
+#[tokio::test]
+async fn invalid_non_string_bash_command_renders_without_crashing() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [{ "name": "bash", "arguments": { "command": ["echo", "hi"] } }],
+                "text": ""
+            },
+            { "text": "used string command next" }
+        ]);
+        let mut t = Term::with(script, json!({ "reduce_motion": true }), 110, 26).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("bad bash").await;
+        t.until("reply settled", |s| s.contains("used string command next")).await;
+        t.idle().await;
+
+        let live = t.history();
+        assert!(
+            live.contains(r#"Ran ["echo","hi"]"#) && live.contains("Invalid arguments:"),
+            "compact transcript must render non-string bash command and its invalid-arguments error:\n{live}"
+        );
+        assert!(!live.contains("— denied"), "invalid bash arguments must not render as denied:\n{live}");
+    })
+    .await
+}
