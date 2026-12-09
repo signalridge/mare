@@ -317,7 +317,7 @@ pub(super) async fn handle_ui_detach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
             conn.sub_wake.notify_one();
         }
     }
-    conn.rpc.promote_fallback_answerer(&rt.host, &rt.session_id, Some(conn.id)).await;
+    conn.rpc.promote_fallback_answerer(&rt.host, &rt.session_id, Some(conn.id), false).await;
     Ok(serde_json::to_value(proto::UiDetachResult { session_id: rt.session_id.clone() }).unwrap_or(J::Null))
 }
 

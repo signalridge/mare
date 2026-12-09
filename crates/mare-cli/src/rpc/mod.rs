@@ -899,7 +899,7 @@ impl RpcRuntime {
         // Fallback for sessions opened from Lua (`creator = None`), by an owner without
         // UI/approvals/elicitation capabilities, or after an answerer disconnects/detaches: grant
         // the vacant answerer slot to the best eligible connected owner connection.
-        self.promote_fallback_answerer(&rt.host, &rt.session_id, None).await;
+        self.promote_fallback_answerer(&rt.host, &rt.session_id, None, true).await;
         self.wake_events();
     }
 
@@ -1026,13 +1026,25 @@ impl RpcRuntime {
         host: &Arc<Host>,
         session_id: &str,
         exclude_conn: Option<mare_host::ConnId>,
+        allow_unattached_ui: bool,
     ) {
         if host.answerer.holder().is_some() {
             return;
         }
         let host_key = Arc::as_ptr(host) as usize;
         let mut conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
-        conns.sort_by_key(|c| (!(host.shell.is_attached(c.id) && !c.ui_declined_on(host_key)), c.id.0));
+        conns.sort_by_key(|c| {
+            let caps = c.caps.borrow();
+            let ui_declined = c.ui_declined_on(host_key);
+            let tier = if host.shell.is_attached(c.id) && !ui_declined && caps.ui {
+                0u8
+            } else if caps.approvals || caps.elicitation {
+                1u8
+            } else {
+                2u8
+            };
+            (tier, c.id.0)
+        });
         for conn in conns {
             if exclude_conn.is_some_and(|id| id == conn.id) || !conn.is_owner() {
                 continue;
@@ -1060,13 +1072,16 @@ impl RpcRuntime {
             let mut caps = conn.caps.borrow().clone();
             let ui_declined = conn.ui_declined_on(host_key);
             let promote_attached_ui = live_host.shell.is_attached(conn.id) && !ui_declined && caps.ui;
-            let wants_answerer = promote_attached_ui || caps.approvals || caps.elicitation;
+            let wants_answerer = promote_attached_ui
+                || caps.approvals
+                || caps.elicitation
+                || (allow_unattached_ui && !ui_declined && caps.ui);
             if !wants_answerer || !access::authorize(&conn, &live_host, access::Op::Answerer).is_allowed() {
                 continue;
             }
             if promote_attached_ui {
                 live_host.shell.set_responder(conn.id, true);
-            } else {
+            } else if ui_declined {
                 caps.ui = false;
             }
             if apply_capabilities_on_session(&conn, &live_sid, &live_host, &caps).await.is_ok() {

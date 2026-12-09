@@ -596,6 +596,7 @@ impl Kernel {
     /// Insert or replace a [`PluginDef`] inside an isolated test kernel and refresh its event catalog
     /// without mutating VM-global CLI flags.
     pub fn upsert_test_def(&self, def: PluginDef) {
+        let config = self.config();
         {
             let mut st = self.st();
             let state = &mut *st;
@@ -605,7 +606,7 @@ impl Kernel {
                 state.defs.push(def);
             }
             Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems);
-            Self::rebuild_event_catalog_locked(state);
+            Self::rebuild_event_catalog_locked(state, &config);
         }
         crate::dispatch::policy_prims::sync_points(self);
         self.sync_event_log_contracts();
@@ -642,11 +643,12 @@ impl Kernel {
 
     /// Synchronize derived policy points, event log contracts, and plugin flags after `state.defs` changes.
     pub(crate) fn sync_defs_state(&self) {
+        let config = self.config();
         {
             let mut st = self.st();
             let state = &mut *st;
             Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems);
-            Self::rebuild_event_catalog_locked(state);
+            Self::rebuild_event_catalog_locked(state, &config);
         }
         crate::dispatch::policy_prims::sync_points(self);
         self.sync_event_log_contracts();

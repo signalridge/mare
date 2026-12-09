@@ -716,10 +716,10 @@ pub(crate) async fn serve_with_io<R>(
     if !owns_process_lifecycle {
         let active = rpc.active_sessions();
         for rt in &active {
-            rpc.promote_fallback_answerer(&rt.host, &rt.session_id, Some(conn.id)).await;
+            rpc.promote_fallback_answerer(&rt.host, &rt.session_id, Some(conn.id), true).await;
         }
         if rpc.attached_host.is_some() && !active.iter().any(|rt| Arc::ptr_eq(&rt.host, &host)) {
-            rpc.promote_fallback_answerer(&host, "", Some(conn.id)).await;
+            rpc.promote_fallback_answerer(&host, "", Some(conn.id), true).await;
         }
     }
     // Stdio input EOF/read failure closes the primary connection and stops active runs. A peer

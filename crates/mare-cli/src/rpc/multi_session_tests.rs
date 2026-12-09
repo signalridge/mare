@@ -8993,6 +8993,7 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
             assert_eq!(sig_rep["error"]["data"]["code"], "terminal.signal_refused", "{sig_rep}");
 
             // 4. On Unix, terminal.close follows SIGTERM -> grace_ms -> SIGKILL (does not kill immediately via \x03 SIGINT).
+            #[cfg(unix)]
             let started = std::time::Instant::now();
             rpc_send(
                 &mut cw,

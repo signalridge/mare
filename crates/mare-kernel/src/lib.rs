@@ -278,8 +278,9 @@ impl Kernel {
             let st = self.st();
             (st.contracts.clone(), st.event_codecs.clone())
         };
+        let config = self.config();
         let mut state = State { next_id: 1, contracts, event_codecs, ..Default::default() };
-        Self::rebuild_event_catalog_locked(&mut state);
+        Self::rebuild_event_catalog_locked(&mut state, &config);
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {
             id,
@@ -372,6 +373,12 @@ impl Kernel {
 
     pub fn set_config(&self, t: serde_json::Value) {
         *self.0.config.lock().unwrap() = t.clone();
+        {
+            let mut st = self.st();
+            Self::rebuild_event_catalog_locked(&mut st, &t);
+        }
+        dispatch::policy_prims::sync_points(self);
+        self.sync_event_log_contracts();
         self.release_unauthorized_baselines(&t);
         self.0.event_log.clear_all_cursor_decisions();
         self.taps_changed();

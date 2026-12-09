@@ -34,3 +34,70 @@ fn builtin_llm_contract_covers_session_resume_fallbacks() {
         assert!(!spec.get::<Option<bool>>("optional").unwrap().unwrap_or(false), "{method} must be required");
     }
 }
+
+#[tokio::test]
+async fn duplicate_contract_providers_refuse_second_without_failing_first() {
+    use crate::common::{TestEnv, local};
+
+    local(async {
+        let env = TestEnv::new().await;
+        super::write_plugin(
+            &env,
+            "dup1",
+            r#"return {
+                name = "dup1",
+                provide = { "dupsvc" },
+                contracts = {
+                    dupsvc = {
+                        doc = "First provider",
+                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                    },
+                },
+                apply = function(ctx)
+                    local cordis = require("cordis")
+                    local S = cordis.class("Dup1Svc", mare.Service)
+                    function S:constructor(sctx) S.super.constructor(self, sctx, "dupsvc") end
+                    function S:ping() return "ok-dup1" end
+                    ctx:plugin(S)
+                end,
+            }"#,
+        );
+        super::write_plugin(
+            &env,
+            "dup2",
+            r#"return {
+                name = "dup2",
+                provide = { "dupsvc" },
+                contracts = {
+                    dupsvc = {
+                        doc = "Second provider",
+                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                    },
+                },
+                apply = function(ctx)
+                    local cordis = require("cordis")
+                    local S = cordis.class("Dup2Svc", mare.Service)
+                    function S:constructor(sctx) S.super.constructor(self, sctx, "dupsvc") end
+                    function S:ping() return "ok-dup2" end
+                    ctx:plugin(S)
+                end,
+            }"#,
+        );
+        let h = super::host(&env).await;
+        use mlua::ObjectLike as _;
+        let svc = h.service_table("dupsvc").unwrap_or_else(|| panic!("dupsvc missing: {:?}", h.kernel.problems()));
+        let out: String = svc.call_method("ping", ()).unwrap();
+        assert_eq!(out, "ok-dup1");
+        let problems = h.kernel.problems();
+        assert!(
+            problems.iter().any(|p| p.contains("dup2") && p.contains("dup1")),
+            "expected duplicate refusal problem: {problems:?}"
+        );
+        assert!(
+            !problems.iter().any(|p| p.contains("multiple declared contracts")),
+            "first provider must not fail with multiple declared contracts: {problems:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
