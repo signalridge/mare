@@ -369,15 +369,25 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let timeout_dur = match timeout_val {
                     Some(Value::Boolean(false)) => None,
                     Some(Value::Integer(n)) if n > 0 => Some(Duration::from_millis(n as u64)),
-                    Some(Value::Number(n)) if n.is_finite() && n > 0.0 => Some(Duration::from_millis(n as u64)),
+                    Some(Value::Number(n)) if n.is_finite() && n > 0.0 && n <= (u64::MAX as f64) => {
+                        Some(Duration::from_millis(n as u64))
+                    }
                     Some(Value::Nil) | None => Some(Duration::from_millis(5_000)),
                     Some(_) => {
                         return Err(mlua::Error::runtime(
-                            "mare.task.run_bounded: timeout_ms must be a positive number or false",
+                            "mare.task.run_bounded: timeout_ms must be a positive finite number or false",
                         ));
                     }
                 };
                 let cancel = cancel_res?.flatten();
+
+                let deadline = timeout_dur
+                    .map(|d| {
+                        std::time::Instant::now()
+                            .checked_add(d)
+                            .ok_or_else(|| mlua::Error::runtime("mare.task.run_bounded: timeout_ms is out of range"))
+                    })
+                    .transpose()?;
 
                 let th = lua.create_thread(f)?;
                 if let Some(ctx) = ectx {
@@ -386,7 +396,6 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let instructions = Arc::new(AtomicU64::new(0));
                 let tripped = Arc::new(AtomicBool::new(false));
                 let trip_reason = Arc::new(std::sync::Mutex::new(None::<&'static str>));
-                let deadline = timeout_dur.map(|d| std::time::Instant::now() + d);
 
                 let h_ins = Arc::clone(&instructions);
                 let h_trip = Arc::clone(&tripped);
@@ -681,6 +690,45 @@ mod tests {
                     lifetime_err.contains("EXEC_DETACH_INVALID"),
                     "spawn_detached must reject lifetime context: {lifetime_err}"
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn run_bounded_rejects_overflow_and_non_finite_timeouts() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let lua = mlua::Lua::new();
+                let mare = lua.create_table().unwrap();
+                super::install(&lua, &mare).unwrap();
+                crate::exec_ctx::install(&lua, &mare).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                for bad_ms in ["1e30", "1e20", "math.huge", "0/0", "-5", "0"] {
+                    let (ok, err): (bool, String) = lua
+                        .load(format!(
+                            "local ok, e = pcall(mare.task.run_bounded, function() return 1 end, {{ timeout_ms = {bad_ms} }}); return ok, tostring(e)"
+                        ))
+                        .eval_async()
+                        .await
+                        .unwrap();
+                    assert!(!ok, "timeout_ms={bad_ms} must fail without panicking");
+                    assert!(
+                        err.contains("timeout_ms"),
+                        "timeout_ms={bad_ms} expected timeout_ms error, got: {err}"
+                    );
+                }
+
+                let ok_inf_loop: (bool, String) = lua
+                    .load(
+                        "local ok, e = pcall(mare.task.run_bounded, function() while true do end end, { max_instructions = 1000, timeout_ms = 5000 }); return ok, tostring(e)",
+                    )
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!(!ok_inf_loop.0);
+                assert!(ok_inf_loop.1.contains("instruction limit"), "{ok_inf_loop:?}");
             })
             .await;
     }

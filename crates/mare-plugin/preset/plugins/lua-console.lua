@@ -83,10 +83,9 @@ return {
 		end
 
 		-- the console's globals: explicit restricted sandbox environment (no _ENV / _G / debug /
-		-- package / rawget / rawset / load / io), with `mare`, `ui`, `require`, safe stdlib
-		-- helpers, and `svc.<name>` for services
+		-- package / coroutine / rawget / rawset / load / io), with `mare`, `ui`, `require`, safe
+		-- stdlib helpers, and `svc.<name>` for services
 		local safe_stdlib = {
-			coroutine = coroutine,
 			math = math,
 			os = {
 				clock = os.clock,
@@ -140,7 +139,6 @@ return {
 				end,
 			}),
 			assert = assert,
-			coroutine = safe_stdlib.coroutine,
 			error = error,
 			getmetatable = getmetatable,
 			ipairs = ipairs,

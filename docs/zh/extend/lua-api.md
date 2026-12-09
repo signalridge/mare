@@ -99,10 +99,10 @@
 |---|---|
 | `ctx.cells:cancel(cell_id)` | Cancel an active cell owned by this caller. |
 | `ctx.cells:get()` | Status of the caller's cell environment. |
-| `ctx.cells:list(opts)` | List cells owned by this caller. |
+| `ctx.cells:list(opts)` | List active and unconsumed finished cells owned by this caller (completed or failed cells are removed once `cells.start` or `cells.wait` consumes their result). |
 | `ctx.cells:list_tools(opts)` | Discover tools currently callable from code cells, including the MCP codemode tier. |
 | `ctx.cells:reset()` | Cancel active cells owned by this caller and release caller-owned retained VM state. |
-| `ctx.cells:start(code, opts)` | Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Inside a cell, `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` objects (not Lua callbacks), with optional `{ settled = true }`. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token. |
+| `ctx.cells:start(code, opts)` | Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. `capabilities` acts as an allowlist filter against currently available tools (unavailable or unknown names are omitted). Inside a cell, `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` objects (not Lua callbacks), with optional `{ settled = true }`. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token. |
 | `ctx.cells:wait(cell_id, opts)` | Wait for an active or completed cell owned by this caller, consuming newly emitted output. terminate cancels the cell and waits up to 5 s. Lua callers may pass `cancel` returning their cancel token. |
 
 ## ctx.changes

@@ -53,7 +53,7 @@ end
 
 return function(ctx, args)
 	local cmd_label = args == "config" and "/reload config" or (args ~= "" and ("/reload " .. args) or "/reload")
-	if active_tool_turn(ctx) then
+	if active_tool_turn(ctx) and mare.ui and mare.ui.connected and mare.ui.connected() then
 		local msg = ("%s isn't available while a turn is running (Esc stops it)"):format(cmd_label)
 		ui.notify(msg, "warning")
 		return false, msg

@@ -81,6 +81,10 @@ async fn lua_console_bounds_infinite_loops_prevents_pcall_escape_and_cancels_on_
             t.history().lines().any(|line| line.trim() == "4")
         })
         .await;
+
+        // 4. Child coroutines cannot be spawned to bypass per-thread instruction/time hooks.
+        t.submit(r#"/lua tostring(type(coroutine)) .. ":" .. tostring(pcall(require, "coroutine"))"#).await;
+        t.until_vt("coroutine library blocked in /lua sandbox", |t| t.history().contains("\"nil:false\"")).await;
     })
     .await
 }

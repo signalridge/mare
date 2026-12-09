@@ -22,5 +22,5 @@ expression: snap
 │ ❯ Queue a message… (Ctrl+S steer now · Esc interrupt)                        │
 ╰──────────────────────────────────────────────────────────────────────────────╯
  Enter confirm │ y this turn │ n deny │ Ctrl+C interrupt │ Esc cancel …
-  ! 测试权限选择器 [general] · Waiting for approval · 5.2k tok · Ns
+  ! 测试权限选择器 [general] · Waiting for approval · <tok> · Ns
   ↓ focus · Enter view · x stop
