@@ -1055,29 +1055,9 @@ function ReflectService:provide(name, value, check)
       }
       raw._implCounter = impl.uid
       if raw.store[key] then
-        local entryKey = symbols.symbolFor("cordis.entry")
-        local function describeRegistrant(c)
-          local fiberName = c and c.fiber and c.fiber.name or "root"
-          local entry = c and c[entryKey]
-          local opts = entry and entry.options
-          local pluginName = (opts and (opts.id or opts.name)) or fiberName
-          local path = opts and opts.path
-          local origin = opts and opts.origin
-          if path then
-            return string.format("%s (%s)", pluginName, path)
-          elseif origin and origin ~= "" then
-            return string.format("%s (<%s>)", pluginName, origin)
-          end
-          return string.format("<%s>", pluginName)
-        end
         error(
           errors.Error.new(
-            string.format(
-              'service "%s" has been registered by %s (attempted by %s)',
-              name,
-              describeRegistrant(raw.store[key].ctx),
-              describeRegistrant(ctx)
-            )
+            string.format('service "%s" has been registered at <%s>', name, raw.store[key].ctx.fiber.name)
           ),
           0
         )

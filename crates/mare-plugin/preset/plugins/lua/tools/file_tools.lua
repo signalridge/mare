@@ -225,11 +225,12 @@ return function(D)
 				error_code = result_codes().NOT_TEXT,
 			}
 			local truncated_line_set = {}
+			local line_cap = math.min(READ_MAX_LINE_BYTES, MAX_BYTES)
 			-- stream the file and keep only the bounded window
 			local w, werr, wkind = mare.fs.read_window(path, {
 				offset = offset,
 				limit = limit,
-				max_line_bytes = READ_MAX_LINE_BYTES,
+				max_line_bytes = line_cap,
 				max_output_bytes = MAX_BYTES,
 			})
 			if not w then
@@ -248,11 +249,8 @@ return function(D)
 			end
 			for i = 1, #sel do
 				local line = sel[i]
-				if truncated_line_set[i] or #line > READ_MAX_LINE_BYTES then
-					sel[i] = mare.text.cut(line, READ_MAX_LINE_BYTES)
-						.. " ... [line truncated at "
-						.. READ_MAX_LINE_BYTES
-						.. " bytes]"
+				if truncated_line_set[i] or #line > line_cap then
+					sel[i] = mare.text.cut(line, line_cap) .. " ... [line truncated at " .. line_cap .. " bytes]"
 				end
 			end
 			local body = table.concat(sel, "\n")

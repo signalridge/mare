@@ -18,7 +18,7 @@
 
 | キー | 保証 |
 |---|---|
-| `one-provider-per-service-name` | サービス名の提供者は一つです。同じ名前を `provide` に宣言する二つ目の定義は実行前に拒否され、エラーは両方のファイルを示し、最初の定義がサービスを保持します。 |
+| `one-provider-per-service-name` | サービス名の提供者は一つです。別のプラグインが同じサービス名を実行時に提供しようとすると `already_provided` で拒否され、エラーは両方のプラグインとファイルを示し、最初の定義がサービスを保持します。 |
 | `no-fallback-when-a-provider-leaves` | 実行時にすでに使われている名前へ提供すると `already_provided` で拒否され、保持者が応答し続けます。保持者がいなくなっても別の提供者へは切り替わらず、プラグインが再び提供するまでその名前には提供者がいません。 |
 | `undeclared-raw-provide-refused` | 宣言済みのサービスは `ctx:plugin` と `mare.Service` クラスでのみ提供され、すべての呼び出しが契約で検査されます。宣言済みの名前で直接 `ctx:provide` すると拒否されます。 |
 | `host-methods-stay-with-the-host` | サービス契約でホストが実装するメソッドは、プラグインが実装したり置き換えたりできません。 |

@@ -471,6 +471,7 @@ pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &s
         let line_idx = total + 1;
         let mut want_keep =
             !output_budget_exhausted && opts.limit > 0 && line_idx >= offset && line_idx - offset < opts.limit;
+        let is_first_kept_line = want_keep && lines.is_empty();
         let remaining_out =
             opts.max_output_bytes.map(|cap| cap.saturating_sub(used_output_bytes + usize::from(!lines.is_empty())));
         let mut line_has_bytes = false;
@@ -506,7 +507,21 @@ pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &s
                     *exceeded_line_cap = true;
                 }
             } else if let Some(rem) = remaining_out {
-                if retained.len() + slice.len() > rem {
+                if is_first_kept_line {
+                    if retained.len() < rem {
+                        let take = (rem - retained.len()).min(slice.len());
+                        retained.extend_from_slice(&slice[..take]);
+                        if slice.len() > take {
+                            *exceeded_line_cap = true;
+                            *output_truncated = true;
+                            *output_budget_exhausted = true;
+                        }
+                    } else {
+                        *exceeded_line_cap = true;
+                        *output_truncated = true;
+                        *output_budget_exhausted = true;
+                    }
+                } else if retained.len() + slice.len() > rem {
                     *output_truncated = true;
                     *output_budget_exhausted = true;
                     *want_keep = false;
@@ -590,7 +605,17 @@ pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &s
             }
         }
 
-        let _ = pending_cr;
+        if pending_cr {
+            feed_body(
+                b"\r",
+                &mut utf8,
+                &mut retained,
+                &mut want_keep,
+                &mut exceeded_line_cap,
+                &mut output_truncated,
+                &mut output_budget_exhausted,
+            )?;
+        }
         utf8.finish_line()
             .map_err(|()| FsFailure::not_text(format!("cannot read {shown}: invalid UTF-8 text (not_text)")))?;
         if !line_has_bytes {
@@ -613,6 +638,24 @@ pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &s
             if let Some(out_cap) = opts.max_output_bytes
                 && new_used.is_none_or(|u| u > out_cap)
             {
+                output_truncated = true;
+                output_budget_exhausted = true;
+                if lines.is_empty() && out_cap > 0 {
+                    // Preserve a UTF-8 char-boundary truncated preview of the first kept line
+                    // instead of omitting it when a single line exceeds `out_cap`.
+                    let cut = crate::text::truncate::cut(text.as_bytes(), out_cap, false, false);
+                    if !cut.is_empty() {
+                        let preview = std::str::from_utf8(cut)
+                            .map_err(|_| {
+                                FsFailure::not_text(format!("cannot read {shown}: invalid UTF-8 text (not_text)"))
+                            })?
+                            .to_string();
+                        used_output_bytes = preview.len();
+                        lines.push(preview);
+                        truncated_lines.push(lines.len());
+                    }
+                }
+            } else if exceeded_line_cap && text.is_empty() && lines.is_empty() && opts.max_output_bytes.is_some() {
                 output_truncated = true;
                 output_budget_exhausted = true;
             } else {

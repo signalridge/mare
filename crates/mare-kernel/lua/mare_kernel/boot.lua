@@ -135,31 +135,8 @@ return function(prims)
 	local calls = require("mare_kernel.calls")
 	calls.coded = prims.coded_error
 	local proto = require("cordis.proto")
-	root:on("internal/provide", function(_, name, value)
-		if type(name) ~= "string" then
-			return
-		end
-		-- a provide through a traced ctx hands over a traced proxy of the instance mare.Service
-		-- admitted (an inline `Class.new(ctx)` in an apply): the admitted mark is on its target
-		local raw = value
-		while proto.isProxy(raw) do
-			raw = proto.proxyTarget(raw)
-		end
-		-- admitted for this name: an admitted instance raw-provided under another declared name is not
-		if calls.admitted[raw] == name then
-			return
-		end
-		-- Every declared service must pass mare.Service admission, regardless of which ctx
-		-- (including root) calls provide/set.
-		if prims.contracts.declared(name) then
-			error(
-				calls.coded(
-					"invalid_arguments",
-					("service `%s` is declared: provide it through mare.Service (mare_lib.service)"):format(name)
-				),
-				0
-			)
-		end
+	root:on("internal/provide", function(providing_ctx, name, value)
+		calls.check_internal_provide(providing_ctx, name, value, prims.contracts)
 	end, { global = true })
 	root:on("internal/service", function(_, name)
 		if type(name) == "string" and prims.contracts and prims.contracts.service_changed then

@@ -18,20 +18,20 @@
 ---@field fingerprint? string what a full reload compares to tell whether the definition changed
 ---@field wave? integer best-effort static `provide -> inject` startup wave (0 = no in-tree provider dependencies); rows stay in load order
 
---- A definition refused by the static provide check (it declares a service another definition
---- already provides). Never a row: it is listed by `dump()` after the rows and never runs.
+--- A definition refused statically before the tree starts (an inject cycle or same-origin
+--- duplicate definition). Never a row: it is listed by `dump()` after the rows and never runs.
 ---@class mare.host.RefusedDefinition
 ---@field id string
 ---@field origin? "builtin"|"package"|"user"|"project"
 ---@field path? string
----@field refused string why, naming the definition that keeps the service and its file
+---@field refused string why the definition was refused
 
 --- The row primitives the boot fragment hands to the loader host plugin.
 ---@class mare.host.RowPrims
 --- The rows for the current definitions and config, in load order; then one disabled row per
 --- definition the config turned off. Computed when called.
 ---@field rows fun(): mare.host.Row[]
---- The definitions refused by the static provide check. Computed when called.
+--- The definitions refused statically (inject cycles and same-origin duplicates). Computed when called.
 ---@field refused fun(): mare.host.RefusedDefinition[]
 --- Add one entry to the startup profile (`/profile`, `--startuptime`): records
 --- `plugin <name> (<origin>)` via `os.clock()` by default; when startup profiling

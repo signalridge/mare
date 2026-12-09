@@ -253,6 +253,10 @@ async fn small_budgets_keep_read_pagination_advancing_and_retention_non_failing(
         let r1 = call(&h, "read", json!({ "path": "mb.txt", "offset": 1 })).await;
         assert!(r1["is_error"] != true, "read page 1 failed: {r1}");
         let t1 = text(&r1);
+        assert!(
+            t1.contains('中') && !t1.contains("omitted: exceeds"),
+            "page 1 must return a UTF-8 preview instead of dropping line 1: {t1}"
+        );
         let next_offset: usize = t1
             .split("continue with offset=")
             .nth(1)

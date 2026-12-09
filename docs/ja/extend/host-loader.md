@@ -20,12 +20,12 @@ root:use(require("mare_kernel.plugins.loader"), {
 | プリミティブ | 戻り値 |
 |---|---|
 | `prims.rows()` | 現在の定義と設定に対応する行をロード順で返し、末尾に設定で無効化された行を並べます。 |
-| `prims.refused()` | 静的な `provide` 重複チェックで拒否された定義を返します。 |
+| `prims.refused()` | 静的チェック（inject 循環や同一オリジン内の重複定義）で拒否された定義を返します。 |
 | `prims.profile_record(label, ms)` | 起動プロファイル (`/profile`、`--startuptime`) に 1 件記録します。ローダーは各プラグインの `apply` にかかった CPU 時間を `plugin <name> (<origin>)` として記録します。 |
 
 各行は `{ id, name, config, disabled, origin, path, overrides }` のテーブルです。`id` と `name` にはプラグイン名が入り、`plugins.<name>.enabled = false` または最小プリセットによって無効になった行では `disabled` が `true` になります。ローダーは `id`、`name`、`config`、`disabled` を解釈し、`origin`、`path`、`overrides` は `dump()` 向けに保持します。
 
-他の定義がすでに提供しているサービスを宣言したプラグインは拒否され、行リストには入りません (行はプラグイン名でキー付けされるため、拒否された行が実行中のプラグインを置き換えてしまうのを防ぐためです)。`dump()` は拒否された定義を理由付きで行一覧の末尾に出力し、それらが実行されることはありません。
+静的な inject 循環に含まれるか同一オリジン内で重複している定義は拒否され、行リストには入りません (行はプラグイン名でキー付けされるため、拒否された行が実行中のプラグインを置き換えてしまうのを防ぐためです)。`dump()` は拒否された定義を理由付きで行一覧の末尾に出力し、それらが実行されることはありません。
 
 ## `loader` サービス
 

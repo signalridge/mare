@@ -102,6 +102,7 @@ end
 M.owners = setmetatable({}, { __mode = "k" })
 
 local ENTRY_KEY = require("cordis.symbols").symbolFor("cordis.entry")
+local proto = require("cordis.proto")
 
 local function registrant_label(ctx)
 	local fiber_name = ctx and ctx.fiber and ctx.fiber.name or "root"
@@ -118,22 +119,54 @@ local function registrant_label(ctx)
 	return string.format("<%s>", name)
 end
 
+local function already_provided_error(ctx, name, existing, level)
+	error(
+		M.coded(
+			"already_provided",
+			("service `%s` is already provided by %s (attempted by %s)"):format(
+				name,
+				registrant_label(existing.ctx),
+				registrant_label(ctx)
+			)
+		),
+		level
+	)
+end
+
 ---One slot per service: a name already provided in `ctx` is refused with a code, never
 ---with cordis's message text (mare.Service's constructor).
 function M.refuse_taken(ctx, name, level)
 	local existing = ctx.reflect:getImpl(name, false)
 	if existing then
+		already_provided_error(ctx, name, existing, level + 1)
+	end
+end
+
+---Enforce `mare.Service` admission for declared services and single-slot conflict messages
+---naming both registrants on `internal/provide`. Same-fiber `ReflectService:set` passes through.
+function M.check_internal_provide(providing_ctx, name, value, contracts)
+	if type(name) ~= "string" then
+		return
+	end
+	-- a provide through a traced ctx hands over a traced proxy of the instance mare.Service
+	-- admitted (an inline `Class.new(ctx)` in an apply): the admitted mark is on its target
+	local raw = value
+	while proto.isProxy(raw) do
+		raw = proto.proxyTarget(raw)
+	end
+	-- admitted for this name: an admitted instance raw-provided under another declared name is not
+	if M.admitted[raw] ~= name and contracts.declared(name) then
 		error(
 			M.coded(
-				"already_provided",
-				("service `%s` is already provided by %s (attempted by %s)"):format(
-					name,
-					registrant_label(existing.ctx),
-					registrant_label(ctx)
-				)
+				"invalid_arguments",
+				("service `%s` is declared: provide it through mare.Service (mare_lib.service)"):format(name)
 			),
-			level + 1
+			0
 		)
+	end
+	local existing = providing_ctx and providing_ctx.reflect and providing_ctx.reflect:getImpl(name, false)
+	if existing and existing.ctx.fiber ~= providing_ctx.fiber then
+		already_provided_error(providing_ctx, name, existing, 0)
 	end
 end
 

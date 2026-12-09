@@ -1,7 +1,7 @@
 -- The `loader` host plugin: the plugin tree is cordis-lua's
 -- loader. boot.lua uses it with `{ component, prims }` as config:
 --   component(name) the cordis component for a definition (registers its lua/ dir first)
---   prims.refused()   the definitions refused by the static provide check, for dump()
+--   prims.refused()   the definitions refused statically (inject cycles, same-origin duplicates), for dump()
 --   prims.profile_record(label, ms) one startup-profile entry; each apply is recorded
 -- boot.lua passes `prims.rows()` (plugins/rows.rs) to apply_rows. Types and doc (typed,
 -- documented primitives): types/mare/host/loader.lua, docs/en/extend/host-loader.md.
@@ -60,7 +60,7 @@ function MareLoader:constructor(ctx, config)
 	-- settle, and dump walk only each row's subtree instead of scanning the whole registry.
 	calls.child_index(ctx)
 	local component = assert(config and config.component, "loader: config.component is required")
-	-- the definitions refused before the tree (static provide check), for dump
+	-- the definitions refused before the tree (static inject-cycle / same-origin duplicate checks), for dump
 	self._refused = config.prims and config.prims.refused
 	-- the current rows, for replace() (a reload by name uses the committed config)
 	self._rowsNow = config.prims and config.prims.rows

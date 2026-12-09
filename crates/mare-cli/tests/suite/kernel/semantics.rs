@@ -4,8 +4,8 @@
 //! host reports. Tests of behavior not yet implemented are marked ignored;
 //! the commit that lands the change removes the ignore.
 //!
-//! - single slot: a second provider of a name is refused (statically, naming both files; at run
-//!   time, `has been registered`); nothing falls back to an earlier provider;
+//! - single slot: a second provider of a name is refused at run time with `already_provided`
+//!   naming both plugins and their files; nothing falls back to an earlier provider;
 //! - a plugin whose `inject` has no provider waits (PENDING) and starts when one appears;
 //! - registrations made through a `registration = true` method belong to the caller;
 //! - cleanup order and errors, failed apply.
@@ -71,8 +71,8 @@ return { name = "echo-b", provide = { "echo" }, apply = function(ctx)
 end }"#
 );
 
-/// Two enabled definitions provide the same name: the loader refuses the later one before it runs
-/// and names both files; the first keeps the slot.
+/// Two enabled definitions provide the same name: the second attempt is refused at run time and
+/// names both plugins and their files; the first keeps the slot.
 // guarantee: one-provider-per-service-name
 #[tokio::test]
 async fn a_second_provider_of_a_name_is_refused_naming_both_files() {
@@ -557,9 +557,8 @@ const CYCLE_B: &str = r#"return { name = "cyc-b", provide = { "y" }, inject = { 
 const INDEPENDENT: &str = r#"return { name = "indep", apply = function() mare._indep = true end }"#;
 
 /// An inject cycle (two plugins each needing a service only the other provides) is refused
-/// statically, as a second provider is (coordinator's ruling; Cordis would leave
-/// both PENDING for good): neither member runs, the problem names the cycle, and an independent
-/// plugin still starts normally. (Was kernel/lifecycle.rs cycles_only_fail_their_members.)
+/// statically (Cordis would leave both PENDING for good): neither member runs, the problem names
+/// the cycle, and an independent plugin still starts normally. (Was kernel/lifecycle.rs cycles_only_fail_their_members.)
 // guarantee: inject-cycle-refused-and-the-rest-starts
 #[tokio::test]
 async fn an_inject_cycle_is_refused_statically_and_the_rest_starts() {
