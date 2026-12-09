@@ -871,7 +871,7 @@ impl RpcRuntime {
             }
             inject_global_registrations_on(conn, &live_rt).await;
         }
-        // Fallback for sessions opened from Lua (`creator = None`) or by a non-admin remote owner:
+        // Fallback for sessions opened from Lua (`creator = None`) or by an owner without UI/approvals/elicitation capabilities:
         // if no connection holds the answerer lease yet, grant it to the earliest ready owner
         // connection authorized as an answerer that declared UI/approvals/elicitation capabilities.
         if rt.host.answerer.holder().is_none() {

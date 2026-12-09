@@ -1086,7 +1086,7 @@ async fn session_opened_without_capable_creator_binds_local_owner_answerer() {
             assert_eq!(
                 rt_remote.host.answerer.holder(),
                 Some(local_holder),
-                "session created by non-admin remote owner must bind local owner as fallback answerer"
+                "session created by observer owner (approvals=false) must bind local owner as fallback answerer"
             );
 
             // (b) Session opened with no RPC creator (Lua public API path): local owner must also be bound.

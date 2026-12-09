@@ -30,7 +30,8 @@ use crate::rpc::{OUT_QUEUE, OutLine, Principal, RpcRuntime};
 const WS_CLOSE_OVERLOADED: u16 = 1013;
 const WS_CLOSE_AUTH_REVOKED: u16 = 4001;
 pub(crate) const OVERLOAD_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-pub(crate) const WS_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+pub(crate) const WS_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(400);
+const WS_SHUTDOWN_FIN_RESERVE: Duration = Duration::from_millis(50);
 pub(crate) const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const MIN_PING_INTERVAL: Duration = Duration::from_millis(50);
 const IDLE_PONG_SENTINEL: Duration = Duration::from_secs(86400);
@@ -46,7 +47,8 @@ async fn send_close_best_effort<S>(
     ws: &mut futures_util::stream::SplitSink<WebSocketStream<S>, Message>,
     code: CloseCode,
     reason: &'static str,
-) where
+) -> bool
+where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let frame = CloseFrame { code, reason: reason.into() };
@@ -57,9 +59,56 @@ async fn send_close_best_effort<S>(
     })
     .await;
     match res {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::debug!(close_code = u16::from(code), error = %e, "ws close frame not delivered"),
-        Err(_) => tracing::debug!(close_code = u16::from(code), "ws close frame send timed out"),
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            tracing::debug!(close_code = u16::from(code), error = %e, "ws close frame not delivered");
+            false
+        }
+        Err(_) => {
+            tracing::debug!(close_code = u16::from(code), "ws close frame send timed out");
+            false
+        }
+    }
+}
+
+async fn drain_peer_close<S>(stream: &mut futures_util::stream::SplitStream<WebSocketStream<S>>, timeout: Duration)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    if timeout.is_zero() {
+        return;
+    }
+    // Keep the socket open briefly after sending a server Close frame so any in-flight client
+    // Pong/Close frames complete the RFC 6455 close handshake instead of hitting TCP RST
+    // (WSAECONNABORTED / 10053 on Windows) before the client reads our Close frame.
+    let _ = tokio::time::timeout(timeout, async {
+        while let Some(Ok(msg)) = stream.next().await {
+            if matches!(msg, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+async fn shutdown_ws_stream<S>(
+    sink: futures_util::stream::SplitSink<WebSocketStream<S>, Message>,
+    mut stream: futures_util::stream::SplitStream<WebSocketStream<S>>,
+    drain_close: bool,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let deadline = tokio::time::Instant::now() + WS_SHUTDOWN_TIMEOUT;
+    if drain_close {
+        let drain_budget =
+            deadline.saturating_duration_since(tokio::time::Instant::now()).saturating_sub(WS_SHUTDOWN_FIN_RESERVE);
+        drain_peer_close(&mut stream, drain_budget).await;
+    }
+    if let Ok(mut ws) = sink.reunite(stream) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now()).max(WS_SHUTDOWN_FIN_RESERVE);
+        // Gracefully half-close TCP write direction so buffered Close frames reach Windows clients
+        // ahead of FIN instead of risking a socket-drop RST.
+        let _ = tokio::time::timeout(remaining, ws.get_mut().shutdown()).await;
     }
 }
 
@@ -69,7 +118,7 @@ fn is_token_revoked(auth: &AuthState, initial_token: Option<&str>) -> bool {
 
 enum WsSendOutcome {
     Sent,
-    Shutdown,
+    Shutdown(bool),
     TimedOut,
     Failed,
 }
@@ -84,8 +133,8 @@ where
 {
     tokio::select! {
         _ = shutdown.cancelled() => {
-            send_close_best_effort(ws, CloseCode::Normal, "server shutting down").await;
-            WsSendOutcome::Shutdown
+            let sent = send_close_best_effort(ws, CloseCode::Normal, "server shutting down").await;
+            WsSendOutcome::Shutdown(sent)
         }
         res = tokio::time::timeout(WS_SEND_TIMEOUT, ws.send(msg)) => match res {
             Ok(Ok(())) => WsSendOutcome::Sent,
@@ -106,18 +155,19 @@ async fn ws_send_or_close<S>(
     msg: Message,
     shutdown: &CancellationToken,
     inbound_tx: &mpsc::Sender<Line>,
-) -> bool
+) -> Option<bool>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     match ws_send_bounded(ws, msg, shutdown).await {
-        WsSendOutcome::Sent => true,
+        WsSendOutcome::Sent => None,
         WsSendOutcome::TimedOut => {
-            send_close_best_effort(ws, CloseCode::Again, "overloaded").await;
+            let sent = send_close_best_effort(ws, CloseCode::Again, "overloaded").await;
             let _ = inbound_tx.try_send(Line::Eof);
-            false
+            Some(sent)
         }
-        WsSendOutcome::Shutdown | WsSendOutcome::Failed => false,
+        WsSendOutcome::Shutdown(sent) => Some(sent),
+        WsSendOutcome::Failed => Some(false),
     }
 }
 
@@ -125,13 +175,15 @@ async fn close_after_token_rotation<S>(
     sink: &mut futures_util::stream::SplitSink<WebSocketStream<S>, Message>,
     close_code_hint: &AtomicU16,
     inbound_tx: &mpsc::Sender<Line>,
-) where
+) -> bool
+where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     tracing::info!(target: "mare::web_audit", reason = "token_rotated", "closing ws after token rotation");
     close_code_hint.store(WS_CLOSE_AUTH_REVOKED, Ordering::Release);
-    send_close_best_effort(sink, CloseCode::Library(WS_CLOSE_AUTH_REVOKED), "token rotated").await;
+    let sent = send_close_best_effort(sink, CloseCode::Library(WS_CLOSE_AUTH_REVOKED), "token rotated").await;
     let _ = inbound_tx.try_send(Line::Eof);
+    sent
 }
 
 struct WsPumpArgs<S> {
@@ -165,64 +217,67 @@ where
         let (mut sink, mut stream) = ws_stream.split();
         let mut token_rot = subscribe_token_rotation();
         if is_token_revoked(&auth, initial_token.as_deref()) {
-            close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
+            let drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
+            shutdown_ws_stream(sink, stream, drain_close).await;
             return Ok(());
         }
         let mut ping_tick = tokio::time::interval(ping_interval.max(MIN_PING_INTERVAL));
         ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping_tick.tick().await;
         let mut waiting_pong = false;
+        let mut drain_close = false;
         let pong_deadline = tokio::time::sleep(IDLE_PONG_SENTINEL);
         tokio::pin!(pong_deadline);
 
         loop {
             if close_code_hint.load(Ordering::Acquire) == WS_CLOSE_OVERLOADED {
-                send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
+                drain_close = send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
                 break;
             }
             tokio::select! {
                 _ = shutdown.cancelled() => {
-                    send_close_best_effort(&mut sink, CloseCode::Normal, "server shutting down").await;
+                    drain_close = send_close_best_effort(&mut sink, CloseCode::Normal, "server shutting down").await;
                     break;
                 }
                 Ok(()) = token_rot.changed(), if initial_token.is_some() => {
                     if is_token_revoked(&auth, initial_token.as_deref()) {
-                        close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
+                        drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
                         break;
                     }
                 }
                 maybe_out = out_rx.recv() => match maybe_out {
                     Some(line) => {
                         if is_token_revoked(&auth, initial_token.as_deref()) {
-                            close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
+                            drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
                             break;
                         }
                         if close_code_hint.load(Ordering::Acquire) == WS_CLOSE_OVERLOADED {
-                            send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
+                            drain_close = send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
                             break;
                         }
                         let text = line.text.trim_end_matches('\n').to_string();
-                        if !ws_send_or_close(&mut sink, Message::Text(text.into()), &shutdown, &inbound_tx).await {
+                        if let Some(sent) = ws_send_or_close(&mut sink, Message::Text(text.into()), &shutdown, &inbound_tx).await {
+                            drain_close = sent;
                             break;
                         }
                     }
                     None => {
                         let code = match close_code_hint.load(Ordering::Acquire) {
                             WS_CLOSE_OVERLOADED => {
-                                send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
+                                drain_close = send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
                                 break;
                             }
                             WS_CLOSE_AUTH_REVOKED => CloseCode::Library(WS_CLOSE_AUTH_REVOKED),
                             _ => CloseCode::Normal,
                         };
-                        send_close_best_effort(&mut sink, code, "connection closed").await;
+                        drain_close = send_close_best_effort(&mut sink, code, "connection closed").await;
                         break;
                     }
                 },
                 maybe_in = stream.next() => match maybe_in {
                     Some(Ok(Message::Text(txt))) => {
                         if is_token_revoked(&auth, initial_token.as_deref()) {
-                            close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
+                            drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
                             break;
                         }
                         if txt.len() > MAX_LINE {
@@ -232,22 +287,23 @@ where
                         }
                     }
                     Some(Ok(Message::Binary(_))) => {
-                        send_close_best_effort(&mut sink, CloseCode::Unsupported, "binary frames not supported").await;
+                        drain_close = send_close_best_effort(&mut sink, CloseCode::Unsupported, "binary frames not supported").await;
                         let _ = inbound_tx.try_send(Line::Eof);
                         break;
                     }
                     Some(Ok(Message::Ping(payload))) => {
                         if is_token_revoked(&auth, initial_token.as_deref()) {
-                            close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
+                            drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
                             break;
                         }
-                        if !ws_send_or_close(&mut sink, Message::Pong(payload), &shutdown, &inbound_tx).await {
+                        if let Some(sent) = ws_send_or_close(&mut sink, Message::Pong(payload), &shutdown, &inbound_tx).await {
+                            drain_close = sent;
                             break;
                         }
                     }
                     Some(Ok(Message::Pong(_))) => {
                         if is_token_revoked(&auth, initial_token.as_deref()) {
-                            close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
+                            drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
                             break;
                         }
                         waiting_pong = false;
@@ -259,13 +315,13 @@ where
                     Some(Ok(Message::Frame(_))) => {}
                     Some(Err(WsError::Capacity(cap))) => {
                         tracing::debug!(error = %cap, "ws inbound message exceeded configured capacity");
-                        send_close_best_effort(&mut sink, CloseCode::Size, "message too large").await;
+                        drain_close = send_close_best_effort(&mut sink, CloseCode::Size, "message too large").await;
                         let _ = inbound_tx.try_send(Line::Eof);
                         break;
                     }
                     Some(Err(WsError::Utf8(msg))) => {
                         tracing::debug!(error = %msg, "ws inbound frame contained invalid UTF-8");
-                        send_close_best_effort(&mut sink, CloseCode::Invalid, "invalid UTF-8").await;
+                        drain_close = send_close_best_effort(&mut sink, CloseCode::Invalid, "invalid UTF-8").await;
                         let _ = inbound_tx.try_send(Line::Eof);
                         break;
                     }
@@ -276,7 +332,7 @@ where
                     }
                     Some(Err(WsError::Protocol(proto))) => {
                         tracing::debug!(error = %proto, "ws protocol error");
-                        send_close_best_effort(&mut sink, CloseCode::Protocol, "protocol error").await;
+                        drain_close = send_close_best_effort(&mut sink, CloseCode::Protocol, "protocol error").await;
                         let _ = inbound_tx.try_send(Line::Error(std::io::Error::other(proto.to_string())));
                         break;
                     }
@@ -287,15 +343,16 @@ where
                 },
                 _ = ping_tick.tick() => {
                     if close_code_hint.load(Ordering::Acquire) == WS_CLOSE_OVERLOADED {
-                        send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
+                        drain_close = send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
                         break;
                     }
                     if is_token_revoked(&auth, initial_token.as_deref()) {
-                        close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
+                        drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
                         break;
                     }
                     if !waiting_pong {
-                        if !ws_send_or_close(&mut sink, Message::Ping(Vec::new().into()), &shutdown, &inbound_tx).await {
+                        if let Some(sent) = ws_send_or_close(&mut sink, Message::Ping(Vec::new().into()), &shutdown, &inbound_tx).await {
+                            drain_close = sent;
                             break;
                         }
                         waiting_pong = true;
@@ -304,17 +361,13 @@ where
                 }
                 () = &mut pong_deadline, if waiting_pong => {
                     tracing::warn!(target: "mare::web_audit", "ws keepalive pong timed out; disconnecting");
-                    send_close_best_effort(&mut sink, CloseCode::Policy, "ping timeout").await;
+                    drain_close = send_close_best_effort(&mut sink, CloseCode::Policy, "ping timeout").await;
                     let _ = inbound_tx.try_send(Line::Eof);
                     break;
                 }
             }
         }
-        // Gracefully half-close TCP write direction so buffered Close frames reach Windows clients
-        // ahead of FIN instead of risking a socket-drop RST.
-        if let Ok(mut ws) = sink.reunite(stream) {
-            let _ = tokio::time::timeout(WS_SHUTDOWN_TIMEOUT, ws.get_mut().shutdown()).await;
-        }
+        shutdown_ws_stream(sink, stream, drain_close).await;
         Ok(())
     })
 }

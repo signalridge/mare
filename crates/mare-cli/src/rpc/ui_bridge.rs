@@ -164,7 +164,7 @@ pub(super) async fn handle_ui_attach(
 
     forward_ui::install_shell_mirror_on(&conn.rpc, &rt.session_id, &rt.host).map_err(|e| failure(e.into()))?;
 
-    // identity/lease: claiming the UI responder lease requires admin owner authority
+    // identity/lease: claiming the UI responder lease requires owner authority
     let was_responder = rt.host.shell.is_responder(conn.id);
     let answerer = access::authorize(conn, &rt.host, access::Op::Answerer);
     let can_answer = answerer.is_allowed();

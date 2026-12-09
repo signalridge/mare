@@ -334,7 +334,7 @@ pub fn current_export_caller() -> Option<u64> {
 /// Per-operation connection authorizer `(service, method, access) -> bool`.
 pub type CallerAuthorizer = Rc<dyn Fn(&str, &str, &str) -> bool>;
 
-/// Connection-level path-addressing authorizer (`Op::SessionLoadByPath`).
+/// Connection-level path-addressing authorizer.
 pub type CallerPathAuthorizer = Rc<dyn Fn() -> bool>;
 
 /// Connection-level access profile attached to an RPC connection's kernel `ctx_id`.
@@ -342,7 +342,7 @@ pub type CallerPathAuthorizer = Rc<dyn Fn() -> bool>;
 pub struct CallerAccess {
     pub is_peer: bool,
     pub allows: CallerAuthorizer,
-    /// Authorizer for addressing sessions by host filesystem path (`Op::SessionLoadByPath`).
+    /// Authorizer for addressing sessions by host filesystem path.
     pub allows_session_path: CallerPathAuthorizer,
 }
 
@@ -1395,8 +1395,7 @@ impl Kernel {
         caller.and_then(|id| self.st().caller_access.get(&id).map(|access| access.is_peer)).unwrap_or(false)
     }
 
-    /// Whether `caller` is permitted to address sessions by filesystem path (unified with
-    /// `Op::SessionLoadByPath`: owners only; never peers).
+    /// Whether `caller` is permitted to address sessions by filesystem path (owners only; never peers).
     pub fn allows_session_path(&self, caller: Option<u64>) -> bool {
         let Some(caller_id) = caller else {
             return true;

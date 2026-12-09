@@ -88,7 +88,7 @@ const BUSY_DRAIN_POLL: Duration = Duration::from_millis(25);
 /// Grace period waiting for cancelled in-flight RPC handlers on disconnect.
 const DISCONNECT_INFLIGHT_GRACE: Duration = Duration::from_millis(4000);
 /// Writer flush wait on normal disconnect vs slow-consumer overload
-/// (must cover WS_SEND_TIMEOUT 5s + OVERLOAD_CLOSE_TIMEOUT 2s + WS_SHUTDOWN_TIMEOUT 250ms).
+/// (must cover WS_SEND_TIMEOUT 5s + OVERLOAD_CLOSE_TIMEOUT 2s + WS_SHUTDOWN_TIMEOUT 400ms).
 const WRITER_DRAIN_WAIT: Duration = Duration::from_millis(500);
 const WRITER_OVERLOAD_DRAIN_WAIT: Duration = Duration::from_secs(8);
 

@@ -6333,7 +6333,7 @@ async fn permissions_rpc_get_list_set_multi_session_and_access_control() {
             assert!(p_get["error"].is_null(), "peer.allow must grant permissions.get: {p_get}");
             assert!(
                 p_get["result"].get("rules").is_none() && p_get["result"].get("grants").is_none(),
-                "peer permissions.get must omit admin-only rules and grants: {p_get}"
+                "peer permissions.get must omit owner-only rules and grants: {p_get}"
             );
 
             // llm.list_auth_keys is primary: allowed for owner connections and denied for peers.
