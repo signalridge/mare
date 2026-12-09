@@ -3222,9 +3222,29 @@ fn headless_untrusted_workspace_reports_permission_fallback_on_stderr() {
 fn default_skill_dirs_resolves_mare_home_and_xdg_config_home() {
     let fake_home = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
+    let loaded_count = |detail: &str| -> usize {
+        detail
+            .split(" loaded")
+            .next()
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("unexpected skills doctor detail: {detail}"))
+    };
 
     // 1. MARE_HOME: defaults to $MARE_HOME/config/skills
     let mare_home = tempfile::tempdir().unwrap();
+    let base_out = mare_cmd()
+        .args(["doctor", "--json"])
+        .env("HOME", fake_home.path())
+        .env("MARE_HOME", mare_home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .current_dir(ws.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let base_doc: Value = serde_json::from_slice(&base_out.stdout).expect("doctor json (baseline MARE_HOME)");
+    let base_line = base_doc["checks"].as_array().unwrap().iter().find(|c| c["name"] == "skills").unwrap()["detail"]
+        .as_str()
+        .unwrap();
+    let base_count = loaded_count(base_line);
     let home_skill = mare_home.path().join("config/skills/home-skill");
     std::fs::create_dir_all(&home_skill).unwrap();
     std::fs::write(home_skill.join("SKILL.md"), "---\nname: home-skill\ndescription: skill via MARE_HOME\n---\nBody\n")
@@ -3243,7 +3263,11 @@ fn default_skill_dirs_resolves_mare_home_and_xdg_config_home() {
             .as_str()
             .unwrap()
             .to_string();
-    assert!(!skills_line_home.starts_with("0 loaded"), "expected MARE_HOME skill to load: {skills_line_home}");
+    assert_eq!(
+        loaded_count(&skills_line_home),
+        base_count + 1,
+        "expected MARE_HOME skill to increase loaded count from {base_count}: {skills_line_home}"
+    );
 
     // 2. XDG_CONFIG_HOME (without MARE_HOME): defaults to $XDG_CONFIG_HOME/mare/skills
     let xdg_cfg = tempfile::tempdir().unwrap();
@@ -3269,7 +3293,11 @@ fn default_skill_dirs_resolves_mare_home_and_xdg_config_home() {
             .as_str()
             .unwrap()
             .to_string();
-    assert!(!skills_line_xdg.starts_with("0 loaded"), "expected XDG_CONFIG_HOME skill to load: {skills_line_xdg}");
+    assert_eq!(
+        loaded_count(&skills_line_xdg),
+        base_count + 1,
+        "expected XDG_CONFIG_HOME skill to increase loaded count from {base_count}: {skills_line_xdg}"
+    );
 }
 
 #[test]
@@ -3309,12 +3337,22 @@ fn logout_rejects_unknown_provider_and_cleans_orphaned_auth_entry() {
 #[test]
 fn headless_effort_clamp_prints_stderr_warning() {
     let home = tempfile::tempdir().unwrap();
-    let (code, _out, err) = headless(home.path(), &["-e", "xhigh", "hi"], None);
+    // Supported effort on faux/echo (`high`) must emit NO effort warning.
+    let (ok_code, _ok_out, ok_err) = headless(home.path(), &["--trust", "-e", "high", "hi"], None);
+    assert_eq!(ok_code, Some(0), "stderr={ok_err}");
+    assert!(
+        !ok_err.contains("doesn't support effort") && !ok_err.contains("ignoring effort"),
+        "supported effort `-e high` must not warn: {ok_err:?}"
+    );
+
+    // Unsupported effort (`xhigh` -> `high`) must emit clamp warning WITHOUT contradictory `ignoring effort`.
+    let (code, _out, err) = headless(home.path(), &["--trust", "-e", "xhigh", "hi"], None);
     assert_eq!(code, Some(0), "stderr={err}");
     assert!(
         err.contains("warning:") && err.contains("doesn't support effort xhigh") && err.contains("using high"),
         "expected visible effort clamp warning on stderr: {err:?}"
     );
+    assert!(!err.contains("ignoring effort"), "clamped effort must not also say ignoring effort: {err:?}");
 }
 
 #[test]
@@ -3346,20 +3384,26 @@ fn strict_config_rejects_invalid_nested_core_options_and_package_fields() {
 
 #[test]
 fn strict_config_rejects_ambiguous_keys_unknown_flavor_and_broken_themes() {
-    // 1. Ambiguous `keys` binding
+    // 1. Ambiguous `keys` binding (including 3-way conflict across spellings)
     let home1 = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home1.path().join("config")).unwrap();
     std::fs::write(
         home1.path().join("config/init.lua"),
         r#"mare.setup({
             model = "faux/echo",
-            keys = { ["<C-o>"] = "help", ["ctrl+o"] = "quit" },
+            keys = { ["<C-o>"] = "help", ["C-o"] = "help", ["ctrl+o"] = "quit" },
         })"#,
     )
     .unwrap();
     let (code1, _, err1) = headless(home1.path(), &["--strict-config", "hi"], None);
     assert_eq!(code1, Some(2), "ambiguous keys must fail --strict-config: {err1}");
-    assert!(err1.contains("ambiguous key binding"), "{err1}");
+    assert!(
+        err1.contains("ambiguous key binding")
+            && err1.contains("<C-o>")
+            && err1.contains("C-o")
+            && err1.contains("ctrl+o"),
+        "{err1}"
+    );
 
     // 2. Invalid key syntax in `keys`
     let home2 = tempfile::tempdir().unwrap();

@@ -1014,20 +1014,22 @@ local function validate_keys(v, _path, say)
 			else
 				local prev = seen[norm]
 				if prev then
-					if prev.action ~= action then
+					prev.entries[#prev.entries + 1] = { raw = k, action = action }
+					if prev.ambiguous or prev.action ~= action then
+						prev.ambiguous = true
+						local parts = {}
+						for _, entry in ipairs(prev.entries) do
+							parts[#parts + 1] = ("%s = %s"):format(entry.raw, tostring(entry.action))
+							v[entry.raw] = nil
+						end
 						say(
-							("ambiguous key binding in `keys`: %s = %s, %s = %s are the same key — neither is bound"):format(
-								prev.raw,
-								tostring(prev.action),
-								k,
-								tostring(action)
+							("ambiguous key binding in `keys`: %s are the same key — neither is bound"):format(
+								table.concat(parts, ", ")
 							)
 						)
-						v[prev.raw] = nil
-						v[k] = nil
 					end
 				else
-					seen[norm] = { raw = k, action = action }
+					seen[norm] = { entries = { { raw = k, action = action } }, action = action, ambiguous = false }
 				end
 			end
 		end

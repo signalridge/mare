@@ -209,11 +209,16 @@ local function leaf_hidden(path, value)
 	return hidden_key(parts[#parts] or path, value)
 end
 
+local function is_empty_table(t)
+	local iter, st, k = pairs(t)
+	return iter(st, k) == nil
+end
+
 local function redact_walk(path, v, force, sensitive, seen)
 	if v == nil then
 		return nil, false
 	end
-	if type(v) == "table" and next(v) == nil then
+	if type(v) == "table" and is_empty_table(v) then
 		local mt = getmetatable(v)
 		if mt and mt.__pairs then
 			return {}, false
@@ -235,13 +240,6 @@ local function redact_walk(path, v, force, sensitive, seen)
 		return out, out ~= v
 	end
 	if type(v) ~= "table" then
-		return v, false
-	end
-	if next(v) == nil then
-		local mt = getmetatable(v)
-		if mt and mt.__pairs then
-			return {}, false
-		end
 		return v, false
 	end
 	seen = seen or {}

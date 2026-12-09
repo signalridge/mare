@@ -909,7 +909,7 @@ async fn effort_adjustment_warnings(host: &Host) -> Vec<String> {
             if not m then return nil end
             local has_effort = false
             for _, d in ipairs(llm:param_list(m) or {}) do
-                if d.name == "effort" then has_effort = true break end
+                if d.id == "effort" then has_effort = true break end
             end
             if not has_effort then
                 local sources = mare.config_sources and mare.config_sources() or {}

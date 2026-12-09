@@ -10,6 +10,9 @@ mare.setup({
     border = "single",
     editor = "sk-FAKE_RAW_TOKEN_1234567890abcdef",
     modle = "typo-triggers-warning",
+    agents = { max_active = 12, max_depth = 3 },
+    net = { fake_ip = "auto" },
+    webserver = { enabled = false, host = "127.0.0.1", port = 8443, token = "FAKE_WEBSERVER_TOKEN_SENTINEL" },
 })
 mare.provider("example", {
     api_key = "FAKE_KEY_SENTINEL",
@@ -66,6 +69,7 @@ mare.config_sensitive("plugins.probe.private_value")
         "FAKE_NESTED_QUERY_SENTINEL",
         "FAKE_NESTED_CRED_SENTINEL",
         "FAKE_AUTH_TOKENS_SENTINEL",
+        "FAKE_WEBSERVER_TOKEN_SENTINEL",
     ];
     let assert_no_leaks = |label: &str, v: &Value| {
         let dumped = v.to_string();
@@ -88,6 +92,12 @@ mare.config_sensitive("plugins.probe.private_value")
         assert_eq!(r["providers"]["example"]["api_key"], "[REDACTED]", "{r}");
         assert_eq!(r["providers"]["example"]["headers"], "[REDACTED]", "{r}");
         assert_eq!(r["providers"]["example"]["query_params"], "[REDACTED]", "{r}");
+        assert_eq!(r["agents"]["max_active"], 12, "{r}");
+        assert_eq!(r["agents"]["max_depth"], 3, "{r}");
+        assert_eq!(r["net"]["fake_ip"], "auto", "{r}");
+        assert_eq!(r["webserver"]["port"], 8443, "{r}");
+        assert_eq!(r["webserver"]["host"], "127.0.0.1", "{r}");
+        assert_eq!(r["webserver"]["token"], "[REDACTED]", "{r}");
         assert_eq!(r["providers"]["example"]["query"], "[REDACTED]", "{r}");
         assert_eq!(r["providers"]["example"]["base_url"], "[REDACTED]", "{r}");
         assert_eq!(r["providers"]["example"]["proxy"], "[REDACTED]", "{r}");
@@ -188,13 +198,19 @@ mare.config_sensitive("plugins.probe.private_value")
     // 5. Dedicated config.describe returns options + warnings with the same redaction.
     let cfg_desc = rpc.call_raw(
         "config.describe",
-        json!({ "keys": ["border", "providers", "plugins.probe.private_value"] }),
+        json!({ "keys": ["border", "providers", "plugins.probe.private_value", "agents", "net", "terminal", "webserver"] }),
         |_| panic!("unexpected callback"),
     );
     assert_no_leaks("config.describe", &cfg_desc);
     assert_eq!(cfg_desc["result"]["options"]["border"]["effective"], "single");
     assert_eq!(cfg_desc["result"]["options"]["providers"]["redacted"], true);
     assert_eq!(cfg_desc["result"]["options"]["plugins.probe.private_value"]["effective"], "[REDACTED]");
+    assert_eq!(cfg_desc["result"]["options"]["agents"]["effective"]["max_active"], 12);
+    assert_eq!(cfg_desc["result"]["options"]["net"]["effective"]["fake_ip"], "auto");
+    assert_eq!(cfg_desc["result"]["options"]["terminal"]["effective"]["color"], "auto");
+    assert_eq!(cfg_desc["result"]["options"]["webserver"]["effective"]["port"], 8443);
+    assert_eq!(cfg_desc["result"]["options"]["webserver"]["effective"]["token"], "[REDACTED]");
+    assert_eq!(cfg_desc["result"]["options"]["webserver"]["redacted"], true);
     let warnings = cfg_desc["result"]["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().unwrap_or("").contains("modle")), "{cfg_desc}");
 
