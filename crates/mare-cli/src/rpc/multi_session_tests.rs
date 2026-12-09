@@ -8973,7 +8973,7 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
             }
 
             // 3. SIGKILL against terminal shell returns terminal.signal_refused (not -32603 internal).
-            let cmd = if cfg!(windows) { json!(["cmd", "/c", "ping -n 10 127.0.0.1 >NUL"]) } else { json!(["sh", "-c", "trap '' TERM; sleep 10"]) };
+            let cmd = if cfg!(windows) { json!(["cmd", "/c", "ping -n 10 127.0.0.1 >NUL"]) } else { json!(["sh", "-c", "trap '' INT TERM; sleep 10"]) };
             let (prog, args) = (cmd[0].as_str().unwrap(), cmd.as_array().unwrap()[1..].to_vec());
             rpc_send(
                 &mut cw,
@@ -8992,7 +8992,7 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
             let sig_rep = read_reply(&mut cr, 21).await;
             assert_eq!(sig_rep["error"]["data"]["code"], "terminal.signal_refused", "{sig_rep}");
 
-            // 4. On Unix, terminal.close follows SIGTERM -> grace_ms -> SIGKILL (does not kill immediately via \x03 SIGINT).
+            // 4. On Unix, a shell ignoring INT and TERM runs Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL.
             #[cfg(unix)]
             let started = std::time::Instant::now();
             rpc_send(
@@ -9006,10 +9006,10 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
             {
                 assert!(
                     started.elapsed() >= Duration::from_millis(300),
-                    "terminal.close bypassed grace_ms via early SIGINT ({:?}): {closed}",
+                    "terminal.close bypassed grace_ms ({:?}): {closed}",
                     started.elapsed()
                 );
-                assert_eq!(closed["result"]["exit_signal"], 9, "SIGTERM-ignoring shell must be killed with SIGKILL after grace: {closed}");
+                assert_eq!(closed["result"]["exit_signal"], 9, "INT+TERM-ignoring shell must be killed with SIGKILL after grace: {closed}");
             }
 
             drop((cw, cr));

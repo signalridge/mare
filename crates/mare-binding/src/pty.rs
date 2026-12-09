@@ -515,15 +515,10 @@ impl UserData for Pty {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             }
-            // On Windows, a ConPTY child only understands an interrupt character (`\x03`) first,
-            // as a user's Ctrl+C would; on Unix, deliver `SIGTERM` immediately and honor `grace`.
-            #[cfg(windows)]
-            let mut done = {
-                let _ = this.write(b"\x03");
-                until(std::time::Duration::from_millis(500).min(grace), || exited(&this)).await
-            };
-            #[cfg(not(windows))]
-            let mut done = false;
+            // the interrupt character first, as a user's Ctrl+C would (on Windows the only
+            // interrupt a ConPTY child understands), then the hard stop
+            let _ = this.write(b"\x03");
+            let mut done = until(std::time::Duration::from_millis(500).min(grace), || exited(&this)).await;
             if !done {
                 super::trees::signal_tree_identity(this.tree_id.as_ref(), platform::Signal::Term);
                 done = until(grace, || exited(&this)).await;

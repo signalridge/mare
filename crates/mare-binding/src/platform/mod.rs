@@ -246,7 +246,7 @@ impl Terminal {
         #[cfg(windows)]
         {
             let _ = (signal, protected_pgid);
-            Err(not_implemented("verified foreground signalling"))
+            Err(not_implemented("PTY_SIGNAL_UNSUPPORTED: verified foreground signalling"))
         }
     }
 }
