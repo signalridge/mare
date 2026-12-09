@@ -1491,7 +1491,7 @@ return {
 				return {
 					type = "object",
 					properties = {
-						prompt = { type = "string", minLength = 1, description = "Task instructions for the subagent" },
+						prompt = { type = "string", description = "Task instructions for the subagent" },
 						type = {
 							type = "string",
 							enum = names,
@@ -1502,13 +1502,8 @@ return {
 							description = "none, all, or a positive number of completed parent turns",
 						},
 						description = { type = "string", description = "Short 3-5 word summary of the task" },
-						name = {
-							type = "string",
-							minLength = 1,
-							maxLength = 128,
-							description = "Optional unique name for this subagent",
-						},
-						cwd = { type = "string", minLength = 1, description = "Optional working directory" },
+						name = { type = "string", description = "Optional unique name for this subagent" },
+						cwd = { type = "string", description = "Optional working directory" },
 						model = {
 							type = "string",
 							description = "Optional model ref override. Omit to inherit the current default unless the user or project instructions request a specific model.",
@@ -1520,7 +1515,7 @@ return {
 						},
 						tools = {
 							type = "array",
-							items = { type = "string", minLength = 1 },
+							items = { type = "string" },
 							description = "Optional tool allowlist for the subagent",
 						},
 						system = { type = "string", description = "Optional system prompt override" },
