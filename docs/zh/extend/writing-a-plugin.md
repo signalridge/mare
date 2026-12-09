@@ -171,6 +171,24 @@ end
 
 上面所有的代码片段都按顺序放在 `apply` 里，`local calls = 0` 放在最前面。`inject` 和 `config_schema` 与 `apply` 一起放在返回的表中。最终结果是一个约 55 行的文件。
 
+### 子智能体子 VM（`mare.mode == "child"`）
+
+同一受信任工作区内运行的子智能体会继承该项目的信任状态，因此项目插件会在每个子 VM 中再次执行 `apply(ctx)`（若切换到不同工作区，仍按该工作区自身的信任状态判断）。请在检查 `mare.mode` 之前注册工具与权限钩子，并对只应在父会话中执行的启动操作加上守卫：
+
+```lua
+apply = function(ctx)
+  register_tools(ctx)
+
+  if mare.mode == "child" then
+    return
+  end
+
+  ctx:on("app/ready", start_parent_workflow)
+end
+```
+
+这样父会话的自动化流程只会运行一次而不会递归进入子智能体，同时子智能体依然能获得该项目的工具与权限钩子。
+
 ## 测试
 
 - **重新加载。** 编辑文件，然后对此插件运行 `/reload tally`，或对全部运行 `/reload`。加载失败的插件会继续运行它之前的版本。
