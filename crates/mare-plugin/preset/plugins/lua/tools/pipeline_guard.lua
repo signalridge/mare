@@ -184,12 +184,7 @@ return function(D, projection)
 			}
 		end
 		if D.registry.excluded(call.name) then
-			return {
-				content = "Unknown tool: " .. tostring(call.name),
-				is_error = true,
-				refused = true,
-				_mare_not_denied = true,
-			}
+			return { content = "Unknown tool: " .. tostring(call.name), is_error = true, refused = true }
 		end
 		if registry[call.name] ~= def or not definition_current(def) then
 			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }

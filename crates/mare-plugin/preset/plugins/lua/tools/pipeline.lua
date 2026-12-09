@@ -84,39 +84,19 @@ return function(D)
 		end)
 		local def = registry[call.name]
 		if not def then
-			return {
-				content = "Unknown tool: " .. tostring(call.name),
-				is_error = true,
-				refused = true,
-				_mare_not_denied = true,
-			}
+			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
 		end
 		if D.registry.excluded(call.name) then
-			return {
-				content = "Unknown tool: " .. tostring(call.name),
-				is_error = true,
-				refused = true,
-				_mare_not_denied = true,
-			}
+			return { content = "Unknown tool: " .. tostring(call.name), is_error = true, refused = true }
 		end
 		-- a plugin reload in progress finishes first (the tool may be being replaced)
 		ctx.kernel:reload_barrier()
 		def = registry[call.name]
 		if not def then
-			return {
-				content = "Unknown tool: " .. tostring(call.name),
-				is_error = true,
-				refused = true,
-				_mare_not_denied = true,
-			}
+			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
 		end
 		if D.registry.excluded(call.name) then
-			return {
-				content = "Unknown tool: " .. tostring(call.name),
-				is_error = true,
-				refused = true,
-				_mare_not_denied = true,
-			}
+			return { content = "Unknown tool: " .. tostring(call.name), is_error = true, refused = true }
 		end
 		-- per-call token: track from guarded execution (including pending approval waits)
 		-- so revoking/unregistering the tool cancels pending approvals immediately
