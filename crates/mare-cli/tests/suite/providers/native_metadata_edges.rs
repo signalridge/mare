@@ -509,6 +509,59 @@ async fn wire_validation_checks_unknown_model_fields_dotted_names_and_anthropic_
         assert_eq!(sys_cc, 1);
         assert_eq!(msg_cc, 3, "expected 2 explicit block breakpoints + 1 automatic last-user breakpoint: {req}");
 
+        // 4) Function values on non-hook static provider/model/data fields must be rejected
+        //    rather than silently stripped as missing, while hook fields (like `stream`) stay allowed.
+        let fn_checks_json: String = eval(
+            &h,
+            r#"
+            local validate = require("llm.validate")
+            local fn_provider_ok, _, fn_provider_err = validate.provider({
+              provider = "fn_bad",
+              stream = function() end,
+              label = function() end,
+            })
+            local fn_model_ok, _, fn_model_err = validate.provider({
+              provider = "fn_model_bad",
+              stream = function() end,
+              models = { { model_id = "m1", name = function() end } },
+            })
+            local fn_data_ok, fn_data_err = validate.data_entry("fn_data_bad", {
+              base_url = "https://example.com/v1",
+              label = function() end,
+            })
+            local fn_hook_in_data_ok, fn_hook_in_data_err = validate.data_entry("fn_data_hook", {
+              base_url = "https://example.com/v1",
+              stream = function() end,
+            })
+            return mare.json.encode({
+              fn_provider_ok = fn_provider_ok,
+              fn_provider_err = fn_provider_err,
+              fn_model_ok = fn_model_ok,
+              fn_model_err = fn_model_err,
+              fn_data_ok = fn_data_ok,
+              fn_data_err = fn_data_err,
+              fn_hook_in_data_ok = fn_hook_in_data_ok,
+              fn_hook_in_data_err = fn_hook_in_data_err,
+            })
+            "#,
+        )
+        .await;
+        let fc: Value = serde_json::from_str(&fn_checks_json).unwrap();
+        assert_eq!(fc["fn_provider_ok"], false, "provider static fn must fail: {fc}");
+        assert!(fc["fn_provider_err"].as_str().is_some_and(|s| s.contains("label") && s.contains("function")), "{fc}");
+        assert_eq!(fc["fn_model_ok"], false, "model static fn must fail: {fc}");
+        assert!(
+            fc["fn_model_err"].as_str().is_some_and(|s| s.contains("models[1].name") && s.contains("function")),
+            "{fc}"
+        );
+        assert_eq!(fc["fn_data_ok"], false, "data static fn must fail: {fc}");
+        assert!(fc["fn_data_err"].as_str().is_some_and(|s| s.contains("label") && s.contains("function")), "{fc}");
+        assert_eq!(fc["fn_hook_in_data_ok"], false, "data entry must reject provider hooks: {fc}");
+        assert!(
+            fc["fn_hook_in_data_err"].as_str().is_some_and(|s| s.contains("stream") && s.contains("function")),
+            "{fc}"
+        );
+
         h.shutdown().await;
     })
     .await

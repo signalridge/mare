@@ -1667,3 +1667,33 @@ async fn mcp_detail_dialog_shows_key_fields_first_and_scroll_hint_on_short_scree
     })
     .await
 }
+
+/// Regression for #103: invalid-argument tool calls render the real `"Invalid arguments: ..."`
+/// error in compact transcript output instead of `"— denied"`.
+#[tokio::test]
+async fn invalid_tool_arguments_render_real_error_instead_of_denied_in_compact_transcript() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [{ "name": "write", "arguments": { "path": 123 } }],
+                "text": ""
+            },
+            { "text": "fixed arguments next" }
+        ]);
+        let mut t = Term::with(script, json!({ "reduce_motion": true }), 110, 26).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("bad write").await;
+        t.until("reply settled", |s| s.contains("fixed arguments next")).await;
+        t.idle().await;
+
+        let live = t.history();
+        assert!(
+            live.contains("Invalid arguments:"),
+            "compact transcript must display the real invalid-arguments error:\n{live}"
+        );
+        assert!(!live.contains("— denied"), "invalid arguments must not render as denied:\n{live}");
+    })
+    .await
+}

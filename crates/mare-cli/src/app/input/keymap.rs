@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
-use mare_shared::bindings::{COMPLETION_OPEN, EDITOR_EMPTY, KITTY_KEYBOARD, PASTE_BURST, WORKING};
+use mare_shared::bindings::{COMPLETION_OPEN, EDITOR_EMPTY, HISTORY_BROWSING, KITTY_KEYBOARD, PASTE_BURST, WORKING};
 
 use crate::app::*;
 
@@ -140,6 +140,7 @@ impl App {
             | bit(self.burst_enabled && self.burst.active(mare_tui::render::clock_now()), PASTE_BURST)
             | bit(self.working.is_some(), WORKING)
             | bit(kitty_keyboard, KITTY_KEYBOARD)
+            | bit(self.history.browsing(), HISTORY_BROWSING)
     }
 
     /// An action that isn't a core one: a Lua action (`mare.keymap.action`, or a function bound

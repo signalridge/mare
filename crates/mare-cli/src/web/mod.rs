@@ -375,24 +375,72 @@ fn parse_listen_override(raw: &str) -> Result<(String, u16), String> {
     Ok((host.to_string(), port))
 }
 
+fn push_trusted_host(trusted: &mut Vec<(String, Option<u16>)>, host: String, port: u16, has_tls: bool) {
+    if !trusted.iter().any(|(h, p)| *h == host && *p == Some(port)) {
+        trusted.push((host.clone(), Some(port)));
+    }
+    let default_port = if has_tls { 443 } else { 80 };
+    if port == default_port && !trusted.iter().any(|(h, p)| *h == host && p.is_none()) {
+        trusted.push((host, None));
+    }
+}
+
 fn append_bound_host_trust(
     trusted: &mut Vec<(String, Option<u16>)>,
+    cfg_host: &str,
     local_addr: SocketAddr,
     is_loopback_bind: bool,
     has_tls: bool,
 ) {
+    let port = local_addr.port();
+    if cfg_host.parse::<IpAddr>().is_err() && (!is_loopback_bind || !cfg_host.eq_ignore_ascii_case("localhost")) {
+        push_trusted_host(trusted, cfg_host.to_ascii_lowercase(), port, has_tls);
+    }
     if is_loopback_bind || local_addr.ip().is_unspecified() {
         return;
     }
-    let ip_str = local_addr.ip().to_string();
+    push_trusted_host(trusted, local_addr.ip().to_string(), port, has_tls);
+}
+
+fn format_authority(host: &str, port: u16) -> String {
+    if host.parse::<Ipv6Addr>().is_ok() { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+}
+
+fn advertised_endpoint(
+    cfg_host: &str,
+    local_addr: SocketAddr,
+    has_tls: bool,
+    configured_trusted_hosts: &[(String, Option<u16>)],
+) -> (String, u16, String) {
     let port = local_addr.port();
-    if !trusted.iter().any(|(h, p)| *h == ip_str && *p == Some(port)) {
-        trusted.push((ip_str.clone(), Some(port)));
+    if cfg_host.parse::<IpAddr>().is_err() {
+        let host = cfg_host.to_string();
+        let authority = format_authority(&host, port);
+        return (host, port, authority);
     }
-    let default_port = if has_tls { 443 } else { 80 };
-    if port == default_port && !trusted.iter().any(|(h, p)| *h == ip_str && p.is_none()) {
-        trusted.push((ip_str, None));
+    if local_addr.ip().is_unspecified()
+        && has_tls
+        && let Some((first_host, _)) = configured_trusted_hosts.first()
+    {
+        let authority = format_authority(first_host, port);
+        return (first_host.clone(), port, authority);
     }
+    let connect_addr = display_addr(local_addr);
+    (connect_addr.ip().to_string(), connect_addr.port(), connect_addr.to_string())
+}
+
+fn ensure_non_loopback_transport(
+    is_loopback: bool,
+    target: &dyn std::fmt::Display,
+    has_tls: bool,
+    plain_http: bool,
+) -> Result<(), String> {
+    if !is_loopback && !has_tls && !plain_http {
+        return Err(format!(
+            "refusing unencrypted non-loopback bind on `{target}`: configure tls_cert/tls_key or set plain_http = true"
+        ));
+    }
+    Ok(())
 }
 
 fn normalize_bind_host(raw: &str) -> Result<String, String> {
@@ -509,18 +557,14 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
         (Some(cert), Some(key)) => Some(tls::load_tls_acceptor(cert, key)?),
         _ => None,
     };
-    if !is_loopback_host(&cfg.host) && tls_acceptor.is_none() && !cfg.plain_http {
-        return Err(format!(
-            "refusing unencrypted non-loopback bind on `{}`: configure tls_cert/tls_key or set plain_http = true",
-            cfg.host
-        ));
-    }
+    ensure_non_loopback_transport(is_loopback_host(&cfg.host), &cfg.host, tls_acceptor.is_some(), cfg.plain_http)?;
 
     let listener = TcpListener::bind((cfg.host.as_str(), cfg.port))
         .await
         .map_err(|e| format!("cannot listen on {}:{}: {e}", cfg.host, cfg.port))?;
     let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
     let is_loopback_bind = is_loopback_ip(local_addr.ip());
+    ensure_non_loopback_transport(is_loopback_bind, &local_addr, tls_acceptor.is_some(), cfg.plain_http)?;
     if !is_loopback_bind && tls_acceptor.is_none() {
         tracing::warn!(
             target: "mare::web_audit",
@@ -537,20 +581,20 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
     auth.set_cookie_name(next_listener_cookie_name(local_addr.port()));
     let has_tls = tls_acceptor.is_some();
     auth.set_secure_cookie(has_tls);
-    append_bound_host_trust(&mut cfg.trusted_hosts, local_addr, is_loopback_bind, has_tls);
+    let (adv_host, adv_port, adv_authority) = advertised_endpoint(&cfg.host, local_addr, has_tls, &cfg.trusted_hosts);
+    append_bound_host_trust(&mut cfg.trusted_hosts, &cfg.host, local_addr, is_loopback_bind, has_tls);
     let auth = Arc::new(auth);
 
     let scheme = if has_tls { "https" } else { "http" };
     let ws_scheme = if has_tls { "wss" } else { "ws" };
-    let connect_addr = display_addr(local_addr);
-    let url = format!("{scheme}://{connect_addr}");
-    let ws_url = format!("{ws_scheme}://{connect_addr}/rpc");
+    let url = format!("{scheme}://{adv_authority}");
+    let ws_url = format!("{ws_scheme}://{adv_authority}/rpc");
     rpc.manager.web().set_listener(WebListenerInfo {
         running: true,
         url: Some(url.clone()),
         ws_url: Some(ws_url.clone()),
-        host: Some(connect_addr.ip().to_string()),
-        port: Some(connect_addr.port()),
+        host: Some(adv_host),
+        port: Some(adv_port),
         tls: has_tls,
         is_loopback: is_loopback_bind,
         trusted_hosts: cfg.raw_trusted_hosts.clone(),
@@ -711,7 +755,7 @@ pub(crate) async fn serve_test_http_with_transport<S>(
     auth.set_cookie_name(next_listener_cookie_name(bind_addr.port()));
     auth.set_secure_cookie(has_tls);
     let mut trusted = Vec::new();
-    append_bound_host_trust(&mut trusted, bind_addr, is_loopback_bind, has_tls);
+    append_bound_host_trust(&mut trusted, &bind_addr.ip().to_string(), bind_addr, is_loopback_bind, has_tls);
     let ctx = ServerCtx {
         rpc,
         auth: Arc::new(auth),
@@ -1252,22 +1296,52 @@ mod tests {
     fn non_loopback_concrete_bind_adds_own_host_header() {
         let mut trusted = Vec::new();
         let addr_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)), 8443);
-        append_bound_host_trust(&mut trusted, addr_v4, false, true);
+        append_bound_host_trust(&mut trusted, "192.168.1.5", addr_v4, false, true);
         assert!(is_valid_host_header("192.168.1.5:8443", &trusted));
         assert!(!is_valid_host_header("192.168.1.5:9999", &trusted));
         assert!(!is_valid_host_header("evil.example:8443", &trusted));
 
         let mut trusted_443 = Vec::new();
         let addr_443 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)), 443);
-        append_bound_host_trust(&mut trusted_443, addr_443, false, true);
+        append_bound_host_trust(&mut trusted_443, "192.168.1.5", addr_443, false, true);
         assert!(is_valid_host_header("192.168.1.5", &trusted_443));
 
         let mut trusted_v6 = Vec::new();
         let addr_v6 = SocketAddr::new(IpAddr::V6("fd00::1".parse::<Ipv6Addr>().unwrap()), 8443);
-        append_bound_host_trust(&mut trusted_v6, addr_v6, false, true);
+        append_bound_host_trust(&mut trusted_v6, "fd00::1", addr_v6, false, true);
         assert!(is_valid_host_header("[fd00::1]:8443", &trusted_v6));
 
+        let mut trusted_named = Vec::new();
+        append_bound_host_trust(&mut trusted_named, "Mare.Example", addr_443, false, true);
+        assert!(is_valid_host_header("mare.example", &trusted_named));
+        assert!(is_valid_host_header("mare.example:443", &trusted_named));
+
         assert!(!is_loopback_ip(addr_v4.ip()));
+    }
+
+    #[test]
+    fn advertised_endpoint_and_post_bind_guard() {
+        let addr_lan = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)), 8443);
+        assert_eq!(
+            advertised_endpoint("mare.example", addr_lan, true, &[]),
+            ("mare.example".into(), 8443, "mare.example:8443".into())
+        );
+
+        let wildcard = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8443);
+        assert_eq!(
+            advertised_endpoint("0.0.0.0", wildcard, true, &[("san.example".into(), None)]),
+            ("san.example".into(), 8443, "san.example:8443".into())
+        );
+        assert_eq!(
+            advertised_endpoint("0.0.0.0", wildcard, false, &[("san.example".into(), None)]),
+            ("127.0.0.1".into(), 8443, "127.0.0.1:8443".into())
+        );
+
+        let post_err = ensure_non_loopback_transport(false, &addr_lan, false, false).unwrap_err();
+        assert!(post_err.contains("refusing unencrypted non-loopback bind"), "{post_err}");
+        assert!(ensure_non_loopback_transport(false, &addr_lan, true, false).is_ok());
+        assert!(ensure_non_loopback_transport(false, &addr_lan, false, true).is_ok());
+        assert!(ensure_non_loopback_transport(true, &addr_lan, false, false).is_ok());
     }
 
     #[test]

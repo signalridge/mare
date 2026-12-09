@@ -86,8 +86,8 @@ local function merge(dst, src)
 	return dst
 end
 
--- the leaves where `old` and `new` differ, as { path, old = snap, new = snap }, sorted by path
-local function diff(old, new, path, one, out)
+-- the leaves where `old` and `new` differ, as { path, keys, old = snap, new = snap }, sorted by path
+local function diff(old, new, path, one, out, keys)
 	-- an object on either side is compared leaf by leaf (a side that is absent counts as empty),
 	-- so a new or removed entry is announced by its leaves
 	local function object(v)
@@ -103,27 +103,73 @@ local function diff(old, new, path, one, out)
 	end
 	if one or not tables then
 		if not equal(old, new) then
-			out[#out + 1] = { path = path, old = snap(old), new = snap(new) }
+			out[#out + 1] = { path = path, keys = keys or {}, old = snap(old), new = snap(new) }
 		end
 		return out
 	end
-	local keys, seen = {}, {}
+	local subkeys, seen = {}, {}
 	for k in pairs(old) do
 		seen[k] = true
-		keys[#keys + 1] = k
+		subkeys[#subkeys + 1] = k
 	end
 	for k in pairs(new) do
 		if not seen[k] then
-			keys[#keys + 1] = k
+			subkeys[#subkeys + 1] = k
 		end
 	end
-	table.sort(keys, function(a, b)
+	table.sort(subkeys, function(a, b)
 		return tostring(a) < tostring(b)
 	end)
-	for _, k in ipairs(keys) do
-		diff(old[k], new[k], path .. "." .. tostring(k), false, out)
+	for _, k in ipairs(subkeys) do
+		local next_keys = {}
+		for i, p in ipairs(keys or {}) do
+			next_keys[i] = p
+		end
+		next_keys[#next_keys + 1] = k
+		diff(old[k], new[k], path .. "." .. tostring(k), false, out, next_keys)
 	end
 	return out
+end
+
+local function get_in(tbl, keys)
+	local cur = tbl
+	for _, k in ipairs(keys) do
+		if type(cur) ~= "table" then
+			return nil
+		end
+		cur = cur[k]
+	end
+	return cur
+end
+
+local function set_in(tbl, keys, val, target_root, idx)
+	idx = idx or 1
+	local k = keys[idx]
+	if idx == #keys then
+		tbl[k] = val
+		return
+	end
+	if tbl[k] == nil then
+		if val == nil then
+			return
+		end
+		tbl[k] = {}
+	elseif type(tbl[k]) ~= "table" then
+		return
+	end
+	local next_target = type(target_root) == "table" and target_root[k] or nil
+	set_in(tbl[k], keys, val, next_target, idx + 1)
+	if val == nil and next(tbl[k]) == nil and next_target == nil then
+		tbl[k] = nil
+	end
+end
+
+local function restore_sources_below(dst, src, prefix)
+	for sk, sv in pairs(src or {}) do
+		if sk == prefix or sk:sub(1, #prefix + 1) == prefix .. "." then
+			dst[sk] = sv
+		end
+	end
 end
 
 -- what the first runtime write of an option replaced: `mare.config_clear` puts it back
@@ -236,23 +282,52 @@ function state.config_run(job)
 		end
 	end
 	for idx, o in ipairs(ops) do
-		for _, leaf in ipairs(o.changes) do
+		local applied_leaves = {}
+		for leaf_i, leaf in ipairs(o.changes) do
 			local ok, err = pcall(s.option_apply, leaf.path, copy(leaf.new.value))
 			if not ok then
 				failure = err
-				add_not_applied(leaf.path)
+				for k = leaf_i, #o.changes do
+					add_not_applied(o.changes[k].path)
+				end
 				for j = idx + 1, #ops do
 					add_not_applied(ops[j].path)
 				end
 				break
 			end
+			applied_leaves[#applied_leaves + 1] = leaf
 		end
 		if failure then
+			if #applied_leaves > 0 then
+				-- Align committed state, announcements, and reload flags with the applied leaf
+				-- prefix without rolling back already-applied leaves.
+				local partial_val = type(o.old_c.value) == "table" and copy(o.old_c.value) or {}
+				for _, al in ipairs(applied_leaves) do
+					if #al.keys > 0 then
+						local v = get_in(o.new_c.value, al.keys)
+						set_in(partial_val, al.keys, copy(v), o.new_c.value)
+					end
+				end
+				local partial_c
+				if not o.new_c.present and next(partial_val) == nil then
+					partial_c = { present = false }
+				else
+					partial_c = { present = true, value = partial_val }
+				end
+				local partial_eff = snap(effective(o.p, o.k, partial_c))
+				local committed_changes = diff(o.old_eff.value, partial_eff.value, o.path, o.one, {})
+				o.partial = true
+				o.new_c = partial_c
+				o.new_eff = partial_eff
+				o.changes = applied_leaves
+				o.committed_changes = committed_changes
+				applied_ops[#applied_ops + 1] = o
+			end
 			break
 		end
 		applied_ops[#applied_ops + 1] = o
 	end
-	-- 3: publish every op whose apply succeeded
+	-- 3: publish every op (or partial leaf prefix) whose apply succeeded
 	C.plugins = C.plugins or {}
 	for _, o in ipairs(applied_ops) do
 		C.plugins[o.p] = C.plugins[o.p] or {}
@@ -264,7 +339,28 @@ function state.config_run(job)
 			own[o.k] = nil
 		end
 		I().clear_sources(o.path)
-		if o.op.kind == "clear" then
+		if o.partial then
+			for sk, src in pairs(old_sources) do
+				s.sources[sk] = src
+			end
+			if o.op.kind == "clear" then
+				local base_sources = o.base and o.base.sources or old_sources
+				for _, al in ipairs(o.changes) do
+					I().clear_sources(al.path)
+					restore_sources_below(s.sources, base_sources, al.path)
+				end
+			else
+				s.remember_base(o.path, o.old_c.present, o.old_c.value, old_sources)
+				s.sources[o.path] = { layer = s.layer_runtime, at = job.at }
+				for _, al in ipairs(o.changes) do
+					I().clear_sources(al.path)
+					local v = get_in(o.new_c.value, al.keys)
+					if v ~= nil then
+						I().record_leaves(al.path, v, s.layer_runtime, job.at)
+					end
+				end
+			end
+		elseif o.op.kind == "clear" then
 			if o.base then
 				for sk, src in pairs(o.base.sources or {}) do
 					s.sources[sk] = src

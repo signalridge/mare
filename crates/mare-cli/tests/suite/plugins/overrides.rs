@@ -80,6 +80,7 @@ fn doctor_shows_overrides_and_refused_collisions() {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(!text.contains("overrides built-in"), "{text}");
     assert!(text.contains("defined twice in one user source"), "{text}");
+    assert!(text.contains("defined twice in one place (neither is loaded)"), "{text}");
 }
 
 /// a built-in's wire module stays overridable via `require("provider-openai.wire")`: replacing a

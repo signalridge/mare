@@ -56,15 +56,16 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             let tab = t.get::<Option<usize>>("tab")?.unwrap_or(1).saturating_sub(1);
             let kind = t.get::<Option<String>>("kind")?.unwrap_or_else(|| "list".into());
             let filter: String = t.get::<Option<String>>("filter")?.unwrap_or_default();
-            // keys = { {key="w", label="write to file"}, ... } (or plain "w")
-            let mut keys = vec![];
+            // keys = { {key="w", label="write to file", allow_empty=false}, ... } (or plain "w")
+            let mut keys: Vec<mare_shared::ui::SelectKey> = vec![];
             if let Some(list) = t.get::<Option<Table>>("keys")? {
                 for v in list.sequence_values::<Value>() {
-                    let (k, label) = match v? {
-                        Value::String(s) => (s.to_str()?.to_string(), String::new()),
+                    let (k, label, allow_empty) = match v? {
+                        Value::String(s) => (s.to_str()?.to_string(), String::new(), false),
                         Value::Table(it) => (
                             it.get::<Option<String>>("key")?.unwrap_or_default(),
                             it.get::<Option<String>>("label")?.unwrap_or_default(),
+                            it.get::<Option<bool>>("allow_empty")?.unwrap_or(false),
                         ),
                         _ => continue,
                     };
@@ -77,14 +78,18 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     // "tab": Tab (works while searching too); "ctrl+d": kept as the control
                     // character (works while searching)
                     if k.eq_ignore_ascii_case("tab") {
-                        keys.push(('\t', label));
+                        keys.push(mare_shared::ui::SelectKey { key: '\t', label, allow_empty });
                     } else if let Some(c) = k.strip_prefix("ctrl+").and_then(|r| {
                         let mut it = r.chars();
                         it.next().filter(|c| c.is_ascii_alphabetic() && it.next().is_none())
                     }) {
-                        keys.push((((c.to_ascii_lowercase() as u8) & 0x1f) as char, label));
+                        keys.push(mare_shared::ui::SelectKey {
+                            key: ((c.to_ascii_lowercase() as u8) & 0x1f) as char,
+                            label,
+                            allow_empty,
+                        });
                     } else if let Some(c) = k.chars().next().filter(|_| k.chars().count() == 1) {
-                        keys.push((c, label));
+                        keys.push(mare_shared::ui::SelectKey { key: c, label, allow_empty });
                     }
                 }
             }
@@ -277,7 +282,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             let arguments = snapshot.arguments;
             let mut choices = Vec::new();
             let mut items = Vec::new();
-            let mut keys: Vec<(char, String)> = Vec::new();
+            let mut keys: Vec<mare_shared::ui::SelectKey> = Vec::new();
             let mut by_key: HashMap<char, String> = HashMap::new();
             for choice in raw_choices {
                 let (label, detail, key_char, key_label) = match choice.as_str() {
@@ -336,12 +341,12 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 choices.push(choice.clone());
                 items.push(SelectItem { label, detail, preview: preview.clone(), ..Default::default() });
                 if let Some(key_char) = key_char {
-                    keys.push((key_char, key_label));
+                    keys.push(mare_shared::ui::SelectKey::new(key_char, key_label));
                     by_key.insert(key_char, choice);
                 }
             }
             // Ctrl+C is reserved by the core and interrupts the modal before key dispatch.
-            keys.push(('\u{3}', "interrupt".to_string()));
+            keys.push(mare_shared::ui::SelectKey::new('\u{3}', "interrupt"));
             let cancel = crate::task::checked_token(&t)?;
             if !s.can_respond() || cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
                 return Ok((None::<String>, None::<String>));

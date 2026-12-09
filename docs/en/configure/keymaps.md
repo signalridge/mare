@@ -105,6 +105,7 @@ Printable rule: when a chain includes `text` and the key is a printable characte
 | `paste_burst` | A fast run of keys is being treated as a paste. |
 | `working` | The agent is running. |
 | `kitty_keyboard` | The terminal reports Kitty keyboard protocol support. |
+| `history_browsing` | The prompt is stepping through input history (`↑`/`↓`). |
 
 ```lua
 -- F6 queues a follow-up, but only while the agent is busy
@@ -243,7 +244,8 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
 | `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
-| `editor` | `Ctrl+R` | `review.viewer` |  | review changes: mare's edits per turn, or git unstaged / staged / last commit |
+| `editor` | `Ctrl+R` | `history-search` |  | search input history |
+| `editor` | `Ctrl+R` | `review.viewer` | `!history_browsing` | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |
 | `editor` | `Ctrl+T` | `transcript` |  | expanded transcript |
 | `editor` | `Ctrl+V` | `paste-image` |  | paste an image from the clipboard (Unix / macOS) |
@@ -254,7 +256,6 @@ Note: `background` (`Ctrl+B`) moves the agent's running `bash` tool command to a
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
 | `editor` | `Shift+Tab` | `permissions.cycle` | `!completion_open` | cycle permission mode |
 | `editor` | `Tab` | `complete` |  | complete @file or /command |
-| `editor.history` | `Ctrl+R` | `history-search` |  | search input history |
 | `text` | `Alt+B` | `text.word_left` |  | one word left |
 | `text` | `Alt+Backspace` | `text.delete_word_back` |  | delete the word before the cursor |
 | `text` | `Alt+D` | `text.delete_word_forward` |  | delete the word after the cursor |

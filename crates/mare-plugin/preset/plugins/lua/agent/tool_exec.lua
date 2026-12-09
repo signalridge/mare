@@ -303,13 +303,15 @@ return function(D)
 			return res
 		end
 		if res.refused then
-			-- never started (denied, invalid, blocked): no tool/after, no truncation
+			-- never started (denied, blocked): no tool/after, no truncation
 			res.refused = nil
 			res.details = type(res.details) == "table" and res.details or {}
 			res.details.denied = true
 			res._mare_result_status = "denied"
 			return res
 		end
+		local short_circuit = res._mare_short_circuit == true
+		res._mare_short_circuit = nil
 		local cancelled = res.cancelled == true
 		if mare.projection and mare.projection.project then
 			local out, lossy = mare.projection.project(res, { lossy = true })
@@ -318,7 +320,9 @@ return function(D)
 			end
 			res = out
 		end
-		res = apply_truncation_policy(res)
+		if not short_circuit then
+			res = apply_truncation_policy(res)
+		end
 		if type(res.content) == "table" then
 			res.content = array_content(res.content)
 		end

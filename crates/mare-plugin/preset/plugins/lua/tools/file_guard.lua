@@ -24,7 +24,7 @@ return function(D)
 	-- session and not persisted.
 	-- Extension points: tools:observe / tools:observation, `read_before_edit = false`.
 	---------------------------------------------------------------------------
-	local observed = {} -- resolved path -> {kind = "present", size, mtime, hash} | {kind = "absent"}
+	local observed = {} -- file identity or resolved path -> {kind = "present", size, mtime, hash} | {kind = "absent"}
 	ctx:on("session/changed", function()
 		observed = {}
 	end)
@@ -45,10 +45,6 @@ return function(D)
 		return { kind = "present", size = #data, mtime = st.mtime, hash = mare.crypto.sha256(data) }, data
 	end
 
-	-- records are keyed by the file's identity (device + inode; Windows volume + index), so a
-	-- symlink or another spelling of the same file finds them;
-	-- a file that doesn't exist yet is keyed by its resolved path. Computed at record time, so
-	-- an atomic replace (new inode) re-keys the record with the edit that caused it.
 	local function path_key(path, abs_path)
 		local abs = abs_path or mare.fs.resolve(path)
 		local ok_rp, rp = pcall(mare.fs.resolve_path, abs)
@@ -77,19 +73,16 @@ return function(D)
 	end
 	local function obs_key(path)
 		local abs = mare.fs.resolve(path)
-		local ok_rp, rp = pcall(mare.fs.resolve_path, abs)
-		local ci = ok_rp and type(rp) == "table" and rp.case_insensitive == true
-		if mare.fs.stat(abs) then
-			local real = mare.fs.realpath(abs)
-			if mare.os == "windows" then
-				real = real:gsub("\\", "/")
-			end
-			return ci and real:lower() or real
+		local id = mare.fs.identity(abs)
+		if id then
+			return "id:" .. tostring(id)
 		end
-		return (path_key(abs, abs))
+		return "path:" .. (path_key(abs, abs))
 	end
 	local function record(path, obs)
-		observed[obs_key(path)] = obs
+		local abs = mare.fs.resolve(path)
+		observed[obs_key(abs)] = obs
+		observed["path:" .. (path_key(abs, abs))] = obs
 	end
 
 	--- observe(path, data?) — record that the agent has seen `path` now (data = its content
@@ -100,7 +93,8 @@ return function(D)
 	end
 	--- observation(path) -> the recorded version or nil
 	function tools.observation(_, _, path)
-		return observed[obs_key(mare.fs.resolve(path))]
+		local abs = mare.fs.resolve(path)
+		return observed[obs_key(abs)] or observed["path:" .. (path_key(abs, abs))]
 	end
 
 	local short_path = rel
@@ -147,7 +141,8 @@ return function(D)
 				)
 		end
 		if cfg.read_before_edit then
-			local prior = observed[obs_key(path)]
+			local abs = mare.fs.resolve(path)
+			local prior = observed[obs_key(abs)] or observed["path:" .. (path_key(abs, abs))]
 			if verb == "edit" or cur then
 				if not prior then
 					return nil,

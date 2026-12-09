@@ -133,7 +133,7 @@ pub(in crate::app) enum Modal {
         /// "list" | "confirm"
         kind: String,
         /// extra action keys (`mare.ui.select{keys=…}`)
-        keys: Vec<(char, String)>,
+        keys: Vec<mare_shared::ui::SelectKey>,
         /// explanatory lines above the options (`mare.ui.select{body=…}`)
         body: Vec<String>,
         /// scroll offset for confirm message or `body` lines when they exceed available height

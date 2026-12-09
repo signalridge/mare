@@ -1,18 +1,18 @@
 -- Helper functions for the /resume session picker (used by session/browser.lua).
 local M = {}
 
----@type (string|{key: string, label?: string})[]
+---@type (string|{key: string, label?: string, allow_empty?: boolean})[]
 local PICK_KEYS = {
 	{ key = "ctrl+d", label = "delete (asks first)" },
 	{ key = "ctrl+r", label = "rename" },
-	{ key = "ctrl+s", label = "sort by created / updated" },
-	{ key = "ctrl+f", label = "named only" },
-	{ key = "ctrl+a", label = "archived" },
+	{ key = "ctrl+s", label = "sort by created / updated", allow_empty = true },
+	{ key = "ctrl+f", label = "named only", allow_empty = true },
+	{ key = "ctrl+a", label = "archived", allow_empty = true },
 	{ key = "ctrl+x", label = "archive (asks first)" },
 	{ key = "ctrl+e", label = "expand" },
 	{ key = "ctrl+t", label = "transcript" },
-	{ key = "ctrl+l", label = "layout" },
-	{ key = "ctrl+g", label = "agents" },
+	{ key = "ctrl+l", label = "layout", allow_empty = true },
+	{ key = "ctrl+g", label = "agents", allow_empty = true },
 }
 
 local function remove_fixed(opts, target)

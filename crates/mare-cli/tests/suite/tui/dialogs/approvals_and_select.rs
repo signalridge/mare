@@ -143,10 +143,26 @@ async fn the_waiting_line_names_the_agents_key_when_one_is_bound() {
         t.until("dock focused actions", |s| s.contains("Enter to view · x to stop · Esc")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("dock unfocused", |s| !s.contains("Enter to view · x to stop")).await;
-        exec(&t.vt.host, r#"mare.keymap.set("editor", "<Left>", false)"#).await;
+        // Default `<Left>` opens `/agents` when editor is empty.
+        t.key(KeyCode::Left, Modifiers::NONE);
+        t.until("default <Left> opens /agents", |s| s.contains("Agents") && s.contains("sessions (/resume)")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("/agents closed", |s| !s.contains("sessions (/resume)")).await;
+
+        // Unbinding `<Left>` and rebinding `"agents"` to `<M-a>` moves `/agents` to `<M-a>`.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.keymap.set("editor", "<Left>", false)
+            mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
+            "#,
+        )
+        .await;
         t.key(KeyCode::Left, Modifiers::NONE);
         t.step().await;
         assert!(!t.screen().contains("sessions (/resume)"), "unbound <Left> must not open /agents");
+        t.key(KeyCode::Char('a'), Modifiers::ALT);
+        t.until("rebound <M-a> opens /agents", |s| s.contains("Agents") && s.contains("sessions (/resume)")).await;
     })
     .await
 }

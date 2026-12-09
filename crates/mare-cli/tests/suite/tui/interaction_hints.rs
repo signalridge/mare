@@ -319,6 +319,14 @@ async fn review_picker_uses_rebound_viewer_key() {
         assert!(screen.contains("Ctrl+J") && !screen.contains("Ctrl+R"), "{screen}");
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("review picker closed", |s| !s.contains("Browse changes")).await;
+
+        // Pressing the rebound Ctrl+J opens the review viewer directly.
+        t.ctrl('j');
+        t.until("rebound Ctrl+J opens review viewer", |s| s.contains("Review changes") || s.contains("No changes"))
+            .await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("review viewer closed", |s| !s.contains("Review changes") && !s.contains("No changes")).await;
+
         exec(
             &t.vt.host,
             r#"
@@ -326,6 +334,10 @@ async fn review_picker_uses_rebound_viewer_key() {
         "#,
         )
         .await;
+        t.ctrl('r');
+        t.step().await;
+        assert!(!t.vt.has_modal(), "unbound Ctrl+R must not trigger review viewer:\n{}", t.screen());
+
         t.submit("/review").await;
         t.until("review picker reopened", |s| s.contains("Browse changes")).await;
         assert!(!t.screen().contains("Ctrl+J") && !t.screen().contains("Ctrl+R"), "{}", t.screen());
@@ -953,6 +965,53 @@ async fn completion_popup_enter_hint_distinguishes_insert_vs_run() {
         t.key(KeyCode::Char('u'), Modifiers::CONTROL);
         t.vt.type_str("/hel");
         t.until("help completion footer", |s| s.contains("/help") && s.contains("Enter run")).await;
+    })
+    .await
+}
+
+/// Regression for #988: bare `/` on initial selection omits `Enter run`, while moving to an
+/// argless command shows it; narrow 60-col `@` completion progressively drops lower-priority hints
+/// (`↑↓ move` first) so `Enter insert · 1/N` stays visible.
+#[tokio::test]
+async fn completion_footer_omits_enter_run_on_bare_slash_and_fits_narrow_at_completion() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 60, 24, |env| {
+            std::fs::write(env.cwd.join("alpha.txt"), "a\n").unwrap();
+            std::fs::write(env.cwd.join("beta.txt"), "b\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+        // 1. Bare `/` omits `Enter run` at index 0.
+        t.vt.type_str("/");
+        t.until("bare slash completion opens", |s| s.contains("Commands") && s.contains("Tab complete")).await;
+        let slash_screen = t.screen();
+        let slash_footer = slash_screen
+            .lines()
+            .find(|l| l.contains("Tab complete") && l.contains("1/"))
+            .unwrap_or_else(|| panic!("missing bare `/` completion footer:\n{slash_screen}"));
+        assert!(!slash_footer.contains("Enter run"), "bare `/` footer must omit Enter run:\n{slash_footer}");
+
+        // Moving selection off index 0 restores the submit hint (`Enter run` or `Enter insert`).
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("slash selection moved", |s| {
+            s.contains("2/") && (s.contains("Enter run") || s.contains("Enter insert"))
+        })
+        .await;
+
+        // 2. Narrow 60-col `@` completion drops `↑↓ move` so `Enter insert · 1/2` remains visible.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        t.vt.type_str("@");
+        t.until("60-col @ completion footer", |s| {
+            s.contains("Files") && s.contains("Enter insert") && s.contains("1/2")
+        })
+        .await;
+        assert!(
+            !t.screen().contains("↑↓ move"),
+            "60-col `@` completion should drop `↑↓ move` to fit budget:\n{}",
+            t.screen()
+        );
     })
     .await
 }

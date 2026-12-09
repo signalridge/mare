@@ -95,6 +95,7 @@ impl Store {
 #[derive(Clone, Debug)]
 pub(super) struct Config {
     pub root: PathBuf,
+    pub bash_spill_dir: Option<PathBuf>,
     pub cleanup_period_days: u32,
 }
 
@@ -119,7 +120,8 @@ impl Config {
         if resolved.parent().is_none() {
             return Err(io::Error::other("filesystem root cannot be spill storage"));
         }
-        Ok(Self { root: resolved, cleanup_period_days: days.unwrap_or(DEFAULT_CLEANUP_DAYS) })
+        let bash_spill_dir = root.is_none().then(|| mare_shared::paths::state_dir().join("spill"));
+        Ok(Self { root: resolved, bash_spill_dir, cleanup_period_days: days.unwrap_or(DEFAULT_CLEANUP_DAYS) })
     }
 }
 
@@ -326,6 +328,68 @@ fn managed_file(path: &Path) -> bool {
         && path.file_stem().and_then(|p| p.to_str()).is_some_and(super::valid_stem)
 }
 
+fn managed_bash_spill_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|p| p.to_str())
+        .is_some_and(|name| name.starts_with("bash-") && name.ends_with(".log") && name.len() > "bash-.log".len())
+}
+
+fn remove_expired_private_file(
+    path: &Path,
+    cutoff: SystemTime,
+    scope: &Scope,
+    verify_parents: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<bool> {
+    scope.check(path)?;
+    verify_parents()?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no preconditions.
+        if metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.permissions().mode() & 0o077 != 0
+            || metadata.nlink() != 1
+        {
+            return Ok(false);
+        }
+    }
+    if metadata.modified()? >= cutoff {
+        return Ok(false);
+    }
+    fs::remove_file(path)?;
+    Ok(true)
+}
+
+fn sweep_bash_spills(dir: &Path, cutoff: SystemTime, scope: &Scope, report: &mut Sweep) {
+    let mut run = || -> io::Result<()> {
+        scope.check(dir)?;
+        match trusted_root(dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        }
+        for file in fs::read_dir(dir)? {
+            let path = file?.path();
+            if !managed_bash_spill_file(&path) {
+                continue;
+            }
+            match remove_expired_private_file(&path, cutoff, scope, &mut || trusted_root(dir)) {
+                Ok(true) => report.removed += 1,
+                Ok(false) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => report.warnings.push(format!("bash spill cleanup skipped {}: {error}", path.display())),
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = run() {
+        report.warnings.push(format!("bash spill cleanup failed: {error}"));
+    }
+}
+
 /// No write lock is held: a failed or slow scan never blocks a save. The live root and
 /// owner directories are retained, including when temporarily empty during a save.
 #[cfg(test)]
@@ -363,32 +427,10 @@ fn sweep_scoped(config: &Config, now: SystemTime, scope: &Scope) -> Sweep {
                 if !managed_file(&path) {
                     continue;
                 }
-                let remove = || -> io::Result<bool> {
-                    scope.check(&path)?;
+                match remove_expired_private_file(&path, cutoff, scope, &mut || {
                     trusted_root(&config.root)?;
-                    trusted_directory(&owner, true)?;
-                    let metadata = fs::symlink_metadata(&path)?;
-                    if !metadata.is_file() || metadata.file_type().is_symlink() {
-                        return Ok(false);
-                    }
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-                        // SAFETY: geteuid has no preconditions.
-                        if metadata.uid() != unsafe { libc::geteuid() }
-                            || metadata.permissions().mode() & 0o077 != 0
-                            || metadata.nlink() != 1
-                        {
-                            return Ok(false);
-                        }
-                    }
-                    if metadata.modified()? >= cutoff {
-                        return Ok(false);
-                    }
-                    fs::remove_file(&path)?;
-                    Ok(true)
-                };
-                match remove() {
+                    trusted_directory(&owner, true)
+                }) {
                     Ok(true) => report.removed += 1,
                     Ok(false) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -400,6 +442,9 @@ fn sweep_scoped(config: &Config, now: SystemTime, scope: &Scope) -> Sweep {
     };
     if let Err(error) = run() {
         report.warnings.push(format!("spill cleanup failed: {error}"));
+    }
+    if let Some(bash_dir) = &config.bash_spill_dir {
+        sweep_bash_spills(bash_dir, cutoff, scope, &mut report);
     }
     report
 }
@@ -663,5 +708,34 @@ mod tests {
         symlink(&loop_b, &loop_a).unwrap();
         symlink(&loop_a, &loop_b).unwrap();
         assert!(trusted_root(&loop_a.join("spill-results")).is_err());
+    }
+
+    #[test]
+    fn sweeps_aged_bash_spills_and_keeps_recent_or_unmanaged_files() {
+        let (tmp, mut config, _owner) = fixture();
+        let bash_dir = tmp.path().join("state/spill");
+        mare_shared::private::create_dir_all(&bash_dir).unwrap();
+        config.bash_spill_dir = Some(bash_dir.clone());
+
+        let old_log = bash_dir.join("bash-999-s1-20250101-000000-abc.log");
+        let f_old = mare_shared::private::create_new(&old_log).unwrap();
+        f_old
+            .set_times(fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(40 * 86400)))
+            .unwrap();
+
+        let fresh_log = bash_dir.join("bash-999-s1-20260101-000000-def.log");
+        mare_shared::private::create_new(&fresh_log).unwrap();
+
+        let other_log = bash_dir.join("hooks-other.log");
+        let f_other = mare_shared::private::create_new(&other_log).unwrap();
+        f_other
+            .set_times(fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(40 * 86400)))
+            .unwrap();
+
+        let report = sweep(&config, SystemTime::now());
+        assert_eq!(report.removed, 1, "{:?}", report.warnings);
+        assert!(!old_log.exists());
+        assert!(fresh_log.exists());
+        assert!(other_log.exists());
     }
 }

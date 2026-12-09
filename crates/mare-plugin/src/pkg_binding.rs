@@ -163,7 +163,7 @@ fn plugin_name_check(cfg: &J, cwd: &std::path::Path, trusted: bool) -> (bool, St
         }
     }
     if !clashes.is_empty() {
-        return (false, format!("defined twice in one place (the later one wins): {}", clashes.join("; ")));
+        return (false, format!("defined twice in one place (neither is loaded): {}", clashes.join("; ")));
     }
     if overrides.is_empty() {
         (true, "no duplicate names".into())

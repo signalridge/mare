@@ -1140,3 +1140,43 @@ async fn spill_exec_ctx_session_takes_precedence_over_active_session_after_switc
     })
     .await;
 }
+
+/// Regression for #986: default startup sweep cleans aged orphaned `state/spill/bash-*.log`
+/// files while keeping recent bash spills and non-bash files untouched.
+#[tokio::test]
+async fn startup_spill_sweep_cleans_aged_orphaned_bash_spills_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        let bash_dir = env.home.path().join("state/spill");
+        mare_shared::private::create_dir_all(&bash_dir).unwrap();
+
+        let aged_bash = bash_dir.join("bash-42-s1-20250101-000000-deadbe.log");
+        let f_aged = mare_shared::private::create_new(&aged_bash).unwrap();
+        f_aged
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400)),
+            )
+            .unwrap();
+
+        let fresh_bash = bash_dir.join("bash-42-s1-20260101-000000-abcdef.log");
+        mare_shared::private::create_new(&fresh_bash).unwrap();
+
+        let unmanaged = bash_dir.join("hooks-kept.log");
+        let f_unmanaged = mare_shared::private::create_new(&unmanaged).unwrap();
+        f_unmanaged
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400)),
+            )
+            .unwrap();
+
+        let h = env.host().builtins(&["spill"]).no_session().build().await;
+        h.shutdown().await;
+
+        assert!(!aged_bash.exists(), "aged orphaned bash spill should be swept at startup");
+        assert!(fresh_bash.exists(), "fresh bash spill must be kept");
+        assert!(unmanaged.exists(), "non-bash file in state/spill must be kept");
+    })
+    .await;
+}

@@ -2287,6 +2287,56 @@ async fn keymap_ambiguity_sequence_conflicts_and_hot_reload_rollback() {
     .await
 }
 
+/// Regression for #988: with `review.viewer` gated by `when = "!history_browsing"` (and no
+/// shadowing `editor.history` `<C-r>` binding), remapping `<C-r>` to `false` and `<C-x>` to
+/// `history-search` works cleanly even while browsing history (`Up`).
+#[tokio::test]
+async fn remapped_history_search_does_not_fall_back_to_ctrl_r() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([{ "text": "one" }, { "text": "two" }]),
+            json!({ "plugins": { "permissions": { "enabled": false } } }),
+            json!({}),
+            100,
+            30,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("alpha history prompt").await;
+        t.idle().await;
+        t.submit("beta history prompt").await;
+        t.idle().await;
+
+        exec(
+            &t.vt.host,
+            r#"
+            mare.keymap.set("editor", "<C-r>", false)
+            mare.keymap.set("editor", "<C-x>", "history-search")
+            "#,
+        )
+        .await;
+
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.step().await;
+
+        // Disabled `<C-r>` must neither open history-search nor fall back to review.viewer.
+        t.ctrl('r');
+        t.step().await;
+        assert!(!t.vt.has_modal(), "disabled Ctrl+R must not open any modal while browsing history:\n{}", t.screen());
+
+        // Remapped `<C-x>` opens history search and finds the earlier prompt.
+        t.ctrl('x');
+        t.until("remapped history search opens", |s| {
+            s.contains("Search history") && s.contains("alpha history prompt")
+        })
+        .await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn reload_rollback_preserves_plugin_and_setup_keys_and_enforces_priority_when_prefix_disposal() {
     local(async {

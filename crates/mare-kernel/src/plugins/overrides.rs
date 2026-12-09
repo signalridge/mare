@@ -82,16 +82,25 @@ pub(crate) fn merge(out: &mut Vec<PluginDef>, incoming: Vec<PluginDef>) -> (Vec<
         match out.iter().position(|x| x.name == d.name) {
             Some(pos) => {
                 let kept = out[pos].source.origin;
-                if d.source.origin > kept {
-                    d.replaced = Some(kept);
-                } else {
-                    d.replaced = out[pos].replaced;
+                match d.source.origin.cmp(&kept) {
+                    std::cmp::Ordering::Greater => {
+                        d.replaced = Some(kept);
+                        // the replacement takes over the services the replaced definition was
+                        // responsible for
+                        d.replaced_provide = out[pos].services();
+                        replaced.push(d.name.clone());
+                        out[pos] = d;
+                    }
+                    std::cmp::Ordering::Less => {}
+                    std::cmp::Ordering::Equal => {
+                        refused.push(OverrideRefusal {
+                            name: d.name.clone(),
+                            source: d.source,
+                            kept,
+                            twin: Some(out[pos].source.clone()),
+                        });
+                    }
                 }
-                // the replacement takes over the services the replaced definition was
-                // responsible for
-                d.replaced_provide = out[pos].services();
-                replaced.push(d.name.clone());
-                out[pos] = d;
             }
             None => out.push(d),
         }
@@ -129,5 +138,57 @@ mod tests {
         let twin = OverrideRefusal { name: "demo".into(), source: user_src, kept: Origin::User, twin: Some(twin_src) };
         let twin_msg = twin.message();
         assert!(twin_msg.contains("defined twice in one user source"), "{twin_msg}");
+    }
+
+    fn dummy_def(lua: &mlua::Lua, name: &str, origin: Origin, path: Option<&str>) -> PluginDef {
+        PluginDef {
+            name: name.into(),
+            source: PluginSource {
+                name_hint: name.into(),
+                origin,
+                path: path.map(std::path::PathBuf::from),
+                code: None,
+            },
+            table: lua.create_table().unwrap(),
+            env: lua.create_table().unwrap(),
+            inject: vec![],
+            contracts: Default::default(),
+            provide: vec![],
+            flags: vec![],
+            web: None,
+            tags: vec![],
+            wires: vec![],
+            providers: vec![],
+            replaced: None,
+            replaced_provide: vec![],
+            def_revision: 1,
+            source_hash: None,
+        }
+    }
+
+    #[test]
+    fn merge_respects_origin_precedence_greater_less_and_equal() {
+        let lua = mlua::Lua::new();
+        // 1. Higher origin replaces lower and records `replaced`.
+        let mut out = vec![dummy_def(&lua, "demo", Origin::Builtin, None)];
+        let (replaced, refused) = merge(&mut out, vec![dummy_def(&lua, "demo", Origin::User, Some("/u/demo.lua"))]);
+        assert_eq!(replaced, vec!["demo"]);
+        assert!(refused.is_empty());
+        assert_eq!(out[0].source.origin, Origin::User);
+        assert_eq!(out[0].replaced, Some(Origin::Builtin));
+
+        // 2. Lower origin arriving after higher does NOT overwrite the higher-precedence def.
+        let (replaced_less, refused_less) = merge(&mut out, vec![dummy_def(&lua, "demo", Origin::Builtin, None)]);
+        assert!(replaced_less.is_empty());
+        assert!(refused_less.is_empty());
+        assert_eq!(out[0].source.origin, Origin::User);
+
+        // 3. Equal origin arriving against an existing kept def is refused as a same-origin twin.
+        let (replaced_eq, refused_eq) =
+            merge(&mut out, vec![dummy_def(&lua, "demo", Origin::User, Some("/u/demo/init.lua"))]);
+        assert!(replaced_eq.is_empty());
+        assert_eq!(refused_eq.len(), 1);
+        assert!(refused_eq[0].message().contains("defined twice in one user source"));
+        assert_eq!(out[0].source.path.as_deref(), Some(std::path::Path::new("/u/demo.lua")));
     }
 }

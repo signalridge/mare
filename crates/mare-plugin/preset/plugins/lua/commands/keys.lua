@@ -123,15 +123,47 @@ function M.groups()
 		end
 		return set_keys[key] == true
 	end
+	local function has_when(when, target)
+		if type(when) == "string" then
+			return when == target
+		elseif type(when) == "table" then
+			for _, w in ipairs(when) do
+				if w == target then
+					return true
+				end
+			end
+		end
+		return false
+	end
 	-- Predicate masks, declining actions and printable fallbacks are resolved by the core keymap;
 	-- this module only formats the reachable bindings.
 	local reachable = mare.keymap.reachable("editor")
+	local not_history_keys = {}
+	for _, k in ipairs(reachable) do
+		if (k.context == "editor" or k.context == "global") and has_when(k.when, "!history_browsing") then
+			not_history_keys[k.key] = true
+		end
+	end
+	local history_entries = {}
 	for _, ctx_name in ipairs({ "editor", "text", "global" }) do
 		for _, k in ipairs(reachable) do
 			if k.context == ctx_name then
 				local ok_global = ctx_name ~= "global" or is_hinted_in_editor(k.action, k.key)
 				if ok_global and ctx_name ~= "text" and k.action ~= "editor.submit" then
-					bound[#bound + 1] = { M.pretty(k.key), (k.desc or k.action) .. capability_suffix(k.when) }
+					local history_only = has_when(k.when, "history_browsing")
+						or (not_history_keys[k.key] == true and not has_when(k.when, "!history_browsing"))
+					if history_only then
+						history_entries[#history_entries + 1] = {
+							key = k.key,
+							action = k.action,
+							entry = {
+								M.pretty(k.key) .. " (after ↑)",
+								(k.desc or k.action) .. capability_suffix(k.when),
+							},
+						}
+					else
+						bound[#bound + 1] = { M.pretty(k.key), (k.desc or k.action) .. capability_suffix(k.when) }
+					end
 				end
 			end
 		end
@@ -167,6 +199,9 @@ function M.groups()
 		if k.context == "editor" or k.context == "text" or k.context == "global" then
 			seen_editor[k.key .. "\0" .. k.action] = true
 		end
+	end
+	for _, h in ipairs(history_entries) do
+		editor[#editor + 1] = h.entry
 	end
 	for _, k in ipairs(mare.keymap.list({ context = "editor.history" })) do
 		if not seen_editor[k.key .. "\0" .. k.action] then

@@ -352,6 +352,34 @@ async fn a_refused_batch_keeps_prior_applied_and_reports_unapplied() {
     .await
 }
 
+/// Regression for #986: when a nested object write (`a = 10, b = 20 [rejected], c = 30`) fails
+/// mid-op, already-applied prefix leaves (`a = 10`) stay applied and are committed, synced to
+/// `mare.config`, and announced in `option/changed`, while remaining unapplied leaves (`b`, `c`)
+/// keep their prior effective values (`b = 2, c = 3`) and appear in `did not apply`.
+#[tokio::test]
+async fn nested_partial_apply_commits_applied_prefix_and_keeps_remaining_leaves() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { obj = { a = 1, b = 2, c = 3 } })").await;
+        exec(&h, "RESET() TX.SCRIPT['plugins.own.obj.b'] = 'fail'").await;
+        let e = write(&h, "mare.plugin('own', { obj = { a = 10, b = 20, c = 30 } })").await;
+        assert!(
+            e.contains("own refuses plugins.own.obj.b")
+                && e.contains("did not apply: plugins.own.obj.b, plugins.own.obj.c"),
+            "{e}"
+        );
+        let s = state(&h, "obj").await;
+        assert_eq!(s["committed"], json!({ "a": 10, "b": 2, "c": 3 }));
+        assert_eq!(s["running"], json!({ "a": 10, "b": 2, "c": 3 }));
+        assert_eq!(h.kernel.config().pointer("/plugins/own/obj"), Some(&json!({ "a": 10, "b": 2, "c": 3 })));
+        assert_eq!(names(&s["changed"]), vec!["plugins.own.obj.a"]);
+        assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.obj.a']").await, 10);
+        exec(&h, "TX.SCRIPT['plugins.own.obj.b'] = nil").await;
+        tail_ok(&h, 11).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// a refused nested update leaves no new leaf in the running cfg and reports the failing leaf.
 #[tokio::test]
 async fn a_refused_nested_update_leaves_no_new_leaf() {

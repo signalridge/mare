@@ -586,12 +586,16 @@ async fn apply_patch_tool_preserves_equivalent_and_case_only_moves_and_native_is
 
             std::fs::write(env.cwd.join("hl_a.txt"), "alpha\n").unwrap();
             std::fs::hard_link(env.cwd.join("hl_a.txt"), env.cwd.join("hl_b.txt")).unwrap();
+            std::fs::write(env.cwd.join("hl_unread.txt"), "unread\n").unwrap();
             call(&h, "read", json!({ "path": "hl_a.txt" })).await;
-            let hl_patch = "*** Begin Patch\n*** Update File: hl_a.txt\n*** Move to: hl_b.txt\n@@\n-alpha\n+ALPHA\n*** End Patch";
-            let refused = call(&h, "apply_patch", json!({ "input": hl_patch })).await;
-            assert_eq!(refused["is_error"], true, "unread hardlink destination must be refused: {refused}");
+            let unread_patch =
+                "*** Begin Patch\n*** Update File: hl_a.txt\n*** Move to: hl_unread.txt\n@@\n-alpha\n+ALPHA\n*** End Patch";
+            let refused = call(&h, "apply_patch", json!({ "input": unread_patch })).await;
+            assert_eq!(refused["is_error"], true, "unread destination file must be refused: {refused}");
             assert!(text(&refused).contains("not_observed"), "{refused}");
-            call(&h, "read", json!({ "path": "hl_b.txt" })).await;
+            // `hl_b.txt` is a hard link to the read file `hl_a.txt`, so it shares file identity.
+            let hl_patch =
+                "*** Begin Patch\n*** Update File: hl_a.txt\n*** Move to: hl_b.txt\n@@\n-alpha\n+ALPHA\n*** End Patch";
             let hl_r = call(&h, "apply_patch", json!({ "input": hl_patch })).await;
             assert!(hl_r["is_error"] != true, "{hl_r}");
             assert!(!env.cwd.join("hl_a.txt").exists(), "distinct hardlink source must be unlinked");
@@ -647,7 +651,7 @@ async fn malformed_apply_patch_preserves_parser_reason_before_execution() {
 
             let r = call(&h, "apply_patch", json!({ "input": bad })).await;
             assert_eq!(r["is_error"], true, "expected error for malformed patch {bad:?}: {r}");
-            assert_eq!(r["refused"], true, "malformed patch must fail before execution in access/validation: {r}");
+            assert!(r["refused"] != true, "malformed patch must be an argument error, not a policy denial: {r}");
             let t = text(&r);
             assert!(t.contains("Invalid arguments:"), "expected pre-exec refusal label for {bad:?}, got: {t}");
             assert!(
@@ -688,6 +692,42 @@ async fn apply_patch_success_header_is_not_duplicated() {
             "apply_patch header must appear exactly once, got:\n{t}"
         );
         assert!(t.contains("M ") && t.contains("single.txt"), "{t}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression for #983: hard links and symlinks sharing a file identity share both read
+/// observations (`obs_key`) and live buffered edits across hunks instead of silently losing the
+/// earlier hunk's changes.
+#[tokio::test]
+async fn apply_patch_hardlinks_and_symlinks_share_observation_and_live_edits() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("h1.txt"), "one\ntwo\n").unwrap();
+        std::fs::hard_link(env.cwd.join("h1.txt"), env.cwd.join("h2.txt")).unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::write(env.cwd.join("target.txt"), "alpha\nbeta\n").unwrap();
+            std::os::unix::fs::symlink("target.txt", env.cwd.join("link.txt")).unwrap();
+        }
+        let h = host(&env).await;
+        // Read only one hard link; the sibling link shares file identity and must also be observed.
+        call(&h, "read", json!({ "path": "h1.txt" })).await;
+        let hardlink_patch = "*** Begin Patch\n*** Update File: h1.txt\n@@\n-one\n+ONE\n*** Update File: h2.txt\n@@\n-two\n+TWO\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": hardlink_patch })).await;
+        assert!(r["is_error"] != true, "hard-link multi-hunk patch failed: {r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("h1.txt")).unwrap(), "ONE\nTWO\n");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("h2.txt")).unwrap(), "ONE\nTWO\n");
+
+        #[cfg(unix)]
+        {
+            call(&h, "read", json!({ "path": "target.txt" })).await;
+            let sym_patch = "*** Begin Patch\n*** Update File: target.txt\n@@\n-alpha\n+ALPHA\n*** Update File: link.txt\n@@\n-beta\n+BETA\n*** End Patch";
+            let rs = call(&h, "apply_patch", json!({ "input": sym_patch })).await;
+            assert!(rs["is_error"] != true, "symlink+target multi-hunk patch failed: {rs}");
+            assert_eq!(std::fs::read_to_string(env.cwd.join("target.txt")).unwrap(), "ALPHA\nBETA\n");
+        }
         h.shutdown().await;
     })
     .await

@@ -184,7 +184,7 @@ return function(D, projection)
 			}
 		end
 		if D.registry.excluded(call.name) then
-			return { content = "Unknown tool: " .. tostring(call.name), is_error = true, refused = true }
+			return { content = "Unknown tool: " .. tostring(call.name), is_error = true, _mare_short_circuit = true }
 		end
 		if registry[call.name] ~= def or not definition_current(def) then
 			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
@@ -258,7 +258,7 @@ return function(D, projection)
 					return {
 						content = "Invalid arguments: " .. mare_lib.clean_error(verr),
 						is_error = true,
-						refused = true,
+						_mare_short_circuit = true,
 					}
 				end
 				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten))
