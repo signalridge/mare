@@ -7,6 +7,7 @@ local native_map = {
 	type = "object",
 	additionalProperties = { type = "object", additionalProperties = true },
 }
+local runtime_model = { type = "object", additionalProperties = true }
 local usage_obj = object({
 	input = integer,
 	output = integer,
@@ -1258,7 +1259,7 @@ return {
 				retain = "last",
 				projection = { codec = "llm/model_field" },
 				data = object({
-					model = model,
+					model = runtime_model,
 					effort = {
 						type = "string",
 						description = "Effective effort for the active model and active scope after the change.",
@@ -1321,7 +1322,7 @@ return {
 				retain = "last",
 				projection = { codec = "llm/model_field" },
 				data = object({
-					model = model,
+					model = runtime_model,
 					param = string,
 					value = {},
 					requested = {},

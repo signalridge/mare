@@ -3804,3 +3804,22 @@ return {
     })
     .await;
 }
+
+#[test]
+fn strict_config_rejects_unknown_config_schema_on_invalid() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("bad_on_invalid.lua"),
+        r#"return {
+            name = "bad_on_invalid",
+            config_schema = { x = { type = "integer", default = 1, on_invalid = "bogus_mode" } },
+            apply = function() end,
+        }"#,
+    )
+    .unwrap();
+    let (code, _, err) = headless(home.path(), &["--strict-config", "hi"], None);
+    assert_eq!(code, Some(2), "unknown on_invalid must fail --strict-config: {err}");
+    assert!(err.contains("bogus_mode"), "{err}");
+}

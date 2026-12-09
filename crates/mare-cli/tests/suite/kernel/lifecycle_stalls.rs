@@ -165,3 +165,26 @@ async fn a_stall_is_logged_and_notified_once() {
     })
     .await
 }
+
+#[tokio::test]
+async fn kernel_reload_unload_stall_preserves_effect_labels_and_formats_sub_second_ms() {
+    local(async {
+        let (_env, h) = host_with(&[("never", NEVER)], 200).await;
+        let k = h.kernel.clone();
+        let reload = tokio::task::spawn_local(async move {
+            let _ = k.reload(Some("never")).await;
+        });
+        let s = stalled_until(&h, "never", "UNLOADING").await;
+        assert_eq!(s.effects, vec!["watcher".to_string()], "kernel:reload stall lost effect labels: {s:?}");
+        if s.elapsed_ms < 1000 {
+            assert!(
+                s.message().contains(&format!("{}ms", s.elapsed_ms)),
+                "sub-second stall must format ms cleanly: {}",
+                s.message()
+            );
+        }
+        drop(reload);
+        h.shutdown().await;
+    })
+    .await
+}

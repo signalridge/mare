@@ -173,6 +173,11 @@ pub(super) async fn handle_ui_attach(
         answerer.into_error("ui responder")?;
     }
 
+    if wants_responder {
+        conn.clear_ui_declined(&rt.host);
+    } else if ap.responder == Some(false) {
+        conn.mark_ui_declined(&rt.host);
+    }
     let mut responder_reply_hold = None;
     if wants_responder {
         let _permit = conn
@@ -293,6 +298,7 @@ pub(super) async fn handle_ui_detach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
         return Err(denied("not authorized to detach UI"));
     }
     detach_from_runtime(conn, &rt).await;
+    conn.clear_ui_declined(&rt.host);
     conn.explicit_sessions.borrow_mut().remove(&rt.session_id);
     if !conn.default_subscribe_all.get() {
         let mut removed = false;
@@ -311,6 +317,7 @@ pub(super) async fn handle_ui_detach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
             conn.sub_wake.notify_one();
         }
     }
+    conn.rpc.promote_fallback_answerer(&rt.host, &rt.session_id, Some(conn.id)).await;
     Ok(serde_json::to_value(proto::UiDetachResult { session_id: rt.session_id.clone() }).unwrap_or(J::Null))
 }
 

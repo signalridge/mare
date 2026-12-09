@@ -216,6 +216,12 @@ return function(D)
 		if direction ~= "asc" and direction ~= "desc" then
 			lib.fail("invalid_arguments", "direction must be `asc` or `desc`")
 		end
+		local VALID_ITEM_TYPES = {
+			user_message = true,
+			assistant_message = true,
+			tool_call = true,
+			custom = true,
+		}
 		local types_set
 		if opts.types ~= nil then
 			if type(opts.types) ~= "table" then
@@ -223,8 +229,13 @@ return function(D)
 			end
 			types_set = {}
 			for _, t in ipairs(opts.types) do
-				if type(t) ~= "string" or t == "" then
-					lib.fail("invalid_arguments", "types entries must be non-empty strings")
+				if type(t) ~= "string" or not VALID_ITEM_TYPES[t] then
+					lib.fail(
+						"invalid_arguments",
+						("invalid session item type `%s` (expected user_message, assistant_message, tool_call, or custom)"):format(
+							tostring(t)
+						)
+					)
 				end
 				types_set[t] = true
 			end

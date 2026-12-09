@@ -431,7 +431,7 @@ return function(D)
 			ctx.bus:emit("llm/retry", {
 				attempt = next_attempt_num,
 				max_attempts = max_attempts,
-				delay_ms = delay_ms,
+				delay_ms = math.floor((delay_ms or 0) + 0.5),
 				error = ev_err,
 				kind = kind,
 				reset = reset == true,

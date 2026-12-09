@@ -480,6 +480,16 @@ impl Kernel {
                 Ok(())
             })?,
         )?;
+        let tk_gen = test_kernel.weak();
+        helpers.set(
+            "bump_reload_generation",
+            mare_shared::lua::reg::internal_sync_fn(lua, move |_, ()| {
+                if let Some(k) = Self::from_weak(&tk_gen) {
+                    k.0.reload_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(())
+            })?,
+        )?;
 
         let require: Function = lua.globals().get("require")?;
         let factory: Function = require.call("mare_kernel.test_host")?;

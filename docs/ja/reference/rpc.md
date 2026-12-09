@@ -1515,7 +1515,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
-| `types` | `string[]` |  |  |
+| `types` | `"user_message" \| "assistant_message" \| "tool_call" \| "custom"[]` |  |  |
 | `session_id` | `string` | はい |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -2431,6 +2431,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `idempotent` | `boolean` |  |  |
 | `name` | `string` | はい |  |
 | `parameters` | `object` | はい |  |
+| `replace` | `boolean` |  |  |
 | `side_effect` | `"read" \| "write" \| "external"` |  |  |
 | `snippet` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |

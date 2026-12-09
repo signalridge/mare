@@ -40,7 +40,11 @@ pub struct StalledPlugin {
 impl StalledPlugin {
     /// One line for the log, the notice and `/plugins tree`.
     pub fn message(&self) -> String {
-        let after = format!("{:.0}s", self.elapsed_ms as f64 / 1000.0);
+        let after = if self.elapsed_ms < 1000 {
+            format!("{}ms", self.elapsed_ms)
+        } else {
+            format!("{:.0}s", self.elapsed_ms as f64 / 1000.0)
+        };
         let quoted = |list: &[String]| list.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(", ");
         match self.state.as_str() {
             "LOADING" if self.effects.is_empty() => {
@@ -204,6 +208,14 @@ mod tests {
             s("PENDING", &[], &["llm", "tools"]).message(),
             "plugin foo still waiting after 12s for llm, tools: it starts once that is provided"
         );
+        let sub_sec = StalledPlugin {
+            plugin: "never".into(),
+            state: "UNLOADING".into(),
+            elapsed_ms: 308,
+            effects: vec!["sleeper".into()],
+            missing: vec![],
+        };
+        assert_eq!(sub_sec.message(), "plugin never still unloading after 308ms: waiting for the cleanup of 'sleeper'");
     }
 
     #[test]

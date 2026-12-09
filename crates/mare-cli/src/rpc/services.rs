@@ -563,11 +563,21 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     .and_then(J::as_str)
                     .ok_or_else(|| invalid("session_id is required"))?
                     .to_owned();
+                if named.trim().is_empty() {
+                    return Err(invalid("session_id must be a non-empty string"));
+                }
                 let expected_epoch = match object.remove("expected_epoch") {
                     Some(J::String(s)) if !s.trim().is_empty() => Some(s),
                     Some(_) => return Err(invalid("expected_epoch must be a non-empty string")),
                     None => None,
                 };
+                // Validate contract arguments before session lookup so invalid payloads fail
+                // deterministically with `invalid_arguments` even for unknown `session_id`s.
+                let precheck_host = named_rt.as_ref().map_or(&anchor, |rt| &rt.host);
+                match precheck_host.kernel.validate_export_call(service, method, J::Object(object.clone())) {
+                    Ok(_) | Err(mare_kernel::ServiceCallError::Unavailable) => {}
+                    Err(err) => return Err(error(err)),
+                }
                 let (rt, instance) = {
                     let cancel_tok = conn.rpc.manager.session(&named).ok().map(|rt| rt.host.session_cancel_token());
                     mare_shared::cancel::or_cancel_both(

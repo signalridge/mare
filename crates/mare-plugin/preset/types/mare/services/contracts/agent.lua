@@ -718,7 +718,7 @@ return {
 				scope = "turn",
 				data = object({
 					step_id = string,
-					step = { type = "object", additionalProperties = true },
+					step = integer,
 					turn_id = string,
 				}, { "step_id", "step", "turn_id" }),
 			},
@@ -755,7 +755,7 @@ return {
 						enum = { "prompt", "steer", "follow_up" },
 						description = "Delivery lane for the input.",
 					},
-				}, { "input_id", "attempt_id", "revision", "turn_id", "cancel", "session", "content", "delivery" }),
+				}, { "input_id", "attempt_id", "revision", "turn_id", "session", "content", "delivery" }),
 			},
 			["turn-stopping"] = {
 				doc = "Decide whether an idle agent turn should continue instead of stopping. Return a non-empty string or `{ message = string, source? = string }`; when `source` is provided, the continuation message is marked `notification = true` with that `source`.",

@@ -8,6 +8,91 @@ use mlua::{Lua, LuaSerdeExt, Table, Value};
 
 const MAX_SCHEMA_DEPTH: usize = 64;
 
+/// Validate a `config_schema` table recursively (nesting, cycles, and `on_invalid` values).
+pub fn validate(schema: &Table) -> mlua::Result<()> {
+    let mut active = HashSet::new();
+    validate_inner(schema, "", 0, &mut active)
+}
+
+fn validate_entry(entry: &Table, path: &str, depth: usize, active: &mut HashSet<usize>) -> mlua::Result<()> {
+    if depth > MAX_SCHEMA_DEPTH {
+        return Err(mlua::Error::runtime(format!("config_schema exceeds maximum nesting depth at `{path}`")));
+    }
+    let ptr = entry.to_pointer() as usize;
+    if !active.insert(ptr) {
+        return Err(mlua::Error::runtime(format!("cyclic table in config_schema at `{path}`")));
+    }
+    let res = (|| {
+        match entry.raw_get::<Value>("on_invalid")? {
+            Value::Nil => {}
+            Value::String(s) if matches!(s.to_str().ok().as_deref(), Some("warn_default" | "error" | "fail")) => {}
+            Value::String(s) => {
+                return Err(mlua::Error::runtime(format!(
+                    "config_schema `{path}`: unknown on_invalid `{}` (expected \"warn_default\", \"error\", or \"fail\")",
+                    s.to_str().map(|v| v.to_owned()).unwrap_or_else(|_| "<non-utf8>".into())
+                )));
+            }
+            other => {
+                return Err(mlua::Error::runtime(format!(
+                    "config_schema `{path}`: on_invalid must be \"warn_default\", \"error\", or \"fail\", got {}",
+                    other.type_name()
+                )));
+            }
+        }
+        if let Value::Table(fields) = entry.raw_get::<Value>("fields")? {
+            validate_inner(&fields, path, depth + 1, active)?;
+        }
+        if let Value::Table(items) = entry.raw_get::<Value>("items")? {
+            validate_entry(&items, &format!("{path}[]"), depth + 1, active)?;
+        }
+        if let Value::Table(values) = entry.raw_get::<Value>("values")? {
+            validate_entry(&values, &format!("{path}.*"), depth + 1, active)?;
+        }
+        if let Value::Table(variants) = entry.raw_get::<Value>("variants")? {
+            for pair in variants.pairs::<Value, Value>() {
+                let (k, v) = pair?;
+                if let Value::Table(variant) = v {
+                    let seg = match k {
+                        Value::String(s) => s.to_str().map(|s| s.to_owned()).unwrap_or_else(|_| "?".to_owned()),
+                        Value::Integer(i) => i.to_string(),
+                        _ => "?".to_owned(),
+                    };
+                    validate_entry(&variant, &format!("{path}|variant({seg})"), depth + 1, active)?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    active.remove(&ptr);
+    res
+}
+
+fn validate_inner(schema: &Table, prefix: &str, depth: usize, active: &mut HashSet<usize>) -> mlua::Result<()> {
+    if depth > MAX_SCHEMA_DEPTH {
+        return Err(mlua::Error::runtime("config_schema exceeds maximum nesting depth"));
+    }
+    let ptr = schema.to_pointer() as usize;
+    if !active.insert(ptr) {
+        return Err(mlua::Error::runtime("cyclic table in config_schema"));
+    }
+    let res = (|| {
+        for pair in schema.pairs::<Value, Value>() {
+            let (key, entry) = pair?;
+            let Value::Table(entry) = entry else { continue };
+            let key_str = match key {
+                Value::String(s) => s.to_str()?.to_owned(),
+                Value::Integer(i) => i.to_string(),
+                _ => continue,
+            };
+            let path = if prefix.is_empty() { key_str } else { format!("{prefix}.{key_str}") };
+            validate_entry(&entry, &path, depth + 1, active)?;
+        }
+        Ok(())
+    })();
+    active.remove(&ptr);
+    res
+}
+
 /// The defaults a schema declares: each entry's `default` (a table is copied, never shared), and
 /// for an `object` entry with `fields` its fields' defaults with the entry's own `default` on top.
 /// An entry without a default is absent (unset), as `nil` is in Lua.

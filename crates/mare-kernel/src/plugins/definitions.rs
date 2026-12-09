@@ -371,6 +371,24 @@ const DEF_FIELDS: &[&str] = &[
     "apply",
 ];
 
+fn record_config_warnings(lua: &Lua, warnings: Vec<String>) -> anyhow::Result<()> {
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    let Ok(Value::Table(_)) = lua.globals().raw_get::<Value>("mare") else { return Ok(()) };
+    let list = mare_shared::lua::core::config::ensure_warnings_table(lua)?;
+    // a definition is loaded more than once per evaluation (config discovery, rows, a reload's
+    // prepare): each warning once
+    let seen: Vec<String> = list.sequence_values::<String>().filter_map(Result::ok).collect();
+    for warning in warnings {
+        if !seen.contains(&warning) {
+            tracing::warn!("{warning}");
+            list.raw_push(warning)?;
+        }
+    }
+    Ok(())
+}
+
 /// An unknown field is ignored, and said so the way an unknown option is: on the config
 /// warning list (`mare._warnings`: stderr in headless / RPC / ACP, an error under `--strict-config`,
 /// listed by /config and doctor).
@@ -390,22 +408,8 @@ fn warn_unread_fields(lua: &Lua, table: &Table, name: &str, file: &str) -> anyho
                 .unwrap_or_default()
         ));
     }
-    if warnings.is_empty() {
-        return Ok(());
-    }
     warnings.sort();
-    let Ok(Value::Table(_)) = lua.globals().raw_get::<Value>("mare") else { return Ok(()) };
-    let list = mare_shared::lua::core::config::ensure_warnings_table(lua)?;
-    // a definition is loaded more than once per evaluation (config discovery, rows, a reload's
-    // prepare): each warning once
-    let seen: Vec<String> = list.sequence_values::<String>().filter_map(Result::ok).collect();
-    for warning in warnings {
-        if !seen.contains(&warning) {
-            tracing::warn!("{warning}");
-            list.raw_push(warning)?;
-        }
-    }
-    Ok(())
+    record_config_warnings(lua, warnings)
 }
 
 impl Kernel {
@@ -444,7 +448,22 @@ impl Kernel {
                 other.type_name()
             ),
         };
-        let name: String = table.get::<Option<String>>("name")?.unwrap_or_else(|| src.name_hint.clone());
+        let name: String = match table.get::<Option<String>>("name")? {
+            Some(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!(
+                        "loading plugin {} ({file}): plugin `name` must be a non-empty string",
+                        src.name_hint
+                    );
+                }
+                trimmed.to_owned()
+            }
+            None => {
+                table.raw_set("name", src.name_hint.as_str())?;
+                src.name_hint.clone()
+            }
+        };
         // Bind `require` directly on the plugin's isolated environment table (caller identity
         // comes from the closure's owner, never from chunk names or call-stack inspection).
         env.raw_set("require", self.make_require(&name)?)?;
@@ -474,6 +493,22 @@ impl Kernel {
             );
         }
         warn_unread_fields(lua, &table, &name, file)?;
+        match table.raw_get::<Value>("config_schema")? {
+            Value::Nil => {}
+            Value::Table(schema) => {
+                if let Err(err) = mare_shared::config_schema::validate(&schema) {
+                    let msg = format!("plugin `{name}` ({file}): {err}");
+                    let _ = record_config_warnings(lua, vec![msg.clone()]);
+                    anyhow::bail!("{msg}");
+                }
+            }
+            other => {
+                let msg =
+                    format!("plugin `{name}` ({file}): `config_schema` must be a table, got {}", other.type_name());
+                let _ = record_config_warnings(lua, vec![msg.clone()]);
+                anyhow::bail!("{msg}");
+            }
+        }
         let list = |key: &str| -> anyhow::Result<Vec<String>> {
             Ok(match table.get::<Value>(key)? {
                 Value::Table(t) => t.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?,
@@ -561,15 +596,19 @@ impl Kernel {
     /// Insert or replace a [`PluginDef`] inside an isolated test kernel and refresh its event catalog
     /// without mutating VM-global CLI flags.
     pub fn upsert_test_def(&self, def: PluginDef) {
-        let mut st = self.st();
-        let state = &mut *st;
-        if let Some(slot) = state.defs.iter_mut().find(|d| d.name == def.name) {
-            *slot = def;
-        } else {
-            state.defs.push(def);
+        {
+            let mut st = self.st();
+            let state = &mut *st;
+            if let Some(slot) = state.defs.iter_mut().find(|d| d.name == def.name) {
+                *slot = def;
+            } else {
+                state.defs.push(def);
+            }
+            Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems);
+            Self::rebuild_event_catalog_locked(state);
         }
-        Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems);
-        Self::rebuild_event_catalog_locked(state);
+        crate::dispatch::policy_prims::sync_points(self);
+        self.sync_event_log_contracts();
     }
 
     /// Validate and register an inline Lua plugin definition table inside an isolated test kernel.
@@ -874,5 +913,47 @@ mod tests {
             };
             assert!(k.load_def(&bad_src).is_err(), "expected failure for: {bad_lua}");
         }
+    }
+
+    #[test]
+    fn plugin_omitting_name_defaults_table_name_and_empty_or_bad_on_invalid_fail() {
+        let k = Kernel::new(mlua::Lua::new(), serde_json::json!({})).unwrap();
+        let src = PluginSource {
+            name_hint: "noname".into(),
+            origin: Origin::User,
+            path: None,
+            code: Some(br#"return { apply = function() end }"#),
+        };
+        let def = k.load_def(&src).expect("omitted `name` must default to name_hint");
+        assert_eq!(def.name, "noname");
+        assert_eq!(def.table.get::<String>("name").unwrap(), "noname");
+
+        let empty_src = PluginSource {
+            name_hint: "empty".into(),
+            origin: Origin::User,
+            path: None,
+            code: Some(br#"return { name = "  ", apply = function() end }"#),
+        };
+        assert!(k.load_def(&empty_src).is_err(), "empty plugin `name` must be rejected");
+
+        let bad_on_invalid = PluginSource {
+            name_hint: "bad-schema".into(),
+            origin: Origin::User,
+            path: None,
+            code: Some(
+                br#"return {
+                    name = "bad-schema",
+                    config_schema = {
+                        nested = {
+                            type = "object",
+                            fields = { x = { type = "integer", default = 1, on_invalid = "bogus_mode" } },
+                        },
+                    },
+                    apply = function() end,
+                }"#,
+            ),
+        };
+        let err = k.load_def(&bad_on_invalid).err().expect("unknown `on_invalid` must be rejected");
+        assert!(err.to_string().contains("bogus_mode"), "{err}");
     }
 }

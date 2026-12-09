@@ -152,7 +152,7 @@ function M:leaf() end
 function M:list(opts) end
 
 --- List semantic items of the open session, optionally filtered by branch, item type, or order.
----@param opts? {branch?: "current"|"all", cursor?: string, direction?: "asc"|"desc", limit?: integer, types?: string[]}
+---@param opts? {branch?: "current"|"all", cursor?: string, direction?: "asc"|"desc", limit?: integer, types?: ("user_message"|"assistant_message"|"tool_call"|"custom")[]}
 ---@return {data: ({archived?: boolean, arguments?: any, availability?: string, entry_id: string, item_id: string, matched_at_ms?: integer, message?: table<string, any>, name?: string, parent_entry_id?: string, position?: {seq: integer, text_offset: integer}, provider_call_id?: string, rank?: {document_length: integer, match_count: integer}, result_entry_id?: string, session_created_at_ms?: integer, session_id?: string, snippet?: string, surface?: string, title?: string, tool_call_id?: string, type: "user_message"|"assistant_message"|"tool_call"|"custom", updated_at_ms?: integer})[], leaf_entry_id?: string, next_cursor?: string}
 function M:list_items(opts) end
 

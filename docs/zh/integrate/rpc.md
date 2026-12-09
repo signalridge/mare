@@ -8,7 +8,7 @@
 mare --rpc --no-session
 ```
 
-`--mode rpc` 是同一件事。每条消息是一行上的一个 JSON 对象。标准输出只承载协议消息；日志写入日志文件（见[文件](../reference/files.md)）。该进程通过标准输入和标准输出服务一个宿主：没有端口，也没有认证，因为只有父进程持有管道。
+`--mode rpc` 是同一件事。每条消息是一行上的一个 JSON 对象；不支持 JSON-RPC 批处理数组，收到时会以 `-32600`（`invalid request`）拒绝。标准输出只承载协议消息；日志写入日志文件（见[文件](../reference/files.md)）。该进程通过标准输入和标准输出服务一个宿主：没有端口，也没有认证，因为只有父进程持有管道。
 
 关闭标准输入（或读取错误）会结束会话、取消活动的一轮，并以退出码 0 退出。一次性的提示词请改用无界面模式（见[无界面模式](../use/headless.md)）。
 
@@ -243,7 +243,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `$/cancel_request` | `{id}` | 回调或协作请求被取消。 |
 | `peer.message_status` | 见下文 | 仅限对等套接字。 |
 
-默认情况下，`event` 携带与 `mare --json` 相同的公开事件（见 [JSON 事件流](json-stream.md)），包括服务契约中声明为 `expose = "both"` 的事件。`events.subscribe {session_id: "...", include: [...]}`（或在主连接上使用 `{scope: "all", include: [...]}`）按名称或 `prefix*` 选择加入更多 JSON 内核事件。进程本地和 provider 私有的事件从不送达。
+默认情况下，`event` 携带与 `mare --json` 相同的公开事件（见 [JSON 事件流](json-stream.md)），包括服务契约中声明为 `expose = "both"` 的事件。在 `events.subscribe {session_id: "...", include: [...]}`（或在主连接上使用 `{scope: "all", include: [...]}`）中传入 `include` 时，会用按名称或 `prefix*` 匹配的显式白名单替换默认过滤集（而非追加到默认流），再用 `exclude` 排除匹配模式。进程本地和 provider 私有的事件从不送达。
 
 ### 续接与基线同步
 

@@ -216,17 +216,19 @@ return function(prims, Service)
 			end
 		end
 
-		local mode = rpc.remote_mode(event)
-		if conn_id then
-			if mode == nil then
+		local mode = conn_id and rpc.remote_mode(event)
+			or (rpc.event_mode and rpc.event_mode(event) or rpc.remote_mode(event))
+		if mode == nil then
+			if conn_id then
 				fail("invalid_arguments", ("`%s` does not allow remote participants"):format(event))
 			end
+			fail("invalid_arguments", ("unknown or unsupported hook event `%s`"):format(event))
+		end
+		if conn_id then
 			local refused = rpc.may_subscribe(conn_id, event)
 			if refused then
 				fail("invalid_arguments", refused)
 			end
-		else
-			mode = mode or "emit"
 		end
 
 		local listener

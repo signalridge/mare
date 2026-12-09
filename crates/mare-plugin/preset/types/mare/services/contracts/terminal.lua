@@ -74,13 +74,16 @@ return {
 			terminal_limit_reached = { doc = "maximum active terminals (16) per owner reached" },
 			duplicate_name = { doc = "another active terminal for this owner already uses that name" },
 			not_running = { doc = "the terminal has already finished and cannot accept input, signals, or resize" },
+			signal_refused = {
+				doc = "the signal cannot be delivered to the terminal process (for example, SIGKILL against the terminal shell itself; use `terminal.close`)",
+			},
 			stop_unconfirmed = {
 				doc = "the terminal process group did not confirm termination within the grace period",
 			},
 		},
 		methods = {
 			create = {
-				doc = "Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
+				doc = "Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. Active terminals hold the session's policy lease (`PTY_POLICY_BUSY`), so `permissions.set` fails with `permissions.sandbox_failed` until all active PTYs exit or are closed.",
 				expose = "both",
 				access = "primary",
 				scope = "session",
@@ -163,7 +166,7 @@ return {
 				),
 				order = { "..." },
 				result = object({}),
-				errors = { "unknown_terminal", "not_running" },
+				errors = { "unknown_terminal", "not_running", "signal_refused" },
 			},
 			resize = {
 				doc = "Resize an owned PTY window.",
@@ -176,7 +179,7 @@ return {
 				),
 				order = { "..." },
 				result = object({}),
-				errors = { "unknown_terminal", "not_running" },
+				errors = { "unknown_terminal", "not_running", "signal_refused" },
 			},
 			close = {
 				doc = "Stop and close an owned PTY session cleanly.",

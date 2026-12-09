@@ -39,12 +39,14 @@ return {
 		methods = {
 			register = {
 				doc = "Register a tool owned by the caller; released on disposer/release or disconnect. "
+					.. "Tool names must match `^[A-Za-z0-9_-]+$` (1-64 chars). Remote callers must pass `replace = true` to overwrite an existing tool, and releasing a registration restores any previous definition. "
 					.. "Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`.",
 				expose = "both",
 				access = "peer",
 				scope = "host",
 				poisoned = "allow",
 				registration = true,
+				replace_key = "name",
 				params = object({
 					name = { type = "string", minLength = 1, maxLength = 64 },
 					description = { type = "string", minLength = 1 },
@@ -56,6 +58,7 @@ return {
 					timeout_ms = { type = "integer", minimum = 1 },
 					guidelines = { type = "array", items = string },
 					exposure = { type = "string", enum = { "direct", "deferred", "nested" } },
+					replace = boolean,
 					access = {
 						type = "array",
 						items = object({

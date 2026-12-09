@@ -282,6 +282,7 @@ pub(crate) async fn serve_with_io<R>(
         transport_dropped: Cell::new(false),
         approvals_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
         ui_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+        ui_declined_hosts: RefCell::new(std::collections::HashSet::new()),
         replaced_hosts: RefCell::new(std::collections::HashSet::new()),
         answerer_activation_inflight: Cell::new(0),
         remote_transport,
@@ -712,6 +713,15 @@ pub(crate) async fn serve_with_io<R>(
     // Release UI attachment, external-editor lock, and responder state immediately on disconnect
     // rather than holding them through `wait_conn_inflight`.
     ui_bridge::cleanup_conn(&conn).await;
+    if !owns_process_lifecycle {
+        let active = rpc.active_sessions();
+        for rt in &active {
+            rpc.promote_fallback_answerer(&rt.host, &rt.session_id, Some(conn.id)).await;
+        }
+        if rpc.attached_host.is_some() && !active.iter().any(|rt| Arc::ptr_eq(&rt.host, &host)) {
+            rpc.promote_fallback_answerer(&host, "", Some(conn.id)).await;
+        }
+    }
     // Stdio input EOF/read failure closes the primary connection and stops active runs. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
     if owns_process_lifecycle {

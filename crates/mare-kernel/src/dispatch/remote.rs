@@ -159,11 +159,22 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
             },
         )?,
     )?;
-    let k = kernel;
+    let k_remote = kernel.clone();
     t.set(
         "remote_mode",
         mare_shared::lua::reg::internal_sync_fn(lua, move |_, event: String| {
-            Ok(Kernel::from_weak(&k).and_then(|kernel| kernel.declared_remote_hook_mode(&event)).map(str::to_owned))
+            Ok(Kernel::from_weak(&k_remote)
+                .and_then(|kernel| kernel.declared_remote_hook_mode(&event))
+                .map(str::to_owned))
+        })?,
+    )?;
+    let k_event = kernel;
+    t.set(
+        "event_mode",
+        mare_shared::lua::reg::internal_sync_fn(lua, move |_, event: String| {
+            Ok(Kernel::from_weak(&k_event)
+                .and_then(|kernel| kernel.declared_hook_mode(&event, true))
+                .map(str::to_owned))
         })?,
     )?;
     Ok(t)

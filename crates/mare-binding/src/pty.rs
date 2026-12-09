@@ -515,10 +515,15 @@ impl UserData for Pty {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             }
-            // the interrupt character first, as a user's Ctrl+C would (on Windows the only
-            // interrupt a ConPTY child understands), then the hard stop
-            let _ = this.write(b"\x03");
-            let mut done = until(std::time::Duration::from_millis(500).min(grace), || exited(&this)).await;
+            // On Windows, a ConPTY child only understands an interrupt character (`\x03`) first,
+            // as a user's Ctrl+C would; on Unix, deliver `SIGTERM` immediately and honor `grace`.
+            #[cfg(windows)]
+            let mut done = {
+                let _ = this.write(b"\x03");
+                until(std::time::Duration::from_millis(500).min(grace), || exited(&this)).await
+            };
+            #[cfg(not(windows))]
+            let mut done = false;
             if !done {
                 super::trees::signal_tree_identity(this.tree_id.as_ref(), platform::Signal::Term);
                 done = until(grace, || exited(&this)).await;
@@ -840,6 +845,27 @@ fn pre_exec_restrict(w: &super::ossandbox::Wrapped) -> mlua::Result<Option<PreEx
 fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     crate::exec_lifetime::check_mutation(lua, "pty spawn")?;
     let s = spec(&opts, default_cwd)?;
+    if !std::path::Path::new(&s.cwd).is_dir() {
+        return Err(rt_err(format!("PTY_INVALID_CWD: cwd `{}` is not a directory", s.cwd)));
+    }
+    let path_env = s
+        .env
+        .iter()
+        .rfind(|(k, _)| {
+            #[cfg(windows)]
+            {
+                k.eq_ignore_ascii_case("PATH")
+            }
+            #[cfg(not(windows))]
+            {
+                k == "PATH"
+            }
+        })
+        .map(|(_, v)| std::ffi::OsString::from(v))
+        .or_else(|| if s.clear_env { None } else { std::env::var_os("PATH") });
+    if crate::proc::which_path(&s.cmd, path_env, std::path::Path::new(&s.cwd)).is_none() {
+        return Err(rt_err(format!("PTY_CMD_NOT_FOUND: command not found: {}", s.cmd)));
+    }
     if !(1024..=16 * 1024 * 1024).contains(&s.buffer_bytes) || !(1..=100000).contains(&s.scrollback_lines) {
         return Err(rt_err("PTY_VIEW_LIMIT: invalid history budget"));
     }

@@ -39,6 +39,12 @@ impl Admitted {
 
 pub(crate) use super::contracts::parse_contracts;
 
+fn enabled_defs(defs: &[crate::PluginDef]) -> Vec<&crate::PluginDef> {
+    let refused: std::collections::HashSet<String> =
+        crate::plugins::provide_check::refusals(defs).into_iter().map(|(name, _, _)| name).collect();
+    defs.iter().filter(|def| !refused.contains(&def.name)).collect()
+}
+
 fn contract_events<'a>(
     contracts: &'a BTreeMap<String, Arc<ServiceContract>>,
     defs: &'a [crate::PluginDef],
@@ -46,7 +52,7 @@ fn contract_events<'a>(
     contracts
         .values()
         .map(Arc::as_ref)
-        .chain(defs.iter().flat_map(|def| def.contracts.values()))
+        .chain(enabled_defs(defs).into_iter().flat_map(|def| def.contracts.values()))
         .flat_map(|contract| contract.events.values())
 }
 
@@ -54,7 +60,7 @@ fn contract_for<'a>(st: &'a crate::State, service: &str) -> Option<&'a ServiceCo
     st.contracts
         .get(service)
         .map(Arc::as_ref)
-        .or_else(|| st.defs.iter().find_map(|d| d.contracts.get(service)))
+        .or_else(|| enabled_defs(&st.defs).into_iter().find_map(|d| d.contracts.get(service)))
         .or_else(|| st.live_service(service).map(|entry| entry.contract.as_ref()))
 }
 
@@ -195,11 +201,11 @@ impl Kernel {
         self.0.event_log.event_ignorable(event)
     }
 
-    /// Asynchronous remote hook mode declared by `PROTOCOL_EVENTS` or an active contract
+    /// Asynchronous hook mode declared by `PROTOCOL_EVENTS` or an active contract
     /// (`emit|parallel|serial|waterfall`). Returns `None` for non-declared events,
-    /// `expose = process`, `mode = bail`, or `mode = policy`
+    /// `mode = bail`, `mode = policy`, or (when `allow_process` is false) `expose = process`
     /// (policy points attach as voters via `mode = "policy"`).
-    pub fn declared_remote_hook_mode(&self, event: &str) -> Option<&'static str> {
+    pub fn declared_hook_mode(&self, event: &str, allow_process: bool) -> Option<&'static str> {
         if let Some(def) = mare_protocol::event_registry::find(event) {
             return match def.mode {
                 mare_protocol::EventMode::Emit => Some("emit"),
@@ -212,7 +218,7 @@ impl Kernel {
             };
         }
         let spec = self.event_spec(event)?;
-        if spec.expose == super::contracts::EventReach::Process {
+        if !allow_process && spec.expose == super::contracts::EventReach::Process {
             return None;
         }
         if spec.mode == mare_protocol::EventMode::Rewrite {
@@ -227,6 +233,13 @@ impl Kernel {
                 None
             }
         }
+    }
+
+    /// Asynchronous remote hook mode declared by `PROTOCOL_EVENTS` or an active contract
+    /// (`emit|parallel|serial|waterfall`). Returns `None` for non-declared events,
+    /// `expose = process`, `mode = bail`, or `mode = policy`.
+    pub fn declared_remote_hook_mode(&self, event: &str) -> Option<&'static str> {
+        self.declared_hook_mode(event, false)
     }
 
     /// Runtime dispatch gate: verify that under any registered contract/protocol root,
@@ -427,7 +440,8 @@ impl Kernel {
                 )));
             }
             let builtin_decl = st.contracts.get(name).map(Arc::clone);
-            let plugin_decls: Vec<&ServiceContract> = st.defs.iter().filter_map(|d| d.contracts.get(name)).collect();
+            let plugin_decls: Vec<&ServiceContract> =
+                enabled_defs(&st.defs).into_iter().filter_map(|d| d.contracts.get(name)).collect();
             let total_decls = usize::from(builtin_decl.is_some()) + plugin_decls.len();
             let previous = st.live_service(name).filter(|_| !replacing).map(|entry| Arc::clone(&entry.contract));
             let same = |one: &ServiceContract, two: &ServiceContract| {
@@ -1186,6 +1200,88 @@ mod tests {
                 assert!(
                     kernel.service_provider("policy").is_none(),
                     "root-origin policy service must not be misattributed to user plugin"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn statically_refused_duplicate_provider_does_not_fail_first_provider_admission() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let mare = lua.create_table().unwrap();
+                let task = lua.create_table().unwrap();
+                task.set("clock", mare_shared::lua::reg::test_sync_fn(&lua, |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+                task.set(
+                    "token",
+                    mare_shared::lua::reg::test_sync_fn(&lua, |_, ()| {
+                        Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+                mare.set("task", task).unwrap();
+                mare.set("log", mare_shared::lua::reg::test_sync_fn(&lua, |_, _: mlua::MultiValue| Ok(())).unwrap())
+                    .unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let kernel = Kernel::new(lua.clone(), serde_json::json!({})).unwrap();
+                let def1 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p1".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p1",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "First provider contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                    },
+                                },
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup1", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p1" end
+                                    ctx:plugin(S)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def2 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p2".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p2",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "Refused second provider contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                    },
+                                },
+                                apply = function() end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def1, def2]);
+                let rows = kernel.start_with_tree().await.unwrap();
+                let p1 = rows.iter().find(|r| r.id == "p1").expect("p1 row");
+                assert_eq!(p1.state.as_deref(), Some("ACTIVE"), "p1 must start cleanly: {p1:?}");
+                assert!(kernel.service("dup_svc").is_some(), "dup_svc must be provided by p1");
+                assert!(
+                    kernel.problems().iter().any(|p| p.contains("p2") && p.contains("p1")),
+                    "expected static duplicate refusal problem: {:?}",
+                    kernel.problems()
                 );
             })
             .await;

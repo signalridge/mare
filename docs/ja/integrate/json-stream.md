@@ -53,7 +53,7 @@ mare --json "Run the tests and fix any failures"
 
 `session` と `settled` の間では、`type` は公開されているエージェントイベントの名前で、`data` はそのペイロードです。イベント名は `area/name` の形式です。組み込み公開イベントの一覧（配信クラス、無視可能フラグ、ペイロードフィールド、例）は [イベントリファレンス](../reference/events.md) を参照してください。
 
-内部のプラグインイベントが現れることはありません。独自のプラグインイベントを公開ストリームに出すには、サービス契約で `expose = "both"` を宣言します。RPC では、プライマリ接続から `events.subscribe { session_id: "...", include: [...] }`（または `{ scope: "all", include: [...] }`）で追加の JSON カーネルイベントを購読することもできます。
+内部のプラグインイベントが現れることはありません。独自のプラグインイベントを公開ストリームに出すには、サービス契約で `expose = "both"` を宣言します。RPC では、プライマリ接続から `events.subscribe { session_id: "...", include: [...] }`（または `{ scope: "all", include: [...] }`）を指定することもでき、その場合 `include` は既定の公開フィルタを置き換える明示的な許可リストとして動作します。
 
 組み込みイベントは、配信前にスキーマに照らして検査されます。ペイロードはプレーンな JSON である必要があります。予約された名前 (`session`、`turn.failed`、`settled`、`lagged`、`dropped`) を使うプラグインイベントは、ストリームエラーで実行を失敗させます。ペイロードのスキーマは `mare rpc schema` で出力できます。ストリーム自体のレコードは、その `headless` キーの下にあります。
 

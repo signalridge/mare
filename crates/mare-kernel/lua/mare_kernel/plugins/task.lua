@@ -51,8 +51,21 @@ local function owned_detached(current_owner, enter_owner, ctx, body)
 	return owned_with(mare.task.spawn_detached or mare.task.spawn, current_owner, enter_owner, ctx, body)
 end
 
+local function validate_timer(who, ms, fn)
+	if type(ms) ~= "number" or ms ~= ms or ms == math.huge or ms == -math.huge then
+		error(("%s(ms, fn): ms must be a finite number"):format(who), 3)
+	end
+	if ms < 0 then
+		error(("%s(ms, fn): ms must be >= 0"):format(who), 3)
+	end
+	if type(fn) ~= "function" then
+		error(("%s(ms, fn): fn must be a function"):format(who), 3)
+	end
+end
+
 ---Run `fn` once after `ms`; returns the mare.Task (`:abort()` cancels it early).
 local function after(current_owner, enter_owner, self, ms, fn)
+	validate_timer("task:after", ms, fn)
 	local ctx = self.ctx
 	return owned(current_owner, enter_owner, ctx, function()
 		mare.task.sleep(ms)
@@ -65,6 +78,7 @@ end
 
 ---Run `fn` every `ms` until it returns false or the fiber unloads.
 local function every(current_owner, enter_owner, self, ms, fn)
+	validate_timer("task:every", ms, fn)
 	local ctx = self.ctx
 	return owned(current_owner, enter_owner, ctx, function()
 		while true do

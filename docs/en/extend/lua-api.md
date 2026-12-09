@@ -417,7 +417,7 @@ Defined in `types/mare/services/permissions.gen.lua`.
 | `ctx.permissions:rule_verdict(call, info)` | What configured and remembered rules alone decide about a call (excluding session-only rules), or nil. |
 | `ctx.permissions:rules()` | Effective permission rules: `init.lua` rules, persisted rules, and session rules. |
 | `ctx.permissions:sensitive_suppression()` | Whether this session suppresses credential path reminders or forwards child suppression queries. |
-| `ctx.permissions:set(name, opts)` | Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error. |
+| `ctx.permissions:set(name, opts)` | Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error. Fails with `permissions.sandbox_failed` (`PTY_POLICY_BUSY`) while an active `terminal` PTY session holds the current policy lease. |
 
 ## ctx.plugins
 
@@ -615,7 +615,7 @@ Defined in `types/mare/services/terminal.gen.lua`.
 | | |
 |---|---|
 | `ctx.terminal:close(opts)` | Stop and close an owned PTY session cleanly. |
-| `ctx.terminal:create(opts)` | Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. |
+| `ctx.terminal:create(opts)` | Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. Active terminals hold the session's policy lease (`PTY_POLICY_BUSY`), so `permissions.set` fails with `permissions.sandbox_failed` until all active PTYs exit or are closed. |
 | `ctx.terminal:list()` | List PTY sessions owned by the caller connection or plugin. |
 | `ctx.terminal:read(opts)` | Read incremental `output_offset` or VT-paged output from an owned PTY, capped at `max_bytes` bytes. |
 | `ctx.terminal:resize(opts)` | Resize an owned PTY window. |
@@ -669,7 +669,7 @@ Defined in `types/mare/services/tools.gen.lua`.
 | `ctx.tools:output_channel()` | Open an optional streaming output channel owned by the tools service, or `nil, err`. |
 | `ctx.tools:process_env()` | Return `MARE_*` environment variables passed to child tool processes. |
 | `ctx.tools:readonly(name)` | Whether the named tool is declared read-only. |
-| `ctx.tools:register(name, opts)` | Register a tool owned by the caller; released on disposer/release or disconnect. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`. |
+| `ctx.tools:register(name, opts)` | Register a tool owned by the caller; released on disposer/release or disconnect. Tool names must match `^[A-Za-z0-9_-]+$` (1-64 chars). Remote callers must pass `replace = true` to overwrite an existing tool, and releasing a registration restores any previous definition. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`. |
 | `ctx.tools:register_executor(executor_id, definition)` | Register a named tool executor backend owned by the calling ctx. |
 | `ctx.tools:register_search_source(definition)` | Register a search source prepared before `tool_search` reads the deferred catalog. |
 | `ctx.tools:result_codes()` | Return the tool-result error code constants owned by the `tools` service. |
@@ -1448,7 +1448,7 @@ Defined in `types/mare/test.lua`.
 
 | | |
 |---|---|
-| `mare.test.host(opts)` | Create an isolated real plugin host (Cordis tree, loader, event bus, and contract admission). Any test host not explicitly disposed is disposed automatically when its test case finishes. |
+| `mare.test.host(opts)` | Create an isolated real plugin host (Cordis tree, loader, event bus, and contract admission). Includes kernel services (`kernel`, `task`, `bus`, `policy`, `hooks`, `loader`) and host-only `workspace`; built-in plugin services must be requested via `opts.builtins`, and `mare-host` services such as `options` require `host:provide("options", ...)` mocks when injected. Any test host not explicitly disposed is disposed automatically when its test case finishes. |
 | `mare.test.describe(name, fn)` | Group related spec cases under a named suite (may be nested). |
 | `mare.test.it(name, fn)` | Define a single spec test case. Cases within the same spec file share an isolated file-level Lua environment (use `before_each` / `after_each` to reset shared state). |
 | `mare.test.before_each(fn)` | Register a hook that runs before each test case in the current suite and its nested suites. |

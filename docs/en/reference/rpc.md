@@ -1515,7 +1515,7 @@ Result:
 | `cursor` | `string` |  |  |
 | `direction` | `"asc" \| "desc"` |  |  |
 | `limit` | `integer` |  |  |
-| `types` | `string[]` |  |  |
+| `types` | `"user_message" \| "assistant_message" \| "tool_call" \| "custom"[]` |  |  |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |
 
@@ -2431,6 +2431,7 @@ Result: `mare.ThemeSnapshot`
 | `idempotent` | `boolean` |  |  |
 | `name` | `string` | yes |  |
 | `parameters` | `object` | yes |  |
+| `replace` | `boolean` |  |  |
 | `side_effect` | `"read" \| "write" \| "external"` |  |  |
 | `snippet` | `string` |  |  |
 | `timeout_ms` | `integer` |  |  |

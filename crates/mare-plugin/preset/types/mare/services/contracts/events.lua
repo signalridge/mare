@@ -466,7 +466,7 @@ return {
 				mode = "emit",
 				expose = "process",
 				emitters = { "tools" },
-				data = object({ call = open_object, child_approval_id = string }, nil, true),
+				data = object({ call = open_object, child_approval_id = integer }, nil, true),
 			},
 			["approval-reviewed"] = {
 				doc = "Automated reviewer outcome recorded inside the approval pipeline.",

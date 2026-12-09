@@ -12,7 +12,7 @@
 | `inject-cycle-refused-and-the-rest-starts` | 互いにしか提供しないサービスを inject し合うプラグインは実行前に拒否されます。問題には循環が示され、循環の外のプラグインは通常どおり起動します。 |
 | `dependents-stop-before-their-provider-and-restart-on-the-new-one` | 提供者がリロードまたは置き換えられると、そのサービスを inject するプラグインは提供者より先に破棄され、新しい提供者の上で再び起動します。古い提供者に残されることはありません。 |
 | `dependent-waits-while-its-provider-is-gone` | 提供者がいなくなると、依存するプラグインは破棄され（クリーンアップが実行され）待機します。これは失敗ではなく、提供者が戻ると再び起動します。 |
-| `provider-outlives-dependents-in-flight-cleanup` | 提供者の破棄は、依存側が実行中のクリーンアップを待ちます。そのため依存側のクリーンアップは、起動時に使ったサービスをまだ呼べます。 |
+| `provider-outlives-dependents-in-flight-cleanup` | 提供者の `mare.Service` ファイバーの破棄は、依存側が実行中のクリーンアップを待ちます。そのため依存側のクリーンアップは、起動時に使ったサービスをまだ呼べます（提供者の外側ファイバー上のプラグインレベルの `ctx:effect` クリーンアップは子ファイバーの破棄と並行して開始するため、依存側のクリーンアップ中も維持したい状態は子 `mare.Service` ファイバー上で管理または破棄してください）。 |
 
 ## サービス
 

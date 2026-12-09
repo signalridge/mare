@@ -729,8 +729,12 @@ pub struct EventsSubscribeParams {
     pub last_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<RegistrationScopeKind>,
+    // Explicit event allowlist (`name` or `prefix*`). Replaces the default public/external
+    // stream filter rather than adding to it; omit `include` to receive the default stream plus
+    // exclusions.
     #[serde(default)]
     pub include: Option<Vec<String>>,
+    // Event names or `prefix*` patterns to exclude from the selected stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<String>>,
 }
