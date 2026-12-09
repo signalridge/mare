@@ -355,7 +355,7 @@ struct HeadlessRunState {
     denials: Vec<String>,
     // Only public model-authored calls supply display text. Never retain execution rewrites.
     requested_calls: std::collections::HashMap<String, serde_json::Value>,
-    child_requests: std::collections::HashMap<u64, serde_json::Value>,
+    child_requests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>>,
     approval_contexts: std::collections::HashMap<String, (Option<u64>, Option<serde_json::Value>)>,
     /// the run's cost so far (the usage plugin's running total): `settled.usage.cost` (the agent
     /// result's usage has tokens only)
@@ -370,7 +370,7 @@ impl HeadlessRunState {
             approval_abort: false,
             denials: Vec::new(),
             requested_calls: std::collections::HashMap::new(),
-            child_requests: std::collections::HashMap::new(),
+            child_requests: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             approval_contexts: std::collections::HashMap::new(),
             run_cost: None,
         }
@@ -445,11 +445,6 @@ impl HeadlessRunState {
                 _ => {}
             }
         }
-        if ev.name == "agent/child-approval"
-            && let Some(req_id) = ev.payload.get("request_id").and_then(|v| v.as_u64())
-        {
-            self.child_requests.insert(req_id, ev.payload.clone());
-        }
         if ev.name == "approval/requested"
             && let Some(aid) = ev.payload.get("approval_id").and_then(|v| v.as_str())
         {
@@ -470,8 +465,12 @@ impl HeadlessRunState {
                 .get("approval_id")
                 .and_then(|v| v.as_str())
                 .and_then(|aid| self.approval_contexts.remove(aid));
+            let child_id = approval_ctx
+                .as_ref()
+                .and_then(|(cid, _)| *cid)
+                .or_else(|| result.get("child_approval_id").and_then(|v| v.as_u64()));
             let child_req =
-                approval_ctx.as_ref().and_then(|(cid, _)| *cid).and_then(|cid| self.child_requests.remove(&cid));
+                child_id.and_then(|cid| self.child_requests.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid));
             let snapshot = approval_ctx.and_then(|(_, snap)| snap);
             match result.get("decision").and_then(|d| d.as_str()) {
                 Some("unavailable") => {
@@ -538,7 +537,7 @@ fn setup_tap(
     host.kernel.open_headless_cursor(Arc::new(move |name| {
         let output = json && json_event(&event_log, name, stream_deltas);
         let tracking = matches!(name, "approval/resolved" | "usage/changed");
-        let cache = matches!(name, "item/completed" | "approval/requested" | "agent/child-approval");
+        let cache = matches!(name, "item/completed" | "approval/requested");
         (output || tracking || cache).then_some(mare_kernel::HeadlessSelection {
             selected: output,
             required: tracking || (output && required_event(&event_log, name)),
@@ -1061,6 +1060,25 @@ fn install_headless_kernel_error_listener(
     host.kernel.host_on(&ctx, owner, "kernel/error", f, mare_kernel::HostOn::default()).ok()
 }
 
+/// Observe `agent/child-approval` (`expose = "process"`) in-process so headless denial lines can
+/// report the subagent identity and command/path without leaking process-only events over taps.
+fn install_headless_child_approval_listener(
+    host: &Host,
+    child_requests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>>,
+) -> Option<mlua::Function> {
+    let (ctx, owner) = (host.kernel.host_ctx().ok()?, host.kernel.host_owner().ok()?);
+    let f = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |lua, ev: mlua::Value| {
+        if let Ok(payload) = mare_shared::lua::lua_to_json(lua, ev)
+            && let Some(req_id) = payload.get("request_id").and_then(|v| v.as_u64())
+        {
+            child_requests.lock().unwrap_or_else(|e| e.into_inner()).insert(req_id, payload);
+        }
+        Ok(())
+    })
+    .ok()?;
+    host.kernel.host_on(&ctx, owner, "agent/child-approval", f, mare_kernel::HostOn::default()).ok()
+}
+
 async fn run_inner(
     host: Arc<Host>,
     prompt: String,
@@ -1081,6 +1099,7 @@ async fn run_inner(
     }
     let mut tap_failure = tap.failure.clone();
     let mut state = HeadlessRunState::new(json);
+    let child_req_release = install_headless_child_approval_listener(&host, state.child_requests.clone());
     let TurnLoopResult { mut res, forced, mut event_failed, mut abort } =
         run_turn_loop(&host, prompt, output_schema, &mut rx, &mut tap_failure, &mut state, output).await;
 
@@ -1117,6 +1136,9 @@ async fn run_inner(
     // Let any `kernel/error` spawned from `turn/completed` or `app/shutdown` run before releasing.
     tokio::task::yield_now().await;
     if let Some(release) = kernel_err_release {
+        let _ = release.call::<()>(());
+    }
+    if let Some(release) = child_req_release {
         let _ = release.call::<()>(());
     }
     while let Ok(line) = kernel_err_rx.try_recv() {
@@ -1168,6 +1190,7 @@ fn denial_line(
         .or_else(|| text(args, "file_path"))
         .or_else(|| text(safe_child.as_ref(), "command"))
         .or_else(|| text(safe_child.as_ref(), "path"))
+        .or_else(|| text(safe_child.as_ref(), "file_path"))
         .or_else(|| text(safe_snap.as_ref(), "command"))
         .or_else(|| text(safe_snap.as_ref(), "path"))
         .map(str::to_string)

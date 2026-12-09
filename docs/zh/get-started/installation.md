@@ -301,9 +301,9 @@ mare.setup { update_check = "notify" } -- "notify"（默认）| "auto"（自动�
 | 目录 | 默认位置 | 内容 |
 | --- | --- | --- |
 | 配置 | `~/.config/mare` | `init.lua`、`.luarc.json`、`auth.json`（凭据）、`mare-lock.json`（包锁定文件）、`plugins/`（你的插件） |
-| 状态 | `~/.local/state/mare` | `state.json`（运行时选择）、`trust.json`、`sessions/`、`log/`、`crashes/` |
+| 状态 | `~/.local/state/mare` | `state.json`（运行时选择）、`trust.json`、`sessions/`、`log/`（在首次写入日志时按需创建）、`crashes/` |
 | 数据 | `~/.local/share/mare` | `runtime/`（内置插件和类型）、`packages/` |
-| 缓存 | `~/.cache/mare` | `luac/`（编译后的 Lua 字节码缓存） |
+| 缓存 | `~/.cache/mare` | `luac/`（编译后的 Lua 字节码缓存，在加载用户或第三方模块时按需创建） |
 
 `XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_DATA_HOME` 和 `XDG_CACHE_HOME` 可以移动对应的目录（mare 会在后面追加 `mare`）。设置 `MARE_HOME` 则会把 `config`、`state`、`data` 和 `cache` 都放到同一个目录下，适合在不碰真实环境的情况下试用干净的配置。`mare runtime` 会打印运行时目录。
 

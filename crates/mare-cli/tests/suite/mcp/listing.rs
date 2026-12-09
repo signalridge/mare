@@ -2751,24 +2751,25 @@ fn project_cwd_env_file_validation_and_clean_stdio_init_error() {
     std::fs::write(srv_work.join(".env"), "TEST_890_TOKEN=ok\n").unwrap();
 
     // 1. Valid project-relative cwd + env_file from nested subdir, plus broken cwd/env_file and crashing stdio.
+    let fake_cfg = json!({ "log": project.path().join("fake.log") }).to_string();
     std::fs::write(
         project.path().join(".mcp.json"),
         json!({
             "mcpServers": {
                 "good-rel": {
                     "command": fake_mcp_bin(),
-                    "args": ["scripted", "{}"],
+                    "args": ["scripted", &fake_cfg],
                     "cwd": "srv_work",
                     "env_file": ".env"
                 },
                 "missing-cwd": {
                     "command": fake_mcp_bin(),
-                    "args": ["scripted", "{}"],
+                    "args": ["scripted", &fake_cfg],
                     "cwd": "no-such-dir"
                 },
                 "missing-env": {
                     "command": fake_mcp_bin(),
-                    "args": ["scripted", "{}"],
+                    "args": ["scripted", &fake_cfg],
                     "cwd": "srv_work",
                     "env_file": "missing.env"
                 }
@@ -2790,7 +2791,10 @@ fn project_cwd_env_file_validation_and_clean_stdio_init_error() {
         Some(1),
         "mcp list with broken cwd/env_file must exit 1:\nstdout={stdout}\nstderr={stderr}"
     );
-    assert!(stdout.contains("good-rel"), "expected good-rel in list:\n{stdout}");
+    assert!(
+        stdout.lines().any(|l| l.contains("good-rel") && l.contains("connected")),
+        "expected good-rel to actually connect when launched from nested subdir:\n{stdout}"
+    );
     assert!(stdout.contains("missing-cwd") && stdout.contains("missing-env"), "expected broken entries:\n{stdout}");
 
     // 2. #891: crashing stdio server in eager connect includes exit status and stderr without wrapper noise.

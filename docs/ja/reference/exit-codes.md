@@ -11,8 +11,8 @@
 | コード | `settled.reason` | 意味 |
 |---|---|---|
 | 0 | `completed` | ターンがエラーなく完了した。 |
-| 1 | `error` | プロバイダー、ツール、ランタイムのエラー。`-c` または `--resume` が見つけられなかったセッション、SIGTERM、SIGHUP も含む。 |
-| 2 | `usage` | 引数または設定が不正: 未知のフラグ、プロンプトがない、stdin を読み取れない、`init.lua` の失敗、`--strict-config` での設定の警告、信頼の問題。実行は開始されなかった。 |
+| 1 | `error` | プロバイダー、ツール、ランタイムのエラー。`-c` または `--resume` が見つけられなかったセッション、未知の `--agent` タイプ、起動時のブロックするプラグイン失敗 (`on_invalid = "fail"` など)、SIGTERM、SIGHUP も含む。 |
+| 2 | `usage` | 引数または設定が不正: 未知のフラグ、互換性のないまたは無効なフラグ値 (`--session-id` の形式誤りまたは重複 ID、`-c`/`--resume` なしの `--fork-session` / `--all`、`--json` なしの `--stream-deltas`、`-c`/`--resume`/`--fork-session`/`--session-id` との `--no-session` 併用、空の `-m`/`--name`/`--append-system-prompt` など)、プロンプトがない、stdin を読み取れない、破損した `state.json` または `init.lua` の失敗、`--strict-config` での設定の警告、信頼の問題。実行は開始されなかった。 |
 | 3 | `approval_unavailable` | 承認が「拒否して中止」(`abort`) で答えられ、ターンが停止された。 |
 | 4 | `max_turns` | `--max-turns` に達した。 |
 | 4 | `timeout` | `--timeout` に達した。 |

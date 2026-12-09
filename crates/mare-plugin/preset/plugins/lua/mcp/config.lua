@@ -311,16 +311,21 @@ return function(D)
 			if srv.cwd == "" then
 				e.problem = "cwd must not be empty"
 			else
-				local st, _, stat_code = mare.fs.stat(srv.cwd, { strict = true })
-				if stat_code == "not_found" or (st and st.kind ~= "dir") then
-					e.problem = "cwd is not an existing directory: " .. srv.cwd
+				local st, stat_err, stat_code = mare.fs.stat(srv.cwd, { strict = true })
+				if not st then
+					e.problem = ("cwd is not an existing directory (%s): %s"):format(
+						tostring(stat_code or stat_err or "stat_failed"),
+						srv.cwd
+					)
+				elseif st.kind ~= "dir" then
+					e.problem = "cwd is not a directory: " .. srv.cwd
 				end
 			end
 		end
 		-- env_file (relative to the server's cwd or the project), then env over it.
 		-- Project-supplied `env_file` is never resolved before trust and approval, and is
 		-- confined strictly within `mare.project.root`.
-		if type(srv.env_file) == "string" and srv.env_file ~= "" then
+		if not e.problem and type(srv.env_file) == "string" and srv.env_file ~= "" then
 			local is_proj = e.source == "project"
 			if defer_env then
 				-- Defer reading env_file until trusted and approved.
@@ -355,11 +360,12 @@ return function(D)
 									== (r_root.physical .. sep):lower()
 							)
 						)
-					if not in_root then
+					if not rok_file then
+						e.problem = "env_file not readable: " .. raw_p
+					elseif not in_root then
 						e.problem = "env_file outside project root: " .. raw_p
 					else
-						local rel_from_root = r_file.physical:sub(#r_root.physical + 2)
-						local ok, text = pcall(mare.fs.read, rel_from_root, {
+						local ok, text = pcall(mare.fs.read, r_file.physical, {
 							max_bytes = 256 * 1024,
 							no_follow = true,
 							cwd = r_root.physical,

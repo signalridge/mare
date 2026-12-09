@@ -301,9 +301,9 @@ mare.setup { update_check = "notify" } -- "notify" (既定) | "auto" (スタン�
 | ディレクトリ | 既定値 | 内容 |
 | --- | --- | --- |
 | 設定 | `~/.config/mare` | `init.lua`、`.luarc.json`、`auth.json` (認証情報)、`mare-lock.json` (パッケージのロック)、`plugins/` (あなたのプラグイン) |
-| 状態 | `~/.local/state/mare` | `state.json` (実行時の選択)、`trust.json`、`sessions/`、`log/`、`crashes/` |
+| 状態 | `~/.local/state/mare` | `state.json` (実行時の選択)、`trust.json`、`sessions/`、`log/` (最初のログ出力時に遅延作成)、`crashes/` |
 | データ | `~/.local/share/mare` | `runtime/` (組み込みプラグインと型定義)、`packages/` |
-| キャッシュ | `~/.cache/mare` | `luac/` (コンパイル済み Lua バイトコードのキャッシュ) |
+| キャッシュ | `~/.cache/mare` | `luac/` (コンパイル済み Lua バイトコードのキャッシュ。ユーザー・サードパーティ製モジュール用に遅延作成) |
 
 `XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` で、対応するディレクトリを移動できます (mare が末尾に `mare` を付けます)。`MARE_HOME` を設定すると、`config`、`state`、`data`、`cache` を 1 つのディレクトリの下にまとめます。普段の環境に触れずにまっさらな状態を試すのに便利です。`mare runtime` はランタイムディレクトリを表示します。
 

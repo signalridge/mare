@@ -752,4 +752,57 @@ fn headless_denial_context_hook_errors_session_path_and_empty_error_stdout() {
         deny_err.contains("no interactive responder") && !deny_err.contains("source: none"),
         "expected humanized headless denial reason on stderr, got:\n{deny_err}"
     );
+
+    // 4. #874 end-to-end subagent denial: real `mare.subagent.start` + `bash` under `--permission read-only`
+    //    must report BOTH `(subagent ...)` and the denied command on headless stderr without leaking
+    //    `agent/child-approval` into `--json` stdout.
+    let sub_home = tempfile::tempdir().unwrap();
+    let sub_work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(sub_home.path().join("config")).unwrap();
+    let child_script = json!([
+        { "tool_calls": [{ "name": "bash", "arguments": { "command": "touch sub_874_denied.txt", "sandbox_permissions": "write:.", "justification": "test denial" } }] },
+        { "text": "child done" }
+    ]);
+    std::fs::write(
+        sub_home.path().join("config/init.lua"),
+        format!(
+            r#"
+local spawned = false
+mare.on("turn/started", function()
+    if spawned then return end
+    spawned = true
+    local child = mare.subagent.start({{
+        name = "worker-874",
+        prompt = "run bash",
+        no_session = true,
+        config = {{
+            model = "faux/echo",
+            plugins = {{ ["provider-faux"] = {{ script_json = {:?} }} }},
+        }},
+    }})
+    child:wait()
+end)
+"#,
+            child_script.to_string()
+        ),
+    )
+    .unwrap();
+    let sub_out = mare_cmd()
+        .args(["-p", "--no-session", "--json", "--model", "faux/echo", "--permission", "read-only", "parent prompt"])
+        .env("MARE_HOME", sub_home.path())
+        .current_dir(sub_work.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let sub_stdout = String::from_utf8_lossy(&sub_out.stdout);
+    let sub_stderr = String::from_utf8_lossy(&sub_out.stderr);
+    assert!(
+        sub_stderr.contains("denied bash (subagent ")
+            && sub_stderr.contains("touch sub_874_denied.txt")
+            && sub_stderr.contains("no interactive responder"),
+        "subagent headless denial must include (subagent <id>), command, and responder reason:\n{sub_stderr}"
+    );
+    assert!(
+        !sub_stdout.contains("agent/child-approval"),
+        "process-scoped agent/child-approval must never leak to --json stdout:\n{sub_stdout}"
+    );
 }
