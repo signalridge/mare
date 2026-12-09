@@ -1534,3 +1534,28 @@ async fn tools_output_channel_direct_third_party_lifecycle_and_projection() {
     })
     .await;
 }
+
+/// Issue #910: `cells.start` rejects empty/whitespace Lua source explicitly with `"Lua source must not be empty"`.
+#[tokio::test]
+async fn cells_start_rejects_empty_code_with_clear_error() {
+    local(async {
+        let home = tempfile::tempdir().unwrap();
+        let mut rpc = spawn_rpc_with_args(home.path(), &["--yolo"]);
+        let init =
+            rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
+        assert!(init.get("error").is_none(), "{init}");
+        let sid = init["result"]["session"]["session_id"].as_str().unwrap().to_owned();
+
+        for (cid, code) in [("empty-1", ""), ("empty-2", "   \n\t  ")] {
+            let resp = rpc
+                .call_raw("cells.start", json!({ "session_id": sid, "cell_id": cid, "code": code }), |_| json!(null));
+            let serialized = resp.to_string();
+            assert!(
+                serialized.contains("Lua source must not be empty"),
+                "expected clear empty-source error for {cid}: {resp}"
+            );
+        }
+        rpc.shutdown_and_wait();
+    })
+    .await;
+}

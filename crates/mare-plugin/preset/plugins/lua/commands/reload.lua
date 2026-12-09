@@ -38,7 +38,26 @@ local function notify_failure(ctx, cmd_label, fail_prefix, err)
 	ui.notify(fail_prefix .. clean_error(err), "error")
 end
 
+local function active_tool_turn(ctx)
+	local ok_a, agent = pcall(ctx.get, ctx, "agent")
+	if not ok_a or not agent or not agent.activity then
+		return false
+	end
+	local ok_act, act = pcall(agent.activity, agent)
+	return ok_act
+		and type(act) == "table"
+		and act.busy == true
+		and type(act.running_tools) == "table"
+		and #act.running_tools > 0
+end
+
 return function(ctx, args)
+	local cmd_label = args == "config" and "/reload config" or (args ~= "" and ("/reload " .. args) or "/reload")
+	if active_tool_turn(ctx) then
+		local msg = ("%s isn't available while a turn is running (Esc stops it)"):format(cmd_label)
+		ui.notify(msg, "warning")
+		return false, msg
+	end
 	if args == "config" and mare.reload_config then
 		-- re-run init.lua, diff, reload only the affected plugins
 		ctx:spawn(function()

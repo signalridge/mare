@@ -394,6 +394,32 @@ return {
 		-- Report an invalid configured model budget once the app is ready (and immediately on
 		-- `/reload` after startup has already completed) without loading cold modules.
 		local APP_READY_KEY = "compact.app_ready"
+		local BUILTIN_STAGES = { prune = true, offload = true, remote = true, ["local"] = true }
+		local registered_stages = {}
+		local last_stage_warnings_key = nil
+		local function validate_stages()
+			local warnings = {}
+			for _, name in ipairs(type(cfg.stages) == "table" and cfg.stages or {}) do
+				if type(name) ~= "string" or (not BUILTIN_STAGES[name] and not registered_stages[name]) then
+					warnings[#warnings + 1] = ("compact.stages: unknown stage %q (expected prune, offload, remote, local, or a registered stage)"):format(
+						tostring(name)
+					)
+				end
+			end
+			if type(mare.g) == "table" then
+				mare.g["compact.config_warnings"] = #warnings > 0 and warnings or nil
+			end
+			local key = table.concat(warnings, "\0")
+			if key ~= "" and key ~= last_stage_warnings_key then
+				last_stage_warnings_key = key
+				for _, msg in ipairs(warnings) do
+					mare.log("warn", "config: " .. msg)
+				end
+			elseif key == "" then
+				last_stage_warnings_key = nil
+			end
+			return warnings
+		end
 		local budget_checked = false
 		local function schedule_model_budget_check()
 			if budget_checked then
@@ -409,18 +435,49 @@ return {
 		end
 		ctx:on("app/ready", function()
 			mare.g[APP_READY_KEY] = true
+			validate_stages()
 			schedule_model_budget_check()
 		end)
 		ctx:on("reload/completed", function()
 			mare.g[APP_READY_KEY] = true
+			validate_stages()
 			schedule_model_budget_check()
 		end)
+		ctx:on("kernel/doctor", function(checks)
+			local warnings = validate_stages()
+			if #warnings > 0 and type(checks) == "table" then
+				checks[#checks + 1] = {
+					name = "compact stages",
+					ok = false,
+					warn = true,
+					detail = table.concat(warnings, "; "),
+				}
+			end
+		end)
 		if mare.g[APP_READY_KEY] then
+			validate_stages()
 			schedule_model_budget_check()
 		end
 
 		compact.register_stage = function(self, caller, name, fn, opts)
-			return get_service().register_stage(self, caller, name, fn, opts)
+			local dispose = get_service().register_stage(self, caller, name, fn, opts)
+			if type(name) == "string" and name ~= "" then
+				registered_stages[name] = (registered_stages[name] or 0) + 1
+				if mare.g[APP_READY_KEY] then
+					validate_stages()
+				end
+				return function()
+					if dispose then
+						dispose()
+					end
+					local rem = (registered_stages[name] or 1) - 1
+					registered_stages[name] = rem > 0 and rem or nil
+					if mare.g[APP_READY_KEY] then
+						validate_stages()
+					end
+				end
+			end
+			return dispose
 		end
 		compact.measure = function(self, caller, opts)
 			return get_service().measure(self, caller, opts)

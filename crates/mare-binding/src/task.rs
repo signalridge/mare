@@ -343,6 +343,121 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             },
         )?,
     )?;
+    // run_bounded(fn, opts?) -> results... (aborts synchronous loops via per-thread instruction hook)
+    t.set(
+        "run_bounded",
+        mare_shared::lua::reg::async_fn(lua, "mare.task.run_bounded", |lua, (f, opts): (Function, Option<Table>)| {
+            let max_instructions_val =
+                opts.as_ref().and_then(|t| t.get::<Option<Value>>("max_instructions").ok()).flatten();
+            let timeout_val = opts.as_ref().and_then(|t| t.get::<Option<Value>>("timeout_ms").ok()).flatten();
+            let cancel_res = opts.as_ref().map(checked_token).transpose();
+            let ectx = mare_shared::exec_ctx::current(&lua);
+            async move {
+                use std::sync::Arc;
+                use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+                let max_instructions = match max_instructions_val {
+                    Some(Value::Integer(n)) if n > 0 => n as u64,
+                    Some(Value::Number(n)) if n.is_finite() && n > 0.0 && n.fract() == 0.0 => n as u64,
+                    Some(Value::Nil) | None => 10_000_000,
+                    Some(_) => {
+                        return Err(mlua::Error::runtime(
+                            "mare.task.run_bounded: max_instructions must be a positive integer",
+                        ));
+                    }
+                };
+                let timeout_dur = match timeout_val {
+                    Some(Value::Boolean(false)) => None,
+                    Some(Value::Integer(n)) if n > 0 => Some(Duration::from_millis(n as u64)),
+                    Some(Value::Number(n)) if n.is_finite() && n > 0.0 => Some(Duration::from_millis(n as u64)),
+                    Some(Value::Nil) | None => Some(Duration::from_millis(5_000)),
+                    Some(_) => {
+                        return Err(mlua::Error::runtime(
+                            "mare.task.run_bounded: timeout_ms must be a positive number or false",
+                        ));
+                    }
+                };
+                let cancel = cancel_res?.flatten();
+
+                let th = lua.create_thread(f)?;
+                if let Some(ctx) = ectx {
+                    mare_shared::exec_ctx::bind(&lua, &th, Some(ctx))?;
+                }
+                let instructions = Arc::new(AtomicU64::new(0));
+                let tripped = Arc::new(AtomicBool::new(false));
+                let trip_reason = Arc::new(std::sync::Mutex::new(None::<&'static str>));
+                let deadline = timeout_dur.map(|d| std::time::Instant::now() + d);
+
+                let h_ins = Arc::clone(&instructions);
+                let h_trip = Arc::clone(&tripped);
+                let h_reason = Arc::clone(&trip_reason);
+                let h_cancel = cancel.clone();
+                let hook_step = 10_000u32.min(max_instructions.min(u32::MAX as u64) as u32).max(1);
+                th.set_hook(mlua::HookTriggers::new().every_nth_instruction(hook_step), move |_, _| {
+                    if h_trip.load(Ordering::Acquire) {
+                        let msg = *h_reason.lock().unwrap();
+                        return Err(mlua::Error::runtime(msg.unwrap_or("execution budget exceeded")));
+                    }
+                    if h_cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                        *h_reason.lock().unwrap() = Some("execution cancelled");
+                        h_trip.store(true, Ordering::Release);
+                        return Err(mlua::Error::runtime("execution cancelled"));
+                    }
+                    if h_ins.fetch_add(hook_step as u64, Ordering::Relaxed) + (hook_step as u64) > max_instructions {
+                        *h_reason.lock().unwrap() = Some("instruction limit exceeded");
+                        h_trip.store(true, Ordering::Release);
+                        if let Some(tok) = &h_cancel {
+                            tok.cancel();
+                        }
+                        return Err(mlua::Error::runtime("instruction limit exceeded"));
+                    }
+                    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                        *h_reason.lock().unwrap() = Some("execution timed out");
+                        h_trip.store(true, Ordering::Release);
+                        if let Some(tok) = &h_cancel {
+                            tok.cancel();
+                        }
+                        return Err(mlua::Error::runtime("execution timed out"));
+                    }
+                    Ok(mlua::VmState::Continue)
+                })?;
+
+                let mut fut = std::pin::pin!(th.into_async::<MultiValue>(())?);
+                let res = tokio::select! {
+                    biased;
+                    _ = async {
+                        match &cancel {
+                            Some(tok) => tok.cancelled().await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {
+                        *trip_reason.lock().unwrap() = Some("execution cancelled");
+                        tripped.store(true, Ordering::Release);
+                        Err(mlua::Error::runtime("execution cancelled"))
+                    }
+                    _ = async {
+                        match deadline {
+                            Some(dl) => tokio::time::sleep_until(tokio::time::Instant::from_std(dl)).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {
+                        *trip_reason.lock().unwrap() = Some("execution timed out");
+                        tripped.store(true, Ordering::Release);
+                        Err(mlua::Error::runtime("execution timed out"))
+                    }
+                    r = &mut fut => r,
+                };
+                if tripped.load(Ordering::Acquire) {
+                    if let Some(tok) = &cancel {
+                        tok.cancel();
+                    }
+                    let msg = *trip_reason.lock().unwrap();
+                    return Err(mlua::Error::runtime(msg.unwrap_or("execution budget exceeded")));
+                }
+                res
+            }
+        })?,
+    )?;
     t.set("now", mare_shared::lua::reg::sync_fn(lua, "mare.task.now", |_, ()| Ok(now_ms()))?)?;
     // monotonic clock in ms (for durations)
     let start = std::time::Instant::now();

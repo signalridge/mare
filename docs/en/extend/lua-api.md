@@ -1431,6 +1431,7 @@ Defined in `types/mare/task.lua`.
 | `mare.task.token()` |  |
 | `mare.task.select(...)` | Run functions concurrently; abort losing branches and wait for their Lua tasks to finish before returning the first branch's index and results. Cancelling select requests abort of every branch. A losing branch's cancellation or closing error does not replace the winner. Synchronous code and closing hooks can delay cleanup; separately spawned tasks, blocking work, processes and remote side effects may continue after the Lua task ends. |
 | `mare.task.timeout(ms, fn, ...)` | On timeout, closes the callback's Lua scope before returning false, including in a tool context. Independently spawned work and blocking operations can still outlive the callback. |
+| `mare.task.run_bounded(fn, opts)` | Run `fn` in a coroutine bounded by an instruction limit, wall-clock timeout, and optional cancellation token (`cancel` is also cancelled if a limit trips). |
 | `mare.task.now()` |  |
 | `mare.task.call_sync(fn, ...)` | Synchronous call in the same execution context; yielding is an error. |
 | `mare.task.publish(fn, ...)` | Synchronous publication outside active tool execution. Callable by trusted plugins (refused inside an active tool call). A thrown error or yield poisons the session and blocks subsequent admissions until rebuilt. Does not roll back callbacks/IO; prepare everything before publishing. |

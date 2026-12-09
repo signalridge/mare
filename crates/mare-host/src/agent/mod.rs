@@ -937,7 +937,7 @@ async fn prepare_fork(
                 StartError::coded("unavailable", "cannot identify the source model of forked history")
             })?;
             let resolve: mlua::Function = llm_svc.get("resolve")?;
-            let resolved: Option<Table> = resolve.call((llm_svc, model_ref))?;
+            let resolved: Option<Table> = resolve.call_async((llm_svc, model_ref)).await?;
             if resolved.is_none() {
                 return Err(StartError::coded("invalid_arguments", "snapshot source model is unavailable"));
             }
@@ -973,10 +973,13 @@ fn validate_start_spec_shape(spec: &serde_json::Value) -> Result<ForkSelection, 
     if !spec.is_object() {
         return Err(StartError::coded("invalid_arguments", "start requires an options table"));
     }
-    let _prompt = spec
+    let prompt = spec
         .get("prompt")
         .and_then(|v| v.as_str())
         .ok_or_else(|| StartError::coded("invalid_arguments", "start requires a string prompt"))?;
+    if prompt.trim().is_empty() {
+        return Err(StartError::coded("invalid_arguments", "subagent prompt must not be empty"));
+    }
     match spec.get(crate::frontend::TOOLS) {
         None | Some(serde_json::Value::Null) => {}
         Some(serde_json::Value::Array(values)) => {
@@ -989,7 +992,15 @@ fn validate_start_spec_shape(spec: &serde_json::Value) -> Result<ForkSelection, 
         Some(_) => return Err(StartError::coded("invalid_arguments", "tools must be an array")),
     }
     match spec.get("name") {
-        None | Some(serde_json::Value::Null) | Some(serde_json::Value::String(_)) => {}
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(s)) => {
+            if s.is_empty() || s.len() > 128 || s.trim().is_empty() {
+                return Err(StartError::coded(
+                    "invalid_arguments",
+                    "subagent name must be a non-empty string up to 128 bytes",
+                ));
+            }
+        }
         Some(_) => return Err(StartError::coded("invalid_arguments", "name must be a string")),
     }
     if let Some(schema) = spec.get("output_schema").filter(|v| !v.is_null()) {
@@ -1359,11 +1370,39 @@ async fn start_prepared(
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .ok_or_else(|| StartError::coded("invalid_arguments", "start requires a string prompt"))?;
+    if prompt.trim().is_empty() {
+        return Err(StartError::coded("invalid_arguments", "subagent prompt must not be empty"));
+    }
     let requested_name = match spec.get("name") {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(serde_json::Value::String(s)) => {
+            if s.is_empty() || s.len() > 128 || s.trim().is_empty() {
+                return Err(StartError::coded(
+                    "invalid_arguments",
+                    "subagent name must be a non-empty string up to 128 bytes",
+                ));
+            }
+            Some(s.clone())
+        }
         Some(_) => return Err(StartError::coded("invalid_arguments", "name must be a string")),
     };
+    if let Some(model_val) = spec.get("model").filter(|v| !v.is_null()) {
+        let model_ref = model_val
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| StartError::coded("invalid_arguments", "subagent model must be a non-empty string"))?;
+        let has_custom_plugins = spec.get("config").and_then(|c| c.get("plugins")).is_some_and(|v| !v.is_null());
+        if !has_custom_plugins
+            && let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
+            && let Some(llm_svc) = host.service_table(mare_shared::LLM_SERVICE_NAME)
+        {
+            let resolve: mlua::Function = llm_svc.get("resolve")?;
+            let resolved: Option<Table> = resolve.call_async((llm_svc, model_ref)).await?;
+            if resolved.is_none() {
+                return Err(StartError::coded("invalid_arguments", format!("unknown subagent model: {model_ref}")));
+            }
+        }
+    }
     if let Some(schema) = spec.get("output_schema").filter(|v| !v.is_null()) {
         mare_shared::schema::OutputSchema::compile(schema.clone())
             .map_err(|e| StartError::coded("invalid_arguments", format!("invalid output_schema: {e}")))?;

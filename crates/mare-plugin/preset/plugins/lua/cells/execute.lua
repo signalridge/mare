@@ -69,7 +69,10 @@ end
 ---@param ctx mare.Ctx
 ---@param tctx { cancel: mare.Token, model?: mare.Model, step_id?: string, bind_tools: function }
 return function(ctx, cfg, args, tctx, memory, pool)
-	if #args.code == 0 or #args.code > 65536 then
+	if type(args.code) ~= "string" or not args.code:match("%S") then
+		return { content = "Lua source must not be empty", is_error = true }
+	end
+	if #args.code > 65536 then
 		return { content = "Lua source exceeds 65536 bytes", is_error = true }
 	end
 	local model = tctx.model or ctx.llm:current()

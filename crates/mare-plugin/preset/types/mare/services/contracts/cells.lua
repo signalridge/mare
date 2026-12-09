@@ -47,7 +47,7 @@ return {
 		},
 		methods = {
 			start = {
-				doc = 'Start an asynchronous script cell in this caller\'s scope and wait up to yield_time_ms for initial output or completion. Inside a cell, `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` objects (not Lua callbacks), with optional `{ settled = true }`. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.',
+				doc = 'Start an asynchronous script cell in this caller\'s scope and wait up to yield_time_ms for initial output or completion. `capabilities` acts as an allowlist filter against currently available tools (unavailable or unknown names are omitted). Inside a cell, `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` objects (not Lua callbacks), with optional `{ settled = true }`. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.',
 				expose = "both",
 				access = "primary",
 				scope = "session",
@@ -92,7 +92,7 @@ return {
 				errors = { "unknown_cell" },
 			},
 			list = {
-				doc = "List cells owned by this caller.",
+				doc = "List active and unconsumed finished cells owned by this caller (completed or failed cells are removed once `cells.start` or `cells.wait` consumes their result).",
 				expose = "both",
 				access = "peer",
 				scope = "session",

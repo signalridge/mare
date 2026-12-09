@@ -3960,3 +3960,80 @@ async fn subagent_start_contract_rejects_empty_prompt_oversized_name_and_invalid
     })
     .await;
 }
+
+/// Issue #889:
+/// - `subagent_steer` targeting a finished subagent returns `is_error = true`
+/// - `subagent:start` synchronously rejects empty/whitespace `prompt`, unknown `model`, empty/whitespace
+///   `name`, and >128-byte `name` with `code = "invalid_arguments"` without creating child entries.
+#[tokio::test]
+async fn subagent_steer_finished_is_error_and_start_rejects_bad_inputs_synchronously() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "subagent_steer", "arguments": { "id": "done-worker", "text": "too late" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(script).no_session().build().await;
+        expose(&h);
+
+        let done_status: String = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local started = svc:start({
+                prompt = "finish quick",
+                name = "done-worker",
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"finished"}]' } } }
+            })
+            return svc:wait(started.subagent_id).status
+            "#,
+        )
+        .await;
+        assert_eq!(done_status, "completed");
+
+        h.prompt("steer finished worker", json!({})).await.unwrap();
+        let steer_is_error: bool = eval(
+            &h,
+            r#"
+            for _, m in ipairs(A:list_messages().data) do
+                if m.role == "tool_result" and m.tool_name == "subagent_steer" then
+                    return m.is_error == true
+                end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(steer_is_error, "subagent_steer on a finished subagent must return is_error = true");
+
+        let count_before: usize = eval(&h, "return #C.cordis:get('subagent'):list().data").await;
+        let rejections_ok: bool = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local cases = {
+                { prompt = "", },
+                { prompt = "   \t\n ", },
+                { prompt = "ok", model = "no-such-provider/no-such-model" },
+                { prompt = "ok", name = "" },
+                { prompt = "ok", name = "   " },
+                { prompt = "ok", name = string.rep("x", 300) },
+            }
+            for i, spec in ipairs(cases) do
+                local ok, err = pcall(svc.start, svc, spec)
+                assert(not ok, "case " .. i .. " unexpectedly succeeded")
+                assert(type(err) == "table" and err.code == "invalid_arguments",
+                    "case " .. i .. " expected invalid_arguments, got: " .. tostring(err))
+            end
+            return true
+            "#,
+        )
+        .await;
+        assert!(rejections_ok);
+        let count_after: usize = eval(&h, "return #C.cordis:get('subagent'):list().data").await;
+        assert_eq!(count_after, count_before, "rejected start calls must not leave child records");
+
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -38,6 +38,53 @@ async fn lua_console_allows_require_in_restricted_sandbox_env() {
     .await
 }
 
+/// Issue #866: `/lua` infinite loops must abort cleanly under bounded execution, cannot be
+/// swallowed by `pcall`, can be interrupted with `Esc`, and leave `/lua` working afterwards.
+#[tokio::test]
+async fn lua_console_bounds_infinite_loops_prevents_pcall_escape_and_cancels_on_esc() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        // 1. Tight infinite loop stops within bounded instruction budget (well under test timeout).
+        t.submit("/lua while true do end").await;
+        t.until_vt("bounded infinite loop aborted", |t| {
+            t.history().contains("instruction limit")
+                || t.history().contains("cancelled")
+                || t.history().contains("time limit")
+        })
+        .await;
+
+        // 2. Wrapping in `pcall` inside `/lua` cannot swallow the bounded-execution cancellation.
+        t.submit("/lua local ok = pcall(function() while true do mare.task.sleep(5) end end); return ok").await;
+        t.until_vt("pcall loop aborted or cancelled", |t| {
+            let h = t.history();
+            !t.vt.busy() && (h.contains("time limit") || h.contains("instruction limit") || h.contains("cancelled"))
+        })
+        .await;
+
+        // 3. Pressing `Esc` cancels a sleeping `/lua` loop immediately, and `/lua` keeps working afterwards.
+        t.submit("/lua mare._esc_loop = true; while mare._esc_loop do mare.task.sleep(20) end").await;
+        expose(&t.vt.host);
+        let loop_deadline = Instant::now() + WAIT;
+        while !eval::<bool>(&t.vt.host, "return mare._esc_loop == true").await {
+            assert!(Instant::now() < loop_deadline, "timed out waiting for /lua sleep loop to start;\n{}", t.screen());
+            t.step().await;
+            // sleep-ok: polling cadence until sleeping /lua loop starts
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("Esc cancelled /lua loop", |t| t.history().contains("cancelled")).await;
+
+        t.submit("/lua 2 + 2").await;
+        t.until_vt("lua console still works after cancellation", |t| {
+            t.history().lines().any(|line| line.trim() == "4")
+        })
+        .await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn the_transcript_overlay_opens_searches_and_closes() {
     local(async {

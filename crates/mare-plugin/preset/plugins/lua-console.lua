@@ -114,6 +114,23 @@ return {
 			end
 			error("module '" .. name .. "' is not available in /lua sandbox", 2)
 		end
+		local active_token = nil
+		local raw_pcall = pcall
+		local raw_xpcall = xpcall
+		local function guarded_pcall(fn, ...)
+			local res = table.pack(raw_pcall(fn, ...))
+			if not res[1] and active_token and active_token:is_cancelled() then
+				error(res[2], 0)
+			end
+			return table.unpack(res, 1, res.n)
+		end
+		local function guarded_xpcall(fn, msgh, ...)
+			local res = table.pack(raw_xpcall(fn, msgh, ...))
+			if not res[1] and active_token and active_token:is_cancelled() then
+				error(res[2], 0)
+			end
+			return table.unpack(res, 1, res.n)
+		end
 		local env = {
 			mare = mare,
 			ui = ui,
@@ -131,7 +148,7 @@ return {
 			next = next,
 			os = safe_stdlib.os,
 			pairs = pairs,
-			pcall = pcall,
+			pcall = guarded_pcall,
 			print = print,
 			rawequal = rawequal,
 			rawlen = rawlen,
@@ -144,7 +161,7 @@ return {
 			tostring = tostring,
 			type = type,
 			utf8 = safe_stdlib.utf8,
-			xpcall = xpcall,
+			xpcall = guarded_xpcall,
 		}
 
 		local function print_lines(prefix, text, hl)
@@ -180,9 +197,25 @@ return {
 				print_lines("  ", tostring(err), "MareError")
 				return
 			end
-			-- The shared Lua VM intentionally does not expose `debug`; pcall retains multiple
-			-- return values and reports errors without requiring that library.
-			local res = table.pack(pcall(f))
+			-- The shared Lua VM intentionally does not expose `debug`; run user code in a
+			-- bounded coroutine so synchronous infinite loops or slow async blocks abort cleanly
+			-- instead of wedging the TUI.
+			local prev_token = active_token
+			local run_token = mare.task.token()
+			active_token = run_token
+			local _guard <close> = setmetatable({}, {
+				__close = function()
+					run_token:cancel()
+					if active_token == run_token then
+						active_token = prev_token
+					end
+				end,
+			})
+			local res = table.pack(raw_pcall(mare.task.run_bounded, f, {
+				max_instructions = 10000000,
+				timeout_ms = 5000,
+				cancel = run_token,
+			}))
 			if not res[1] then
 				print_lines("  ", tostring(res[2]), "MareError")
 				return
@@ -231,6 +264,14 @@ return {
 				end
 			end
 		end
+
+		ctx.ui:handler("interrupt", "lua-console", { order = 15 }, function()
+			if active_token and not active_token:is_cancelled() then
+				active_token:cancel()
+				return true
+			end
+			return false
+		end)
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)
