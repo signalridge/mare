@@ -261,7 +261,7 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 |---|---|---|
 | `parse_error` | `-32700` | Parse error. |
 | `invalid_request` | `-32600` | Invalid request: also a call before `initialize`, a duplicate in-flight id, or a line over the size limit. |
-| `method_not_found` | `-32601` | Unknown method (or a disabled/unregistered service method). |
+| `method_not_found` | `-32601` | Unknown method, a disabled/unregistered service method, or a protocol method not allowed on a peer socket. |
 | `invalid_arguments` | `-32602` | Invalid params. |
 | `internal` | `-32603` | Internal error; the message is bounded and carries no raw error value. |
 | `cancelled` | `-32800` | Cancelled (`$/cancel_request`, owner release, shutdown). |
@@ -270,7 +270,7 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 | `unsupported_version` | `-32000` | Unsupported protocol version. |
 | `request_id_conflict` | `-32000` | A `agent.prompt` `request_id` was reused with different content. |
 | `unsupported` | `-32000` | Unsupported capability or media input; `data.data.capability` names it. |
-| `timed_out`, `disconnected`, `denied` | `-32000` | Service call timeout, callback disconnect, refusal for this connection (such as a known method or subscription not allowed on a peer socket). A remote implementation's error without a structured code is `internal`. |
+| `timed_out`, `disconnected`, `denied` | `-32000` | Service call timeout, callback disconnect, or refusal for this connection (disallowed contract service operations and broader `events.subscribe` filters on a peer socket, or `remote_admin`-required calls on a restricted owner connection). A remote implementation's error without a structured code is `internal`. |
 
 ## Limits
 
@@ -288,7 +288,7 @@ Outbound peer clients are constructed in Lua through `mare.peers` (owned by the 
 An interactive session also listens on `<state>/peers/<pid>.sock`, and `--rpc` or headless runs do too when started with `--peer`. Other programs of the same user can talk to it. The socket speaks a least-privilege subset of this protocol:
 
 - The socket is mode 0600 in a 0700 directory (if the directory is a symlink or owned by another user, the session does not listen). On accept, mare verifies the connecting user id (Linux `SO_PEERCRED`, macOS `getpeereid`) and disconnects other users. On Windows the transport is a named pipe whose DACL admits only the current user's SID and SYSTEM (rejecting remote clients), with a random 128-bit pipe name written to the endpoint file at the socket path and verified by clients before use.
-- A peer may call `initialize`, `peer.info`, `status.get`, `peer.message`, `events.subscribe` (explicitly `status/changed` only), and `shutdown` (which ends only that connection). Known methods not allowed on this connection (and broader `events.subscribe` filters) fail with `-32000` (`data.code = "denied"`); unknown methods fail with `-32601` (`method_not_found`).
+- A peer may call `initialize`, `peer.info`, `status.get`, `peer.message`, `events.subscribe` (explicitly `status/changed` only), and `shutdown` (which ends only that connection). Disallowed protocol methods (such as `services.list`, `options.get`, `options.set`, `state.compare_exchange`, `config.describe`, `events.list`, `ui.attach`) and unknown methods fail with `-32601` (`method_not_found`); disallowed contract service operations (such as `session.list`, `fs.read`, `fs.write`, `subagent.start`) and broader `events.subscribe` filters fail with `-32000` (`data.code = "denied"`).
 - To allow more, list exact method names (such as `"events.subscribe"` for the full event stream) in the `peer` option; wildcards and prefixes are not accepted:
 
 ```lua

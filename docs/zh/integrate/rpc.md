@@ -261,7 +261,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 |---|---|---|
 | `parse_error` | `-32700` | 解析错误。 |
 | `invalid_request` | `-32600` | 无效请求：也包括 `initialize` 之前的调用、重复的进行中 id、超长的行。 |
-| `method_not_found` | `-32601` | 未知方法（或未启用/未注册的服务方法）。 |
+| `method_not_found` | `-32601` | 未知方法、未启用/未注册的服务方法，或对等套接字上不允许的协议方法。 |
 | `invalid_arguments` | `-32602` | 参数无效。 |
 | `internal` | `-32603` | 内部错误；消息有长度上限，不带原始错误值。 |
 | `cancelled` | `-32800` | 已取消（`$/cancel_request`、归属释放、关闭）。 |
@@ -270,7 +270,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `unsupported_version` | `-32000` | 不支持的协议版本。 |
 | `request_id_conflict` | `-32000` | `agent.prompt` 的 `request_id` 被不同内容重复使用。 |
 | `unsupported` | `-32000` | 不支持的能力或媒体输入；`data.data.capability` 说明是哪一项。 |
-| `timed_out`、`disconnected`、`denied` | `-32000` | 服务调用超时、回调断开、对本连接不允许（例如对等套接字上不允许调用的已知方法或事件订阅）。远端实现返回的错误没有结构化码时为 `internal`。 |
+| `timed_out`、`disconnected`、`denied` | `-32000` | 服务调用超时、回调断开，或对本连接拒绝执行（例如对等套接字上不允许的契约服务操作或更宽泛的 `events.subscribe` 过滤条件，以及受限主连接上需要 `remote_admin` 的调用）。远端实现返回的错误没有结构化码时为 `internal`。 |
 
 ## 限制
 
@@ -288,7 +288,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 交互式会话还会监听 `<state>/peers/<pid>.sock`，用 `--peer` 启动的 `--rpc` 或无界面运行也会如此。同一用户的其他程序可以与它通信。该套接字使用本协议的一个最小权限子集：
 
 - 套接字在 0700 目录中，权限为 0600（目录为符号链接或属主非当前用户时不监听）。accept 时 mare 会校验连接进程的用户 id（Linux `SO_PEERCRED`、macOS `getpeereid`）并断开其他用户。在 Windows 上，传输是 DACL 仅允许当前用户 SID 与 SYSTEM（拒绝远程客户端）的命名管道，随机 128 位管道名写入套接字路径处的端点文件并由客户端校验。
-- 对等方可以调用 `initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（仅限显式指定 `status/changed`）和 `shutdown`（只结束该连接）。本连接不允许的已知方法（以及更宽泛的 `events.subscribe` 过滤条件）以 `-32000`（`data.code = "denied"`）失败；未知方法以 `-32601`（`method_not_found`）失败。
+- 对等方可以调用 `initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（仅限显式指定 `status/changed`）和 `shutdown`（只结束该连接）。不允许的协议方法（如 `services.list`、`options.get`、`options.set`、`state.compare_exchange`、`config.describe`、`events.list`、`ui.attach`）与未知方法以 `-32601`（`method_not_found`）失败；不允许的契约服务操作（如 `session.list`、`fs.read`、`fs.write`、`subagent.start`）与更宽泛的 `events.subscribe` 过滤条件以 `-32000`（`data.code = "denied"`）失败。
 - 要允许更多，在 `peer` 选项中列出精确方法名称（例如用 `"events.subscribe"` 开放完整事件流）；不接受通配符或前缀：
 
 ```lua

@@ -261,7 +261,7 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 |---|---|---|
 | `parse_error` | `-32700` | パースエラー。 |
 | `invalid_request` | `-32600` | 不正なリクエスト。`initialize` 前の呼び出し、実行中 id の重複、サイズ上限を超える行も含みます。 |
-| `method_not_found` | `-32601` | 不明なメソッド（または無効・未登録のサービスメソッド）。 |
+| `method_not_found` | `-32601` | 不明なメソッド、無効・未登録のサービスメソッド、またはピアソケットで許可されていないプロトコルメソッド。 |
 | `invalid_arguments` | `-32602` | 不正なパラメーター。 |
 | `internal` | `-32603` | 内部エラー。メッセージには上限があり、元のエラー値は含みません。 |
 | `cancelled` | `-32800` | 取消 (`$/cancel_request`、所有者の解放、終了)。 |
@@ -270,7 +270,7 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 | `unsupported_version` | `-32000` | 非対応のプロトコルバージョン。 |
 | `request_id_conflict` | `-32000` | `agent.prompt` の `request_id` が異なる内容で再利用された。 |
 | `unsupported` | `-32000` | 非対応の機能またはメディア入力。`data.data.capability` が対象を示します。 |
-| `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、この接続には許可されない（ピアソケットで許可されていない既知メソッドやイベント購読など）。構造化コードのないリモート実装のエラーは `internal` です。 |
+| `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、またはこの接続での拒否（ピアソケットで許可されていないコントラクトサービス操作やより広い `events.subscribe` フィルタ、制限付きオーナー接続での `remote_admin` 必須呼び出しなど）。構造化コードのないリモート実装のエラーは `internal` です。 |
 
 ## 制限
 
@@ -288,7 +288,7 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 対話型セッションは `<state>/peers/<pid>.sock` でもリッスンします。`--rpc` またはヘッドレスの実行も、`--peer` を付けて起動するとリッスンします。同じユーザーの他のプログラムが、これを通じて通信できます。ソケットは、このプロトコルの最小権限のサブセットを扱います。
 
 - ソケットは、モード 0700 のディレクトリ内のモード 0600 のファイルです（ディレクトリがシンボリックリンクまたは他ユーザー所有の場合はリッスンしません）。接続時に mare は相手のユーザー ID を検証し（Linux `SO_PEERCRED`、macOS `getpeereid`）、別ユーザーを切断します。Windows では DACL が現在ユーザーの SID と SYSTEM のみを許可する（リモートクライアント拒否）名前付きパイプを使い、ランダムな 128 ビット名をソケットパスのエンドポイントファイルに書いてクライアント側で検証します。
-- ピアが呼び出せるのは、`initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（`status/changed` 明示指定のみ）、`shutdown` (その接続だけを終了) です。この接続で許可されていない既知メソッド（およびより広い `events.subscribe` フィルタ）は `-32000`（`data.code = "denied"`）で失敗し、未知メソッドは `-32601`（`method_not_found`）で失敗します。
+- ピアが呼び出せるのは、`initialize`、`peer.info`、`status.get`、`peer.message`、`events.subscribe`（`status/changed` 明示指定のみ）、`shutdown` (その接続だけを終了) です。許可されていないプロトコルメソッド（`services.list`、`options.get`、`options.set`、`state.compare_exchange`、`config.describe`、`events.list`、`ui.attach` など）や未知メソッドは `-32601`（`method_not_found`）で失敗し、許可されていないコントラクトサービス操作（`session.list`、`fs.read`、`fs.write`、`subagent.start` など）やより広い `events.subscribe` フィルタは `-32000`（`data.code = "denied"`）で失敗します。
 - 許可を広げるには、`peer` オプションに正確なメソッド名（イベントストリーム全体なら `"events.subscribe"`）を列挙します。ワイルドカードやプレフィックス指定は受け付けません。
 
 ```lua

@@ -1,6 +1,6 @@
 # ローカル WebSocket / HTTP リスナー
 
-mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.2 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。`mare` バイナリ自体はフロントエンドアプリを内蔵していませんが、`--web` または `--web-listen` を起動した際に `/` や `/ui` をマウントする Web UI プラグインが見つからない場合、`--no-web-ui`、`webserver.auto_install = false`、または（未クローン時の）`MARE_OFFLINE=1` が指定されていなければ自動的に `signalridge/mare-web` (`webserver.ui_package`) をインストールします。Web UI プラグインがマウントされていない場合、`/` は組み込みの `/ui/` リカバリーページへリダイレクトします。
+mare には認証付きのホスト HTTP/WebSocket リスナー (`--web` / `webserver`) が組み込まれており、WebSocket 越しの mare RPC プロトコル 3.2 (JSON-RPC 2.0 エンベロープ)、プラグインの HTTP ルート、宣言的な静的アセット (`web = { dir }`) を公開できます。`mare` バイナリ自体はフロントエンドアプリを内蔵していませんが、`--web` または `--web-listen` を起動した際に `/` や `/ui` をマウントする Web UI プラグインが見つからない場合、`--no-web-ui`、`webserver.auto_install = false`、または（未クローン時の）`MARE_OFFLINE=1` が指定されていなければ自動的に `signalridge/mare-web` (`webserver.ui_package`) をインストールします。`/` にも `/ui` にも Web UI プラグインがマウントされていない場合、`/`、`/ui`、`/ui/` への `GET`/`HEAD` は組み込みのリカバリーページを直接 `200 OK` で返します（`/` が `/ui/` へ `303 See Other` リダイレクトするのは、プラグインが `/` をマウントせずに `/ui` をマウントしている場合のみです）。
 
 ## リスナーの起動
 
@@ -45,7 +45,7 @@ mare web url
 | `/rpc`, `/` (WebSocket upgrade) | 必要 | JSON-RPC 2.0 エンベロープによる双方向 mare RPC プロトコル 3.2 ストリーム (1 テキストフレーム 1 JSON オブジェクト、メッセージ上限 `64 MiB`、バイナリフレームは `1003` で切断)。接続終了や切断時は待機中のコールバックをキャンセルし、その接続が所有する購読と登録を解放する |
 | プラグインルート (`webserver.register_route`) | 必要 | Lua プラグインまたは RPC から登録された動的 HTTP ハンドラー (`GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`ANY`、上限 256 件、既定のリクエストボディ上限 `16 MiB`) |
 | 静的アセット (`web = { dir }`) | 必要 | プラグイン定義または `webserver.register_assets` でマウントされた静的ファイル (上限 64 マウント、1 ファイル最大 `32 MiB`) |
-| `/ui/` リカバリーページ | 必要 | `/` や `/ui/` に Web UI プラグインがマウントされていない場合に提供されるセットアップ案内ページ (`/` は `/ui/` へリダイレクト) |
+| `/`, `/ui`, `/ui/` リカバリーページ | 必要 | `/` や `/ui` に Web UI プラグインがマウントされていない場合に直接 (`200 OK` で) 提供されるセットアップ案内ページ (プラグインが `/` なしで `/ui` をマウントしている場合、`/` は `/ui/` へ `303` リダイレクト) |
 
 プラグインルートで `/readyz`、`/healthz`、`/rpc` を上書きすることはできません。画像リソースおよびプロンプト添付画像は 1 枚あたり最大 `8 MiB` (画像キャッシュ上限 `32 MiB`) です。
 

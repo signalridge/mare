@@ -1,6 +1,6 @@
 # Local WebSocket and HTTP listener
 
-mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.2 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). The `mare` binary does not embed a frontend app itself; instead, when you launch `--web` or `--web-listen` and no web UI plugin mounting `/` or `/ui` is already configured or installed, mare automatically installs `signalridge/mare-web` (`webserver.ui_package`) unless you pass `--no-web-ui`, set `webserver.auto_install = false`, or set `MARE_OFFLINE=1` (when not already cloned). When no web UI plugin is mounted, `/` redirects to a built-in `/ui/` recovery page with setup instructions.
+mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.2 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). The `mare` binary does not embed a frontend app itself; instead, when you launch `--web` or `--web-listen` and no web UI plugin mounting `/` or `/ui` is already configured or installed, mare automatically installs `signalridge/mare-web` (`webserver.ui_package`) unless you pass `--no-web-ui`, set `webserver.auto_install = false`, or set `MARE_OFFLINE=1` (when not already cloned). When no web UI plugin is mounted at `/` or `/ui`, `GET`/`HEAD` on `/`, `/ui`, and `/ui/` serve a built-in recovery page directly with `200 OK` (`/` only returns `303 See Other` to `/ui/` when a web UI plugin mounts `/ui` without mounting `/`).
 
 ## Starting the listener
 
@@ -45,7 +45,7 @@ Opening that `?token=...` URL in a browser exchanges it for a session cookie and
 | `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.2 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`, max `64 MiB` message size; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
 | Plugin routes (`webserver.register_route`) | Yes | Dynamic HTTP handlers registered by Lua plugins or RPC (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `ANY`; max 256 routes, `16 MiB` default max request body) |
 | Static assets (`web = { dir }`) | Yes | Static files mounted by plugins or `webserver.register_assets` (max 64 mounts, `32 MiB` max per file) |
-| `/ui/` recovery page | Yes | Built-in setup/recovery page served when no web UI plugin mounts `/` or `/ui/` (`/` redirects to `/ui/`) |
+| `/`, `/ui`, `/ui/` recovery page | Yes | Built-in setup/recovery page served directly (`200 OK`) when no web UI plugin mounts `/` or `/ui` (when a plugin mounts `/ui` without `/`, `/` redirects with `303` to `/ui/`) |
 
 Plugin routes cannot override `/readyz`, `/healthz`, or `/rpc`. Image resources and prompt image attachments are capped at `8 MiB` per image (`32 MiB` image cache).
 
