@@ -1553,16 +1553,28 @@ async fn append_compaction_rejects_invalid_args_without_poisoning_session() {
             local ok3, r3, e3 = pcall(function() return S:append_compaction("valid summary", "not-a-msg", 10) end)
             local ok4, r4, e4 = pcall(function() return S:append_compaction("valid summary", nil, -5) end)
             local ok5, r5, e5 = pcall(function() return S:append_compaction("valid summary", nil, 10, nil, "bad-extra") end)
+            local ok6, r6, e6 = pcall(function() return S:append_compaction("valid summary", nil, 12.5) end)
+            local ok7, r7, e7 = pcall(function() return S:append_compaction("valid summary", nil, 10, nil, { tokens_after = "10" }) end)
+            local ok8, r8, e8 = pcall(function() return S:append_compaction("valid summary", nil, 10, nil, { tokens_after = 3.5 }) end)
+            local ok9, r9, e9 = pcall(function() return S:append_compaction("valid summary", nil, 10, nil, { tokens_after = -1 }) end)
             local leaf_before = S:leaf()
             local rec_ok, rec_res = pcall(function() return S:add_record("probe/after", { ok = true }, { sync = true }) end)
+            local good_ok, good_res, good_err = pcall(function()
+                return S:append_compaction("valid summary", nil, 10, nil, { tokens_after = 4, method = "local" })
+            end)
             return mare.json.encode({
                 bad1 = ok1 and r1 == nil and type(e1) == "string",
                 bad2 = ok2 and r2 == nil and type(e2) == "string",
                 bad3 = ok3 and r3 == nil and type(e3) == "string",
                 bad4 = ok4 and r4 == nil and type(e4) == "string",
                 bad5 = ok5 and r5 == nil and type(e5) == "string",
+                bad6 = ok6 and r6 == nil and type(e6) == "string",
+                bad7 = ok7 and r7 == nil and type(e7) == "string",
+                bad8 = ok8 and r8 == nil and type(e8) == "string",
+                bad9 = ok9 and r9 == nil and type(e9) == "string",
                 leaf_nil = leaf_before == nil,
                 rec_ok = rec_ok and rec_res ~= nil and rec_res ~= false,
+                good_ok = good_ok and type(good_res) == "table" and good_err == nil,
                 no_poison = mare.task.session_error() == nil,
             })
             "#,
@@ -1575,8 +1587,13 @@ async fn append_compaction_rejects_invalid_args_without_poisoning_session() {
         assert_eq!(res["bad3"], true, "{res}");
         assert_eq!(res["bad4"], true, "{res}");
         assert_eq!(res["bad5"], true, "{res}");
+        assert_eq!(res["bad6"], true, "{res}");
+        assert_eq!(res["bad7"], true, "{res}");
+        assert_eq!(res["bad8"], true, "{res}");
+        assert_eq!(res["bad9"], true, "{res}");
         assert_eq!(res["leaf_nil"], true, "{res}");
         assert_eq!(res["rec_ok"], true, "{res}");
+        assert_eq!(res["good_ok"], true, "{res}");
         assert_eq!(res["no_poison"], true, "{res}");
 
         let prompt_res = h.prompt("turn after rejected compaction", json!({})).await.unwrap();
