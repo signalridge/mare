@@ -178,7 +178,8 @@ pub fn env_warnings() -> Vec<String> {
     if let Ok(v) = std::env::var("MARE_LOG")
         && let Err(e) = validate_mare_log(&v)
     {
-        warnings.push(mare_shared::redact::redact_str(&format!("MARE_LOG: {e} (using info)")));
+        let fallback = if tracing_subscriber::EnvFilter::try_new(v.trim()).is_err() { " (using info)" } else { "" };
+        warnings.push(mare_shared::redact::redact_str(&format!("MARE_LOG: {e}{fallback}")));
     }
 
     warnings
@@ -428,5 +429,19 @@ mod tests {
         for var in ["MARE_COLOR", "MARE_WIDTH_METHOD", "MARE_OFFLINE", "MARE_SANDBOX_BACKEND", "MARE_LOG"] {
             assert!(!clean.iter().any(|w| w.contains(var)), "unexpected warning for valid {var}: {clean:?}");
         }
+
+        // Bare EnvFilter target still logs at that target rather than falling back to `info`;
+        // only true EnvFilter syntax errors report `(using info)`.
+        unsafe {
+            std::env::set_var("MARE_LOG", "tokio");
+        }
+        let bare = env_warnings();
+        assert!(bare.iter().any(|w| w.contains("MARE_LOG") && !w.contains("(using info)")), "{bare:?}");
+
+        unsafe {
+            std::env::set_var("MARE_LOG", "mare_host[invalid");
+        }
+        let syn_err = env_warnings();
+        assert!(syn_err.iter().any(|w| w.contains("MARE_LOG") && w.contains("(using info)")), "{syn_err:?}");
     }
 }
