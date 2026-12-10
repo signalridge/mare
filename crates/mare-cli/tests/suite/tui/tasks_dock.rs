@@ -1762,3 +1762,80 @@ async fn dock_summary_hint_safe_cancel_default_and_cancelled_workflow_grouping()
     })
     .await;
 }
+
+/// Issue #852: idle `/reload` must preserve running subagent dock timer (`started_at_ms`) and
+/// accumulated metrics (`tool_count`, `tokens`, `last_action`) instead of resetting them on session replay.
+#[tokio::test]
+async fn idle_reload_preserves_running_subagent_dock_timer_and_metrics() {
+    local(async {
+        let mut t = Term::with_all_builtins(json!([]), json!({}), json!({}), 100, 24, |_| {}).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+        expose(&t.vt.host);
+
+        let (sid, started_ms, tc0, tok0, act0): (String, i64, i64, i64, String) = eval(
+            &t.vt.host,
+            r#"
+            local bus = C.cordis:get("bus")
+            local ts = C.cordis:get("tasks")
+            local sa = C.cordis:get("subagent")
+            local started = sa:start({
+                prompt = "slow reload worker",
+                name = "reload-worker",
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"slow","delay_ms":60000}]' } } },
+            })
+            local sid = started.subagent_id
+            for _ = 1, 50 do
+                local ok = pcall(ts.get, ts, "subagent:" .. sid)
+                if ok then break end
+                mare.task.sleep(10)
+            end
+            bus:emit("subagent/progress", {
+                subagent_id = sid,
+                progress = {
+                    tool_count = 4,
+                    tokens = 1234,
+                    last_action = "read notes.md",
+                },
+            })
+            local item = ts:get("subagent:" .. sid)
+            return sid, item.started_at_ms, item.tool_count, item.tokens, item.last_action
+            "#,
+        )
+        .await;
+        assert_eq!(tc0, 4);
+        assert_eq!(tok0, 1234);
+        assert_eq!(act0, "read notes.md");
+
+        t.until("dock shows running worker metrics before reload", |s| {
+            s.contains("reload-worker") && s.contains("4 tools")
+        })
+        .await;
+
+        let after: (i64, i64, i64, String) = eval(
+            &t.vt.host,
+            &format!(
+                r#"
+                local sid = {sid:?}
+                mare.task.sleep(25)
+                assert(mare.reload())
+                local ts = C.cordis:get("tasks")
+                local item = ts:get("subagent:" .. sid)
+                assert(item ~= nil, "running subagent vanished from tasks store after reload")
+                return item.started_at_ms or -1, item.tool_count or -1, item.tokens or -1, tostring(item.last_action)
+                "#
+            ),
+        )
+        .await;
+        assert_eq!(after.0, started_ms, "started_at_ms must not reset across reload");
+        assert_eq!(after.1, 4, "tool_count must survive reload");
+        assert_eq!(after.2, 1234, "tokens must survive reload");
+        assert_eq!(after.3, "read notes.md", "last_action must survive reload");
+        t.until("dock still renders preserved metrics after reload", |s| {
+            s.contains("reload-worker") && s.contains("4 tools")
+        })
+        .await;
+        exec(&t.vt.host, &format!("pcall(mare.subagent.cancel, {sid:?})")).await;
+    })
+    .await;
+}

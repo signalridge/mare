@@ -2610,7 +2610,7 @@ fn issue446_empty_session_btw_and_compact_side_pty() {
     p.wait_screen("side view closed after /btw", |s| !s.contains("SIDE · Esc"));
 
     // 2. Two main turns + `/compact`, then `/side` renders its answer once.
-    p.prompt_screen("first long turn", "first main reply", |s| s.contains("work work work") && s.contains("1k/100k"));
+    p.prompt_screen("first long turn", "first main reply", |s| s.contains("work work work") && s.contains("5k/100k"));
     p.wait_screen("first turn settled", |s| s.contains("Ask mare anything"));
     p.prompt_screen(&long_u2, "second main reply", |s| s.contains("MAIN_TWO_PTY_446"));
     p.wait_screen("second turn settled", |s| s.contains("MAIN_TWO_PTY_446") && s.contains("Ask mare anything"));

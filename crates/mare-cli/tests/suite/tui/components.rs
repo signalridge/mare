@@ -2446,3 +2446,89 @@ async fn failed_explore_group_headers_render_cleanly_live_and_replayed() {
     })
     .await
 }
+
+/// Issue #819 / #852: `/reload` must also refuse cleanly while a turn is paused inside an active
+/// tool call (no model request in flight) without aborting the running tool.
+#[tokio::test]
+async fn reload_during_active_tool_turn_refuses_cleanly_without_aborting_tool() {
+    local(async {
+        let script = json!([
+            { "tool_calls": [{ "name": "slow_hold", "arguments": {} }] },
+            { "text": "tool-turn-finished" }
+        ]);
+        let mut t = Term::new(script, 100, 30).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            local rel_tx, rel_rx = mare.task.channel()
+            mare._tool_release = rel_tx
+            mare._tool_started = false
+            mare._tool_done = false
+            local tools = C.cordis:get("tools")
+            tools:register("slow_hold", {
+                description = "Hold until released",
+                parameters = { type = "object", properties = {} },
+                execute = function()
+                    mare._tool_started = true
+                    rel_rx:recv()
+                    mare._tool_done = true
+                    return { content = "held-ok" }
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        t.submit("run tool").await;
+        let deadline = Instant::now() + WAIT;
+        while !eval::<bool>(&t.vt.host, "return mare._tool_started == true").await {
+            assert!(Instant::now() < deadline, "timed out waiting for slow_hold tool;\n{}", t.screen());
+            t.step().await;
+            // sleep-ok: polling cadence until tool coroutine blocks on channel
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let toast_text = |s: &str| {
+            s.lines()
+                .filter_map(|line| {
+                    let (_, rest) = line.split_once('│')?;
+                    let (inner, _) = rest.rsplit_once('│')?;
+                    Some(inner.trim())
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for (cmd, expected) in [
+            ("/reload", "/reload isn't available while a turn is running (Esc stops it)"),
+            ("/reload config", "/reload config isn't available while a turn is running (Esc stops it)"),
+            ("/reload agent", "/reload agent isn't available while a turn is running (Esc stops it)"),
+        ] {
+            t.vt.dismiss_notices();
+            t.submit(cmd).await;
+            t.until("reload busy notice during tool turn", |s| {
+                toast_text(s).contains(expected) || toast_text(s).contains("Reload failed")
+            })
+            .await;
+            let screen = t.screen();
+            assert!(!screen.contains("stack traceback"), "{cmd} leaked traceback:\n{screen}");
+            assert!(toast_text(&screen).contains(expected), "{cmd} expected `{expected}` in notice:\n{screen}");
+        }
+
+        assert!(
+            !eval::<bool>(&t.vt.host, "return mare._tool_done == true").await,
+            "tool must still be awaiting release after refused /reload"
+        );
+        exec(&t.vt.host, "mare._tool_release:send(true)").await;
+        t.idle().await;
+        t.until_vt("tool turn completed", |t| t.history().contains("tool-turn-finished")).await;
+        assert!(eval::<bool>(&t.vt.host, "return mare._tool_done == true").await);
+    })
+    .await
+}

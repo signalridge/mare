@@ -3376,3 +3376,62 @@ async fn statusline_drops_left_non_keep_segments_whole_without_midword_truncatio
     })
     .await
 }
+
+/// Issue #852: reloading plugins on an idle persisted session with a read-only mode and non-zero
+/// context usage must not emit transient statusline frames flashing `FULL`, `ephemeral`, or `0/100k`.
+#[tokio::test]
+async fn idle_reload_does_not_flicker_full_ephemeral_or_zero_context_on_statusline() {
+    local(async {
+        let mut t = Term::with(
+            json!([{ "text": "seeded context answer for statusline reload continuity" }]),
+            json!({}),
+            120,
+            24,
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.submit("seed turn").await;
+        t.idle().await;
+        t.until("statusline shows READ and non-zero context", |s| s.contains("READ") && !s.contains("0/100k")).await;
+
+        expose(&t.vt.host);
+        let frames: Vec<String> = eval(
+            &t.vt.host,
+            r#"
+            local recorded = mare.json.array()
+            local orig_status = mare.ui.status
+            mare.ui.status = function(id, spec)
+                if (id == "left" or id == "right") and type(spec) == "table" and type(spec.render) == "function" then
+                    local orig_render = spec.render
+                    spec.render = function(...)
+                        local out = orig_render(...)
+                        if out ~= nil then
+                            local text = mare.text.to_plain and mare.text.to_plain(out) or tostring(out)
+                            recorded[#recorded + 1] = id .. ":" .. text
+                        end
+                        return out
+                    end
+                end
+                return orig_status(id, spec)
+            end
+            assert(mare.reload())
+            mare.ui.status = orig_status
+            return recorded
+            "#,
+        )
+        .await;
+        assert!(!frames.is_empty(), "expected statusline renders during reload");
+        for f in &frames {
+            assert!(!f.contains("FULL"), "transient FULL leaked in statusline frame during reload: {f:?}\n{frames:?}");
+            assert!(
+                !f.contains("ephemeral"),
+                "transient ephemeral leaked in statusline frame during reload: {f:?}\n{frames:?}"
+            );
+            assert!(
+                !f.contains("0/100k"),
+                "transient 0/100k leaked in statusline frame during reload: {f:?}\n{frames:?}"
+            );
+        }
+    })
+    .await
+}

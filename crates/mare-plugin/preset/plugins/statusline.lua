@@ -22,7 +22,7 @@ return {
 	-- in the minimal plugin set
 	tags = { "minimal" },
 	-- `task` gives ctx:spawn
-	inject = { "ui", "llm", "task" },
+	inject = { "ui", "llm", "task", "kernel" },
 	config_schema = {
 		command = {
 			type = { "string", "table" },
@@ -83,16 +83,34 @@ return {
 			return not hidden[n]
 		end
 
+		local CARRY_KEY = "statusline.carry"
+		local kernel = ctx.kernel
+		local function reload_generation()
+			return kernel and kernel.reload_generation and kernel:reload_generation() or 0
+		end
+		local carried = type(mare.g) == "table" and mare.g[CARRY_KEY] or nil
+		if type(mare.g) == "table" then
+			mare.g[CARRY_KEY] = nil
+		end
+		if type(carried) ~= "table" or carried.generation ~= reload_generation() then
+			carried = nil
+		end
+		local default_ephemeral = (mare.args and mare.args.no_session) and true or false
+		local ephemeral = default_ephemeral
+		if carried and carried.ephemeral ~= nil then
+			ephemeral = carried.ephemeral == true
+		end
 		local ok_br, initial_branch = pcall(mare.fs.git_branch)
 		local S = {
 			shown = shown,
 			-- permissions and session are optional: their state is read when each comes up
 			-- (ctx:inject below), since on the cordis tree they may start after this plugin
-			mode = "full-access",
-			partial = false,
+			mode = carried and carried.mode or "full-access",
+			partial = carried and carried.partial == true or false,
 			workflow = false,
-			ephemeral = true,
-			readonly_view = false,
+			ephemeral = ephemeral,
+			readonly_view = carried and carried.readonly_view == true or false,
+			carried = carried,
 			jobs_running = {},
 			limits_by_provider = {},
 			branch = ok_br and initial_branch or nil,
@@ -101,6 +119,23 @@ return {
 			pr_branch = nil,
 			external_text = nil,
 		}
+		if ctx.effect then
+			ctx:effect(function()
+				return function()
+					if type(mare.g) == "table" then
+						mare.g[CARRY_KEY] = {
+							generation = reload_generation(),
+							mode = S.mode,
+							partial = S.partial,
+							ephemeral = S.ephemeral,
+							readonly_view = S.readonly_view,
+							context_used = S.last_context_used,
+							context_estimated = S.last_context_estimated,
+						}
+					end
+				end
+			end, "statusline carry")
+		end
 		S.external_width = function()
 			return S.external_text and S.external_text ~= "" and (mare.text.width(S.external_text) + 3) or 0
 		end
@@ -217,6 +252,9 @@ return {
 		ctx:on("ui/keymap-changed", clear_label_cache)
 
 		ctx:on("session/changed", function()
+			if S.carried then
+				S.carried.context_used = nil
+			end
 			local session_service = ctx:get("session")
 			local info = session_service and session_service:info() or {}
 			S.readonly_view = info.readonly == true
@@ -233,6 +271,7 @@ return {
 			run_external()
 		end
 		ctx:on("reload/completed", function()
+			S.carried = nil
 			clear_label_cache()
 			redraw_both()
 			if mare.ui.connected() then
@@ -319,6 +358,9 @@ return {
 			run_external()
 		end)
 		ctx:on("usage/changed", function()
+			if S.carried then
+				S.carried.context_used = nil
+			end
 			redraw_both()
 			run_external()
 		end)
@@ -444,7 +486,25 @@ return {
 						cwd_width = cfg.cwd_width,
 						gauge_width = cfg.gauge_width,
 						mode = function()
-							return ctx:get("permissions") and S.mode or "full-access", S.partial
+							if ctx:get("permissions") then
+								return S.mode, S.partial
+							end
+							if S.carried and S.carried.mode then
+								return S.carried.mode, S.carried.partial
+							end
+							return "full-access", S.partial
+						end,
+						context_usage = function(usage_service)
+							local used, estimated, compact_service =
+								require("mare_lib").context_display_usage(ctx, usage_service)
+							if used == 0 and S.carried and S.carried.context_used and S.carried.context_used > 0 then
+								return S.carried.context_used, S.carried.context_estimated == true, compact_service
+							end
+							if used > 0 then
+								S.last_context_used = used
+								S.last_context_estimated = estimated
+							end
+							return used, estimated, compact_service
 						end,
 						ephemeral = function()
 							return S.ephemeral

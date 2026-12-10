@@ -25,6 +25,55 @@ return function(ctx, svc)
 	end
 	refresh_session_identity()
 
+	local function is_terminal(status)
+		return status == "completed" or status == "failed" or status == "cancelled" or status == "interrupted"
+	end
+
+	local TASKS_CARRY = "tasks.carry"
+	local kernel = ctx.kernel
+	local function reload_generation()
+		return kernel and kernel.reload_generation and kernel:reload_generation() or 0
+	end
+	local carried = type(mare.g) == "table" and mare.g[TASKS_CARRY] or nil
+	if type(mare.g) == "table" then
+		mare.g[TASKS_CARRY] = nil
+	end
+	if type(carried) ~= "table" or carried.generation ~= reload_generation() then
+		carried = nil
+	end
+	if ctx.effect then
+		ctx:effect(function()
+			return function()
+				local snap = {}
+				local any = false
+				for _, id in ipairs(order) do
+					local t = tasks_by_id[id]
+					if t and not is_terminal(t.status) and type(t.subagent_id) == "string" and t.subagent_id ~= "" then
+						snap[t.subagent_id] = {
+							started_at_ms = t.started_at_ms,
+							tool_count = t.tool_count,
+							tokens = t.tokens,
+							last_action = t.last_action,
+							type = t.type,
+							label = t.label,
+							description = t.description,
+							run_id = t.run_id,
+							seq = t.seq,
+						}
+						any = true
+					end
+				end
+				if any and type(mare.g) == "table" then
+					mare.g[TASKS_CARRY] = {
+						generation = reload_generation(),
+						session_id = cur_sid,
+						tasks = snap,
+					}
+				end
+			end
+		end, "tasks carry")
+	end
+
 	local function trim_non_empty(v)
 		if type(v) ~= "string" then
 			return nil
@@ -35,10 +84,6 @@ return function(ctx, svc)
 
 	local function now_ms()
 		return mare.task.now()
-	end
-
-	local function is_terminal(status)
-		return status == "completed" or status == "failed" or status == "cancelled" or status == "interrupted"
 	end
 
 	local function belongs(ev)
@@ -290,8 +335,23 @@ return function(ctx, svc)
 		end
 	end
 
-	ctx:on("session/new", reset_session)
-	ctx:on("session/loaded", reset_session)
+	local hydrate_running_subagents
+	ctx:on("session/new", function()
+		carried = nil
+		reset_session()
+	end)
+	ctx:on("session/loaded", function()
+		local prev_sid = cur_sid
+		reset_session()
+		if carried and (cur_sid == carried.session_id or prev_sid == carried.session_id) then
+			hydrate_running_subagents()
+		else
+			carried = nil
+		end
+	end)
+	ctx:on("reload/completed", function()
+		carried = nil
+	end)
 	ctx:on("session/started", function(data, ev)
 		local prev_sid, prev_ep = cur_sid, cur_epoch
 		local sid = type(data) == "table" and data.session_id or nil
@@ -372,29 +432,35 @@ return function(ctx, svc)
 			end
 			return t
 		end
-		local run_id = trim_non_empty(ev.run_id)
+		local carried_entry = carried and type(carried.tasks) == "table" and carried.tasks[sid] or nil
+		local started_at = (carried_entry and tonumber(carried_entry.started_at_ms))
+			or tonumber(ev.started_at_ms)
+			or now_ms()
+		local run_id = trim_non_empty(ev.run_id) or (carried_entry and carried_entry.run_id)
 		local parent_id = workflow_parent_by_run(run_id)
 		local id = "subagent:" .. sid
 		local label = trim_non_empty(ev.label)
 			or trim_non_empty(ev.name)
 			or trim_non_empty(ev.task)
 			or trim_non_empty(ev.agent_id)
+			or (carried_entry and carried_entry.label)
 			or sid
 		local t = {
 			id = id,
 			parent_id = parent_id,
 			kind = "subagent",
-			type = trim_non_empty(ev.type),
+			type = trim_non_empty(ev.type) or (carried_entry and carried_entry.type),
 			label = label,
-			description = trim_non_empty(ev.task),
+			description = trim_non_empty(ev.task) or (carried_entry and carried_entry.description),
 			status = "running",
 			run_id = run_id,
-			seq = ev.seq,
+			seq = ev.seq or (carried_entry and carried_entry.seq),
 			subagent_id = sid,
 			session_id = sid,
-			started_at_ms = tonumber(ev.started_at_ms) or now_ms(),
-			tool_count = 0,
-			tokens = 0,
+			started_at_ms = started_at,
+			tool_count = carried_entry and tonumber(carried_entry.tool_count) or 0,
+			tokens = carried_entry and tonumber(carried_entry.tokens) or 0,
+			last_action = carried_entry and carried_entry.last_action or nil,
 			waiting = false,
 			_auto = true,
 		}
@@ -416,7 +482,10 @@ return function(ctx, svc)
 	end
 
 	-- Hydrate any live running subagents that started before `tasks` was enabled/reloaded.
-	if mare.subagent and mare.subagent.list then
+	hydrate_running_subagents = function()
+		if not (mare.subagent and mare.subagent.list) then
+			return
+		end
 		local ok_list, running = pcall(mare.subagent.list)
 		if ok_list and type(running) == "table" then
 			for _, info in ipairs(running) do
@@ -428,6 +497,7 @@ return function(ctx, svc)
 			end
 		end
 	end
+	hydrate_running_subagents()
 
 	ctx:on("subagent/started", function(ev)
 		upsert_running_subagent(ev, true)

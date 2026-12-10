@@ -38,6 +38,64 @@ async fn lua_console_allows_require_in_restricted_sandbox_env() {
     .await
 }
 
+/// Issue #866: `/lua` supports `coroutine`, interrupts async sleeps cleanly on `Esc`, aborts
+/// infinite loops (including inside `pcall` and child coroutines) via the VM's native watchdog,
+/// and leaves `/lua` responsive afterwards.
+#[tokio::test]
+async fn lua_console_cancels_async_on_esc_aborts_loops_via_watchdog_and_keeps_coroutine() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({ "watchdog_ms": 200 }), 100, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+
+        // 1. Standard coroutine stdlib remains usable in `/lua`.
+        t.submit("/lua local co = coroutine.create(function() return 7 end); return coroutine.resume(co)").await;
+        t.until_vt("coroutine result printed", |t| t.history().contains("true, 7")).await;
+
+        // 2. Pressing `Esc` cancels a long async `/lua` sleep immediately via interrupt handler.
+        t.submit("/lua mare._sleep_started = true; mare.task.sleep(60000); mare._sleep_done = true").await;
+        expose(&t.vt.host);
+        let loop_deadline = Instant::now() + WAIT;
+        while !eval::<bool>(&t.vt.host, "return mare._sleep_started == true").await {
+            assert!(Instant::now() < loop_deadline, "timed out waiting for /lua sleep to start;\n{}", t.screen());
+            t.step().await;
+            // sleep-ok: polling cadence until sleeping /lua task starts
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("Esc cancelled /lua sleep", |t| {
+            let h = t.history();
+            h.contains("cancel") || h.contains("abort")
+        })
+        .await;
+        assert!(!eval::<bool>(&t.vt.host, "return mare._sleep_done == true").await);
+
+        // 3. Native watchdog aborts infinite synchronous loops (directly, under `pcall`, and in
+        // a child `coroutine.create`) without custom per-command instruction caps.
+        for (idx, expr) in [
+            "/lua while true do end",
+            "/lua local ok = pcall(function() while true do end end); return ok",
+            "/lua local co = coroutine.create(function() while true do end end); return coroutine.resume(co)",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.submit(expr).await;
+            t.until_vt("watchdog aborted runaway /lua loop", |t| t.history().matches("watchdog:").count() > idx).await;
+        }
+        assert_eq!(
+            t.history().matches("watchdog:").count(),
+            3,
+            "all three runaway loop forms must trip the native watchdog:\n{}",
+            t.history()
+        );
+
+        // 4. `/lua` stays responsive after watchdog aborts and Esc cancellations.
+        t.submit("/lua 2 + 2").await;
+        t.until_vt("lua console still works afterwards", |t| t.history().lines().any(|line| line.trim() == "4")).await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn the_transcript_overlay_opens_searches_and_closes() {
     local(async {

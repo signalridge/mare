@@ -1036,12 +1036,17 @@ fn stabilize_subagent_snap(snap: String) -> String {
                 let num_start = start + "(id: agent-".len();
                 s.replace_range(num_start..start + end, "<id>");
             }
-            if s.contains("Waiting for approval · ")
-                && let Some(pos) = s.rfind(" · ")
-                && s[pos + " · ".len()..].ends_with('s')
-                && s[pos + " · ".len()..s.len() - 1].chars().all(|c| c.is_ascii_digit())
-            {
-                s.replace_range(pos + " · ".len()..s.len(), "Ns");
+            if let Some(wa) = s.find("Waiting for approval · ") {
+                let tok_start = wa + "Waiting for approval · ".len();
+                if let Some(tok_rel) = s[tok_start..].find(" tok · ") {
+                    s.replace_range(tok_start..tok_start + tok_rel + " tok".len(), "<tok>");
+                }
+                if let Some(pos) = s.rfind(" · ")
+                    && s[pos + " · ".len()..].ends_with('s')
+                    && s[pos + " · ".len()..s.len() - 1].chars().all(|c| c.is_ascii_digit())
+                {
+                    s.replace_range(pos + " · ".len()..s.len(), "Ns");
+                }
             }
             s
         })

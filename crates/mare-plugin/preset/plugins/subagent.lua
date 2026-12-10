@@ -512,6 +512,10 @@ return {
 								subagent_id = id,
 								label = start.label or live.label or start.name,
 								type = live.type or start.type,
+								run_id = start.run_id or live.run_id,
+								seq = start.seq or live.seq,
+								task = start.task or live.task,
+								started_at_ms = start.started_at_ms or live.started_at_ms or (cw and cw.started_at_ms),
 								parent_session_id = session.info and session:info().session_id or nil,
 							})
 						end
@@ -859,6 +863,12 @@ return {
 		---@param opts { prompt: string, type?: string, fork?: mare.SubagentFork, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, description?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table, permission?: string, permission_ceiling?: string, approval_policy?: string, approval_policy_ceilings?: string[], approval_review_required?: boolean, required_services?: string[], no_session?: boolean, agent_label?: string, tool_discovery_sources?: string[], tool_discovery_names?: string[], tool_ceiling_denied?: string[] }
 		---@param tool_context? mare.ToolContext
 		local function start_impl(opts, tool_context)
+			if opts.prompt:match("^%s*$") then
+				lib.fail("invalid_arguments", "subagent prompt must not be empty")
+			end
+			if opts.name ~= nil and opts.name:match("^%s*$") then
+				lib.fail("invalid_arguments", "subagent name must not be empty")
+			end
 			local fork = opts.fork or "none"
 			if math.type(fork) == "integer" and fork < 1 then
 				lib.fail("invalid_arguments", "fork must be none, all, or a positive integer")
@@ -962,6 +972,19 @@ return {
 			end
 			local wanted, parent_names = resolved.tools, tool_context and tool_context.declared_tools
 			local llm = svc.llm and ctx:get("llm") or nil
+			if resolved.model ~= nil then
+				if type(resolved.model) ~= "string" or resolved.model:match("^%s*$") then
+					lib.fail("invalid_arguments", "subagent model must be a non-empty string")
+				end
+				if
+					llm
+					and llm.resolve
+					and not (opts.config and opts.config.plugins)
+					and not llm:resolve(resolved.model)
+				then
+					lib.fail("invalid_arguments", "unknown subagent model: " .. tostring(resolved.model))
+				end
+			end
 			local tc_model = tool_context and (tool_context --[[@as table]]).model
 			local parent_model = (
 				type(tc_model) == "table"
@@ -1745,7 +1768,10 @@ return {
 					)
 					return { content = lib.clean_error(delivered), is_error = true }
 				end
-				return { content = delivered and ("Steered " .. a.id) or (a.id .. " is not running") }
+				if not delivered then
+					return { content = a.id .. " is not running", is_error = true }
+				end
+				return { content = "Steered " .. a.id }
 			end,
 		})
 

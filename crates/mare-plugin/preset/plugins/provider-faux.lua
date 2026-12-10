@@ -141,7 +141,12 @@ return {
 						parse_error = type(tc.arguments) ~= "table" and "arguments are not a JSON object" or nil,
 					})
 				end
-				local input_tokens = 0
+				local input_tokens = (type(req.system) == "string" and req.system ~= "")
+						and mare.text.tokens(req.system)
+					or 0
+				if type(req.tools) == "table" and #req.tools > 0 then
+					input_tokens = input_tokens + mare.text.tokens(req.tools)
+				end
 				for _, m in ipairs(req.messages) do
 					input_tokens = input_tokens + mare.text.tokens(m)
 				end

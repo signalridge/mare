@@ -909,11 +909,10 @@ pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::re
     if let Ok(mare) = host.lua().globals().get::<mlua::Table>("mare")
         && let Ok(g) = mare.get::<mlua::Table>("g")
     {
-        if let Ok(Some(tool_warns)) = g.get::<Option<Vec<String>>>("tools.config_warnings") {
-            warnings.extend(tool_warns);
-        }
-        if let Ok(Some(theme_warns)) = g.get::<Option<Vec<String>>>("theme.config_warnings") {
-            warnings.extend(theme_warns);
+        for key in ["tools.config_warnings", "theme.config_warnings", "compact.config_warnings"] {
+            if let Ok(Some(plugin_warns)) = g.get::<Option<Vec<String>>>(key) {
+                warnings.extend(plugin_warns);
+            }
         }
     }
     if let Some(effort) = host.config().get("effort").and_then(serde_json::Value::as_str)

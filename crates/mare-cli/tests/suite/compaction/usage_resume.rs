@@ -248,6 +248,23 @@ async fn fork_after_prune_then_reply_keeps_the_reply_usage() {
             eval(&h, "local reply = C.cordis:get('bus'):waterfall('compact/overflow', {}); local ok, r = reply.succeeded == true, reply.res; return ok and r.status == 'compacted', tostring(r)")
                 .await;
         assert!(ok, "prune failed: {err}");
+        // Simulate a BPE provider whose reported usage is slightly tighter than Mare's heuristic
+        // estimate so resumed/forked usage stays visibly distinguishable from `K:measure()`.
+        exec(
+            &h,
+            r#"
+            local prov = C.cordis:get("llm"):provider("faux")
+            local orig_stream = prov.stream
+            prov.stream = function(req, sink)
+                local res = orig_stream(req, sink)
+                if type(res) == "table" and type(res.usage) == "table" then
+                    res.usage.input = 50
+                end
+                return res
+            end
+            "#,
+        )
+        .await;
         h.prompt("one more turn", json!({})).await.unwrap();
         let (reply_context, reply_usage): (i64, i64) = eval(
             &h,
@@ -330,4 +347,46 @@ fn prune_cfg() -> serde_json::Value {
             }
         }
     })
+}
+
+/// Issue #882: `provider-faux` must count `req.system` and `req.tools` in `input_tokens` (like real
+/// providers) so multi-turn `faux/echo` compaction includes prompt overhead in `tokens_before` and
+/// does not report `tokens_after >= tokens_before`.
+#[tokio::test]
+async fn faux_echo_compaction_accounts_for_system_and_tools_so_tokens_after_is_smaller() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": { "compact": { "auto": false, "keep_recent_tokens": 150, "recent_user_tokens": 0 } }
+        });
+        let script = json!([
+            { "text": format!("first faux answer {}", "detail ".repeat(600)) },
+            { "text": format!("second faux answer {}", "context ".repeat(600)) },
+            { "text": "kept short recent answer" },
+            { "text": "## Summary\nshort compacted summary" }
+        ]);
+        let h = env.host().all_builtins().faux(script).config(cfg).build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+
+        h.prompt("turn 1", json!({})).await.unwrap();
+        h.prompt("turn 2", json!({})).await.unwrap();
+        h.prompt("turn 3", json!({})).await.unwrap();
+
+        let (status, tokens_before, tokens_after): (String, i64, i64) = eval(
+            &h,
+            r#"
+            local r = K:run(nil, { reason = "manual" })
+            return tostring(r and r.status), tonumber(r and r.tokens_before) or -1, tonumber(r and r.tokens_after) or -1
+            "#,
+        )
+        .await;
+        assert_eq!(status, "compacted");
+        assert!(
+            tokens_before > tokens_after,
+            "expected tokens_before ({tokens_before}) > tokens_after ({tokens_after}) with faux/echo"
+        );
+        h.shutdown().await;
+    })
+    .await;
 }

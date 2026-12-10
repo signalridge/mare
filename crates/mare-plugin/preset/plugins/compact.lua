@@ -174,6 +174,35 @@ return {
 		end
 
 		-- Cold submodules load on first real use, keeping `compact:apply` free of heavy requires.
+		local APP_READY_KEY = "compact.app_ready"
+		local BUILTIN_STAGES = { prune = true, offload = true, remote = true, ["local"] = true }
+		local has_stage_fn
+		local last_stage_warnings_key = nil
+		local function validate_stages()
+			local warnings = {}
+			for _, name in ipairs(type(cfg.stages) == "table" and cfg.stages or {}) do
+				local known = type(name) == "string"
+					and (BUILTIN_STAGES[name] or (has_stage_fn ~= nil and has_stage_fn(name)))
+				if not known then
+					warnings[#warnings + 1] = ("compact.stages: unknown stage %q (expected prune, offload, remote, local, or a registered stage)"):format(
+						tostring(name)
+					)
+				end
+			end
+			if type(mare.g) == "table" then
+				mare.g["compact.config_warnings"] = #warnings > 0 and warnings or nil
+			end
+			local key = table.concat(warnings, "\0")
+			if key ~= "" and key ~= last_stage_warnings_key then
+				last_stage_warnings_key = key
+				for _, msg in ipairs(warnings) do
+					mare.log("warn", "config: " .. msg)
+				end
+			elseif key == "" then
+				last_stage_warnings_key = nil
+			end
+			return warnings
+		end
 		local metrics_mod
 		local function get_metrics()
 			if not metrics_mod then
@@ -184,7 +213,17 @@ return {
 		local svc_mod, run_compact_fn
 		local function get_service()
 			if not svc_mod then
-				svc_mod, run_compact_fn = require("compact.service").create(ctx, cfg, S, get_metrics())
+				svc_mod, run_compact_fn, has_stage_fn = require("compact.service").create(
+					ctx,
+					cfg,
+					S,
+					get_metrics(),
+					function()
+						if mare.g[APP_READY_KEY] then
+							validate_stages()
+						end
+					end
+				)
 			end
 			return svc_mod, run_compact_fn
 		end
@@ -393,7 +432,6 @@ return {
 		end)
 		-- Report an invalid configured model budget once the app is ready (and immediately on
 		-- `/reload` after startup has already completed) without loading cold modules.
-		local APP_READY_KEY = "compact.app_ready"
 		local budget_checked = false
 		local function schedule_model_budget_check()
 			if budget_checked then
@@ -409,13 +447,27 @@ return {
 		end
 		ctx:on("app/ready", function()
 			mare.g[APP_READY_KEY] = true
+			validate_stages()
 			schedule_model_budget_check()
 		end)
 		ctx:on("reload/completed", function()
 			mare.g[APP_READY_KEY] = true
+			validate_stages()
 			schedule_model_budget_check()
 		end)
+		ctx:on("kernel/doctor", function(checks)
+			local warnings = validate_stages()
+			if #warnings > 0 and type(checks) == "table" then
+				checks[#checks + 1] = {
+					name = "compact stages",
+					ok = false,
+					warn = true,
+					detail = table.concat(warnings, "; "),
+				}
+			end
+		end)
 		if mare.g[APP_READY_KEY] then
+			validate_stages()
 			schedule_model_budget_check()
 		end
 

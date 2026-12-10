@@ -14,7 +14,7 @@ function M:cancel(cell_id) end
 ---@return {retains_state: boolean, running: integer, store_durable: boolean, stored_keys: integer}
 function M:get() end
 
---- List cells owned by this caller.
+--- List active and unconsumed finished cells owned by this caller (completed or failed cells are removed once `cells.start` or `cells.wait` consumes their result).
 ---@param opts? {cursor?: string, limit?: integer}
 ---@return {data: ({cell_id: string, status: "running"|"completed"|"failed"|"cancelled"})[], next_cursor?: string}
 function M:list(opts) end
@@ -28,7 +28,7 @@ function M:list_tools(opts) end
 ---@return table
 function M:reset() end
 
---- Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. Inside a cell, `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` objects (not Lua callbacks), with optional `{ settled = true }`. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.
+--- Start an asynchronous script cell in this caller's scope and wait up to yield_time_ms for initial output or completion. `capabilities` acts as an allowlist filter against currently available tools (unavailable or unknown names are omitted). Inside a cell, `parallel(calls, opts)` takes an array of `{ name = "<tool name>", arguments = { ... } }` objects (not Lua callbacks), with optional `{ settled = true }`. Lua callers may pass `cancel` / `wait_cancel` returning their cancel token.
 ---@param code string
 ---@param opts? {capabilities?: string[], cell_id?: string, max_output_tokens?: integer, state_owner?: string, timeout_ms?: integer|boolean, yield_time_ms?: integer, cancel?: (fun(): mare.Token|nil), wait_cancel?: (fun(): mare.Token|nil)}
 ---@return mare.CellResult

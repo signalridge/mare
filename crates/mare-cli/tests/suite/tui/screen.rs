@@ -552,7 +552,13 @@ async fn resizing_keeps_one_copy_of_the_conversation() {
     local(async {
         let para = "alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike \
                     november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu";
-        let mut t = Term::new(json!([{ "text": para }, { "text": "second answer" }]), 90, 12).await;
+        let mut t = Term::with(
+            json!([{ "text": para }, { "text": "second answer" }]),
+            json!({ "plugins": { "statusline": { "hidden": ["cwd", "cost"] } } }),
+            90,
+            12,
+        )
+        .await;
         t.submit("first").await;
         t.idle().await;
         t.submit("second").await;

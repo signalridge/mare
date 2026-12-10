@@ -4,7 +4,7 @@ return {
 	name = "tasks",
 	tags = { "minimal" },
 	provide = { "tasks" },
-	inject = { "task", "bus" },
+	inject = { "task", "bus", "kernel" },
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
 		local svc = lib.followers(ctx, { "session", "agent", "ui", "subagent" })

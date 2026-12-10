@@ -114,6 +114,7 @@ return {
 			end
 			error("module '" .. name .. "' is not available in /lua sandbox", 2)
 		end
+		local active_task = nil
 		local env = {
 			mare = mare,
 			ui = ui,
@@ -180,9 +181,29 @@ return {
 				print_lines("  ", tostring(err), "MareError")
 				return
 			end
-			-- The shared Lua VM intentionally does not expose `debug`; pcall retains multiple
-			-- return values and reports errors without requiring that library.
-			local res = table.pack(pcall(f))
+			-- Run user code in an abortable task under the VM's native watchdog hook so
+			-- synchronous infinite loops trip the watchdog across all coroutines and async calls
+			-- can be interrupted cleanly with Esc / Ctrl+C.
+			local prev_task = active_task
+			local task = ctx:spawn(function()
+				return table.pack(pcall(f))
+			end)
+			active_task = task
+			local _guard <close> = setmetatable({}, {
+				__close = function()
+					if not task:done() then
+						pcall(task.abort, task)
+					end
+					if active_task == task then
+						active_task = prev_task
+					end
+				end,
+			})
+			local wait_ok, res = pcall(task.wait, task)
+			if not wait_ok then
+				print_lines("  ", tostring(res), "MareError")
+				return
+			end
 			if not res[1] then
 				print_lines("  ", tostring(res[2]), "MareError")
 				return
@@ -231,6 +252,14 @@ return {
 				end
 			end
 		end
+
+		ctx.ui:handler("interrupt", "lua-console", { order = 15 }, function()
+			if active_task and not active_task:done() then
+				active_task:abort()
+				return true
+			end
+			return false
+		end)
 
 		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
 		ctx:inject({ "commands" }, function(ctx)

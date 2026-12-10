@@ -267,7 +267,12 @@ return function(ctx, P, L, label_cache_box)
 		if not (m and m.context_window) or not P.shown("context") then
 			return nil
 		end
-		local used, estimated, compact_service = require("mare_lib").context_display_usage(ctx, usage_service)
+		local used, estimated, compact_service
+		if P.context_usage then
+			used, estimated, compact_service = P.context_usage(usage_service)
+		else
+			used, estimated, compact_service = require("mare_lib").context_display_usage(ctx, usage_service)
+		end
 		local frac = used / m.context_window
 		local pct = math.floor(frac * 100 + 0.5)
 		local style = L.model == "dim" and "MareDim" or "MareMuted"
