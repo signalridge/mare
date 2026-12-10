@@ -39,32 +39,24 @@ impl Admitted {
 
 pub(crate) use super::contracts::parse_contracts;
 
-fn enabled_defs<'a>(defs: &'a [crate::PluginDef], config: &serde_json::Value) -> Vec<&'a crate::PluginDef> {
+fn compute_enabled_provider_indices(defs: &[crate::PluginDef], config: &serde_json::Value) -> Vec<usize> {
     let refused: std::collections::HashSet<String> =
         crate::plugins::rows::enabled_refusals(defs, config).into_iter().map(|(name, _, _)| name).collect();
     defs.iter()
-        .filter(|def| !crate::plugins::rows::is_plugin_disabled(config, &def.name) && !refused.contains(&def.name))
+        .enumerate()
+        .filter(|(_, def)| !crate::plugins::rows::is_plugin_disabled(config, &def.name) && !refused.contains(&def.name))
+        .map(|(idx, _)| idx)
         .collect()
 }
 
-fn contract_events<'a>(
-    contracts: &'a BTreeMap<String, Arc<ServiceContract>>,
-    defs: &'a [crate::PluginDef],
-    config: &serde_json::Value,
-) -> impl Iterator<Item = &'a super::contracts::EventSpec> + 'a {
-    contracts
-        .values()
-        .map(Arc::as_ref)
-        .chain(enabled_defs(defs, config).into_iter().flat_map(|def| def.contracts.values()))
-        .flat_map(|contract| contract.events.values())
-}
-
-fn contract_for<'a>(st: &'a crate::State, service: &str, config: &serde_json::Value) -> Option<&'a ServiceContract> {
+fn contract_for<'a>(st: &'a crate::State, service: &str) -> Option<&'a ServiceContract> {
     st.contracts
         .get(service)
         .map(Arc::as_ref)
-        .or_else(|| enabled_defs(&st.defs, config).into_iter().find_map(|d| d.contracts.get(service)))
         .or_else(|| st.live_service(service).map(|entry| entry.contract.as_ref()))
+        .or_else(|| {
+            st.enabled_provider_defs.iter().find_map(|&idx| st.defs.get(idx).and_then(|d| d.contracts.get(service)))
+        })
 }
 
 impl Kernel {
@@ -116,11 +108,10 @@ impl Kernel {
     }
 
     pub(crate) fn sync_event_log_contracts(&self) {
-        let config = self.config();
         let map = {
             let st = self.st();
-            let mut map = std::collections::HashMap::new();
-            for spec in contract_events(&st.contracts, &st.defs, &config) {
+            let mut map = std::collections::HashMap::with_capacity(st.contract_events_cache.len());
+            for spec in st.contract_events_cache.values() {
                 map.entry(spec.name.clone()).or_insert(super::tap::ContractTapMeta {
                     reach: spec.expose,
                     scope: spec.scope,
@@ -136,12 +127,23 @@ impl Kernel {
     }
 
     pub(crate) fn rebuild_event_catalog_locked(st: &mut crate::State, config: &serde_json::Value) {
-        let (contracts, defs, policy_metadata, policy_points, rewrite_points) =
-            (&st.contracts, &st.defs, &mut st.policy_metadata, &mut st.policy_points, &mut st.rewrite_points);
+        st.enabled_provider_defs = compute_enabled_provider_indices(&st.defs, config);
+        st.contract_events_cache.clear();
+        for spec in st
+            .contracts
+            .values()
+            .map(Arc::as_ref)
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+        {
+            st.contract_events_cache.entry(spec.name.clone()).or_insert_with(|| spec.clone());
+        }
+        let (events, policy_metadata, policy_points, rewrite_points) =
+            (&st.contract_events_cache, &mut st.policy_metadata, &mut st.policy_points, &mut st.rewrite_points);
         policy_metadata.clear();
         policy_points.clear();
         rewrite_points.clear();
-        for spec in contract_events(contracts, defs, config) {
+        for spec in events.values() {
             if spec.mode == mare_protocol::EventMode::Policy {
                 policy_points.insert(spec.name.clone());
                 if let Some(meta) = spec.policy_metadata() {
@@ -155,9 +157,7 @@ impl Kernel {
 
     /// Look up one active contract event declaration (`contracts.<root>.events`) by full name.
     pub fn event_spec(&self, event: &str) -> Option<super::contracts::EventSpec> {
-        let config = self.config();
-        let st = self.st();
-        contract_events(&st.contracts, &st.defs, &config).find(|spec| spec.name == event).cloned()
+        self.st().contract_events_cache.get(event).cloned()
     }
 
     /// Register a named domain [`crate::EventCodec`] invoked by event contracts that declare
@@ -291,9 +291,8 @@ impl Kernel {
             return Ok(());
         }
 
-        let config = self.config();
         let st = self.st();
-        let spec = contract_events(&st.contracts, &st.defs, &config).find(|s| s.name == event);
+        let spec = st.contract_events_cache.get(event);
 
         let Some(spec) = spec else {
             return Err(mlua::Error::runtime(format!(
@@ -340,9 +339,8 @@ impl Kernel {
     pub fn list_events(&self) -> Vec<mare_protocol::EventInfo> {
         let mut out = mare_protocol::event_registry::list_events();
         let mut seen: BTreeSet<String> = out.iter().map(|info| info.name.clone()).collect();
-        let config = self.config();
         let st = self.st();
-        for spec in contract_events(&st.contracts, &st.defs, &config) {
+        for spec in st.contract_events_cache.values() {
             if seen.insert(spec.name.clone()) {
                 out.push(spec.to_info());
             }
@@ -352,28 +350,19 @@ impl Kernel {
 
     /// Currently active contract event specs (`contracts.<root>.events`) keyed by full event name.
     pub fn contract_events(&self) -> std::collections::BTreeMap<String, super::contracts::EventSpec> {
-        let mut out = std::collections::BTreeMap::new();
-        let config = self.config();
-        let st = self.st();
-        for spec in contract_events(&st.contracts, &st.defs, &config) {
-            out.entry(spec.name.clone()).or_insert_with(|| spec.clone());
-        }
-        out
+        self.st().contract_events_cache.clone()
     }
 
     /// Look up the declared `EventScope` of a loaded contract event, if any.
     pub(crate) fn contract_event_scope(&self, event: &str) -> Option<mare_protocol::EventScope> {
-        let config = self.config();
-        let st = self.st();
-        contract_events(&st.contracts, &st.defs, &config).find(|spec| spec.name == event).map(|spec| spec.scope)
+        self.st().contract_events_cache.get(event).map(|spec| spec.scope)
     }
 
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
     /// the one the current runtime provider registered. None when the name is new.
     pub fn declared_contract(&self, name: &str) -> Option<ServiceContract> {
-        let config = self.config();
         let st = self.st();
-        contract_for(&st, name, &config).cloned()
+        contract_for(&st, name).cloned()
     }
 
     /// Essential built-in services from the installed contracts (third-party contracts cannot mark
@@ -385,9 +374,8 @@ impl Kernel {
     /// Whether `service.method` may run while the session barrier is poisoned. Services without a
     /// `poisoned` allowlist pass; guarded ones allow only methods marked `poisoned = "allow"`.
     pub fn allows_when_poisoned(&self, service: &str, method: &str) -> bool {
-        let config = self.config();
         let st = self.st();
-        match contract_for(&st, service, &config).and_then(|c| c.poisoned_allow.as_ref()) {
+        match contract_for(&st, service).and_then(|c| c.poisoned_allow.as_ref()) {
             Some(allowed) => allowed.contains(method),
             None => true,
         }
@@ -397,9 +385,8 @@ impl Kernel {
     /// the service is not guarded by a `poisoned` allowlist).
     #[cfg(any(test, feature = "test-support"))]
     pub fn poisoned_allowed_methods(&self, service: &str) -> Option<BTreeSet<String>> {
-        let config = self.config();
         let st = self.st();
-        contract_for(&st, service, &config).and_then(|c| c.poisoned_allow.clone())
+        contract_for(&st, service).and_then(|c| c.poisoned_allow.clone())
     }
 
     /// A dry run of a provide's admission (the same checks, nothing registered): a caller that
@@ -431,7 +418,6 @@ impl Kernel {
         replacing: bool,
     ) -> mlua::Result<Admitted> {
         let options = super::service_rpc::parse_options(self.lua(), name, options)?;
-        let config = self.config();
         let (plugin, contract) = {
             let mut st = self.st();
             let (plugin, is_root) = match st.ctxs.get(&ctx) {
@@ -454,8 +440,11 @@ impl Kernel {
                 )));
             }
             let builtin_decl = st.contracts.get(name).map(Arc::clone);
-            let plugin_decls: Vec<&ServiceContract> =
-                enabled_defs(&st.defs, &config).into_iter().filter_map(|d| d.contracts.get(name)).collect();
+            let plugin_decls: Vec<&ServiceContract> = st
+                .enabled_provider_defs
+                .iter()
+                .filter_map(|&idx| st.defs.get(idx).and_then(|d| d.contracts.get(name)))
+                .collect();
             let total_decls = usize::from(builtin_decl.is_some()) + plugin_decls.len();
             let previous = st.live_service(name).filter(|_| !replacing).map(|entry| Arc::clone(&entry.contract));
             let same = |one: &ServiceContract, two: &ServiceContract| {
@@ -1365,6 +1354,77 @@ mod tests {
                     !kernel.problems().iter().any(|p| p.contains("multiple declared contracts")),
                     "config-disabled p1 must not trigger multiple declared contracts: {:?}",
                     kernel.problems()
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn disabled_plugin_events_remain_subscribable_and_set_config_refreshes_provider_cache() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = dup_test_kernel(serde_json::json!({ "plugins": { "p_ev": { "enabled": false } } }));
+                let def_ev = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p_ev".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p_ev",
+                                provide = { "ev_svc" },
+                                contracts = {
+                                    ev_svc = {
+                                        doc = "Event source contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                        events = {
+                                            notice = {
+                                                doc = "Declared notice event",
+                                                mode = "emit",
+                                                expose = "lua",
+                                                data = { type = "object", properties = {}, additionalProperties = false },
+                                            },
+                                        },
+                                    },
+                                },
+                                apply = function() end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def_sub = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p_sub".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p_sub",
+                                inject = { "bus" },
+                                apply = function(ctx)
+                                    ctx:on("ev_svc/notice", function() end)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def_ev, def_sub]);
+                let rows = kernel.start_with_tree().await.unwrap();
+                let p_sub = rows.iter().find(|r| r.id == "p_sub").expect("p_sub row");
+                assert_eq!(p_sub.state.as_deref(), Some("ACTIVE"), "subscriber must start ACTIVE: {p_sub:?}");
+                assert!(
+                    kernel.event_spec("ev_svc/notice").is_some(),
+                    "events from disabled plugins must stay in contract_events_cache"
+                );
+                assert!(
+                    kernel.declared_contract("ev_svc").is_none(),
+                    "disabled plugin must not supply provider contract while disabled"
+                );
+
+                kernel.set_config(serde_json::json!({}));
+                assert!(
+                    kernel.declared_contract("ev_svc").is_some(),
+                    "set_config enabling p_ev must refresh enabled_provider_defs cache"
                 );
             })
             .await;

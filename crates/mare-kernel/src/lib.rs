@@ -125,6 +125,12 @@ struct State {
     /// of compiling its schemas and adapters again (the guards are stateless)
     derived: HashMap<String, (Arc<ServiceContract>, std::rc::Rc<dispatch::service_rpc::ServiceExports>)>,
     defs: Vec<PluginDef>,
+    /// Indices into `defs` of definitions eligible to provide service contracts (neither
+    /// config-disabled nor refused by `provide_check`), rebuilt when `defs` or `config` changes.
+    enabled_provider_defs: Vec<usize>,
+    /// Cached event specs across built-in `contracts` and all `defs` (including config-disabled
+    /// / non-provider plugins so `ctx:on` listeners remain subscribable), rebuilt on state changes.
+    contract_events_cache: std::collections::BTreeMap<String, dispatch::contracts::EventSpec>,
     /// `/reload config`: the definitions [`Kernel::prepare_changed_defs`] replaced, until the
     /// rows are applied — one whose new definition fails runs on its previous one again
     /// (`restored`), and its definition goes back with it
@@ -278,9 +284,8 @@ impl Kernel {
             let st = self.st();
             (st.contracts.clone(), st.event_codecs.clone())
         };
-        let config = self.config();
         let mut state = State { next_id: 1, contracts, event_codecs, ..Default::default() };
-        Self::rebuild_event_catalog_locked(&mut state, &config);
+        Self::rebuild_event_catalog_locked(&mut state, &serde_json::Value::Null);
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {
             id,

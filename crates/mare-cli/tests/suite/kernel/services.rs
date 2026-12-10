@@ -101,3 +101,68 @@ async fn duplicate_contract_providers_refuse_second_without_failing_first() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn disabled_plugin_events_stay_subscribable_for_listeners() {
+    use crate::common::{TestEnv, local};
+
+    local(async {
+        let env = TestEnv::new().await;
+        super::write_plugin(
+            &env,
+            "ev_disabled",
+            r#"return {
+                name = "ev_disabled",
+                provide = { "ev_disabled_svc" },
+                contracts = {
+                    ev_disabled_svc = {
+                        doc = "Disabled plugin event contract",
+                        methods = { status = { doc = "status", result = { type = "string" } } },
+                        events = {
+                            ping = {
+                                doc = "Ping event",
+                                mode = "emit",
+                                expose = "lua",
+                                data = { type = "object", properties = {}, additionalProperties = false },
+                            },
+                        },
+                    },
+                },
+                apply = function() end,
+            }"#,
+        );
+        super::write_plugin(
+            &env,
+            "ev_listener",
+            r#"return {
+                name = "ev_listener",
+                inject = { "bus" },
+                apply = function(ctx)
+                    ctx:on("ev_disabled_svc/ping", function() end)
+                end,
+            }"#,
+        );
+        let h = super::host(&env).await;
+        let mut cfg = h.kernel.config();
+        let plugins = cfg.as_object_mut().unwrap().entry("plugins").or_insert_with(|| serde_json::json!({}));
+        plugins["ev_disabled"] = serde_json::json!({ "enabled": false });
+        h.kernel.set_config(cfg);
+        let reloaded = h.kernel.reload(None).await.unwrap();
+        assert!(reloaded.iter().any(|n| n == "ev_listener"), "expected ev_listener reload: {reloaded:?}");
+        assert!(
+            h.kernel.event_spec("ev_disabled_svc/ping").is_some(),
+            "disabled plugin event must remain in contract_events_cache"
+        );
+        assert!(
+            h.kernel.declared_contract("ev_disabled_svc").is_none(),
+            "disabled plugin provider contract must be excluded"
+        );
+        assert!(
+            h.kernel.problems().is_empty(),
+            "subscribing to disabled plugin event must not record problems: {:?}",
+            h.kernel.problems()
+        );
+        h.shutdown().await;
+    })
+    .await;
+}

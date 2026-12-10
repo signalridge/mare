@@ -8947,7 +8947,9 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
             .await;
             let bad_cwd = read_reply(&mut cr, 2).await;
             assert_eq!(bad_cwd["error"]["data"]["code"], "invalid_arguments", "{bad_cwd}");
-            assert!(bad_cwd["error"]["message"].as_str().unwrap_or("").contains("not a directory"), "{bad_cwd}");
+            let bad_cwd_msg = bad_cwd["error"]["message"].as_str().unwrap_or("");
+            assert!(bad_cwd_msg.contains("not a directory"), "{bad_cwd}");
+            assert!(!bad_cwd_msg.contains("stack traceback") && !bad_cwd_msg.contains(".lua:"), "{bad_cwd}");
 
             // 2. Missing cmd returns invalid_arguments naming the command across full-access and read-only presets.
             for (req_id, preset) in [(3, "read-only"), (4, "full-access")] {
@@ -8966,10 +8968,9 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
                 .await;
                 let bad_cmd = read_reply(&mut cr, req_id + 10).await;
                 assert_eq!(bad_cmd["error"]["data"]["code"], "invalid_arguments", "{preset}: {bad_cmd}");
-                assert!(
-                    bad_cmd["error"]["message"].as_str().unwrap_or("").contains("/nonexistent/mare/bin_908"),
-                    "{preset}: {bad_cmd}"
-                );
+                let bad_cmd_msg = bad_cmd["error"]["message"].as_str().unwrap_or("");
+                assert!(bad_cmd_msg.contains("/nonexistent/mare/bin_908"), "{preset}: {bad_cmd}");
+                assert!(!bad_cmd_msg.contains("stack traceback") && !bad_cmd_msg.contains(".lua:"), "{preset}: {bad_cmd}");
             }
 
             // 3. SIGKILL against terminal shell returns terminal.signal_refused (not -32603 internal).
@@ -8991,6 +8992,8 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
             .await;
             let sig_rep = read_reply(&mut cr, 21).await;
             assert_eq!(sig_rep["error"]["data"]["code"], "terminal.signal_refused", "{sig_rep}");
+            let sig_msg = sig_rep["error"]["message"].as_str().unwrap_or("");
+            assert!(!sig_msg.contains("stack traceback") && !sig_msg.contains(".lua:"), "{sig_rep}");
 
             // 4. On Unix, a shell ignoring INT and TERM runs Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL.
             #[cfg(unix)]

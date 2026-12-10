@@ -647,7 +647,7 @@ impl Kernel {
                 }
             }
         }
-        self.sync_plugin_flags();
+        self.sync_defs_state();
         failures
     }
 }

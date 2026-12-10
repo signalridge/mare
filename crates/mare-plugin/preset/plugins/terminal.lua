@@ -8,12 +8,11 @@ local MAX_MAX_BYTES = DEFAULT_BUFFER_BYTES
 local MAX_WAIT_MS = 60000
 
 local function fail_pty_error(lib, err, session_id)
-	local raw = type(err) == "table" and type(err.message) == "string" and err.message or tostring(err)
-	local msg = raw:gsub("^runtime error:%s*", "")
+	local msg = lib.clean_error(err)
 	if msg:find("refusing SIGKILL", 1, true) then
 		lib.fail("terminal.signal_refused", msg)
 	elseif msg:find("PTY_SIGNAL_UNSUPPORTED:", 1, true) then
-		lib.fail("terminal.signal_refused", (msg:gsub("^PTY_SIGNAL_UNSUPPORTED:%s*", "")))
+		lib.fail("terminal.signal_refused", (msg:gsub("^.-PTY_SIGNAL_UNSUPPORTED:%s*", "")))
 	elseif msg:find("PTY_FOREGROUND_", 1, true) then
 		lib.fail("terminal.not_running", "terminal foreground process is not available: " .. tostring(session_id or ""))
 	elseif
@@ -22,9 +21,9 @@ local function fail_pty_error(lib, err, session_id)
 		or msg:find("PTY_SIZE:", 1, true)
 		or msg:find("PTY_VIEW_LIMIT:", 1, true)
 	then
-		lib.fail("invalid_arguments", (msg:gsub("^PTY_[A-Z_]+:%s*", "")))
+		lib.fail("invalid_arguments", (msg:gsub("^.-PTY_[A-Z_]+:%s*", "")))
 	elseif msg:find("PTY_POLICY", 1, true) then
-		lib.fail("denied", (msg:gsub("^PTY_[A-Z_]+:%s*", "")))
+		lib.fail("denied", (msg:gsub("^.-PTY_[A-Z_]+:%s*", "")))
 	end
 	error(err, 0)
 end

@@ -298,7 +298,7 @@ pub(super) async fn handle_ui_detach(conn: &Rc<Conn>, p: &Option<J>) -> Result<J
         return Err(denied("not authorized to detach UI"));
     }
     detach_from_runtime(conn, &rt).await;
-    conn.clear_ui_declined(&rt.host);
+    conn.mark_ui_declined(&rt.host);
     conn.explicit_sessions.borrow_mut().remove(&rt.session_id);
     if !conn.default_subscribe_all.get() {
         let mut removed = false;
