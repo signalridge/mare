@@ -2,6 +2,38 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.1.1](https://github.com/signalridge/mare/compare/v1.1.0...v1.1.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **config,auth,ui:** resolve Wave 3F config, auth, keymap, theme, and reload issues ([#992](https://github.com/signalridge/mare/issues/992)) ([9bfd713](https://github.com/signalridge/mare/commit/9bfd713c878d452a721344f99b83278ee6abadd8)), closes [#880](https://github.com/signalridge/mare/issues/880) [#881](https://github.com/signalridge/mare/issues/881) [#893](https://github.com/signalridge/mare/issues/893) [#894](https://github.com/signalridge/mare/issues/894) [#895](https://github.com/signalridge/mare/issues/895) [#898](https://github.com/signalridge/mare/issues/898) [#883](https://github.com/signalridge/mare/issues/883) [#913](https://github.com/signalridge/mare/issues/913)
+* harden command wrapper analysis, logging resilience, sandbox errors, and tool validation ([#937](https://github.com/signalridge/mare/issues/937)) ([d01f04a](https://github.com/signalridge/mare/commit/d01f04ac9d96512fd4733f1abe7fcae4a6c20360)), closes [#810](https://github.com/signalridge/mare/issues/810) [#811](https://github.com/signalridge/mare/issues/811) [#812](https://github.com/signalridge/mare/issues/812) [#820](https://github.com/signalridge/mare/issues/820) [#822](https://github.com/signalridge/mare/issues/822) [#833](https://github.com/signalridge/mare/issues/833) [#885](https://github.com/signalridge/mare/issues/885) [#886](https://github.com/signalridge/mare/issues/886) [#887](https://github.com/signalridge/mare/issues/887) [#888](https://github.com/signalridge/mare/issues/888)
+* **plugins:** skip sensitive reminders for full-access explore subagents and improve tasks dock folding ([#806](https://github.com/signalridge/mare/issues/806)) ([335d378](https://github.com/signalridge/mare/commit/335d378b08abd9b10f39884510b6cde8d7bd1ece))
+* resolve Wave 3I kernel, MCP, CLI, web, and session runtime issues ([#998](https://github.com/signalridge/mare/issues/998)) ([1d68d1b](https://github.com/signalridge/mare/commit/1d68d1b60537ad4ccb63129f8023bf2994488865))
+* subagent sensitive inheritance, dock bindings, detached spawn, Anthropic iterations, and modal cursor ([#238](https://github.com/signalridge/mare/issues/238), [#399](https://github.com/signalridge/mare/issues/399), [#770](https://github.com/signalridge/mare/issues/770)) ([#808](https://github.com/signalridge/mare/issues/808)) ([1a9ee29](https://github.com/signalridge/mare/commit/1a9ee291740c1653e6e5d80f4985dc54373a1688))
+* **tui,plugin:** Wave 3B TUI input, keymaps, paste, and completion fixes ([#988](https://github.com/signalridge/mare/issues/988)) ([b076070](https://github.com/signalridge/mare/commit/b076070cdbbe7f0b9923b8539b5cdd7b3772d57c))
+* **tui:** keep live area bottom-anchored when shrinking on a full screen ([#805](https://github.com/signalridge/mare/issues/805)) ([4b4e794](https://github.com/signalridge/mare/commit/4b4e79487759e98ef3c5e8a799372f6e0f59a1e9)), closes [#801](https://github.com/signalridge/mare/issues/801)
+* **tui:** resolve Wave 3A view, modal, transcript, and notice issues ([#987](https://github.com/signalridge/mare/issues/987)) ([b703129](https://github.com/signalridge/mare/commit/b703129957a564e06e59336f367d427ba85199ac))
+* **web,rpc,schema,kernel:** simplify web auth/bind/ws, forward ui.notify id, update cordis, allow schema bounds ([#981](https://github.com/signalridge/mare/issues/981)) ([babdd85](https://github.com/signalridge/mare/commit/babdd85a31b91355f0633e001ceef95d8d450709))
+
+
+### Refactoring
+
+* **config,session,llm,plugins:** simplify config transactions, resume, validation, and store paths ([#986](https://github.com/signalridge/mare/issues/986)) ([c630ae0](https://github.com/signalridge/mare/commit/c630ae0e9c6f0a7b564f561b7c5d866051dc3d0e)), closes [#947](https://github.com/signalridge/mare/issues/947) [#948](https://github.com/signalridge/mare/issues/948) [#951](https://github.com/signalridge/mare/issues/951) [#952](https://github.com/signalridge/mare/issues/952) [#953](https://github.com/signalridge/mare/issues/953) [#955](https://github.com/signalridge/mare/issues/955) [#957](https://github.com/signalridge/mare/issues/957) [#940](https://github.com/signalridge/mare/issues/940)
+* **store,edit,tools,host:** simplify session persistence, file guards, and patch pipeline ([#983](https://github.com/signalridge/mare/issues/983)) ([c1588b2](https://github.com/signalridge/mare/commit/c1588b2dbf6df08afbdac789496064bd192f6cd1)), closes [#949](https://github.com/signalridge/mare/issues/949) [#956](https://github.com/signalridge/mare/issues/956) [#966](https://github.com/signalridge/mare/issues/966) [#967](https://github.com/signalridge/mare/issues/967) [#968](https://github.com/signalridge/mare/issues/968) [#969](https://github.com/signalridge/mare/issues/969) [#970](https://github.com/signalridge/mare/issues/970) [#971](https://github.com/signalridge/mare/issues/971) [#940](https://github.com/signalridge/mare/issues/940)
+* **tools,subagent,plugins:** Wave 2D-Tools cleanup ([#950](https://github.com/signalridge/mare/issues/950), [#954](https://github.com/signalridge/mare/issues/954), [#961](https://github.com/signalridge/mare/issues/961)) ([#989](https://github.com/signalridge/mare/issues/989)) ([acf9955](https://github.com/signalridge/mare/commit/acf995534d417346bf4889867324281053ee0c07))
+* **web,rpc:** remove remote_admin tier ([#942](https://github.com/signalridge/mare/issues/942)) ([#991](https://github.com/signalridge/mare/issues/991)) ([688a59c](https://github.com/signalridge/mare/commit/688a59c56bbcc97416eb169afdf4c4b950bcbdbf))
+
+
+### Dependencies
+
+* **actions:** bump the actions group across 1 directory with 4 updates ([#978](https://github.com/signalridge/mare/issues/978)) ([c465522](https://github.com/signalridge/mare/commit/c465522e4cdd07ef51611a179a8b95a033ed392d))
+* **docker:** bump ubuntu from `d66b366` to `a8417de` ([#973](https://github.com/signalridge/mare/issues/973)) ([f19d121](https://github.com/signalridge/mare/commit/f19d121ad29774e5f10203f83175ea72e575520a))
+* **rust:** bump htmd from 0.6.1 to 0.7.0 ([#976](https://github.com/signalridge/mare/issues/976)) ([69939b9](https://github.com/signalridge/mare/commit/69939b9a3e02f3e174024526249426eeae60e722))
+* **rust:** bump jsonschema from 0.63.2 to 0.64.1 ([#979](https://github.com/signalridge/mare/issues/979)) ([c2e2c88](https://github.com/signalridge/mare/commit/c2e2c88b892c8aa34db074c38972a801b1d8264c))
+* **rust:** bump the rust-minor group with 6 updates ([#974](https://github.com/signalridge/mare/issues/974)) ([922fac2](https://github.com/signalridge/mare/commit/922fac2901e4ce93cf6749c3c2cefa0ff4a89b09))
+
 ## [1.1.0](https://github.com/signalridge/mare/compare/v1.0.0...v1.1.0) (2026-12-05)
 
 
