@@ -6,6 +6,7 @@ return function(D)
 	local sources, sequence = {}, 0
 
 	local MAX_SELECT_TOOLS = 32
+	local SEARCH_RESULTS = 5
 	local RESULT_TOKEN_BUDGET = 6000
 	local RESULT_BYTE_BUDGET = RESULT_TOKEN_BUDGET * 4
 	local MIN_DESC_CHARS = 120
@@ -285,7 +286,7 @@ return function(D)
 				end
 			end
 			local q = tostring(a.query or "")
-			local limit = tonumber(a.max_results) or cfg.search_results or 5
+			local limit = tonumber(a.max_results) or SEARCH_RESULTS
 			local all, hits, footer_notes = catalog(), {}, {}
 			local sel = q:match("^%s*select:(.+)$")
 			if sel then

@@ -302,8 +302,9 @@ impl Kernel {
         // services it provides: what closed the cycle; a full reload reloads every definition, so
         // an unchanged member is not named)
         let cycles = {
-            let refs: Vec<&PluginDef> = new_defs.iter().collect();
-            super::provide_check::cycles(&refs)
+            let config = self.config();
+            let refs: Vec<&PluginDef> = new_defs.iter().filter(|d| !Self::plugin_disabled(&config, &d.name)).collect();
+            super::inject_cycle::cycles(&refs)
         };
         if let Some(n) = name
             && let Some(c) = cycles.iter().find(|c| c.path.iter().any(|p| p == n))

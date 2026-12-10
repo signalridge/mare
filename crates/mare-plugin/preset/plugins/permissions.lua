@@ -302,7 +302,7 @@ return {
 						record_seq = record_seq + 1
 						payload.seq = record_seq
 					end
-					if payload.at_ms == nil and mare.task and mare.task.now then
+					if payload.at_ms == nil then
 						payload.at_ms = lib.to_epoch_ms(mare.task.now())
 					end
 				end

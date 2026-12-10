@@ -252,7 +252,7 @@ describe("tools and jobs M1 regressions", function()
 		local host = t.host({
 			builtins = { "tools" },
 			config = {
-				tools = { shell_buffer_bytes = 512, max_bytes = 25000, max_lines = 200 },
+				tools = { max_bytes = 3 * 1024 * 1024, max_lines = 200 },
 			},
 		})
 		expect.settled(host)
@@ -263,7 +263,7 @@ describe("tools and jobs M1 regressions", function()
 			id = "bash-dropped-tail-833",
 			name = "bash",
 			arguments = {
-				command = "head -c 2048 /dev/zero | tr '\\0' 'a'",
+				command = "head -c 2000000 /dev/zero | tr '\\0' 'a'",
 			},
 		}, {
 			on_state = function()

@@ -3,10 +3,6 @@ local LIMITS = {
 	max_output_bytes = { 1, 1000000 },
 	timeout_ms = { 1, 2147483647 },
 	max_redirects = { 0, 20 },
-	max_url_length = { 1, 65536 },
-	max_html_tags = { 1, 100000 },
-	max_html_nodes = { 1, 50000 },
-	max_html_depth = { 1, 128 },
 }
 
 return {
@@ -43,26 +39,6 @@ return {
 			type = "string",
 			default = "mare-web-fetch/1",
 			desc = "User-Agent header sent on fetch requests.",
-		},
-		max_url_length = {
-			type = "integer",
-			default = 8192,
-			desc = "Maximum allowed URL length in bytes.",
-		},
-		max_html_tags = {
-			type = "integer",
-			default = 100000,
-			desc = "Maximum HTML tag count parsed during conversion.",
-		},
-		max_html_nodes = {
-			type = "integer",
-			default = 50000,
-			desc = "Maximum DOM node count traversed during conversion.",
-		},
-		max_html_depth = {
-			type = "integer",
-			default = 128,
-			desc = "Maximum DOM nesting depth during conversion.",
 		},
 	},
 	apply = function(ctx, cfg)

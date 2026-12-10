@@ -6,10 +6,7 @@ local function clean_meta(s)
 	if type(s) ~= "string" or s == "" then
 		return s
 	end
-	if mare.text and mare.text.strip_invisible then
-		return mare.text.strip_invisible(s)
-	end
-	return s
+	return mare.text.strip_invisible(s)
 end
 
 ---@param ev {id?: any, params?: table, cancel?: mare.Token}
@@ -47,7 +44,7 @@ local function elicit(e, client, ev, ctx, svc)
 	if p.mode == "url" then
 		local url = type(p.url) == "string" and p.url:match("^%s*(.-)%s*$") or ""
 		local scheme = url:lower():match("^([a-z][a-z0-9+.-]*)://")
-		if (scheme ~= "http" and scheme ~= "https") or url:find("[%c%s]") or not (mare.proc and mare.proc.open) then
+		if (scheme ~= "http" and scheme ~= "https") or url:find("[%c%s]") then
 			return answer({ action = "decline" })
 		end
 		local msg = type(p.message) == "string" and clean_meta(p.message):match("^%s*(.-)%s*$") or ""

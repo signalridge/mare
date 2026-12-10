@@ -1691,3 +1691,68 @@ async fn fs_rename_works_in_async_and_sync_c_call_boundaries() {
     assert!(!src_sync.exists() && dst_sync.exists());
     assert_eq!(std::fs::read_to_string(&dst_sync).unwrap(), "hello-sync");
 }
+
+#[tokio::test]
+async fn read_window_preserves_utf8_preview_when_first_line_exceeds_output_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(dir.path()).unwrap();
+    let content = format!("{}\nsecond\n", "中".repeat(40));
+    std::fs::write(ws.join("mb.txt"), &content).unwrap();
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    super::install(&lua, &mare, ws).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    for call in [
+        r#"return assert(mare.fs.read_window("mb.txt", { offset = 1, limit = 10, max_output_bytes = 100 }))"#,
+        r#"return assert(mare.fs.read_window("mb.txt", { offset = 1, limit = 10, max_output_bytes = 100, max_line_bytes = 2000 }))"#,
+    ] {
+        let res: mlua::Table = lua.load(call).eval_async().await.unwrap();
+        let lines: Vec<String> = res.get("lines").unwrap();
+        assert_eq!(lines, vec!["中".repeat(33)]);
+        assert_eq!(res.get::<usize>("total").unwrap(), 2);
+        assert!(res.get::<bool>("truncated").unwrap());
+        assert_eq!(res.get::<Vec<usize>>("truncated_lines").unwrap(), vec![1]);
+    }
+}
+
+#[test]
+fn read_window_preserves_trailing_lone_cr_like_str_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    for (idx, content) in ["abc\r", "a\r\nb\r", "\r"].iter().enumerate() {
+        let p = dir.path().join(format!("cr_{idx}.txt"));
+        std::fs::write(&p, content.as_bytes()).unwrap();
+        let (lines, total, size, _) = super::read::read_window(&p, 1, 100, None, "cr.txt").unwrap();
+        let expected: Vec<String> = content.lines().map(str::to_string).collect();
+        assert_eq!(lines, expected, "content={content:?}");
+        assert_eq!(total, expected.len(), "content={content:?}");
+        assert_eq!(size, content.len() as u64);
+    }
+}
+
+#[test]
+fn read_window_preserves_body_cr_before_crlf_across_64kib_chunk_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let buf_cap = 64 * 1024;
+    let cases = [
+        // Preceding body `\r` is byte 65536 (end of chunk 1); `\r\n` starts chunk 2.
+        format!("{}\r\r\nnext\n", "a".repeat(buf_cap - 1)),
+        // True CRLF split across the 64 KiB boundary (`\r` at 65536, `\n` at 65537).
+        format!("{}\r\nnext\n", "a".repeat(buf_cap - 1)),
+        // Two `\r`s at the end of chunk 1 followed by `\n` at the start of chunk 2.
+        format!("{}\r\r\nnext\n", "a".repeat(buf_cap - 2)),
+        // Lone `\r` at the end of chunk 1 followed by body text and `\n` in chunk 2.
+        format!("{}\rx\nnext\n", "a".repeat(buf_cap - 1)),
+    ];
+    for (idx, content) in cases.iter().enumerate() {
+        let p = dir.path().join(format!("boundary_{idx}.txt"));
+        std::fs::write(&p, content.as_bytes()).unwrap();
+        let (lines, total, size, _) = super::read::read_window(&p, 1, 100, None, "boundary.txt").unwrap();
+        let expected: Vec<String> = content.lines().map(str::to_string).collect();
+        assert_eq!(lines, expected, "case {idx} must match str::lines byte-for-byte");
+        assert_eq!(total, expected.len(), "case {idx}");
+        assert_eq!(size, content.len() as u64, "case {idx}");
+    }
+}

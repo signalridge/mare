@@ -18,7 +18,7 @@ mare 对插件作者在生命周期、服务、登记、重载和清理上的承
 
 | 键 | 承诺 |
 |---|---|
-| `one-provider-per-service-name` | 一个服务名只有一个提供者。在 `provide` 里声明同名服务的第二个定义会在运行前被拒绝，错误信息给出两个文件，第一个保留该服务。 |
+| `one-provider-per-service-name` | 一个服务名只有一个提供者。另一个插件在运行时提供同名服务会以 `already_provided` 被拒绝，错误信息给出两个插件及其文件，第一个保留该服务。 |
 | `no-fallback-when-a-provider-leaves` | 运行时向已占用的名字提供服务会以 `already_provided` 被拒绝，原持有者继续应答；持有者离开后不会回退到别的提供者，直到有插件重新提供之前该名字都没有提供者。 |
 | `undeclared-raw-provide-refused` | 已声明的服务只能通过 `ctx:plugin` 加 `mare.Service` 类提供，因而每次调用都经过契约校验；在已声明的名字下直接 `ctx:provide` 会被拒绝。 |
 | `host-methods-stay-with-the-host` | 服务契约中由宿主实现的方法不能被插件实现或替换。 |

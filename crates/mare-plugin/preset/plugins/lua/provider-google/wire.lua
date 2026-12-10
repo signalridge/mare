@@ -588,7 +588,7 @@ end
 --- Apply Gemini 3 streaming `partialArgs` into `target` table. Returns an error string if invalid,
 --- or raises `malformed_response` on conflicting intermediate structures.
 local function apply_partial_args(target, partial_args, lossless_partial_args, incomplete_paths, string_chunks)
-	local json_null = mare.json and mare.json.null
+	local json_null = mare.json.null
 	for i, arg in ipairs(partial_args) do
 		if type(arg) ~= "table" then
 			return "partialArgs entry is not an object"

@@ -176,7 +176,7 @@ return function(D)
 		end
 		local writable = existing_dirs(def.writable or cfg.writable)
 		-- Only preserve session-validated writable workspace roots (never read-only mare.workspace.add entries).
-		local session_dirs = mare.g and mare.g["session.workspace_dirs"]
+		local session_dirs = mare.g["session.workspace_dirs"]
 		if type(session_dirs) == "table" and #session_dirs > 0 then
 			local seen = {}
 			for _, p in ipairs(writable) do

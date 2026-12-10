@@ -18,7 +18,7 @@ Each promise has a key. To find the tests for a promise, search for its key: `rg
 
 | Key | Promise |
 |---|---|
-| `one-provider-per-service-name` | A service name has one provider. A second definition that declares the same name in `provide` is refused before it runs, the error names both files, and the first keeps the service. |
+| `one-provider-per-service-name` | A service name has one provider. A second plugin that provides the same service name is refused at runtime with `already_provided`, the error names both plugins and their files, and the first keeps the service. |
 | `no-fallback-when-a-provider-leaves` | A provide into a taken name at run time is refused with `already_provided` and the holder keeps answering; when the holder goes away nothing falls back, and the name has no provider until a plugin provides it again. |
 | `undeclared-raw-provide-refused` | A declared service is provided only through `ctx:plugin` with a `mare.Service` class, so its contract checks every call; a raw `ctx:provide` under a declared name is refused. |
 | `host-methods-stay-with-the-host` | A method the host implements in a service contract cannot be implemented or replaced by a plugin. |

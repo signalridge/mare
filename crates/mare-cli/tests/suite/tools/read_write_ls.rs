@@ -51,28 +51,6 @@ async fn read_truncates_single_lines_over_2000_bytes_on_utf8_boundaries() {
 }
 
 #[tokio::test]
-async fn read_line_cap_follows_the_tools_option() {
-    local(async {
-        let env = TestEnv::new().await;
-        std::fs::write(env.cwd.join("long.txt"), format!("{}\nshort\n", "x".repeat(300))).unwrap();
-        let h = env
-            .host()
-            .no_session()
-            .config(json!({ "plugins": { "tools": { "read_max_line_bytes": 100 } } }))
-            .build()
-            .await;
-        expose(&h);
-        let r = call(&h, "read", json!({ "path": "long.txt" })).await;
-        let t = text(&r);
-        let lines: Vec<&str> = t.lines().collect();
-        assert_eq!(lines[0], format!("{} ... [line truncated at 100 bytes]", "x".repeat(100)), "{t}");
-        assert_eq!(lines[1], "short", "{t}");
-        h.shutdown().await;
-    })
-    .await
-}
-
-#[tokio::test]
 async fn read_of_an_image_returns_an_image_block() {
     local(async {
         let env = TestEnv::new().await;
@@ -275,6 +253,10 @@ async fn small_budgets_keep_read_pagination_advancing_and_retention_non_failing(
         let r1 = call(&h, "read", json!({ "path": "mb.txt", "offset": 1 })).await;
         assert!(r1["is_error"] != true, "read page 1 failed: {r1}");
         let t1 = text(&r1);
+        assert!(
+            t1.contains('中') && !t1.contains("omitted: exceeds"),
+            "page 1 must return a UTF-8 preview instead of dropping line 1: {t1}"
+        );
         let next_offset: usize = t1
             .split("continue with offset=")
             .nth(1)

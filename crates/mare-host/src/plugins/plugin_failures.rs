@@ -571,6 +571,7 @@ mod tests {
                 "list",
                 "definitions",
                 "bind_declarations",
+                "edit_max_bytes",
                 "edit_mode",
                 "observe",
                 "observation",

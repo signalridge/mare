@@ -678,9 +678,7 @@ local function normalize_tool_parameters(params)
 			copy.type = "object"
 		end
 		copy.properties = {}
-		if mare and mare.json and mare.json.copy_metadata then
-			mare.json.copy_metadata(params, copy)
-		end
+		mare.json.copy_metadata(params, copy)
 		return copy
 	end
 	return params

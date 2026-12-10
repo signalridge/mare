@@ -899,12 +899,10 @@ return function(D)
 		end
 		check_list(mare.config.tools_enabled, "--tools", false)
 		check_list(mare.config.tools_excluded, "--exclude-tools", true)
-		if type(mare.g) == "table" then
-			if #warnings > 0 then
-				mare.g["tools.config_warnings"] = warnings
-			else
-				mare.g["tools.config_warnings"] = nil
-			end
+		if #warnings > 0 then
+			mare.g["tools.config_warnings"] = warnings
+		else
+			mare.g["tools.config_warnings"] = nil
 		end
 		return warnings
 	end

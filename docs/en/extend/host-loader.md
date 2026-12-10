@@ -26,7 +26,7 @@ root:use(require("mare_kernel.plugins.loader"), {
 | Primitive | Returns |
 |---|---|
 | `prims.rows()` | The rows for the current definitions and config, in load order, then one disabled row per definition the config turned off. |
-| `prims.refused()` | The definitions refused by the static provide check. |
+| `prims.refused()` | The definitions refused statically (inject cycles and same-origin duplicate definitions). |
 | `prims.profile_record(label, ms)` | Adds one entry to the startup profile (`/profile`, `--startuptime`). The loader records `plugin <name> (<origin>)` with the CPU time of each plugin's `apply`, as the old path does. |
 
 A row is `{ id, name, config, disabled, origin, path, overrides }`. `id` and `name` are the plugin
@@ -34,7 +34,7 @@ name. `disabled` is set when `plugins.<name>.enabled = false` or a builtins prof
 plugin off. The loader reads `id`, `name`, `config` and `disabled`. It keeps `origin`, `path` and
 `overrides` for `dump()`.
 
-A refused definition declares a service another definition already provides. It is never a row:
+A refused definition sits on a static inject cycle or duplicates another definition in the same origin. It is never a row:
 rows are keyed by plugin name, so a refused row could stand in for the running one. `dump()` lists
 refused definitions after the rows, with the reason, and they never run.
 

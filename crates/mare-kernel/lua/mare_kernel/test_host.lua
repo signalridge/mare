@@ -13,26 +13,8 @@ return function(outer, test_prims, helpers, opts)
 	outer.bind_service_root(root, test_prims)
 
 	-- Enforce `mare.Service` admission for every declared service on this isolated tree.
-	root:on("internal/provide", function(_, name, value)
-		if type(name) ~= "string" then
-			return
-		end
-		local raw = value
-		while proto.isProxy(raw) do
-			raw = proto.proxyTarget(raw)
-		end
-		if calls.admitted[raw] == name then
-			return
-		end
-		if test_prims.contracts.declared(name) then
-			error(
-				calls.coded(
-					"invalid_arguments",
-					("service `%s` is declared: provide it through mare.Service (mare_lib.service)"):format(name)
-				),
-				0
-			)
-		end
+	root:on("internal/provide", function(providing_ctx, name, value)
+		calls.check_internal_provide(providing_ctx, name, value, test_prims.contracts)
 	end, { global = true })
 	root:on("internal/service", function(_, name)
 		if type(name) == "string" and test_prims.contracts and test_prims.contracts.service_changed then

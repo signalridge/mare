@@ -281,12 +281,7 @@ return {
 					and mare.proc.sandbox
 					and mare.proc.sandbox.current
 					and mare.proc.sandbox.current()
-				local edit_max = (
-					mare.config
-					and mare.config.plugins
-					and mare.config.plugins.tools
-					and mare.config.plugins.tools.edit_max_bytes
-				) or (10 * 1024 * 1024)
+				local edit_max = tools.edit_max_bytes and tools:edit_max_bytes() or nil
 				local ok, sim = pcall(mare.text.apply_patch, a.input, {
 					max_bytes = edit_max,
 					preview_policies = policy and { policy } or nil,
@@ -348,9 +343,10 @@ return {
 				-- the same file are queued.
 				local function rejected(err)
 					local lib = require("mare_lib")
-					local clean = type(lib.clean_error) == "function" and lib.clean_error(err) or tostring(err)
 					return {
-						content = "Patch rejected before any change: " .. clean .. "\nNo files were modified.",
+						content = "Patch rejected before any change: "
+							.. lib.clean_error(err)
+							.. "\nNo files were modified.",
 						is_error = true,
 					}
 				end
@@ -369,19 +365,14 @@ return {
 					end
 				end
 				return tools:with_file_lock(paths, function()
-					local edit_max = (
-						mare.config
-						and mare.config.plugins
-						and mare.config.plugins.tools
-						and mare.config.plugins.tools.edit_max_bytes
-					) or (10 * 1024 * 1024)
+					local edit_max = tools.edit_max_bytes and tools:edit_max_bytes() or nil
 					for _, p in ipairs(paths) do
 						local st = mare.fs.stat(p)
 						if st then
 							if st.kind ~= "file" then
 								return rejected(("%s: not a regular file"):format(p))
 							end
-							if st.size and st.size > edit_max then
+							if edit_max and st.size and st.size > edit_max then
 								return rejected(("%s: file is %d bytes (limit %d bytes)"):format(p, st.size, edit_max))
 							end
 						end

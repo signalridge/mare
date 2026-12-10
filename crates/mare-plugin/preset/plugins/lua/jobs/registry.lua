@@ -8,13 +8,11 @@ return function(D)
 	local session_identity = lib.session_identity
 
 	local JOBS_CARRY = "jobs.reload_carry"
-	local carried_jobs = type(mare.g) == "table" and mare.g[JOBS_CARRY] or nil
-	if type(mare.g) == "table" then
-		mare.g[JOBS_CARRY] = nil
-	end
+	local carried_jobs = mare.g[JOBS_CARRY]
+	mare.g[JOBS_CARRY] = nil
 	local unloading_for_reload = false
 	local unloading_gen = 0
-	local unload_cancel = mare.task and mare.task.token and mare.task.token() or nil
+	local unload_cancel = mare.task.token()
 	local kernel = ctx.kernel
 	ctx:on("kernel/before-reload", function(ev)
 		if type(ev) == "table" and type(ev.plugins) == "table" then
@@ -564,9 +562,9 @@ return function(D)
 						end
 					end
 				end
-				if next(handles) ~= nil and mare.proc and mare.proc.retain_jobs then
+				if next(handles) ~= nil then
 					local ok = pcall(mare.proc.retain_jobs, unloading_gen, handles)
-					if ok and type(mare.g) == "table" then
+					if ok then
 						mare.g[JOBS_CARRY] = {
 							generation = unloading_gen,
 							jobs = snap,
@@ -595,10 +593,7 @@ return function(D)
 
 	do
 		local cur_gen = kernel and kernel.reload_generation and kernel:reload_generation() or 0
-		local ok_take, retained = false, nil
-		if mare.proc and mare.proc.take_retained_jobs then
-			ok_take, retained = pcall(mare.proc.take_retained_jobs, cur_gen)
-		end
+		local ok_take, retained = pcall(mare.proc.take_retained_jobs, cur_gen)
 		if
 			type(carried_jobs) == "table"
 			and carried_jobs.generation == cur_gen

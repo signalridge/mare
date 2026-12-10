@@ -10,7 +10,7 @@ mare 的全部内置工具都由 Lua 插件（`tools`、`tools-apply-patch`、`j
 | `write` | `tools` | 创建或覆盖文件，覆盖前自动记录快照。普通文件采用原子写入；目标已有多个硬链接时改为原地覆盖（`atomic = false`），以保留硬链接关系。 |
 | `edit` | `tools` | 精确字符串替换（`old_string`、`new_string`、`replace_all`）。`edit_mode = "replace"` 时启用，或在 `"auto"` 下模型 `edit_tool` 与 provider 默认值均未选用 `apply_patch` 时回退启用。 |
 | `apply_patch` | `tools-apply-patch` | 多文件补丁格式（`*** Begin Patch` / `*** End Patch`）。显式 `edit_mode` 优先；`edit_mode = "auto"` 时按模型的 `edit_tool` 或 provider 默认值选用（内置匹配覆盖 GPT 和 Codex），否则回退到 `replace`。 |
-| `ls` | `tools` | 列出目录项，默认最多 `ls_limit`（500）条，包含点文件。 |
+| `ls` | `tools` | 列出目录项（默认最多 500 条），包含点文件。 |
 | `bash` | `tools` | 在 OS 沙箱内的持久 shell 或任务跟踪进程中执行命令。 |
 | `powershell` | `tools` | Windows 下执行 PowerShell 命令（`powershell = "auto"` 默认开启，设 `"replace"` 可替代 `bash`）。 |
 | `job_output`、`job_list`、`job_write`、`job_kill` | `jobs` | 读取、列出、向标准输入写入（或发 EOF），以及停止后台任务。 |
@@ -106,7 +106,7 @@ mare.plugin("images", {
 
 ## 大输出转存（`spill`）
 
-- Shell 命令日志：`bash` 输出超过 `shell_buffer_bytes`（`1 MiB`）或截断阈值（`2000` 行 / `50 KiB`）时，完整内容流式写入 `~/.local/state/mare/spill/bash-*.log`，工具结果返回截断文本与日志路径。已退出进程的旧日志自动清理。
+- Shell 命令日志：`bash` 输出超过 `1 MiB` 内存 shell 缓冲区或截断阈值（`2000` 行 / `50 KiB`）时，完整内容流式写入 `~/.local/state/mare/spill/bash-*.log`，工具结果返回截断文本与日志路径。已退出进程的旧日志自动清理。
 - 会话私有 `spill` 服务：工具、渲染器和 RPC 宿主通过 `spill.save` / `spill.read` 保存私有文本或二进制对象（单对象上限 `8 MiB`），严格绑定 `session_id`，默认 `cleanup_period_days`（`30` 天）后清理。
 
 ## `!` Shell 模式与后台任务

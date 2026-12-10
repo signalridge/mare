@@ -20,12 +20,12 @@ root:use(require("mare_kernel.plugins.loader"), {
 | 原语 | 返回内容 |
 |---|---|
 | `prims.rows()` | 按加载顺序返回当前定义和配置对应的行列表，末尾附带因配置禁用而关闭的行。 |
-| `prims.refused()` | 返回被静态 `provide` 冲突检查拒绝的插件定义。 |
+| `prims.refused()` | 返回被静态检查拒绝的插件定义（inject 依赖环与同来源重复定义）。 |
 | `prims.profile_record(label, ms)` | 向启动耗时记录（`/profile`、`--startuptime`）写入一条计时。加载器会记录每个插件 `apply` 的 CPU 耗时（`plugin <name> (<origin>)`）。 |
 
 每一行是一个 `{ id, name, config, disabled, origin, path, overrides }` 表。`id` 和 `name` 为插件名；当 `plugins.<name>.enabled = false` 或被精简预设关闭时，`disabled` 为 `true`。加载器主要读取 `id`、`name`、`config` 和 `disabled`，同时保留 `origin`、`path` 和 `overrides` 供 `dump()` 诊断使用。
 
-声明了已被其他定义提供的服务的插件会被拒绝，它们不会进入行列表（行以插件名为键，避免被拒绝的行顶替正在运行的插件）。`dump()` 会在行列表之后单独列出被拒绝的定义及原因，这些定义始终不会运行。
+处于静态 inject 依赖环中或同来源重复的插件定义会被拒绝，它们不会进入行列表（行以插件名为键，避免被拒绝的行顶替正在运行的插件）。`dump()` 会在行列表之后单独列出被拒绝的定义及原因，这些定义始终不会运行。
 
 ## `loader` 服务
 

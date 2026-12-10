@@ -804,6 +804,7 @@ mod lua_tests {
         crate::exec_ctx::install(&lua, &mare).unwrap();
         crate::task::install(&lua, &mare).unwrap();
         crate::codec::install(&lua, &mare).unwrap();
+        crate::filelock::install(&lua, &mare).unwrap();
         mare.set("cwd", dir.path().to_string_lossy().into_owned()).unwrap();
         lua.globals().set("mare", mare).unwrap();
 
@@ -824,6 +825,7 @@ mod lua_tests {
                     r#"
                     package.loaded.mare_lib = {
                         rel = function(p) return p end,
+                        clean_error = tostring,
                     }
                     local registered = {}
                     local tools = {

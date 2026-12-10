@@ -325,7 +325,7 @@ return function(D)
 			end
 		end
 		if not any_cred and repr and type(repr.text) == "string" then
-			if mare.text and mare.text.redact and mare.text.redact(repr.text) ~= repr.text then
+			if mare.text.redact(repr.text) ~= repr.text then
 				any_cred = true
 			end
 		end

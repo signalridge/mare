@@ -14,15 +14,25 @@ use std::collections::{HashMap, HashSet};
 
 use mlua::{Function, Lua, Table, Value};
 
-use super::provide_check;
+use super::inject_cycle;
 use crate::{Kernel, KernelInner};
 
 impl Kernel {
-    /// The rows for the current definitions and config. A definition refused by the static provide
-    /// check ([`provide_check`]) is left out (it is in [`Self::refused_definitions`]); its conflict
-    /// is recorded as a problem once.
+    /// The rows for the current definitions and config. A definition refused by the static
+    /// inject-cycle check ([`inject_cycle`]) is left out (it is in [`Self::refused_definitions`]);
+    /// its cycle is recorded as a problem once.
     pub(crate) fn plugin_rows(&self) -> mlua::Result<Table> {
         crate::lua_env::modules::ModuleScan::scope(|| self.plugin_rows_scanned())
+    }
+
+    pub(super) fn plugin_disabled(config: &serde_json::Value, name: &str) -> bool {
+        config
+            .get(mare_shared::PLUGINS_KEY)
+            .and_then(|p| p.as_object())
+            .and_then(|p| p.get(name))
+            .and_then(|p| p.get("enabled"))
+            .and_then(|e| e.as_bool())
+            == Some(false)
     }
 
     fn plugin_rows_scanned(&self) -> mlua::Result<Table> {
@@ -31,26 +41,24 @@ impl Kernel {
             let st = self.st();
             (st.defs.clone(), st.declared.clone())
         };
-        // refused statically: a second provider of a service, a member of an inject cycle
-        let refused = provide_check::refusals(&defs);
-        let existing_problems: HashSet<String> = self.problems().into_iter().collect();
-        for (_, msg, _) in &refused {
-            if !existing_problems.contains(msg) {
-                self.add_problem(msg.clone());
-            }
-        }
-        let refused_names: HashSet<&str> = refused.iter().map(|(name, _, _)| name.as_str()).collect();
-        let cache = self.row_cache()?;
-        let failed = mare_shared::lua::core::config::plugin_failed(lua)?;
-        // `plugins.<name>.enabled = false` turns a definition off; at startup the host leaves it
-        // out of the definitions, but a config reload keeps the definitions and only re-reads the
-        // config, so the row is disabled here
+        // `plugins.<name>.enabled = false` turns a definition off; exclude disabled definitions
+        // from static inject-cycle detection so a disabled plugin cannot block enabled ones.
         let config = self.config();
         let plugins_cfg = config.get(mare_shared::PLUGINS_KEY).and_then(|p| p.as_object());
-        let off = |name: &str| {
-            plugins_cfg.and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|e| e.as_bool())
-                == Some(false)
-        };
+        let off = |name: &str| Self::plugin_disabled(&config, name);
+        // refused statically: members of an inject cycle among enabled definitions
+        let enabled_defs: Vec<&crate::PluginDef> = defs.iter().filter(|d| !off(&d.name)).collect();
+        let cycles = inject_cycle::cycles(&enabled_defs);
+        let existing_problems: HashSet<String> = self.problems().into_iter().collect();
+        for c in &cycles {
+            let msg = c.message();
+            if !existing_problems.contains(&msg) {
+                self.add_problem(msg);
+            }
+        }
+        let refused_names: HashSet<&str> = cycles.iter().map(|c| c.plugin.as_str()).collect();
+        let cache = self.row_cache()?;
+        let failed = mare_shared::lua::core::config::plugin_failed(lua)?;
         let active_defs: Vec<&crate::PluginDef> =
             defs.iter().filter(|d| !refused_names.contains(d.name.as_str())).collect();
         let waves = topo_waves(&active_defs);
@@ -109,19 +117,27 @@ impl Kernel {
 }
 
 impl Kernel {
-    /// The definitions refused by the static provide check or same-origin duplication, for
+    /// The definitions refused by the static inject-cycle check or same-origin duplication, for
     /// `--dump` / `/plugins`: `{ { id, origin, path, refused }, ... }`. Same-origin duplicates
     /// stay in [`Kernel::problems`] too.
     pub(crate) fn refused_definitions(&self) -> mlua::Result<Table> {
         // read under the borrow, copying out only the strings (every loader dump asks: cloning the
         // definitions, contracts and Lua tables included, was most of a dump's cost)
+        let config = self.config();
         let refused: Vec<(String, String, Option<String>, String)> = {
             let st = self.st();
             let by_name: HashMap<&str, &crate::PluginDef> = st.defs.iter().map(|d| (d.name.as_str(), d)).collect();
             let mut refused = vec![];
-            for (name, _, reason) in provide_check::refusals(&st.defs) {
-                let Some(d) = by_name.get(name.as_str()).copied() else { continue };
-                refused.push((d.name.clone(), d.source.origin.as_str().to_string(), path_of(&d.source.path), reason));
+            let enabled_defs: Vec<&crate::PluginDef> =
+                st.defs.iter().filter(|d| !Self::plugin_disabled(&config, &d.name)).collect();
+            for c in inject_cycle::cycles(&enabled_defs) {
+                let Some(d) = by_name.get(c.plugin.as_str()).copied() else { continue };
+                refused.push((
+                    d.name.clone(),
+                    d.source.origin.as_str().to_string(),
+                    path_of(&d.source.path),
+                    c.reason(),
+                ));
             }
             // Same-origin duplicate definitions: declared but not effective while an earlier
             // lower-origin definition stays active. Lower-origin definitions replaced by a
@@ -1060,5 +1076,33 @@ mod tests {
         assert_eq!(ja, r#"{"a":[{"x":2,"y":1},{"c":3,"d":4}],"z":{"a":1,"b":2}}"#);
         assert_eq!(ja, jb);
         assert_eq!(super::canonical_json_string(&serde_json::json!({})).unwrap(), "{}");
+    }
+
+    #[test]
+    fn disabled_cyclic_provider_does_not_refuse_valid_alternative_provider() {
+        let cfg = serde_json::json!({
+            "plugins": {
+                "cyc-x": { "enabled": false },
+            }
+        });
+        let k = Kernel::new(Lua::new(), cfg).unwrap();
+        load_plugin(&k, "cyc-x", r#"return { name = "cyc-x", provide = { "x" }, inject = { "y" } }"#);
+        load_plugin(&k, "cyc-y", r#"return { name = "cyc-y", provide = { "y" }, inject = { "x" } }"#);
+        load_plugin(&k, "alt-x", r#"return { name = "alt-x", provide = { "x" } }"#);
+
+        let rows = k.plugin_rows().unwrap();
+        let refused = k.refused_definitions().unwrap();
+        assert!(k.problems().is_empty(), "disabled cyclic provider must produce no cycle problems: {:?}", k.problems());
+        assert_eq!(refused.raw_len(), 0, "no plugin should be refused");
+        assert_eq!(rows.raw_len(), 3);
+        let row1: Table = rows.get(1).unwrap();
+        let row2: Table = rows.get(2).unwrap();
+        let row3: Table = rows.get(3).unwrap();
+        assert_eq!(row1.get::<String>("id").unwrap(), "cyc-x");
+        assert_eq!(row1.get::<Option<bool>>("disabled").unwrap(), Some(true));
+        assert_eq!(row2.get::<String>("id").unwrap(), "cyc-y");
+        assert_eq!(row2.get::<Option<bool>>("disabled").unwrap(), None);
+        assert_eq!(row3.get::<String>("id").unwrap(), "alt-x");
+        assert_eq!(row3.get::<Option<bool>>("disabled").unwrap(), None);
     }
 }

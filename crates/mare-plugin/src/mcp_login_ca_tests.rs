@@ -23,6 +23,7 @@ fn mcp_login_forwards_the_server_ca_bundle_to_oauth_begin() -> mlua::Result<()> 
                 end,
             },
             proc = { open = function() end },
+            task = { token = function() return nil end },
             env = { get = function() return nil end },
             ui = { connected = function() return false end, notify = function() end },
         }

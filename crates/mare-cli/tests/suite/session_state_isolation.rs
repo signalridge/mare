@@ -636,8 +636,7 @@ async fn new_session_resets_persistent_bash_and_shell_mode_uses_tools_cwd_and_is
             .config(json!({
                 "plugins": {
                     "tools": {
-                        "shell_session": "persistent",
-                        "shell_buffer_bytes": 256
+                        "shell_session": "persistent"
                     }
                 }
             }))
@@ -659,7 +658,7 @@ async fn new_session_resets_persistent_bash_and_shell_mode_uses_tools_cwd_and_is
                 {
                     "tool_calls": [{
                         "name": "bash",
-                        "arguments": { "command": "head -c 1024 /dev/zero | tr '\\0' 'A'" }
+                        "arguments": { "command": "head -c 2000000 /dev/zero | tr '\\0' 'A'" }
                     }]
                 },
                 { "text": "overflowed" }

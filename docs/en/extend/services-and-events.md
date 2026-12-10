@@ -100,7 +100,7 @@ For a registration method (`registration = true`), you can also set `registratio
 
 ### Replace a built-in service
 
-A service has one provider. A second plugin that declares the same name in `provide` is refused before it runs, the error names both files, and the first keeps the service. Nothing falls back: when the provider goes away, the service is gone until a plugin provides it again.
+A service has one provider. A second plugin that provides the same service name is refused at runtime with `already_provided` (naming both plugins and their files), and the first keeps the service. Nothing falls back: when the provider goes away, the service is gone until a plugin provides it again.
 
 To replace a built-in service, turn its plugin off with `mare.plugin("status", { enabled = false })` in `init.lua` (this closes the name for every source, yours included), and provide the service from your own plugin, implementing every required method of its contract.
 

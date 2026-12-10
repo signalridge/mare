@@ -10,7 +10,7 @@ mare の組み込みツールはすべて Lua プラグイン (`tools`、`tools-
 | `write` | `tools` | 上書き前にスナップショットを取り、ファイルを作成・上書きします。通常ファイルはアトミックに書き込み、ハードリンクが複数あるファイルはリンク関係を維持するためその場で上書き (`atomic = false`) します。 |
 | `edit` | `tools` | 完全一致の文字列置換 (`old_string`、`new_string`、`replace_all`)。`edit_mode = "replace"` のとき、または `"auto"` でモデルの `edit_tool` やプロバイダー既定値が `apply_patch` を選ばない場合のフォールバックとして有効になります。 |
 | `apply_patch` | `tools-apply-patch` | 複数ファイル対応のパッチ形式 (`*** Begin Patch` / `*** End Patch`)。明示的な `edit_mode` が優先されます。`"auto"` ではモデルの `edit_tool` またはプロバイダー既定値を使い (組み込み判定は GPT と Codex を対象)、未指定時は `replace` にフォールバックします。 |
-| `ls` | `tools` | ドットファイルを含め、`ls_limit` (既定 `500`) までディレクトリエントリを一覧表示します。 |
+| `ls` | `tools` | ドットファイルを含め、ディレクトリエントリ (既定は最大 `500` 件) を一覧表示します。 |
 | `bash` | `tools` | OS サンドボックス内の永続シェルまたはジョブ管理シェルでコマンドを実行します。 |
 | `powershell` | `tools` | Windows 上で PowerShell コマンドを実行します (`powershell` オプションは既定 `"auto"`、`"replace"` で `bash` を置き換えます)。 |
 | `job_output`, `job_list`, `job_write`, `job_kill` | `jobs` | バックグラウンドジョブの出力取得、一覧表示、標準入力・EOF 送信、停止を行います。 |
@@ -108,7 +108,7 @@ mare.plugin("images", {
 
 ## 出力のスピル保存 (`spill`)
 
-- シェル出力ログ: `bash` 出力が `shell_buffer_bytes` (`1 MiB`) または切り詰め上限 (`2000` 行 / `50 KiB`) を超えると、全文を `~/.local/state/mare/spill/bash-*.log` に書き出し、省略結果とパスを返します。終了済みプロセスのログは自動削除されます。
+- シェル出力ログ: `bash` 出力が `1 MiB` のメモリ内シェルバッファまたは切り詰め上限 (`2000` 行 / `50 KiB`) を超えると、全文を `~/.local/state/mare/spill/bash-*.log` に書き出し、省略結果とパスを返します。終了済みプロセスのログは自動削除されます。
 - セッション単位の `spill` サービス: ツール・レンダラー・RPC ホストは `spill.save` / `spill.read` でプライベートなテキスト／バイナリ (最大 `8 MiB`／件) を保存します。所有 `session_id` に限定され、`cleanup_period_days` (既定 `30` 日) 後に削除されます。
 
 ## `!` シェルモードとバックグラウンドジョブ

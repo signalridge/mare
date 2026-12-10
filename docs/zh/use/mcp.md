@@ -72,7 +72,7 @@ mare.plugin("mcp", {
 | `description` | 展示给模型，帮助它找到该服务器的工具。 |
 | `startup_timeout_ms`、`call_timeout_ms` | 默认 60,000（最多 300,000）和 120,000。进度通知会重置调用超时。 |
 
-MCP 插件选项有 `tier`（默认 `deferred`）、`startup_timeout_ms`、`call_timeout_ms` 和 `text_limit`。可通过 `plugins.tools.search_results` 修改 `tool_search` 的默认结果数量（5）。超过 `text_limit`（20 KiB）的结果会从中间截断，完整文本保存到一个私有文件，结果中会写明该文件名。
+MCP 插件选项有 `tier`（默认 `deferred`）、`startup_timeout_ms`、`call_timeout_ms` 和 `text_limit`。`tool_search` 默认返回 5 条结果（可在调用时通过 `max_results` 覆盖）。超过 `text_limit`（20 KiB）的结果会从中间截断，完整文本保存到一个私有文件，结果中会写明该文件名。
 
 ## 批准项目服务器
 

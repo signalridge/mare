@@ -243,7 +243,6 @@ async fn tools_branch_on_typed_fs_kinds_not_filename_substrings() {
             .config(json!({
                 "plugins": {
                     "tools": {
-                        "read_stream_min_bytes": 4,
                         "edit_max_bytes": 8
                     }
                 }
@@ -389,12 +388,8 @@ async fn edits_refuse_non_text_and_oversized_files_and_big_reads_stream() {
         std::fs::write(env.cwd.join("over.txt"), format!("{}\n", "b".repeat(64))).unwrap(); // 65 bytes
         let big: String = (1..=50).map(|i| format!("line {i}\n")).collect();
         std::fs::write(env.cwd.join("big.txt"), &big).unwrap();
-        let h = env
-            .host()
-            .no_session()
-            .config(json!({ "plugins": { "tools": { "edit_max_bytes": 64, "read_stream_min_bytes": 32 } } }))
-            .build()
-            .await;
+        let h =
+            env.host().no_session().config(json!({ "plugins": { "tools": { "edit_max_bytes": 64 } } })).build().await;
         expose(&h);
         let r = call(&h, "read", json!({ "path": "latin1.txt" })).await;
         assert!(r["is_error"] == true && r["error_code"] == "not_text", "{r}");

@@ -1983,7 +1983,7 @@ Result:
 |---|---|---|---|
 | `config` | `object` |  |  |
 | `cwd` | `string` |  |  |
-| `effort` | `string` |  |  |
+| `effort` | `"off" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max"` |  |  |
 | `fork` | `"none" \| "all" \| integer` |  |  |
 | `label` | `string` |  |  |
 | `messages` | `object[]` |  |  |

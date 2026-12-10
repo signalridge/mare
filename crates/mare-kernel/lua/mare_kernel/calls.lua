@@ -101,11 +101,72 @@ end
 ---up its chain (fibers_up) that has one: a child service or follower is its row's.
 M.owners = setmetatable({}, { __mode = "k" })
 
+local ENTRY_KEY = require("cordis.symbols").symbolFor("cordis.entry")
+local proto = require("cordis.proto")
+
+local function registrant_label(ctx)
+	local fiber_name = ctx and ctx.fiber and ctx.fiber.name or "root"
+	local entry = ctx and ctx[ENTRY_KEY]
+	local opts = entry and entry.options
+	local name = (opts and (opts.id or opts.name)) or fiber_name
+	local path = opts and opts.path
+	local origin = opts and opts.origin
+	if path then
+		return string.format("%s (%s)", name, path)
+	elseif origin and origin ~= "" then
+		return string.format("%s (<%s>)", name, origin)
+	end
+	return string.format("<%s>", name)
+end
+
+local function already_provided_error(ctx, name, existing, level)
+	error(
+		M.coded(
+			"already_provided",
+			("service `%s` is already provided by %s (attempted by %s)"):format(
+				name,
+				registrant_label(existing.ctx),
+				registrant_label(ctx)
+			)
+		),
+		level
+	)
+end
+
 ---One slot per service: a name already provided in `ctx` is refused with a code, never
 ---with cordis's message text (mare.Service's constructor).
 function M.refuse_taken(ctx, name, level)
-	if ctx.reflect:getImpl(name, false) then
-		error(M.coded("already_provided", ("service `%s` is already provided"):format(name)), level + 1)
+	local existing = ctx.reflect:getImpl(name, false)
+	if existing then
+		already_provided_error(ctx, name, existing, level + 1)
+	end
+end
+
+---Enforce `mare.Service` admission for declared services and single-slot conflict messages
+---naming both registrants on `internal/provide`. Same-fiber `ReflectService:set` passes through.
+function M.check_internal_provide(providing_ctx, name, value, contracts)
+	if type(name) ~= "string" then
+		return
+	end
+	-- a provide through a traced ctx hands over a traced proxy of the instance mare.Service
+	-- admitted (an inline `Class.new(ctx)` in an apply): the admitted mark is on its target
+	local raw = value
+	while proto.isProxy(raw) do
+		raw = proto.proxyTarget(raw)
+	end
+	-- admitted for this name: an admitted instance raw-provided under another declared name is not
+	if M.admitted[raw] ~= name and contracts.declared(name) then
+		error(
+			M.coded(
+				"invalid_arguments",
+				("service `%s` is declared: provide it through mare.Service (mare_lib.service)"):format(name)
+			),
+			0
+		)
+	end
+	local existing = providing_ctx and providing_ctx.reflect and providing_ctx.reflect:getImpl(name, false)
+	if existing and existing.ctx.fiber ~= providing_ctx.fiber then
+		already_provided_error(providing_ctx, name, existing, 0)
 	end
 end
 

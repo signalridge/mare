@@ -45,6 +45,10 @@ function M:disable(name) end
 ---@return string[]
 function M:discovery_sources() end
 
+--- Maximum file size accepted by edit and apply_patch.
+---@return integer
+function M:edit_max_bytes() end
+
 --- Active edit tool strategy for `model` (`apply_patch` or `replace`).
 ---@param model? mare.Model
 ---@return "apply_patch"|"replace"

@@ -3,6 +3,9 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
+	local IMAGE_MAX_DIM = 2000
+	local READ_MAX_LINE_BYTES = 2000
+	local LS_LIMIT = 500
 	local lib = require("mare_lib")
 	local tools = D.registry.tools
 	local function result_codes()
@@ -183,7 +186,7 @@ return function(D)
 			local ext = string.lower(string.match(path, "%.(%w+)$") or "")
 			if IMAGE_EXT[ext] and mare.image then
 				tools.observe(tools, ctx, path)
-				local img, err = mare.image.load(path, { max_dim = cfg.image_max_dim })
+				local img, err = mare.image.load(path, { max_dim = IMAGE_MAX_DIM })
 				if not img then
 					return { content = "Cannot load image: " .. tostring(err), is_error = true }
 				end
@@ -221,51 +224,33 @@ return function(D)
 				is_error = true,
 				error_code = result_codes().NOT_TEXT,
 			}
-			local sel, total
-			local streamed_truncated = false
 			local truncated_line_set = {}
-			if (st.size or 0) >= cfg.read_stream_min_bytes then
-				-- large file: stream it, keep only the bounded window
-				local w, werr, wkind = mare.fs.read_window(path, {
-					offset = offset,
-					limit = limit,
-					max_line_bytes = cfg.read_max_line_bytes,
-					max_output_bytes = MAX_BYTES,
-				})
-				if not w then
-					if wkind == "not_text" then
-						return not_text
-					end
-					error(werr, 0)
-				end
-				record(path, { kind = "present", size = w.size, mtime = st.mtime, hash = w.hash })
-				sel, total = w.lines, w.total
-				streamed_truncated = w.truncated == true
-				if type(w.truncated_lines) == "table" then
-					for _, idx in ipairs(w.truncated_lines) do
-						truncated_line_set[idx] = true
-					end
-				end
-			else
-				local data, rerr = mare.fs.read(path, { max_bytes = cfg.read_stream_min_bytes })
-				if not data then
-					error(rerr or ("Failed to read file: " .. a.path), 0)
-				end
-				if not mare.text.is_utf8(data) then
+			local line_cap = math.min(READ_MAX_LINE_BYTES, MAX_BYTES)
+			-- stream the file and keep only the bounded window
+			local w, werr, wkind = mare.fs.read_window(path, {
+				offset = offset,
+				limit = limit,
+				max_line_bytes = line_cap,
+				max_output_bytes = MAX_BYTES,
+			})
+			if not w then
+				if wkind == "not_text" then
 					return not_text
 				end
-				record(path, (version_of(path, data)))
-				-- only the window's lines become strings
-				sel, total = mare.text.split_lines(data, offset, window_end)
+				error(werr, 0)
 			end
-			local MAX_LINE_BYTES = cfg.read_max_line_bytes
+			record(path, { kind = "present", size = w.size, mtime = st.mtime, hash = w.hash })
+			local sel, total = w.lines, w.total
+			local streamed_truncated = w.truncated == true
+			if type(w.truncated_lines) == "table" then
+				for _, idx in ipairs(w.truncated_lines) do
+					truncated_line_set[idx] = true
+				end
+			end
 			for i = 1, #sel do
 				local line = sel[i]
-				if truncated_line_set[i] or #line > MAX_LINE_BYTES then
-					sel[i] = mare.text.cut(line, MAX_LINE_BYTES)
-						.. " ... [line truncated at "
-						.. MAX_LINE_BYTES
-						.. " bytes]"
+				if truncated_line_set[i] or #line > line_cap then
+					sel[i] = mare.text.cut(line, line_cap) .. " ... [line truncated at " .. line_cap .. " bytes]"
 				end
 			end
 			local body = table.concat(sel, "\n")
@@ -515,14 +500,14 @@ return function(D)
 			side_effect = "read",
 			snippet = "List directory contents",
 			description = "List a directory (dirs end with /). Includes dotfiles; up to "
-				.. cfg.ls_limit
+				.. LS_LIMIT
 				.. " entries by default.",
 			parameters = {
 				type = "object",
 				additionalProperties = false,
 				properties = {
 					path = { type = "string", description = "Directory (default: cwd)" },
-					limit = { type = "integer", description = "Maximum entries (default " .. cfg.ls_limit .. ")" },
+					limit = { type = "integer", description = "Maximum entries (default " .. LS_LIMIT .. ")" },
 				},
 			},
 			summary = function(a)
@@ -545,7 +530,7 @@ return function(D)
 				if not entries then
 					return err_res
 				end
-				local limit = a.limit or cfg.ls_limit
+				local limit = a.limit or LS_LIMIT
 				local out, n = {}, 0
 				for _, e in ipairs(entries) do
 					n = n + 1

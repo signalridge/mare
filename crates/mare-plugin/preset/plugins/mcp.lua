@@ -70,10 +70,7 @@ local function clean_meta(s)
 	if type(s) ~= "string" or s == "" then
 		return s
 	end
-	if mare.text and mare.text.strip_invisible then
-		return mare.text.strip_invisible(s)
-	end
-	return s
+	return mare.text.strip_invisible(s)
 end
 
 local SCHEMA_MAP_KEYS = {
@@ -118,9 +115,7 @@ local function clean_schema_descriptions(node, in_props, depth)
 			for k, v in pairs(node) do
 				copy[k] = v
 			end
-			if mare.json and mare.json.copy_metadata then
-				mare.json.copy_metadata(node, copy)
-			end
+			mare.json.copy_metadata(node, copy)
 		end
 	end
 	local function clean_array(arr)
@@ -134,9 +129,7 @@ local function clean_schema_descriptions(node, in_props, depth)
 						for j, orig in ipairs(arr) do
 							arr_copy[j] = orig
 						end
-						if mare.json and mare.json.copy_metadata then
-							mare.json.copy_metadata(arr, arr_copy)
-						end
+						mare.json.copy_metadata(arr, arr_copy)
 					end
 					arr_copy[idx] = cleaned
 				end

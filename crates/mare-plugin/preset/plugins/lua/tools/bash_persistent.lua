@@ -1,6 +1,9 @@
 -- tools.bash_persistent: persistent bash shell lifecycle, marker scanning, and
 -- background job promotion for tools.bash_run.
 local SHELL_READ = { max_bytes = 1024 * 1024, stream = "stdout" }
+local SHELL_BUFFER_BYTES = 1024 * 1024
+local LIVE_TAIL_BYTES = 4096
+local UPDATE_INTERVAL_MS = 150
 local SHELL_RESET = "The persistent bash shell was reset; the next bash call starts with a fresh environment."
 
 local function bash_quote(v)
@@ -122,7 +125,7 @@ end
 -- by an earlier command) — markers included, which leaked into the output and hid the
 -- real END marker
 local function new_scanner(s, h, START, END)
-	local acc = s.new_output_acc(s.cfg.shell_buffer_bytes)
+	local acc = s.new_output_acc(SHELL_BUFFER_BYTES)
 	local sc = {
 		acc = acc,
 		phase = "start",
@@ -200,7 +203,7 @@ end
 --- there; the shell isn't reused (the next call already gets a fresh one), so it is
 --- stopped then. Same interface as a mare.proc job (see the jobs plugin).
 local function new_command_handle(s, h, sc)
-	local cap = s.cfg.shell_buffer_bytes
+	local cap = SHELL_BUFFER_BYTES
 	local q = { unread = "", lost = 0, tail = "", total = 0, started = mare.task.clock() }
 	sc.sink = function(chunk)
 		if chunk == "" then
@@ -546,9 +549,9 @@ local function run_persistent(s, a, t)
 				return finish_trailer(s, code, dir, h, sc, notes, fresh)
 			end
 		end
-		if t.update and mare.task.clock() - last > s.cfg.update_interval_ms then
+		if t.update and mare.task.clock() - last > UPDATE_INTERVAL_MS then
 			last = mare.task.clock()
-			t.update({ output = sc.acc:tail_of(s.cfg.live_tail_bytes) })
+			t.update({ output = sc.acc:tail_of(LIVE_TAIL_BYTES) })
 		end
 		local st = h:wait({ timeout_ms = 50, cancel = t.cancel })
 		if st.state == "exited" then
