@@ -485,19 +485,19 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         Ok(normalize_seq_with(&s, &k))
     })?;
     let km_core = mare_shared::lua::core::keymap::handle(lua)?;
-    // Shared validation helper for both `check` and `prepare_batch`: validates reserved keys,
-    // bindable context/sequence/core-action target, `when` predicates, and (when requested)
-    // default-layer printable-key guards.
+    // Shared validation helper for both `check` and `prepare_batch`: expects an already-normalized
+    // canonical key sequence, and validates reserved keys, bindable context/sequence/core-action
+    // target, `when` predicates, and (when requested) default-layer printable-key guards.
     fn validate_binding_spec(
         km: &mare_shared::bindings::Keymap,
         s: &UiShared,
         context: &str,
-        raw_or_norm_key: &str,
+        norm_key: &str,
         when: &Value,
         action: Option<&str>,
         check_printable: bool,
     ) -> Result<When, String> {
-        let norm_key = mare_shared::bindings::normalize_key_sequence(raw_or_norm_key)?;
+        mare_shared::bindings::validate_canonical_key_sequence(norm_key)?;
         for token in norm_key.split_whitespace() {
             let normalized = s.normalize_key(token);
             if mare_shared::bindings::is_reserved(&normalized) {
@@ -507,7 +507,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                 ));
             }
         }
-        km.check_binding_target(context, &norm_key, action)?;
+        km.check_binding_target(context, norm_key, action)?;
         let names: Vec<String> = match when {
             Value::Nil => vec![],
             Value::String(st) => vec![st.to_string_lossy()],
@@ -516,7 +516,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
         };
         let parsed = When::parse(names.iter().map(String::as_str))?;
         if check_printable && parsed.all == 0 && parsed.none == 0 {
-            let first_key = norm_key.split_whitespace().next().unwrap_or(&norm_key);
+            let first_key = norm_key.split_whitespace().next().unwrap_or(norm_key);
             if mare_shared::bindings::is_printable_key_name(first_key)
                 && let Some(def) = km.context_def(context)
                 && !def.swallow_printable
@@ -540,7 +540,15 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
             lua,
             move |_, (context, key, when, action): (String, String, Value, Option<String>)| {
                 let km = s.keymap.read().unwrap();
-                Ok(match validate_binding_spec(&km, &s, &context, &key, &when, action.as_deref(), false) {
+                let res = (|| -> Result<When, String> {
+                    let norm = if mare_shared::bindings::validate_canonical_key_sequence(&key).is_ok() {
+                        key
+                    } else {
+                        mare_shared::bindings::normalize_key_sequence(&key)?
+                    };
+                    validate_binding_spec(&km, &s, &context, &norm, &when, action.as_deref(), false)
+                })();
+                Ok(match res {
                     Ok(w) => (Some(w.all), Some(w.none), None),
                     Err(e) => (None, None, Some(e)),
                 })

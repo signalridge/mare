@@ -77,13 +77,10 @@ pub(super) async fn options_set(
         if !sync_base {
             return;
         }
+        let _ = conn.rpc.refresh_runtime_defaults();
         let mut defaults = conn.rpc.runtime_defaults.borrow_mut();
-        let current_epoch = rt.host.reload_epoch();
-        if defaults.anchor_reload_epoch.is_some_and(|epoch| epoch != current_epoch) {
-            *defaults = RuntimeDefaults::default();
-        }
         defaults.anchor_session_id = Some(rt.session_id.clone());
-        defaults.anchor_reload_epoch = Some(current_epoch);
+        defaults.anchor_reload_epoch = Some(rt.host.reload_epoch());
         for (k, v) in &values {
             if let Some(keys) = allowed
                 && !keys.iter().any(|ak| ak == k)

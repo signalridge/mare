@@ -894,6 +894,75 @@ fn parse_key_token(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// Validate a canonical key token (`ctrl+t`, `<`, `ctrl+<`, `space`, `f1`, ...).
+/// Unlike `parse_key_token`, this accepts already-canonical key names without re-parsing `<...>` brackets.
+fn validate_canonical_key_token(tok: &str) -> Result<(), String> {
+    if tok.is_empty() {
+        return Err("key token must be non-empty".into());
+    }
+    let mut rest = tok;
+    let mut had_ctrl = false;
+    let mut had_alt = false;
+    let mut had_shift = false;
+    let mut had_super = false;
+    loop {
+        if let Some(r) = rest.strip_prefix("ctrl+")
+            && !had_ctrl
+        {
+            had_ctrl = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("alt+")
+            && !had_alt
+        {
+            had_alt = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("shift+")
+            && !had_shift
+        {
+            had_shift = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("super+")
+            && !had_super
+        {
+            had_super = true;
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    match rest {
+        "esc" | "enter" | "tab" | "backspace" | "delete" | "insert" | "up" | "down" | "left" | "right" | "home"
+        | "end" | "pageup" | "pagedown" | "space" => Ok(()),
+        k if k.len() > 1 && k.starts_with('f') && k[1..].parse::<u8>().is_ok_and(|n| n >= 1) => Ok(()),
+        k => {
+            let mut chars = k.chars();
+            let Some(c) = chars.next() else {
+                return Err(format!("missing key name in {tok:?}"));
+            };
+            if chars.next().is_some() {
+                return Err(format!("unknown key {tok:?}"));
+            }
+            if c.is_uppercase() {
+                return Err(format!("non-canonical uppercase key {tok:?}"));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Validate an already-canonicalized key sequence (`"<"`, `"ctrl+<"`, `"ctrl+x g"`, `"g g"`).
+/// Does not invoke angle-bracket `<...>` normalization, so literal `"<"` and `"ctrl+<"` stay valid.
+pub fn validate_canonical_key_sequence(norm: &str) -> Result<(), String> {
+    let trimmed = norm.trim();
+    if trimmed.is_empty() {
+        return Err("key must be a non-empty string".into());
+    }
+    for tok in trimmed.split_whitespace() {
+        validate_canonical_key_token(tok)?;
+    }
+    Ok(())
+}
+
 /// Validate and canonicalize a key sequence (e.g. `"<C-t>"` -> `"ctrl+t"`, `"<C-x>g"` -> `"ctrl+x g"`).
 /// Rejects empty strings, unclosed `<...>`, unknown modifiers, and unrecognized key names (such as `"<C-Foo>"`).
 pub fn normalize_key_sequence(raw: &str) -> Result<String, String> {
@@ -903,7 +972,7 @@ pub fn normalize_key_sequence(raw: &str) -> Result<String, String> {
     }
     let mut tokens = Vec::new();
     for chunk in trimmed.split_whitespace() {
-        if !chunk.contains('<') {
+        if !chunk.contains('<') || chunk == "<" || (!chunk.starts_with('<') && parse_key_token(chunk).is_ok()) {
             tokens.push(parse_key_token(chunk)?);
             continue;
         }
@@ -1379,6 +1448,14 @@ mod tests {
         assert_eq!(normalize_key_sequence("<C->>").unwrap(), "ctrl+>");
         assert_eq!(normalize_key_sequence("<lt>").unwrap(), "<");
         assert_eq!(normalize_key_sequence("<C-lt>").unwrap(), "ctrl+<");
+        assert_eq!(normalize_key_sequence("<").unwrap(), "<");
+        assert_eq!(normalize_key_sequence("ctrl+<").unwrap(), "ctrl+<");
+        assert!(validate_canonical_key_sequence("<").is_ok());
+        assert!(validate_canonical_key_sequence("ctrl+<").is_ok());
+        assert!(validate_canonical_key_sequence("ctrl+x g").is_ok());
+        assert!(validate_canonical_key_sequence("<lt>").is_err());
+        assert!(validate_canonical_key_sequence("<C-Foo>").is_err());
+        assert!(validate_canonical_key_sequence("").is_err());
         assert!(normalize_key_sequence("").is_err());
         assert!(normalize_key_sequence("   ").is_err());
         assert!(normalize_key_sequence("<C-Foo>").is_err());

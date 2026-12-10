@@ -339,6 +339,26 @@ fn chrome_theme_styles_spinner_editor_keymap_and_syntax_theme() {
         assert(#km.hint("delete_line", "editor") >= 1)
         assert(ui.keymap()["C-k"] == "delete_line")
 
+        local prep = km.prepare_batch({
+            { context = "editor", key = "<lt>", when = nil, action = "lt_action" },
+            { context = "editor", key = "<C-lt>", when = nil, action = "clt_action" },
+        })
+        assert(prep[1].key == "<" and prep[2].key == "ctrl+<")
+        local a_lt, n_lt, e_lt = km.check("editor", "<lt>", nil)
+        assert(a_lt == 0 and n_lt == 0 and e_lt == nil)
+        local a_lt_norm, n_lt_norm, e_lt_norm = km.check("editor", "<", nil)
+        assert(a_lt_norm == 0 and n_lt_norm == 0 and e_lt_norm == nil)
+        local a_clt_norm, n_clt_norm, e_clt_norm = km.check("editor", "ctrl+<", nil)
+        assert(a_clt_norm == 0 and n_clt_norm == 0 and e_clt_norm == nil)
+        km.set_bindings_batch({
+            { "editor", prep[1].key, { { action = "lt_action", rank = 1, seq = 1, all = 0, none = 0, lua = false } } },
+            { "editor", prep[2].key, { { action = "clt_action", rank = 1, seq = 2, all = 0, none = 0, lua = false } } },
+        })
+        assert(ui.keymap()["<"] == "lt_action")
+        assert(ui.keymap()["ctrl+<"] == "clt_action")
+        assert(#km.hint("lt_action", "editor") >= 1)
+        assert(#km.hint("clt_action", "editor") >= 1)
+
         ui.theme(nil)
         ui.theme({ accent = "#112233", ignored = "not-a-color" })
 

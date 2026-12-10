@@ -139,16 +139,7 @@ impl OrchestratorExt for RpcSessionExt {
         let Some(rpc) = self.rpc.upgrade() else {
             return Box::pin(async {});
         };
-        let defaults = {
-            let mut d = rpc.runtime_defaults.borrow_mut();
-            if let (Some(sid), Some(epoch)) = (&d.anchor_session_id, d.anchor_reload_epoch)
-                && let Ok(anchor_rt) = rpc.manager.session(sid)
-                && anchor_rt.host.reload_epoch() != epoch
-            {
-                *d = super::RuntimeDefaults::default();
-            }
-            d.clone()
-        };
+        let defaults = rpc.refresh_runtime_defaults();
         let rt = Rc::clone(rt);
         Box::pin(async move {
             mare_host::config::options::apply_runtime_defaults(

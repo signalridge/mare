@@ -543,6 +543,23 @@ impl RpcRuntime {
         }
     }
 
+    pub(super) fn refresh_runtime_defaults(&self) -> RuntimeDefaults {
+        let mut defaults = self.runtime_defaults.borrow_mut();
+        if let Some(sid) = defaults.anchor_session_id.as_deref() {
+            match self.manager.session(sid) {
+                Ok(anchor_rt) => {
+                    if defaults.anchor_reload_epoch.is_some_and(|epoch| epoch != anchor_rt.host.reload_epoch()) {
+                        *defaults = RuntimeDefaults::default();
+                    }
+                }
+                Err(_) => {
+                    *defaults = RuntimeDefaults::default();
+                }
+            }
+        }
+        defaults.clone()
+    }
+
     pub(super) fn anchor_host(&self) -> Option<Arc<Host>> {
         if let Ok(rt) = self.anchor_session() {
             return Some(rt.host.clone());

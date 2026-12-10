@@ -1640,6 +1640,172 @@ async fn reload_config_on_anchor_session_clears_runtime_defaults_for_session_cre
 }
 
 #[tokio::test]
+async fn options_set_clears_reloaded_anchor_defaults_and_preserves_unreloaded_across_anchor_switch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', plugins = { permissions = { enabled = false }, approvals = { policy = 'ask' } } })\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({}),
+                load_init: true,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // 1. Set runtime defaults on anchor `s1` (`model` + `plugins.approvals.policy`).
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": {
+                            "plugins.approvals.policy": "never",
+                            "model": "faux/echo2"
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+
+            // 2. Reload `s1` (advancing `s1`'s epoch, leaving any new session B at epoch 0).
+            rpc.manager.session(&s1).unwrap().host.reload_config().await.unwrap();
+
+            // 3. Create session B (`make_default = true`) so global anchor switches from `s1` to B.
+            let dir2 = tempfile::tempdir().unwrap();
+            let b_opts = mare_host::HostOptions {
+                cwd: dir2.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({}),
+                load_init: true,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let rt_b = rpc.manager.create_session(b_opts).await.unwrap();
+            let sb = rt_b.session_id.clone();
+            *rpc.anchor_session_id.borrow_mut() = Some(sb.clone());
+
+            // 4. Setting an unrelated option on B must clear `s1`'s stale pre-reload `plugins.approvals.policy`
+            //    instead of mistakenly comparing `s1`'s stored epoch against B's fresh epoch 0.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": sb,
+                        "values": { "model": "faux/echo2" }
+                    }
+                }),
+            )
+            .await;
+            let r3 = read_reply(&mut cr, 3).await;
+            assert!(r3.get("error").is_none(), "{r3}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.create","params":{}})).await;
+            let sc = read_reply(&mut cr, 4).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":5,"method":"options.get","params":{"session_id":sc,"keys":["plugins.approvals.policy","model"]}}),
+            )
+            .await;
+            let gc = read_reply(&mut cr, 5).await["result"].clone();
+            assert_eq!(gc["plugins.approvals.policy"], "ask", "stale pre-reload default from old anchor must not leak: {gc}");
+            assert_eq!(gc["model"], "faux/echo2", "{gc}");
+
+            // 5. Conversely, when the current anchor (`sc`) has NOT reloaded, creating/switching to a new
+            //    anchor (`sd` via `session.create`) and calling `options.set` preserves valid un-reloaded defaults.
+            assert_eq!(rpc.anchor_session_id.borrow().as_deref(), Some(sc.as_str()));
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": sc,
+                        "values": { "plugins.approvals.policy": "untrusted" }
+                    }
+                }),
+            )
+            .await;
+            let r6 = read_reply(&mut cr, 6).await;
+            assert!(r6.get("error").is_none(), "{r6}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{}})).await;
+            let sd = read_reply(&mut cr, 7).await["result"]["session_id"].as_str().unwrap().to_string();
+            assert_eq!(rpc.anchor_session_id.borrow().as_deref(), Some(sd.as_str()));
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": sd,
+                        "values": { "model": "faux/echo" }
+                    }
+                }),
+            )
+            .await;
+            let r8 = read_reply(&mut cr, 8).await;
+            assert!(r8.get("error").is_none(), "{r8}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.create","params":{}})).await;
+            let se = read_reply(&mut cr, 9).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":10,"method":"options.get","params":{"session_id":se,"keys":["plugins.approvals.policy","model"]}}),
+            )
+            .await;
+            let ge = read_reply(&mut cr, 10).await["result"].clone();
+            assert_eq!(ge["plugins.approvals.policy"], "untrusted", "{ge}");
+            assert_eq!(ge["model"], "faux/echo", "{ge}");
+
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(30), task)
+                .await
+                .expect("serve_manager task did not finish within 30s")
+                .unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn abort_on_other_session_does_not_cancel_in_flight_mcp_elicitation() {
     tokio::task::LocalSet::new()
         .run_until(async {
