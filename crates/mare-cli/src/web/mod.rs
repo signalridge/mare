@@ -27,9 +27,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mare_binding::http_serve::host_transport::{
     AuthOutcome, AuthState, ServeBody, TokenSource, accept_backoff_wait, acquire_permit,
     create_websocket_upgrade_response, empty_body, full_body, is_loopback_host, is_loopback_ip,
-    is_valid_loopback_host_header, is_websocket_upgrade_request, next_listener_cookie_name, parse_trusted_hosts,
-    plain_status_response,
-    validate_request_host, validate_request_origin,
+    is_websocket_upgrade_request, parse_trusted_hosts, plain_status_response, validate_request_host,
+    validate_request_origin,
 };
 use mare_host::{AssetResolve, WebListenerInfo, WebRouteRequest};
 use serde::{Deserialize, Serialize};

@@ -2215,7 +2215,7 @@ fn agents_md_oversized_warns_headless_stderr_and_bad_skill_frontmatter_warns_doc
     std::fs::write(work.path().join("AGENTS.md"), "a".repeat(300 * 1024)).unwrap();
 
     // Skill with numeric description (non-string), skill with empty name, and valid skills z/a.
-    let skills = home.path().join(".config/mare/skills");
+    let skills = home.path().join("config/skills");
     write(&skills.join("bad-desc/SKILL.md"), "---\nname: bad-desc\ndescription: 123\n---\nbody\n");
     write(&skills.join("bad-name/SKILL.md"), "---\nname: 999\ndescription: valid\n---\nbody\n");
     write(&skills.join("z-skill/SKILL.md"), "---\nname: z-skill\ndescription: z\n---\nz\n");
