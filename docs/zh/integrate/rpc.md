@@ -270,7 +270,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 | `unsupported_version` | `-32000` | 不支持的协议版本。 |
 | `request_id_conflict` | `-32000` | `agent.prompt` 的 `request_id` 被不同内容重复使用。 |
 | `unsupported` | `-32000` | 不支持的能力或媒体输入；`data.data.capability` 说明是哪一项。 |
-| `timed_out`、`disconnected`、`denied` | `-32000` | 服务调用超时、回调断开，或对本连接拒绝执行（例如对等套接字上不允许的契约服务操作或更宽泛的 `events.subscribe` 过滤条件，以及受限主连接上需要 `remote_admin` 的调用）。远端实现返回的错误没有结构化码时为 `internal`。 |
+| `timed_out`、`disconnected`、`denied` | `-32000` | 服务调用超时、回调断开，或对本连接拒绝执行（例如对等套接字上不允许的契约服务操作或更宽泛的 `events.subscribe` 过滤条件）。远端实现返回的错误没有结构化码时为 `internal`。 |
 
 ## 限制
 
