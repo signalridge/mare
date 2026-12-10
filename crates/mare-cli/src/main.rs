@@ -728,7 +728,7 @@ async fn prepare_non_tui_host(
             host.shutdown().await;
             return Err(fail(msg));
         }
-        return settle_non_tui_host(host, peer, fail).await;
+        return settle_non_tui_host(host, true, peer, &fail).await;
     }
     if let Err(msg) = report_config_warnings(host, false).await {
         host.shutdown().await;
@@ -740,17 +740,22 @@ async fn prepare_non_tui_host(
         return Err(fail(msg));
     }
     report_plugin_warnings(host);
-    settle_non_tui_host(host, peer, fail).await
+    settle_non_tui_host(host, false, peer, &fail).await
 }
 
 async fn settle_non_tui_host(
     host: &std::sync::Arc<Host>,
+    strict_config: bool,
     peer: bool,
     fail: impl Fn(String) -> i32,
 ) -> std::result::Result<(), i32> {
     if let Err(e) = settle_headless_trust(host).await {
         host.shutdown().await;
         return Err(fail(format!("{e:#}")));
+    }
+    if strict_config && let Some(msg) = strict_startup_error(host) {
+        host.shutdown().await;
+        return Err(fail(msg));
     }
     if peer {
         start_peer(host);

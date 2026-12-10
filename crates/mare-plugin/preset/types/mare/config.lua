@@ -8,7 +8,7 @@
 -- BEGIN GENERATED SetupOpts (scripts/gen_options.py)
 ---@class (exact) mare.SetupOpts
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
----@field border? "rounded"|"single"|"double"|"thick"|"hidden" panel/popup borders: rounded|single|double|thick|hidden
+---@field border? "rounded"|"single"|"plain"|"double"|"thick"|"hidden"|"none" panel/popup borders: rounded|single|plain|double|thick|hidden|none
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
 ---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }
 ---@field copy? table /copy: { always_full = true } skips the code-block picker and copies the whole response
@@ -20,7 +20,7 @@
 ---@field flavor_dark? string flavor selected by auto on a dark or unknown terminal background
 ---@field flavor_light? string flavor selected by auto on a light terminal background
 ---@field icons? "nerd"|"unicode"|"ascii" icon set: nerd|unicode|ascii (default: auto-detect)
----@field images_protocol? "kitty"|"iterm2"|"sixel"|"none" terminal image protocol: kitty|iterm2|sixel|none (default: detected)
+---@field images_protocol? "kitty"|"iterm2"|"sixel"|"none"|"off"|"false" terminal image protocol: kitty|iterm2|sixel|none|off|false (default: detected)
 ---@field key_conflicts? table extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"|"any", by = "…", fix = "…" }, … } (appended to the built-in table)
 ---@field keys? table<string, string|false> key -> action shorthand
 ---@field logo? boolean|"compact" startup logo on a new session: true (pixel logo) | false | "compact" (one line)

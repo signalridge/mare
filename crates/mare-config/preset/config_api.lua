@@ -285,10 +285,10 @@ mare.options = mare.options
 		},
 		border = {
 			type = "enum",
-			choices = { "rounded", "single", "double", "thick", "hidden" },
-			luals_type = '"rounded"|"single"|"double"|"thick"|"hidden"',
+			choices = { "rounded", "single", "plain", "double", "thick", "hidden", "none" },
+			luals_type = '"rounded"|"single"|"plain"|"double"|"thick"|"hidden"|"none"',
 			default = "rounded",
-			desc = "panel/popup borders: rounded|single|double|thick|hidden",
+			desc = "panel/popup borders: rounded|single|plain|double|thick|hidden|none",
 		},
 		icons = {
 			type = "enum",
@@ -306,9 +306,9 @@ mare.options = mare.options
 		},
 		images_protocol = {
 			type = "enum",
-			choices = { "kitty", "iterm2", "sixel", "none" },
-			luals_type = '"kitty"|"iterm2"|"sixel"|"none"',
-			desc = "terminal image protocol: kitty|iterm2|sixel|none (default: detected)",
+			choices = { "kitty", "iterm2", "sixel", "none", "off", "false" },
+			luals_type = '"kitty"|"iterm2"|"sixel"|"none"|"off"|"false"',
+			desc = "terminal image protocol: kitty|iterm2|sixel|none|off|false (default: detected)",
 		},
 		copy = {
 			type = "table",

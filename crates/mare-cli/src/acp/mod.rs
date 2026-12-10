@@ -733,6 +733,11 @@ async fn start_host(
         host.shutdown().await;
         return Err(err);
     }
+    if strict_config && let Some(msg) = crate::strict_startup_error(&host) {
+        let err = AcpErr::InvalidParams(msg).with_projector(&host);
+        host.shutdown().await;
+        return Err(err);
+    }
     if let Some((session_id, _)) = resume
         && let Some((err, code)) = crate::headless::resume_error_details(&host).await
     {

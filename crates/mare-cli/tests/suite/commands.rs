@@ -3376,16 +3376,29 @@ async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
             CM:run("/export /dev/null/wave3e_out.md")
             mare.task.sleep(100)
 
-            -- #859: rejected command table outcome is normalized cleanly and rejects contract runs
+            -- #859 & #997: status payloads preserved for completed/cancelled, rejected surfaced cleanly
             CM:register("_wave3e_reject_probe", {
                 description = "probe",
                 run = function() return { status = "rejected", reason = "blocked here" } end,
             })
+            CM:register("_wave3e_completed_probe", {
+                description = "probe completed",
+                run = function() return { status = "completed" } end,
+            })
+            CM:register("_wave3e_cancelled_probe", {
+                description = "probe cancelled",
+                run = function() return { status = "cancelled" } end,
+            })
             local e_rejected = run_err("/_wave3e_reject_probe")
-            local norm_rejected = require("commands.availability").normalize_result({
+            local res_completed = CM:run("/_wave3e_completed_probe")
+            local res_cancelled = CM:run("/_wave3e_cancelled_probe")
+            local avail = require("commands.availability")
+            local norm_rejected = avail.normalize_result({
                 status = "rejected",
                 reason = "blocked here",
             })
+            local norm_completed = avail.normalize_result({ status = "completed" })
+            local norm_cancelled = avail.normalize_result({ status = "cancelled" })
 
             -- #860: kernel/doctor reports formatted web search/fetch backend strings
             local checks = {}
@@ -3415,7 +3428,11 @@ async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
                 e_ws_missing = e_ws_missing,
                 e_wf_missing = e_wf_missing,
                 e_rejected = e_rejected,
+                res_completed = res_completed,
+                res_cancelled = res_cancelled,
                 norm_rejected = norm_rejected,
+                norm_completed = norm_completed,
+                norm_cancelled = norm_cancelled,
                 notices = N,
                 web_checks = web_checks,
                 card_text = card_text,
@@ -3437,8 +3454,14 @@ async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
         assert!(v["e_ws_missing"].as_str().unwrap().contains("unknown search backend"), "{v}");
         assert!(v["e_wf_missing"].as_str().unwrap().contains("unknown fetch backend"), "{v}");
         assert_eq!(v["e_rejected"], json!("blocked here"), "{v}");
+        assert_eq!(v["res_completed"]["result"], json!({ "status": "completed" }), "{v}");
+        assert_eq!(v["res_cancelled"]["result"], json!({ "status": "cancelled" }), "{v}");
         assert_eq!(v["norm_rejected"]["ok"], json!(false), "{v}");
         assert_eq!(v["norm_rejected"]["message"], json!("blocked here"), "{v}");
+        assert_eq!(v["norm_completed"]["ok"], json!(true), "{v}");
+        assert_eq!(v["norm_completed"]["result"], json!({ "status": "completed" }), "{v}");
+        assert_eq!(v["norm_cancelled"]["ok"], json!(true), "{v}");
+        assert_eq!(v["norm_cancelled"]["result"], json!({ "status": "cancelled" }), "{v}");
 
         let joined_notices = v["notices"]
             .as_array()

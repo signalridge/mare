@@ -620,6 +620,42 @@ fn strict_config_refuses_plugin_apply_setup_failures() {
         assert_eq!(rpc.status.code(), Some(2), "{plugin} rpc strict-config must exit 2: {rpc_err}");
         assert!(rpc_err.contains("--strict-config") && rpc_err.contains(expected_msg), "{plugin}: {rpc_err}");
     }
+
+    // Trusted project warnings settled via `trust_default = "trust"` must also fail `--strict-config`.
+    let home = setup_invocation_override_home();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        "mare.setup { model = \"faux/echo\", trust_default = \"trust\" }\n",
+    )
+    .unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join(".mare/plugins")).unwrap();
+    std::fs::write(ws.path().join(".mare/init.lua"), "mare.o.scrol_lines = 5\n").unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args(["-p", "--strict-config", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(ws.path())
+        .stdin(Stdio::null());
+    let out = cmd.run_output();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "trusted project warning must fail --strict-config: {err}");
+    assert!(err.contains("--strict-config") && err.contains("scrol_lines"), "{err}");
+
+    std::fs::write(ws.path().join(".mare/init.lua"), "mare.plugin(\"proj-fail\", {})\n").unwrap();
+    std::fs::write(
+        ws.path().join(".mare/plugins/proj-fail.lua"),
+        "return { name = \"proj-fail\", apply = function() error(\"project plugin boom\", 0) end }\n",
+    )
+    .unwrap();
+    let mut cmd2 = mare_cmd();
+    cmd2.args(["-p", "--strict-config", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(ws.path())
+        .stdin(Stdio::null());
+    let out2 = cmd2.run_output();
+    let err2 = String::from_utf8_lossy(&out2.stderr);
+    assert_eq!(out2.status.code(), Some(2), "trusted project plugin failure must fail --strict-config: {err2}");
+    assert!(err2.contains("--strict-config") && err2.contains("project plugin boom"), "{err2}");
 }
 
 /// Valid `--set` overrides pass cleanly under `--strict-config`, and invalid env overrides warn or exit 2.

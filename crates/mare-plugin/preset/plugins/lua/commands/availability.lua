@@ -140,11 +140,16 @@ local function parse_outcome(res, extra)
 		elseif res.text ~= nil then
 			msg = tostring(res.text)
 		end
-		local has_payload = (res.ok == nil and res.kind == nil and res.status == nil)
-			or has_extra_keys(
+		local has_payload
+		if not ok_val or res.ok ~= nil or res.kind ~= nil then
+			has_payload = has_extra_keys(
 				res,
 				{ ok = true, kind = true, status = true, message = true, error = true, reason = true, text = true }
 			)
+		else
+			-- Preserve structured non-rejected payloads (e.g. `{ status = "completed" }` or `{ status = "cancelled" }`).
+			has_payload = true
+		end
 		return ok_val, msg, has_payload and res or nil, false
 	end
 	if type(res) == "string" then

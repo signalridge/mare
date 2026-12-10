@@ -9,7 +9,7 @@
 | オプション | 型 | 既定値 | 説明 |
 |---|---|---|---|
 | `agents` | table | `{ max_active = 16, max_depth = 4 }` | root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation |
-| `border` | enum | `"rounded"` | panel/popup borders: rounded\|single\|double\|thick\|hidden |
+| `border` | enum | `"rounded"` | panel/popup borders: rounded\|single\|plain\|double\|thick\|hidden\|none |
 | `cache_retention` | enum | `"short"` | prompt cache retention tier: none\|short\|long (default short) |
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
 | `copy` | table |  | /copy: { always_full = true } skips the code-block picker and copies the whole response |
@@ -21,7 +21,7 @@
 | `flavor_dark` | string | `"dark"` | flavor selected by auto on a dark or unknown terminal background |
 | `flavor_light` | string | `"light"` | flavor selected by auto on a light terminal background |
 | `icons` | enum |  | icon set: nerd\|unicode\|ascii (default: auto-detect) |
-| `images_protocol` | enum |  | terminal image protocol: kitty\|iterm2\|sixel\|none (default: detected) |
+| `images_protocol` | enum |  | terminal image protocol: kitty\|iterm2\|sixel\|none\|off\|false (default: detected) |
 | `key_conflicts` | table |  | extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"\|"any", by = "…", fix = "…" }, … } (appended to the built-in table) |
 | `keys` | table |  | key -&gt; action shorthand |
 | `logo` | union |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
