@@ -596,6 +596,7 @@ Defined in `types/mare/services/tasks.gen.lua`.
 | `ctx.tasks:close_view()` | Close the active task/subagent view back to its parent (Lua-only). |
 | `ctx.tasks:counts()` | Count active subagents, waiting tasks, and the active running workflow (Lua-only). |
 | `ctx.tasks:current_view()` | Return metadata about the currently open task/subagent transcript view, or nil (Lua-only). |
+| `ctx.tasks:dock_focused()` | Return whether the below-editor tasks dock currently has keyboard focus (Lua-only). |
 | `ctx.tasks:finish(task_id, status, opts)` | Transition a task to a terminal status idempotently. |
 | `ctx.tasks:get(task_id)` | Get a task by task_id in the current session. |
 | `ctx.tasks:has_workflow_parent(subagent_id)` | Return whether `subagent_id` has a live workflow parent task (Lua-only). |
@@ -1676,6 +1677,7 @@ Defined in `types/mare/ui.lua`. Also reachable as `mare.ui.*` (`mare.ui = ui`).
 | `ui.ToolCall:render(call, result, expanded, info)` |  |
 | `ui.ToolCall:running(label)` | The head of a running call: a spinner, or a steady pending dot when `still` is set. |
 | `ui.ToolCall:has_diff(node)` | Whether `node` is, or holds, a diff (edit / write / apply_patch results). |
+| `ui.has_custom_tool_call(part)` | Whether `ui.ToolCall.header` or `ui.ToolCall.render` has been customized. |
 | `ui.status(id, spec)` | Register or update a status bar segment; returns a release function. |
 | `ui.status_redraw(id)` | Redraw one registered status segment (`id`) or all of them (`nil`). |
 | `ui.Editor:apply()` |  |

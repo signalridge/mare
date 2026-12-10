@@ -36,6 +36,10 @@ function M:counts() end
 ---@return table|nil
 function M:current_view() end
 
+--- Return whether the below-editor tasks dock currently has keyboard focus (Lua-only).
+---@return boolean
+function M:dock_focused() end
+
 --- Transition a task to a terminal status idempotently.
 ---@param task_id string
 ---@param status "running"|"completed"|"failed"|"cancelled"|"interrupted"

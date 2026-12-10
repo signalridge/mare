@@ -436,10 +436,19 @@ function ui.ToolCall:running(label)
 	return ui.Spinner(label)
 end
 
---- verb(name, state) -> the tool's verb in the tense for `state`, or nil when it has none
+--- verb(name, state) -> the tool's verb in the tense for `state`, or nil when it has none (and on error)
 function ui.ToolCall:verb(name, state)
 	local t = name and self.tenses and self.tenses[string.lower(name)]
-	return t and (state == "running" and t[1] or t[2]) or nil
+	if not t then
+		return nil
+	end
+	if state == "running" then
+		return t[1]
+	end
+	if state == "ok" or state == nil then
+		return t[2]
+	end
+	return nil
 end
 
 function ui.ToolCall:header(summary, state, source)
@@ -591,6 +600,27 @@ function ui.ToolCall:render(call, result, expanded, info)
 		node = ui.Lines({ self:result_text(info.text, true, expanded), node })
 	end
 	return ui.Lines({ head, self:body(node) })
+end
+
+local default_tool_header = ui.ToolCall.header
+local default_tool_render = ui.ToolCall.render
+
+--- Whether `ui.ToolCall.header` or `ui.ToolCall.render` was replaced/wrapped after preset load.
+---@param part? "header"|"render"
+---@return boolean
+function ui.has_custom_tool_call(part)
+	local tc = type(ui.ToolCall) == "table" and ui.ToolCall or nil
+	if tc == nil then
+		return false
+	end
+	if part == "header" then
+		return tc.header ~= nil and tc.header ~= default_tool_header
+	end
+	if part == "render" then
+		return tc.render ~= nil and tc.render ~= default_tool_render
+	end
+	return (tc.header ~= nil and tc.header ~= default_tool_header)
+		or (tc.render ~= nil and tc.render ~= default_tool_render)
 end
 
 ---------------------------------------------------------------------------

@@ -149,7 +149,7 @@ return {
 		end)
 
 		-- Activity & transient flash state (lightweight in-memory trackers; no submodule requires).
-		local act = { running = false, queued = 0, agents = 0, editor_empty = true }
+		local act = { running = false, queued = 0, agents = 0, editor_empty = true, tasks_focused = false }
 		local children = {}
 		local flash, flash_gen = nil, 0
 		local look_cache
@@ -371,10 +371,23 @@ return {
 					redraw_both()
 				end
 			end
+			local function sync_focus()
+				local tf = c.tasks.dock_focused and c.tasks:dock_focused() == true or false
+				if act.tasks_focused ~= tf then
+					act.tasks_focused = tf
+					redraw_both()
+				end
+			end
 			sync_agents()
+			sync_focus()
 			c:on("tasks/changed", sync_agents)
+			c.tasks:on_redraw(sync_focus)
 			return function()
 				has_tasks = false
+				if act.tasks_focused then
+					act.tasks_focused = false
+					redraw_both()
+				end
 			end
 		end)
 		for ev, d in pairs({ ["subagent/started"] = true, ["subagent/completed"] = false }) do

@@ -8,10 +8,10 @@ The `changes` plugin stores snapshots beside the session log at `<session-path>.
 
 ### Inspecting changes with `/diff` and `Ctrl+R`
 
-- `/diff` opens an overlay listing every turn that modified files through mare tools, newest first, with `+adds / -dels` counts and unified diffs.
+- `/diff` opens an overlay listing every turn that modified files through mare tools (newest first, with `+adds / -dels` counts and unified diffs) as well as shell-only turns flagged as unrecorded.
 - `Ctrl+R` (or `/review changes`) opens the multi-scope change viewer: mare's per-turn edits (`turns`), plus git `unstaged`, `staged`, and `committed` (last commit) diffs. Diffs longer than `collapse_lines` (default 400) start collapsed.
 
-If a turn ran shell commands (`bash`, `powershell`, or `shell`), mare flags it because shell side effects cannot be snapshotted by the file guard.
+If a turn ran shell commands (`bash`, `powershell`, or `shell`), mare flags it in `/diff` and `/rewind` because shell side effects cannot be snapshotted by the file guard. Turns that ran only shell commands with no file-tool edits cannot be file-rewound by `/rewind` (use `/undo` to rewind the conversation).
 
 ### Restoring files with `/rewind`
 

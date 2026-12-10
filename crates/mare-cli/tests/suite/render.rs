@@ -103,7 +103,7 @@ async fn tool_call_header_switches_from_present_to_past_tense() {
         let other = render(&env, 60, "", &head("Probe(cargo test)", "ok")).await;
         assert!(running.contains("Reading src/lib.rs"), "{running:?}");
         assert!(done.contains("● Read src/lib.rs") && !done.contains("Reading"), "{done:?}");
-        assert!(edited.contains("Edited a.rs"), "{edited:?}");
+        assert!(edited.contains("Edit(a.rs)") && !edited.contains("Edited"), "{edited:?}");
         assert!(other.contains("Probe(cargo test)"), "{other:?}");
     })
     .await

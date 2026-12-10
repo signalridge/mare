@@ -3967,3 +3967,38 @@ async fn issue_864_bare_slash_invalid_copy_and_resume_search_current_session() {
     })
     .await
 }
+
+/// Issue #840: silent non-zero shell-mode (`!cmd`) commands surface `[exit N]` instead of `(no output)`,
+/// and non-empty failing commands surface `(exit N)` in text, both live and on session replay.
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_mode_surfaces_non_zero_exit_code_in_text_live_and_replayed() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("!true").await;
+        t.until("silent exit 0 renders (no output)", |s| s.contains("! true") && s.contains("(no output)")).await;
+
+        t.submit("!false").await;
+        t.until("silent non-zero exit renders [exit 1]", |s| s.contains("! false") && s.contains("[exit 1]")).await;
+        assert!(
+            !t.history().lines().skip_while(|l| !l.contains("! false")).any(|l| l.contains("(no output)")),
+            "failing silent !cmd must not show (no output):\n{}",
+            t.history()
+        );
+
+        t.submit("!sh -c 'echo bad; exit 2'").await;
+        t.until("non-empty failing !cmd renders (exit 2)", |s| s.contains("(exit 2)") && s.contains("bad")).await;
+
+        // Replay path (`push_shell` in transcript.lua) matches live output.
+        let msgs = json!([
+            { "role": "user", "shell": true, "content": [{ "type": "text", "text": "<bash command=\"false\" exit_code=\"1\">\n</bash>" }] },
+            { "role": "user", "shell": true, "content": [{ "type": "text", "text": "<bash command=\"echo bad; exit 2\" exit_code=\"2\">\nbad\n</bash>" }] }
+        ]);
+        t.vt.host.emit_json("session/loaded", json!({ "messages": msgs })).await;
+        t.until("replayed shell-mode exit codes", |s| s.contains("[exit 1]") && s.contains("(exit 2)")).await;
+    })
+    .await
+}

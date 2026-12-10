@@ -45,7 +45,11 @@ return {
 		U.ToolCall.preview_lines = cfg.preview_lines
 		U.ToolCall.diff_fold = cfg.diff_fold_lines
 		-- structural submodules (plugins/lua/ui/), loaded here in dependency order
-		local D = { ctx = ctx, cfg = cfg, U = U }
+		local D = {
+			ctx = ctx,
+			cfg = cfg,
+			U = U,
+		}
 		D.service = require("ui.service")(D)
 
 		if not U.connected() then

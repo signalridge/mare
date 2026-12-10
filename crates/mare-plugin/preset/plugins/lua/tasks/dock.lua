@@ -34,6 +34,9 @@ return function(ctx, _cfg, store, view, svc)
 		focused = on
 		ctx.ui:flag("tasks_focused", focused)
 		dock_ctx:set_active(focused)
+		if store.set_dock_focused then
+			store.set_dock_focused(focused)
+		end
 	end
 
 	--- Partition active rows into pinned waiting approvals (queue order, even inside collapsed
@@ -47,22 +50,42 @@ return function(ctx, _cfg, store, view, svc)
 		for _, t in ipairs(all) do
 			by_id[t.id] = t
 		end
-		-- Two-pass indexing groups active children under active parents regardless of table order
-		-- and promotes active children of finished parents to top-level rows.
+		local function keep_parent_in_dock(t)
+			return not store.is_terminal(t.status)
+				or (t.kind == "workflow" and (t.status == "cancelled" or t.status == "interrupted"))
+		end
+		-- Two-pass indexing groups active children under active parents (and cancelled/interrupted
+		-- workflows that still have active descendants) regardless of table order.
 		for _, t in ipairs(all) do
 			local parent = t.parent_id and t.parent_id ~= t.id and by_id[t.parent_id] or nil
-			if parent and not store.is_terminal(parent.status) then
+			if parent and keep_parent_in_dock(parent) then
 				local list = children_of[t.parent_id]
 				if not list then
 					list = {}
 					children_of[t.parent_id] = list
 				end
 				list[#list + 1] = t
-			elseif not store.is_terminal(t.status) then
-				if t.kind == "workflow" then
-					workflow_roots[#workflow_roots + 1] = t
-				else
-					standalone_roots[#standalone_roots + 1] = t
+			end
+		end
+
+		local function has_active_descendant(t)
+			for _, c in ipairs(children_of[t.id] or {}) do
+				if not store.is_terminal(c.status) or (keep_parent_in_dock(c) and has_active_descendant(c)) then
+					return true
+				end
+			end
+			return false
+		end
+
+		for _, t in ipairs(all) do
+			local parent = t.parent_id and t.parent_id ~= t.id and by_id[t.parent_id] or nil
+			if not (parent and keep_parent_in_dock(parent)) then
+				if not store.is_terminal(t.status) or (keep_parent_in_dock(t) and has_active_descendant(t)) then
+					if t.kind == "workflow" then
+						workflow_roots[#workflow_roots + 1] = t
+					else
+						standalone_roots[#standalone_roots + 1] = t
+					end
 				end
 			end
 		end
@@ -78,7 +101,7 @@ return function(ctx, _cfg, store, view, svc)
 		local function active_children_of(id)
 			local active = {}
 			for _, c in ipairs(children_of[id] or {}) do
-				if not store.is_terminal(c.status) then
+				if not store.is_terminal(c.status) or (keep_parent_in_dock(c) and has_active_descendant(c)) then
 					active[#active + 1] = c
 				end
 			end
@@ -87,7 +110,10 @@ return function(ctx, _cfg, store, view, svc)
 
 		local function has_waiting_descendant(t)
 			for _, c in ipairs(children_of[t.id] or {}) do
-				if not store.is_terminal(c.status) and (c.waiting or has_waiting_descendant(c)) then
+				if
+					(not store.is_terminal(c.status) and (c.waiting or has_waiting_descendant(c)))
+					or (keep_parent_in_dock(c) and has_waiting_descendant(c))
+				then
 					return true
 				end
 			end
@@ -114,15 +140,17 @@ return function(ctx, _cfg, store, view, svc)
 						}
 					end
 					collect_pinned_descendants(c)
+				elseif keep_parent_in_dock(c) and has_active_descendant(c) then
+					collect_pinned_descendants(c)
 				end
 			end
 		end
 
 		local function push_tree(t, depth)
-			if store.is_terminal(t.status) then
+			local active_children = active_children_of(t.id)
+			if store.is_terminal(t.status) and not (keep_parent_in_dock(t) and #active_children > 0) then
 				return
 			end
-			local active_children = active_children_of(t.id)
 			local is_collapsed = collapsed[t.id] == true and #active_children > 0
 			local row = {
 				task = t,
@@ -299,6 +327,10 @@ return function(ctx, _cfg, store, view, svc)
 		local detail
 		if t._cancelling then
 			detail = "cancelling…"
+		elseif t.status == "cancelled" then
+			detail = "cancelled · stopping"
+		elseif t.status == "interrupted" then
+			detail = "interrupted · stopping"
 		elseif t.waiting then
 			detail = t.waiting_reason or "Waiting for approval"
 		elseif t.phase then
@@ -460,9 +492,7 @@ return function(ctx, _cfg, store, view, svc)
 			if mh == 1 then
 				return 1, false
 			end
-			local has_overflow = nav_count > cap or nav_count > mh
-			local fits_with_footer = nav_count <= math.min(cap, mh - 1)
-			local show_footer = has_overflow or fits_with_footer
+			local show_footer = nav_count > 0
 			local reserve = show_footer and 1 or 0
 			cap = math.max(1, math.min(cap, mh - reserve))
 			return cap, show_footer
@@ -595,9 +625,10 @@ return function(ctx, _cfg, store, view, svc)
 		end
 
 		if st.summary_only then
-			local raw_summary = (#st.pinned > 0)
-					and ("  ● %d agents · ! %d waiting"):format(#st.nav_rows, #st.pinned)
+			local base = (#st.pinned > 0) and ("  ● %d agents · ! %d waiting"):format(#st.nav_rows, #st.pinned)
 				or ("  ● %d agents"):format(#st.nav_rows)
+			local hint = " · /agents"
+			local raw_summary = mare.text.width(base .. hint) <= st.w and (base .. hint) or base
 			local summary = mare.text.trunc_width(raw_summary, st.w)
 			local line = ui.Line({ ui.Span(summary):hl("MareDim") })
 			return #st.pinned > 0 and ui.Protect(line, 2) or line
@@ -781,6 +812,12 @@ return function(ctx, _cfg, store, view, svc)
 	function M.dispose()
 		if disposed then
 			return
+		end
+		if focused then
+			focused = false
+			if store.set_dock_focused then
+				store.set_dock_focused(false)
+			end
 		end
 		disposed = true
 		if unsub_redraw then

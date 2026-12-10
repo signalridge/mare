@@ -108,13 +108,15 @@ function mare.ui.UserMessage:render(text)
 end
 ```
 
-上書きできるコンポーネントは、`UserMessage`、`AssistantMessage` (`render`、`marker`)、`Reasoning`、`TurnEnd`、`Notice`、`ToolCall`、`Status`、`Editor`、`Logo`、`Working`、およびオーバーレイの部品 `KeyHints`、`Tabs`、`Select`、`Confirm` です。コンポーネントは、メッセージの開始時と終了時、および無効化されたときに実行され、ストリームされるトークンごとに実行されることはありません。
+上書きできるコンポーネントは、`UserMessage`、`AssistantMessage` (`render`、`marker`)、`Reasoning`、`TurnEnd`、`Notice`、`ToolCall`、`Status`、`Editor`、`Logo`、`Working`、およびオーバーレイの部品 `KeyHints`、`Tabs`、`Select`、`Confirm` です。コンポーネントは、メッセージの開始時と終了時、および無効化されたときに実行され、ストリームされるトークンごとに実行されることはありません（`AssistantMessage:marker()` はアシスタントメッセージ完了時とリプレイ時に適用され、ストリーミング中は既定のマーカーが使われます）。
 
 `ui.Span`、`ui.Line`、`ui.Lines`、`ui.Gap`、`ui.Paragraph`、`ui.Row`、`ui.Block`、`ui.Markdown` などは、コンポーネントが返すノードを組み立てます。一覧は [Lua API](../extend/lua-api.md) のページにあります。
 
 ### ツールレンダラー
 
 `mare.ui.renderer(kind, { compact = fn, expanded = fn })` は、1 つのツールの完了した結果の描画方法を変更します。`kind` は `"tool:<name>"` です。`compact` はスクロールバックで、`expanded` はトランスクリプト (`Ctrl+T`) で使われます。どちらも `(call, result)` を受け取ってノードを返します。この関数は、削除用の関数を返します。
+
+連続する探索呼び出し (`read`、`ls`、`search`、`find`、`glob`) はコンパクト表示では 1 つの要約行にまとめられます (`ToolCall:header` には要約文字列が渡されます)。`"tool:<name>"` に `compact` レンダラーを登録するか `ToolCall:render` を上書きすると、コンパクト表示でも個別に描画されます。
 
 ```lua
 mare.ui.renderer("tool:bash", {

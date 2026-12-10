@@ -3,9 +3,107 @@
 return function(D)
 	local ctx, cfg, U = D.ctx, D.cfg, D.U
 
-	local tool_node -- forward declaration (defined below)
 	local mare_lib = require("mare_lib")
 	local result_text, clean_error = mare_lib.tool_result_text, mare_lib.clean_error
+
+	local function tool_def(name)
+		local tools_service = ctx and ctx:get("tools") or nil
+		return tools_service and tools_service:get(name)
+	end
+
+	--- Unwrap `call_tool` into the inner real tool call for display so UI cards and transcripts
+	--- show the target tool as primary with `call_tool` only as a subtle source marker.
+	local function unwrap_call_tool(call)
+		if
+			type(call) == "table"
+			and call.name == "call_tool"
+			and type(call.arguments) == "table"
+			and type(call.arguments.name) == "string"
+			and call.arguments.name ~= ""
+		then
+			local inner_args = call.arguments.arguments
+			if type(inner_args) == "string" then
+				local ok, decoded = pcall(mare.json.decode, inner_args)
+				inner_args = (ok and type(decoded) == "table") and decoded or {}
+			elseif type(inner_args) ~= "table" then
+				inner_args = {}
+			end
+			return { id = call.id, name = call.arguments.name, arguments = inner_args }, "call_tool"
+		end
+		return call, nil
+	end
+
+	local function summary_of(call)
+		local d = tool_def(call.name)
+		if d and d.summary then
+			local ok, s = pcall(d.summary, call.arguments or {})
+			if ok and s then
+				return s
+			end
+		end
+		local args = call.arguments and mare.json.encode(call.arguments) or ""
+		return ("%s(%s)"):format(call.name, mare.text.trunc_width(args, 60))
+	end
+
+	local function custom_tool_renderer(name, expanded)
+		local r = name and ui.get_renderer("tool:" .. name) or nil
+		if not r then
+			return nil
+		end
+		return expanded and (r.expanded or r.compact) or r.compact
+	end
+
+	local function has_custom_tool_render()
+		return U.has_custom_tool_call ~= nil and U.has_custom_tool_call("render")
+	end
+
+	local function has_custom_tool_header()
+		return U.has_custom_tool_call ~= nil and U.has_custom_tool_call("header")
+	end
+
+	local function should_bypass_group(call)
+		if has_custom_tool_render() then
+			return true
+		end
+		local display_call = unwrap_call_tool(call)
+		return custom_tool_renderer(display_call and display_call.name, false) ~= nil
+	end
+
+	local function tool_node(call, res, expanded, live)
+		local display_call, source = unwrap_call_tool(call)
+		local info = {
+			summary = summary_of(display_call),
+			tool = tool_def(display_call.name),
+			live = live,
+			source = source,
+		}
+		if res then
+			info.text = result_text(res)
+			if
+				res.is_error
+				and not (display_call.name == "bash" and type(res.details) == "table" and res.details.code ~= nil)
+			then
+				info.text = clean_error(info.text)
+			end
+		end
+		local ok, node = pcall(U.ToolCall.render, U.ToolCall, display_call, res, expanded, info)
+		if ok then
+			if info.text and info.text:find("[sandbox: PARTIAL; unavailable: fs_deny_read]", 1, true) then
+				return ui.Lines({ node, ui.Line({ ui.Span("  PARTIAL: fs_deny_read"):hl("MareError") }) })
+			end
+			return node
+		end
+		mare.log("debug", ("tool render error for %s: %s"):format(tostring(display_call.name), tostring(node)))
+		return ui.Line({
+			ui.Span(
+				((U.icon_set and U.icon_set() == "ascii") and "* " or "● ")
+					.. info.summary
+					.. "  (render error: "
+					.. clean_error(node)
+					.. ")"
+			):hl("MareError"),
+		})
+	end
 
 	--- " (exit N)" for a failed command, " (failed)" for any other failed call, "" otherwise
 	local function failure_note(res)
@@ -78,11 +176,17 @@ return function(D)
 		if partial then
 			summary = summary .. (ascii and " - PARTIAL: fs_deny_read" or " · PARTIAL: fs_deny_read")
 		end
-		local head = running and U.ToolCall:running({ ui.Span(summary):hl("MareToolName") })
-			or ui.Line({
-				ui.Span(ascii and "* " or "● "):hl(failed and "MareToolError" or "MareToolOk"),
-				ui.Span(summary):hl("MareToolName"),
-			})
+		local state = running and "running" or (failed and "error" or "ok")
+		local head
+		if has_custom_tool_header() then
+			head = U.ToolCall:header(summary, state)
+		else
+			head = running and U.ToolCall:running({ ui.Span(summary):hl("MareToolName") })
+				or ui.Line({
+					ui.Span(ascii and "* " or "● "):hl(failed and "MareToolError" or "MareToolOk"),
+					ui.Span(summary):hl("MareToolName"),
+				})
+		end
 		if hidden > 0 then
 			table.insert(
 				body,
@@ -100,7 +204,13 @@ return function(D)
 	--- output clipped to its last lines with a "… N more lines" hint above them (ctrl+o / ctrl+t
 	--- show everything); a failed command has the error style and its exit code
 	local function bash_node(call, res, expanded, live)
-		local args = (type(call) == "table" and type(call.arguments) == "table") and call.arguments or nil
+		local display_call, source = unwrap_call_tool(call)
+		if has_custom_tool_render() or custom_tool_renderer(display_call.name, expanded) ~= nil then
+			return tool_node(call, res, expanded, live)
+		end
+		local args = (type(display_call) == "table" and type(display_call.arguments) == "table")
+			and display_call.arguments
+			or nil
 		local raw_cmd = args and args.command
 		local cmd
 		if raw_cmd == nil then
@@ -116,18 +226,22 @@ return function(D)
 			cmd_lines[#cmd_lines + 1] = l
 		end
 		local state = res == nil and "running" or (res.is_error and "error" or "ok")
-		local head_spans =
-			{ ui.Span(state == "running" and "Running " or "Ran "):hl("MareToolName"), ui.Span(cmd_lines[1] or "") }
-		if state == "error" then
-			head_spans[#head_spans + 1] = ui.Span(failure_note(res)):hl("MareError")
-		end
 		local ascii = U.icon_set and U.icon_set() == "ascii"
 		local out = {}
-		out[1] = state == "running" and U.ToolCall:running(head_spans)
-			or ui.Line({
-				ui.Span(ascii and "* " or "● "):hl(state == "error" and "MareToolError" or "MareToolOk"),
-				table.unpack(head_spans),
-			})
+		if has_custom_tool_header() then
+			out[1] = U.ToolCall:header(summary_of(display_call), state, source)
+		else
+			local head_spans =
+				{ ui.Span(state == "running" and "Running " or "Ran "):hl("MareToolName"), ui.Span(cmd_lines[1] or "") }
+			if state == "error" then
+				head_spans[#head_spans + 1] = ui.Span(failure_note(res)):hl("MareError")
+			end
+			out[1] = state == "running" and U.ToolCall:running(head_spans)
+				or ui.Line({
+					ui.Span(ascii and "* " or "● "):hl(state == "error" and "MareToolError" or "MareToolOk"),
+					table.unpack(head_spans),
+				})
+		end
 		if #cmd_lines > 1 then
 			local gutter = ui.Span(ascii and "  | " or "  │ "):hl("MareToolGutter")
 			local rest = {}
@@ -162,85 +276,11 @@ return function(D)
 		return ui.Lines(out)
 	end
 
-	local function tool_def(name)
-		local tools_service = ctx and ctx:get("tools") or nil
-		return tools_service and tools_service:get(name)
-	end
-
-	--- Unwrap `call_tool` into the inner real tool call for display so UI cards and transcripts
-	--- show the target tool as primary with `call_tool` only as a subtle source marker.
-	local function unwrap_call_tool(call)
-		if
-			type(call) == "table"
-			and call.name == "call_tool"
-			and type(call.arguments) == "table"
-			and type(call.arguments.name) == "string"
-			and call.arguments.name ~= ""
-		then
-			local inner_args = call.arguments.arguments
-			if type(inner_args) == "string" then
-				local ok, decoded = pcall(mare.json.decode, inner_args)
-				inner_args = (ok and type(decoded) == "table") and decoded or {}
-			elseif type(inner_args) ~= "table" then
-				inner_args = {}
-			end
-			return { id = call.id, name = call.arguments.name, arguments = inner_args }, "call_tool"
-		end
-		return call, nil
-	end
-
-	local function summary_of(call)
-		local d = tool_def(call.name)
-		if d and d.summary then
-			local ok, s = pcall(d.summary, call.arguments or {})
-			if ok and s then
-				return s
-			end
-		end
-		local args = call.arguments and mare.json.encode(call.arguments) or ""
-		return ("%s(%s)"):format(call.name, mare.text.trunc_width(args, 60))
-	end
-
-	tool_node = function(call, res, expanded, live)
-		local display_call, source = unwrap_call_tool(call)
-		local info = {
-			summary = summary_of(display_call),
-			tool = tool_def(display_call.name),
-			live = live,
-			source = source,
-		}
-		if res then
-			info.text = result_text(res)
-			if
-				res.is_error
-				and not (display_call.name == "bash" and type(res.details) == "table" and res.details.code ~= nil)
-			then
-				info.text = clean_error(info.text)
-			end
-		end
-		local ok, node = pcall(U.ToolCall.render, U.ToolCall, display_call, res, expanded, info)
-		if ok then
-			if info.text and info.text:find("[sandbox: PARTIAL; unavailable: fs_deny_read]", 1, true) then
-				return ui.Lines({ node, ui.Line({ ui.Span("  PARTIAL: fs_deny_read"):hl("MareError") }) })
-			end
-			return node
-		end
-		mare.log("debug", ("tool render error for %s: %s"):format(tostring(display_call.name), tostring(node)))
-		return ui.Line({
-			ui.Span(
-				((U.icon_set and U.icon_set() == "ascii") and "* " or "● ")
-					.. info.summary
-					.. "  (render error: "
-					.. clean_error(node)
-					.. ")"
-			):hl("MareError"),
-		})
-	end
-
 	return {
 		group_node = group_node,
 		bash_node = bash_node,
 		tool_node = tool_node,
 		unwrap_call_tool = unwrap_call_tool,
+		should_bypass_group = should_bypass_group,
 	}
 end

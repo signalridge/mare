@@ -810,6 +810,7 @@ return function(ctx, store, svc)
 				{ label = "Yes", detail = "request cooperative stop" },
 				{ label = "No", detail = "return without stopping" },
 			},
+			selected = 2,
 			cancel = cancel_tok,
 			on_open = function(sel)
 				if open_confirm == confirm_state then

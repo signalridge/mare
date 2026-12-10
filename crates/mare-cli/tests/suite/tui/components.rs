@@ -2048,3 +2048,401 @@ async fn reload_while_model_request_active_shows_clean_notice_without_traceback(
     })
     .await
 }
+
+/// Issue #831: Documented `ToolCall:header`, `mare.ui.renderer("tool:bash" / "tool:read", ...)`, and
+/// `AssistantMessage:marker()` overrides apply for bash, exploration tools, and plain assistant replies.
+#[cfg(unix)]
+#[tokio::test]
+async fn custom_tool_hooks_and_assistant_marker_apply_across_bash_exploration_and_plain_replies() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [
+                    { "name": "bash", "arguments": { "command": "echo bash_ok" } },
+                    { "name": "read", "arguments": { "path": "hello.txt" } },
+                    { "name": "write", "arguments": { "path": "w.txt", "content": "written\n" } }
+                ]
+            },
+            { "text": "assistant_plain_reply" }
+        ]);
+        let cfg_full = json!({
+            "plugins": {
+                "permissions": { "enabled": true, "preset": "full-access", "untrusted_preset": "full-access" }
+            }
+        });
+        let mut t = Term::with_all_builtins(script, cfg_full, json!({}), 100, 30, |env| {
+            std::fs::write(env.cwd.join("hello.txt"), "hello world\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.ToolCall:header(summary, state)
+                return ui.Line({ ui.Span("CUSTOM_TC_HEADER:" .. tostring(summary) .. ":" .. tostring(state)):hl("MareToolOk") })
+            end
+            mare.ui.renderer("tool:bash", {
+                compact = function() return ui.Line({ ui.Span("CUSTOM_BASH_RENDERER"):hl("MareAccent") }) end,
+                expanded = function() return ui.Line({ ui.Span("CUSTOM_BASH_EXPANDED"):hl("MareAccent") }) end,
+            })
+            mare.ui.renderer("tool:read", {
+                compact = function() return ui.Line({ ui.Span("CUSTOM_READ_RENDERER"):hl("MareAccent") }) end,
+                expanded = function() return ui.Line({ ui.Span("CUSTOM_READ_EXPANDED"):hl("MareAccent") }) end,
+            })
+            function mare.ui.AssistantMessage:marker()
+                return ">> "
+            end
+            "#,
+        )
+        .await;
+
+        t.submit("run all tools").await;
+        t.until("plain reply rendered", |s| s.contains("assistant_plain_reply")).await;
+        t.idle().await;
+
+        let hist = t.history();
+        assert!(hist.contains("CUSTOM_TC_HEADER:Bash(echo bash_ok):ok"), "bash header missing:\n{hist}");
+        assert!(hist.contains("CUSTOM_BASH_RENDERER"), "bash renderer missing:\n{hist}");
+        assert!(hist.contains("CUSTOM_TC_HEADER:Read(hello.txt):ok"), "read header missing:\n{hist}");
+        assert!(hist.contains("CUSTOM_READ_RENDERER"), "read renderer missing:\n{hist}");
+        assert!(hist.contains("CUSTOM_TC_HEADER:Write(w.txt):ok"), "write header missing:\n{hist}");
+        assert!(hist.contains(">> assistant_plain_reply"), "assistant marker missing:\n{hist}");
+
+        t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+        t.until("transcript shows custom bash and read expanded renderers", |s| {
+            s.contains("CUSTOM_BASH_EXPANDED") && s.contains("CUSTOM_READ_EXPANDED")
+        })
+        .await;
+    })
+    .await
+}
+
+/// Issue #831: `ToolCall:header` and `ToolCall:render` overridden in `init.lua` (before `ui`
+/// plugin apply) independently take effect across `bash`, `read` (exploration group), and `write`
+/// without `mare.ui.renderer(...)`.
+#[cfg(unix)]
+#[tokio::test]
+async fn init_lua_tool_call_header_and_render_apply_independently() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [
+                    { "name": "bash", "arguments": { "command": "echo bash_ok" } },
+                    { "name": "read", "arguments": { "path": "hello.txt" } },
+                    { "name": "write", "arguments": { "path": "w.txt", "content": "written\n" } }
+                ]
+            },
+            { "text": "done_init_tools" }
+        ]);
+        let cfg_full = json!({
+            "plugins": {
+                "permissions": { "enabled": true, "preset": "full-access", "untrusted_preset": "full-access" }
+            }
+        });
+
+        // 1. init.lua overrides ToolCall:header only (no ToolCall:render, no mare.ui.renderer).
+        {
+            let init_header = r#"
+function mare.ui.ToolCall:header(summary, state)
+    return ui.Line({ ui.Span("INIT_HEADER:" .. tostring(summary) .. ":" .. tostring(state)):hl("MareToolOk") })
+end
+"#;
+            let mut t = Term::with_all_builtins(script.clone(), cfg_full.clone(), json!({}), 100, 30, |env| {
+                std::fs::write(env.cwd.join("hello.txt"), "hello world\n").unwrap();
+                std::fs::create_dir_all(env.config_dir()).unwrap();
+                std::fs::write(env.config_dir().join("init.lua"), init_header).unwrap();
+            })
+            .await;
+            t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+            t.submit("run tools with init header").await;
+            t.until("reply rendered", |s| s.contains("done_init_tools")).await;
+            t.idle().await;
+
+            let hist = t.history();
+            assert!(hist.contains("INIT_HEADER:Bash(echo bash_ok):ok"), "init header missing for bash:\n{hist}");
+            assert!(!hist.contains("Ran echo bash_ok"), "bash fell back to built-in header:\n{hist}");
+            assert!(hist.contains("INIT_HEADER:Read 1 file:ok"), "init header missing for exploration group:\n{hist}");
+            assert!(hist.contains("INIT_HEADER:Write(w.txt):ok"), "init header missing for write:\n{hist}");
+
+            t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+            t.until("expanded transcript shows init header on read", |s| s.contains("INIT_HEADER:Read(hello.txt):ok"))
+                .await;
+        }
+
+        // 2. init.lua overrides ToolCall:render only (no ToolCall:header, no mare.ui.renderer).
+        {
+            let init_render = r#"
+function mare.ui.ToolCall:render(call, _result, expanded, info)
+    local tag = expanded and "INIT_RENDER_EXPANDED:" or "INIT_RENDER:"
+    return ui.Line({ ui.Span(tag .. tostring(call.name) .. ":" .. tostring(info.summary)):hl("MareAccent") })
+end
+"#;
+            let mut t = Term::with_all_builtins(script, cfg_full, json!({}), 100, 30, |env| {
+                std::fs::write(env.cwd.join("hello.txt"), "hello world\n").unwrap();
+                std::fs::create_dir_all(env.config_dir()).unwrap();
+                std::fs::write(env.config_dir().join("init.lua"), init_render).unwrap();
+            })
+            .await;
+            t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+            t.submit("run tools with init render").await;
+            t.until("reply rendered", |s| s.contains("done_init_tools")).await;
+            t.idle().await;
+
+            let hist = t.history();
+            assert!(hist.contains("INIT_RENDER:bash:Bash(echo bash_ok)"), "init render missing for bash:\n{hist}");
+            assert!(hist.contains("INIT_RENDER:read:Read(hello.txt)"), "init render missing for read:\n{hist}");
+            assert!(
+                !hist.contains("Read 1 file"),
+                "read stayed grouped instead of using init ToolCall:render:\n{hist}"
+            );
+            assert!(hist.contains("INIT_RENDER:write:Write(w.txt)"), "init render missing for write:\n{hist}");
+
+            t.key(KeyCode::Char('t'), Modifiers::CONTROL);
+            t.until("expanded transcript shows init render for all tools", |s| {
+                s.contains("INIT_RENDER_EXPANDED:bash:Bash(echo bash_ok)")
+                    && s.contains("INIT_RENDER_EXPANDED:read:Read(hello.txt)")
+                    && s.contains("INIT_RENDER_EXPANDED:write:Write(w.txt)")
+            })
+            .await;
+        }
+    })
+    .await
+}
+
+/// Issue #838: Failed non-denied tool call headers never display past-tense success verbs
+/// (`Wrote`, `Patched`, `Fetched`), and collapsed denied tool rows surface denial reasons cleanly.
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_tool_verbs_and_collapsed_denied_reasons_render_cleanly() {
+    local(async {
+        let script_err = json!([
+            {
+                "tool_calls": [
+                    { "name": "write", "arguments": { "path": "notes.txt", "content": "overwrite" } },
+                    { "name": "web_fetch", "arguments": { "url": "http://127.0.0.1:9/blocked" } }
+                ]
+            },
+            { "text": "handled errors" }
+        ]);
+        let cfg_full = json!({
+            "plugins": {
+                "permissions": { "enabled": true, "preset": "full-access", "untrusted_preset": "full-access" }
+            }
+        });
+        let mut t = Term::with_all_builtins(script_err, cfg_full, json!({}), 110, 30, |env| {
+            std::fs::write(env.cwd.join("notes.txt"), "existing unread\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+        t.submit("fail tools").await;
+        t.until("errors handled", |s| s.contains("handled errors")).await;
+        t.idle().await;
+
+        let err_hist = t.history();
+        assert!(!err_hist.contains("Wrote notes.txt"), "failed write must not say Wrote:\n{err_hist}");
+        assert!(err_hist.contains("Write(notes.txt)"), "failed write header missing:\n{err_hist}");
+        assert!(
+            !err_hist.contains("Fetched http://127.0.0.1:9/blocked"),
+            "failed web_fetch must not say Fetched:\n{err_hist}"
+        );
+        assert!(
+            err_hist.contains("web_fetch(http://127.0.0.1:9/blocked)"),
+            "failed web_fetch header missing:\n{err_hist}"
+        );
+
+        let replay_msgs = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "patch" }] },
+            {
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_call",
+                    "id": "p1",
+                    "name": "apply_patch",
+                    "arguments": { "input": "*** Begin Patch\n*** Update File: missing.txt\n@@\n-a\n+b\n*** End Patch\n" }
+                }],
+                "stop_reason": "tool_use"
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "p1",
+                "tool_name": "apply_patch",
+                "is_error": true,
+                "details": { "denied": true },
+                "content": [{ "type": "text", "text": "Patch rejected: missing.txt does not exist" }]
+            },
+            { "role": "assistant", "content": [{ "type": "text", "text": "done" }] }
+        ]);
+        t.vt.host.emit_json("session/loaded", json!({ "messages": replay_msgs })).await;
+        t.until("replayed denied patch", |s| s.contains("done")).await;
+        let denied_hist = t.history();
+        assert!(
+            denied_hist.contains("— denied: Patch rejected: missing.txt does not exist"),
+            "collapsed denied row must display denial reason:\n{denied_hist}"
+        );
+    })
+    .await
+}
+
+/// Issue #838: Exploration group headers never report failed `read` / `search` / `ls` calls
+/// under past-tense success headings (`Read 1 file`, `Searched 1 pattern`, `Listed 1 directory`),
+/// and mixed groups count only succeeded calls separately from failures across live and replay.
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_explore_group_headers_render_cleanly_live_and_replayed() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [
+                    { "name": "read", "arguments": { "path": "missing.txt" } }
+                ]
+            },
+            { "text": "read_failed_done" },
+            {
+                "tool_calls": [
+                    { "name": "bash", "arguments": { "command": "grep needle no_such_dir" } }
+                ]
+            },
+            { "text": "search_failed_done" },
+            {
+                "tool_calls": [
+                    { "name": "ls", "arguments": { "path": "no_such_dir" } }
+                ]
+            },
+            { "text": "ls_failed_done" },
+            {
+                "tool_calls": [
+                    { "name": "read", "arguments": { "path": "present.txt" } },
+                    { "name": "read", "arguments": { "path": "missing.txt" } },
+                    { "name": "bash", "arguments": { "command": "grep needle no_such_dir" } }
+                ]
+            },
+            { "text": "mixed_done" }
+        ]);
+        let cfg_full = json!({
+            "plugins": {
+                "permissions": { "enabled": true, "preset": "full-access", "untrusted_preset": "full-access" }
+            }
+        });
+        let mut t = Term::with_all_builtins(script, cfg_full, json!({}), 110, 30, |env| {
+            std::fs::write(env.cwd.join("present.txt"), "present line\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+        // 1a. Live single failed read.
+        t.submit("read missing").await;
+        t.until("failed read done", |s| s.contains("read_failed_done")).await;
+        t.idle().await;
+        let h_read = t.history();
+        assert!(h_read.contains("Failed to read 1 file"), "failed read group header missing:\n{h_read}");
+        assert!(!h_read.contains("Read 1 file"), "failed read must not show success Read 1 file:\n{h_read}");
+
+        // 1b. Live single failed search (`grep`).
+        t.submit("search missing").await;
+        t.until("failed search done", |s| s.contains("search_failed_done")).await;
+        t.idle().await;
+        let h_search = t.history();
+        assert!(
+            h_search.contains("Failed to search 1 pattern"),
+            "failed search group header missing:\n{h_search}"
+        );
+        assert!(
+            !h_search.contains("Searched 1 pattern"),
+            "failed search must not show success Searched 1 pattern:\n{h_search}"
+        );
+
+        // 1c. Live single failed ls.
+        t.submit("ls missing").await;
+        t.until("failed ls done", |s| s.contains("ls_failed_done")).await;
+        t.idle().await;
+        let h_ls = t.history();
+        assert!(h_ls.contains("Failed to list 1 directory"), "failed ls group header missing:\n{h_ls}");
+        assert!(!h_ls.contains("Listed 1 directory"), "failed ls must not show success Listed 1 directory:\n{h_ls}");
+
+        // 2. Live mixed succeeded + failed explore group.
+        t.submit("mixed explore").await;
+        t.until("mixed explore done", |s| s.contains("mixed_done")).await;
+        t.idle().await;
+        let h_mixed = t.history();
+        assert!(
+            h_mixed.contains("Read 1 file, failed to read 1 file, search 1 pattern"),
+            "mixed explore group header must count succeeded and failed separately:\n{h_mixed}"
+        );
+        assert!(
+            !h_mixed.contains("Read 2 files"),
+            "failed read must not be counted in succeeded Read 2 files:\n{h_mixed}"
+        );
+
+        // 3. Replay path covering single failed search, single failed ls, and mixed succeeded + failed group.
+        let replay_msgs = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "replay explore failures" }] },
+            {
+                "role": "assistant",
+                "content": [{ "type": "tool_call", "id": "r_s1", "name": "search", "arguments": { "pattern": "missing_pat" } }],
+                "stop_reason": "tool_use"
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "r_s1",
+                "tool_name": "search",
+                "is_error": true,
+                "content": [{ "type": "text", "text": "search failed" }]
+            },
+            { "role": "assistant", "content": [{ "type": "text", "text": "sep_search" }] },
+            {
+                "role": "assistant",
+                "content": [{ "type": "tool_call", "id": "r_l1", "name": "ls", "arguments": { "path": "missing_dir" } }],
+                "stop_reason": "tool_use"
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "r_l1",
+                "tool_name": "ls",
+                "is_error": true,
+                "content": [{ "type": "text", "text": "ls failed" }]
+            },
+            { "role": "assistant", "content": [{ "type": "text", "text": "sep_ls" }] },
+            {
+                "role": "assistant",
+                "content": [
+                    { "type": "tool_call", "id": "r_r_ok", "name": "read", "arguments": { "path": "present.txt" } },
+                    { "type": "tool_call", "id": "r_r_err", "name": "read", "arguments": { "path": "absent.txt" } }
+                ],
+                "stop_reason": "tool_use"
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "r_r_ok",
+                "tool_name": "read",
+                "is_error": false,
+                "content": [{ "type": "text", "text": "present line\n" }]
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "r_r_err",
+                "tool_name": "read",
+                "is_error": true,
+                "content": [{ "type": "text", "text": "no such file" }]
+            },
+            { "role": "assistant", "content": [{ "type": "text", "text": "replay_explore_done" }] }
+        ]);
+        t.vt.host.emit_json("session/loaded", json!({ "messages": replay_msgs })).await;
+        t.until("replayed explore groups", |s| s.contains("replay_explore_done")).await;
+        let h_replay = t.history();
+        assert!(h_replay.contains("Failed to search 1 pattern"), "replayed failed search:\n{h_replay}");
+        assert!(h_replay.contains("Failed to list 1 directory"), "replayed failed ls:\n{h_replay}");
+        assert!(
+            h_replay.contains("Read 1 file, failed to read 1 file"),
+            "replayed mixed read group:\n{h_replay}"
+        );
+        assert!(
+            !h_replay.contains("Searched 1 pattern") && !h_replay.contains("Listed 1 directory"),
+            "replayed failed explore must not render past-tense success headings:\n{h_replay}"
+        );
+    })
+    .await
+}
