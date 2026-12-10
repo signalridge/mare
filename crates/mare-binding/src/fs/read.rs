@@ -576,7 +576,7 @@ pub(super) fn read_window_file(f: std::fs::File, opts: ReadWindowOpts, shown: &s
                 (body, false)
             };
 
-            if pending_cr && !(saw_newline && body.is_empty()) {
+            if pending_cr && !raw_chunk.starts_with(b"\n") {
                 feed_body(
                     b"\r",
                     &mut utf8,
