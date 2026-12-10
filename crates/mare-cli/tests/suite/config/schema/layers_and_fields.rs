@@ -594,7 +594,7 @@ async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
                 logo = 'huge',
                 terminal = { color = 'monochrome' },
             }
-            mare.plugin('tools', { timeout_ms = 0, search_results = -1 })
+            mare.plugin('tools', { timeout_ms = 0, max_lines = -1 })
             mare.plugin('agent', { max_turns = -1, max_parallel = 0 })
             "#,
         )
@@ -611,7 +611,7 @@ async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
             "logo",
             "terminal.color",
             "timeout_ms",
-            "search_results",
+            "max_lines",
             "max_turns",
             "max_parallel",
         ] {

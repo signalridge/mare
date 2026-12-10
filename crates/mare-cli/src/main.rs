@@ -753,7 +753,7 @@ async fn settle_non_tui_host(
         host.shutdown().await;
         return Err(fail(format!("{e:#}")));
     }
-    if strict_config && let Some(msg) = strict_startup_error(host) {
+    if strict_config && let Some(msg) = strict_startup_error(host).await {
         host.shutdown().await;
         return Err(fail(msg));
     }

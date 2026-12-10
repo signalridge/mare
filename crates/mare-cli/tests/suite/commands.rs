@@ -3205,10 +3205,6 @@ async fn commands_awaiting_async_is_scoped_strictly_to_active_command_coroutine(
     .await
 }
 
-    })
-    .await
-}
-
 /// Issue #857: `/effort` accepts `--session` in either position (`/effort high --session` and `/effort --session high`).
 #[tokio::test]
 async fn effort_accepts_session_flag_before_or_after_level() {
