@@ -292,14 +292,24 @@ fn chrome_theme_styles_spinner_editor_keymap_and_syntax_theme() {
         ui.editor_config({ shell = false })
         ui.editor_config({ shell = nil })
 
-        ui.style("accent", { fg = "#ff0000", bg = 4, bold = true, italic = true })
+        ui.style("accent", { fg = "#ff0000", bg = 4, bold = true, italic = true, reverse = true })
         local st = ui.style("accent")
-        assert(st.fg == "#ff0000" and st.bg == "4" and st.bold == true and st.italic == true)
+        assert(st.fg == "#ff0000" and st.bg == "4" and st.bold == true and st.italic == true and st.reverse == true)
+        assert(not pcall(ui.style, "accent", { fg = "notacolor" }))
+        assert(not pcall(ui.style, "accent", { bold = "yes" }))
+        assert(not pcall(ui.style, "accent", { unknown_key = true }))
+        assert(not pcall(ui.style, "accent", { bg = 999 }))
+        assert(not pcall(ui.style, "accent", 123))
         local reset_st = ui.style("nonexistent_reset_style")
         assert(type(reset_st) == "table")
         assert(type(ui.styles()) == "table")
         assert(type(ui.normalize_key("C-c")) == "string")
         assert(type(ui.normalize_key("<C-x>g")) == "string")
+
+        local _, _, e_bad_key = km.check("editor", "<C-Foo>", nil)
+        assert(type(e_bad_key) == "string")
+        local _, _, e_empty_key = km.check("editor", "", nil)
+        assert(type(e_empty_key) == "string")
 
         local a1, n1, e1 = km.check("editor", "g g", nil)
         assert(a1 == 0 and n1 == 0 and e1 == nil)
@@ -328,6 +338,26 @@ fn chrome_theme_styles_spinner_editor_keymap_and_syntax_theme() {
         })
         assert(#km.hint("delete_line", "editor") >= 1)
         assert(ui.keymap()["C-k"] == "delete_line")
+
+        local prep = km.prepare_batch({
+            { context = "editor", key = "<lt>", when = nil, action = "lt_action" },
+            { context = "editor", key = "<C-lt>", when = nil, action = "clt_action" },
+        })
+        assert(prep[1].key == "<" and prep[2].key == "ctrl+<")
+        local a_lt, n_lt, e_lt = km.check("editor", "<lt>", nil)
+        assert(a_lt == 0 and n_lt == 0 and e_lt == nil)
+        local a_lt_norm, n_lt_norm, e_lt_norm = km.check("editor", "<", nil)
+        assert(a_lt_norm == 0 and n_lt_norm == 0 and e_lt_norm == nil)
+        local a_clt_norm, n_clt_norm, e_clt_norm = km.check("editor", "ctrl+<", nil)
+        assert(a_clt_norm == 0 and n_clt_norm == 0 and e_clt_norm == nil)
+        km.set_bindings_batch({
+            { "editor", prep[1].key, { { action = "lt_action", rank = 1, seq = 1, all = 0, none = 0, lua = false } } },
+            { "editor", prep[2].key, { { action = "clt_action", rank = 1, seq = 2, all = 0, none = 0, lua = false } } },
+        })
+        assert(ui.keymap()["<"] == "lt_action")
+        assert(ui.keymap()["ctrl+<"] == "clt_action")
+        assert(#km.hint("lt_action", "editor") >= 1)
+        assert(#km.hint("clt_action", "editor") >= 1)
 
         ui.theme(nil)
         ui.theme({ accent = "#112233", ignored = "not-a-color" })

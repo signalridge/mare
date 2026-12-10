@@ -101,7 +101,12 @@ return {
 					desc = "Names to keep despite the scrubbing.",
 				},
 				exclude = { type = "list", items = { type = "string" }, default = {}, desc = "More names to drop." },
-				set = { type = "map", default = {}, desc = "Name to value, added after scrubbing." },
+				set = {
+					type = "map",
+					default = {},
+					sensitive = true,
+					desc = "Name to value, added after scrubbing.",
+				},
 			},
 		},
 		-- bash runs in one persistent shell per agent (

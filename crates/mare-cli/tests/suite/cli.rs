@@ -3217,3 +3217,220 @@ fn headless_untrusted_workspace_reports_permission_fallback_on_stderr() {
         assert!(!err.contains("fell back from"), "{ok_args:?} must not emit fallback note on stderr: {err:?}");
     }
 }
+
+#[test]
+fn default_skill_dirs_resolves_mare_home_and_xdg_config_home() {
+    let fake_home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let loaded_count = |detail: &str| -> usize {
+        detail
+            .split(" loaded")
+            .next()
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("unexpected skills doctor detail: {detail}"))
+    };
+
+    // 1. MARE_HOME: defaults to $MARE_HOME/config/skills
+    let mare_home = tempfile::tempdir().unwrap();
+    let base_out = mare_cmd()
+        .args(["doctor", "--json"])
+        .env("HOME", fake_home.path())
+        .env("MARE_HOME", mare_home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .current_dir(ws.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let base_doc: Value = serde_json::from_slice(&base_out.stdout).expect("doctor json (baseline MARE_HOME)");
+    let base_line = base_doc["checks"].as_array().unwrap().iter().find(|c| c["name"] == "skills").unwrap()["detail"]
+        .as_str()
+        .unwrap();
+    let base_count = loaded_count(base_line);
+    let home_skill = mare_home.path().join("config/skills/home-skill");
+    std::fs::create_dir_all(&home_skill).unwrap();
+    std::fs::write(home_skill.join("SKILL.md"), "---\nname: home-skill\ndescription: skill via MARE_HOME\n---\nBody\n")
+        .unwrap();
+    let out_home = mare_cmd()
+        .args(["doctor", "--json"])
+        .env("HOME", fake_home.path())
+        .env("MARE_HOME", mare_home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .current_dir(ws.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let doc_home: Value = serde_json::from_slice(&out_home.stdout).expect("doctor json (MARE_HOME)");
+    let skills_line_home =
+        doc_home["checks"].as_array().unwrap().iter().find(|c| c["name"] == "skills").unwrap()["detail"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    assert_eq!(
+        loaded_count(&skills_line_home),
+        base_count + 1,
+        "expected MARE_HOME skill to increase loaded count from {base_count}: {skills_line_home}"
+    );
+
+    // 2. XDG_CONFIG_HOME (without MARE_HOME): defaults to $XDG_CONFIG_HOME/mare/skills
+    let xdg_cfg = tempfile::tempdir().unwrap();
+    let xdg_state = tempfile::tempdir().unwrap();
+    let xdg_data = tempfile::tempdir().unwrap();
+    let xdg_skill = xdg_cfg.path().join("mare/skills/xdg-skill");
+    std::fs::create_dir_all(&xdg_skill).unwrap();
+    std::fs::write(xdg_skill.join("SKILL.md"), "---\nname: xdg-skill\ndescription: skill via XDG\n---\nBody\n")
+        .unwrap();
+    let out_xdg = mare_cmd()
+        .args(["doctor", "--json"])
+        .env("HOME", fake_home.path())
+        .env_remove("MARE_HOME")
+        .env("XDG_CONFIG_HOME", xdg_cfg.path())
+        .env("XDG_STATE_HOME", xdg_state.path())
+        .env("XDG_DATA_HOME", xdg_data.path())
+        .current_dir(ws.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let doc_xdg: Value = serde_json::from_slice(&out_xdg.stdout).expect("doctor json (XDG_CONFIG_HOME)");
+    let skills_line_xdg =
+        doc_xdg["checks"].as_array().unwrap().iter().find(|c| c["name"] == "skills").unwrap()["detail"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    assert_eq!(
+        loaded_count(&skills_line_xdg),
+        base_count + 1,
+        "expected XDG_CONFIG_HOME skill to increase loaded count from {base_count}: {skills_line_xdg}"
+    );
+}
+
+#[test]
+fn logout_rejects_unknown_provider_and_cleans_orphaned_auth_entry() {
+    let home = tempfile::tempdir().unwrap();
+
+    let unknown = mare_cmd()
+        .args(["logout", "no-such-provider"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert_eq!(unknown.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&unknown.stderr));
+    let err = String::from_utf8_lossy(&unknown.stderr);
+    assert!(err.contains("unknown provider") && err.contains("no-such-provider"), "{err}");
+
+    // Seed an orphaned entry in auth.json (`config/auth.json`, mode 0600) and verify `mare logout` can clean it up.
+    let auth_path = home.path().join("config/auth.json");
+    std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+    mare_shared::paths::write_atomic(
+        &auth_path,
+        br#"{"version":1,"orphaned-provider":{"key":"secret-val"}}"#,
+        mare_shared::paths::WriteMode::Private,
+    )
+    .unwrap();
+    let cleanup = mare_cmd()
+        .args(["logout", "orphaned-provider"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(cleanup.status.success(), "stderr={}", String::from_utf8_lossy(&cleanup.stderr));
+    let auth_after = std::fs::read_to_string(&auth_path).unwrap();
+    assert!(!auth_after.contains("orphaned-provider"), "expected orphan removed: {auth_after}");
+}
+
+#[test]
+fn headless_effort_clamp_prints_stderr_warning() {
+    let home = tempfile::tempdir().unwrap();
+    // Supported effort on faux/echo (`high`) must emit NO effort warning.
+    let (ok_code, _ok_out, ok_err) = headless(home.path(), &["--trust", "-e", "high", "hi"], None);
+    assert_eq!(ok_code, Some(0), "stderr={ok_err}");
+    assert!(
+        !ok_err.contains("doesn't support effort") && !ok_err.contains("ignoring effort"),
+        "supported effort `-e high` must not warn: {ok_err:?}"
+    );
+
+    // Unsupported effort (`xhigh` -> `high`) must emit clamp warning WITHOUT contradictory `ignoring effort`.
+    let (code, _out, err) = headless(home.path(), &["--trust", "-e", "xhigh", "hi"], None);
+    assert_eq!(code, Some(0), "stderr={err}");
+    assert!(
+        err.contains("warning:") && err.contains("doesn't support effort xhigh") && err.contains("using high"),
+        "expected visible effort clamp warning on stderr: {err:?}"
+    );
+    assert!(!err.contains("ignoring effort"), "clamped effort must not also say ignoring effort: {err:?}");
+}
+
+#[test]
+fn strict_config_rejects_invalid_nested_core_options_and_package_fields() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(
+        cfg.join("init.lua"),
+        r#"mare.setup({
+            model = "faux/echo",
+            agents = { bogus = 1 },
+            net = { fake_ip = "bogus" },
+            webserver = { bad_ws = true, port = -5 },
+        })
+        mare.plugins.add({
+            { "example/pkg", url = "https://example.com/pkg.git", unknown_field = true, pin = "yes" },
+        })
+        "#,
+    )
+    .unwrap();
+    let (code, _out, err) = headless(home.path(), &["--strict-config", "hi"], None);
+    assert_eq!(code, Some(2), "stderr={err}");
+    assert!(err.contains("agents.bogus"), "{err}");
+    assert!(err.contains("net.fake_ip"), "{err}");
+    assert!(err.contains("webserver.bad_ws") || err.contains("webserver.port"), "{err}");
+    assert!(err.contains("unknown_field") || err.contains("pin"), "{err}");
+}
+
+#[test]
+fn strict_config_rejects_ambiguous_keys_unknown_flavor_and_broken_themes() {
+    // 1. Ambiguous `keys` binding (including 3-way conflict across spellings)
+    let home1 = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home1.path().join("config")).unwrap();
+    std::fs::write(
+        home1.path().join("config/init.lua"),
+        r#"mare.setup({
+            model = "faux/echo",
+            keys = { ["<C-o>"] = "help", ["C-o"] = "help", ["ctrl+o"] = "quit" },
+        })"#,
+    )
+    .unwrap();
+    let (code1, _, err1) = headless(home1.path(), &["--strict-config", "hi"], None);
+    assert_eq!(code1, Some(2), "ambiguous keys must fail --strict-config: {err1}");
+    assert!(
+        err1.contains("ambiguous key binding")
+            && err1.contains("<C-o>")
+            && err1.contains("C-o")
+            && err1.contains("ctrl+o"),
+        "{err1}"
+    );
+
+    // 2. Invalid key syntax in `keys`
+    let home2 = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home2.path().join("config")).unwrap();
+    std::fs::write(
+        home2.path().join("config/init.lua"),
+        r#"mare.setup({
+            model = "faux/echo",
+            keys = { ["<C-Foo>"] = "help" },
+        })"#,
+    )
+    .unwrap();
+    let (code2, _, err2) = headless(home2.path(), &["--strict-config", "hi"], None);
+    assert_eq!(code2, Some(2), "invalid key syntax must fail --strict-config: {err2}");
+
+    // 3. Unknown flavor + incomplete/broken theme file
+    let home3 = tempfile::tempdir().unwrap();
+    let themes_dir = home3.path().join("config/themes");
+    std::fs::create_dir_all(&themes_dir).unwrap();
+    std::fs::write(
+        home3.path().join("config/init.lua"),
+        r#"mare.setup({ model = "faux/echo", flavor = "no-such-flavor" })"#,
+    )
+    .unwrap();
+    std::fs::write(themes_dir.join("incomplete.lua"), r#"return { name = "incomplete" }"#).unwrap();
+    let (code3, _, err3) = headless(home3.path(), &["--strict-config", "hi"], None);
+    assert_eq!(code3, Some(2), "unknown flavor & incomplete theme must fail --strict-config: {err3}");
+    assert!(err3.contains("no-such-flavor"), "{err3}");
+    assert!(err3.contains("incomplete"), "{err3}");
+}

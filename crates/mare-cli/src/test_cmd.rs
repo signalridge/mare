@@ -102,7 +102,7 @@ pub(crate) async fn run(
         host.shutdown().await;
         return Ok(2);
     }
-    if let Err(msg) = crate::report_config_warnings(&host, true) {
+    if let Err(msg) = crate::report_config_warnings(&host, true).await {
         eprintln!("mare test: {msg}");
         host.shutdown().await;
         return Ok(2);

@@ -12,6 +12,7 @@ return function(mare, deps)
 	local validate_ui_config = deps.validate_ui_config
 	local validate_working = deps.validate_working
 	local validate_update_check = deps.validate_update_check
+	local validate_keys = deps.validate_keys
 	local clear_sources = deps.clear_sources
 	local record_leaves = deps.record_leaves
 	local current_layer = deps.current_layer
@@ -27,6 +28,9 @@ return function(mare, deps)
 		end
 		if not plugin and path == "update_check" and type(validate_update_check) == "function" then
 			return validate_update_check(v, path, say)
+		end
+		if not plugin and path == "keys" and type(validate_keys) == "function" then
+			return validate_keys(v, path, say)
 		end
 		return true
 	end

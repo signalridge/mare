@@ -151,7 +151,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 | `project_root_markers` | list | `{ ".git" }` | Markers of a project root; {} = only the cwd. |
 | `prompt_dirs` | list |  | Prompt template directories (`<dir>/<name>.md` becomes `/name`); nil = `<config dir>/prompts` plus `.mare/prompts`. |
 | `rules` | list | `{}` | Extra rule bullets. |
-| `skill_dirs` | list | `{ "~/.config/mare/skills", "~/.agents/skills", ".mare/skills", ".agents/skills" }` | Directories skills are loaded from. |
+| `skill_dirs` | list |  | Directories skills are loaded from; nil = `<config dir>/skills`, `~/.agents/skills`, `.mare/skills`, `.agents/skills`. |
 | `system` | string | `""` | The whole system prompt, verbatim, like SYSTEM.md; no default section is sent. |
 
 ### `copy`

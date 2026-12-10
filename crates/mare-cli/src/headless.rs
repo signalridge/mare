@@ -863,11 +863,88 @@ fn build_settled(
     (settled, invalid_output, save_warning)
 }
 
-/// Stderr notes printed after the settled result: a save-failure warning and the
-/// resume hint for a persisted session (headless-resume-hint).
+/// Effort clamping or unsupported-effort notices collected from the host's `llm` service.
+async fn effort_adjustment_warnings(host: &Host) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let Some(llm) = host.service_table("llm") else {
+        return warnings;
+    };
+    let mut seen = std::collections::HashSet::new();
+    if let Ok(params_log) = llm.get::<mlua::Function>("params_log")
+        && let Ok(mlua::Value::Table(entries)) = params_log.call_async::<mlua::Value>(llm.clone()).await
+    {
+        for i in 1..=entries.raw_len() {
+            if let Ok(mlua::Value::Table(entry)) = entries.raw_get::<mlua::Value>(i) {
+                let param = entry.get::<Option<String>>("param").ok().flatten();
+                let kind = entry.get::<Option<String>>("kind").ok().flatten();
+                if param.as_deref() != Some("effort")
+                    || !matches!(kind.as_deref(), Some("clamp" | "as_is_clamped" | "unsupported"))
+                {
+                    continue;
+                }
+                let msg = entry.get::<Option<String>>("message").ok().flatten().or_else(|| {
+                    let model = entry.get::<Option<String>>("model").ok().flatten()?;
+                    let from = entry.get::<Option<String>>("from").ok().flatten()?;
+                    let to = entry.get::<Option<String>>("to").ok().flatten();
+                    match to {
+                        Some(to) if from != to => Some(format!("{model} doesn't support effort {from} — using {to}")),
+                        None => Some(format!("{model} doesn't support effort {from} — ignoring effort")),
+                        _ => None,
+                    }
+                });
+                if let Some(msg) = msg
+                    && seen.insert(msg.clone())
+                {
+                    warnings.push(msg);
+                }
+            }
+        }
+    }
+    let lua = host.kernel.lua();
+    let Ok(check) = lua
+        .load(
+            r#"
+            local llm = ...
+            local m = llm:current()
+            if not m then return nil end
+            local has_effort = false
+            for _, d in ipairs(llm:param_list(m) or {}) do
+                if d.id == "effort" then has_effort = true break end
+            end
+            if not has_effort then
+                local sources = mare.config_sources and mare.config_sources() or {}
+                local src = sources.effort and sources.effort.layer
+                if (src == "cli" or (type(src) == "string" and src:find("^env "))) and mare.config.effort ~= nil then
+                    return ("%s doesn't support effort %s — ignoring effort"):format(m.ref, tostring(mare.config.effort))
+                end
+                return nil
+            end
+            local raw = llm:raw_effort()
+            local eff = llm:effort()
+            if raw and eff and raw ~= eff then
+                return ("%s doesn't support effort %s — using %s"):format(m.ref, tostring(raw), tostring(eff))
+            end
+            return nil
+            "#,
+        )
+        .into_function()
+    else {
+        return warnings;
+    };
+    if let Ok(Some(msg)) = check.call_async::<Option<String>>(llm).await
+        && seen.insert(msg.clone())
+    {
+        warnings.push(msg);
+    }
+    warnings
+}
+
+/// Stderr notes printed after the settled result: a save-failure warning, effort adjustment
+/// warnings, and the resume hint for a persisted session (headless-resume-hint).
 #[derive(Default, Clone, Copy)]
 struct StderrNotes<'a> {
     save_warning: Option<&'a str>,
+    effort_warnings: &'a [String],
     resume_hint: Option<&'a str>,
 }
 
@@ -901,6 +978,9 @@ async fn emit_settled_and_denials(
         for d in denials {
             output.stderr(d);
         }
+    }
+    for w in notes.effort_warnings {
+        output.stderr(&format!("mare: warning: {w}"));
     }
     if let Some(w) = notes.save_warning
         && settled.exit_code != Outcome::SaveFailed.code()
@@ -953,6 +1033,7 @@ async fn run_inner(
         drain_ready(&mut rx, &mut state, output, &mut res).await;
     }
     let resume_hint = crate::app::resume_hint(&host).await;
+    let effort_warnings = effort_adjustment_warnings(&host).await;
     drain_shutdown(host.clone(), &mut rx, &mut tap_failure, &mut state, output, &mut event_failed, &mut res).await;
     if tap_failure.borrow().is_some() {
         event_failed = true;
@@ -976,7 +1057,11 @@ async fn run_inner(
     }
     let (settled, invalid_output, save_warning) =
         build_settled(&res, forced, state.approval_abort, &mut state.run_cost);
-    let notes = StderrNotes { save_warning: save_warning.as_deref(), resume_hint: resume_hint.as_deref() };
+    let notes = StderrNotes {
+        save_warning: save_warning.as_deref(),
+        effort_warnings: &effort_warnings,
+        resume_hint: resume_hint.as_deref(),
+    };
     emit_settled_and_denials(output, json, res.is_ok(), invalid_output, &settled, &state.denials, notes).await
 }
 

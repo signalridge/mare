@@ -77,7 +77,10 @@ pub(super) async fn options_set(
         if !sync_base {
             return;
         }
+        let _ = conn.rpc.refresh_runtime_defaults();
         let mut defaults = conn.rpc.runtime_defaults.borrow_mut();
+        defaults.anchor_session_id = Some(rt.session_id.clone());
+        defaults.anchor_reload_epoch = Some(rt.host.reload_epoch());
         for (k, v) in &values {
             if let Some(keys) = allowed
                 && !keys.iter().any(|ak| ak == k)

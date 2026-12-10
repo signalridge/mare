@@ -194,7 +194,7 @@ The built-in plugins, by area:
 | Command | Does |
 |---|---|
 | `/reload` | Full host reload: re-runs `init.lua`, installs new packages, starts new plugins, unloads removed ones, reloads the rest, and emits `reload/completed`. |
-| `/reload config` | Re-runs `init.lua`, diffs plugin options, syncs enable/disable state, and retries pending items. |
+| `/reload config` | Re-runs `init.lua`, resets runtime `mare.o` / `options.set` overrides back to configured layers (and clears host `session.create` defaults on the RPC anchor session), diffs plugin options, syncs enable/disable state, and retries pending items. |
 | `/reload <name>` | Replaces the named plugin definition in place (keeps the old definition if the new one fails to load). |
 
 A model request holds a lease from assembly to the end of streaming, so a reload cannot replace plugins under it. It is refused while a request is active; run it again afterwards. A plugin whose new definition fails to load keeps running on the old one.

@@ -196,6 +196,10 @@ mare.options = mare.options
 			type = "table",
 			luals_type = "mare.AgentLimits",
 			default = { max_active = 16, max_depth = 4 },
+			fields = {
+				max_active = { type = "integer", min = 0, default = 16 },
+				max_depth = { type = "integer", min = 0, default = 4 },
+			},
 			desc = "root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation",
 		},
 		effort = { invocation_only = true, type = "string", desc = "invocation-only model effort override" },
@@ -243,6 +247,20 @@ mare.options = mare.options
 				allowed_origins = {},
 				plain_http = false,
 				accept_partial = {},
+			},
+			fields = {
+				enabled = { type = "boolean", default = false },
+				auto_install = { type = "boolean", default = true },
+				ui_package = { type = "string", default = "signalridge/mare-web" },
+				host = { type = "string", default = "127.0.0.1" },
+				port = { type = "integer", min = 0, max = 65535, default = 0 },
+				token = { type = "string", nullable = true },
+				trusted_hosts = { type = "list", items = { type = "string" }, default = {} },
+				allowed_origins = { type = "list", items = { type = "string" }, default = {} },
+				tls_cert = { type = "string", nullable = true },
+				tls_key = { type = "string", nullable = true },
+				plain_http = { type = "boolean", default = false },
+				accept_partial = { type = "list", items = { type = "string" }, default = {} },
 			},
 			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, tls_cert?, tls_key?, plain_http?, accept_partial }",
 		},
@@ -330,6 +348,9 @@ mare.options = mare.options
 			type = "table",
 			default = {
 				fake_ip = "off",
+			},
+			fields = {
+				fake_ip = { type = "enum", choices = { "off", "auto" }, default = "off" },
 			},
 			desc = 'network authorization: { fake_ip = "off"|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it)',
 		},
@@ -959,6 +980,63 @@ local function set_preset_state(active)
 	end
 end
 
+local function validate_keys(v, _path, say)
+	if type(v) ~= "table" then
+		return false
+	end
+	local norm_fn = core and core.keymap and core.keymap.normalize_key_seq
+	local seen = {}
+	local keys_snapshot = {}
+	for k in pairs(v) do
+		keys_snapshot[#keys_snapshot + 1] = k
+	end
+	table.sort(keys_snapshot, function(a, b)
+		return tostring(a) < tostring(b)
+	end)
+	for _, k in ipairs(keys_snapshot) do
+		local action = v[k]
+		if type(k) ~= "string" then
+			say(("option `keys`: key must be a string, got %s"):format(luatype(k)))
+			v[k] = nil
+		else
+			local norm, kerr
+			if norm_fn then
+				norm, kerr = norm_fn(k)
+			else
+				norm = k
+			end
+			if not norm then
+				say(("option `keys`: invalid key %q: %s"):format(k, tostring(kerr)))
+				v[k] = nil
+			elseif not (action == false or (type(action) == "string" and action:match("%S") ~= nil)) then
+				say(("option `keys.%s`: action must be a non-empty string or false, got %s"):format(k, luatype(action)))
+				v[k] = nil
+			else
+				local prev = seen[norm]
+				if prev then
+					prev.entries[#prev.entries + 1] = { raw = k, action = action }
+					if prev.ambiguous or prev.action ~= action then
+						prev.ambiguous = true
+						local parts = {}
+						for _, entry in ipairs(prev.entries) do
+							parts[#parts + 1] = ("%s = %s"):format(entry.raw, tostring(entry.action))
+							v[entry.raw] = nil
+						end
+						say(
+							("ambiguous key binding in `keys`: %s are the same key — neither is bound"):format(
+								table.concat(parts, ", ")
+							)
+						)
+					end
+				else
+					seen[norm] = { entries = { { raw = k, action = action } }, action = action, ambiguous = false }
+				end
+			end
+		end
+	end
+	return true
+end
+
 local validate_ui_config = ui_layout_factory(mare, luatype, closest)
 local validators = validate_factory(mare, {
 	cfg = cfg,
@@ -976,6 +1054,7 @@ local validators = validate_factory(mare, {
 	validate_ui_config = validate_ui_config,
 	validate_working = validate_working,
 	validate_update_check = validate_update_check,
+	validate_keys = validate_keys,
 	clear_sources = clear_sources,
 	closest = closest,
 	set_preset_state = set_preset_state,

@@ -944,6 +944,16 @@ end
 --- "history_browsing"; "!x" negates). `context` may be
 --- a list of contexts. The returned handle undoes the binding: `handle:remove()` or
 --- `mare.keymap.remove(handle)`.
+local function validate_action(fn_name, action, level)
+	if action == false or type(action) == "function" then
+		return
+	end
+	if type(action) == "string" and action:match("%S") then
+		return
+	end
+	error(("mare.keymap.%s: action must be a non-empty string, function, or false"):format(fn_name), level)
+end
+
 local function set(context, key, action, opts, src)
 	opts = opts or {}
 	local level = src and 0 or 3
@@ -954,6 +964,7 @@ local function set(context, key, action, opts, src)
 		rank, owner, layer, explicit_source = resolve_source("set", opts, 3)
 	end
 	local priority = parse_priority(opts, "set", level)
+	validate_action("set", action, level)
 	if type(action) == "function" and (type(opts.desc) ~= "string" or not opts.desc:match("%S")) then
 		error("mare.keymap.set: anonymous function binding requires a non-empty `desc`", level)
 	end
@@ -1046,6 +1057,7 @@ function mare.keymap.set_many(specs, batch_opts)
 		if action == false and when ~= nil then
 			error("mare.keymap.set_many: an unbinding (false) takes no `when`", 2)
 		end
+		validate_action("set_many", action, 2)
 		if type(action) == "function" and (type(desc) ~= "string" or not desc:match("%S")) then
 			error("mare.keymap.set_many: anonymous function binding requires a non-empty `desc`", 2)
 		end
@@ -1363,7 +1375,21 @@ end
 local setup_key_entries = {}
 local last_staged_failed_keys = nil
 
+local function record_config_warning(msg)
+	local st = type(core) == "table" and core.config and core.config.state or nil
+	if type(st) ~= "table" or type(st.warnings) ~= "table" then
+		return
+	end
+	for _, existing in ipairs(st.warnings) do
+		if existing == msg then
+			return
+		end
+	end
+	st.warnings[#st.warnings + 1] = msg
+end
+
 local function report_setup_keys_error(msg)
+	record_config_warning(msg)
 	if mare.log then
 		pcall(mare.log, "error", msg)
 	end
@@ -1399,11 +1425,13 @@ local function apply_setup_keys_now(keys_tbl, sources)
 	local by_key, names = {}, {}
 	if type(keys_tbl) == "table" then
 		for key, action in pairs(keys_tbl) do
-			if type(key) == "string" then
-				local k = normalize_seq(key)
-				by_key[k] = by_key[k] or {}
-				table.insert(by_key[k], { key = key, action = action })
+			if type(key) ~= "string" then
+				report_setup_keys_error(("invalid key %s in `keys`: key must be a string"):format(tostring(key)))
+				return false
 			end
+			local k = normalize_seq(key)
+			by_key[k] = by_key[k] or {}
+			table.insert(by_key[k], { key = key, action = action })
 		end
 	end
 	for k in pairs(by_key) do

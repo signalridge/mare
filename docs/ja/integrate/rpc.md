@@ -149,7 +149,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ### オプション
 
-`options.get` は、`/config` と同様に、機密の値 (認証情報、プロバイダーのキーとヘッダー) を伏せます。`describe: true` を指定すると、キーごとに `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}` を返します。`options.set {session_id: "...", values: {model: "...", effort: "..."}}` は、`mare.o.<name>` を設定することの RPC 版です。プライマリ接続の既定セッションで確定した `options.set` の書き込みは、`session.create` 時のみランタイム既定値として再適用されます（`cli` 設定層には昇格しません）。`session.load` と `session.fork` は `options.set` の既定値を再適用せず、対象セッションに記録された状態を復元します。[オプション](../configure/options.md) を参照してください。
+`options.get` は、`/config` と同様に、機密の値 (認証情報、プロバイダーのキーとヘッダー) を伏せます。`describe: true` を指定すると、キーごとに `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}` を返します。`options.set {session_id: "...", values: {model: "...", effort: "..."}}` は、対象セッションで `mare.o.<name>` を設定する RPC 版です。プライマリ接続の既定（アンカー）セッションで確定した `options.set` の書き込みは、後続の `session.create` 時にランタイム既定値として再適用され（`cli` 設定層には昇格しません）、そのアンカーセッションで `/reload` または `/reload config` を実行するとランタイム既定値は `init.lua` の状態にリセットされます。`session.load` と `session.fork` は `options.set` の既定値を再適用せず、対象セッションに記録された状態を復元します。[オプション](../configure/options.md) を参照してください。
 
 ### ホストツール
 

@@ -97,6 +97,13 @@ impl<'a, W: std::io::Write + Send + 'static> tracing_subscriber::fmt::MakeWriter
     }
 }
 
+fn resolve_log_filter(val: Option<&str>) -> tracing_subscriber::EnvFilter {
+    val.map(str::trim)
+        .filter(|v| !v.is_empty())
+        .and_then(|v| tracing_subscriber::EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| "info".into())
+}
+
 /// `MARE_LOG` sets the level / filter (`info` by default; e.g. `debug`, `mare_binding=trace`).
 pub(crate) fn init_logging() {
     // opened on the first log line, not at startup
@@ -105,7 +112,8 @@ pub(crate) fn init_logging() {
         mare_shared::logfile::MAX_BYTES,
         mare_shared::logfile::KEEP,
     )));
-    let filter = tracing_subscriber::EnvFilter::try_from_env("MARE_LOG").unwrap_or_else(|_| "info".into());
+    let env_log = std::env::var("MARE_LOG").ok();
+    let filter = resolve_log_filter(env_log.as_deref());
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(writer).try_init();
 }
 
@@ -308,5 +316,15 @@ mod deadlock_tests {
             guard.0 = false;
         }
         next.write_all(b"ok").unwrap();
+    }
+
+    #[test]
+    fn resolve_log_filter_accepts_bare_target_and_falls_back_on_invalid_syntax() {
+        let bare = super::resolve_log_filter(Some("tokio"));
+        assert_eq!(bare.to_string(), "tokio=trace");
+        let empty = super::resolve_log_filter(Some("   "));
+        assert_eq!(empty.to_string(), "info");
+        let bad = super::resolve_log_filter(Some("mare_host[invalid"));
+        assert_eq!(bad.to_string(), "info");
     }
 }

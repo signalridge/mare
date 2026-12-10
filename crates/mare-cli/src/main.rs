@@ -723,7 +723,7 @@ async fn prepare_non_tui_host(
             2
         }
     };
-    if let Err(msg) = report_config_warnings(host, strict_config) {
+    if let Err(msg) = report_config_warnings(host, strict_config).await {
         host.shutdown().await;
         return Err(fail(msg));
     }
@@ -863,14 +863,23 @@ fn prompt_with_stdin(prompt: &str, stdin: &str) -> String {
 /// Configuration warnings (unknown `mare.o.*` names, type errors, bad `MARE_*` values) go to
 /// stderr in non-TUI modes; `--strict-config` turns them into a usage error (exit code 2) in all
 /// modes including TUI.
-pub(crate) fn report_config_warnings(host: &Host, strict: bool) -> std::result::Result<(), String> {
+pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::result::Result<(), String> {
+    if let Some(theme) = host.service_table("theme")
+        && let Ok(list_fn) = theme.get::<mlua::Function>("list")
+    {
+        let _ = list_fn.call_async::<mlua::Value>(theme).await;
+    }
     let mut warnings = mare_config::env_warnings();
     warnings.extend(mare_shared::lua::core::config::warnings_from_lua(host.lua()));
     if let Ok(mare) = host.lua().globals().get::<mlua::Table>("mare")
         && let Ok(g) = mare.get::<mlua::Table>("g")
-        && let Ok(Some(tool_warns)) = g.get::<Option<Vec<String>>>("tools.config_warnings")
     {
-        warnings.extend(tool_warns);
+        if let Ok(Some(tool_warns)) = g.get::<Option<Vec<String>>>("tools.config_warnings") {
+            warnings.extend(tool_warns);
+        }
+        if let Ok(Some(theme_warns)) = g.get::<Option<Vec<String>>>("theme.config_warnings") {
+            warnings.extend(theme_warns);
+        }
     }
     if let Some(effort) = host.config().get("effort").and_then(serde_json::Value::as_str)
         && !is_valid_effort_name(effort)

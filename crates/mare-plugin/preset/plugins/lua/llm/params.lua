@@ -758,6 +758,21 @@ return function(D)
 			end
 			::continue::
 		end
+		if (not opts.only or opts.only.effort) and not opts.remembered_only and not defs.effort then
+			local sources = mare.config_sources and mare.config_sources() or {}
+			local source = sources.effort and sources.effort.layer
+			if
+				(source == "cli" or (type(source) == "string" and source:find("^env ")))
+				and mare.config.effort ~= nil
+			then
+				R.notes[#R.notes + 1] = {
+					param = "effort",
+					from = mare.config.effort,
+					to = nil,
+					kind = "unsupported",
+				}
+			end
+		end
 		return R
 	end
 
@@ -853,6 +868,25 @@ return function(D)
 
 	-- ---- notes (never a silent change: /profile and the llm/params-adjusted event) -----------
 
+	local function format_note(model, n)
+		if n.kind == "unsupported" then
+			return ("%s doesn't support %s %s — ignoring %s"):format(
+				tostring(model.ref),
+				tostring(n.param),
+				tostring(n.from),
+				tostring(n.param)
+			)
+		elseif n.to ~= nil and n.from ~= n.to then
+			return ("%s doesn't support %s %s — using %s"):format(
+				tostring(model.ref),
+				tostring(n.param),
+				tostring(n.from),
+				tostring(n.to)
+			)
+		end
+		return nil
+	end
+
 	local log, last = {}, {}
 	function P.note(model, n)
 		local key = tostring(model.ref) .. "\0" .. n.param
@@ -861,13 +895,24 @@ return function(D)
 			return
 		end
 		last[key] = sig
-		local rec =
-			{ at_ms = mare.task.now(), model = model.ref, param = n.param, from = n.from, to = n.to, kind = n.kind }
+		local msg = format_note(model, n)
+		local rec = {
+			at_ms = mare.task.now(),
+			model = model.ref,
+			param = n.param,
+			from = n.from,
+			to = n.to,
+			kind = n.kind,
+			message = msg,
+		}
 		log[#log + 1] = rec
 		if #log > 50 then
 			table.remove(log, 1)
 		end
 		ctx.bus:emit("llm/params-adjusted", rec)
+		if msg and (n.kind == "clamp" or n.kind == "as_is_clamped" or n.kind == "unsupported") then
+			ctx.bus:emit("host/notice", { level = "warning", text = msg })
+		end
 	end
 
 	--- Resolve the request's effort once, preserving the existing adjustment events.

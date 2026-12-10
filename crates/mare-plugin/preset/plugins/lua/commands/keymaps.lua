@@ -84,6 +84,13 @@ function M.register(ctx, commands)
 				end
 			end
 		end)
+		sub:on("ui/ready", function()
+			local llm = ctx:get("llm")
+			local m = llm and llm:current()
+			if m then
+				require("commands.effort").on_model_changed(ctx, m)
+			end
+		end)
 	end)
 end
 

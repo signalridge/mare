@@ -3815,3 +3815,48 @@ async fn issue_835_stuck_compaction_clears_and_ctrl_c_allows_exit() {
     })
     .await
 }
+
+#[tokio::test]
+async fn lt_and_ctrl_lt_keybindings_round_trip_through_set_set_many_list_and_dispatch() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        let counts: String = eval(
+            &t.vt.host,
+            r#"
+            _G.LT_HITS = 0
+            _G.CLT_HITS = 0
+            local h_single = mare.keymap.set("editor", "<lt>", function()
+                _G.LT_HITS = _G.LT_HITS + 1
+            end, { desc = "literal lt" })
+            local h_batch = mare.keymap.set_many({
+                { "editor", "<C-lt>", function()
+                    _G.CLT_HITS = _G.CLT_HITS + 1
+                end, { desc = "ctrl lt" } },
+            })
+            assert(mare.keymap.resolve("editor", "<lt>", {}).candidates[1], "<lt> must resolve")
+            assert(mare.keymap.resolve("editor", "<C-lt>", {}).candidates[1], "<C-lt> must resolve")
+            local saw_lt, saw_clt = false, false
+            for _, b in ipairs(mare.keymap.list()) do
+                if b.context == "editor" and b.key == "<" and b.desc == "literal lt" then saw_lt = true end
+                if b.context == "editor" and b.key == "ctrl+<" and b.desc == "ctrl lt" then saw_clt = true end
+            end
+            assert(saw_lt and saw_clt, "snapshot list must contain < and ctrl+<")
+            return h_single and h_batch and "ok" or "err"
+            "#,
+        )
+        .await;
+        assert_eq!(counts, "ok");
+
+        t.key(KeyCode::Char('<'), Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Char('<'), Modifiers::CONTROL);
+        t.step().await;
+
+        let hits: (i64, i64) = eval(&t.vt.host, "return _G.LT_HITS, _G.CLT_HITS").await;
+        assert_eq!(hits, (1, 1), "<lt> and <C-lt> key presses must dispatch bound handlers");
+    })
+    .await
+}

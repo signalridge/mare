@@ -149,7 +149,7 @@ proc.wait()
 
 ### 选项
 
-`options.get` 会对敏感值（凭据、provider 密钥和请求头）做脱敏，与 `/config` 相同。带 `describe: true` 时，它为每个键返回 `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}`。`options.set {session_id: "...", values: {model: "...", effort: "..."}}` 是设置 `mare.o.<name>` 的 RPC 形式。在主连接的默认会话上提交的 `options.set` 写入会更新运行期默认值，且仅在 `session.create` 时按运行期写入重放（不会提升到 `cli` 配置层）；`session.load` 和 `session.fork` 不会重放 `options.set` 默认值，而是还原目标会话自身记录的状态。见[选项](../configure/options.md)。
+`options.get` 会对敏感值（凭据、provider 密钥和请求头）做脱敏，与 `/config` 相同。带 `describe: true` 时，它为每个键返回 `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}`。`options.set {session_id: "...", values: {model: "...", effort: "..."}}` 是对目标会话设置 `mare.o.<name>` 的 RPC 形式。在主连接的默认（锚点）会话上提交的 `options.set` 写入还会更新宿主的运行期默认值，并在后续 `session.create` 时按运行期写入重放（不会提升到 `cli` 配置层）；在该锚点会话上执行 `/reload` 或 `/reload config` 会将这些运行期默认值重置回 `init.lua`。`session.load` 和 `session.fork` 不会重放 `options.set` 默认值，而是还原目标会话自身记录的状态。见[选项](../configure/options.md)。
 
 ### 宿主工具
 

@@ -142,6 +142,8 @@ impl Principal {
 /// writes into the `cli` config layer).
 #[derive(Clone, Debug, Default)]
 pub(super) struct RuntimeDefaults {
+    pub anchor_session_id: Option<String>,
+    pub anchor_reload_epoch: Option<u64>,
     pub model: Option<J>,
     pub effort: Option<J>,
     pub options: serde_json::Map<String, J>,
@@ -407,6 +409,12 @@ impl RpcRuntime {
             if rpc.anchor_session_id.borrow().as_deref() == Some(old_sid) {
                 *rpc.anchor_session_id.borrow_mut() = Some(new_sid.to_owned());
             }
+            {
+                let mut defaults = rpc.runtime_defaults.borrow_mut();
+                if defaults.anchor_session_id.as_deref() == Some(old_sid) {
+                    defaults.anchor_session_id = Some(new_sid.to_owned());
+                }
+            }
             rpc.cancel_parked_waits_for_session(old_sid);
             let conns: Vec<Rc<Conn>> = rpc.connections.borrow().values().filter_map(Weak::upgrade).collect();
             for conn in conns {
@@ -533,6 +541,23 @@ impl RpcRuntime {
             },
             None => Err(proto::RpcError::coded("unknown_session", "no session is open in this process")),
         }
+    }
+
+    pub(super) fn refresh_runtime_defaults(&self) -> RuntimeDefaults {
+        let mut defaults = self.runtime_defaults.borrow_mut();
+        if let Some(sid) = defaults.anchor_session_id.as_deref() {
+            match self.manager.session(sid) {
+                Ok(anchor_rt) => {
+                    if defaults.anchor_reload_epoch.is_some_and(|epoch| epoch != anchor_rt.host.reload_epoch()) {
+                        *defaults = RuntimeDefaults::default();
+                    }
+                }
+                Err(_) => {
+                    *defaults = RuntimeDefaults::default();
+                }
+            }
+        }
+        defaults.clone()
     }
 
     pub(super) fn anchor_host(&self) -> Option<Arc<Host>> {

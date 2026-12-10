@@ -156,6 +156,142 @@ local function import(p)
 	end
 end
 
+local PKG_STR_FIELDS = {
+	name = true,
+	url = true,
+	subdir = true,
+	version = true,
+	tag = true,
+	branch = true,
+	commit = true,
+	rev = true,
+	dir = true,
+}
+
+local PKG_BOOL_FIELDS = {
+	pin = true,
+	auto_update = true,
+	submodules = true,
+	optional = true,
+	required = true,
+}
+
+local PKG_ALL_FIELDS = {
+	name = true,
+	url = true,
+	only = true,
+	subdir = true,
+	version = true,
+	tag = true,
+	branch = true,
+	commit = true,
+	rev = true,
+	pin = true,
+	auto_update = true,
+	submodules = true,
+	opts = true,
+	opts_extend = true,
+	config = true,
+	init = true,
+	optional = true,
+	required = true,
+	enabled = true,
+	dependencies = true,
+	dir = true,
+}
+
+local function check_str_or_str_list(field, v)
+	if type(v) == "string" then
+		return true
+	end
+	if type(v) ~= "table" then
+		warn(("mare.plugins.add: `%s` expects a string or list of strings, got %s"):format(field, type(v)))
+		return false
+	end
+	local count = 0
+	for k, item in pairs(v) do
+		if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
+			warn(("mare.plugins.add: `%s` expects a list, got non-list key %s"):format(field, tostring(k)))
+			return false
+		end
+		if type(item) ~= "string" then
+			warn(("mare.plugins.add: `%s[%d]` expects a string, got %s"):format(field, k, type(item)))
+			return false
+		end
+		count = count + 1
+	end
+	if count ~= #v then
+		warn(("mare.plugins.add: `%s` contains holes in list"):format(field))
+		return false
+	end
+	return true
+end
+
+local function validate_pkg_field(k, v)
+	if PKG_STR_FIELDS[k] then
+		if type(v) ~= "string" then
+			warn(("mare.plugins.add: `%s` expects a string, got %s"):format(k, type(v)))
+			return false
+		end
+		return true
+	elseif PKG_BOOL_FIELDS[k] then
+		if type(v) ~= "boolean" then
+			warn(("mare.plugins.add: `%s` expects a boolean, got %s"):format(k, type(v)))
+			return false
+		end
+		return true
+	elseif k == "enabled" then
+		if type(v) ~= "boolean" and type(v) ~= "function" then
+			warn(("mare.plugins.add: `enabled` expects a boolean or function, got %s"):format(type(v)))
+			return false
+		end
+		return true
+	elseif k == "only" or k == "opts_extend" then
+		return check_str_or_str_list(k, v)
+	elseif k == "opts" then
+		if type(v) ~= "table" and type(v) ~= "function" then
+			warn(("mare.plugins.add: `opts` expects a table or function, got %s"):format(type(v)))
+			return false
+		end
+		return true
+	elseif k == "config" then
+		if type(v) ~= "boolean" and type(v) ~= "function" then
+			warn(("mare.plugins.add: `config` expects a boolean or function, got %s"):format(type(v)))
+			return false
+		end
+		return true
+	elseif k == "init" then
+		if type(v) ~= "function" then
+			warn(("mare.plugins.add: `init` expects a function, got %s"):format(type(v)))
+			return false
+		end
+		return true
+	elseif k == "dependencies" then
+		if type(v) ~= "table" then
+			warn(("mare.plugins.add: `dependencies` expects a list, got %s"):format(type(v)))
+			return false
+		end
+		local count = 0
+		for dk, dep in pairs(v) do
+			if type(dk) ~= "number" or dk < 1 or dk % 1 ~= 0 then
+				warn(("mare.plugins.add: `dependencies` expects a list, got key %s"):format(tostring(dk)))
+				return false
+			end
+			if type(dep) ~= "string" and type(dep) ~= "table" then
+				warn(("mare.plugins.add: `dependencies[%d]` expects a string or table, got %s"):format(dk, type(dep)))
+				return false
+			end
+			count = count + 1
+		end
+		if count ~= #v then
+			warn("mare.plugins.add: `dependencies` contains holes in list")
+			return false
+		end
+		return true
+	end
+	return true
+end
+
 add_decl = function(p, needer, depth)
 	depth = depth or 0
 	if depth > MAX_DECL_DEPTH then
@@ -169,23 +305,38 @@ add_decl = function(p, needer, depth)
 		warn('mare.plugins.add: each entry is a "owner/repo" string or a table')
 		return
 	end
-	if p.import then
+	if p.import ~= nil then
+		for k in pairs(p) do
+			if k ~= "import" and k ~= "enabled" then
+				warn(("mare.plugins.add: import entry has unknown field `%s`"):format(tostring(k)))
+			end
+		end
 		return import(p)
+	end
+	if p[1] ~= nil and (type(p[1]) ~= "string" or p[1] == "") then
+		warn(("mare.plugins.add: [1] expects a non-empty string, got %s"):format(type(p[1])))
+		return
 	end
 	local e = {}
 	for k, v in pairs(p) do
-		if type(k) == "string" then
+		if k == 1 then
+			-- validated above; read as p[1]
+		elseif type(k) ~= "string" then
+			warn(("mare.plugins.add: unexpected key `%s` in package declaration"):format(tostring(k)))
+		elseif not PKG_ALL_FIELDS[k] then
+			warn(("mare.plugins.add: unknown field `%s`"):format(k))
+		elseif validate_pkg_field(k, v) then
 			e[k] = v
 		end
 	end
 	e.lock_scope = guard_option_write() == "project" and "project" or "user"
 	-- the source is `[1]`; `name` is only the shown name (lazy.nvim) — or the id when there's no [1]
-	local name = p[1] or p.name
-	if p[1] and p.name and p.name ~= p[1] then
-		e.display = p.name
+	local name = p[1] or e.name
+	if p[1] and e.name and e.name ~= p[1] then
+		e.display = e.name
 	end
-	if not name and p.dir then
-		name = tostring(p.dir):match("([^/\\]+)[/\\]*$")
+	if not name and e.dir then
+		name = tostring(e.dir):match("([^/\\]+)[/\\]*$")
 	end
 	if type(name) ~= "string" then
 		warn("mare.plugins.add: an entry without a name or dir")

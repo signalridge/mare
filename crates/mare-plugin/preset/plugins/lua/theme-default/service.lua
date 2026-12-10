@@ -37,6 +37,7 @@ return function(ctx, cfg, defaults)
 	local valid_options = {}
 	local pending_preference
 	local pending_pairs = {}
+	local report_pending
 	-- owners are calling plugins by identity (mare_lib.caller_id: an old ctx's id or a cordis
 	-- fiber's uid), since a mare.Service method's caller is a traced ctx, not one stable table
 	local preview_owner, preview_owners = nil, {}
@@ -77,7 +78,43 @@ return function(ctx, cfg, defaults)
 		known_styles[k] = true
 	end
 	local seen_diagnostics = {}
+	local seen_theme_warnings = {}
+	local theme_config_warnings = {}
+	local pending_ui_notices = {}
+	local ui_ready_seen = false
+	local loading_theme_file = false
+	-- Clear stale warnings from previous reload generations within this plugin load.
+	mare.g["theme.config_warnings"] = {}
+	local function flush_ui_notices()
+		if not (mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify) then
+			return
+		end
+		for _, msg in ipairs(pending_ui_notices) do
+			pcall(mare.ui.notify, msg, "warning")
+		end
+		pending_ui_notices = {}
+	end
+	local function record_theme_warning(msg, notify)
+		if seen_theme_warnings[msg] then
+			return
+		end
+		seen_theme_warnings[msg] = true
+		theme_config_warnings[#theme_config_warnings + 1] = msg
+		mare.g["theme.config_warnings"] = theme_config_warnings
+		ctx.logger:warn(msg)
+		if notify ~= false then
+			if ui_ready_seen and mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
+				pcall(mare.ui.notify, msg, "warning")
+			else
+				pending_ui_notices[#pending_ui_notices + 1] = msg
+			end
+		end
+	end
 	local function warn_once(msg)
+		if loading_theme_file then
+			record_theme_warning(msg)
+			return
+		end
 		if not seen_diagnostics[msg] then
 			seen_diagnostics[msg] = true
 			ctx.logger:warn(msg)
@@ -275,10 +312,24 @@ return function(ctx, cfg, defaults)
 			assert(type(t) == "table", "theme file must return a table")
 			-- Legacy direct named-style tables remain data, not a second implementation.
 			if not t.palette and not t.variants and not t.styles and not t.syntax then
+				local has_style_entry = false
+				for _, sv in pairs(t) do
+					if type(sv) == "table" or color(sv) then
+						has_style_entry = true
+						break
+					end
+				end
+				assert(has_style_entry, "theme file must define palette, variants, styles, or syntax")
 				t = { styles = t }
 			end
 			t.name = name
-			return definition(t, ctx, d.name)
+			loading_theme_file = true
+			local def_ok, def_or_err = pcall(definition, t, ctx, d.name)
+			loading_theme_file = false
+			if not def_ok then
+				error(def_or_err, 0)
+			end
+			return def_or_err
 		end)
 		if ok then
 			local prev = registry[name]
@@ -290,7 +341,7 @@ return function(ctx, cfg, defaults)
 			registry[name] = result
 			return true
 		end
-		ctx.logger:warn("theme " .. name .. " not loaded: " .. tostring(result))
+		record_theme_warning("theme " .. name .. " not loaded: " .. tostring(result))
 		return false
 	end
 	local function resolve_named_from_dirs(target)
@@ -571,6 +622,7 @@ return function(ctx, cfg, defaults)
 		ctx.bus:emit("theme/changed", snapshot())
 	end
 	function service.list()
+		report_pending()
 		ensure_scanned()
 		local out = {}
 		for name, d in pairs(registry) do
@@ -832,23 +884,33 @@ return function(ctx, cfg, defaults)
 			apply_resolved_or_fallback()
 		end
 	end
-	local function report_pending()
+	report_pending = function()
 		resolve_startup_themes()
 		for mode, name in pairs(pending_pairs) do
-			ctx.logger:warn("unknown " .. mode .. " theme: " .. name)
+			record_theme_warning("unknown " .. mode .. " theme: " .. name)
 		end
 		pending_pairs = {}
 		if pending_preference then
-			ctx.logger:warn("unknown theme: " .. pending_preference .. "; using auto")
+			record_theme_warning("unknown theme: " .. pending_preference .. "; using auto")
 			pending_preference = nil
 		end
 	end
 	ctx:on("ui/prepare", resolve_startup_themes)
+	ctx:on("ui/ready", function()
+		ui_ready_seen = true
+		flush_ui_notices()
+	end)
 	ctx:on("app/ready", function()
 		report_pending()
-		ctx:spawn(function()
-			pcall(ensure_scanned)
-		end)
+		pcall(ensure_scanned)
+		flush_ui_notices()
+	end)
+	ctx:on("kernel/doctor", function(checks)
+		report_pending()
+		pcall(ensure_scanned)
+		for _, w in ipairs(theme_config_warnings) do
+			checks[#checks + 1] = { name = "theme config", ok = false, detail = w }
+		end
 	end)
 	ctx:on("kernel/reloaded", report_pending)
 	ctx:on("ui/background", function(ev)

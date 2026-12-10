@@ -89,9 +89,11 @@ local style_overrides = {}
 local raw_style = ui.style
 function ui.style(name, spec)
 	if spec ~= nil then
+		raw_style(name, spec)
 		style_overrides[name] = spec
+		return nil
 	end
-	return raw_style(name, spec)
+	return raw_style(name)
 end
 --- theme_style(name, spec): set a theme default; unlike style() it is not recorded as an
 --- explicit override, so it never wins over the user's mare.ui.style calls

@@ -194,7 +194,7 @@ impl Default for Theme {
 }
 
 impl Theme {
-    fn canonical<'a>(&self, name: &'a str) -> &'a str {
+    pub fn canonical<'a>(&self, name: &'a str) -> &'a str {
         ALIASES.iter().find(|(a, _)| *a == name).map(|(_, m)| *m).unwrap_or(name)
     }
     /// The spinner glyph for an animation frame; `still` is the no-motion frame.

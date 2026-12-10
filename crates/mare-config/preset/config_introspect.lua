@@ -119,6 +119,42 @@ local function is_option_sensitive(path)
 	return schema_sensitive(schema[parts[1]], parts, 2)
 end
 
+local function schema_entry_walk(e, parts, i)
+	if type(e) ~= "table" then
+		return nil
+	end
+	if i > #parts then
+		return e
+	end
+	if type(e.fields) == "table" then
+		return schema_entry_walk(e.fields[parts[i]], parts, i + 1)
+	elseif e.type == "map" and e.values then
+		return schema_entry_walk(e.values, parts, i + 1)
+	elseif e.type == "list" and e.items then
+		return schema_entry_walk(e.items, parts, i + 1)
+	end
+	return nil
+end
+
+local function schema_entry_at(path)
+	if type(path) ~= "string" or path == "" then
+		return nil
+	end
+	local plugin, rest = path:match("^plugins%.([^%.]+)%.(.+)$")
+	local schemas = S().plugin_schemas
+	local schema = plugin and schemas and schemas[plugin]
+	if type(schema) ~= "table" then
+		return nil
+	end
+	local parts = split_dots(rest)
+	return schema_entry_walk(schema[parts[1]], parts, 2)
+end
+
+local function is_non_sensitive_object(path)
+	local se = schema_entry_at(path)
+	return type(se) == "table" and se.type == "object" and not se.sensitive
+end
+
 local function is_numeric_or_bool_option(path)
 	local def = mare.options and mare.options[path]
 	return def and (def.type == "number" or def.type == "integer" or def.type == "boolean")
@@ -133,34 +169,63 @@ local function is_sensitive_path(path, sensitive, value)
 		return true
 	end
 	local parts = split_dots(path)
+	local prefix = ""
 	for i, part in ipairs(parts) do
-		if i < #parts then
-			if hidden_key(part) then
-				return true
-			end
-		else
-			if value ~= nil then
-				if hidden_key(part, value) then
+		prefix = prefix == "" and part or (prefix .. "." .. part)
+		-- `plugins.<name>` is a plugin namespace (e.g. `plugins.query`), never a credential key,
+		-- and declared `object` containers without `sensitive = true` (e.g. `plugins.tools.env`)
+		-- hold structured sub-options rather than an arbitrary secret map.
+		local skip_segment = (parts[1] == "plugins" and i == 2) or is_non_sensitive_object(prefix)
+		if not skip_segment then
+			if i < #parts then
+				if hidden_key(part) then
 					return true
 				end
-			elseif not is_numeric_or_bool_option(path) and hidden_key(part) then
-				return true
+			else
+				if value ~= nil then
+					if hidden_key(part, value) then
+						return true
+					end
+				elseif not is_numeric_or_bool_option(path) and hidden_key(part) then
+					return true
+				end
 			end
 		end
 	end
 	return #parts == 0 and hidden_key(path, value)
 end
 
+local function leaf_hidden(path, value)
+	if type(path) ~= "string" or path == "" then
+		return hidden_key(path, value)
+	end
+	local parts = split_dots(path)
+	if #parts == 2 and parts[1] == "plugins" then
+		return false
+	end
+	if is_non_sensitive_object(path) then
+		return false
+	end
+	return hidden_key(parts[#parts] or path, value)
+end
+
+local function is_empty_table(t)
+	local iter, st, k = pairs(t)
+	return iter(st, k) == nil
+end
+
 local function redact_walk(path, v, force, sensitive, seen)
 	if v == nil then
 		return nil, false
 	end
-	if
-		force
-		or is_marked(path, sensitive)
-		or is_option_sensitive(path)
-		or hidden_key(path:match("[^%.]+$") or path, v)
-	then
+	if type(v) == "table" and is_empty_table(v) then
+		local mt = getmetatable(v)
+		if mt and mt.__pairs then
+			return {}, false
+		end
+		return v, false
+	end
+	if force or is_marked(path, sensitive) or is_option_sensitive(path) or leaf_hidden(path, v) then
 		return "[REDACTED]", true
 	end
 	if type(v) == "string" then
@@ -175,13 +240,6 @@ local function redact_walk(path, v, force, sensitive, seen)
 		return out, out ~= v
 	end
 	if type(v) ~= "table" then
-		return v, false
-	end
-	if next(v) == nil then
-		local mt = getmetatable(v)
-		if mt and mt.__pairs then
-			return {}, false
-		end
 		return v, false
 	end
 	seen = seen or {}

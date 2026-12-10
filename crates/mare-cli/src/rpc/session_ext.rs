@@ -139,7 +139,7 @@ impl OrchestratorExt for RpcSessionExt {
         let Some(rpc) = self.rpc.upgrade() else {
             return Box::pin(async {});
         };
-        let defaults = rpc.runtime_defaults.borrow().clone();
+        let defaults = rpc.refresh_runtime_defaults();
         let rt = Rc::clone(rt);
         Box::pin(async move {
             mare_host::config::options::apply_runtime_defaults(

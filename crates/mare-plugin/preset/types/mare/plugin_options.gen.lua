@@ -87,7 +87,7 @@
 ---@field project_root_markers? string[] Markers of a project root; {} = only the cwd.
 ---@field prompt_dirs? string[] Prompt template directories (`<dir>/<name>.md` becomes `/name`); nil = `<config dir>/prompts` plus `.mare/prompts`.
 ---@field rules? string[] Extra rule bullets.
----@field skill_dirs? string[] Directories skills are loaded from.
+---@field skill_dirs? string[] Directories skills are loaded from; nil = `<config dir>/skills`, `~/.agents/skills`, `.mare/skills`, `.agents/skills`.
 ---@field system? string The whole system prompt, verbatim, like SYSTEM.md; no default section is sent.
 
 --- Options for built-in plugin `copy` (`mare.plugin("copy", { ... })`).

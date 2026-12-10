@@ -149,7 +149,7 @@ After an indeterminate failure, send the same request again with the same `reque
 
 ### Options
 
-`options.get` redacts sensitive values (credentials, provider keys and headers), the same as `/config`. With `describe: true` it returns, for each key, `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}`. `options.set {session_id: "...", values: {model: "...", effort: "..."}}` is the RPC form of setting `mare.o.<name>`. On the primary connection's default session, committed `options.set` writes also update runtime defaults replayed only on `session.create` (as runtime writes, never elevated to the `cli` config layer); `session.load` and `session.fork` do not replay `options.set` defaults and instead restore the target session's recorded state. See [Options](../configure/options.md).
+`options.get` redacts sensitive values (credentials, provider keys and headers), the same as `/config`. With `describe: true` it returns, for each key, `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}`. `options.set {session_id: "...", values: {model: "...", effort: "..."}}` is the RPC form of setting `mare.o.<name>` on the target session. On the primary connection's default (anchor) session, committed `options.set` writes also update host runtime defaults replayed on subsequent `session.create` calls (as runtime writes, never elevated to the `cli` config layer), and `/reload` or `/reload config` on that anchor session clears those runtime defaults back to `init.lua`. `session.load` and `session.fork` do not replay `options.set` defaults and instead restore the target session's recorded state. See [Options](../configure/options.md).
 
 ### Host tools
 
