@@ -147,136 +147,158 @@ return function(ctx, args)
 		end
 		return list, items, sel, can_use
 	end
-	local cur = llm:current()
-	local models, items, sel, can_use = build_picker_items(cur)
-	local list_updated = false
-	local function items_differ(a, b)
-		if #a ~= #b then
-			return true
+	local E = require("commands.effort")
+	local selected_ref, preserve_sel = nil, false
+	while true do
+		local cur = llm:current()
+		local models, items, sel, can_use = build_picker_items(cur)
+		if selected_ref then
+			for idx, entry in ipairs(models) do
+				if entry.ref == selected_ref then
+					sel = idx
+					break
+				end
+			end
 		end
-		for idx = 1, #a do
-			if a[idx].item_id ~= b[idx].item_id or a[idx].label ~= b[idx].label or a[idx].detail ~= b[idx].detail then
+		local list_updated = false
+		local function items_differ(a, b)
+			if #a ~= #b then
 				return true
 			end
-		end
-		return false
-	end
-	local unsub
-	local _guard <close> = require("mare_lib").guard(function()
-		if unsub then
-			pcall(unsub)
-			unsub = nil
-		end
-	end)
-	local i, _, key, _, chosen_id = ui.select({
-		title = "Select model (current: " .. (cur and cur.ref or "none") .. ")",
-		items = items,
-		selected = sel,
-		filter = filter,
-		-- Tab: this model's parameters (reasoning effort), then switch to it;
-		-- Ctrl+S: switch for this session only (state.json's default stays)
-		keys = { { key = "tab", label = "parameters" }, { key = "ctrl+s", label = "this session only" } },
-		on_open = function(sel_handle)
-			local sync_gen = 0
-			local function sync_picker()
-				sync_gen = sync_gen + 1
-				local gen = sync_gen
-				if not sel_handle:is_open() then
-					return
-				end
-				local next_models, next_items, _, next_can_use = build_picker_items(cur)
-				if gen ~= sync_gen or not sel_handle:is_open() then
-					return
-				end
-				if items_differ(items, next_items) and sel_handle:update(next_items) then
-					models, items, can_use = next_models, next_items, next_can_use
-					list_updated = true
+			for idx = 1, #a do
+				if
+					a[idx].item_id ~= b[idx].item_id
+					or a[idx].label ~= b[idx].label
+					or a[idx].detail ~= b[idx].detail
+				then
+					return true
 				end
 			end
-			unsub = ctx:on("llm/providers-changed", sync_picker)
-			-- Reconcile once right after subscribing so a background refresh that completed
-			-- between the initial snapshot and `on_open` is never missed.
-			sync_picker()
-		end,
-	})
-	---@return mare.Model|nil
-	local function resolve_selected()
+			return false
+		end
+		local i, key, ret_filter, chosen_id
+		do
+			local unsub
+			local _guard <close> = require("mare_lib").guard(function()
+				if unsub then
+					pcall(unsub)
+					unsub = nil
+				end
+			end)
+			local reopen_preserve = preserve_sel
+			preserve_sel = false
+			i, _, key, ret_filter, chosen_id = ui.select({
+				title = "Select model (current: " .. (cur and cur.ref or "none") .. ")",
+				items = items,
+				selected = sel,
+				filter = filter,
+				preserve_selection = reopen_preserve or nil,
+				-- Tab: this model's parameters (reasoning effort), then switch to it;
+				-- Ctrl+S: switch for this session only (state.json's default stays)
+				keys = { { key = "tab", label = "parameters" }, { key = "ctrl+s", label = "this session only" } },
+				on_open = function(sel_handle)
+					local sync_gen = 0
+					local function sync_picker()
+						sync_gen = sync_gen + 1
+						local gen = sync_gen
+						if not sel_handle:is_open() then
+							return
+						end
+						local next_models, next_items, _, next_can_use = build_picker_items(cur)
+						if gen ~= sync_gen or not sel_handle:is_open() then
+							return
+						end
+						if items_differ(items, next_items) and sel_handle:update(next_items) then
+							models, items, can_use = next_models, next_items, next_can_use
+							list_updated = true
+						end
+					end
+					unsub = ctx:on("llm/providers-changed", sync_picker)
+					-- Reconcile once right after subscribing so a background refresh that completed
+					-- between the initial snapshot and `on_open` is never missed.
+					sync_picker()
+				end,
+			})
+		end
 		if not i then
-			return nil
+			return
 		end
-		if type(chosen_id) == "string" and chosen_id ~= "" then
-			for _, entry in ipairs(models) do
-				if entry.ref == chosen_id then
-					return entry
+		filter = (type(ret_filter) == "string" and ret_filter ~= "") and ret_filter or nil
+		---@return mare.Model|nil
+		local function resolve_selected()
+			if type(chosen_id) == "string" and chosen_id ~= "" then
+				for _, entry in ipairs(models) do
+					if entry.ref == chosen_id then
+						return entry
+					end
 				end
+				ui.notify(("Model %s is no longer available"):format(chosen_id), "warning")
+				return nil
 			end
-			ui.notify(("Model %s is no longer available"):format(chosen_id), "warning")
-			return nil
+			if list_updated then
+				ui.notify("Model list updated while selecting — please choose again", "warning")
+				return nil
+			end
+			return models[i]
 		end
-		if list_updated then
-			ui.notify("Model list updated while selecting — please choose again", "warning")
-			return nil
-		end
-		return models[i]
-	end
-	local E = require("commands.effort")
-	if i and key == "tab" then
 		local m = resolve_selected()
 		if not m then
 			return
 		end
 		---@cast m mare.Model
-		local levels = E.levels(m, ctx:get("llm"))
-		if not levels then
-			ui.notify(m.ref .. " has no parameters to adjust (no reasoning effort)", "info")
-			return
-		end
-		-- the level this model would run at: the one remembered for it, else the current one
-		local now = ctx:get("llm"):clamp_effort(m)
-		---@type mare.SelectItem[]
-		local opts = {}
-		local at = 1
-		for k, e in ipairs(levels) do
-			opts[k] = { label = e, detail = e == now and "current" or nil }
-			if e == now then
-				at = k
-			end
-		end
-		local j, _, k2 = ui.select({
-			title = "Reasoning effort · " .. m.ref,
-			items = opts,
-			selected = at,
-			keys = { { key = "ctrl+s", label = "this session only" } },
-		})
-		if not j then
-			return
-		end
-		local session = k2 == "ctrl+s"
-		if not (m.ref == (cur and cur.ref)) then
-			ctx:get("llm"):set_model(m.ref, { save = not session })
-		end
-		E.set(ctx, levels[j], { session = session, quiet = true })
-		ui.notify(("Model: %s · effort %s%s"):format(m.ref, levels[j], session and " (this session)" or ""))
-		return
-	end
-	if i then
-		local m = resolve_selected()
-		if not m then
-			return
-		end
-		local mp = ctx:get("llm"):provider(m.provider)
-		if not can_use(m.provider) and mp and mp.login then
-			-- picking a model of a provider without credentials logs in first
-			local ok, err = pcall(ctx:get("llm").login, ctx:get("llm"), m.provider)
-			if not ok then
-				ui.notify(("%s needs login: %s"):format(m.provider, tostring(err)), "error")
+		selected_ref = m.ref
+		if key == "tab" then
+			local levels = E.levels(m, ctx:get("llm"))
+			if not levels then
+				ui.notify(m.ref .. " has no parameters to adjust (no reasoning effort)", "info")
 				return
 			end
-		end
-		local session = key == "ctrl+s"
-		ctx:get("llm"):set_model(m.ref, { save = not session })
-		if session then
-			ui.notify(("Model: %s (this session only)"):format(m.ref))
+			-- the level this model would run at: the one remembered for it, else the current one
+			local now = ctx:get("llm"):clamp_effort(m)
+			---@type mare.SelectItem[]
+			local opts = {}
+			local at = 1
+			for k, e in ipairs(levels) do
+				opts[k] = { label = e, detail = e == now and "current" or nil }
+				if e == now then
+					at = k
+				end
+			end
+			local j, reason, k2 = ui.select({
+				title = "Reasoning effort · " .. m.ref,
+				items = opts,
+				selected = at,
+				allow_search = false,
+				keys = { { key = "ctrl+s", label = "this session only" } },
+			})
+			if j then
+				local session = k2 == "ctrl+s"
+				if not (m.ref == (cur and cur.ref)) then
+					ctx:get("llm"):set_model(m.ref, { save = not session })
+				end
+				E.set(ctx, levels[j], { session = session, quiet = true })
+				ui.notify(("Model: %s · effort %s%s"):format(m.ref, levels[j], session and " (this session)" or ""))
+				return
+			elseif reason == "interrupted" or reason == "unavailable" then
+				return
+			end
+			preserve_sel = true
+		else
+			local mp = ctx:get("llm"):provider(m.provider)
+			if not can_use(m.provider) and mp and mp.login then
+				-- picking a model of a provider without credentials logs in first
+				local ok, err = pcall(ctx:get("llm").login, ctx:get("llm"), m.provider)
+				if not ok then
+					ui.notify(("%s needs login: %s"):format(m.provider, tostring(err)), "error")
+					return
+				end
+			end
+			local session = key == "ctrl+s"
+			ctx:get("llm"):set_model(m.ref, { save = not session })
+			if session then
+				ui.notify(("Model: %s (this session only)"):format(m.ref))
+			end
+			return
 		end
 	end
 end

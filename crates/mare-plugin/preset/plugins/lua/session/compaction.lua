@@ -21,8 +21,50 @@ return function(D)
 	--- `extra`: {method, range = {from_msg, to_msg}, tokens_after,
 	--- preserved = {user messages kept verbatim}, remote = {provider, model, items},
 	--- projections = {[original_message] = replacement_content} (committed with a model-switch summary)}
+	local function is_non_negative_integer(v)
+		return type(v) == "number"
+			and v == v
+			and v ~= math.huge
+			and v ~= -math.huge
+			and v >= 0
+			and (math.type and math.type(v) == "integer" or v % 1 == 0)
+	end
 	function session.append_compaction(_, _, summary, first_kept_msg, tokens_before, details, extra)
+		local lib = require("mare_lib")
+		if type(summary) ~= "string" or not lib.has_non_whitespace(summary) then
+			return nil, "invalid_arguments: compaction summary must be a non-empty string"
+		end
+		if first_kept_msg ~= nil and type(first_kept_msg) ~= "table" then
+			return nil, "invalid_arguments: first_kept_msg must be a message table or nil"
+		end
+		if tokens_before ~= nil and not is_non_negative_integer(tokens_before) then
+			return nil, "invalid_arguments: tokens_before must be a non-negative finite integer or nil"
+		end
+		if details ~= nil and type(details) ~= "table" then
+			return nil, "invalid_arguments: details must be a table or nil"
+		end
+		if extra ~= nil and type(extra) ~= "table" then
+			return nil, "invalid_arguments: extra must be a table or nil"
+		end
 		extra = extra or {}
+		if extra.tokens_after ~= nil and not is_non_negative_integer(extra.tokens_after) then
+			return nil, "invalid_arguments: extra.tokens_after must be a non-negative finite integer or nil"
+		end
+		if extra.range ~= nil and type(extra.range) ~= "table" then
+			return nil, "invalid_arguments: extra.range must be a table or nil"
+		end
+		if extra.preserved ~= nil and type(extra.preserved) ~= "table" then
+			return nil, "invalid_arguments: extra.preserved must be a table or nil"
+		end
+		if extra.projections ~= nil and type(extra.projections) ~= "table" then
+			return nil, "invalid_arguments: extra.projections must be a table or nil"
+		end
+		if extra.validate ~= nil and type(extra.validate) ~= "function" then
+			return nil, "invalid_arguments: extra.validate must be a function or nil"
+		end
+		if extra.publish ~= nil and type(extra.publish) ~= "function" then
+			return nil, "invalid_arguments: extra.publish must be a function or nil"
+		end
 		local live_msgs = ctx.agent:messages()
 		local live_tracked = all_tracked(live_msgs)
 		local projections = {}
@@ -31,7 +73,6 @@ return function(D)
 				projections[S.ids[msg]] = content
 			end
 		end
-		local lib = require("mare_lib")
 		local now_ms = lib.to_epoch_ms(mare.task.now())
 		local id = new_id()
 		local range = extra.range

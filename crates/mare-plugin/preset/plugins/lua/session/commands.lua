@@ -76,6 +76,10 @@ return function(D)
 	ctx:on("turn/completed", function()
 		ended = ended + 1
 	end)
+	local function error_message(err)
+		local err_msg = type(err) == "table" and (err --[[@as table]]).message
+		return err_msg or tostring(err)
+	end
 	reg("new", {
 		description = "Start a new session",
 		run = function()
@@ -85,6 +89,22 @@ return function(D)
 			end
 			local was_busy = ctx.agent:activity().busy
 			local turn_active = D.store.turn_active()
+			if was_busy or turn_active then
+				if not ui.connected() then
+					local msg = "/new isn't available while a turn is running (Esc stops it)"
+					ui.notify(msg, "warning")
+					return false, msg
+				end
+				if not ui.confirm("A turn is running. Interrupt it and start a new session?", false) then
+					return
+				end
+				if new_pending then
+					ui.notify("A new session is already waiting for the current turn to stop", "warning")
+					return
+				end
+				was_busy = ctx.agent:activity().busy
+				turn_active = D.store.turn_active()
+			end
 			local side_pending = D.store.requests_pending(S.id)
 			local write_active = D.store.has_active_writes and D.store.has_active_writes()
 			if turn_active or side_pending or write_active then
@@ -130,10 +150,6 @@ return function(D)
 			return session_svc():create()
 		end,
 	})
-	local function error_message(err)
-		local err_msg = type(err) == "table" and (err --[[@as table]]).message
-		return err_msg or tostring(err)
-	end
 	local function resume_target(args)
 		local p, known = resolve_resume(args, true)
 		if not p then
@@ -152,6 +168,8 @@ return function(D)
 	end
 	reg("resume", {
 		acp_args = false,
+		args = "[id|all|search <text>]",
+		auto_execute = true,
 		description = "Resume a session (/resume all · /resume search <text>)",
 		-- refused while a turn runs (commands availability; the check inside stays for
 		-- callers of run() and for pickers that return after a turn started)
@@ -266,6 +284,8 @@ return function(D)
 	alias("rename", "name")
 	reg("name", {
 		acp_args = "<title>",
+		args = "[title]",
+		auto_execute = true,
 		description = "Name this session (/name <title>)",
 		run = function(args)
 			if args == "" then
@@ -281,6 +301,8 @@ return function(D)
 	})
 
 	reg("undo", {
+		args = "[N]",
+		auto_execute = true,
 		description = "Rewind the conversation to before a prompt (/undo picks one; /undo N: the Nth-last); files stay — /rewind restores them",
 		availability = { "idle", "session" },
 		run = function(args)
@@ -372,9 +394,54 @@ return function(D)
 			})
 		end,
 	})
+	local function session_has_completed_turn()
+		for _, entry in ipairs(S.list) do
+			local d = entry.type == "custom" and entry.kind == "agent/run-end" and entry.data
+			if
+				type(d) == "table"
+				and d.session_id == S.id
+				and type(d.run_id) == "string"
+				and type(d.leaf_entry_id) == "string"
+			then
+				return true
+			end
+		end
+		return false
+	end
+	local function has_completed_turn_before(parent_entry_id)
+		if not parent_entry_id then
+			return false
+		end
+		local complete = {}
+		for _, entry in ipairs(S.list) do
+			local d = entry.type == "custom" and entry.kind == "agent/run-end" and entry.data
+			if
+				type(d) == "table"
+				and d.session_id == S.id
+				and type(d.run_id) == "string"
+				and type(d.leaf_entry_id) == "string"
+			then
+				complete[d.leaf_entry_id] = true
+			end
+		end
+		for _, entry in ipairs(path_to(parent_entry_id)) do
+			if complete[entry.entry_id] then
+				return true
+			end
+		end
+		return false
+	end
 	--- fork at `e` (a message of yours): a new session holding what came before it, the message
 	--- back in the input to send again or edit
 	local function fork_at(e)
+		if not has_completed_turn_before(e.parent_entry_id) then
+			if session_has_completed_turn() then
+				ui.notify("No earlier turn to fork before (use /clone to duplicate this session)", "info")
+			else
+				ui.notify("No earlier completed turn to fork before", "info")
+			end
+			return
+		end
 		---@type string, {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 		local text, opts = D.rewind.build_editor_prompt(e)
 		local created = session_svc():fork({ session_id = S.id, before_item_id = e.entry_id })
@@ -490,6 +557,8 @@ return function(D)
 		end,
 	})
 	reg("label", {
+		args = "[text]",
+		auto_execute = false,
 		description = "Label the current point in the session tree (/label <text>; empty clears)",
 		availability = { "idle", "session" },
 		run = function(args)
@@ -517,14 +586,14 @@ return function(D)
 	})
 	reg("archive", {
 		description = "Archive this session and start a new one",
+		availability = "idle",
 		run = function()
+			if refuse_busy("/archive") then
+				return
+			end
 			if not S.path or not mare.fs.exists(S.path) or not S.file then
 				ui.notify("Nothing saved to archive")
 				return
-			end
-			if ctx.agent:activity().busy then
-				ctx.agent:cancel()
-				ctx.agent:cancel()
 			end
 			local name = S.name or string.match(S.path, "([^/\\]+)$")
 			local prev_id, prev_generation, prev_path, prev_file = S.id, S.generation, S.path, S.file
@@ -543,7 +612,7 @@ return function(D)
 				},
 			})
 			if not switched then
-				ui.notify("Not archived: " .. tostring(serr), "warning")
+				ui.notify("Not archived: " .. error_message(serr), "warning")
 				return
 			end
 			local iok, ierr = pcall(mare.store.index_append, { path = prev_path })
@@ -608,13 +677,57 @@ return function(D)
 					ui.notify("Nothing saved to delete")
 					return
 				end
-				if not ui.confirm("Delete this session permanently?", false) then
+				local p, id = S.path, S.id
+				local was_busy = ctx.agent:activity().busy or D.store.turn_active()
+				if was_busy and not ui.connected() then
+					refuse_busy("/delete")
 					return
 				end
-				local p, id = S.path, S.id
-				if ctx.agent:activity().busy then
-					ctx.agent:cancel()
-					ctx.agent:cancel()
+				local prompt = was_busy and "A turn is running. Interrupt it and delete this session permanently?"
+					or "Delete this session permanently?"
+				if not ui.confirm(prompt, false) then
+					return
+				end
+				local now_busy = ctx.agent:activity().busy or D.store.turn_active()
+				if not was_busy and now_busy then
+					refuse_busy("/delete")
+					return
+				end
+				local pending_ok, pending_res = pcall(D.store.requests_pending, id)
+				if not pending_ok then
+					ui.notify("Session not deleted: " .. error_message(pending_res), "warning")
+					return
+				end
+				if now_busy or pending_res or (D.store.has_active_writes and D.store.has_active_writes()) then
+					if ctx.agent:activity().busy then
+						local aborted, abort_err = pcall(ctx.agent.cancel, ctx.agent)
+						if not aborted then
+							ui.notify("Session not deleted: " .. error_message(abort_err), "warning")
+							return
+						end
+					end
+					local dok, drained, why = pcall(D.store.drain_side, function()
+						return D.store.turn_active()
+					end, id, false)
+					if not dok then
+						ui.notify("Session not deleted: " .. error_message(drained), "warning")
+						return
+					end
+					if not drained then
+						ui.notify("Session not deleted: " .. tostring(why), "warning")
+						return
+					end
+					if D.store.drain_accepted_writes then
+						D.store.drain_accepted_writes()
+					end
+					if S.id ~= id or S.path ~= p then
+						ui.notify("Session not deleted: the active session changed", "warning")
+						return
+					end
+					if D.store.turn_active() then
+						ui.notify("Session not deleted: a turn is still running or ending", "warning")
+						return
+					end
 				end
 				local svc = session_svc()
 				if ctx.kernel:session_capacity() == "multi" then
@@ -708,6 +821,8 @@ return function(D)
 
 	reg("session", {
 		acp_args = false,
+		args = "[id]",
+		auto_execute = true,
 		description = "Show session info (/session id copies the id)",
 		run = function(args)
 			if args == "id" then

@@ -2687,3 +2687,108 @@ async fn cancelled_open_async_releases_lock_before_next_open_succeeds() {
     })
     .await;
 }
+
+/// Issues #817 & #818: While a turn is running:
+/// - `/archive` refuses upfront without cancelling the turn.
+/// - `/delete` and `/new` require explicit confirmation before interrupting the turn; declining
+///   keeps the active turn running, and confirming `/delete` cancels once and drains cleanly
+///   before closing/deleting the session.
+#[tokio::test]
+async fn busy_archive_refuses_and_busy_delete_new_confirm_before_interrupting() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .builtins(&["changes"])
+            .faux(json!([
+                { "text": "saved initial turn" },
+                { "tool_calls": [{ "id": "tc1", "name": "slow_cancellable", "arguments": {} }] },
+                { "text": "after tool" }
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        h.prompt("persist session", json!({})).await.unwrap();
+        let (sid, spath): (String, String) = eval(&h, "return S:info().session_id, S:info().path").await;
+        assert!(std::path::Path::new(&spath).exists());
+
+        exec(
+            &h,
+            r#"
+            TOOL_ENTERED_TX, TOOL_ENTERED_RX = mare.task.channel()
+            TOOL_CANCELLED = false
+            CONFIRM_PROMPTS = {}
+            CONFIRM_ANSWER = false
+            mare.ui.confirm = function(msg)
+                CONFIRM_PROMPTS[#CONFIRM_PROMPTS + 1] = tostring(msg)
+                return CONFIRM_ANSWER
+            end
+            C.cordis:get("tools"):register("slow_cancellable", {
+                description = "cancellable slow tool",
+                parameters = { type = "object", properties = {} },
+                side_effect = "read",
+                idempotent = true,
+                execute = function(_, tctx)
+                    local cancel = tctx and tctx.cancel
+                    TOOL_ENTERED_TX:send(true)
+                    mare.task.sleep(5000, cancel)
+                    if cancel and cancel:is_cancelled() then
+                        TOOL_CANCELLED = true
+                        return { content = "aborted", is_error = true }
+                    end
+                    return { content = "done" }
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        let prompt_host = h.clone();
+        let turn_task = tokio::task::spawn_local(async move { prompt_host.prompt("run slow tool", json!({})).await });
+        let entered: bool =
+            eval(&h, "return mare.task.timeout(5000, function() return TOOL_ENTERED_RX:recv() end) == true").await;
+        assert!(entered, "busy turn must enter slow_cancellable");
+
+        // 1. `/archive` refuses upfront without cancelling the running tool.
+        let (arch_ok, arch_err): (bool, String) =
+            eval(&h, r#"N = {} local ok, err = pcall(CM.run, CM, "/archive"); return ok, tostring(err)"#).await;
+        assert!(!arch_ok, "/archive while busy must be refused: {arch_err}");
+        assert!(notices(&h).await.contains("/archive isn't available while a turn is running"));
+        assert!(!eval::<bool>(&h, "return TOOL_CANCELLED").await, "/archive refusal must not cancel active turn");
+        assert_eq!(eval::<String>(&h, "return S:info().session_id").await, sid);
+
+        // 2. `/new` and `/delete` prompt confirmation and keep the turn intact when declined.
+        exec(&h, r#"CONFIRM_ANSWER = false; CONFIRM_PROMPTS = {}; CM:run("/new")"#).await;
+        exec(&h, r#"CM:run("/delete")"#).await;
+        wait_until(5, "delete confirm recorded", || {
+            let h = h.clone();
+            async move { eval::<i64>(&h, "return #CONFIRM_PROMPTS").await >= 2 }
+        })
+        .await;
+        let prompts: Vec<String> = eval(&h, "return CONFIRM_PROMPTS").await;
+        assert!(prompts.iter().any(|p| p.contains("Interrupt it") && p.contains("new session")), "{prompts:?}");
+        assert!(prompts.iter().any(|p| p.contains("Interrupt it") && p.contains("delete")), "{prompts:?}");
+        assert!(!eval::<bool>(&h, "return TOOL_CANCELLED").await, "declined confirm must not cancel turn");
+        assert_eq!(eval::<String>(&h, "return S:info().session_id").await, sid);
+
+        // 3. Confirming `/delete` cancels once, drains the cancellable turn cleanly, and deletes without
+        //    spurious `Cannot switch sessions while a turn is running` errors.
+        exec(&h, r#"N = {}; CONFIRM_ANSWER = true; CM:run("/delete")"#).await;
+        wait_until(5, "confirmed busy /delete drains and deletes session", || {
+            let h = h.clone();
+            async move { notices(&h).await.contains("Deleted session") }
+        })
+        .await;
+        let n = notices(&h).await;
+        assert!(!n.contains("Session not deleted"), "unexpected delete failure notice: {n}");
+        assert!(!n.contains("busy:"), "leaked busy prefix: {n}");
+        assert!(!std::path::Path::new(&spath).exists(), "confirmed /delete must remove session file");
+
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), turn_task).await;
+        h.shutdown().await;
+    })
+    .await;
+}

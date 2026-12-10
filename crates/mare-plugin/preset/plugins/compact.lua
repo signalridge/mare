@@ -382,6 +382,8 @@ return {
 		end)
 		ctx:inject({ "commands" }, function(sub)
 			sub.commands:register("compact", {
+				args = "[focus]",
+				auto_execute = true,
 				description = "Compact the conversation (/compact [focus])",
 				availability = "idle",
 				run = function(args)

@@ -2133,3 +2133,138 @@ async fn model_picker_empty_filter_tab_does_not_close_or_accept() {
     })
     .await
 }
+
+/// Issue #865: Pressing `Esc` in `/model`'s reasoning-effort sub-picker returns to `/model`
+/// preserving filter and selection instead of dismissing `/model` completely.
+#[tokio::test]
+async fn model_picker_effort_subpicker_esc_returns_to_model_picker() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 26).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "L", t.vt.host.service_table("llm").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            L:register_provider({
+                provider = "probe",
+                is_configured = function() return true end,
+                models = {
+                    { model_id = "reason-a", name = "Reason A", context_window = 100000, max_output = 4096, reasoning = true, efforts = { "low", "medium", "high" } },
+                    { model_id = "reason-b", name = "Reason B", context_window = 100000, max_output = 4096, reasoning = true, efforts = { "low", "medium", "high" } },
+                },
+                stream = function() return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "ok" } } } end,
+            })
+            "#,
+        )
+        .await;
+
+        t.submit("/model").await;
+        t.until("model picker opened", |s| s.contains("Select model") && s.contains("probe/reason-b")).await;
+        // Filter to `probe/reason` and move selection from `probe/reason-a` down to `probe/reason-b`.
+        t.vt.type_str("probe/reason");
+        t.until("filtered to probe/reason models", |s| !s.contains("anthropic") && s.contains("probe/reason-b")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.step().await;
+
+        // Tab opens reasoning-effort sub-picker for `probe/reason-b`.
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("effort sub-picker opened", |s| s.contains("Reasoning effort · probe/reason-b")).await;
+
+        // Esc returns to `/model` picker with filter and `probe/reason-b` selection preserved.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("model picker reopened", |s| s.contains("Select model") && !s.contains("Reasoning effort")).await;
+        let reopened = t.screen();
+        assert!(reopened.contains("probe/reason"), "filter not preserved after Esc:\n{reopened}");
+        assert!(!reopened.contains("anthropic"), "filtered list must stay filtered after Esc:\n{reopened}");
+
+        // Tab again reopens `probe/reason-b` (proving selection stayed on `probe/reason-b`, not reset to `probe/reason-a`).
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("effort sub-picker reopened for probe/reason-b", |s| s.contains("Reasoning effort · probe/reason-b")).await;
+
+        // Esc back to `/model`, Esc clears filter, Esc closes `/model`.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("model picker reopened second time", |s| s.contains("Select model")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("model picker closed", |s| !s.contains("Select model")).await;
+    })
+    .await
+}
+
+/// Issue #867: Busy-turn refusals across `/resume`, `/reload`, `/tree` action, and `/archive`
+/// use consistent `isn't available while a turn is running (Esc stops it)` phrasing without raw `busy:` prefixes.
+#[tokio::test]
+async fn busy_turn_refusals_use_consistent_wording_across_commands() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([
+                { "text": "completed turn" },
+                { "text": "streamed turn" }
+            ]),
+            json!({}),
+            json!({}),
+            100,
+            28,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        t.submit("first turn").await;
+        t.idle().await;
+
+        expose(&t.vt.host);
+        global(&t.vt.host, "L", t.vt.host.service_table("llm").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            local rel_tx, rel_rx = mare.task.channel()
+            mare._stream_release_867 = rel_tx
+            mare._stream_started_867 = false
+            local prov = L:provider("faux")
+            local orig_stream = prov.stream
+            local intercepted = false
+            prov.stream = function(req, sink)
+                if not intercepted then
+                    intercepted = true
+                    mare._stream_started_867 = true
+                    rel_rx:recv()
+                end
+                return orig_stream(req, sink)
+            end
+            "#,
+        )
+        .await;
+
+        // Start a genuinely blocked second turn so `/tree` and `/archive` also apply.
+        t.submit("second turn").await;
+        let deadline = Instant::now() + WAIT;
+        while !eval::<bool>(&t.vt.host, "return mare._stream_started_867 == true").await {
+            assert!(Instant::now() < deadline, "timed out waiting for stream start:\n{}", t.screen());
+            t.step().await;
+            // sleep-ok: polling cadence until faux stream holds request
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let flat =
+            |s: &str| s.replace(['╭', '╮', '╰', '╯', '│', '─'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+
+        for (cmd, expected) in [
+            ("/resume", "/resume isn't available while a turn is running (Esc stops it)"),
+            ("/archive", "/archive isn't available while a turn is running (Esc stops it)"),
+            ("/reload", "/reload isn't available while a turn is running (Esc stops it)"),
+            ("/tree", "/tree isn't available while a turn is running (Esc stops it)"),
+        ] {
+            t.vt.dismiss_notices();
+            t.submit(cmd).await;
+            t.until(&format!("{cmd} busy refusal"), |s| flat(s).contains(expected)).await;
+            let screen = t.screen();
+            assert!(!screen.contains("busy:"), "{cmd} leaked raw busy: prefix:\n{screen}");
+        }
+
+        exec(&t.vt.host, "mare._stream_release_867:send(true)").await;
+        t.idle().await;
+    })
+    .await
+}

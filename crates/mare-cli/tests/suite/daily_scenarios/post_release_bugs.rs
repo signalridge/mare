@@ -776,7 +776,7 @@ async fn scenario_issue_57_reload_mid_stream_shows_clean_notice_without_tracebac
 
         let flat =
             |s: &str| s.replace(['╭', '╮', '╰', '╯', '│', '─'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
-        let expected = "/reload isn't available while a model request is active (Esc stops it)";
+        let expected = "/reload isn't available while a turn is running (Esc stops it)";
         t.submit("/reload").await;
         t.until("reload busy notice", |s| {
             let norm = flat(s);

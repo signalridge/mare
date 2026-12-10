@@ -1056,3 +1056,34 @@ async fn tree_selecting_first_user_message_jumps_to_root() {
     })
     .await
 }
+
+/// Issue #873: `/fork` on a one-turn session gives a clear message explaining there is no earlier
+/// turn to fork before rather than failing with "source has no recorded completed turn".
+#[tokio::test]
+async fn slash_fork_on_one_turn_session_explains_no_earlier_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "only answer" }])).build().await;
+        h.prompt("only prompt", json!({})).await.unwrap();
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let sid_before: String = eval(&h, "return S:info().session_id").await;
+        let (ok, err_str): (bool, String) = eval(
+            &h,
+            r#"
+            N = {}
+            local ok, e = pcall(CM.run, CM, "/fork")
+            return ok, ok and "" or tostring(e)
+            "#,
+        )
+        .await;
+        assert!(ok, "/fork on one-turn session should notify cleanly without throwing: {err_str}");
+        let notice_str = notices(&h).await;
+        assert!(notice_str.contains("No earlier turn to fork before"), "{notice_str}");
+        assert!(!notice_str.contains("no recorded completed turn"), "{notice_str}");
+        assert_eq!(eval::<String>(&h, "return S:info().session_id").await, sid_before);
+        h.shutdown().await;
+    })
+    .await
+}

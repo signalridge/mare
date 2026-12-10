@@ -344,6 +344,8 @@ return {
 			ctx.commands:register("copy", {
 				availability = "tui",
 				acp_args = false,
+				args = "[N]",
+				auto_execute = true,
 				description = "Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown",
 				run = function(args)
 					local trimmed = (args or ""):match("^%s*(.-)%s*$")

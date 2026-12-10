@@ -283,16 +283,20 @@ fn format_session_list_line(short: &str, updated: &str, raw_title: &str, raw_cwd
 
 async fn session_fork(cwd: &Path, session: &str, name: Option<String>) -> Result<i32> {
     with_resolved_session(cwd, session, false, |host, path| async move {
-        let loaded = call_service(&host, "session", "load", vec![json!({ "path": path })]).await?;
-        let sid = loaded
-            .get("session_id")
-            .and_then(J::as_str)
-            .ok_or_else(|| anyhow::anyhow!("loaded session has no session_id"))?;
-        let mut opts = json!({ "session_id": sid });
+        let mut opts = json!({ "session_id": path });
         if let Some(n) = name {
             opts["name"] = J::String(n);
         }
-        let forked = call_service(&host, "session", "fork", vec![opts]).await?;
+        let forked = match call_service(&host, "session", "fork", vec![opts]).await {
+            Ok(v) => v,
+            Err(err) => {
+                if let Some(sc) = err.downcast_ref::<mare_kernel::ServiceCallError>() {
+                    eprintln!("mare: {}", mare_shared::ansi::sanitize(&sc.public_message(), false));
+                    return Ok(1);
+                }
+                return Err(err);
+            }
+        };
         let id =
             forked.get("session_id").and_then(J::as_str).ok_or_else(|| anyhow::anyhow!("forked session has no id"))?;
         crate::signals::write_stdout_line(id)?;

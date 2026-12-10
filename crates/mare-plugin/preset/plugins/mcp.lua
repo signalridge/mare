@@ -629,6 +629,8 @@ return {
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("mcp", {
 				acp_args = false,
+				args = "[filter]",
+				auto_execute = true,
 				description = "MCP servers (/mcp [filter], /mcp reconnect|enable|disable|login|cancel|logout|tools <server>)",
 				-- the panel and the subcommands load on first use
 				run = function(args)

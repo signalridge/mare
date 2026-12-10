@@ -118,6 +118,7 @@ return {
 		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("plugins", {
 				acp_args = false,
+				args = "[tree|list]",
 				description = "Manage plugins or show the runtime tree",
 				auto_execute = true,
 				run = function(args)

@@ -266,3 +266,23 @@ fn continue_all_preserves_session_directory_for_scoped_continue() {
         String::from_utf8_lossy(&scoped_a.stderr)
     );
 }
+
+/// Issue #873: `mare session fork <empty-sid>` prints one clean user-facing error without spurious
+/// default-model/effort warnings or raw `Error: invalid_arguments:` wrapping.
+#[test]
+fn cli_session_fork_empty_session_prints_single_clean_error() {
+    let s = Sessions::new();
+    let empty_id = s.create(&s.work, "empty fork source");
+    let out = s.run(&s.work, &["session", "fork", &empty_id]);
+    assert_eq!(out.status.code(), Some(1), "empty session fork must exit 1");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "expected a single clean stderr error line, got:\n{stderr}");
+    assert!(
+        lines[0].contains("Cannot fork: source has no recorded completed turn"),
+        "expected fork refusal message, got: {stderr}"
+    );
+    assert!(!stderr.contains("no available default model"), "spurious model warning:\n{stderr}");
+    assert!(!stderr.contains("branch has no effort record"), "spurious effort warning:\n{stderr}");
+    assert!(!stderr.contains("invalid_arguments:"), "raw error code leaked:\n{stderr}");
+}

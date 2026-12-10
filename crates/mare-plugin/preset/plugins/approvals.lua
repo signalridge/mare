@@ -734,6 +734,8 @@ return {
 		ctx:inject({ "commands" }, function(sub)
 			local commands = sub.commands
 			commands:register("approval", {
+				args = "[policy]",
+				auto_execute = true,
 				description = "Independent approval policy: ask / never / untrusted",
 				run = function(args)
 					args = (args or ""):match("^%s*(.-)%s*$")

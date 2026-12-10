@@ -294,7 +294,7 @@ async fn tree_command_while_turn_persistence_is_inflight_reports_busy_not_write_
         exec(&h, "RELEASE_PERSIST = true").await;
         let _ = run.await;
         assert!(
-            note.contains("interrupt it first"),
+            note.contains("isn't available while a turn is running"),
             "expected busy refusal for /tree while turn persistence is in flight, got: {note:?}"
         );
         assert!(
