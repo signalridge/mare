@@ -6199,7 +6199,6 @@ async fn ui_confirm_and_input_park_across_disconnect_and_reoffer_on_reattach() {
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "webserver": { "remote_admin": true },
                     "plugins": { "onboarding": { "plugins": false }, "permissions": { "enabled": false } }
                 }),
                 load_init: false,
@@ -6243,7 +6242,7 @@ async fn ui_confirm_and_input_park_across_disconnect_and_reoffer_on_reattach() {
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -6258,7 +6257,7 @@ async fn ui_confirm_and_input_park_across_disconnect_and_reoffer_on_reattach() {
                 rpc.clone(),
                 sr_ctrl,
                 sw_ctrl,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -6373,7 +6372,6 @@ async fn answerer_slot_hands_back_on_ui_detach_and_disconnect_to_eligible_owner(
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "webserver": { "remote_admin": true },
                     "plugins": { "onboarding": { "plugins": false }, "permissions": { "preset": "read-only" } }
                 }),
                 load_init: false,
@@ -6386,14 +6384,14 @@ async fn answerer_slot_hands_back_on_ui_detach_and_disconnect_to_eligible_owner(
             let sid = rt.session_id.clone();
             let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
 
-            let spawn_conn = |rpc: &Rc<RpcRuntime>, remote_admin: bool| {
+            let spawn_conn = |rpc: &Rc<RpcRuntime>| {
                 let (client, server) = tokio::io::duplex(131072);
                 let (sr, sw) = tokio::io::split(server);
                 let task = tokio::task::spawn_local(super::serve::serve_inner(
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -6403,13 +6401,13 @@ async fn answerer_slot_hands_back_on_ui_detach_and_disconnect_to_eligible_owner(
             };
 
             // 1. Raw RPC client connects with approvals=true, ui=false -> acquires AnswererSlot.
-            let (t_raw, mut cr_raw, mut cw_raw) = spawn_conn(&rpc, false);
+            let (t_raw, mut cr_raw, mut cw_raw) = spawn_conn(&rpc);
             rpc_send(&mut cw_raw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false,"approvals":true}}})).await;
             assert!(read_reply(&mut cr_raw, 1).await["error"].is_null());
             let raw_holder = rt.host.answerer.holder().expect("raw approvals client should hold answerer");
 
             // 2. Web UI tab attaches with ui=true -> takes over AnswererSlot.
-            let (t_tab1, mut cr_tab1, mut cw_tab1) = spawn_conn(&rpc, true);
+            let (t_tab1, mut cr_tab1, mut cw_tab1) = spawn_conn(&rpc);
             rpc_send(&mut cw_tab1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true,"approvals":true}}})).await;
             assert!(read_reply(&mut cr_tab1, 1).await["error"].is_null());
             rpc_send(&mut cw_tab1, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
@@ -6433,7 +6431,7 @@ async fn answerer_slot_hands_back_on_ui_detach_and_disconnect_to_eligible_owner(
             // 4. Two Web UI tabs: tab2 attaches taking over responder; closing tab2 hands UI responder back to tab1!
             rpc_send(&mut cw_tab1, json!({"jsonrpc":"2.0","id":5,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
             assert_eq!(read_reply(&mut cr_tab1, 5).await["result"]["responder"], true);
-            let (t_tab2, mut cr_tab2, mut cw_tab2) = spawn_conn(&rpc, true);
+            let (t_tab2, mut cr_tab2, mut cw_tab2) = spawn_conn(&rpc);
             rpc_send(&mut cw_tab2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}})).await;
             assert!(read_reply(&mut cr_tab2, 1).await["error"].is_null());
             rpc_send(&mut cw_tab2, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
@@ -6474,7 +6472,6 @@ async fn raw_rpc_ui_select_hands_over_across_disconnect_without_ui_attach() {
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "webserver": { "remote_admin": true },
                     "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
@@ -6516,7 +6513,7 @@ async fn raw_rpc_ui_select_hands_over_across_disconnect_without_ui_attach() {
                 rpc.clone(),
                 sr_ctrl,
                 sw_ctrl,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -6533,7 +6530,7 @@ async fn raw_rpc_ui_select_hands_over_across_disconnect_without_ui_attach() {
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -6607,7 +6604,6 @@ async fn ui_detach_keeps_client_declined_across_other_responder_disconnect() {
                 mode: mare_plugin::Mode::Rpc,
                 config: json!({
                     "model": "faux/echo",
-                    "webserver": { "remote_admin": true },
                     "plugins": { "permissions": { "enabled": false } }
                 }),
                 load_init: false,
@@ -6646,7 +6642,7 @@ async fn ui_detach_keeps_client_declined_across_other_responder_disconnect() {
                 rpc.clone(),
                 sr_ctrl,
                 sw_ctrl,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -6663,7 +6659,7 @@ async fn ui_detach_keeps_client_declined_across_other_responder_disconnect() {
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),

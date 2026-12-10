@@ -40,8 +40,7 @@ impl Admitted {
 pub(crate) use super::contracts::parse_contracts;
 
 pub(crate) fn compute_enabled_provider_indices(defs: &[crate::PluginDef], config: &serde_json::Value) -> Vec<usize> {
-    let refused: std::collections::HashSet<String> =
-        crate::plugins::rows::enabled_refusals(defs, config).into_iter().map(|(name, _, _)| name).collect();
+    let refused = crate::plugins::rows::enabled_cycle_refused_names(defs, config);
     defs.iter()
         .enumerate()
         .filter(|(_, def)| !crate::plugins::rows::is_plugin_disabled(config, &def.name) && !refused.contains(&def.name))
@@ -446,6 +445,15 @@ impl Kernel {
                 )));
             }
             let builtin_decl = st.contracts.get(name).map(Arc::clone);
+            let calling_decl = if !is_root && builtin_decl.is_none() {
+                st.enabled_provider_defs
+                    .iter()
+                    .find_map(|&idx| st.defs.get(idx).filter(|d| d.name == plugin).and_then(|d| d.contracts.get(name)))
+                    .cloned()
+                    .map(Arc::new)
+            } else {
+                None
+            };
             let plugin_decls: Vec<&ServiceContract> = st
                 .enabled_provider_defs
                 .iter()
@@ -463,28 +471,35 @@ impl Kernel {
                     && one.owner == two.owner
                     && one.events == two.events
             };
-            let contract: Result<Arc<ServiceContract>, String> = match (total_decls, options.contract.as_ref()) {
-                (1, proposed) => {
-                    let one = builtin_decl.unwrap_or_else(|| Arc::new(plugin_decls[0].clone()));
-                    if one.owner.is_some() {
-                        Err(format!(
-                            "`{name}` is an event-only contract owned by `{}`",
-                            one.owner.as_deref().unwrap_or_default()
-                        ))
-                    } else if let Some(proposed) = proposed
-                        && !same(&one, proposed)
-                    {
-                        Err(format!("service `{name}` contract cannot be replaced"))
-                    } else {
-                        Ok(one)
+            let check_decl = |one: Arc<ServiceContract>, proposed: Option<&ServiceContract>| {
+                if one.owner.is_some() {
+                    Err(format!(
+                        "`{name}` is an event-only contract owned by `{}`",
+                        one.owner.as_deref().unwrap_or_default()
+                    ))
+                } else if let Some(proposed) = proposed
+                    && !same(&one, proposed)
+                {
+                    Err(format!("service `{name}` contract cannot be replaced"))
+                } else {
+                    Ok(one)
+                }
+            };
+            let contract: Result<Arc<ServiceContract>, String> = if let Some(own) = calling_decl {
+                check_decl(own, options.contract.as_ref())
+            } else {
+                match (total_decls, options.contract.as_ref()) {
+                    (1, proposed) => {
+                        let one = builtin_decl.unwrap_or_else(|| Arc::new(plugin_decls[0].clone()));
+                        check_decl(one, proposed)
                     }
+                    (0, Some(proposed)) if previous.as_ref().is_some_and(|previous| !same(previous, proposed)) => {
+                        Err(format!("service `{name}` runtime contract cannot be replaced"))
+                    }
+                    (0, Some(proposed)) => Ok(Arc::new(proposed.clone())),
+                    (0, None) => previous.ok_or_else(|| format!("service `{name}` has no declared contract")),
+                    _ => Err(format!("service `{name}` has multiple declared contracts")),
                 }
-                (0, Some(proposed)) if previous.as_ref().is_some_and(|previous| !same(previous, proposed)) => {
-                    Err(format!("service `{name}` runtime contract cannot be replaced"))
-                }
-                (0, Some(proposed)) => Ok(Arc::new(proposed.clone())),
-                (0, None) => previous.ok_or_else(|| format!("service `{name}` has no declared contract")),
-                _ => Err(format!("service `{name}` has multiple declared contracts")),
             };
             (plugin, contract)
         };
@@ -1234,7 +1249,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn statically_refused_duplicate_provider_does_not_fail_first_provider_admission() {
+    async fn runtime_duplicate_provider_does_not_fail_first_provider_admission() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let kernel = dup_test_kernel(serde_json::json!({}));
@@ -1275,11 +1290,17 @@ mod tests {
                                 provide = { "dup_svc" },
                                 contracts = {
                                     dup_svc = {
-                                        doc = "Refused second provider contract",
+                                        doc = "Second provider contract",
                                         methods = { ping = { doc = "ping", result = { type = "string" } } },
                                     },
                                 },
-                                apply = function() end,
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup2", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p2" end
+                                    ctx:plugin(S)
+                                end,
                             }"#,
                         ),
                     })
@@ -1291,7 +1312,7 @@ mod tests {
                 assert!(kernel.service("dup_svc").is_some(), "dup_svc must be provided by p1");
                 assert!(
                     kernel.problems().iter().any(|p| p.contains("p2") && p.contains("p1")),
-                    "expected static duplicate refusal problem: {:?}",
+                    "expected runtime duplicate refusal problem: {:?}",
                     kernel.problems()
                 );
             })
@@ -1504,6 +1525,91 @@ mod tests {
                 let spec = kernel.event_spec("shared_ev/tick").expect("event_spec must exist");
                 assert_eq!(spec.mode, mare_protocol::EventMode::Serial);
                 assert_eq!(spec.expose, crate::dispatch::contracts::EventReach::Both);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn enabled_duplicate_contract_providers_admit_first_and_refuse_second_at_runtime() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = dup_test_kernel(serde_json::json!({}));
+                let def1 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p1".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p1",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "First enabled provider",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                    },
+                                },
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup1Live", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p1" end
+                                    ctx:plugin(S)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def2 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p2".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p2",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "Second enabled provider",
+                                        methods = {
+                                            ping = { doc = "ping", result = { type = "string" } },
+                                            extra = { doc = "extra", optional = true, result = { type = "string" } },
+                                        },
+                                    },
+                                },
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup2Live", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p2" end
+                                    ctx:plugin(S)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def1, def2]);
+                let rows = kernel.start_with_tree().await.unwrap();
+                let p1 = rows.iter().find(|r| r.id == "p1").expect("p1 row");
+                assert_eq!(p1.state.as_deref(), Some("ACTIVE"), "first provider p1 must start cleanly: {p1:?}");
+                use mlua::ObjectLike as _;
+                let svc = kernel.service("dup_svc").expect("dup_svc must be live from p1");
+                assert_eq!(svc.as_table().expect("dup_svc table").call_method::<String>("ping", ()).unwrap(), "from-p1");
+                let doc = {
+                    let st = kernel.st();
+                    super::contract_for(&st, "dup_svc").and_then(|c| c.doc.clone())
+                };
+                assert_eq!(doc.as_deref(), Some("First enabled provider"));
+                let problems = kernel.problems();
+                assert!(
+                    problems.iter().any(|p| p.contains("p2") && p.contains("p1")),
+                    "expected runtime already_provided diagnostic naming both p2 and p1: {problems:?}"
+                );
+                assert!(
+                    !problems.iter().any(|p| p.contains("multiple declared contracts")),
+                    "duplicate providers must resolve via Cordis runtime slot instead of admission refusal: {problems:?}"
+                );
             })
             .await;
     }

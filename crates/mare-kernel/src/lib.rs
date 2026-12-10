@@ -126,7 +126,7 @@ struct State {
     derived: HashMap<String, (Arc<ServiceContract>, std::rc::Rc<dispatch::service_rpc::ServiceExports>)>,
     defs: Vec<PluginDef>,
     /// Indices into `defs` of definitions eligible to provide service contracts (neither
-    /// config-disabled nor refused by `provide_check`), rebuilt when `defs` or `config` changes.
+    /// config-disabled nor refused by `inject_cycle`), rebuilt when `defs` or `config` changes.
     enabled_provider_defs: Vec<usize>,
     /// Cached event specs across built-in `contracts` and all `defs` (including config-disabled
     /// / non-provider plugins so `ctx:on` listeners remain subscribable), rebuilt on state changes.
