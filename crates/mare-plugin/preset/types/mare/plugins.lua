@@ -202,7 +202,7 @@ mare.plugins.news_version = 1
 --- directories (or custom paths declared in `mare-plugin.toml`, or package roots when `kind` is
 --- omitted), in load order (`context` reads skills and prompts, `theme-default` reads
 --- themes).
---- Empty under `--no-user-plugins` (`mare.no_user_plugins`): no package loads, nor its content.
+--- Empty under `--clean` (`mare.no_user_plugins`): no package loads, nor its content.
 ---@param kind? "skills"|"prompts"|"themes"|"types"
 ---@return {name: string, dir: string}[]
 function mare.plugins.dirs(kind) end

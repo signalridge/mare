@@ -2389,7 +2389,7 @@
           ]
         },
         "seq": {
-          "description": "per-session, per-epoch sequence number (1-based, contiguous)",
+          "description": "per-session, per-epoch sequence number in the unfiltered session EventLog (1-based; filtered streams omit unselected events, and only `lagged` indicates missed events)",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,

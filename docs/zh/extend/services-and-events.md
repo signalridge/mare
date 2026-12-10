@@ -58,7 +58,34 @@ return {
 return {
   name = "greeter",
   provide = { "greeter" },
-  contracts = { greeter = { required = { "greet", "remember" } } },
+  contracts = {
+    greeter = {
+      methods = {
+        greet = {
+          doc = "Greet someone by name.",
+          params = {
+            type = "object",
+            properties = { who = { type = "string" } },
+            required = { "who" },
+            additionalProperties = false,
+          },
+          order = { "who" },
+          result = { type = "string" },
+        },
+        remember = {
+          doc = "Remember someone until the calling plugin goes away.",
+          params = {
+            type = "object",
+            properties = { who = { type = "string" } },
+            required = { "who" },
+            additionalProperties = false,
+          },
+          order = { "who" },
+          registration = true,
+        },
+      },
+    },
+  },
   apply = function(ctx)
     local known = {}
     local Greeter = require("cordis").class("Greeter", mare.Service)
@@ -94,7 +121,7 @@ return {
 
 服务在发布前要按契约检查。没有契约，或缺少必需的方法时，它会被拒绝：服务不会被提供，原因记为该插件的问题。内置插件已经定义过的名称，其契约不能被重新声明。
 
-契约也可以逐个描述方法，从而把方法发布给 Lua 之外的调用方。不写 `required` 列表，而是给出 `methods`：每个方法写上 `doc`、`params` 与 `result` 的 JSON Schema、位置参数顺序 `order` 和 `expose = "both"`。内核按这些 Schema 检查参数和结果，并按契约派生 JSON 适配，该方法即成为 RPC 方法 `service.method`。
+每个服务契约都声明一个 `methods` 表（不支持仅列方法名的 `required` 列表）。每个方法必须提供 `doc` 和 `result`（当 `registration = true` 时省略，内核会使用固定的注册结果）。`expose` 默认为 `"lua"`（仅限进程内）；设为 `expose = "both"` 还会将其作为 RPC 方法 `service.method` 发布给 JSON/RPC 调用方，并按 Schema 校验参数与结果。`params` 默认为 `{ type = "object", additionalProperties = false }`（无参数），`order` 在 `params` 无属性时默认为 `{}`（否则按顺序列出与 `params.properties` 对应的位置参数名）。
 
 对于注册方法（`registration = true`），还可以在契约中设置 `registration_context = true`，让内核在已声明参数之后传入 `mare.RegistrationContext`（包含 `id`、`on_abort`、`on_commit`）。注册 `on_abort` 后，若初始化在提交前失败或被取消，提供方可以回收已分配资源（返回的异步清理函数会通过 `spawn_local` 异步调度，中止完成不会等待其结束）；`on_commit` 则在注册提交成功后执行，若在首次提交阶段抛出异常，内核会回滚并销毁该注册（若在提交之后追加注册，则立即执行且错误仅向上传播而不触发回滚）。
 

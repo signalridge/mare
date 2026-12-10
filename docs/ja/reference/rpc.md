@@ -3124,7 +3124,7 @@ Envelope of an `event` notification: unified across RPC and headless streams.
 | `type` | `string` | はい | kernel event name, e.g. `turn/started`, `item/delta`, `item/completed`, `turn/completed` |
 | `session_id` | `string \| null` |  | session the event belongs to |
 | `session_epoch` | `string \| null` |  | opaque in-memory epoch identifier that rotates on every session create, load, or switch |
-| `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number (1-based, contiguous) (default `0`) |
+| `seq` | `integer ≥ 0` |  | per-session, per-epoch sequence number in the unfiltered session EventLog (1-based; filtered streams omit unselected events, and only `lagged` indicates missed events) (default `0`) |
 | `turn_id` | `string \| null` |  | run (prompt) the event belongs to — matches `agent.prompt` `turn_id` |
 | `ignorable` | `boolean \| null` |  | whether a client that does not recognize this event type may skip it |
 | `data` | `any` |  |  |

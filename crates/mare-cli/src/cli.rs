@@ -331,7 +331,7 @@ pub(crate) enum ModelCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum McpCmd {
-    /// Connect to every enabled server and print its state, tools and errors (exit 1 on problems)
+    /// Connect to every enabled server and print its state, tools and errors (exit 1 on config, approval, or required server problems)
     List,
     /// Print a server's tools with their input schemas
     ListTools { server: String },

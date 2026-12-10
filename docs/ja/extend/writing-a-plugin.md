@@ -171,6 +171,24 @@ end
 
 上記のスニペットはすべて `apply` の中に順番に入れ、先頭に `local calls = 0` を置きます。`inject` と `config_schema` は、返すテーブルの中で `apply` の隣に置きます。結果は約 55 行の 1 つのファイルになります。
 
+### サブエージェントの子 VM (`mare.mode == "child"`)
+
+同じ信頼済みワークスペース内で動作するサブエージェントはプロジェクトの信頼状態を引き継ぐため、プロジェクトプラグインは各子 VM の内部でも `apply(ctx)` を再実行します（別のワークスペースではそのワークスペース自身の信頼状態が評価されます）。ツールと権限フックは `mare.mode` を確認する前に登録し、親セッションでのみ実行すべき起動時処理はガードしてください:
+
+```lua
+apply = function(ctx)
+  register_tools(ctx)
+
+  if mare.mode == "child" then
+    return
+  end
+
+  ctx:on("app/ready", start_parent_workflow)
+end
+```
+
+これにより、親セッションの自動化処理はサブエージェントへ再帰することなく 1 度だけ実行され、サブエージェント側でもプロジェクトのツールと権限フックを受け取れます。
+
 ## テストする
 
 - **再読み込み。** ファイルを編集し、このプラグインには `/reload tally`、すべてには `/reload` を実行します。読み込みに失敗したプラグインは、以前のバージョンのまま動き続けます。
@@ -231,6 +249,46 @@ mare test -f "text_stats"         # ケース名 (部分一致) で絞り込み
 `expect.snapshot(value, name?)` は `<spec_dir>/snapshots/<spec_stem>__<name>.snap` にスナップショットを保存します。`-u` (`--update-snapshots`) を付けない場合、不一致があるとケースは失敗し比較用の `.snap.new` が書き出されます。終了コードは `0` (全件成功)、`1` (テスト失敗)、`2` (引数・探索・構文/ロードエラー) です。
 
 mare リポジトリのチェックアウトで組み込みプラグインに取り組む場合、`just run` はデバッグビルドを起動し、起動のたびに `crates/mare-plugin/preset/plugins/*.lua` をディスクから読み込みます。ファイルを編集して `/reload` するだけで、再コンパイルは不要です。
+
+## ローカル開発パッケージのワークフロー（同梱の `plugin-authoring` スキル）
+
+mare には `plugin-authoring` スキルが同梱されており（`~/.local/share/mare/runtime/skills/plugin-authoring/SKILL.md` に展開され、`/skills` や `<available_skills>` に表示されます）、公開エントリーポイントだけを使ってローカル Lua プラグインツールを作成・読み込み・リロードする手順を案内します:
+
+1. **承認済みのローカル開発パッケージを宣言する**: `~/.config/mare/init.lua`（または信頼済み `.mare/init.lua`）に設定します:
+
+   ```lua
+   mare.plugins.add {
+     { dir = "~/code/my-tools" },
+   }
+   ```
+
+2. **プラグインを書いてツールを登録する**: `~/code/my-tools/plugins/local_tagger.lua` に記述します:
+
+   ```lua
+   return {
+     name = "local_tagger",
+     inject = { "tools" },
+     apply = function(ctx)
+       ctx.tools:register("tag_text", {
+         snippet = "Tag text with a versioned prefix",
+         description = "Return the input text prefixed with a tag.",
+         parameters = {
+           type = "object",
+           properties = { text = { type = "string", description = "Text to tag" } },
+           required = { "text" },
+         },
+         side_effect = "read",
+         execute = function(args)
+           return { content = "v1:" .. tostring(args.text or "") }
+         end,
+       })
+     end,
+   }
+   ```
+
+3. **読み込んで次のリクエストで呼び出す**: `/reload` を実行して mare に新しいプラグインを認識させ、次のモデルターンで `tag_text` を呼び出します（`"v1:hello"`）。
+4. **編集してリロードする**: `"v1:"` を `"v2:"` に変更して `/reload local_tagger` を実行します（`/reload <name>` はプラグインのエントリファイルを再読み込みします。キャッシュされた `require(...)` サブモジュールは完全な `/reload` まで `package.loaded` に残ります）。再度 `tag_text` を呼び出し、`"v2:hello"` になることを確認します。
+5. **リロード失敗時のロールバックを確認する**: `local_tagger.lua` に意図的な構文エラーを入れて `/reload local_tagger` を実行します。mare は通知と `/plugins` に読み込みエラーを報告しつつ、直前に動作していた `v2` ツールを維持し、ファイルを修正して再度リロードするまで後続のリクエストで `tag_text` を呼び出し続けられます。
 
 ## パッケージとして公開する
 

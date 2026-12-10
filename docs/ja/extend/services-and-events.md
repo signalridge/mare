@@ -58,7 +58,34 @@ return {
 return {
   name = "greeter",
   provide = { "greeter" },
-  contracts = { greeter = { required = { "greet", "remember" } } },
+  contracts = {
+    greeter = {
+      methods = {
+        greet = {
+          doc = "Greet someone by name.",
+          params = {
+            type = "object",
+            properties = { who = { type = "string" } },
+            required = { "who" },
+            additionalProperties = false,
+          },
+          order = { "who" },
+          result = { type = "string" },
+        },
+        remember = {
+          doc = "Remember someone until the calling plugin goes away.",
+          params = {
+            type = "object",
+            properties = { who = { type = "string" } },
+            required = { "who" },
+            additionalProperties = false,
+          },
+          order = { "who" },
+          registration = true,
+        },
+      },
+    },
+  },
   apply = function(ctx)
     local known = {}
     local Greeter = require("cordis").class("Greeter", mare.Service)
@@ -94,7 +121,7 @@ return {
 
 サービスは公開される前にコントラクトと照合されます。コントラクトがない場合や必須のメソッドが欠けている場合は拒否されます。サービスは提供されず、理由はそのプラグインの問題として記録されます。組み込みがすでに定義している名前のコントラクトを、再宣言することはできません。
 
-コントラクトはメソッドを 1 つずつ記述することもでき、そうすると Lua の外の呼び出し元にメソッドが公開されます。`required` の一覧の代わりに `methods` を書き、メソッドごとに `doc`、`params` と `result` の JSON Schema、位置引数の順序 `order`、`expose = "both"` を指定します。カーネルは引数と結果をスキーマで検査し、コントラクトから JSON アダプタを派生します。そのメソッドは RPC メソッド `service.method` になります。
+すべてのサービスコントラクトは `methods` テーブルを宣言します（メソッド名だけの `required` リストはサポートされません）。各メソッドでは `doc` と `result`（固定の登録結果を返す `registration = true` の場合は省略）が必須です。`expose` の既定値は `"lua"`（プロセス内のみ）で、`expose = "both"` を指定すると JSON/RPC 呼び出し元にも `service.method` として公開され、引数と結果がスキーマで検査されます。`params` の既定値は `{ type = "object", additionalProperties = false }`（引数なし）、`order` の既定値は `params` にプロパティがない場合 `{}` です（プロパティがある場合は `params.properties` に一致する位置引数の名前を並べます）。
 
 登録メソッド (`registration = true`) では、コントラクトに `registration_context = true` を設定すると、宣言した引数の後にカーネルから `mare.RegistrationContext`（`id`、`on_abort`、`on_commit`）が渡されます。`on_abort` に登録したコールバックは、コミット前に初期化が失敗または取り消されたときにリソースを解放できます（返された非同期クリーンアップ関数は `spawn_local` で非同期実行され、アボート完了はその終了を待ちません）。`on_commit` は登録のコミット完了時に実行され、初回コミット中に例外を投げると登録はロールバックされて破棄されます（コミット後の登録では即座に実行され、ロールバックせずエラーのみが伝播します）。
 

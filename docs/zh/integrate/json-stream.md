@@ -20,12 +20,17 @@ mare --json "Run the tests and fix any failures"
 
 ## 记录
 
-每一行有两个键：
+每一行都包含 `type` 和 `data` 对象，输出的公开事件记录还包含事件流信封元数据：
 
 | 键 | 含义 |
 |---|---|
 | `type` | `session`、事件名称、`lagged`、`dropped`、`turn.failed` 或 `settled`。 |
 | `data` | 记录的载荷，始终是对象。 |
+| `session_id` | 绑定了会话时，输出事件记录上的会话 id。 |
+| `session_epoch` | 输出事件记录上的会话实例标识符。 |
+| `seq` | 输出事件记录上按会话实例单调递增的事件序号（`lagged.data.from_seq..to_seq` 引用此计数器）。 |
+| `turn_id` | 属于某个轮次的输出事件记录上的轮次 id。 |
+| `ignorable` | 传入 `--stream-deltas` 时，在增量与提示类事件记录上为 `true`（否则省略）。 |
 
 读取方应忽略不认识的键。新字段会不经通知地添加，且不会改变现有字段的含义。
 

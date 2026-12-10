@@ -655,8 +655,6 @@ async fn rule_change_during_approval_rechecks_the_call_against_the_new_rule() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn linked_worktree_write_git_grants_commondir_for_real_sandbox_commit_and_rejects_escapes() {
-    use std::process::Command;
-
     local(async {
         let base = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let root = dunce::canonicalize(base.path()).unwrap();
@@ -665,8 +663,7 @@ async fn linked_worktree_write_git_grants_commondir_for_real_sandbox_commit_and_
         std::fs::create_dir_all(&main_repo).unwrap();
 
         let git_ok = |dir: &std::path::Path, args: &[&str]| {
-            let out = Command::new("git")
-                .args(["-C", dir.to_str().unwrap()])
+            let out = crate::common::fixture_git(dir)
                 .args(args)
                 .env("GIT_AUTHOR_NAME", "Mare Test")
                 .env("GIT_AUTHOR_EMAIL", "mare@example.test")

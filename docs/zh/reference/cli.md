@@ -969,7 +969,7 @@ MCP servers: list, list-tools, enable, disable, login
 Usage: mare mcp [OPTIONS] <COMMAND>
 
 Commands:
-  list        Connect to every enabled server and print its state, tools and errors (exit 1 on problems)
+  list        Connect to every enabled server and print its state, tools and errors (exit 1 on config, approval, or required server problems)
   list-tools  Print a server's tools with their input schemas
   enable      Enable a server in this project (kept in the state directory, not the config file)
   disable     Disable a server in this project
@@ -999,7 +999,7 @@ Options:
 ### mare mcp list
 
 ```text
-Connect to every enabled server and print its state, tools and errors (exit 1 on problems)
+Connect to every enabled server and print its state, tools and errors (exit 1 on config, approval, or required server problems)
 
 Usage: mare mcp list [OPTIONS]
 

@@ -41,7 +41,7 @@ mare.mode = "tui"
 --- in a child agent (mare.subagent.start): its id, e.g. "agent-3"; nil in the main session
 ---@type string|nil
 mare.agent_id = nil
---- `--no-user-plugins`: only the built-in plugins load — no init.lua, no user or project
+--- `--clean`: only the built-in plugins load — no init.lua, no user or project
 --- plugins, no package (`mare.plugins.dirs` returns nothing: no package skills, prompts, themes, types)
 ---@type boolean
 mare.no_user_plugins = false

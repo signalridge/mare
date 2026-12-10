@@ -229,7 +229,7 @@ mare sends `$/cancel_request {id}` when a callback is no longer active (and acce
 
 | Notification | Params | Notes |
 |---|---|---|
-| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` matches the `agent.prompt` result. `seq` increments contiguously per `(session_id, session_epoch)`. |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` matches the `agent.prompt` result. `seq` is the unfiltered `(session_id, session_epoch)` `EventLog` sequence number (1-based, monotonically increasing); `include`/`exclude` and visibility filters skip unselected events, so gaps in delivered `seq` are normal and only `lagged` indicates missed events. |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | Sent immediately after `events.subscribe` when `mode = "baseline"`, and immediately after `lagged` for an evicted cursor. |
 | `lagged` | `{from_seq, to_seq}` | Evicted cursor gap before the host cuts and sends a fresh `snapshot`. |
 | `dropped` | `{count}` | Count of unretained `lossy` or refused events omitted from the stream. |

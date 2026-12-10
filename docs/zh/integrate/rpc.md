@@ -229,7 +229,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 | 通知 | 参数 | 说明 |
 |---|---|---|
-| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` 与 `agent.prompt` 的结果匹配。`seq` 在每个 `(session_id, session_epoch)` 内严格连续递增。 |
+| `event` | `{type, data, session_id?, session_epoch?, seq, turn_id?}` | `turn_id` 与 `agent.prompt` 的结果匹配。`seq` 是未过滤的 `(session_id, session_epoch)` `EventLog` 序号（从 1 开始单调递增）；`include`/`exclude` 与可见性过滤会跳过未选中的事件，因此收到的 `seq` 出现跳号属正常现象，只有 `lagged` 表示漏失了事件。 |
 | `snapshot` | `{session_id?, session_epoch, seq, baseline_id, retained, parts}` | 在 `events.subscribe` 返回 `mode = "baseline"` 后立即发送，或在慢游标被淘汰发出 `lagged` 后立即发送。 |
 | `lagged` | `{from_seq, to_seq}` | 游标落后的序号范围，随后紧跟新的 `snapshot`。 |
 | `dropped` | `{count}` | 流中被省略的未保留 `lossy` 或拒收事件计数。 |
