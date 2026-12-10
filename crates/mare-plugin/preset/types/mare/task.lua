@@ -95,13 +95,6 @@ function mare.task.select(...) end
 ---@param fn async fun(...): any
 ---@return boolean finished, any ...
 function mare.task.timeout(ms, fn, ...) end
---- Run `fn` in a coroutine bounded by an instruction limit, wall-clock timeout, and optional
---- cancellation token (`cancel` is also cancelled if a limit trips).
----@async
----@param fn async fun(): any
----@param opts? { max_instructions?: integer, timeout_ms?: number|false, cancel?: mare.Token }
----@return any ...
-function mare.task.run_bounded(fn, opts) end
 ---@return number epoch ms
 function mare.task.now() end
 

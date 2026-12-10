@@ -3667,4 +3667,140 @@ return {
         !ok_checks.iter().any(|c| c["name"] == "compact stages" && c["ok"] == false),
         "registered custom stage must not warn in doctor: {doc_ok}"
     );
+
+    // (a) Duplicate disposer() on A while same-named B stays active must keep stage active
+    // (--strict-config still succeeds).
+    std::fs::write(
+        cfg_dir.join("plugins/custom_stage.lua"),
+        r#"
+return {
+    name = "custom-stage-plugin",
+    inject = { "compact" },
+    apply = function(ctx)
+        ctx:inject({ "compact" }, function(c)
+            local dispose_a = c.compact:register_stage("custom_stage", function() return nil end)
+            local _keep_b = c.compact:register_stage("custom_stage", function() return nil end)
+            dispose_a()
+            dispose_a()
+        end)
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let dup_ok = mare_cmd()
+        .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(
+        dup_ok.status.success(),
+        "duplicate dispose on A while B stays active must pass --strict-config: stderr={}",
+        String::from_utf8_lossy(&dup_ok.stderr)
+    );
+
+    // (b) Disposing both A then B removes the stage so --strict-config fails again.
+    std::fs::write(
+        cfg_dir.join("plugins/custom_stage.lua"),
+        r#"
+return {
+    name = "custom-stage-plugin",
+    inject = { "compact" },
+    apply = function(ctx)
+        ctx:inject({ "compact" }, function(c)
+            local dispose_a = c.compact:register_stage("custom_stage", function() return nil end)
+            local dispose_b = c.compact:register_stage("custom_stage", function() return nil end)
+            dispose_a()
+            dispose_b()
+        end)
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let both_disposed = mare_cmd()
+        .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(!both_disposed.status.success(), "disposing all stages for custom_stage must fail --strict-config");
+
+    // (c) Cordis owner auto-unload cleanly removes the only stage.
+    std::fs::write(
+        cfg_dir.join("plugins/custom_stage.lua"),
+        r#"
+return {
+    name = "custom-stage-plugin",
+    inject = { "compact" },
+    apply = function(ctx)
+        ctx:inject({ "compact" }, function(c)
+            c.compact:register_stage("custom_stage", function() return nil end)
+        end)
+    end,
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        "mare.setup { model = \"faux/echo\" }\nmare.plugin(\"compact\", { stages = { \"custom_stage\" } })\nmare.plugin(\"custom-stage-plugin\", { enabled = false })\n",
+    )
+    .unwrap();
+    let unloaded = mare_cmd()
+        .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(!unloaded.status.success(), "disabled/unloaded owner must remove custom_stage");
+}
+
+#[tokio::test]
+async fn compact_stage_owner_fiber_unload_updates_compact_config_warnings() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/owner_stage.lua"),
+            r#"
+return {
+    name = "owner-stage-plugin",
+    inject = { "compact" },
+    apply = function(ctx)
+        ctx:inject({ "compact" }, function(c)
+            c.compact:register_stage("owner_stage", function() return nil end)
+        end)
+    end,
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.plugin(\"compact\", { stages = { \"owner_stage\" } })\n",
+        )
+        .unwrap();
+
+        let h = env.host().user_config(false).faux(json!([])).no_session().build().await;
+        let initial_warns: Option<Vec<String>> = eval(&h, "return mare.g['compact.config_warnings']").await;
+        assert!(initial_warns.is_none(), "active owner plugin stage must clear warnings: {initial_warns:?}");
+
+        // Disabling the owner plugin and reloading config auto-unloads its Cordis fiber, which must
+        // clean up the stage registration via caller:effect and surface the missing-stage warning.
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.plugin(\"compact\", { stages = { \"owner_stage\" } })\nmare.plugin(\"owner-stage-plugin\", { enabled = false })\n",
+        )
+        .unwrap();
+        h.reload_config().await.unwrap();
+        let after_warns: Vec<String> = eval(&h, "return mare.g['compact.config_warnings'] or {}").await;
+        assert!(
+            after_warns.iter().any(|w| w.contains("owner_stage")),
+            "expected unknown owner_stage warning after Cordis owner auto-unload: {after_warns:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
 }

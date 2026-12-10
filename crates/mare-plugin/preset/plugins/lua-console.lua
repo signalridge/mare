@@ -83,9 +83,10 @@ return {
 		end
 
 		-- the console's globals: explicit restricted sandbox environment (no _ENV / _G / debug /
-		-- package / coroutine / rawget / rawset / load / io), with `mare`, `ui`, `require`, safe
-		-- stdlib helpers, and `svc.<name>` for services
+		-- package / rawget / rawset / load / io), with `mare`, `ui`, `require`, safe stdlib
+		-- helpers, and `svc.<name>` for services
 		local safe_stdlib = {
+			coroutine = coroutine,
 			math = math,
 			os = {
 				clock = os.clock,
@@ -113,23 +114,7 @@ return {
 			end
 			error("module '" .. name .. "' is not available in /lua sandbox", 2)
 		end
-		local active_token = nil
-		local raw_pcall = pcall
-		local raw_xpcall = xpcall
-		local function guarded_pcall(fn, ...)
-			local res = table.pack(raw_pcall(fn, ...))
-			if not res[1] and active_token and active_token:is_cancelled() then
-				error(res[2], 0)
-			end
-			return table.unpack(res, 1, res.n)
-		end
-		local function guarded_xpcall(fn, msgh, ...)
-			local res = table.pack(raw_xpcall(fn, msgh, ...))
-			if not res[1] and active_token and active_token:is_cancelled() then
-				error(res[2], 0)
-			end
-			return table.unpack(res, 1, res.n)
-		end
+		local active_task = nil
 		local env = {
 			mare = mare,
 			ui = ui,
@@ -139,6 +124,7 @@ return {
 				end,
 			}),
 			assert = assert,
+			coroutine = safe_stdlib.coroutine,
 			error = error,
 			getmetatable = getmetatable,
 			ipairs = ipairs,
@@ -146,7 +132,7 @@ return {
 			next = next,
 			os = safe_stdlib.os,
 			pairs = pairs,
-			pcall = guarded_pcall,
+			pcall = pcall,
 			print = print,
 			rawequal = rawequal,
 			rawlen = rawlen,
@@ -159,7 +145,7 @@ return {
 			tostring = tostring,
 			type = type,
 			utf8 = safe_stdlib.utf8,
-			xpcall = guarded_xpcall,
+			xpcall = xpcall,
 		}
 
 		local function print_lines(prefix, text, hl)
@@ -195,25 +181,29 @@ return {
 				print_lines("  ", tostring(err), "MareError")
 				return
 			end
-			-- The shared Lua VM intentionally does not expose `debug`; run user code in a
-			-- bounded coroutine so synchronous infinite loops or slow async blocks abort cleanly
-			-- instead of wedging the TUI.
-			local prev_token = active_token
-			local run_token = mare.task.token()
-			active_token = run_token
+			-- Run user code in an abortable task under the VM's native watchdog hook so
+			-- synchronous infinite loops trip the watchdog across all coroutines and async calls
+			-- can be interrupted cleanly with Esc / Ctrl+C.
+			local prev_task = active_task
+			local task = ctx:spawn(function()
+				return table.pack(pcall(f))
+			end)
+			active_task = task
 			local _guard <close> = setmetatable({}, {
 				__close = function()
-					run_token:cancel()
-					if active_token == run_token then
-						active_token = prev_token
+					if not task:done() then
+						pcall(task.abort, task)
+					end
+					if active_task == task then
+						active_task = prev_task
 					end
 				end,
 			})
-			local res = table.pack(raw_pcall(mare.task.run_bounded, f, {
-				max_instructions = 10000000,
-				timeout_ms = 5000,
-				cancel = run_token,
-			}))
+			local wait_ok, res = pcall(task.wait, task)
+			if not wait_ok then
+				print_lines("  ", tostring(res), "MareError")
+				return
+			end
 			if not res[1] then
 				print_lines("  ", tostring(res[2]), "MareError")
 				return
@@ -264,8 +254,8 @@ return {
 		end
 
 		ctx.ui:handler("interrupt", "lua-console", { order = 15 }, function()
-			if active_token and not active_token:is_cancelled() then
-				active_token:cancel()
+			if active_task and not active_task:done() then
+				active_task:abort()
 				return true
 			end
 			return false

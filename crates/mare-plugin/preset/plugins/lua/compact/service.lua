@@ -2,7 +2,7 @@
 -- part of the `compact` plugin (plugins/compact.lua).
 local M = {}
 
-local function make_register_stage(stages, SUMMARY_STAGES)
+local function make_register_stage(stages, SUMMARY_STAGES, on_change)
 	local base_stages = {
 		prune = stages.prune,
 		offload = stages.offload,
@@ -23,6 +23,9 @@ local function make_register_stage(stages, SUMMARY_STAGES)
 		else
 			stages[name] = base_stages[name]
 			SUMMARY_STAGES[name] = base_summary[name]
+		end
+		if on_change then
+			on_change(name)
 		end
 	end
 
@@ -69,7 +72,7 @@ local function make_register_stage(stages, SUMMARY_STAGES)
 	end
 end
 
-function M.create(ctx, cfg, S, metrics)
+function M.create(ctx, cfg, S, metrics, on_stage_change)
 	-- registry: name → fn(state) -> changed, reason (plugins add or replace stages); the
 	-- built-in stages load lua/compact/stages.lua when they first run
 	local stages, SUMMARY_STAGES = {}, { remote = true, ["local"] = true }
@@ -128,7 +131,7 @@ function M.create(ctx, cfg, S, metrics)
 
 	--- register_stage(name, fn, opts?) → plugins add a stage or replace a built-in one;
 	--- opts.summary = true makes it count as a summary stage. Order comes from cfg.stages.
-	compact.register_stage = make_register_stage(stages, SUMMARY_STAGES)
+	compact.register_stage = make_register_stage(stages, SUMMARY_STAGES, on_stage_change)
 
 	--- measure(opts?) -> tokens the current context uses (provider-reported or estimated);
 	--- measure({ by_source = true }) -> the per-source breakdown {system, instructions, skills,
@@ -224,7 +227,11 @@ function M.create(ctx, cfg, S, metrics)
 		return call_run(instructions, opts)
 	end
 
-	return compact, call_run
+	local function has_stage(name)
+		return stages[name] ~= nil
+	end
+
+	return compact, call_run, has_stage
 end
 
 return M

@@ -38,53 +38,60 @@ async fn lua_console_allows_require_in_restricted_sandbox_env() {
     .await
 }
 
-/// Issue #866: `/lua` infinite loops must abort cleanly under bounded execution, cannot be
-/// swallowed by `pcall`, can be interrupted with `Esc`, and leave `/lua` working afterwards.
+/// Issue #866: `/lua` supports `coroutine`, interrupts async sleeps cleanly on `Esc`, aborts
+/// infinite loops (including inside `pcall` and child coroutines) via the VM's native watchdog,
+/// and leaves `/lua` responsive afterwards.
 #[tokio::test]
-async fn lua_console_bounds_infinite_loops_prevents_pcall_escape_and_cancels_on_esc() {
+async fn lua_console_cancels_async_on_esc_aborts_loops_via_watchdog_and_keeps_coroutine() {
     local(async {
-        let mut t = Term::new(json!([]), 100, 24).await;
+        let mut t = Term::with(json!([]), json!({ "watchdog_ms": 200 }), 100, 24).await;
         t.until_vt("startup", |t| !t.vt.starting()).await;
 
-        // 1. Tight infinite loop stops within bounded instruction budget (well under test timeout).
-        t.submit("/lua while true do end").await;
-        t.until_vt("bounded infinite loop aborted", |t| {
-            t.history().contains("instruction limit")
-                || t.history().contains("cancelled")
-                || t.history().contains("time limit")
-        })
-        .await;
+        // 1. Standard coroutine stdlib remains usable in `/lua`.
+        t.submit("/lua local co = coroutine.create(function() return 7 end); return coroutine.resume(co)").await;
+        t.until_vt("coroutine result printed", |t| t.history().contains("true, 7")).await;
 
-        // 2. Wrapping in `pcall` inside `/lua` cannot swallow the bounded-execution cancellation.
-        t.submit("/lua local ok = pcall(function() while true do mare.task.sleep(5) end end); return ok").await;
-        t.until_vt("pcall loop aborted or cancelled", |t| {
-            let h = t.history();
-            !t.vt.busy() && (h.contains("time limit") || h.contains("instruction limit") || h.contains("cancelled"))
-        })
-        .await;
-
-        // 3. Pressing `Esc` cancels a sleeping `/lua` loop immediately, and `/lua` keeps working afterwards.
-        t.submit("/lua mare._esc_loop = true; while mare._esc_loop do mare.task.sleep(20) end").await;
+        // 2. Pressing `Esc` cancels a long async `/lua` sleep immediately via interrupt handler.
+        t.submit("/lua mare._sleep_started = true; mare.task.sleep(60000); mare._sleep_done = true").await;
         expose(&t.vt.host);
         let loop_deadline = Instant::now() + WAIT;
-        while !eval::<bool>(&t.vt.host, "return mare._esc_loop == true").await {
-            assert!(Instant::now() < loop_deadline, "timed out waiting for /lua sleep loop to start;\n{}", t.screen());
+        while !eval::<bool>(&t.vt.host, "return mare._sleep_started == true").await {
+            assert!(Instant::now() < loop_deadline, "timed out waiting for /lua sleep to start;\n{}", t.screen());
             t.step().await;
-            // sleep-ok: polling cadence until sleeping /lua loop starts
+            // sleep-ok: polling cadence until sleeping /lua task starts
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         t.key(KeyCode::Escape, Modifiers::NONE);
-        t.until_vt("Esc cancelled /lua loop", |t| t.history().contains("cancelled")).await;
-
-        t.submit("/lua 2 + 2").await;
-        t.until_vt("lua console still works after cancellation", |t| {
-            t.history().lines().any(|line| line.trim() == "4")
+        t.until_vt("Esc cancelled /lua sleep", |t| {
+            let h = t.history();
+            h.contains("cancel") || h.contains("abort")
         })
         .await;
+        assert!(!eval::<bool>(&t.vt.host, "return mare._sleep_done == true").await);
 
-        // 4. Child coroutines cannot be spawned to bypass per-thread instruction/time hooks.
-        t.submit(r#"/lua tostring(type(coroutine)) .. ":" .. tostring(pcall(require, "coroutine"))"#).await;
-        t.until_vt("coroutine library blocked in /lua sandbox", |t| t.history().contains("\"nil:false\"")).await;
+        // 3. Native watchdog aborts infinite synchronous loops (directly, under `pcall`, and in
+        // a child `coroutine.create`) without custom per-command instruction caps.
+        for (idx, expr) in [
+            "/lua while true do end",
+            "/lua local ok = pcall(function() while true do end end); return ok",
+            "/lua local co = coroutine.create(function() while true do end end); return coroutine.resume(co)",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.submit(expr).await;
+            t.until_vt("watchdog aborted runaway /lua loop", |t| t.history().matches("watchdog:").count() > idx).await;
+        }
+        assert_eq!(
+            t.history().matches("watchdog:").count(),
+            3,
+            "all three runaway loop forms must trip the native watchdog:\n{}",
+            t.history()
+        );
+
+        // 4. `/lua` stays responsive after watchdog aborts and Esc cancellations.
+        t.submit("/lua 2 + 2").await;
+        t.until_vt("lua console still works afterwards", |t| t.history().lines().any(|line| line.trim() == "4")).await;
     })
     .await
 }
