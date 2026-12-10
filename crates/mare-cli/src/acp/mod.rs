@@ -709,19 +709,32 @@ async fn start_host(
         no_user_plugins: base_opts.no_user_plugins,
     };
     let host = Host::new_with_orchestrator(o, orchestrator).await.map_err(|e| AcpErr::Internal(e.to_string()))?;
-    if let Err(msg) = crate::report_config_warnings(&host, strict_config).await {
-        let err = AcpErr::InvalidParams(msg).with_projector(&host);
-        host.shutdown().await;
-        return Err(err);
+    if strict_config {
+        if let Some(msg) = crate::strict_startup_error(&host).await {
+            let err = AcpErr::InvalidParams(msg).with_projector(&host);
+            host.shutdown().await;
+            return Err(err);
+        }
+    } else {
+        if let Err(msg) = crate::report_config_warnings(&host, false).await {
+            let err = AcpErr::InvalidParams(msg).with_projector(&host);
+            host.shutdown().await;
+            return Err(err);
+        }
+        if let Some(msg) = host.config_error() {
+            let err = AcpErr::Internal(msg).with_projector(&host);
+            host.shutdown().await;
+            return Err(err);
+        }
+        crate::report_plugin_warnings(&host);
     }
-    if let Some(msg) = host.config_error() {
-        let err = AcpErr::Internal(msg).with_projector(&host);
-        host.shutdown().await;
-        return Err(err);
-    }
-    crate::report_plugin_warnings(&host);
     if let Err(e) = crate::settle_headless_trust(&host).await {
         let err = AcpErr::Internal(format!("{e:#}")).with_projector(&host);
+        host.shutdown().await;
+        return Err(err);
+    }
+    if strict_config && let Some(msg) = crate::strict_startup_error(&host).await {
+        let err = AcpErr::InvalidParams(msg).with_projector(&host);
         host.shutdown().await;
         return Err(err);
     }

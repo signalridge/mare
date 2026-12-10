@@ -57,6 +57,20 @@ impl FsFailure {
         Self::new(FsErrorKind::IoFailed, message)
     }
 
+    /// Attach operation and path context to OS filesystem failures (without `(os error N)` suffixes)
+    /// while leaving sandbox denial and already-contextualized messages untouched.
+    pub fn with_context(self, op: &str, path: &str) -> Self {
+        if self.kind == FsErrorKind::Denied || self.message.starts_with("cannot ") {
+            return self;
+        }
+        let clean = match self.message.rfind(" (os error ") {
+            Some(idx) if self.message.ends_with(')') => &self.message[..idx],
+            _ => &self.message,
+        };
+        let label = if path.is_empty() { "\"\"" } else { path };
+        Self { kind: self.kind, message: format!("cannot {op} {label}: {clean}"), source: self.source }
+    }
+
     /// Recover a typed `FsFailure` embedded in an `std::io::Error`, or classify the native OS
     /// error (`NotFound`, `AlreadyExists`, otherwise `IoFailed`; native `PermissionDenied` stays
     /// `IoFailed`).

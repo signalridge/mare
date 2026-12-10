@@ -69,7 +69,7 @@ return {
 			if type(err) == "table" and type(err.code) == "string" then
 				error(err, 0)
 			end
-			local msg = tostring(err)
+			local msg = lib.clean_error(err)
 			local lower = msg:lower()
 			if
 				lower:find("cursor exceeds", 1, true)
@@ -124,7 +124,7 @@ return {
 				if type(removed) == "table" and type(removed.code) == "string" then
 					error(removed, 0)
 				end
-				lib.fail("spill.unknown_spill", tostring(removed))
+				lib.fail("spill.unknown_spill", lib.clean_error(removed))
 			end
 			return removed ~= false
 		end

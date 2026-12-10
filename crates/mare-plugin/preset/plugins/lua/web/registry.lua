@@ -197,6 +197,12 @@ return function(ctx, cfg, svc)
 	end
 	local function run(kind, request, opts)
 		local lib = require("mare_lib")
+		if type(request) ~= "table" then
+			lib.fail("invalid_arguments", "web request must be a table")
+		end
+		if opts ~= nil and type(opts) ~= "table" then
+			lib.fail("invalid_arguments", "web options must be a table")
+		end
 		opts = opts or {}
 		local default_timeout = kind == "fetch" and cfg.fetch_timeout_ms or cfg.search_timeout_ms
 		local timeout_ms = opts.timeout_ms == nil and (default_timeout or 30000) or opts.timeout_ms
@@ -208,11 +214,10 @@ return function(ctx, cfg, svc)
 				lib.fail("invalid_arguments", "WEB_INVALID_URL: web fetch requires a nonblank url")
 			end
 		else
-			if
-				type(request.queries) ~= "table"
-				or #request.queries == 0
-				or #request.queries > cfg.search_max_queries
-			then
+			if type(request.queries) ~= "table" or #request.queries == 0 then
+				lib.fail("invalid_arguments", "WEB_INVALID_QUERIES: queries must contain at least 1 query")
+			end
+			if #request.queries > cfg.search_max_queries then
 				lib.fail("invalid_arguments", "WEB_INVALID_QUERIES: web search exceeds configured query limit")
 			end
 			local count = 0

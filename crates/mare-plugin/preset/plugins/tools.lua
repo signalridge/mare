@@ -46,24 +46,32 @@ return {
 			default = true,
 			desc = "Require a read of a file in this session before editing or overwriting it.",
 		},
-		timeout_ms = { type = "integer", default = 600000, desc = "Generic per-tool timeout." },
-		bash_timeout_ms = { type = "integer", default = 120000, desc = "Default bash timeout." },
-		bash_max_timeout_ms = { type = "integer", default = 600000, desc = "Largest bash timeout a call may ask for." },
-		max_lines = { type = "integer", default = MAX_LINES, desc = "Tool output truncation: lines." },
-		max_bytes = { type = "integer", default = MAX_BYTES, desc = "Tool output truncation: bytes." },
+		timeout_ms = { type = "integer", min = 1, default = 600000, desc = "Generic per-tool timeout." },
+		bash_timeout_ms = { type = "integer", min = 1, default = 120000, desc = "Default bash timeout." },
+		bash_max_timeout_ms = {
+			type = "integer",
+			min = 1,
+			default = 600000,
+			desc = "Largest bash timeout a call may ask for.",
+		},
+		max_lines = { type = "integer", min = 1, default = MAX_LINES, desc = "Tool output truncation: lines." },
+		max_bytes = { type = "integer", min = 1, default = MAX_BYTES, desc = "Tool output truncation: bytes." },
 		max_line_chars = {
 			type = "integer",
+			min = 1,
 			default = 500,
 			desc = "Search output: per-line cap.",
 		},
 		-- edit / apply_patch refuse larger files
 		edit_max_bytes = {
 			type = "integer",
+			min = 1,
 			default = 10 * 1024 * 1024,
 			desc = "Largest file edit / apply_patch accept.",
 		},
 		cancel_grace_ms = {
 			type = "integer",
+			min = 0,
 			default = 2000,
 			desc = "After cancellation, how long a tool may take to stop by itself.",
 		},
@@ -121,6 +129,7 @@ return {
 		-- once per silence); 0 = only the timeout
 		stall_ms = {
 			type = "integer",
+			min = 0,
 			default = 30000,
 			desc = 'A command silent this long is returned as "still running"; 0 = only the timeout.',
 		},

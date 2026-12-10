@@ -723,7 +723,14 @@ async fn prepare_non_tui_host(
             2
         }
     };
-    if let Err(msg) = report_config_warnings(host, strict_config).await {
+    if strict_config {
+        if let Some(msg) = strict_startup_error(host).await {
+            host.shutdown().await;
+            return Err(fail(msg));
+        }
+        return settle_non_tui_host(host, true, peer, &fail).await;
+    }
+    if let Err(msg) = report_config_warnings(host, false).await {
         host.shutdown().await;
         return Err(fail(msg));
     }
@@ -733,9 +740,22 @@ async fn prepare_non_tui_host(
         return Err(fail(msg));
     }
     report_plugin_warnings(host);
+    settle_non_tui_host(host, false, peer, &fail).await
+}
+
+async fn settle_non_tui_host(
+    host: &std::sync::Arc<Host>,
+    strict_config: bool,
+    peer: bool,
+    fail: impl Fn(String) -> i32,
+) -> std::result::Result<(), i32> {
     if let Err(e) = settle_headless_trust(host).await {
         host.shutdown().await;
         return Err(fail(format!("{e:#}")));
+    }
+    if strict_config && let Some(msg) = strict_startup_error(host).await {
+        host.shutdown().await;
+        return Err(fail(msg));
     }
     if peer {
         start_peer(host);
@@ -897,6 +917,19 @@ pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::re
         eprintln!("mare: config warning: {w}");
     }
     Ok(())
+}
+
+/// Under `--strict-config`, refuse startup on any configuration warning, config file error, or
+/// plugin startup/setup failure (including non-blocking `apply()` failures).
+pub(crate) async fn strict_startup_error(host: &Host) -> Option<String> {
+    if let Err(msg) = report_config_warnings(host, true).await {
+        return Some(msg);
+    }
+    if let Some(msg) = host.config_error() {
+        return Some(msg);
+    }
+    let plugin_errs = host.plugin_startup_errors();
+    (!plugin_errs.is_empty()).then(|| format!("configuration warnings (--strict-config): {}", plugin_errs.join("; ")))
 }
 
 /// Headless / RPC: plugins that failed at startup without blocking requests are

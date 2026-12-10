@@ -185,6 +185,19 @@ return function(D, args)
 	end
 
 	local sub, name = (args or ""):match("^(%S*)%s*(.-)%s*$")
+	if
+		(
+			sub == "login"
+			or sub == "cancel"
+			or sub == "logout"
+			or sub == "reconnect"
+			or sub == "enable"
+			or sub == "disable"
+			or sub == "tools"
+		) and name == ""
+	then
+		return ui.notify("usage: /mcp " .. sub .. " <server>", "error")
+	end
 	local e = servers[name]
 	if sub == "login" then
 		if not e then

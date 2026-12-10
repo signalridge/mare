@@ -9,22 +9,22 @@
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `agents` | table | `{ max_active = 16, max_depth = 4 }` | root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation |
-| `border` | string | `"rounded"` | panel/popup borders: rounded\|single\|double\|thick\|hidden |
-| `cache_retention` | string | `"short"` | prompt cache retention tier: none\|short\|long (default short) |
+| `border` | enum | `"rounded"` | panel/popup borders: rounded\|single\|plain\|double\|thick\|hidden\|none |
+| `cache_retention` | enum | `"short"` | prompt cache retention tier: none\|short\|long (default short) |
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
 | `copy` | table |  | /copy: { always_full = true } skips the code-block picker and copies the whole response |
 | `editor` | string |  | editor for Ctrl+G (default $VISUAL / $EDITOR) |
-| `effort` | string |  | **仅限单次调用.** invocation-only model effort override |
+| `effort` | enum |  | **仅限单次调用.** invocation-only model effort override |
 | `fallback_models` | list |  | up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota |
 | `favorite_models` | table |  | models (provider/id or alias) the model-cycle key steps through; without it, the recently used models |
 | `flavor` | string | `"auto"` | theme flavor: auto (OSC 11 background query)\|dark\|light\|installed name |
 | `flavor_dark` | string | `"dark"` | flavor selected by auto on a dark or unknown terminal background |
 | `flavor_light` | string | `"light"` | flavor selected by auto on a light terminal background |
-| `icons` | string |  | icon set: nerd\|unicode\|ascii (default: auto-detect) |
-| `images_protocol` | string |  | terminal image protocol: kitty\|iterm2\|sixel\|none (default: detected) |
+| `icons` | enum |  | icon set: nerd\|unicode\|ascii (default: auto-detect) |
+| `images_protocol` | enum |  | terminal image protocol: kitty\|iterm2\|sixel\|none\|off\|false (default: detected) |
 | `key_conflicts` | table |  | extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"\|"any", by = "…", fix = "…" }, … } (appended to the built-in table) |
 | `keys` | table |  | key -&gt; action shorthand |
-| `logo` | boolean or string |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
+| `logo` | union |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
 | `lua_memory_mb` | integer | `512` | **仅限单次调用.** Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect) |
 | `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false } |
 | `model` | string |  | model as provider/id |
@@ -47,7 +47,7 @@
 | `terminal` | table | `{ ambiwidth = "single", clipboard = "auto", color = "auto", probe = { background = true, enabled = true }, reflow = { mode = "auto" } }` | terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`) |
 | `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
 | `theme` | table |  | named style overrides { MareX = spec } |
-| `trust_default` | string | `"ask"` | project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask\|trust\|distrust |
+| `trust_default` | enum | `"ask"` | project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask\|trust\|distrust |
 | `ui` | table | `{ layout = { regions = {  } }, stopping = { spinner = true }, tool_call = { spinner = "braille" }, working = { elapsed = "auto", glyph = "ember", interrupt_hint = true, label = "glint", preset = "combined", sep = "dot", text_throttle_ms = 250, tips = true, tokens = true, tools = "still" } }` | UI configuration: { layout = { ... }, working = ..., tool_call = { ... }, stopping = { ... } } |
 | `update_check` | boolean or string | `"notify"` | check GitHub releases for a newer mare: "notify" \| "auto" (stage standalone updates) \| false (at most daily, interactive sessions; nothing else is sent) |
 | `watchdog_ms` | integer | `10000` | **仅限单次调用.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |

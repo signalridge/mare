@@ -1088,3 +1088,53 @@ async fn cancelled_task_waiter_preserves_result_and_error_for_subsequent_waiters
         })
         .await;
 }
+
+#[test]
+fn reg_clean_preserves_external_errors_and_callback_tracebacks() {
+    #[derive(Debug)]
+    struct CustomExt(&'static str);
+    impl std::fmt::Display for CustomExt {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+    impl std::error::Error for CustomExt {}
+
+    let lua = mlua::Lua::new();
+    let ext_fn = super::reg::sync_fn(&lua, "test.ext", |_, ()| -> mlua::Result<()> {
+        Err(mlua::Error::external(CustomExt("custom-ext-code")))
+    })
+    .unwrap();
+    let cb_fn = super::reg::sync_fn(&lua, "test.cb", |_, f: mlua::Function| f.call::<()>(())).unwrap();
+    let rt_fn = super::reg::sync_fn(&lua, "test.rt", |_, _s: String| -> mlua::Result<()> {
+        Err(mlua::Error::runtime("bad-rt-input"))
+    })
+    .unwrap();
+    lua.globals().set("EXT_FN", ext_fn).unwrap();
+    lua.globals().set("CB_FN", cb_fn).unwrap();
+    lua.globals().set("RT_FN", rt_fn).unwrap();
+
+    // 1. External errors remain intact as Error::ExternalError down the chain.
+    let ext_err = lua.load("EXT_FN()").exec().unwrap_err();
+    assert!(
+        ext_err.chain().any(|c| c.downcast_ref::<CustomExt>().is_some_and(|e| e.0 == "custom-ext-code")),
+        "external error was flattened: {ext_err}"
+    );
+
+    // 2. Callback errors retain Lua file:line and stack traceback.
+    let cb_err = lua.load("CB_FN(function() error('inner-lua-boom') end)").set_name("@probe.lua").exec().unwrap_err();
+    let cb_str = cb_err.to_string();
+    assert!(cb_str.contains("probe.lua:") && cb_str.contains("stack traceback:"), "callback traceback lost: {cb_str}");
+
+    // 3. Bad-arg and direct RuntimeError messages remain clean via pcall.
+    let (arg_err, rt_err): (String, String) = lua
+        .load(
+            "local _, a = pcall(RT_FN, true)\n\
+             local _, r = pcall(RT_FN, 'ok')\n\
+             return tostring(a), tostring(r)",
+        )
+        .eval()
+        .unwrap();
+    assert_eq!(arg_err, "test.rt: bad argument (expected string, got boolean)");
+    assert_eq!(rt_err, "bad-rt-input");
+}

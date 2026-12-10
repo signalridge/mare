@@ -47,6 +47,21 @@ impl Host {
         out
     }
 
+    /// Non-config plugin failures that fail `--strict-config` startup (both blocking plugin
+    /// failures and non-blocking `apply()`/definition/start failures).
+    pub fn plugin_startup_errors(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(reason) = self.blocked_reason() {
+            out.push(reason);
+        }
+        for w in self.plugin_warnings() {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
+        out
+    }
+
     /// Why requests are refused because something failed, if they are.
     pub(crate) fn blocked_reason(&self) -> Option<String> {
         plugin_failures::blocked_reason(&self.startup_blocked.borrow(), &self.failures(), self.reloaded.get())

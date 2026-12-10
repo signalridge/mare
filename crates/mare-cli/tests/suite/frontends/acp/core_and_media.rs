@@ -1022,3 +1022,44 @@ return {{
 
     rpc.kill_and_wait();
 }
+
+#[test]
+fn acp_strict_config_rejects_trusted_project_warning_without_killing_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let bad_ws = dir.path().join("bad-ws");
+    let good_ws = dir.path().join("good-ws");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::create_dir_all(bad_ws.join(".mare")).unwrap();
+    std::fs::create_dir_all(&good_ws).unwrap();
+    std::fs::write(home.join("config/init.lua"), "mare.setup { model = \"faux/echo\", trust_default = \"trust\" }\n")
+        .unwrap();
+    std::fs::write(bad_ws.join(".mare/init.lua"), "mare.o.scrol_lines = 5\n").unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args(["--strict-config", "--no-session", "acp"])
+        .env("MARE_HOME", &home)
+        .current_dir(&good_ws)
+        .stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
+
+    let bad_res =
+        rpc.call_raw("session/new", json!({ "cwd": dunce::canonicalize(&bad_ws).unwrap(), "mcpServers": [] }), |_| {
+            json!(null)
+        });
+    assert_eq!(bad_res["error"]["code"], json!(-32602), "bad project config must return InvalidParams: {bad_res}");
+    let err_data = bad_res["error"]["data"].as_str().unwrap_or("");
+    assert!(err_data.contains("--strict-config") && err_data.contains("scrol_lines"), "{bad_res}");
+
+    // The ACP process remains alive and subsequent clean workspaces still open sessions cleanly.
+    let good_res =
+        rpc.call_raw("session/new", json!({ "cwd": dunce::canonicalize(&good_ws).unwrap(), "mcpServers": [] }), |_| {
+            json!(null)
+        });
+    assert!(good_res["result"]["sessionId"].as_str().is_some(), "healthy workspace must still open: {good_res}");
+
+    rpc.kill_and_wait();
+}

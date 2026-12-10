@@ -116,14 +116,11 @@ pub(in crate::app) async fn boot_host(
         }
     }
 
-    if strict_config {
-        let strict_err = crate::report_config_warnings(&host, true).await.err().or_else(|| host.config_error());
-        if let Some(message) = strict_err {
-            if let Some(input) = boot_input.as_mut() {
-                input.renderer.erase();
-            }
-            return Ok(BootOutcome::StrictConfigError { host, message });
+    if strict_config && let Some(message) = crate::strict_startup_error(&host).await {
+        if let Some(input) = boot_input.as_mut() {
+            input.renderer.erase();
         }
+        return Ok(BootOutcome::StrictConfigError { host, message });
     }
 
     // a config file failed: its dialog comes before the main UI

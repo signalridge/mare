@@ -94,7 +94,12 @@ return function(mare, deps)
 		end
 		if o.invocation_only and value ~= nil and not validation_layer then
 			local note = o.invocation_note and (" (" .. o.invocation_note .. ")") or ""
-			notice(name .. " only takes effect via --set or MARE_" .. name:upper() .. note)
+			local msg = name .. " only takes effect via --set or MARE_" .. name:upper() .. note
+			if collecting then
+				collecting[#collecting + 1] = msg
+				return false
+			end
+			notice(msg)
 		end
 		return true
 	end

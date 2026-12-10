@@ -202,7 +202,25 @@ mare.options = mare.options
 			},
 			desc = "root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation",
 		},
-		effort = { invocation_only = true, type = "string", desc = "invocation-only model effort override" },
+		effort = {
+			invocation_only = true,
+			type = "enum",
+			choices = {
+				"off",
+				"minimal",
+				"low",
+				"medium",
+				"high",
+				"xhigh",
+				"max",
+				"none",
+				"light",
+				"extra_high",
+				"ultra",
+			},
+			luals_type = "string",
+			desc = "invocation-only model effort override",
+		},
 		theme = {
 			type = "table",
 			luals_type = "table<mare.StyleName, string|mare.Style>",
@@ -217,7 +235,8 @@ mare.options = mare.options
 			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, max_request_body_bytes, wire, wire_api, login_hint, proxy, hosted_tools, cache_retention } plus wire-declared provider_fields",
 		},
 		cache_retention = {
-			type = "string",
+			type = "enum",
+			choices = { "none", "short", "long" },
 			luals_type = '"none"|"short"|"long"',
 			default = "short",
 			desc = "prompt cache retention tier: none|short|long (default short)",
@@ -265,11 +284,18 @@ mare.options = mare.options
 			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, tls_cert?, tls_key?, plain_http?, accept_partial }",
 		},
 		border = {
-			type = "string",
+			type = "enum",
+			choices = { "rounded", "single", "plain", "double", "thick", "hidden", "none" },
+			luals_type = '"rounded"|"single"|"plain"|"double"|"thick"|"hidden"|"none"',
 			default = "rounded",
-			desc = "panel/popup borders: rounded|single|double|thick|hidden",
+			desc = "panel/popup borders: rounded|single|plain|double|thick|hidden|none",
 		},
-		icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
+		icons = {
+			type = "enum",
+			choices = { "nerd", "unicode", "ascii" },
+			luals_type = '"nerd"|"unicode"|"ascii"',
+			desc = "icon set: nerd|unicode|ascii (default: auto-detect)",
+		},
 		spinner = {
 			type = "table",
 			desc = 'spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille',
@@ -279,8 +305,10 @@ mare.options = mare.options
 			desc = 'Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false }',
 		},
 		images_protocol = {
-			type = "string",
-			desc = "terminal image protocol: kitty|iterm2|sixel|none (default: detected)",
+			type = "enum",
+			choices = { "kitty", "iterm2", "sixel", "none", "off", "false" },
+			luals_type = '"kitty"|"iterm2"|"sixel"|"none"|"off"|"false"',
+			desc = "terminal image protocol: kitty|iterm2|sixel|none|off|false (default: detected)",
 		},
 		copy = {
 			type = "table",
@@ -302,7 +330,12 @@ mare.options = mare.options
 			desc = "flavor selected by auto on a light terminal background",
 		},
 		logo = {
-			type = { "boolean", "string" },
+			type = "union",
+			variants = {
+				{ type = "boolean" },
+				{ type = "enum", choices = { "compact" } },
+			},
+			luals_type = 'boolean|"compact"',
 			desc = 'startup logo on a new session: true (pixel logo) | false | "compact" (one line)',
 		},
 		terminal_caps = {
@@ -390,7 +423,7 @@ mare.options = mare.options
 					desc = 'clipboard backend preference: "auto" (SSH -> terminal, local -> native/WSL then terminal) | "terminal" (always copy via tmux / OSC 52, skipping native clipboard tools)',
 				},
 				color = {
-					type = "string",
+					type = "enum",
 					choices = { "auto", "truecolor", "256", "16", "none" },
 					default = "auto",
 					desc = 'terminal color depth: "auto" | "truecolor" | "256" | "16" | "none"',
@@ -595,7 +628,9 @@ mare.options = mare.options
 			desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models",
 		},
 		trust_default = {
-			type = "string",
+			type = "enum",
+			choices = { "ask", "trust", "distrust" },
+			luals_type = '"ask"|"trust"|"distrust"',
 			default = "ask",
 			desc = "project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask|trust|distrust",
 		},

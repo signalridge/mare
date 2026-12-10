@@ -278,19 +278,34 @@ fn open_read(path: &Path) -> mlua::Result<fs::File> {
     }
     Ok(file)
 }
+fn unknown_spill_err<E: std::fmt::Display>(err: E) -> (&'static str, String) {
+    let raw = err.to_string();
+    let trimmed = raw.strip_prefix("runtime error: ").unwrap_or(&raw);
+    let clean = match trimmed.rfind(" (os error ") {
+        Some(idx) if trimmed.ends_with(')') => &trimmed[..idx],
+        _ => trimmed,
+    };
+    let msg = if clean.contains("No such file") || clean.contains("not found") || clean.contains("cannot find") {
+        "spill object not found".to_string()
+    } else {
+        clean.to_string()
+    };
+    ("spill.unknown_spill", msg)
+}
+
 fn page(path: &Path, offset: usize, limit: usize, cursor: u64) -> Result<(String, bool, u64), (&'static str, String)> {
     if offset == 0 || limit == 0 || limit > 2000 {
         return Err(("invalid_arguments", "spill read requires offset >= 1 and limit 1..2000".into()));
     }
-    let file = open_read(path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+    let file = open_read(path).map_err(unknown_spill_err)?;
     let mut reader = BufReader::new(file);
-    reader.seek(SeekFrom::Start(cursor)).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+    reader.seek(SeekFrom::Start(cursor)).map_err(unknown_spill_err)?;
     let mut position = cursor;
     let mut out = Vec::new();
     let mut line = 1;
     // Scan with bounded buffers even when the file contains a single very long line.
     loop {
-        let chunk = reader.fill_buf().map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+        let chunk = reader.fill_buf().map_err(unknown_spill_err)?;
         if chunk.is_empty() {
             let text = String::from_utf8(out).map_err(|e| ("invalid_arguments", e.to_string()))?;
             return Ok((text, false, position));
@@ -553,7 +568,7 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                 return coded_result(&lua, "denied", &e.to_string());
             }
             let paged = tokio::task::spawn_blocking(move || {
-                validate(&base, &path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+                validate(&base, &path).map_err(unknown_spill_err)?;
                 page(&path, offset, limit, cursor)
             })
             .await
@@ -605,8 +620,8 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                     return coded_result(&lua, "denied", &e.to_string());
                 }
                 let removed = tokio::task::spawn_blocking(move || {
-                    validate(&base, &path).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
-                    fs::remove_file(path).map_err(|e| ("spill.unknown_spill", e.to_string()))
+                    validate(&base, &path).map_err(unknown_spill_err)?;
+                    fs::remove_file(path).map_err(unknown_spill_err)
                 })
                 .await
                 .map_err(rt_err)?;

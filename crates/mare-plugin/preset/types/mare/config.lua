@@ -8,7 +8,7 @@
 -- BEGIN GENERATED SetupOpts (scripts/gen_options.py)
 ---@class (exact) mare.SetupOpts
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
----@field border? string panel/popup borders: rounded|single|double|thick|hidden
+---@field border? "rounded"|"single"|"plain"|"double"|"thick"|"hidden"|"none" panel/popup borders: rounded|single|plain|double|thick|hidden|none
 ---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
 ---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }
 ---@field copy? table /copy: { always_full = true } skips the code-block picker and copies the whole response
@@ -19,11 +19,11 @@
 ---@field flavor? string theme flavor: auto (OSC 11 background query)|dark|light|installed name
 ---@field flavor_dark? string flavor selected by auto on a dark or unknown terminal background
 ---@field flavor_light? string flavor selected by auto on a light terminal background
----@field icons? string icon set: nerd|unicode|ascii (default: auto-detect)
----@field images_protocol? string terminal image protocol: kitty|iterm2|sixel|none (default: detected)
+---@field icons? "nerd"|"unicode"|"ascii" icon set: nerd|unicode|ascii (default: auto-detect)
+---@field images_protocol? "kitty"|"iterm2"|"sixel"|"none"|"off"|"false" terminal image protocol: kitty|iterm2|sixel|none|off|false (default: detected)
 ---@field key_conflicts? table extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"|"any", by = "…", fix = "…" }, … } (appended to the built-in table)
 ---@field keys? table<string, string|false> key -> action shorthand
----@field logo? boolean|string startup logo on a new session: true (pixel logo) | false | "compact" (one line)
+---@field logo? boolean|"compact" startup logo on a new session: true (pixel logo) | false | "compact" (one line)
 ---@field lua_memory_mb? integer Lua VM memory limit in MiB (0 disables the limit). CLI/env only: --set lua_memory_mb=… or MARE_LUA_MEMORY_MB (the VM memory limit is applied before init.lua, so a value written in init.lua has no effect)
 ---@field markdown? table Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false }
 ---@field model? string model as provider/id
@@ -46,7 +46,7 @@
 ---@field terminal? mare.TerminalOpts terminal capability, probing, reflow, clipboard, and ambiwidth configuration (`terminal.{ambiwidth,clipboard,color,probe.{enabled,background},reflow.{mode,max_rows}}`)
 ---@field terminal_caps? table terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them
 ---@field theme? table<mare.StyleName, string|mare.Style> named style overrides { MareX = spec }
----@field trust_default? string project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask|trust|distrust
+---@field trust_default? "ask"|"trust"|"distrust" project trust for a folder with no saved decision (after --trust/--no-trust and trust/resolve plugins): ask|trust|distrust
 ---@field ui? mare.UiOpts UI configuration: { layout = { ... }, working = ..., tool_call = { ... }, stopping = { ... } }
 ---@field update_check? false|"notify"|"auto" check GitHub releases for a newer mare: "notify" | "auto" (stage standalone updates) | false (at most daily, interactive sessions; nothing else is sent)
 ---@field watchdog_ms? integer per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)
@@ -116,6 +116,7 @@ function mare.config_redact(path, value) end
 
 ---@class (exact) mare.OptionInfo
 ---@field type string|string[]
+---@field choices? any[]
 ---@field luals_type? string
 ---@field default any
 ---@field desc string
@@ -351,6 +352,7 @@ function mare.config_origin() end
 ---@field source? mare.OptionSource
 ---@field description? string
 ---@field type? string
+---@field choices? any[] allowed enum values, when the option declares a fixed set of choices
 ---@field sensitive boolean
 ---@field redacted boolean
 

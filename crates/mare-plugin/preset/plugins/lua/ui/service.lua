@@ -136,7 +136,7 @@ return function(D)
 		end
 		local ok, snap = pcall(mare.keymap.list, { snapshot = true, context = filter_context })
 		if not ok then
-			lib.fail("invalid_arguments", tostring(snap))
+			lib.fail("invalid_arguments", lib.clean_error(snap))
 		end
 		return snap
 	end

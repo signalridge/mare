@@ -1,12 +1,15 @@
 -- /reload: implementation of the command registered by plugins/commands.lua (the entry
 -- layer); loaded on the first /reload. Runs in the commands plugin's env.
 local function clean_error(err)
-	local msg = require("mare_lib").error_message(err) or "unknown error"
+	local lib = require("mare_lib")
+	local msg = lib.error_message(err) or "unknown error"
 	msg = msg:match("^(.-)%s*stack traceback:") or msg
 	while msg:find("^runtime error: ") do
 		msg = msg:sub(16)
 	end
-	return (msg:gsub("%s+$", ""))
+	msg = msg:gsub("^kernel%.[%w_]+ failed:%s*", "")
+	local cleaned = lib.clean_error(msg)
+	return cleaned ~= "" and cleaned or (msg:gsub("%s+$", ""))
 end
 
 local function busy_notice(ctx, cmd_label, err)

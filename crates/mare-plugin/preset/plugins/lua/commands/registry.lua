@@ -344,7 +344,11 @@ function M.create(ctx)
 				ui.notify(msg, "error")
 				return true, { ok = false, message = msg }
 			end
-			return true, avail.normalize_result(res, extra)
+			local norm = avail.normalize_result(res, extra)
+			if type(res) == "table" and norm.ok == false and type(norm.message) == "string" and norm.message ~= "" then
+				ui.notify(avail.format_error(norm.message), "warning")
+			end
+			return true, norm
 		end
 		return avail.settle_contract(name, ok, res, extra, notify)
 	end

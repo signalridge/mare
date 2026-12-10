@@ -139,14 +139,14 @@ async fn config_callbacks_follow_committed_config_across_later_reloads() {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         let init = env.config_dir().join("init.lua");
-        let callback = USER_INIT.replace("return 42", "return rawget(mare, 'config').logo");
-        std::fs::write(&init, format!("{callback}\nmare.setup {{logo='compact'}}")).unwrap();
+        let callback = USER_INIT.replace("return 42", "return rawget(mare, 'config').border");
+        std::fs::write(&init, format!("{callback}\nmare.setup {{border='single'}}")).unwrap();
         h.reload_config().await.unwrap();
-        assert_eq!(eval::<String>(&h, "return mare._cfg_probe2.cb()").await, "compact");
-        std::fs::write(&init, format!("{callback}\nmare.setup {{logo='other'}}")).unwrap();
+        assert_eq!(eval::<String>(&h, "return mare._cfg_probe2.cb()").await, "single");
+        std::fs::write(&init, format!("{callback}\nmare.setup {{border='double'}}")).unwrap();
         let result = h.reload_config().await.unwrap();
         assert_eq!(result["reloaded"], json!([]), "unchanged callback: {result}");
-        assert_eq!(eval::<String>(&h, "return mare._cfg_probe2.cb()").await, "other");
+        assert_eq!(eval::<String>(&h, "return mare._cfg_probe2.cb()").await, "double");
         h.shutdown().await;
     })
     .await

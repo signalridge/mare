@@ -542,7 +542,7 @@ fn invocation_set_unknown_and_scalar_overrides_warn_and_strict_refuses() {
 fn invocation_set_union_and_unknown_overrides_warn_and_strict_refuses() {
     let home = setup_invocation_override_home();
     for (key, value, warning, non_strict_code) in [
-        ("logo", "42", "option `logo` expects a boolean or string, got number", 0),
+        ("logo", "42", "option `logo` matches none of its forms", 0),
         ("peer", "42", "option `peer` expects a boolean or table, got number", 0),
         ("permission", "auto", "unknown option `permission`", 0),
         ("working_indicator", "42", "unknown option `working_indicator`", 0),
@@ -583,9 +583,79 @@ fn invocation_set_invalid_approval_policy_refuses_startup_and_strict() {
             args.insert(0, "--strict-config");
         }
         let (code, out, err) = headless(home.path(), &args, None);
-        assert_eq!(code, Some(1), "strict={strict}: {err}");
-        assert!(!out.contains("echo: hi") && err.contains("approval policy must be"), "strict={strict}: {err}");
+        assert_eq!(code, Some(if strict { 2 } else { 1 }), "strict={strict}: {err}");
+        let expected_err = if strict { "--strict-config" } else { "approval policy must be" };
+        assert!(!out.contains("echo: hi") && err.contains(expected_err), "strict={strict}: {err}");
     }
+}
+
+/// `#824`: `--strict-config` must exit 2 when plugin `apply()` fails setup (headless + RPC).
+#[test]
+fn strict_config_refuses_plugin_apply_setup_failures() {
+    for (plugin, snippet, expected_msg) in [
+        ("compact", "mare.plugin(\"compact\", { threshold_tokens = 0.25 })", "compact"),
+        ("cells", "mare.plugin(\"cells\", { script_persistence = true })", "script_persistence"),
+        ("web-fetch-http", "mare.plugin(\"web-fetch-http\", { redirect = \"zz\" })", "redirect"),
+    ] {
+        let home = setup_invocation_override_home();
+        std::fs::write(
+            home.path().join("config/init.lua"),
+            format!("mare.setup {{ model = \"faux/echo\" }}\n{snippet}\n"),
+        )
+        .unwrap();
+
+        let (code, out, err) = headless(home.path(), &["--strict-config", "hi"], None);
+        assert_eq!(code, Some(2), "{plugin} headless strict-config must exit 2: out={out} err={err}");
+        assert!(!out.contains("echo: hi"), "{plugin}: {out}");
+        assert!(err.contains("--strict-config") && err.contains(expected_msg), "{plugin}: {err}");
+
+        let mut rpc_cmd = mare_cmd();
+        rpc_cmd.env("MARE_HOME", home.path()).current_dir(home.path()).stdin(Stdio::null()).args([
+            "--rpc",
+            "--strict-config",
+            "--no-session",
+        ]);
+        let rpc = rpc_cmd.run_output();
+        let rpc_err = String::from_utf8_lossy(&rpc.stderr);
+        assert_eq!(rpc.status.code(), Some(2), "{plugin} rpc strict-config must exit 2: {rpc_err}");
+        assert!(rpc_err.contains("--strict-config") && rpc_err.contains(expected_msg), "{plugin}: {rpc_err}");
+    }
+
+    // Trusted project warnings settled via `trust_default = "trust"` must also fail `--strict-config`.
+    let home = setup_invocation_override_home();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        "mare.setup { model = \"faux/echo\", trust_default = \"trust\" }\n",
+    )
+    .unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join(".mare/plugins")).unwrap();
+    std::fs::write(ws.path().join(".mare/init.lua"), "mare.o.scrol_lines = 5\n").unwrap();
+    let mut cmd = mare_cmd();
+    cmd.args(["-p", "--strict-config", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(ws.path())
+        .stdin(Stdio::null());
+    let out = cmd.run_output();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "trusted project warning must fail --strict-config: {err}");
+    assert!(err.contains("--strict-config") && err.contains("scrol_lines"), "{err}");
+
+    std::fs::write(ws.path().join(".mare/init.lua"), "mare.plugin(\"proj-fail\", {})\n").unwrap();
+    std::fs::write(
+        ws.path().join(".mare/plugins/proj-fail.lua"),
+        "return { name = \"proj-fail\", apply = function() error(\"project plugin boom\", 0) end }\n",
+    )
+    .unwrap();
+    let mut cmd2 = mare_cmd();
+    cmd2.args(["-p", "--strict-config", "--no-session", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(ws.path())
+        .stdin(Stdio::null());
+    let out2 = cmd2.run_output();
+    let err2 = String::from_utf8_lossy(&out2.stderr);
+    assert_eq!(out2.status.code(), Some(2), "trusted project plugin failure must fail --strict-config: {err2}");
+    assert!(err2.contains("--strict-config") && err2.contains("project plugin boom"), "{err2}");
 }
 
 /// Valid `--set` overrides pass cleanly under `--strict-config`, and invalid env overrides warn or exit 2.

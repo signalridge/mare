@@ -105,9 +105,25 @@ return {
 		end
 		ctx:on("kernel/doctor", function(checks)
 			for _, kind in ipairs({ "search", "fetch" }) do
-				local rows = web:list_providers(kind).data
-				checks[#checks + 1] =
-					{ name = "web " .. kind .. " backends", ok = true, detail = mare.json.encode(rows) }
+				local rows = web:list_providers(kind).data or {}
+				local detail
+				if #rows == 0 then
+					detail = "none"
+				else
+					local parts = {}
+					for _, p in ipairs(rows) do
+						local flags = { p.available and "available" or "unavailable" }
+						if p.selected then
+							flags[#flags + 1] = "selected"
+						end
+						if p.unconfined then
+							flags[#flags + 1] = "unconfined"
+						end
+						parts[#parts + 1] = ("%s (%s)"):format(tostring(p.provider_id), table.concat(flags, ", "))
+					end
+					detail = table.concat(parts, ", ")
+				end
+				checks[#checks + 1] = { name = "web " .. kind .. " backends", ok = true, detail = detail }
 			end
 		end)
 		ctx:on("option/changed", function(ev)
@@ -143,19 +159,41 @@ return {
 				run = function(args)
 					local sub, val = (args or ""):match("^%s*(%S+)%s*(.-)%s*$")
 					if sub == "mode" then
-						assert(valid_mode(val), "usage: /web mode disabled|cached|indexed|live")
+						if not valid_mode(val) then
+							error("usage: /web mode disabled|cached|indexed|live", 0)
+						end
 						cfg.web_search = val
 						invalidate_web()
 						return "web_search mode: " .. val
 					elseif sub == "search" or sub == "fetch" then
-						assert(val ~= "", "usage: /web " .. sub .. " <id|auto>")
+						if val == "" then
+							error("usage: /web " .. sub .. " <id|auto>", 0)
+						end
+						if val ~= "auto" then
+							local known = {}
+							for _, p in ipairs(web:list_providers(sub).data or {}) do
+								if p.provider_id == val then
+									known = nil
+									break
+								end
+								known[#known + 1] = p.provider_id
+							end
+							if known ~= nil then
+								local suffix = #known > 0 and (" (available: " .. table.concat(known, ", ") .. ")")
+									or " (none registered)"
+								error("unknown " .. sub .. " backend: " .. val .. suffix, 0)
+							end
+						end
 						cfg[sub .. "_provider"] = val ~= "auto" and val or nil
 						invalidate_web()
 						local res = web:list_providers(sub)
 						local id = selected_id(res)
 						return sub .. " selection: " .. (id or ("unavailable (" .. tostring(res.reason) .. ")"))
 					elseif sub and sub ~= "" then
-						error("usage: /web [mode <disabled|cached|indexed|live> | search <id|auto> | fetch <id|auto>]")
+						error(
+							"usage: /web [mode <disabled|cached|indexed|live> | search <id|auto> | fetch <id|auto>]",
+							0
+						)
 					end
 					local lines = { "mode: " .. cfg.web_search }
 					for _, kind in ipairs({ "search", "fetch" }) do

@@ -83,7 +83,9 @@ return function(D)
 				res.is_error
 				and not (display_call.name == "bash" and type(res.details) == "table" and res.details.code ~= nil)
 			then
-				info.text = clean_error(info.text)
+				local text = clean_error(info.text)
+				text = text:gsub("^denied:%s*", ""):gsub("^WEB_[%u_]+:%s*", ""):gsub("%s*%(os error %d+%)", "")
+				info.text = text
 			end
 		end
 		local ok, node = pcall(U.ToolCall.render, U.ToolCall, display_call, res, expanded, info)

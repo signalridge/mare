@@ -30,6 +30,21 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     Ok(())
 }
 
+/// Strictly require a Lua string for filesystem path arguments (rejects numbers/booleans
+/// instead of silently coercing integers such as `123` to `"123"`).
+struct StrictPath(String);
+
+impl mlua::FromLua for StrictPath {
+    fn from_lua(value: Value, _lua: &Lua) -> mlua::Result<Self> {
+        match value {
+            Value::String(s) => Ok(Self(s.to_str()?.to_owned())),
+            other => {
+                Err(mlua::Error::FromLuaConversionError { from: other.type_name(), to: "string".into(), message: None })
+            }
+        }
+    }
+}
+
 fn opt<T: mlua::FromLua>(opts: Option<&Table>, key: &str) -> mlua::Result<Option<T>> {
     Ok(opts.map(|o| o.get::<Option<T>>(key)).transpose()?.flatten())
 }
@@ -217,7 +232,9 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "resolve",
-        reg::sync_fn(lua, "mare.fs.resolve", move |_, p: String| Ok(resolve(&c, &p).to_string_lossy().into_owned()))?,
+        reg::sync_fn(lua, "mare.fs.resolve", move |_, StrictPath(p): StrictPath| {
+            Ok(resolve(&c, &p).to_string_lossy().into_owned())
+        })?,
     )?;
     let c = cwd.to_path_buf();
     t.set(
@@ -233,7 +250,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let base = cwd.to_string_lossy().into_owned();
     t.set(
         "relative",
-        reg::sync_fn(lua, "mare.fs.relative", move |_, p: String| {
+        reg::sync_fn(lua, "mare.fs.relative", move |_, StrictPath(p): StrictPath| {
             Ok(crate::relpath::relative_to(&p, &base).unwrap_or(p))
         })?,
     )?;
@@ -242,41 +259,45 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "realpath",
-        reg::sync_fn(lua, "mare.fs.realpath", move |lua, p: String| {
-            let p = resolve(&c, &p);
-            let resolved = resolve_policy_path(lua, &p)?;
+        reg::sync_fn(lua, "mare.fs.realpath", move |lua, StrictPath(p): StrictPath| {
+            let path = resolve(&c, &p);
+            let resolved = resolve_policy_path(lua, &path)?;
             Ok(resolved.physical.to_string_lossy().into_owned())
         })?,
     )?;
     let c = cwd.to_path_buf();
     t.set(
         "resolve_path",
-        reg::sync_fn(lua, "mare.fs.resolve_path", move |lua, (p, base): (String, Option<String>)| {
-            if p.is_empty() || p.contains('\0') {
-                return Err(rt_err("invalid path"));
-            }
-            let base = base.map(PathBuf::from).unwrap_or_else(|| c.clone());
-            if !base.is_absolute() {
-                return Err(rt_err("path base must be absolute"));
-            }
-            let p = resolve(&base, &p);
-            let path = resolve_policy_path(lua, &p)?;
-            let logical = path.logical.to_str().ok_or_else(|| rt_err("path is not valid UTF-8"))?;
-            let physical = path.physical.to_str().ok_or_else(|| rt_err("path is not valid UTF-8"))?;
-            let out = lua.create_table()?;
-            out.set("logical", logical)?;
-            out.set("physical", physical)?;
-            let identity = mare_store::file_identity(&path.existing_ancestor)
-                .ok_or_else(|| rt_err("cannot determine path identity"))?;
-            out.set("identity", identity)?;
-            out.set("case_insensitive", path_is_case_insensitive(&path.existing_ancestor, &path.physical))?;
-            Ok(out)
-        })?,
+        reg::sync_fn(
+            lua,
+            "mare.fs.resolve_path",
+            move |lua, (StrictPath(p), base): (StrictPath, Option<StrictPath>)| {
+                if p.is_empty() || p.contains('\0') {
+                    return Err(rt_err("invalid path"));
+                }
+                let base = base.map(|b| PathBuf::from(b.0)).unwrap_or_else(|| c.clone());
+                if !base.is_absolute() {
+                    return Err(rt_err("path base must be absolute"));
+                }
+                let p = resolve(&base, &p);
+                let path = resolve_policy_path(lua, &p)?;
+                let logical = path.logical.to_str().ok_or_else(|| rt_err("path is not valid UTF-8"))?;
+                let physical = path.physical.to_str().ok_or_else(|| rt_err("path is not valid UTF-8"))?;
+                let out = lua.create_table()?;
+                out.set("logical", logical)?;
+                out.set("physical", physical)?;
+                let identity = mare_store::file_identity(&path.existing_ancestor)
+                    .ok_or_else(|| rt_err("cannot determine path identity"))?;
+                out.set("identity", identity)?;
+                out.set("case_insensitive", path_is_case_insensitive(&path.existing_ancestor, &path.physical))?;
+                Ok(out)
+            },
+        )?,
     )?;
     let c = cwd.to_path_buf();
     t.set(
         "exists",
-        reg::sync_fn(lua, "mare.fs.exists", move |lua, p: String| {
+        reg::sync_fn(lua, "mare.fs.exists", move |lua, StrictPath(p): StrictPath| {
             let path = resolve(&c, &p);
             crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
             Ok(path.exists())
@@ -285,7 +306,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "git_dir",
-        reg::sync_fn(lua, "mare.fs.git_dir", move |lua, p: String| {
+        reg::sync_fn(lua, "mare.fs.git_dir", move |lua, StrictPath(p): StrictPath| {
             let path = resolve(&c, &p);
             let mut denied = None;
             let found = mare_shared::git::marker_checked(&path, |p| {
@@ -315,9 +336,9 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "git_branch",
-        reg::sync_fn(lua, "mare.fs.git_branch", move |lua, p: Option<String>| {
+        reg::sync_fn(lua, "mare.fs.git_branch", move |lua, p: Option<StrictPath>| {
             let path = match p {
-                Some(p) => resolve(&c, &p),
+                Some(StrictPath(p)) => resolve(&c, &p),
                 None => c.clone(),
             };
             let active = crate::exec_ctx::active(lua)?;
@@ -415,7 +436,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "stat",
-        reg::sync_fn(lua, "mare.fs.stat", move |lua, (p, opts): (String, Option<Table>)| {
+        reg::sync_fn(lua, "mare.fs.stat", move |lua, (StrictPath(p), opts): (StrictPath, Option<Table>)| {
             let path = resolve(&c, &p);
             let strict = bool_opt(opts.as_ref(), "strict")?;
             let policy_cwd = policy_cwd_opt(opts.as_ref(), &c)?;
@@ -423,7 +444,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let active = crate::exec_ctx::active(lua)?;
             let physical = match resolve_and_check_read_effective(lua, active.as_ref(), &policies, &path, &policy_cwd) {
                 Ok(Ok(p)) => p,
-                Ok(Err(failure)) if strict => return fs_failure_tuple(lua, &failure),
+                Ok(Err(failure)) if strict => return fs_failure_tuple(lua, &failure.with_context("stat", &p)),
                 Ok(Err(_)) => return Ok(MultiValue::from_vec(vec![Value::Nil])),
                 Err(e) if strict => {
                     if let Some(msg) = exec_denied_message(&e) {
@@ -436,7 +457,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let target = physical;
             let m = match std::fs::metadata(&target) {
                 Ok(m) => m,
-                Err(e) if strict => return fs_failure_tuple(lua, &FsFailure::from(e)),
+                Err(e) if strict => return fs_failure_tuple(lua, &FsFailure::from(e).with_context("stat", &p)),
                 Err(_) => return Ok(MultiValue::from_vec(vec![Value::Nil])),
             };
             let t = lua.create_table()?;
@@ -469,7 +490,7 @@ fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "identity",
-        reg::sync_fn(lua, "mare.fs.identity", move |lua, p: String| {
+        reg::sync_fn(lua, "mare.fs.identity", move |lua, StrictPath(p): StrictPath| {
             let path = resolve(&c, &p);
             crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
             Ok(mare_store::file_identity(&path))
@@ -487,7 +508,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "read",
-        reg::async_fn(lua, "mare.fs.read", move |lua, (p, opts): (String, Option<Table>)| {
+        reg::async_fn(lua, "mare.fs.read", move |lua, (StrictPath(p), opts): (StrictPath, Option<Table>)| {
             let sync_capture = crate::activity::in_sync_capture();
             let path = resolve(&c, &p);
             let active = crate::exec_ctx::active(&lua);
@@ -514,7 +535,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 let policies = policies.expect("policy_cwd succeeded")?;
                 let physical = match physical.expect("policy inputs succeeded")? {
                     Ok(p) => p,
-                    Err(failure) => return fs_failure_tuple(&lua, &failure),
+                    Err(failure) => return fs_failure_tuple(&lua, &failure.with_context("read", &p)),
                 };
                 let shown = p.clone();
                 #[cfg(any(test, debug_assertions))]
@@ -553,7 +574,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         let a = active.as_ref().expect("active policy present when ActiveDenied");
                         Err(crate::exec_ctx::deny_observed(&lua, a, &denial, "read"))
                     }
-                    Err(ReadOpenError::Failure(failure)) => fs_failure_tuple(&lua, &failure),
+                    Err(ReadOpenError::Failure(failure)) => fs_failure_tuple(&lua, &failure.with_context("read", &p)),
                 }
             }
         })?,
@@ -566,7 +587,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "read_window",
-        reg::async_fn(lua, "mare.fs.read_window", move |lua, (p, opts): (String, Option<Table>)| {
+        reg::async_fn(lua, "mare.fs.read_window", move |lua, (StrictPath(p), opts): (StrictPath, Option<Table>)| {
             let path = resolve(&c, &p);
             let active = crate::exec_ctx::active(&lua);
             let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten());
@@ -593,7 +614,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 let policies = policies.expect("policy_cwd succeeded")?;
                 let physical = match physical.expect("policy inputs succeeded")? {
                     Ok(p) => p,
-                    Err(failure) => return fs_failure_tuple(&lua, &failure),
+                    Err(failure) => return fs_failure_tuple(&lua, &failure.with_context("read", &p)),
                 };
                 let shown = p.clone();
                 #[cfg(any(test, debug_assertions))]
@@ -634,7 +655,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         let a = active.as_ref().expect("active policy present when ActiveDenied");
                         Err(crate::exec_ctx::deny_observed(&lua, a, &denial, "read"))
                     }
-                    Err(ReadOpenError::Failure(failure)) => fs_failure_tuple(&lua, &failure),
+                    Err(ReadOpenError::Failure(failure)) => fs_failure_tuple(&lua, &failure.with_context("read", &p)),
                 }
             }
         })?,
@@ -644,7 +665,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "sniff",
-        reg::async_fn(lua, "mare.fs.sniff", move |lua, p: String| {
+        reg::async_fn(lua, "mare.fs.sniff", move |lua, StrictPath(p): StrictPath| {
             let path = resolve(&c, &p);
             let active = crate::exec_ctx::active(&lua);
             let active_pair =
@@ -654,7 +675,7 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let policy_cwd = c.clone();
             async move {
                 let active = active?;
-                let physical = physical.expect("active succeeded")?.map_err(rt_err)?;
+                let physical = physical.expect("active succeeded")?.map_err(|f| rt_err(f.with_context("read", &p)))?;
                 let shown = p.clone();
                 #[cfg(any(test, debug_assertions))]
                 let before_open_hook = super::read::testing::clone_lua_before_open_hook(&lua);
@@ -686,7 +707,9 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                             let a = active.as_ref().expect("active policy present when ActiveDenied");
                             return Err(crate::exec_ctx::deny_observed(&lua, a, &denial, "read"));
                         }
-                        Err(ReadOpenError::Failure(failure)) => return Err(rt_err(failure.into_io_error())),
+                        Err(ReadOpenError::Failure(failure)) => {
+                            return Err(rt_err(failure.with_context("read", &p)));
+                        }
                     };
                 let kind = sniff_kind(&head);
                 let binary = kind.is_some() || head.contains(&0);
@@ -719,108 +742,113 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "write",
-        reg::async_fn(lua, "mare.fs.write", move |lua, (p, data, opts): (String, mlua::LuaString, Option<Table>)| {
-            let path = resolve(&c, &p);
-            let denied = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
-            let data = data.as_bytes().to_vec();
-            let append = bool_opt(opts.as_ref(), "append");
-            let atomic = bool_opt(opts.as_ref(), "atomic");
-            let create_new = bool_opt(opts.as_ref(), "create_new");
-            let capture_snapshot = bool_opt(opts.as_ref(), "capture_snapshot");
-            let mode = opt::<u32>(opts.as_ref(), "mode");
-            let sync_boundary = opt::<String>(opts.as_ref(), "sync_boundary").map(|b| b.map(|p| resolve(&c, &p)));
-            let boundary_denied = sync_boundary
-                .as_ref()
-                .ok()
-                .and_then(|boundary| boundary.as_ref())
-                .map(|boundary| crate::exec_ctx::check(&lua, "write", &boundary.to_string_lossy()))
-                .transpose();
-            // the policy the check was made against: preserved in full into the blocking write so
-            // protected subpaths (`.git`, `.mare`, `deny_read`) are re-checked after opening the
-            // parent directory handle
-            let explicit_root = opt::<String>(opts.as_ref(), "root").map(|r| r.map(|p| resolve(&c, &p)));
-            let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
-            let extra_policies =
-                policy_cwd.as_ref().ok().map(|cwd| super::read::resolve_policies(&lua, opts.as_ref(), cwd));
-            let exec_policy = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy);
-            // Capture the original for tool calls and explicitly requested host/RPC writes.
-            // A real tool call id takes precedence over the RPC fallback.
-            let fallback = capture_snapshot.as_ref().copied().unwrap_or(false).then_some("rpc.fs.write");
-            let snap = crate::snapshot::capture_context(&lua, fallback);
-            async move {
-                denied?;
-                let (append, atomic, create_new) = (append?, atomic?, create_new?);
-                capture_snapshot?;
-                let mode = mode?;
-                let sync_boundary = sync_boundary?;
-                boundary_denied?;
-                let explicit_root = explicit_root?;
-                let policy_cwd = policy_cwd?;
-                let extra_policies = extra_policies.expect("policy_cwd succeeded")?;
-                let extra_check = super::read::check_policies_op(&extra_policies, "write", &path, &policy_cwd);
-                let active_policy = match exec_policy {
-                    Some(pol) => Some(extra_policies.into_iter().fold(pol, |a, b| a.intersect(&b))),
-                    None => extra_policies.into_iter().reduce(|a, b| a.intersect(&b)),
-                };
-                #[cfg(all(test, unix))]
-                if let Some(hook) = lua.app_data_ref::<BeforeControlledWrite>() {
-                    (hook.0)(&path).map_err(rt_err)?;
-                }
-                let (beneath, anchored_root): (Beneath, Option<PathBuf>) = match (&active_policy, explicit_root) {
-                    (Some(pol), _) => (Some(pol.writable.clone()), None),
-                    (None, Some(root)) => (None, Some(root)),
-                    (None, None) => (None, None),
-                };
-                let r = tokio::task::spawn_blocking(move || {
-                    extra_check?;
-                    if let Some(s) = &snap {
-                        s.capture(&path);
+        reg::async_fn(
+            lua,
+            "mare.fs.write",
+            move |lua, (StrictPath(p), data, opts): (StrictPath, mlua::LuaString, Option<Table>)| {
+                let path = resolve(&c, &p);
+                let denied = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
+                let data = data.as_bytes().to_vec();
+                let append = bool_opt(opts.as_ref(), "append");
+                let atomic = bool_opt(opts.as_ref(), "atomic");
+                let create_new = bool_opt(opts.as_ref(), "create_new");
+                let capture_snapshot = bool_opt(opts.as_ref(), "capture_snapshot");
+                let mode = opt::<u32>(opts.as_ref(), "mode");
+                let sync_boundary = opt::<String>(opts.as_ref(), "sync_boundary").map(|b| b.map(|p| resolve(&c, &p)));
+                let boundary_denied = sync_boundary
+                    .as_ref()
+                    .ok()
+                    .and_then(|boundary| boundary.as_ref())
+                    .map(|boundary| crate::exec_ctx::check(&lua, "write", &boundary.to_string_lossy()))
+                    .transpose();
+                // the policy the check was made against: preserved in full into the blocking write so
+                // protected subpaths (`.git`, `.mare`, `deny_read`) are re-checked after opening the
+                // parent directory handle
+                let explicit_root = opt::<String>(opts.as_ref(), "root").map(|r| r.map(|p| resolve(&c, &p)));
+                let policy_cwd = policy_cwd_opt(opts.as_ref(), &c);
+                let extra_policies =
+                    policy_cwd.as_ref().ok().map(|cwd| super::read::resolve_policies(&lua, opts.as_ref(), cwd));
+                let exec_policy = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy);
+                // Capture the original for tool calls and explicitly requested host/RPC writes.
+                // A real tool call id takes precedence over the RPC fallback.
+                let fallback = capture_snapshot.as_ref().copied().unwrap_or(false).then_some("rpc.fs.write");
+                let snap = crate::snapshot::capture_context(&lua, fallback);
+                async move {
+                    denied?;
+                    let (append, atomic, create_new) = (append?, atomic?, create_new?);
+                    capture_snapshot?;
+                    let mode = mode?;
+                    let sync_boundary = sync_boundary?;
+                    boundary_denied?;
+                    let explicit_root = explicit_root?;
+                    let policy_cwd = policy_cwd?;
+                    let extra_policies = extra_policies.expect("policy_cwd succeeded")?;
+                    let extra_check = super::read::check_policies_op(&extra_policies, "write", &path, &policy_cwd);
+                    let active_policy = match exec_policy {
+                        Some(pol) => Some(extra_policies.into_iter().fold(pol, |a, b| a.intersect(&b))),
+                        None => extra_policies.into_iter().reduce(|a, b| a.intersect(&b)),
+                    };
+                    #[cfg(all(test, unix))]
+                    if let Some(hook) = lua.app_data_ref::<BeforeControlledWrite>() {
+                        (hook.0)(&path).map_err(rt_err)?;
                     }
-                    let r = write_file_typed(
-                        &path,
-                        &data,
-                        WriteOptions {
-                            append,
-                            atomic,
-                            create_new,
-                            mode,
-                            sync_boundary: sync_boundary.as_deref(),
-                            anchored_root: anchored_root.as_deref(),
-                            policy: active_policy.as_ref(),
-                        },
-                        &beneath,
-                    );
-                    if r.is_ok()
-                        && let Some(s) = &snap
-                    {
-                        s.after(&path);
+                    let (beneath, anchored_root): (Beneath, Option<PathBuf>) = match (&active_policy, explicit_root) {
+                        (Some(pol), _) => (Some(pol.writable.clone()), None),
+                        (None, Some(root)) => (None, Some(root)),
+                        (None, None) => (None, None),
+                    };
+                    let r = tokio::task::spawn_blocking(move || {
+                        extra_check?;
+                        if let Some(s) = &snap {
+                            s.capture(&path);
+                        }
+                        let r = write_file_typed(
+                            &path,
+                            &data,
+                            WriteOptions {
+                                append,
+                                atomic,
+                                create_new,
+                                mode,
+                                sync_boundary: sync_boundary.as_deref(),
+                                anchored_root: anchored_root.as_deref(),
+                                policy: active_policy.as_ref(),
+                            },
+                            &beneath,
+                        );
+                        if r.is_ok()
+                            && let Some(s) = &snap
+                        {
+                            s.after(&path);
+                        }
+                        r
+                    })
+                    .await
+                    .map_err(rt_err)?;
+                    match r {
+                        Ok(()) => Ok(MultiValue::from_vec(vec![Value::Boolean(true)])),
+                        Err(failure) => fs_failure_tuple(&lua, &failure.with_context("write", &p)),
                     }
-                    r
-                })
-                .await
-                .map_err(rt_err)?;
-                match r {
-                    Ok(()) => Ok(MultiValue::from_vec(vec![Value::Boolean(true)])),
-                    Err(failure) => fs_failure_tuple(&lua, &failure),
                 }
-            }
-        })?,
+            },
+        )?,
     )?;
     let c = cwd.to_path_buf();
     t.set(
         "mkdir",
-        reg::sync_fn(lua, "mare.fs.mkdir", move |lua, p: String| {
+        reg::sync_fn(lua, "mare.fs.mkdir", move |lua, StrictPath(p): StrictPath| {
             let path = resolve(&c, &p);
             crate::exec_ctx::check(lua, "write", &path.to_string_lossy())?;
             let policy = crate::exec_ctx::active(lua)?.map(|a| a.policy);
-            anchored_mkdir_all(&path, policy.as_ref()).map_err(rt_err)
+            anchored_mkdir_all(&path, policy.as_ref())
+                .map_err(|e| rt_err(FsFailure::from(e).with_context("create directory", &p)))
         })?,
     )?;
     let c = cwd.to_path_buf();
     t.set(
         "remove",
         // async: removing a large tree must not block the Lua thread
-        reg::async_fn(lua, "mare.fs.remove", move |lua, (p, recursive): (String, Option<bool>)| {
+        reg::async_fn(lua, "mare.fs.remove", move |lua, (StrictPath(p), recursive): (StrictPath, Option<bool>)| {
             let path = resolve(&c, &p);
             let checked = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
             let policy = crate::exec_ctx::active(&lua).map(|a| a.map(|x| x.policy));
@@ -848,7 +876,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 })
                 .await
                 .map_err(rt_err)?
-                .map_err(rt_err)
+                .map_err(|e| rt_err(FsFailure::from(e).with_context("remove", &p)))
             }
         })?,
     )?;
@@ -856,44 +884,52 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let is_yieldable_fn: mlua::Function = lua.globals().get::<Table>("coroutine")?.get("isyieldable")?;
     t.set(
         "rename",
-        reg::async_fn(lua, "mare.fs.rename", move |lua, (a, b): (String, String)| {
-            let (a, b) = (resolve(&c, &a), resolve(&c, &b));
-            // Moving an unreadable file to a readable location would expose its contents;
-            // snapshot capture also reads both paths before the rename.
-            let allowed = crate::exec_ctx::check_all(&lua, "read", [&*a.to_string_lossy(), &*b.to_string_lossy()])
-                .and_then(|()| {
-                    crate::exec_ctx::check_all(&lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])
-                })
-                .and_then(|()| Ok(crate::exec_ctx::active(&lua)?.map(|x| x.policy)));
-            let snap = crate::snapshot::capture_context(&lua, None);
-            let yieldable = !crate::activity::in_sync_capture() && is_yieldable_fn.call::<bool>(()).unwrap_or(false);
-            async move {
-                let policy = allowed?;
-                let do_rename = move || -> std::io::Result<()> {
-                    if let Some(s) = &snap {
-                        s.capture(&a);
-                        s.capture(&b);
-                    }
-                    anchored_rename(&a, &b, policy.as_ref())?;
-                    if let Some(s) = &snap {
-                        s.after(&a);
-                        s.after(&b);
-                    }
-                    Ok(())
-                };
-                if yieldable {
-                    tokio::task::spawn_blocking(do_rename).await.map_err(rt_err)?.map_err(rt_err)
-                } else {
-                    match tokio::runtime::Handle::try_current() {
-                        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-                            tokio::task::block_in_place(do_rename)
+        reg::async_fn(
+            lua,
+            "mare.fs.rename",
+            move |lua, (StrictPath(a_raw), StrictPath(b_raw)): (StrictPath, StrictPath)| {
+                let (a, b) = (resolve(&c, &a_raw), resolve(&c, &b_raw));
+                // Moving an unreadable file to a readable location would expose its contents;
+                // snapshot capture also reads both paths before the rename.
+                let allowed = crate::exec_ctx::check_all(&lua, "read", [&*a.to_string_lossy(), &*b.to_string_lossy()])
+                    .and_then(|()| {
+                        crate::exec_ctx::check_all(&lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])
+                    })
+                    .and_then(|()| Ok(crate::exec_ctx::active(&lua)?.map(|x| x.policy)));
+                let snap = crate::snapshot::capture_context(&lua, None);
+                let yieldable =
+                    !crate::activity::in_sync_capture() && is_yieldable_fn.call::<bool>(()).unwrap_or(false);
+                async move {
+                    let policy = allowed?;
+                    let do_rename = move || -> std::io::Result<()> {
+                        if let Some(s) = &snap {
+                            s.capture(&a);
+                            s.capture(&b);
                         }
-                        _ => do_rename(),
+                        anchored_rename(&a, &b, policy.as_ref())?;
+                        if let Some(s) = &snap {
+                            s.after(&a);
+                            s.after(&b);
+                        }
+                        Ok(())
+                    };
+                    if yieldable {
+                        tokio::task::spawn_blocking(do_rename)
+                            .await
+                            .map_err(rt_err)?
+                            .map_err(|e| rt_err(FsFailure::from(e).with_context("rename", &a_raw)))
+                    } else {
+                        match tokio::runtime::Handle::try_current() {
+                            Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                                tokio::task::block_in_place(do_rename)
+                            }
+                            _ => do_rename(),
+                        }
+                        .map_err(|e| rt_err(FsFailure::from(e).with_context("rename", &a_raw)))
                     }
-                    .map_err(rt_err)
                 }
-            }
-        })?,
+            },
+        )?,
     )?;
     Ok(())
 }
@@ -903,7 +939,7 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "list",
-        reg::async_fn(lua, "mare.fs.list", move |lua, (p, opts): (String, Option<Table>)| {
+        reg::async_fn(lua, "mare.fs.list", move |lua, (StrictPath(p), opts): (StrictPath, Option<Table>)| {
             let dir = resolve(&c, &p);
             let active = crate::exec_ctx::active(&lua);
             let strict = bool_opt(opts.as_ref(), "strict");
@@ -931,7 +967,7 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     Ok(p) => p,
                     Err(failure) => {
                         return if strict {
-                            fs_failure_tuple(&lua, &failure)
+                            fs_failure_tuple(&lua, &failure.with_context("list", &p))
                         } else {
                             Ok(MultiValue::from_vec(vec![Value::Table(lua.create_table()?)]))
                         };
@@ -966,7 +1002,7 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                         }
                         Ok(MultiValue::from_vec(vec![Value::Table(t)]))
                     }
-                    Err(failure) => fs_failure_tuple(&lua, &failure),
+                    Err(failure) => fs_failure_tuple(&lua, &failure.with_context("list", &p)),
                 }
             }
         })?,
@@ -975,8 +1011,8 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "walk",
-        reg::async_fn(lua, "mare.fs.walk", move |lua, (p, opts): (Option<String>, Option<Table>)| {
-            let root = resolve(&c, p.as_deref().unwrap_or("."));
+        reg::async_fn(lua, "mare.fs.walk", move |lua, (p, opts): (Option<StrictPath>, Option<Table>)| {
+            let root = resolve(&c, p.as_ref().map_or(".", |s| s.0.as_str()));
             let denied = crate::exec_ctx::check(&lua, "read", &root.to_string_lossy());
             let recursive = crate::exec_ctx::refuse_deny_read(&lua, "mare.fs.walk");
             let policy = crate::exec_ctx::active(&lua);
@@ -1009,8 +1045,8 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "index",
-        reg::sync_fn(lua, "mare.fs.index", move |lua, (p, opts): (Option<String>, Option<Table>)| {
-            let root = resolve(&c, p.as_deref().unwrap_or("."));
+        reg::sync_fn(lua, "mare.fs.index", move |lua, (p, opts): (Option<StrictPath>, Option<Table>)| {
+            let root = resolve(&c, p.as_ref().map_or(".", |s| s.0.as_str()));
             crate::exec_ctx::check(lua, "read", &root.to_string_lossy())?;
             crate::exec_ctx::refuse_deny_read(lua, "mare.fs.index")?;
             let get_b =
@@ -1027,7 +1063,7 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
     let c = cwd.to_path_buf();
     t.set(
         "watch",
-        reg::async_fn(lua, "mare.fs.watch", move |lua, (p, on_change): (String, mlua::Function)| {
+        reg::async_fn(lua, "mare.fs.watch", move |lua, (StrictPath(p), on_change): (StrictPath, mlua::Function)| {
             let cwd = c.clone();
             async move { super::watch::start_watch(&lua, &cwd, &p, on_change).await }
         })?,

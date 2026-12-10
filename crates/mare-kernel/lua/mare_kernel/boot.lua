@@ -135,6 +135,18 @@ return function(prims)
 	local calls = require("mare_kernel.calls")
 	calls.coded = prims.coded_error
 	local proto = require("cordis.proto")
+	local fiber_mod = require("cordis.fiber")
+	if not fiber_mod._mare_effect_checked then
+		fiber_mod._mare_effect_checked = true
+		local symbols = require("cordis.symbols")
+		local orig_effect = fiber_mod.Fiber.effect
+		fiber_mod.Fiber.effect = function(self, execute, lbl)
+			if not proto.callable(execute) or symbols.isSymbol(execute) then
+				error(calls.coded("invalid_arguments", "ctx:effect: callback must be callable"), 0)
+			end
+			return orig_effect(self, execute, lbl)
+		end
+	end
 	root:on("internal/provide", function(providing_ctx, name, value)
 		calls.check_internal_provide(providing_ctx, name, value, prims.contracts)
 	end, { global = true })

@@ -40,7 +40,8 @@ return function(ctx, args)
 		if ok then
 			ui.notify("Exported to " .. path, "success")
 		else
-			ui.notify("Export failed: " .. tostring(err), "error")
+			local msg = require("mare_lib").clean_error(err):gsub("%s*%(os error %d+%)", "")
+			ui.notify("Export failed: " .. msg, "error")
 		end
 	end)
 end

@@ -656,6 +656,9 @@ end
 
 local function agent_prompt(s, _, _, raw_input, opts)
 	local lib = require("mare_lib")
+	if opts ~= nil and type(opts) ~= "table" then
+		lib.fail("invalid_arguments", "agent.prompt options must be a table")
+	end
 	local expected
 	expected, opts = strip_expected_session(opts or {})
 	local when_busy = opts.when_busy or "queue"
@@ -862,6 +865,9 @@ end
 
 local function agent_continue(s, self, caller, opts)
 	local lib = require("mare_lib")
+	if opts ~= nil and type(opts) ~= "table" then
+		lib.fail("invalid_arguments", "agent.continue options must be a table")
+	end
 	local expected
 	expected, opts = strip_expected_session(opts or {})
 	local failure = poison_reason()
@@ -928,6 +934,9 @@ end
 
 local function agent_steer(s, _, _, raw_input, opts)
 	local lib = require("mare_lib")
+	if opts ~= nil and type(opts) ~= "table" then
+		lib.fail("invalid_arguments", "agent.steer options must be a table")
+	end
 	opts = opts or {}
 	local rid = validate_request_id(opts)
 	local expected_turn = opts.expected_turn_id
@@ -1028,6 +1037,12 @@ local function agent_steer(s, _, _, raw_input, opts)
 end
 
 local function agent_notify(s, _, _, text, opts)
+	if type(text) ~= "string" then
+		require("mare_lib").fail("invalid_arguments", "agent.notify requires a text string")
+	end
+	if opts ~= nil and type(opts) ~= "table" then
+		require("mare_lib").fail("invalid_arguments", "agent.notify options must be a table")
+	end
 	local failure = poison_reason()
 	if failure then
 		error(failure, 0)
@@ -1042,6 +1057,15 @@ local function agent_notify(s, _, _, text, opts)
 end
 
 local function agent_append(s, _, _, msg, opts)
+	if opts ~= nil and type(opts) ~= "table" then
+		require("mare_lib").fail("invalid_arguments", "agent.append options must be a table")
+	end
+	if not (opts and opts.operation ~= nil) and type(msg) ~= "table" then
+		require("mare_lib").fail("invalid_arguments", "agent.append requires a message table")
+	end
+	if (opts and opts.operation ~= nil) and msg ~= nil and type(msg) ~= "table" then
+		require("mare_lib").fail("invalid_arguments", "agent.append message must be a table")
+	end
 	local failure = poison_reason()
 	if failure then
 		error(failure, 0)
@@ -1078,6 +1102,12 @@ local function agent_append(s, _, _, msg, opts)
 end
 
 local function agent_queue_custom(s, _, _, msg, mode, opts)
+	if type(msg) ~= "table" then
+		require("mare_lib").fail("invalid_arguments", "agent.queue_custom requires a message table")
+	end
+	if opts ~= nil and type(opts) ~= "table" then
+		require("mare_lib").fail("invalid_arguments", "agent.queue_custom options must be a table")
+	end
 	local failure = poison_reason()
 	if failure then
 		error(failure, 0)
@@ -1110,7 +1140,7 @@ local function agent_queue_custom(s, _, _, msg, mode, opts)
 		end
 		return eid
 	else
-		error("invalid custom queue mode: " .. tostring(mode), 0)
+		require("mare_lib").fail("invalid_arguments", "invalid custom queue mode: " .. tostring(mode))
 	end
 	return true
 end
@@ -1144,6 +1174,9 @@ local function restore_queued_editor(queued)
 end
 
 local function agent_cancel(s, _, _, opts)
+	if opts ~= nil and type(opts) ~= "table" then
+		require("mare_lib").fail("invalid_arguments", "agent.cancel options must be a table")
+	end
 	opts = opts or {}
 	local rid = validate_request_id(opts)
 	local turn_id = type(opts.turn_id) == "string" and opts.turn_id ~= "" and opts.turn_id or nil
@@ -1303,6 +1336,12 @@ local function agent_wait(s, _, _, turn_id, opts)
 	if type(turn_id) == "table" and opts == nil then
 		opts = turn_id
 		turn_id = opts.turn_id
+	end
+	if turn_id ~= nil and type(turn_id) ~= "string" then
+		require("mare_lib").fail("invalid_arguments", "turn_id must be a string")
+	end
+	if opts ~= nil and type(opts) ~= "table" then
+		require("mare_lib").fail("invalid_arguments", "agent.wait options must be a table")
 	end
 	opts = opts or {}
 	local function live_for_current_session(id)

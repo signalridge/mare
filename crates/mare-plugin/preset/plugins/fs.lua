@@ -21,8 +21,16 @@ return {
 			Fs.super.constructor(self, owner, "fs")
 		end
 
+		local function clean_sandbox_prefix(text)
+			local s = tostring(text)
+			if s:find(" [sandbox:", 1, true) then
+				s = s:gsub("^sandbox:%s*", "")
+			end
+			return s
+		end
+
 		local function fail_op(op, path, err, kind)
-			local detail = tostring(err)
+			local detail = clean_sandbox_prefix(err)
 			local msg = ("%s `%s`: %s"):format(op, path, detail)
 			if kind == "denied" then
 				lib.fail("denied", msg)
@@ -38,7 +46,7 @@ return {
 
 		local function fail_raised(op, path, err)
 			if type(err) == "table" and type(err.code) == "string" then
-				lib.fail(err.code, ("%s `%s`: %s"):format(op, path, tostring(err.message or err)))
+				lib.fail(err.code, ("%s `%s`: %s"):format(op, path, clean_sandbox_prefix(err.message or err)))
 			end
 			error(err, 0)
 		end

@@ -380,7 +380,10 @@ async fn an_invalid_core_value_is_reported_and_keeps_the_default() {
         assert_eq!(editor, "vi", "a valid sibling is taken");
         let w: String = eval(&h, "return table.concat(mare.config_warnings(), '\\n')").await;
         assert!(w.contains("option `reduce_motion` expects a boolean, got string"), "{w}");
-        assert!(w.contains("option `border` expects a string, got number"), "{w}");
+        assert!(
+            w.contains("option `border`: `42` is not one of rounded, single, plain, double, thick, hidden, none"),
+            "{w}"
+        );
         let check = mare_shared::lua::core::config::check_config_fn(h.lua()).unwrap();
         let _: mlua::Value = check
             .call((mare_shared::lua::json_to_lua(h.lua(), &json!({ "reduce_motion": "again" })).unwrap(), "cli"))
@@ -570,6 +573,109 @@ async fn numeric_enum_choices_are_accepted_and_invalid_values_rejected() {
                 .await;
         assert!(err.contains("scale"), "invalid numeric enum value 3 must be rejected: {err}");
         assert_eq!(eval::<i64>(&h, "return mare._numenum_scale").await, 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
+    local(async {
+        let (_env, h) = probe_host(
+            r#"
+            mare.setup {
+                model = 'faux/echo',
+                effort = 'bogus_effort',
+                border = 'invalid_border',
+                cache_retention = 'forever',
+                trust_default = 'always',
+                icons = 'emoji',
+                images_protocol = 'sixel2',
+                logo = 'huge',
+                terminal = { color = 'monochrome' },
+            }
+            mare.plugin('tools', { timeout_ms = 0, max_lines = -1 })
+            mare.plugin('agent', { max_turns = -1, max_parallel = 0 })
+            "#,
+        )
+        .await;
+        expose(&h);
+        let warnings: String = eval(&h, "return table.concat(mare.config_warnings(), '\\n')").await;
+        for path in [
+            "effort",
+            "border",
+            "cache_retention",
+            "trust_default",
+            "icons",
+            "images_protocol",
+            "logo",
+            "terminal.color",
+            "timeout_ms",
+            "max_lines",
+            "max_turns",
+            "max_parallel",
+        ] {
+            assert!(warnings.contains(path), "missing schema warning for `{path}`: {warnings}");
+        }
+
+        // `agent.max_turns = 0` must remain valid (disable turn cap), while runtime `invocation_only` fails.
+        let runtime_checks: String = eval(
+            &h,
+            r#"
+            local opt_svc = C.cordis:get("options")
+            opt_svc:set({ ["plugins.agent.max_turns"] = 0 })
+            local zero_ok = mare.config.plugins.agent.max_turns == 0
+
+            local ok_wd, err_wd = pcall(function() return opt_svc:set({ watchdog_ms = 500 }) end)
+            local ok_mem, err_mem = pcall(function() mare.o.lua_memory_mb = 256 end)
+
+            -- Accepted border & images_protocol aliases (#997 review)
+            local warn_before = #mare.config_warnings()
+            opt_svc:set({ border = "plain", images_protocol = "off" })
+            local plain_border, off_proto = mare.o.border, mare.o.images_protocol
+            opt_svc:set({ border = "none", images_protocol = "false" })
+            local none_border, false_proto = mare.o.border, mare.o.images_protocol
+            local warn_after = #mare.config_warnings()
+
+            local desc = mare.config_describe()
+            local border_choices = desc["border"] and desc["border"].choices or {}
+            local effort_choices = desc["effort"] and desc["effort"].choices or {}
+            local icons_choices = desc["icons"] and desc["icons"].choices or {}
+            return mare.json.encode({
+                zero_ok = zero_ok,
+                ok_wd = ok_wd,
+                err_wd = tostring(err_wd),
+                ok_mem = ok_mem,
+                err_mem = tostring(err_mem),
+                plain_border = plain_border,
+                off_proto = off_proto,
+                none_border = none_border,
+                false_proto = false_proto,
+                no_new_warnings = warn_after == warn_before,
+                border_choices = border_choices,
+                effort_count = #effort_choices,
+                icons_choices = icons_choices,
+            })
+            "#,
+        )
+        .await;
+        let parsed: Value = serde_json::from_str(&runtime_checks).unwrap();
+        assert_eq!(parsed["zero_ok"], json!(true), "{parsed}");
+        assert_eq!(parsed["ok_wd"], json!(false), "{parsed}");
+        assert!(parsed["err_wd"].as_str().unwrap().contains("only takes effect via --set or"), "{parsed}");
+        assert_eq!(parsed["ok_mem"], json!(false), "{parsed}");
+        assert!(parsed["err_mem"].as_str().unwrap().contains("only takes effect via --set or"), "{parsed}");
+        assert_eq!(parsed["plain_border"], json!("plain"), "{parsed}");
+        assert_eq!(parsed["off_proto"], json!("off"), "{parsed}");
+        assert_eq!(parsed["none_border"], json!("none"), "{parsed}");
+        assert_eq!(parsed["false_proto"], json!("false"), "{parsed}");
+        assert_eq!(parsed["no_new_warnings"], json!(true), "{parsed}");
+        assert_eq!(
+            parsed["border_choices"],
+            json!(["rounded", "single", "plain", "double", "thick", "hidden", "none"])
+        );
+        assert_eq!(parsed["effort_count"], json!(11), "{parsed}");
+        assert_eq!(parsed["icons_choices"], json!(["nerd", "unicode", "ascii"]));
         h.shutdown().await;
     })
     .await
