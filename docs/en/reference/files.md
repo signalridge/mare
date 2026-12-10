@@ -49,7 +49,7 @@ Runtime state written by mare. Rebuildable session indexes are marked below. Kee
 | `state.json` | Runtime choices such as the model picked with `/model`, used as defaults on the next start. Explicit `init.lua` values win. `state.json.lock` guards writes. |
 | `trust.json` | Project trust decisions, written by `mare trust` and the trust prompt. |
 | `sessions/` | Saved sessions. See below. |
-| `log/mare.log` | The log. Rotates at 10 MiB and keeps five old files, `mare.log.1` to `mare.log.5`. Set the level with `MARE_LOG`. |
+| `log/mare.log` | The log (created lazily on first log line). Rotates at 10 MiB and keeps five old files, `mare.log.1` to `mare.log.5`. Set the level with `MARE_LOG`. |
 | `crashes/<timestamp>/report.txt` | A redacted crash report, written when a panic ends mare. |
 | `history.jsonl` | Prompt history for the editor. |
 | `lua-history` | History of the Lua console. |
@@ -106,7 +106,7 @@ Files mare installs for itself.
 
 | Path | Purpose |
 |---|---|
-| `luac/` | Compiled Lua bytecode. Safe to delete. |
+| `luac/` | Compiled Lua bytecode (created lazily when user or third-party Lua modules are loaded). Safe to delete. |
 
 ## Project files
 

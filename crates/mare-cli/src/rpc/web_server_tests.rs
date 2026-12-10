@@ -5156,3 +5156,119 @@ return {
         })
         .await;
 }
+
+/// Issue #914 & #915:
+/// - #914: HMAC session cookies survive across distinct host `AuthState` instances with the same
+///   port + token and invalidate when the token changes.
+/// - #915: recovery HTML (`/`) and mounted UI HTML (`/ui/`) emit shell CSP + `X-Frame-Options: SAMEORIGIN`.
+#[tokio::test]
+async fn persistent_hmac_cookie_survives_restart_and_ui_html_emits_security_headers() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, _cr, _cw, task, sid) = setup_web_rpc(json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false } },
+                "webserver": {
+                    "enabled": true,
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "token": "restart-persist-token-0123456789abcdef",
+                    "accept_partial": ["fs_host_protect"]
+                }
+            }))
+            .await;
+
+            let token_a = "restart-persist-token-0123456789abcdef";
+            let token_b = "rotated-token-0123456789abcdef-9999999";
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let one_shot = |rpc: Rc<RpcRuntime>, tok: &'static str| {
+                let fut = listener.accept();
+                async move {
+                    let (stream, peer) = fut.await.unwrap();
+                    tokio::task::spawn_local(async move {
+                        crate::web::serve_test_http_with_transport(stream, rpc, tok, addr, peer, true, false).await;
+                    });
+                }
+            };
+
+            // 1. Instance 1: login via ?token=... -> obtain persistent HMAC cookie.
+            let accept1 = one_shot(Rc::clone(&rpc), token_a);
+            let raw1 = format!("GET /ui/?token={token_a} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+            let req1 = raw_http(addr, &raw1);
+            let ((), login_resp) = tokio::join!(accept1, req1);
+            assert!(login_resp.starts_with("HTTP/1.1 303"), "{login_resp}");
+            let cookie = header_value(&login_resp, "set-cookie")
+                .map(|v| v.split(';').next().unwrap().to_string())
+                .expect("Set-Cookie");
+            assert!(
+                cookie.starts_with(&format!("mare_host_session_{}=", addr.port())),
+                "unexpected cookie name: {cookie}"
+            );
+
+            // 2. Instance 2 (fresh AuthState, same port + same token): recovery HTML accepts cookie + #915 headers.
+            let accept2 = one_shot(Rc::clone(&rpc), token_a);
+            let raw2 = format!("GET / HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n");
+            let req2 = raw_http(addr, &raw2);
+            let ((), rec_resp) = tokio::join!(accept2, req2);
+            let (rec_head, _) = split_http_head_body(&rec_resp);
+            assert!(rec_head.starts_with("HTTP/1.1 200"), "cookie must survive restart with same token: {rec_resp}");
+            let rec_csp = header_value(&rec_resp, "content-security-policy").expect("recovery CSP header");
+            assert!(
+                rec_csp.contains("default-src 'self'")
+                    && rec_csp.contains("script-src 'self'")
+                    && rec_csp.contains("frame-ancestors 'self'"),
+                "unexpected recovery CSP: {rec_csp}"
+            );
+            assert_eq!(header_value(&rec_resp, "x-frame-options").as_deref(), Some("SAMEORIGIN"));
+
+            // 3. Mount UI HTML at `/ui` and check #915 headers on served index.html as well.
+            let work = tempfile::tempdir().unwrap();
+            let dist = work.path().join("dist");
+            std::fs::create_dir_all(&dist).unwrap();
+            std::fs::write(dist.join("index.html"), "<html>ui-csp-check</html>").unwrap();
+            let _ui_reg = rpc
+                .manager
+                .web()
+                .register_assets(mare_host::web_registry::RegisterAssetsArgs {
+                    prefix: "/ui",
+                    dir: &dist,
+                    root_guard: None,
+                    index: None,
+                    fallback: None,
+                    host_id: rpc.anchor_host().unwrap().instance_id,
+                    owner_session_id: Rc::new(RefCell::new(Some(sid))),
+                    plugin: Some("web-ui".into()),
+                    declarative: false,
+                })
+                .unwrap();
+
+            let accept3 = one_shot(Rc::clone(&rpc), token_a);
+            let raw3 = format!("GET /ui/ HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n");
+            let req3 = raw_http(addr, &raw3);
+            let ((), ui_resp) = tokio::join!(accept3, req3);
+            let (ui_head, ui_body) = split_http_head_body(&ui_resp);
+            assert!(ui_head.starts_with("HTTP/1.1 200"), "{ui_resp}");
+            assert!(ui_body.contains("ui-csp-check"), "{ui_body}");
+            let ui_csp = header_value(&ui_resp, "content-security-policy").expect("UI HTML CSP header");
+            assert!(ui_csp.contains("default-src 'self'") && ui_csp.contains("frame-ancestors 'self'"), "{ui_csp}");
+            assert_eq!(header_value(&ui_resp, "x-frame-options").as_deref(), Some("SAMEORIGIN"));
+
+            // 4. Instance 3 (rotated token_b): old cookie must be rejected.
+            let accept4 = one_shot(Rc::clone(&rpc), token_b);
+            let raw4 = format!("GET /ui/ HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n");
+            let req4 = raw_http(addr, &raw4);
+            let ((), rot_resp) = tokio::join!(accept4, req4);
+            assert!(
+                !rot_resp.starts_with("HTTP/1.1 200"),
+                "cookie signed with old token must fail after rotation: {rot_resp}"
+            );
+
+            task.abort();
+            let _ = task.await;
+            tokio::time::timeout(Duration::from_secs(3), rpc.manager.shutdown_all()).await.unwrap();
+        })
+        .await;
+}

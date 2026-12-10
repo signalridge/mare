@@ -283,17 +283,48 @@ return function(D)
 		return t
 	end
 
+	local function is_abs_path(p)
+		return type(p) == "string" and (p:sub(1, 1) == "/" or p:sub(1, 2) == "\\\\" or p:match("^%a:[/\\]") ~= nil)
+	end
+
 	--- the effective, expanded spec of an entry; fills e.missing
 	local function resolve(e)
+		e.problem = nil
 		local raw = e.raw
 		local missing = {}
 		local defer_env = (e.source == "project" and (not mare.trusted or not approved(e)))
 			or (e.source == "env" and not approved(e))
 		local srv = defer_env and copy_tree(raw) or expand_tree(raw, missing)
+		if type(srv.cwd) == "string" and srv.cwd ~= "" and not is_abs_path(srv.cwd) then
+			local cwd_base = (
+				e.source == "project"
+				and mare.project
+				and type(mare.project.root) == "string"
+				and mare.project.root ~= ""
+			)
+					and mare.project.root
+				or mare.cwd
+			srv.cwd = cwd_base .. "/" .. srv.cwd
+		end
+		if not defer_env and type(srv.cwd) == "string" and srv.command then
+			if srv.cwd == "" then
+				e.problem = "cwd must not be empty"
+			else
+				local st, stat_err, stat_code = mare.fs.stat(srv.cwd, { strict = true })
+				if not st then
+					e.problem = ("cwd is not an existing directory (%s): %s"):format(
+						tostring(stat_code or stat_err or "stat_failed"),
+						srv.cwd
+					)
+				elseif st.kind ~= "dir" then
+					e.problem = "cwd is not a directory: " .. srv.cwd
+				end
+			end
+		end
 		-- env_file (relative to the server's cwd or the project), then env over it.
 		-- Project-supplied `env_file` is never resolved before trust and approval, and is
 		-- confined strictly within `mare.project.root`.
-		if type(srv.env_file) == "string" and srv.env_file ~= "" then
+		if not e.problem and type(srv.env_file) == "string" and srv.env_file ~= "" then
 			local is_proj = e.source == "project"
 			if defer_env then
 				-- Defer reading env_file until trusted and approved.
@@ -328,11 +359,12 @@ return function(D)
 									== (r_root.physical .. sep):lower()
 							)
 						)
-					if not in_root then
+					if not rok_file then
+						e.problem = "env_file not readable: " .. raw_p
+					elseif not in_root then
 						e.problem = "env_file outside project root: " .. raw_p
 					else
-						local rel_from_root = r_file.physical:sub(#r_root.physical + 2)
-						local ok, text = pcall(mare.fs.read, rel_from_root, {
+						local ok, text = pcall(mare.fs.read, r_file.physical, {
 							max_bytes = 256 * 1024,
 							no_follow = true,
 							cwd = r_root.physical,
@@ -342,7 +374,7 @@ return function(D)
 				end
 			else
 				local p = srv.env_file
-				if not p:match("^/") and not p:match("^%a:[/\\]") then
+				if not is_abs_path(p) then
 					p = (srv.cwd or mare.cwd) .. "/" .. p
 				end
 				local ok, text = pcall(mare.fs.read, p)
@@ -367,9 +399,6 @@ return function(D)
 					missing[tostring(var)] = true
 				end
 			end
-		end
-		if type(srv.cwd) == "string" and not srv.cwd:match("^/") and not srv.cwd:match("^%a:[/\\]") then
-			srv.cwd = mare.cwd .. "/" .. srv.cwd
 		end
 		local list = {}
 		for k in pairs(missing) do
@@ -404,6 +433,8 @@ return function(D)
 				)
 		elseif e.source == "project" and e.srv.command and not mare.trusted then
 			return "untrusted", "project stdio servers start only in a trusted project"
+		elseif e.problem then
+			return "error", e.problem
 		end
 		return nil
 	end

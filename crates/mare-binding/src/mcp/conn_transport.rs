@@ -90,6 +90,10 @@ pub(crate) fn classify_error_chain(
     observer: Option<&super::oauth::RefreshObserver>,
 ) -> McpError {
     let Some(observer) = observer else {
+        if let Some(rmcp::service::ServiceError::TransportSend(te)) = err.downcast_ref::<rmcp::service::ServiceError>()
+        {
+            return McpError::Other(format!("Transport send error: {}", te.error));
+        }
         return McpError::Other(err.to_string());
     };
     let refresh_rejected = observer.take_rejected();
@@ -672,7 +676,11 @@ impl ChildProc {
 }
 
 /// Read stderr lines (bounded) into the tail and `mcp.log`.
-fn pump_stderr(server: Arc<str>, mut err: tokio::process::ChildStderr, tail: Arc<StdMutex<VecDeque<String>>>) {
+fn pump_stderr(
+    server: Arc<str>,
+    mut err: tokio::process::ChildStderr,
+    tail: Arc<StdMutex<VecDeque<String>>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         use tokio::io::AsyncReadExt;
         let mut buf = [0u8; 8192];
@@ -711,7 +719,42 @@ fn pump_stderr(server: Arc<str>, mut err: tokio::process::ChildStderr, tail: Arc
         if !line.is_empty() {
             emit(&line);
         }
-    });
+    })
+}
+
+fn format_exit_status(status: std::process::ExitStatus) -> String {
+    if let Some(code) = status.code() {
+        return format!("exited with code {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return format!("killed by signal {sig}");
+        }
+    }
+    "exited abnormally".to_string()
+}
+
+fn format_stdio_init_error(
+    err: &rmcp::service::ClientInitializeError,
+    status: Option<std::process::ExitStatus>,
+    tail: &Arc<StdMutex<VecDeque<String>>>,
+) -> String {
+    let base = match err {
+        rmcp::service::ClientInitializeError::TransportError { error, context } => {
+            format!("{} ({context})", error.error)
+        }
+        other => other.to_string(),
+    };
+    let mut parts = Vec::new();
+    if let Some(st) = status {
+        parts.push(format_exit_status(st));
+    }
+    parts.push(base);
+    let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
+    let last: Vec<&str> = tail.iter().rev().take(3).rev().map(String::as_str).collect();
+    if last.is_empty() { parts.join(": ") } else { format!("{} (stderr: {})", parts.join(": "), last.join(" | ")) }
 }
 
 pub(super) fn is_retryable_http(e: &str) -> bool {
@@ -764,13 +807,11 @@ pub(super) async fn spawn_stdio(
     let mut child = platform::spawn(&mut c).map_err(|e| format!("starting {cmd}: {e}"))?;
     // registered from the start: an initialize that fails or times out still ends the tree
     let tree = crate::trees::Tree::new(child.id(), owner);
-    if let Some(err) = child.stderr.take() {
-        pump_stderr(Arc::from(spec.name.as_str()), err, tail.clone());
-    }
+    let stderr_task = child.stderr.take().map(|err| pump_stderr(Arc::from(spec.name.as_str()), err, tail.clone()));
     let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
         return Err(format!("starting {cmd}: no stdio pipes"));
     };
-    let proc = ChildProc { child, tree };
+    let mut proc = ChildProc { child, tree };
     let tracker = handler.progress_tracker.clone();
     let transport = super::conn_handler::ProgressTrackingTransport::new(
         rmcp::transport::IntoTransport::into_transport((stdout, stdin)),
@@ -793,11 +834,22 @@ pub(super) async fn spawn_stdio(
             proc.stop().await;
             return Err("MCP connection cancelled".into());
         }
-        res = svc_fut => res.map_err(|e| {
-            let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
-            let last: Vec<&str> = tail.iter().rev().take(3).rev().map(String::as_str).collect();
-            if last.is_empty() { e.to_string() } else { format!("{e} (stderr: {})", last.join(" | ")) }
-        })?,
+        res = svc_fut => match res {
+            Ok(svc) => svc,
+            Err(e) => {
+                let status = tokio::select! {
+                    biased;
+                    st = proc.child.wait() => st.ok(),
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => None,
+                };
+                if let Some(task) = stderr_task {
+                    let _ = tokio::time::timeout(Duration::from_millis(200), task).await;
+                }
+                let msg = format_stdio_init_error(&e, status, tail);
+                proc.stop().await;
+                return Err(msg);
+            }
+        },
     };
     Ok((svc, proc))
 }

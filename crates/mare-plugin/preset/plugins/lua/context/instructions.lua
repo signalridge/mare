@@ -72,6 +72,18 @@ return function(D)
 		return nil
 	end
 	local warned_docs = {}
+	local function warn_doc(p, log_msg, ui_msg)
+		if warned_docs[p] then
+			return
+		end
+		warned_docs[p] = true
+		mare.log("warn", log_msg)
+		if mare.ui.connected() then
+			mare.ui.notify(ui_msg, "warning")
+		elseif mare.mode ~= "child" then
+			pcall(io.stderr.write, io.stderr, "mare: warning: " .. ui_msg .. "\n")
+		end
+	end
 	--- one instruction file: BOM stripped, invalid UTF-8
 	--- replaced; nil when missing, blank, or unreadable — a read error is logged (once per
 	--- path), never silently turned into "no file"
@@ -83,12 +95,12 @@ return function(D)
 		local max_bytes = math.max((cfg.project_doc_max_bytes or 32 * 1024) * 4, 256 * 1024)
 		local st, serr = mare.fs.stat(p, { policies = policies, strict = true })
 		if not st then
-			if mare.fs.exists(p) and not warned_docs[p] then
-				warned_docs[p] = true
-				mare.log("warn", ("cannot read instruction file %s: %s"):format(p, tostring(serr)))
-				if mare.ui.connected() then
-					mare.ui.notify(("Instruction file %s not loaded: %s"):format(p, tostring(serr)), "warning")
-				end
+			if mare.fs.exists(p) then
+				warn_doc(
+					p,
+					("cannot read instruction file %s: %s"):format(p, tostring(serr)),
+					("Instruction file %s not loaded: %s"):format(p, tostring(serr))
+				)
 			end
 			return nil
 		end
@@ -114,16 +126,11 @@ return function(D)
 					and mare.fs.path_within(rp.physical, rr.physical, true)
 				)
 			then
-				if not warned_docs[p] then
-					warned_docs[p] = true
-					mare.log("warn", ("instruction file %s resolves outside project root"):format(p))
-					if mare.ui.connected() then
-						mare.ui.notify(
-							("Instruction file %s not loaded: resolves outside project root"):format(p),
-							"warning"
-						)
-					end
-				end
+				warn_doc(
+					p,
+					("instruction file %s resolves outside project root"):format(p),
+					("Instruction file %s not loaded: resolves outside project root"):format(p)
+				)
 				return nil
 			end
 			if is_untrusted() then
@@ -135,22 +142,23 @@ return function(D)
 					and rel_p ~= nil
 					and (ci and rel_l:lower() == rel_p:lower() or rel_l == rel_p)
 				if not rel_eq then
-					if not warned_docs[p] then
-						warned_docs[p] = true
-						mare.log("warn", ("instruction file %s follows symlink in untrusted workspace"):format(p))
-					end
+					warn_doc(
+						p,
+						("instruction file %s follows symlink in untrusted workspace"):format(p),
+						("Instruction file %s not loaded: follows symlink in untrusted workspace"):format(p)
+					)
 					return nil
 				end
 			end
 		end
 		local s, err = mare.fs.read(p, read_opts)
 		if not s then
-			if mare.fs.exists(p) and not warned_docs[p] then
-				warned_docs[p] = true
-				mare.log("warn", ("cannot read instruction file %s: %s"):format(p, tostring(err)))
-				if mare.ui.connected() then
-					mare.ui.notify(("Instruction file %s not loaded: %s"):format(p, tostring(err)), "warning")
-				end
+			if mare.fs.exists(p) then
+				warn_doc(
+					p,
+					("cannot read instruction file %s: %s"):format(p, tostring(err)),
+					("Instruction file %s not loaded: %s"):format(p, tostring(err))
+				)
 			end
 			return nil
 		end

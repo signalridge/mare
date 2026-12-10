@@ -5,8 +5,17 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use clap::builder::NonEmptyStringValueParser;
 use clap::{Arg, ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand};
 use mare_shared::flags::{FlagSpec, FlagType, FlagValue};
+
+fn parse_session_id(raw: &str) -> Result<String, String> {
+    if raw.len() >= 8 && raw.len() <= 64 && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        Ok(raw.to_string())
+    } else {
+        Err(format!("--session-id {raw:?}: use 8-64 letters, digits, - or _ (e.g. a UUID)"))
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -38,7 +47,7 @@ pub(crate) struct Cli {
     #[arg(long, conflicts_with_all = ["print", "json", "mode"])]
     pub(crate) rpc: bool,
     /// Model, e.g. openai/gpt-6.1-terra
-    #[arg(short, long, global = true)]
+    #[arg(short, long, global = true, value_parser = NonEmptyStringValueParser::new())]
     pub(crate) model: Option<String>,
     /// Use a registered agent type for the initial session
     #[arg(long, global = true, value_name = "NAME")]
@@ -56,29 +65,29 @@ pub(crate) struct Cli {
     #[arg(long = "add-dir", value_name = "DIR", action = ArgAction::Append)]
     pub(crate) add_dir: Vec<PathBuf>,
     /// Append text to the system prompt
-    #[arg(long, global = true, value_name = "TEXT")]
+    #[arg(long, global = true, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
     pub(crate) append_system_prompt: Option<String>,
     /// Continue the most recent session in this directory (with --all: in any directory)
-    #[arg(short = 'c', long = "continue")]
+    #[arg(short = 'c', long = "continue", group = "session_select")]
     pub(crate) continue_: bool,
     /// Resume a session: its id (or an unambiguous prefix), its name, -N (the Nth most recent)
     /// or a file path; without a value opens the picker
-    #[arg(short, long, num_args = 0..=1, default_missing_value = "", allow_negative_numbers = true)]
+    #[arg(short, long, num_args = 0..=1, default_missing_value = "", allow_negative_numbers = true, group = "session_select")]
     pub(crate) resume: Option<String>,
     /// With -c / --resume: look at sessions of every directory, not just this one
-    #[arg(long)]
+    #[arg(long, requires = "session_select")]
     pub(crate) all: bool,
     /// With -c / --resume: continue in a copy (a new session), leaving the original as it was
     #[arg(long)]
     pub(crate) fork_session: bool,
     /// Use this id for the new session (8-64 letters, digits, - or _; e.g. a UUID)
-    #[arg(long, value_name = "ID")]
+    #[arg(long, value_name = "ID", value_parser = parse_session_id)]
     pub(crate) session_id: Option<String>,
     /// Name the session (also `mare session new --name …`)
-    #[arg(long, value_name = "NAME", global = true)]
+    #[arg(long, value_name = "NAME", global = true, value_parser = NonEmptyStringValueParser::new())]
     pub(crate) name: Option<String>,
     /// Do not persist this session
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["continue_", "resume", "fork_session", "session_id"])]
     pub(crate) no_session: bool,
     /// Stop after this many model turns in one prompt (headless exit code 4)
     #[arg(long, value_name = "N")]

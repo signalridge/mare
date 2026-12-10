@@ -11,8 +11,8 @@
 | コード | `settled.reason` | 意味 |
 |---|---|---|
 | 0 | `completed` | ターンがエラーなく完了した。 |
-| 1 | `error` | プロバイダー、ツール、ランタイムのエラー。`-c` または `--resume` が見つけられなかったセッション、SIGTERM、SIGHUP も含む。 |
-| 2 | `usage` | 引数または設定が不正: 未知のフラグ、プロンプトがない、stdin を読み取れない、`init.lua` の失敗、`--strict-config` での設定の警告、信頼の問題。実行は開始されなかった。 |
+| 1 | `error` | プロバイダー、ツール、ランタイムのエラー。`-c` または `--resume` が見つけられなかったセッション、未知の `--agent` タイプ、起動時のブロックするプラグイン失敗 (`on_invalid = "fail"` など)、SIGTERM、SIGHUP も含む。 |
+| 2 | `usage` | 引数または設定が不正: 未知のフラグ、互換性のないまたは無効なフラグ値 (`--session-id` の形式誤りまたは重複 ID、`-c`/`--resume` なしの `--fork-session` / `--all`、`--json` なしの `--stream-deltas`、`-c`/`--resume`/`--fork-session`/`--session-id` との `--no-session` 併用、空の `-m`/`--name`/`--append-system-prompt` など)、プロンプトがない、stdin を読み取れない、破損した `state.json` または `init.lua` の失敗、`--strict-config` での設定の警告、信頼の問題。実行は開始されなかった。 |
 | 3 | `approval_unavailable` | 承認が「拒否して中止」(`abort`) で答えられ、ターンが停止された。 |
 | 4 | `max_turns` | `--max-turns` に達した。 |
 | 4 | `timeout` | `--timeout` に達した。 |
@@ -26,6 +26,7 @@
 - `--timeout` は、出力の配信を含め、実行全体に上限を設けます。発動すると、mare はターンを取り消し、`turn.failed` と (`timeout` を持つ) `settled` を書こうとし、4 で終了します。stdout の読み手がブロックしている場合、これらなしでストリームが終わることがあるため、`settled` がなければ失敗として扱ってください。
 - 最初の SIGINT はターンを取り消し、130 で正常に終了します。2 回目の SIGINT は `settled` レコードを書かずに、ただちに 130 で終了します。
 - `--json` での使い方の誤りでも、`session`、`turn.failed`、`settled` の行が出力されるため、ストリームを読むスクリプトは常に結果を得られます。
+- 通常の `-p` モードでは、最終回答のないままエラー終了した実行はエラーを stderr に出力し、stdout には何も出力しません (末尾の空行も出しません)。
 - `--timeout` は、ヘッドレス実行 (`-p` と `--json`) 以外では 2 で拒否されます。
 
 ```sh

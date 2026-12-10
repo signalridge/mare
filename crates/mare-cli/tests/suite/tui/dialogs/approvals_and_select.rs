@@ -1679,3 +1679,111 @@ async fn tight_terminal_approval_with_preview_keeps_choices_preview_and_hints() 
     })
     .await
 }
+
+/// Issue #869: MCP elicitation preserves wire `property_order`, adds `(idx/total)` + input placeholders,
+/// and notifies when the user cancels a prompt with Esc.
+#[tokio::test]
+async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cancel() {
+    local(async {
+        let mut t = Term::with(json!([]), json!({}), 80, 24).await;
+        exec(
+            &t.vt.host,
+            r#"
+            NOTIFY_LOGS = {}
+            local orig_notify = mare.ui.notify
+            mare.ui.notify = function(msg, lvl, opts)
+                NOTIFY_LOGS[#NOTIFY_LOGS + 1] = msg
+                return orig_notify(msg, lvl, opts)
+            end
+            mare.task.spawn(function()
+                local elicit = require("mcp.elicit").elicit
+                local client = {
+                    respond = function(_, _id, r)
+                        ELICIT_ORDER_RES = r
+                    end,
+                }
+                elicit(
+                    { name = "demo" },
+                    client,
+                    {
+                        id = "req-869-1",
+                        property_order = { "zebra", "env", "region", "alpha" },
+                        params = {
+                            mode = "form",
+                            message = "Configure server",
+                            requestedSchema = {
+                                type = "object",
+                                properties = {
+                                    alpha = { type = "string", title = "Alpha" },
+                                    env = { type = "string", title = "Env", enum = { "dev", "prod" } },
+                                    region = {
+                                        type = "string",
+                                        title = "Region",
+                                        enum = { "us-east", "us-west", "eu-west", "ap-south", "sa-east" },
+                                    },
+                                    zebra = { type = "string", title = "Zebra" },
+                                },
+                            },
+                        },
+                    }
+                )
+            end)
+            "#,
+        )
+        .await;
+
+        t.until("elicit overview open", |s| s.contains("MCP demo asks for input") && s.contains("Answer")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("zebra requested first (1/4) with placeholder", |s| {
+            s.contains("Zebra (1/4)") && s.contains("Enter value")
+        })
+        .await;
+        t.vt.type_str("z-val");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        t.until("short enum env requested second (2/4)", |s| {
+            s.contains("Env (2/4)") && s.contains("dev") && s.contains("prod")
+        })
+        .await;
+        t.vt.type_str("zzz");
+        t.step().await;
+        let enum_screen = t.screen();
+        assert!(
+            enum_screen.contains("dev") && enum_screen.contains("prod") && !enum_screen.contains("zzz"),
+            "short enum select (<=3 items) must disable search typeahead:\n{enum_screen}"
+        );
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        t.until("long enum region requested third (3/4)", |s| {
+            s.contains("Region (3/4)") && s.contains("us-east") && s.contains("ap-south")
+        })
+        .await;
+        t.vt.type_str("ap-s");
+        t.until("long enum (>3 items) filters via search", |s| s.contains("ap-south") && !s.contains("us-east")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        t.until("alpha requested fourth (4/4)", |s| s.contains("Alpha (4/4)")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("cancelled elicit responded", |t| {
+            eval::<bool>(&t.vt.host, "return ELICIT_ORDER_RES ~= nil").now_or_never().unwrap_or(false)
+        })
+        .await;
+
+        let action: String = eval(&t.vt.host, "return ELICIT_ORDER_RES.action").await;
+        assert_eq!(action, "cancel");
+        let cancelled_notice: bool = eval(
+            &t.vt.host,
+            r#"
+            for _, m in ipairs(NOTIFY_LOGS) do
+                if type(m) == "string" and m:find("Cancelled demo input request", 1, true) then
+                    return true
+                end
+            end
+            return false
+            "#,
+        )
+        .await;
+        assert!(cancelled_notice, "expected Cancelled demo input request notice");
+    })
+    .await
+}

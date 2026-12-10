@@ -151,6 +151,9 @@ return function(D)
 				if entries.truncated then
 					cacheable = false
 				end
+				table.sort(entries, function(a, b)
+					return tostring(a.name or "") < tostring(b.name or "")
+				end)
 				for _, entry in ipairs(entries) do
 					if entry.kind == "dir" then
 						local path = root.root .. "/" .. entry.name .. "/SKILL.md"
@@ -283,8 +286,14 @@ return function(D)
 				if warn then
 					problem(probs, p, warn)
 				end
+				if fm.name ~= nil and type(fm.name) ~= "string" then
+					problem(probs, p, ("name must be a string (got %s); using directory name"):format(type(fm.name)))
+				elseif fm.name == "" then
+					problem(probs, p, "name is empty; using directory name")
+				end
 				local name = (type(fm.name) == "string" and fm.name ~= "") and fm.name or entry.name
-				local desc = type(fm.description) == "string" and fm.description:match("^%s*(.-)%s*$") or ""
+				local desc_raw = fm.description
+				local desc = type(desc_raw) == "string" and desc_raw:match("^%s*(.-)%s*$") or ""
 				for _, msg in ipairs(name_problems(name)) do
 					problem(probs, p, msg)
 				end
@@ -294,7 +303,14 @@ return function(D)
 				if type(fm.compatibility) == "string" and #fm.compatibility > MAX_COMPATIBILITY then
 					problem(probs, p, ("compatibility exceeds %d characters"):format(MAX_COMPATIBILITY))
 				end
-				if desc == "" then
+				if desc_raw ~= nil and type(desc_raw) ~= "string" then
+					problem(
+						probs,
+						p,
+						("description must be a string (got %s); skill skipped"):format(type(desc_raw)),
+						true
+					)
+				elseif desc == "" then
 					problem(probs, p, "description is required; skill skipped", true)
 				elseif seen[name] then
 					problem(probs, p, ('name "%s" collides with %s; that one is used'):format(name, seen[name]), true)
@@ -523,6 +539,7 @@ return function(D)
 		checks[#checks + 1] = {
 			name = "skills",
 			ok = skipped == 0,
+			warn = #problems > 0,
 			detail = ("%d loaded, %d skipped, %d warning(s)"):format(#skills, skipped, #problems - skipped)
 				.. (#lines > 0 and ("; " .. table.concat(lines, "; ")) or ""),
 		}

@@ -2201,3 +2201,65 @@ async fn subdir_instructions_work_for_filesystem_roots_and_path_aliases() {
     })
     .await;
 }
+
+/// Issue #877 & #878:
+/// - #877: oversized `AGENTS.md` emits `"mare: warning:"` truncation notice to stderr in headless `-p` and `--json`.
+/// - #878: non-string `name` / `description` frontmatter emit explicit skip warnings and cause `doctor --json`
+///   to mark `skills` check as `warn: true` (exit 0) rather than failing exit 1; valid skills scan deterministically.
+#[test]
+fn agents_md_oversized_warns_headless_stderr_and_bad_skill_frontmatter_warns_doctor() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+
+    // 300 KiB AGENTS.md exceeds default instruction cap.
+    std::fs::write(work.path().join("AGENTS.md"), "a".repeat(300 * 1024)).unwrap();
+
+    // Skill with numeric description (non-string), skill with empty name, and valid skills z/a.
+    let skills = home.path().join("config/skills");
+    write(&skills.join("bad-desc/SKILL.md"), "---\nname: bad-desc\ndescription: 123\n---\nbody\n");
+    write(&skills.join("bad-name/SKILL.md"), "---\nname: 999\ndescription: valid\n---\nbody\n");
+    write(&skills.join("z-skill/SKILL.md"), "---\nname: z-skill\ndescription: z\n---\nz\n");
+    write(&skills.join("a-skill/SKILL.md"), "---\nname: a-skill\ndescription: a\n---\na\n");
+
+    let out = mare_cmd()
+        .args(["-p", "--no-session", "--json", "--model", "faux/echo", "hello"])
+        .env("HOME", home.path())
+        .env("MARE_HOME", home.path())
+        .current_dir(work.path())
+        .stdin(std::process::Stdio::null())
+        .run_output();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr={stderr}");
+    assert!(
+        stderr.contains("mare: warning:") && stderr.contains("AGENTS.md"),
+        "expected AGENTS.md truncation warning on stderr:\n{stderr}"
+    );
+    // --json stdout must still remain pure JSONL despite stderr warning.
+    for line in stdout.lines() {
+        serde_json::from_str::<Value>(line).unwrap_or_else(|e| panic!("corrupt --json line ({e}): {line}"));
+    }
+
+    let doc = mare_cmd()
+        .args(["doctor", "--json"])
+        .env("HOME", home.path())
+        .env("MARE_HOME", home.path())
+        .current_dir(work.path())
+        .run_output();
+    let doc_out = String::from_utf8_lossy(&doc.stdout);
+    let rep: Value = serde_json::from_str(&doc_out).unwrap();
+    let checks = rep["checks"].as_array().unwrap();
+    let hard_failures: Vec<&str> =
+        checks.iter().filter(|c| c["ok"] == false && c["warn"] != true).filter_map(|c| c["name"].as_str()).collect();
+    assert_eq!(
+        hard_failures,
+        vec!["credential sources"],
+        "bad skill frontmatter must warn instead of causing a fatal doctor failure: {checks:?}"
+    );
+    let skills_chk = checks.iter().find(|c| c["name"] == "skills").expect("skills check");
+    assert_eq!(skills_chk["ok"], false, "{skills_chk}");
+    assert_eq!(skills_chk["warn"], true, "{skills_chk}");
+    let detail = skills_chk["detail"].as_str().unwrap_or("");
+    assert!(detail.contains("description must be a string"), "expected type mismatch detail: {skills_chk}");
+    assert!(detail.contains("name must be a string"), "expected name warning detail: {skills_chk}");
+}

@@ -184,6 +184,14 @@ pub async fn run_cli<F>(f: F) -> anyhow::Result<()>
 where
     F: FnOnce(&mut dyn FnMut(String)) -> anyhow::Result<()> + Send + 'static,
 {
+    run_cli_to(false, f).await
+}
+
+/// Like [`run_cli`], optionally routing progress lines to stderr instead of stdout.
+pub async fn run_cli_to<F>(to_stderr: bool, f: F) -> anyhow::Result<()>
+where
+    F: FnOnce(&mut dyn FnMut(String)) -> anyhow::Result<()> + Send + 'static,
+{
     let token = CancellationToken::new();
     let t2 = token.clone();
     let ctrl_c = tokio::task::spawn_local(async move {
@@ -202,8 +210,15 @@ where
                     return;
                 }
                 let redacted = mare_shared::redact::redact_str(&l);
-                let mut out = std::io::stdout().lock();
-                if let Err(e) = writeln!(out, "{redacted}").and_then(|()| out.flush())
+                let write_res = if to_stderr {
+                    let mut err = std::io::stderr().lock();
+                    writeln!(err, "{redacted}").and_then(|()| err.flush())
+                } else {
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out, "{redacted}").and_then(|()| out.flush())
+                };
+                if let Err(e) = write_res
+                    && !to_stderr
                     && e.kind() == std::io::ErrorKind::BrokenPipe
                 {
                     log_broken.store(true, std::sync::atomic::Ordering::Relaxed);

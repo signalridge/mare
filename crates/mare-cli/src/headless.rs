@@ -96,8 +96,11 @@ async fn session_record(host: &Host) -> headless::SessionRecord {
         && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>(s).await
     {
         rec.session_id = t.get::<Option<String>>("session_id").ok().flatten();
-        rec.path = t.get::<Option<String>>("path").ok().flatten();
+        let path = t.get::<Option<String>>("path").ok().flatten();
+        let planned = t.get::<Option<String>>("planned").ok().flatten();
+        let has_resume_error = t.get::<Option<String>>("resume_error").ok().flatten().is_some();
         rec.ephemeral = t.get::<Option<bool>>("ephemeral").ok().flatten().unwrap_or(false);
+        rec.path = if rec.ephemeral || has_resume_error { None } else { path.or(planned) };
     }
     rec.model = host.state().await.get("model").and_then(|m| m.as_str()).map(str::to_string);
     rec
@@ -352,6 +355,8 @@ struct HeadlessRunState {
     denials: Vec<String>,
     // Only public model-authored calls supply display text. Never retain execution rewrites.
     requested_calls: std::collections::HashMap<String, serde_json::Value>,
+    child_requests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>>,
+    approval_contexts: std::collections::HashMap<String, (Option<u64>, Option<serde_json::Value>)>,
     /// the run's cost so far (the usage plugin's running total): `settled.usage.cost` (the agent
     /// result's usage has tokens only)
     run_cost: Option<serde_json::Value>,
@@ -365,6 +370,8 @@ impl HeadlessRunState {
             approval_abort: false,
             denials: Vec::new(),
             requested_calls: std::collections::HashMap::new(),
+            child_requests: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            approval_contexts: std::collections::HashMap::new(),
             run_cost: None,
         }
     }
@@ -438,6 +445,13 @@ impl HeadlessRunState {
                 _ => {}
             }
         }
+        if ev.name == "approval/requested"
+            && let Some(aid) = ev.payload.get("approval_id").and_then(|v| v.as_str())
+        {
+            let child_id = ev.payload.get("child_approval_id").and_then(|v| v.as_u64());
+            let snapshot = ev.payload.get("snapshot").cloned();
+            self.approval_contexts.insert(aid.to_string(), (child_id, snapshot));
+        }
         if ev.name == "approval/resolved" {
             let result = ev.payload.get("result").unwrap_or(&ev.payload);
             let call_id = ev
@@ -446,10 +460,22 @@ impl HeadlessRunState {
                 .and_then(|id| id.as_str())
                 .or_else(|| result.pointer("/call/tool_call_id").and_then(|id| id.as_str()));
             let requested = call_id.and_then(|id| self.requested_calls.remove(id));
+            let approval_ctx = ev
+                .payload
+                .get("approval_id")
+                .and_then(|v| v.as_str())
+                .and_then(|aid| self.approval_contexts.remove(aid));
+            let child_id = approval_ctx
+                .as_ref()
+                .and_then(|(cid, _)| *cid)
+                .or_else(|| result.get("child_approval_id").and_then(|v| v.as_u64()));
+            let child_req =
+                child_id.and_then(|cid| self.child_requests.lock().unwrap_or_else(|e| e.into_inner()).remove(&cid));
+            let snapshot = approval_ctx.and_then(|(_, snap)| snap);
             match result.get("decision").and_then(|d| d.as_str()) {
                 Some("unavailable") => {
                     self.approval_unavailable = true;
-                    self.denials.push(denial_line(result, requested.as_ref()));
+                    self.denials.push(denial_line(result, requested.as_ref(), child_req.as_ref(), snapshot.as_ref()));
                 }
                 Some("abort") => self.approval_abort = true,
                 _ => {}
@@ -476,20 +502,20 @@ struct TurnLoopResult {
 
 async fn handle_resume_error(host: &Host, json: bool, output: &crate::headless_output::Output) -> Result<Option<i32>> {
     // `--resume <unknown>` / `-c` with nothing to continue: an error (exit 1), never a silent
-    // new session
-    let Some(err) = resume_error(host).await else {
+    // new session; usage-level conflicts (e.g. duplicate `--session-id`) exit 2.
+    let Some((err, code)) = resume_error_details(host).await else {
         return Ok(None);
     };
+    let is_usage = code.as_deref() == Some("usage");
+    let exit_code = if is_usage { 2 } else { 1 };
+    let reason = if is_usage { "usage" } else { "error" };
+    let err_code = if is_usage { "invalid_arguments" } else { "internal" };
     if json {
         let session = serde_json::to_value(session_record(host).await)?;
         write_line(output, "session", session).await;
-        let err_obj = event_error("internal", &err, None);
-        let s = headless::Settled {
-            error: Some(err_obj.clone()),
-            exit_code: 1,
-            reason: "error".into(),
-            ..Default::default()
-        };
+        let err_obj = event_error(err_code, &err, None);
+        let s =
+            headless::Settled { error: Some(err_obj.clone()), exit_code, reason: reason.into(), ..Default::default() };
         write_line(output, "turn.failed", serde_json::to_value(headless::TurnFailed { error: err_obj })?).await;
         write_line(output, "settled", serde_json::to_value(&s).unwrap_or_default()).await;
     }
@@ -498,7 +524,7 @@ async fn handle_resume_error(host: &Host, json: bool, output: &crate::headless_o
     if let Some(code) = settle_stdout_error(output) {
         return Ok(Some(code));
     }
-    Ok(Some(1))
+    Ok(Some(exit_code))
 }
 
 fn setup_tap(
@@ -511,7 +537,7 @@ fn setup_tap(
     host.kernel.open_headless_cursor(Arc::new(move |name| {
         let output = json && json_event(&event_log, name, stream_deltas);
         let tracking = matches!(name, "approval/resolved" | "usage/changed");
-        let cache = name == "item/completed";
+        let cache = matches!(name, "item/completed" | "approval/requested");
         (output || tracking || cache).then_some(mare_kernel::HeadlessSelection {
             selected: output,
             required: tracking || (output && required_event(&event_log, name)),
@@ -963,7 +989,8 @@ async fn emit_settled_and_denials(
         }
         write_line(output, "settled", serde_json::to_value(settled)?).await;
     } else if !invalid_output
-        && ((settled.exit_code == Outcome::SaveFailed.code() && !settled.text.is_empty()) || res_ok)
+        && ((settled.exit_code == Outcome::SaveFailed.code() && !settled.text.is_empty())
+            || (res_ok && settled.error.is_none()))
     {
         write_out(output, crate::headless_output::Line::Text(settled.text.clone())).await;
     }
@@ -1000,6 +1027,58 @@ async fn emit_settled_and_denials(
     Ok(settled.exit_code)
 }
 
+fn install_headless_kernel_error_listener(
+    host: &Host,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+) -> Option<mlua::Function> {
+    let (ctx, owner) = (host.kernel.host_ctx().ok()?, host.kernel.host_owner().ok()?);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::<(String, String)>::new()));
+    let f = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |_, ev: mlua::Value| {
+        let mlua::Value::Table(t) = ev else {
+            return Ok(());
+        };
+        let plugin = t.get::<Option<String>>("plugin").ok().flatten().unwrap_or_else(|| "?".into());
+        let event = t.get::<Option<String>>("event").ok().flatten().unwrap_or_default();
+        let what = t.get::<Option<String>>("what").ok().flatten().unwrap_or_else(|| format!("hook `{event}`"));
+        let raw_err = t
+            .get::<Option<String>>("error")
+            .ok()
+            .flatten()
+            .or_else(|| t.get::<Option<String>>(mare_shared::MESSAGE_KEY).ok().flatten())
+            .unwrap_or_default();
+        if !seen.lock().unwrap_or_else(|e| e.into_inner()).insert((plugin.clone(), what.clone())) {
+            return Ok(());
+        }
+        let cleaned = clean_error(&raw_err);
+        let safe_err = mare_shared::ansi::label(&mare_shared::redact::redact_str(&cleaned), usize::MAX);
+        let safe_plugin = mare_shared::ansi::label(&plugin, usize::MAX);
+        let safe_what = mare_shared::ansi::label(&what, usize::MAX);
+        let _ = tx.send(format!("mare: plugin `{safe_plugin}` {safe_what} failed: {safe_err}"));
+        Ok(())
+    })
+    .ok()?;
+    host.kernel.host_on(&ctx, owner, "kernel/error", f, mare_kernel::HostOn::default()).ok()
+}
+
+/// Observe `agent/child-approval` (`expose = "process"`) in-process so headless denial lines can
+/// report the subagent identity and command/path without leaking process-only events over taps.
+fn install_headless_child_approval_listener(
+    host: &Host,
+    child_requests: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>>,
+) -> Option<mlua::Function> {
+    let (ctx, owner) = (host.kernel.host_ctx().ok()?, host.kernel.host_owner().ok()?);
+    let f = mare_shared::lua::reg::internal_sync_fn(host.lua(), move |lua, ev: mlua::Value| {
+        if let Ok(payload) = mare_shared::lua::lua_to_json(lua, ev)
+            && let Some(req_id) = payload.get("request_id").and_then(|v| v.as_u64())
+        {
+            child_requests.lock().unwrap_or_else(|e| e.into_inner()).insert(req_id, payload);
+        }
+        Ok(())
+    })
+    .ok()?;
+    host.kernel.host_on(&ctx, owner, "agent/child-approval", f, mare_kernel::HostOn::default()).ok()
+}
+
 async fn run_inner(
     host: Arc<Host>,
     prompt: String,
@@ -1011,6 +1090,8 @@ async fn run_inner(
     if let Some(code) = handle_resume_error(&host, json, output).await? {
         return Ok(code);
     }
+    let (kernel_err_tx, mut kernel_err_rx) = tokio::sync::mpsc::unbounded_channel();
+    let kernel_err_release = install_headless_kernel_error_listener(&host, kernel_err_tx);
     let (tap, mut rx) = setup_tap(&host, json, stream_deltas);
     if json {
         let rec = serde_json::to_value(session_record(&host).await)?;
@@ -1018,6 +1099,7 @@ async fn run_inner(
     }
     let mut tap_failure = tap.failure.clone();
     let mut state = HeadlessRunState::new(json);
+    let child_req_release = install_headless_child_approval_listener(&host, state.child_requests.clone());
     let TurnLoopResult { mut res, forced, mut event_failed, mut abort } =
         run_turn_loop(&host, prompt, output_schema, &mut rx, &mut tap_failure, &mut state, output).await;
 
@@ -1051,6 +1133,17 @@ async fn run_inner(
     if !event_failed && !output.has_error() {
         drain_ready(&mut rx, &mut state, output, &mut res).await;
     }
+    // Let any `kernel/error` spawned from `turn/completed` or `app/shutdown` run before releasing.
+    tokio::task::yield_now().await;
+    if let Some(release) = kernel_err_release {
+        let _ = release.call::<()>(());
+    }
+    if let Some(release) = child_req_release {
+        let _ = release.call::<()>(());
+    }
+    while let Ok(line) = kernel_err_rx.try_recv() {
+        output.stderr(&line);
+    }
     drop(host);
     if let Some(code) = settle_stdout_error(output) {
         return Ok(code);
@@ -1068,17 +1161,38 @@ async fn run_inner(
 /// Widest a denied call's summary goes on its stderr line.
 const DENIAL_SUMMARY_WIDTH: usize = 100;
 
-/// `mare: denied <tool>: <one-line summary> (<reason or source>)` for an `approval/resolved`
-/// nobody answered (prints one declined line per command).
-fn denial_line(payload: &serde_json::Value, requested: Option<&serde_json::Value>) -> String {
+/// `mare: denied <tool>[ (subagent <id>)]: <one-line summary> (<reason or source>)` for an
+/// `approval/resolved` nobody answered (prints one declined line per command).
+fn denial_line(
+    payload: &serde_json::Value,
+    requested: Option<&serde_json::Value>,
+    child_req: Option<&serde_json::Value>,
+    snapshot: Option<&serde_json::Value>,
+) -> String {
     let call = payload.get("call");
-    let tool = call.and_then(|c| c.get("name")).and_then(|n| n.as_str()).unwrap_or("tool");
+    let tool = call
+        .and_then(|c| c.get("name"))
+        .and_then(|n| n.as_str())
+        .or_else(|| child_req.and_then(|c| c.get("tool")).and_then(|n| n.as_str()))
+        .unwrap_or("tool");
     let safe_request = requested.map(mare_shared::redact::redact_json);
-    let args = safe_request.as_ref().and_then(|call| call.get("arguments"));
-    let text = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_str());
-    let what = text("command")
-        .or_else(|| text("path"))
-        .or_else(|| text("file_path"))
+    let safe_child = child_req.map(mare_shared::redact::redact_json);
+    let safe_snap = snapshot.map(mare_shared::redact::redact_json);
+    let args = safe_request
+        .as_ref()
+        .and_then(|call| call.get("arguments"))
+        .or_else(|| safe_snap.as_ref().and_then(|s| s.get("arguments")));
+    fn text<'a>(obj: Option<&'a serde_json::Value>, k: &str) -> Option<&'a str> {
+        obj.and_then(|a| a.get(k)).and_then(|v| v.as_str())
+    }
+    let what = text(args, "command")
+        .or_else(|| text(args, "path"))
+        .or_else(|| text(args, "file_path"))
+        .or_else(|| text(safe_child.as_ref(), "command"))
+        .or_else(|| text(safe_child.as_ref(), "path"))
+        .or_else(|| text(safe_child.as_ref(), "file_path"))
+        .or_else(|| text(safe_snap.as_ref(), "command"))
+        .or_else(|| text(safe_snap.as_ref(), "path"))
         .map(str::to_string)
         .or_else(|| args.filter(|a| !a.is_null()).map(|a| a.to_string()))
         .unwrap_or_default();
@@ -1086,14 +1200,26 @@ fn denial_line(payload: &serde_json::Value, requested: Option<&serde_json::Value
     if one_line.chars().count() > DENIAL_SUMMARY_WIDTH {
         one_line = one_line.chars().take(DENIAL_SUMMARY_WIDTH - 1).collect::<String>() + "…";
     }
+    let subagent = safe_child
+        .as_ref()
+        .and_then(|c| c.get("origin"))
+        .and_then(|o| o.get("agent_id").or_else(|| o.get("label")).or_else(|| o.get("id")).and_then(|v| v.as_str()))
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" (subagent {s})"))
+        .unwrap_or_default();
     let why = payload
         .get("reason")
         .and_then(|r| r.as_str())
         .filter(|r| !r.is_empty())
-        .or_else(|| payload.get("source").and_then(|s| s.as_str()))
+        .or_else(|| {
+            payload
+                .get("source")
+                .and_then(|s| s.as_str())
+                .map(|s| if s == "none" { "no interactive responder" } else { s })
+        })
         .unwrap_or("no answer");
     let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
-    format!("mare:   denied {tool}: {one_line} ({why})")
+    format!("mare:   denied {tool}{subagent}: {one_line} ({why})")
 }
 
 #[cfg(test)]
@@ -1308,5 +1434,38 @@ mod tests {
                 );
             })
             .await;
+    }
+
+    #[test]
+    fn denial_line_maps_none_source_and_uses_child_approval_context() {
+        let payload = serde_json::json!({
+            "source": "none",
+            "child_approval_id": "ca-1"
+        });
+        let child_req = serde_json::json!({
+            "origin": { "agent_id": "worker-1" },
+            "tool": "bash",
+            "command": "rm -rf /tmp/nonexistent"
+        });
+        let line = super::denial_line(&payload, None, Some(&child_req), None);
+        assert!(line.contains("denied bash"), "missing tool: {line}");
+        assert!(line.contains("(subagent worker-1)"), "missing subagent context: {line}");
+        assert!(line.contains("rm -rf /tmp/nonexistent"), "missing command: {line}");
+        assert!(line.contains("no interactive responder"), "must map source=none: {line}");
+        assert!(!line.contains("source: none"), "must not leak raw source=none: {line}");
+
+        let write_payload = serde_json::json!({
+            "call": { "name": "write" },
+            "source": "none"
+        });
+        let snapshot = serde_json::json!({
+            "kind": "tool",
+            "tool": "write",
+            "path": "/tmp/foo.txt"
+        });
+        let line2 = super::denial_line(&write_payload, None, None, Some(&snapshot));
+        assert!(line2.contains("denied write"), "missing write tool: {line2}");
+        assert!(line2.contains("/tmp/foo.txt"), "missing snapshot path: {line2}");
+        assert!(line2.contains("no interactive responder"), "missing source mapping: {line2}");
     }
 }

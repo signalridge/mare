@@ -1060,6 +1060,27 @@ fn acp_strict_config_rejects_trusted_project_warning_without_killing_connection(
             json!(null)
         });
     assert!(good_res["result"]["sessionId"].as_str().is_some(), "healthy workspace must still open: {good_res}");
+    rpc.kill_and_wait();
+}
+
+/// Issue #900: ACP returns `-32602` (`InvalidParams`) on nonexistent absolute `session/new` `cwd`
+/// and on empty `session/prompt` arrays.
+#[test]
+fn acp_rejects_nonexistent_cwd_and_empty_prompt_with_invalid_params() {
+    let (mut rpc, home) = acp(json!([{ "text": "ok" }]));
+    let init = rpc.call_raw("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
+
+    let missing_cwd = home.path().join("definitely-missing-subdir-900");
+    let bad_new = rpc.call_raw("session/new", json!({ "cwd": missing_cwd, "mcpServers": [] }), |_| json!(null));
+    assert_eq!(bad_new["error"]["code"], -32602, "missing cwd must fail with -32602: {bad_new}");
+
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let s = rpc.call_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    let empty_prompt = rpc.call_raw("session/prompt", json!({ "sessionId": sid, "prompt": [] }), |_| json!(null));
+    assert_eq!(empty_prompt["error"]["code"], -32602, "empty prompt must fail with -32602: {empty_prompt}");
 
     rpc.kill_and_wait();
 }

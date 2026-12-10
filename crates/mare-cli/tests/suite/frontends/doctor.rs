@@ -346,3 +346,59 @@ fn doctor_fails_permissions_check_when_session_dir_cannot_be_read() {
     );
     assert!(!out.status.success(), "doctor must exit non-zero when permissions check cannot run");
 }
+
+/// Issue #875 & #901: fresh `MARE_HOME` after `mare -p` treats missing lazy dirs (`log/`, `cache/luac/`)
+/// as non-fatal `directories` warning (exit 0), and healthy `session index` has no stale `warn: true`.
+#[test]
+fn doctor_treats_missing_lazy_dirs_as_warning_and_healthy_session_index_unwarned() {
+    let home = tempfile::tempdir().unwrap();
+    let run = mare_cmd()
+        .args(["-p", "--model", "faux/echo", "--yolo", "hi"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(run.status.success(), "stderr={}", String::from_utf8_lossy(&run.stderr));
+
+    let doc = mare_cmd().args(["doctor", "--json"]).env("MARE_HOME", home.path()).run_output();
+    let text = String::from_utf8_lossy(&doc.stdout);
+    let report: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("invalid JSON ({e}): {text}"));
+    let checks = report["checks"].as_array().unwrap();
+    let dirs = checks.iter().find(|c| c["name"] == "directories").expect("directories check");
+    assert_eq!(dirs["ok"], false, "lazy dirs missing should mark ok=false: {dirs}");
+    assert_eq!(dirs["warn"], true, "missing directories must be non-fatal warn=true: {dirs}");
+
+    let hard_failures: Vec<&str> =
+        checks.iter().filter(|c| c["ok"] == false && c["warn"] != true).filter_map(|c| c["name"].as_str()).collect();
+    assert_eq!(
+        hard_failures,
+        vec!["credential sources"],
+        "missing lazy dirs must not count as a fatal doctor failure: {checks:?}"
+    );
+
+    let idx = checks.iter().find(|c| c["name"] == "session index").expect("session index check");
+    assert_eq!(idx["ok"], true, "{idx}");
+    assert!(idx["warn"].is_null() || idx["warn"] == false, "healthy session index must not warn: {idx}");
+
+    // When `session index` has `ok == false` (e.g. unindexed headerless session file), doctor
+    // reports it with `warn: true` (`!` mark) rather than a hard error (`✗`).
+    let bad_dir = home.path().join("state/sessions/proj");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::write(bad_dir.join("noheader.jsonl"), "not a valid header\n").unwrap();
+
+    let doc_warn_json = mare_cmd().args(["doctor", "--json"]).env("MARE_HOME", home.path()).run_output();
+    let warn_report: Value = serde_json::from_slice(&doc_warn_json.stdout).unwrap();
+    let idx_warn = warn_report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "session index")
+        .expect("session index check");
+    assert_eq!(idx_warn["ok"], false, "{idx_warn}");
+    assert_eq!(idx_warn["warn"], true, "unhealthy session index must mark warn=true: {idx_warn}");
+
+    let doc_warn_plain = mare_cmd().args(["doctor"]).env("MARE_HOME", home.path()).run_output();
+    let plain_out = String::from_utf8_lossy(&doc_warn_plain.stdout);
+    let idx_line = plain_out.lines().find(|l| l.contains("session index")).unwrap_or("");
+    assert!(idx_line.starts_with('!'), "expected `!` warning mark for session index line, got: {idx_line:?}");
+}

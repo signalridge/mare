@@ -636,3 +636,29 @@ async fn mare_offline_blocks_plugin_check_and_startup_clone_while_keeping_instal
     })
     .await
 }
+
+/// Issue #901: `mare update --method bogus --self --json` emits structured JSON `{ "error": ... }`
+/// on stdout, keeps `mare:` error on stderr, and exits 2.
+#[test]
+fn update_json_error_emits_valid_json_on_stdout_and_exits_2() {
+    let home = tempfile::tempdir().unwrap();
+    let out =
+        mare_cmd().args(["update", "--self", "--method", "bogus", "--json"]).env("MARE_HOME", home.path()).run_output();
+    assert_eq!(out.status.code(), Some(2), "unknown --method must exit 2");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("expected JSON error on stdout ({e}): {stdout}"));
+    assert!(
+        parsed["error"].as_str().is_some_and(|m| m.contains("bogus")),
+        "expected JSON error describing unknown method: {parsed}"
+    );
+    assert!(stderr.contains("mare:"), "expected mare: diagnostic on stderr: {stderr}");
+
+    // Plain-text unknown `--method` also exits 2 (usage parity with `--json`).
+    let plain = mare_cmd().args(["update", "--self", "--method", "bogus"]).env("MARE_HOME", home.path()).run_output();
+    assert_eq!(plain.status.code(), Some(2), "plain-text unknown --method must also exit 2");
+    assert!(plain.stdout.is_empty(), "plain-text error must not write to stdout");
+    let plain_err = String::from_utf8_lossy(&plain.stderr);
+    assert!(plain_err.contains("mare:") && plain_err.contains("bogus"), "got stderr: {plain_err:?}");
+}

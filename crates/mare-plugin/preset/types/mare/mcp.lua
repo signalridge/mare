@@ -49,6 +49,7 @@
 ---@field type "tools_changed"|"prompts_changed"|"resources_changed"|"reconnected"|"elicit"
 ---@field id? integer server JSON-RPC request id (when `type == "elicit"`)
 ---@field params? table elicitation payload (when `type == "elicit"`)
+---@field property_order? string[] field order from `requestedSchema.properties` (when `type == "elicit"`)
 ---@field cancel? mare.Token cancelled if the server cancels the elicitation or the client closes
 
 ---@class (exact) mare.McpTls

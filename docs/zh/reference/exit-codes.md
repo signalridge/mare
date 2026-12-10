@@ -11,8 +11,8 @@
 | 代码 | `settled.reason` | 含义 |
 |---|---|---|
 | 0 | `completed` | 这一轮没有出错地完成。 |
-| 1 | `error` | provider、工具或运行时错误。也包括 `-c` 或 `--resume` 找不到的会话，以及 SIGTERM 或 SIGHUP。 |
-| 2 | `usage` | 参数或配置有误：未知的标志、没有提示词、无法读取的标准输入、失败的 `init.lua`、`--strict-config` 下的配置警告，或信任问题。运行从未开始。 |
+| 1 | `error` | provider、工具或运行时错误。也包括 `-c` 或 `--resume` 找不到的会话、未知的 `--agent` 类型、阻塞启动的插件失败（例如 `on_invalid = "fail"`），以及 SIGTERM 或 SIGHUP。 |
+| 2 | `usage` | 参数或配置有误：未知的标志、不兼容或无效的标志值（例如 `--session-id` 格式无效或 ID 重复、未配合 `-c`/`--resume` 使用 `--fork-session` / `--all`、未配合 `--json` 使用 `--stream-deltas`、`--no-session` 与 `-c`/`--resume`/`--fork-session`/`--session-id` 混用，或空的 `-m`/`--name`/`--append-system-prompt`）、没有提示词、无法读取的标准输入、损坏的 `state.json` 或失败的 `init.lua`、`--strict-config` 下的配置警告，或信任问题。运行从未开始。 |
 | 3 | `approval_unavailable` | 一次审批被回答为“拒绝并停止”（`abort`），这一轮被停止。 |
 | 4 | `max_turns` | 达到 `--max-turns`。 |
 | 4 | `timeout` | 达到 `--timeout`。 |
@@ -26,6 +26,7 @@
 - `--timeout` 约束整个运行，包括输出的送达。触发时，mare 取消这一轮，尝试写入 `turn.failed` 和 `settled`（reason 为 `timeout`），并以 4 退出。如果标准输出的读取方被阻塞，流可能在没有它们的情况下结束，因此请将缺失的 `settled` 视为失败。
 - 第一次 SIGINT 取消这一轮并正常结束，退出码为 130。第二次 SIGINT 会立即以 130 退出，且不写入 `settled` 记录。
 - `--json` 下的用法错误仍会打印 `session`、`turn.failed` 和 `settled` 行，这样读取流的脚本总能得到结果。
+- 在普通 `-p` 模式下，没有产生最终回答就出错退出的运行会把错误写入 stderr，而保持 stdout 为空（不输出多余的空行）。
 - 在无界面运行（`-p` 和 `--json`）之外使用 `--timeout` 会以 2 被拒绝。
 
 ```sh

@@ -232,6 +232,8 @@ return function(D)
 									title = ("Start the MCP server %s from %s?"):format(e.name, e.file),
 									body = { what, "Approval is remembered until its configuration changes." },
 									items = { "Approve and start", "Not now" },
+									allow_search = false,
+									background = true,
 								})
 								if i == 1 then
 									approve(e)

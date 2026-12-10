@@ -27,8 +27,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mare_binding::http_serve::host_transport::{
     AuthOutcome, AuthState, ServeBody, TokenSource, accept_backoff_wait, acquire_permit,
     create_websocket_upgrade_response, empty_body, full_body, is_loopback_host, is_loopback_ip,
-    is_websocket_upgrade_request, next_listener_cookie_name, parse_trusted_hosts, plain_status_response,
-    validate_request_host, validate_request_origin,
+    is_websocket_upgrade_request, parse_trusted_hosts, plain_status_response, validate_request_host,
+    validate_request_origin,
 };
 use mare_host::{AssetResolve, WebListenerInfo, WebRouteRequest};
 use serde::{Deserialize, Serialize};
@@ -578,7 +578,8 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
         _ => (WebTokenKind::Static, None),
     };
     let mut auth = AuthState::new(cfg.token_source)?;
-    auth.set_cookie_name(next_listener_cookie_name(local_addr.port()));
+    auth.set_cookie_name(format!("mare_host_session_{}", local_addr.port()));
+    auth.set_persistent_hmac_cookies(true);
     let has_tls = tls_acceptor.is_some();
     auth.set_secure_cookie(has_tls);
     let (adv_host, adv_port, adv_authority) = advertised_endpoint(&cfg.host, local_addr, has_tls, &cfg.trusted_hosts);
@@ -752,7 +753,8 @@ pub(crate) async fn serve_test_http_with_transport<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut auth = AuthState::new(TokenSource::Static(token.to_string())).unwrap();
-    auth.set_cookie_name(next_listener_cookie_name(bind_addr.port()));
+    auth.set_cookie_name(format!("mare_host_session_{}", bind_addr.port()));
+    auth.set_persistent_hmac_cookies(true);
     auth.set_secure_cookie(has_tls);
     let mut trusted = Vec::new();
     append_bound_host_trust(&mut trusted, &bind_addr.ip().to_string(), bind_addr, is_loopback_bind, has_tls);
@@ -897,6 +899,8 @@ mare.plugins.add { "signalridge/mare-web" }</code></pre>
 </html>
 "#;
 
+const UI_SHELL_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+
 fn recovery_html_response(head_only: bool) -> hyper::Response<ServeBody> {
     let body = if head_only { empty_body() } else { full_body(WEB_RECOVERY_HTML) };
     hyper::Response::builder()
@@ -904,6 +908,8 @@ fn recovery_html_response(head_only: bool) -> hyper::Response<ServeBody> {
         .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(http::header::CONTENT_LENGTH, WEB_RECOVERY_HTML.len())
         .header("x-content-type-options", "nosniff")
+        .header("content-security-policy", UI_SHELL_CSP)
+        .header("x-frame-options", "SAMEORIGIN")
         .header(http::header::CACHE_CONTROL, "no-store")
         .body(body)
         .unwrap_or_else(|_| plain_status_response(StatusCode::OK, "mare Web UI is not installed"))
@@ -984,11 +990,17 @@ fn if_none_match_matches_with_weak(headers: &HeaderMap, etag: &str) -> Option<bo
     matched.then_some(matched_weak)
 }
 
-fn apply_panel_entry_headers(builder: http::response::Builder, is_panel_entry: bool) -> http::response::Builder {
+fn apply_document_security_headers(
+    builder: http::response::Builder,
+    is_panel_entry: bool,
+    content_type: &str,
+) -> http::response::Builder {
     if is_panel_entry {
         builder
             .header("content-security-policy", "sandbox allow-scripts; frame-ancestors 'self'")
             .header("x-frame-options", "SAMEORIGIN")
+    } else if content_type.starts_with("text/html") {
+        builder.header("content-security-policy", UI_SHELL_CSP).header("x-frame-options", "SAMEORIGIN")
     } else {
         builder
     }
@@ -1054,7 +1066,7 @@ fn asset_response(
                 if is_negotiable {
                     builder = builder.header(http::header::VARY, "Accept-Encoding");
                 }
-                builder = apply_panel_entry_headers(builder, is_panel_entry);
+                builder = apply_document_security_headers(builder, is_panel_entry, content_type);
                 if let Some(dd) = &dist_digest {
                     builder = builder.header("mare-dist-digest", dd);
                 }
@@ -1090,7 +1102,7 @@ fn asset_response(
             if let Some(encoding) = content_encoding {
                 builder = builder.header(http::header::CONTENT_ENCODING, encoding);
             }
-            builder = apply_panel_entry_headers(builder, is_panel_entry);
+            builder = apply_document_security_headers(builder, is_panel_entry, content_type);
             if let Some(dd) = &dist_digest {
                 builder = builder.header("mare-dist-digest", dd);
             }

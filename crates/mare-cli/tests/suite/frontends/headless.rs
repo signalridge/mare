@@ -676,3 +676,133 @@ fn headless_max_turns_zero_exits_4_without_sending_any_request() {
     assert_eq!(settled["data"]["reason"], "max_turns", "{settled}");
     assert_eq!(settled["data"]["termination_reason"], "turn_limit", "{settled}");
 }
+
+/// Issue #874, #897, #899, #901:
+/// - #874: headless write denial maps `source = "none"` to `"no interactive responder"`.
+/// - #897: failing `mare.on` hook emits one-line `mare: plugin` stderr without corrupting `--json`.
+/// - #899: persisted `--json` session event carries non-null `session.data.path`.
+/// - #901: `-m bogus/none -p` leaves stdout completely empty (no bare newline).
+#[test]
+fn headless_denial_context_hook_errors_session_path_and_empty_error_stdout() {
+    // 1. #901: `-m bogus/none -p` prints error to stderr and zero bytes to stdout.
+    let err_home = tempfile::tempdir().unwrap();
+    let bad_model = mare_cmd()
+        .args(["-p", "--no-session", "-m", "bogus/none", "hello"])
+        .env("MARE_HOME", err_home.path())
+        .current_dir(err_home.path())
+        .stdin(Stdio::null())
+        .run_output();
+    assert!(!bad_model.status.success(), "-m bogus/none must fail");
+    assert!(
+        bad_model.stdout.is_empty(),
+        "stdout must be empty on `-m bogus/none -p`, got: {:?}",
+        String::from_utf8_lossy(&bad_model.stdout)
+    );
+    assert!(!String::from_utf8_lossy(&bad_model.stderr).trim().is_empty());
+
+    // 2. #897 + #899: throwing user hook writes stderr and persists non-null session.data.path in `--json`.
+    let hook_home = tempfile::tempdir().unwrap();
+    let hook_work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(hook_home.path().join("config")).unwrap();
+    std::fs::write(
+        hook_home.path().join("config/init.lua"),
+        r#"mare.on("step/started", function() error("hook_897_boom") end)"#,
+    )
+    .unwrap();
+    let json_out = mare_cmd()
+        .args(["-p", "--json", "--model", "faux/echo", "--yolo", "hello"])
+        .env("MARE_HOME", hook_home.path())
+        .current_dir(hook_work.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let j_stdout = String::from_utf8_lossy(&json_out.stdout);
+    let j_stderr = String::from_utf8_lossy(&json_out.stderr);
+    assert!(json_out.status.success(), "stderr={j_stderr}");
+    assert!(j_stderr.contains("hook_897_boom"), "expected kernel/error hook diagnostic on stderr:\n{j_stderr}");
+    let events: Vec<Value> = j_stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("corrupt --json line ({e}): {l}")))
+        .collect();
+    let sess_ev = events.iter().find(|e| e["type"] == "session").expect("session event");
+    let sess_path = sess_ev["data"]["path"].as_str().expect("session.data.path must be non-null");
+    assert!(std::path::Path::new(sess_path).exists(), "session path should exist: {sess_path}");
+
+    // 3. #874: real `-p --permission read-only` write denial shows `no interactive responder`, not `source: none`.
+    let deny_home = tempfile::tempdir().unwrap();
+    let deny_work = tempfile::tempdir().unwrap();
+    let deny_script = deny_home.path().join("script.json");
+    std::fs::write(
+        &deny_script,
+        json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "denied_874.txt", "content": "nope" } }] },
+            { "text": "done" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let deny_out = mare_cmd()
+        .args(["-p", "--no-session", "--model", "faux/echo", "--permission", "read-only", "write file"])
+        .env("MARE_HOME", deny_home.path())
+        .env("MARE_FAUX_SCRIPT", &deny_script)
+        .current_dir(deny_work.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let deny_err = String::from_utf8_lossy(&deny_out.stderr);
+    assert!(
+        deny_err.contains("no interactive responder") && !deny_err.contains("source: none"),
+        "expected humanized headless denial reason on stderr, got:\n{deny_err}"
+    );
+
+    // 4. #874 end-to-end subagent denial: real `mare.subagent.start` + `bash` under `--permission read-only`
+    //    must report BOTH `(subagent ...)` and the denied command on headless stderr without leaking
+    //    `agent/child-approval` into `--json` stdout.
+    let sub_home = tempfile::tempdir().unwrap();
+    let sub_work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(sub_home.path().join("config")).unwrap();
+    let child_script = json!([
+        { "tool_calls": [{ "name": "bash", "arguments": { "command": "touch sub_874_denied.txt", "sandbox_permissions": "write:.", "justification": "test denial" } }] },
+        { "text": "child done" }
+    ]);
+    std::fs::write(
+        sub_home.path().join("config/init.lua"),
+        format!(
+            r#"
+local spawned = false
+mare.on("turn/started", function()
+    if spawned then return end
+    spawned = true
+    local child = mare.subagent.start({{
+        name = "worker-874",
+        prompt = "run bash",
+        no_session = true,
+        config = {{
+            model = "faux/echo",
+            plugins = {{ ["provider-faux"] = {{ script_json = {:?} }} }},
+        }},
+    }})
+    child:wait()
+end)
+"#,
+            child_script.to_string()
+        ),
+    )
+    .unwrap();
+    let sub_out = mare_cmd()
+        .args(["-p", "--no-session", "--json", "--model", "faux/echo", "--permission", "read-only", "parent prompt"])
+        .env("MARE_HOME", sub_home.path())
+        .current_dir(sub_work.path())
+        .stdin(Stdio::null())
+        .run_output();
+    let sub_stdout = String::from_utf8_lossy(&sub_out.stdout);
+    let sub_stderr = String::from_utf8_lossy(&sub_out.stderr);
+    assert!(
+        sub_stderr.contains("denied bash (subagent ")
+            && sub_stderr.contains("touch sub_874_denied.txt")
+            && sub_stderr.contains("no interactive responder"),
+        "subagent headless denial must include (subagent <id>), command, and responder reason:\n{sub_stderr}"
+    );
+    assert!(
+        !sub_stdout.contains("agent/child-approval"),
+        "process-scoped agent/child-approval must never leak to --json stdout:\n{sub_stdout}"
+    );
+}

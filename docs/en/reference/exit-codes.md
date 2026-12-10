@@ -11,8 +11,8 @@ The process exit codes of `mare` for headless runs, RPC and ACP servers, the int
 | Code | `settled.reason` | Meaning |
 |---|---|---|
 | 0 | `completed` | The turn finished without an error. |
-| 1 | `error` | A provider, tool or runtime error. Also a session that `-c` or `--resume` could not find, and SIGTERM or SIGHUP. |
-| 2 | `usage` | Bad arguments or configuration: an unknown flag, no prompt, an unreadable stdin, a failing `init.lua`, a config warning under `--strict-config`, or a trust problem. The run never started. |
+| 1 | `error` | A provider, tool or runtime error. Also a session that `-c` or `--resume` could not find, an unknown `--agent` type, a blocking startup plugin failure (such as `on_invalid = "fail"`), and SIGTERM or SIGHUP. |
+| 2 | `usage` | Bad arguments or configuration: an unknown flag, incompatible or invalid flag values (such as `--session-id` format or duplicate id, `--fork-session` / `--all` without `-c`/`--resume`, `--stream-deltas` without `--json`, `--no-session` with `-c`/`--resume`/`--fork-session`/`--session-id`, or empty `-m`/`--name`/`--append-system-prompt`), no prompt, an unreadable stdin, corrupt `state.json` or failing `init.lua`, a config warning under `--strict-config`, or a trust problem. The run never started. |
 | 3 | `approval_unavailable` | An approval was answered with "deny and stop" (`abort`) and the turn was stopped. |
 | 4 | `max_turns` | `--max-turns` was reached. |
 | 4 | `timeout` | `--timeout` was reached. |
@@ -26,6 +26,7 @@ Some notes on how these are chosen:
 - `--timeout` bounds the whole run, including delivering output. When it fires, mare cancels the turn, tries to write `turn.failed` and `settled` (with `timeout`) and exits 4. If the reader of stdout is blocked, the stream can end without them, so treat a missing `settled` as a failure.
 - The first SIGINT cancels the turn and finishes normally with 130. A second SIGINT exits at once with 130 and writes no `settled` record.
 - A usage error under `--json` still prints `session`, `turn.failed` and `settled` lines so a script reading the stream always gets an outcome.
+- In plain `-p` mode, runs that fail without a final answer write the error to stderr and leave stdout empty (no trailing blank line).
 - `--timeout` is refused with 2 outside headless runs (`-p` and `--json`).
 
 ```sh

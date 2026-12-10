@@ -49,6 +49,8 @@ struct PluginsOutcome {
 #[derive(Debug, Serialize)]
 struct UpdateReport {
     #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     self_update: Option<SelfOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plugins: Option<PluginsOutcome>,
@@ -272,6 +274,28 @@ async fn update_plugins(cfg_val: serde_json::Value, stash: bool, json: bool) -> 
 }
 
 pub(crate) async fn run(args: UpdateArgs, cli: &Cli, cwd: &Path) -> Result<i32> {
+    let json = args.json;
+    match run_inner(args, cli, cwd).await {
+        Ok(code) => Ok(code),
+        Err(e) => {
+            let msg = mare_shared::redact::redact_str(&format!("{e:#}"));
+            let code = if msg.contains("unknown --method") { 2 } else { 1 };
+            if json {
+                let report = UpdateReport { error: Some(msg.clone()), self_update: None, plugins: None };
+                crate::signals::write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
+                eprintln!("mare: {msg}");
+                return Ok(code);
+            }
+            if code == 2 {
+                eprintln!("mare: {msg}");
+                return Ok(2);
+            }
+            Err(e)
+        }
+    }
+}
+
+async fn run_inner(args: UpdateArgs, cli: &Cli, cwd: &Path) -> Result<i32> {
     if is_offline_env() {
         bail!("offline mode is active (MARE_OFFLINE); cannot run `mare update`");
     }
@@ -294,7 +318,7 @@ pub(crate) async fn run(args: UpdateArgs, cli: &Cli, cwd: &Path) -> Result<i32> 
         .map(str::to_string);
     let api_url = resolve_api_url(cfg_url.as_deref());
 
-    let mut report = UpdateReport { self_update: None, plugins: None };
+    let mut report = UpdateReport { error: None, self_update: None, plugins: None };
     let mut exit_code = 0;
 
     if do_self {

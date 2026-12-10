@@ -386,7 +386,9 @@ return function(D)
 			return hint
 		end
 		local envs = known_envs[name] or {}
-		local login = mare.mode == "tui" and ("/login " .. name) or ("`mare login " .. name .. "`")
+		local can_slash_login = mare.mode == "tui"
+			or (mare.mode == "rpc" and mare.ui and mare.ui.connected and mare.ui.connected())
+		local login = can_slash_login and ("/login " .. name) or ("`mare login " .. name .. "`")
 		if #envs > 0 then
 			return ("run %s or set %s"):format(login, table.concat(envs, " / "))
 		end

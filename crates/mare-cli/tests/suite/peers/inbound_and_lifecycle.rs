@@ -238,7 +238,8 @@ fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
     let out = wait_output_timeout(send, Duration::from_secs(30));
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "held");
+    // #911: `mare peer send` waits for `peer.message_status` after initial `held`, printing `delivered`.
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "delivered");
     // without the variable (and no --to) it refuses instead of guessing a session
     let mut cmd = mare_cmd();
     cmd.args(["peer", "send", "hello"]).env_remove("MARE_PEER_SOCKET").env("MARE_HOME", s._home.path());
@@ -246,6 +247,57 @@ fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("MARE_PEER_SOCKET is not set"));
     s.shutdown();
+}
+
+/// #911: `mare peer send` fails (exit non-zero, stderr reports `rejected`) when a held message is
+/// rejected by the receiving user (`index: 1`) or rejected outright because no UI is attached.
+#[test]
+fn mare_peer_send_exits_nonzero_when_held_message_is_rejected() {
+    // 1. UI user rejects the held inbound message via `ui.select` (`index: 1`).
+    let mut s = session_ui(json!([{ "text": "ok" }]), "", true);
+    let _wd = watchdog(s.pid(), 45);
+    let mut send_cmd = mare_cmd();
+    send_cmd
+        .args(["peer", "send", "--to", s.sock.to_str().unwrap(), "please reject this"])
+        .env("MARE_HOME", s._home.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let send = ChildGroup::spawn(&mut send_cmd).unwrap();
+
+    let t0 = Instant::now();
+    let ask = loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "the receiving user was never asked");
+        let m = s.primary.read();
+        if m["method"] == "ui.select" {
+            break m;
+        }
+    };
+    s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 1 } }));
+    let out = wait_output_timeout(send, Duration::from_secs(30));
+    assert!(!out.status.success(), "rejected held message must exit non-zero");
+    assert!(
+        out.stdout.is_empty(),
+        "rejected send must not print status to stdout: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("rejected"), "expected `rejected` on stderr, got: {stderr:?}");
+    s.shutdown();
+
+    // 2. Receiver without UI rejects immediately -> `mare peer send` exits non-zero.
+    let headless = session(json!([{ "text": "ok" }]), "");
+    let _wd2 = watchdog(headless.pid(), 30);
+    let mut no_ui_cmd = mare_cmd();
+    no_ui_cmd
+        .args(["peer", "send", "--to", headless.sock.to_str().unwrap(), "nobody listening"])
+        .env("MARE_HOME", headless._home.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out2 = run_output(&mut no_ui_cmd);
+    assert!(!out2.status.success(), "no-UI rejection must exit non-zero");
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(stderr2.contains("rejected"), "expected `rejected` on stderr, got: {stderr2:?}");
+    headless.shutdown();
 }
 
 /// What a plugin publishes (`mare.peers.publish`) reaches the registry file other processes read,

@@ -117,7 +117,14 @@ return function(D, args)
 					or ("%s · %s %s · %d tools"):format(ssource, skind, swhere, count),
 			}
 		end
-		local i = mare.ui.select({ title = "MCP servers", items = items, filter = filter or "" })
+		local body = nil
+		if #config_errors > 0 then
+			body = {}
+			for _, err in ipairs(config_errors) do
+				body[#body + 1] = "config error: " .. lib.sanitize_label(err)
+			end
+		end
+		local i = mare.ui.select({ title = "MCP servers", body = body, items = items, filter = filter or "" })
 		local e = i and list[i]
 		if not e then
 			return
@@ -201,7 +208,7 @@ return function(D, args)
 	local e = servers[name]
 	if sub == "login" then
 		if not e then
-			return ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
+			return mare.ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
 		end
 		ctx:spawn(function()
 			run_action("login", e)
@@ -215,13 +222,13 @@ return function(D, args)
 		return
 	elseif sub == "logout" or sub == "reconnect" or sub == "enable" or sub == "disable" then
 		if not e then
-			return ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
+			return mare.ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
 		end
 		run_action(sub, e)
 		return
 	elseif sub == "tools" then
 		if not e then
-			return ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
+			return mare.ui.notify("no MCP server named " .. lib.sanitize_label(name), "error")
 		end
 		if mare.ui.connected() then
 			mare.ui.overlay("MCP " .. lib.sanitize_label(name) .. " tools", tools_lines(e))
@@ -240,5 +247,8 @@ return function(D, args)
 	for _, err in ipairs(config_errors) do
 		lines[#lines + 1] = "config error: " .. lib.sanitize_label(err)
 	end
-	mare.ui.notify(#lines > 0 and table.concat(lines, "\n") or "No MCP servers configured")
+	mare.ui.notify(
+		#lines > 0 and table.concat(lines, "\n") or "No MCP servers configured",
+		#config_errors > 0 and "warning" or "info"
+	)
 end

@@ -49,7 +49,7 @@ mare 写入的运行时状态。可重建的会话索引在下表单独标明；
 | `state.json` | 运行时选择，例如用 `/model` 选的模型，下次启动时作为默认值。`init.lua` 中显式的值优先。`state.json.lock` 保护写入。 |
 | `trust.json` | 项目信任决定，由 `mare trust` 和信任提示写入。 |
 | `sessions/` | 已保存的会话。见下文。 |
-| `log/mare.log` | 日志。在 10 MiB 时轮转，保留五个旧文件，`mare.log.1` 到 `mare.log.5`。用 `MARE_LOG` 设置级别。 |
+| `log/mare.log` | 日志（在写入第一行日志时按需创建）。在 10 MiB 时轮转，保留五个旧文件，`mare.log.1` 到 `mare.log.5`。用 `MARE_LOG` 设置级别。 |
 | `crashes/<timestamp>/report.txt` | 脱敏的崩溃报告，在 panic 导致 mare 结束时写入。 |
 | `history.jsonl` | 编辑器的提示词历史。 |
 | `lua-history` | Lua 控制台的历史。 |
@@ -106,7 +106,7 @@ mare 为自己安装的文件。
 
 | 路径 | 用途 |
 |---|---|
-| `luac/` | 编译后的 Lua 字节码。可以安全删除。 |
+| `luac/` | 编译后的 Lua 字节码（在加载用户或第三方 Lua 模块时按需创建）。可以安全删除。 |
 
 ## 项目文件
 
