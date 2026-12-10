@@ -96,6 +96,10 @@ return {
 			carried = nil
 		end
 		local default_ephemeral = (mare.args and mare.args.no_session) and true or false
+		local ephemeral = default_ephemeral
+		if carried and carried.ephemeral ~= nil then
+			ephemeral = carried.ephemeral == true
+		end
 		local ok_br, initial_branch = pcall(mare.fs.git_branch)
 		local S = {
 			shown = shown,
@@ -104,7 +108,7 @@ return {
 			mode = carried and carried.mode or "full-access",
 			partial = carried and carried.partial == true or false,
 			workflow = false,
-			ephemeral = carried and carried.ephemeral ~= nil and (carried.ephemeral == true) or default_ephemeral,
+			ephemeral = ephemeral,
 			readonly_view = carried and carried.readonly_view == true or false,
 			carried = carried,
 			jobs_running = {},
