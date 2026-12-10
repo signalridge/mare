@@ -22,8 +22,7 @@ return {
 
 		function service.list_panels(_, caller, params)
 			local session_id = type(params) == "table" and params.session_id or nil
-			local remote_admin = mare.contracts.is_remote_admin(caller)
-			return { data = mare.webserver.list_panels(session_id, remote_admin, caller) }
+			return { data = mare.webserver.list_panels(session_id, caller) }
 		end
 
 		---@param opts? { method?: string, handle?: fun(req: table): table }

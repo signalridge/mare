@@ -88,7 +88,7 @@ fn parent_permissions(lua: &Lua) -> Option<ParentPermissions> {
 }
 
 /// Compute the active permission preset and sandbox policy ceilings currently enforced on `host`
-/// so a non-admin session load or fork cannot restore a looser preset or sandbox policy.
+/// so a restricted peer session load or fork cannot restore a looser preset or sandbox policy.
 pub(crate) fn host_permission_ceiling(host: &crate::Host) -> (Option<String>, Option<serde_json::Value>) {
     let lua = host.lua();
     let cur_policy = mare_binding::ossandbox::enforce_ceiling(lua, mare_binding::ossandbox::current(lua));

@@ -270,7 +270,7 @@ mare はコールバックがもうアクティブでなくなると、`$/cancel
 | `unsupported_version` | `-32000` | 非対応のプロトコルバージョン。 |
 | `request_id_conflict` | `-32000` | `agent.prompt` の `request_id` が異なる内容で再利用された。 |
 | `unsupported` | `-32000` | 非対応の機能またはメディア入力。`data.data.capability` が対象を示します。 |
-| `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、またはこの接続での拒否（ピアソケットで許可されていないコントラクトサービス操作やより広い `events.subscribe` フィルタ、制限付きオーナー接続での `remote_admin` 必須呼び出しなど）。構造化コードのないリモート実装のエラーは `internal` です。 |
+| `timed_out`、`disconnected`、`denied` | `-32000` | サービス呼び出しのタイムアウト、コールバックの切断、またはこの接続での拒否（ピアソケットで許可されていないコントラクトサービス操作やより広い `events.subscribe` フィルタなど）。構造化コードのないリモート実装のエラーは `internal` です。 |
 
 ## 制限
 

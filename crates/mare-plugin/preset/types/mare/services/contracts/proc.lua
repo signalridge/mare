@@ -17,7 +17,6 @@ return {
 			spawn = {
 				doc = "Start a sandboxed piped or PTY child process bound to the caller lifecycle.",
 				expose = "lua",
-				admin = true,
 				callbacks = {
 					on_output = 'fun(ev: {process_id: string, stream: "stdout"|"stderr"|"pty", data_base64: string})',
 					on_exit = "fun(ev: {process_id: string, exit_code?: integer, output_drain_timed_out?: boolean})",

@@ -73,7 +73,6 @@ return {
 			},
 			preset = {
 				doc = 'Current sandbox preset ("off" when the host policy is unavailable).',
-				admin = true,
 				params = object({}),
 				order = {},
 				result = string,
@@ -82,7 +81,6 @@ return {
 				doc = "Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				params = object({
 					name = string,
@@ -94,14 +92,12 @@ return {
 			},
 			presets = {
 				doc = "List available permission preset names.",
-				admin = true,
 				params = object({}),
 				order = {},
 				result = { type = "array", items = string },
 			},
 			rules = {
 				doc = "Effective permission rules: `init.lua` rules, persisted rules, and session rules.",
-				admin = true,
 				lua_unchecked = true,
 				params = object({}),
 				order = {},
@@ -109,7 +105,6 @@ return {
 			},
 			check = {
 				doc = "Evaluate the vote the permissions plugin casts for a tool call (for UIs and tests).",
-				admin = true,
 				lua_unchecked = true,
 				params = object({
 					call = open_object,
@@ -125,7 +120,6 @@ return {
 			},
 			rule_verdict = {
 				doc = "What configured and remembered rules alone decide about a call (excluding session-only rules), or nil.",
-				admin = true,
 				lua_unchecked = true,
 				params = object({
 					call = open_object,
@@ -137,14 +131,12 @@ return {
 			},
 			describe = {
 				doc = "Return the display metadata of a built-in or configured preset, or nil if unknown.",
-				admin = true,
 				params = object({ name = string }, { "name" }),
 				order = { "name" },
 				result = { oneOf = { preset_info, { type = "null" } } },
 			},
 			add_rules = {
 				doc = "Add a rule source owned by the calling plugin (removed when the caller is disposed).",
-				admin = true,
 				lua_unchecked = true,
 				params = object({ rules = { type = "array", items = open_object } }, { "rules" }),
 				order = { "rules" },
@@ -152,7 +144,6 @@ return {
 			},
 			request = {
 				doc = "Request structured permissions through the ordinary tool policy, approval, and execution chain.",
-				admin = true,
 				lua_unchecked = true,
 				params = object({
 					profile = permission_profile,
@@ -172,7 +163,6 @@ return {
 			},
 			grants = {
 				doc = "Detached snapshot of this turn's and session's granted permission profiles.",
-				admin = true,
 				lua_unchecked = true,
 				params = object({}),
 				order = {},
@@ -181,7 +171,6 @@ return {
 			},
 			describe_request = {
 				doc = "Describe a frozen call's structured permission request without granting it.",
-				admin = true,
 				lua_unchecked = true,
 				params = object({
 					call = open_object,
@@ -193,7 +182,6 @@ return {
 			},
 			resolve_request = {
 				doc = "Intersect approval constraints with a frozen permission request and current policy.",
-				admin = true,
 				lua_unchecked = true,
 				params = object({
 					call = open_object,
@@ -210,7 +198,6 @@ return {
 			},
 			commit_request = {
 				doc = "Recheck and commit a previously resolved structured permission request immediately before execution.",
-				admin = true,
 				lua_unchecked = true,
 				params = object({ call = open_object }, { "call" }),
 				order = { "call" },
@@ -218,21 +205,18 @@ return {
 			},
 			policy_revision = {
 				doc = "Monotonic revision counter incremented whenever permission policy or rules change.",
-				admin = true,
 				params = object({}),
 				order = {},
 				result = integer,
 			},
 			is_partial = {
 				doc = "Whether the active sandbox backend cannot enforce network restrictions requested by the preset.",
-				admin = true,
 				params = object({}),
 				order = {},
 				result = boolean,
 			},
 			sensitive_suppression = {
 				doc = "Whether this session suppresses credential path reminders or forwards child suppression queries.",
-				admin = true,
 				params = object({}),
 				order = {},
 				result = object({

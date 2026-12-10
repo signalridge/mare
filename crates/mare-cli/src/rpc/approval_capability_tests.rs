@@ -256,7 +256,7 @@ async fn answerer_lease_replacement_revokes_previous_answerer_and_transfers_pend
                 rpc.clone(),
                 sr1,
                 sw1,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -291,7 +291,7 @@ async fn answerer_lease_replacement_revokes_previous_answerer_and_transfers_pend
                 rpc.clone(),
                 sr2,
                 sw2,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -404,7 +404,7 @@ async fn approval_request_taken_over_during_flush_events_transfers_without_sendi
                 rpc.clone(),
                 sr1,
                 sw1,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -444,7 +444,7 @@ async fn approval_request_taken_over_during_flush_events_transfers_without_sendi
                 rpc.clone(),
                 sr2,
                 sw2,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -542,7 +542,7 @@ async fn answerer_disconnect_fails_pending_approval_closed_without_transferring_
                 RpcRuntime::from_host(&host).await,
                 sr_ans,
                 sw_ans,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -1022,7 +1022,6 @@ async fn session_opened_without_capable_creator_binds_local_owner_answerer() {
                 mode: mare_plugin::Mode::Print,
                 config: json!({
                     "model": "faux/echo",
-                    "webserver": { "remote_admin": false },
                     "plugins": {
                         "permissions": { "preset": "read-only" },
                         "provider-faux": { "script_json": script.to_string() }
@@ -1038,7 +1037,7 @@ async fn session_opened_without_capable_creator_binds_local_owner_answerer() {
             let s1 = rt1.session_id.clone();
             let rpc = RpcRuntime::new(manager, base_opts.clone(), rt1.host.clone(), Some(s1.clone()), false);
 
-            // Connect local owner (can answer) and remote non-admin owner (cannot answer).
+            // Connect primary owner (can answer) and observer owner (does not declare approvals).
             let (local_client, local_server) = tokio::io::duplex(1 << 20);
             let (lsr, lsw) = tokio::io::split(local_server);
             let local_task =
@@ -1054,17 +1053,17 @@ async fn session_opened_without_capable_creator_binds_local_owner_answerer() {
                 rpc.clone(),
                 rsr,
                 rsw,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
             ));
             let (rcr, mut rcw) = tokio::io::split(remote_client);
             let mut rcr = BufReader::new(rcr);
-            initialize(&mut rcr, &mut rcw, 1, true).await;
+            initialize(&mut rcr, &mut rcw, 1, false).await;
 
-            // (a) Non-admin remote owner creates a session inside the current project: creator
-            // fails Op::Answerer, so the local owner declaring approvals must be bound as fallback answerer.
+            // (a) Observer owner (approvals=false) creates a session: creator has no answerer
+            // capability, so the connected owner declaring approvals must be bound as fallback answerer.
             rpc_send(
                 &mut rcw,
                 json!({
@@ -1087,7 +1086,7 @@ async fn session_opened_without_capable_creator_binds_local_owner_answerer() {
             assert_eq!(
                 rt_remote.host.answerer.holder(),
                 Some(local_holder),
-                "session created by non-admin remote owner must bind local owner as fallback answerer"
+                "session created by observer owner (approvals=false) must bind local owner as fallback answerer"
             );
 
             // (b) Session opened with no RPC creator (Lua public API path): local owner must also be bound.
@@ -1316,7 +1315,7 @@ async fn reconnect_grace_redelivers_pending_approval_on_reattach_after_transport
                 rpc.clone(),
                 sr_p,
                 sw_p,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -1333,7 +1332,7 @@ async fn reconnect_grace_redelivers_pending_approval_on_reattach_after_transport
                 rpc.clone(),
                 sr1,
                 sw1,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -1366,7 +1365,7 @@ async fn reconnect_grace_redelivers_pending_approval_on_reattach_after_transport
                 rpc.clone(),
                 sr2,
                 sw2,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -1418,7 +1417,7 @@ async fn reconnect_grace_redelivers_pending_approval_on_reattach_after_transport
                 rpc.clone(),
                 sr3,
                 sw3,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -1501,7 +1500,7 @@ async fn reconnect_grace_short_circuits_on_abort_and_expires_fail_closed() {
                 rpc.clone(),
                 sr_p,
                 sw_p,
-                Principal::Owner { remote_admin: false },
+                Principal::Owner,
                 true,
                 None,
                 std::future::pending(),
@@ -1518,7 +1517,7 @@ async fn reconnect_grace_short_circuits_on_abort_and_expires_fail_closed() {
                 rpc.clone(),
                 sr1,
                 sw1,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -1572,7 +1571,7 @@ async fn reconnect_grace_short_circuits_on_abort_and_expires_fail_closed() {
                 rpc.clone(),
                 sr2,
                 sw2,
-                Principal::Owner { remote_admin: true },
+                Principal::Owner,
                 false,
                 None,
                 std::future::pending(),
@@ -1662,7 +1661,7 @@ async fn concurrent_dual_tab_initialize_then_ui_attach_preserves_approval_voters
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -1834,7 +1833,7 @@ async fn ui_attach_takeover_mid_approval_cancels_old_tab_and_redelivers_after_at
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),
@@ -1989,7 +1988,7 @@ async fn second_client_initialize_and_session_load_preserves_first_client_respon
                     rpc.clone(),
                     sr,
                     sw,
-                    Principal::Owner { remote_admin: true },
+                    Principal::Owner,
                     false,
                     None,
                     std::future::pending(),

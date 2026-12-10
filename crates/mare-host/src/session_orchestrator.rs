@@ -68,10 +68,6 @@ pub struct OrchestratorCaller {
     may_list: bool,
     /// Whether the caller may resolve or load sessions by direct filesystem path.
     allow_path: bool,
-    /// Whether the caller holds admin authority (local owner or `remote_admin = true`);
-    /// non-admin callers cannot load by path and have restored permission presets / sandbox
-    /// policies capped to the current host's effective ceiling.
-    is_admin: bool,
 }
 
 /// Structured transport-level caller identity resolved by an [`OrchestratorExt`] for an active
@@ -80,7 +76,6 @@ pub struct OrchestratorCaller {
 pub struct CallerIdentity {
     pub conn_id: Option<crate::ConnId>,
     pub is_owner: bool,
-    pub is_admin: bool,
     pub receipt_scope: String,
 }
 
@@ -94,33 +89,22 @@ impl OrchestratorCaller {
             unrestricted: true,
             may_list: true,
             allow_path: true,
-            is_admin: true,
         }
     }
 
     /// Single constructor for caller capabilities. Only owner callers (`is_owner == true`) are
-    /// unrestricted across projects, and only admin owners (`is_owner && is_admin`) are permitted
-    /// to load sessions by direct filesystem path or restore presets/sandboxes above the current
-    /// host ceiling; granting `session.update` to a peer never escalates confinement or path access.
+    /// unrestricted across projects, permitted to load sessions by direct filesystem path, or
+    /// allowed to restore presets/sandboxes above the current host ceiling; granting
+    /// `session.update` to a peer never escalates confinement or path access.
     pub fn from_access(
         host: &Host,
         ctx_id: Option<u64>,
         conn_id: Option<crate::ConnId>,
         is_owner: bool,
-        is_admin: bool,
         receipt_scope: String,
     ) -> Self {
-        let admin_owner = is_owner && is_admin;
         let may_list = is_owner || host.kernel.permitted_for_caller(ctx_id, SESSION_SERVICE, "list");
-        Self {
-            receipt_scope,
-            ctx_id,
-            conn_id,
-            unrestricted: is_owner,
-            may_list,
-            allow_path: admin_owner,
-            is_admin: admin_owner,
-        }
+        Self { receipt_scope, ctx_id, conn_id, unrestricted: is_owner, may_list, allow_path: is_owner }
     }
 
     pub fn receipt_scope(&self) -> &str {
@@ -141,10 +125,6 @@ impl OrchestratorCaller {
 
     pub fn allow_path(&self) -> bool {
         self.allow_path
-    }
-
-    pub fn is_admin(&self) -> bool {
-        self.is_admin
     }
 }
 
@@ -1998,7 +1978,7 @@ impl SessionOrchestrator {
             project_cwd.clone()
         };
         let mut ceiling_host = Arc::clone(anchor);
-        if !caller.is_admin {
+        if !caller.unrestricted {
             let loaded_host = self
                 .sessions
                 .borrow()
@@ -2006,11 +1986,6 @@ impl SessionOrchestrator {
                 .filter(|rt| canonical_dir(&rt.host.cwd) == target_canon)
                 .min_by(|a, b| a.session_id.cmp(&b.session_id))
                 .map(|rt| Arc::clone(&rt.host));
-            if target_canon != project_cwd && target_canon != anchor_canon && loaded_host.is_none() {
-                return Err(OrchestratorError::denied(
-                    "`session.create` outside the current project or loaded workspaces requires remote_admin",
-                ));
-            }
             if target_canon != anchor_canon
                 && let Some(host) = loaded_host
             {
@@ -2018,7 +1993,7 @@ impl SessionOrchestrator {
             }
         }
         let restore_ceiling =
-            (!caller.is_admin).then(|| crate::agent::inheritance::host_permission_ceiling(&ceiling_host));
+            (!caller.unrestricted).then(|| crate::agent::inheritance::host_permission_ceiling(&ceiling_host));
         if !self.is_multi() {
             if let Some(ref raw_cwd) = cwd {
                 let path = PathBuf::from(raw_cwd);
@@ -2107,9 +2082,6 @@ impl SessionOrchestrator {
             (Some(s), None) => (s, false),
             (None, Some(p)) => {
                 if !caller.allow_path {
-                    if caller.unrestricted {
-                        return Err(OrchestratorError::denied("`session.load` by path requires remote_admin"));
-                    }
                     return Err(OrchestratorError::invalid_arguments(
                         "only the primary connection may load a session by path",
                     ));
@@ -2123,7 +2095,8 @@ impl SessionOrchestrator {
                 return Err(OrchestratorError::invalid_arguments("`session_id` or `path` is required"));
             }
         };
-        let restore_ceiling = (!caller.is_admin).then(|| crate::agent::inheritance::host_permission_ceiling(anchor));
+        let restore_ceiling =
+            (!caller.unrestricted).then(|| crate::agent::inheritance::host_permission_ceiling(anchor));
         if !self.is_multi() {
             if anchor.bound_session_calls() > 0 {
                 return Err(OrchestratorError::coded(
@@ -2306,7 +2279,8 @@ impl SessionOrchestrator {
         name: Option<String>,
         subscribe: Option<bool>,
     ) -> Result<(String, J), OrchestratorError> {
-        let restore_ceiling = (!caller.is_admin).then(|| crate::agent::inheritance::host_permission_ceiling(anchor));
+        let restore_ceiling =
+            (!caller.unrestricted).then(|| crate::agent::inheritance::host_permission_ceiling(anchor));
         if !self.is_multi() {
             if anchor.bound_session_calls() > 0 {
                 return Err(OrchestratorError::coded(
@@ -2521,7 +2495,7 @@ impl SessionOrchestrator {
                         ));
                     }
                     let restore_ceiling =
-                        (!caller.is_admin).then(|| crate::agent::inheritance::host_permission_ceiling(anchor));
+                        (!caller.unrestricted).then(|| crate::agent::inheritance::host_permission_ceiling(anchor));
                     let sw = new_session_switch_args(None, None, restore_ceiling);
                     let _ = host_call_service_json(anchor, SESSION_SERVICE, "switch", vec![sw]).await?;
                     if let Some(ref aid) = active_id {
@@ -2709,7 +2683,6 @@ fn caller_from_host_call(orch: &SessionOrchestrator, host: &Arc<Host>) -> Orches
             ctx_id,
             identity.conn_id,
             identity.is_owner,
-            identity.is_admin,
             identity.receipt_scope,
         );
     }
@@ -2719,7 +2692,7 @@ fn caller_from_host_call(orch: &SessionOrchestrator, host: &Arc<Host>) -> Orches
     } else {
         ctx_id.map_or_else(|| "peer".to_owned(), |id| format!("peer:{id}"))
     };
-    OrchestratorCaller::from_access(host, ctx_id, None, is_owner, is_owner, receipt_scope)
+    OrchestratorCaller::from_access(host, ctx_id, None, is_owner, receipt_scope)
 }
 
 /// Register the four host-provided session lifecycle methods (`create`, `load`, `fork`, `close`)
@@ -3395,7 +3368,6 @@ mod tests {
             unrestricted: false,
             may_list: false,
             allow_path: false,
-            is_admin: false,
         };
         assert!(
             orch.check_project_scope(&restricted, "session.create", &proj, Some(&proj), || {
@@ -3740,7 +3712,6 @@ mod tests {
                     unrestricted: false,
                     may_list: false,
                     allow_path: false,
-                    is_admin: false,
                 };
 
                 // Unloaded persisted session closes idempotently with {} when expected_epoch is omitted
@@ -4460,7 +4431,6 @@ mod tests {
                     unrestricted: false,
                     may_list: true,
                     allow_path: false,
-                    is_admin: false,
                 };
 
                 let denied = orch

@@ -88,8 +88,6 @@ mare token rotate --accept-partial fs_host_protect
 - 非环回 TLS / 明文 HTTP：非环回绑定（包括 `0.0.0.0`、`[::]`、`*` 等通配地址及主机名）必须配置 `tls_cert` 与 `tls_key`，或显式设置 `plain_http = true`；环回绑定（`127.0.0.1`、`[::1]`、`localhost`）无需 TLS 或 `plain_http = true`。通配绑定时，`mare web url` 会输出本机环回链接（`127.0.0.1` 或 `[::1]`）。
 - `Host` 校验：环回绑定接受环回 `Host`；非环回具体绑定自动信任所绑定的 IP 与端口，反代、通配访问或自定义域名须写入 `trusted_hosts`。
 - `Origin` 校验：带 `Sec-Fetch-Site: cross-site` 的请求先于 `allowed_origins` 直接返回 `403`；其余跨源浏览器请求须在 `allowed_origins` 白名单内。
-- 本地管理员与 `remote_admin = false`：仅当 TCP 对端 IP、`Host` 头与监听地址三者均为环回时才拥有本地管理员权限。从本机连非环回监听仍保持 `remote_admin = false`：远程主连接不能调用管理员方法（`options.set`、`services.register`、`workspace.set_trust`、`subagent.register_type`、`hooks.subscribe`），不能认领审批/elicitation/UI 应答者租约（`capabilities.approvals` / `elicitation` / `ui` 或 `ui.attach { responder: true }`），不能按任意路径调用 `session.load { path }`，且 `session.load` / `session.fork` 恢复的预设、沙箱模式与附加目录不超过宿主上限。
-- 同机反向代理：mare 不信任 `X-Forwarded-For` / `Forwarded` 等转发头。若同机反代将远端流量转发至 `127.0.0.1:<port>` 并改写为环回 `Host`，三个环回条件会同时成立，远端用户将被判为本地管理员。远端访问应使用 SSH 隧道 / Tailscale / WireGuard，或绑定非环回网卡 IP 并启用 TLS 与 `remote_admin = false`。
 
 ### 容器用法与公开部署
 
@@ -111,7 +109,6 @@ mare.setup {
     tls_key = "/etc/mare/key.pem",
     trusted_hosts = { "mare.internal:8443" },
     allowed_origins = { "https://mare.internal:8443" },
-    remote_admin = false,
   },
 }
 ```

@@ -437,8 +437,7 @@
           "name"
         ]
       },
-      "access": "primary",
-      "admin": true
+      "access": "primary"
     },
     "registrations.release": {
       "params": {
@@ -839,7 +838,6 @@
         "type": "object"
       },
       "access": "primary",
-      "admin": true,
       "errors": [
         "options.reload_failed"
       ]

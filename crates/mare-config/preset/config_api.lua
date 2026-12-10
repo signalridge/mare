@@ -187,7 +187,7 @@ validate_working = function(v, path, say)
 end
 
 --- Core options: name -> { type, default, desc }. All option writes via RPC `options.set` are
---- primary-only (admin owner).
+--- primary-only (owner).
 --- Plugins' options are declared in their `config_schema`.
 mare.options = mare.options
 	or {
@@ -241,11 +241,10 @@ mare.options = mare.options
 				port = 0,
 				trusted_hosts = {},
 				allowed_origins = {},
-				remote_admin = false,
 				plain_http = false,
 				accept_partial = {},
 			},
-			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, remote_admin, tls_cert?, tls_key?, plain_http?, accept_partial }",
+			desc = "Host HTTP/WebSocket RPC listener: { enabled, auto_install?, ui_package?, host, port, token?, trusted_hosts, allowed_origins, tls_cert?, tls_key?, plain_http?, accept_partial }",
 		},
 		border = {
 			type = "string",

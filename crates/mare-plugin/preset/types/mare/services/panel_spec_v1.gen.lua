@@ -9,6 +9,5 @@
 ---@field entry string
 ---@field icon? string
 ---@field order? integer
----@field requires_remote_admin? boolean
 ---@field requires_services? {capabilities?: string[], methods?: string[], optional_methods?: string[], service: string}[]
 ---@field scope? "session"|"host"

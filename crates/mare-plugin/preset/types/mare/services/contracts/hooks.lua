@@ -17,7 +17,6 @@ return {
 					.. "`timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				params = object({
 					event = string,
 					prepend = boolean,

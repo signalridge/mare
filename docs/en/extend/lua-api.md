@@ -910,8 +910,7 @@ Defined in `types/mare/host/contracts.lua`.
 |---|---|
 | `mare.contracts.permitted(service, method, caller)` | Whether the explicit caller (or unrestricted host call when omitted) may call `service.method`. |
 | `mare.contracts.is_peer(caller)` | Whether the explicit caller is a restricted peer RPC connection (never true for owners or in-process Lua). |
-| `mare.contracts.allows_session_path(caller)` | Whether the explicit caller may address sessions by filesystem path (local/admin owner only). |
-| `mare.contracts.is_remote_admin(caller)` | Whether the explicit caller is permitted to use `requires_remote_admin` features. |
+| `mare.contracts.allows_session_path(caller)` | Whether the explicit caller may address sessions by filesystem path (owner only). |
 | `mare.contracts.validate(service, method, value)` | Check `value` against `service.method`'s result contract without calling anything. |
 
 ## mare.crypto
@@ -1540,7 +1539,7 @@ Defined in `types/mare/webserver.lua`.
 | `mare.webserver.get()` |  |
 | `mare.webserver.list_routes()` |  |
 | `mare.webserver.list_assets()` |  |
-| `mare.webserver.list_panels(session_id, remote_admin, caller)` |  |
+| `mare.webserver.list_panels(session_id, caller)` |  |
 | `mare.webserver.register_route(owner_name, path, opts)` |  |
 | `mare.webserver.register_assets(owner_name, dir, opts)` |  |
 | `mare.webserver.register_panel(owner_name, spec)` |  |

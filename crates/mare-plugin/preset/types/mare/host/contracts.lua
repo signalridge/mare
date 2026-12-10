@@ -115,15 +115,10 @@ function Contracts.permitted(service, method, caller) end
 ---@return boolean
 function Contracts.is_peer(caller) end
 
---- Whether the explicit caller may address sessions by filesystem path (local/admin owner only).
+--- Whether the explicit caller may address sessions by filesystem path (owner only).
 ---@param caller? any
 ---@return boolean
 function Contracts.allows_session_path(caller) end
-
---- Whether the explicit caller is permitted to use `requires_remote_admin` features.
----@param caller? any
----@return boolean
-function Contracts.is_remote_admin(caller) end
 
 --- Check `value` against `service.method`'s result contract without calling anything.
 ---@param service string
@@ -149,15 +144,10 @@ function mare.contracts.permitted(service, method, caller) end
 ---@return boolean
 function mare.contracts.is_peer(caller) end
 
---- Whether the explicit caller may address sessions by filesystem path (local/admin owner only).
+--- Whether the explicit caller may address sessions by filesystem path (owner only).
 ---@param caller? any
 ---@return boolean
 function mare.contracts.allows_session_path(caller) end
-
---- Whether the explicit caller is permitted to use `requires_remote_admin` features.
----@param caller? any
----@return boolean
-function mare.contracts.is_remote_admin(caller) end
 
 --- Check `value` against `service.method`'s result contract without calling anything.
 ---@param service string

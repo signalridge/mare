@@ -83,7 +83,6 @@ return {
 				doc = "Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "session",
 				params = object({
 					name = {

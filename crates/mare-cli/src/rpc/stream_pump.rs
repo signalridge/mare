@@ -425,8 +425,7 @@ impl WebChangeTracker {
         if !can_read {
             return SessionPanelFingerprint { can_read: false, readiness: Vec::new() };
         }
-        let remote_admin = access::authorize(conn, host, access::Op::RemoteAdmin).is_allowed();
-        let readiness = web.panel_readiness_fingerprint_for_caller(Some(&host.kernel), remote_admin, caller_id);
+        let readiness = web.panel_readiness_fingerprint_for_caller(Some(&host.kernel), caller_id);
         SessionPanelFingerprint { can_read: true, readiness }
     }
 
@@ -462,8 +461,7 @@ impl WebChangeTracker {
             if !can_read {
                 return false;
             }
-            let remote_admin = access::authorize(conn, h, access::Op::RemoteAdmin).is_allowed();
-            web.list_panels_for_caller(Some(&h.kernel), remote_admin, caller_id).iter().any(|p| p.is_session_scoped())
+            web.list_panels_for_caller(Some(&h.kernel), caller_id).iter().any(|p| p.is_session_scoped())
         });
 
         if !self.initialized {
@@ -873,7 +871,6 @@ return {
                                 optional_methods: vec!["inspect".to_string()],
                                 capabilities: Vec::new(),
                             }],
-                            requires_remote_admin: false,
                             order: 1,
                         },
                     )

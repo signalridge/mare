@@ -27,8 +27,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mare_binding::http_serve::host_transport::{
     AuthOutcome, AuthState, ServeBody, TokenSource, accept_backoff_wait, acquire_permit,
     create_websocket_upgrade_response, empty_body, full_body, is_loopback_host, is_loopback_ip,
-    is_valid_loopback_host_header, is_websocket_upgrade_request, next_listener_cookie_name, parse_trusted_hosts,
-    plain_status_response, validate_request_host, validate_request_origin,
+    is_websocket_upgrade_request, next_listener_cookie_name, parse_trusted_hosts, plain_status_response,
+    validate_request_host, validate_request_origin,
 };
 use mare_host::{AssetResolve, WebListenerInfo, WebRouteRequest};
 use serde::{Deserialize, Serialize};
@@ -342,7 +342,6 @@ struct ServerCtx {
     auth: Arc<AuthState>,
     trusted_hosts: Arc<Vec<(String, Option<u16>)>>,
     allowed_origins: Arc<Vec<String>>,
-    is_loopback_bind: bool,
     has_tls: bool,
     header_read_timeout: Duration,
     ws_opts: ws_rpc::WsTransportOptions,
@@ -605,7 +604,6 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
         auth,
         trusted_hosts: Arc::new(cfg.trusted_hosts),
         allowed_origins: Arc::new(cfg.allowed_origins),
-        is_loopback_bind,
         has_tls,
         header_read_timeout: cfg.header_read_timeout,
         ws_opts: cfg.ws_opts,
@@ -719,7 +717,6 @@ pub(crate) async fn serve_test_http_with_transport<S>(
         auth: Arc::new(auth),
         trusted_hosts: Arc::new(trusted),
         allowed_origins: Arc::new(Vec::new()),
-        is_loopback_bind,
         has_tls,
         header_read_timeout: Duration::from_secs(5),
         ws_opts: ws_rpc::WsTransportOptions {
@@ -1179,15 +1176,12 @@ async fn handle_http_request(
             Ok(resp) => resp,
             Err(resp) => return Ok(resp),
         };
-        let is_local_conn =
-            is_loopback_ip(peer_addr.ip()) && is_valid_loopback_host_header(&host_header) && ctx.is_loopback_bind;
         let origin = req.headers().get(http::header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
         let on_upgrade = hyper::upgrade::on(&mut req);
         ws_rpc::spawn_ws_rpc(
             ctx.rpc.clone(),
             on_upgrade,
             ctx.ws_opts.clone(),
-            is_local_conn,
             peer_addr,
             origin,
             ctx.auth.clone(),
@@ -1255,7 +1249,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn non_loopback_concrete_bind_adds_own_host_header_without_escalating_local_conn() {
+    fn non_loopback_concrete_bind_adds_own_host_header() {
         let mut trusted = Vec::new();
         let addr_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5)), 8443);
         append_bound_host_trust(&mut trusted, addr_v4, false, true);
@@ -1273,9 +1267,7 @@ mod tests {
         append_bound_host_trust(&mut trusted_v6, addr_v6, false, true);
         assert!(is_valid_host_header("[fd00::1]:8443", &trusted_v6));
 
-        // Concrete non-loopback bind must keep is_loopback_ip(local_addr) == false so is_local_conn stays false.
         assert!(!is_loopback_ip(addr_v4.ip()));
-        assert!(!is_valid_loopback_host_header("192.168.1.5:8443"));
     }
 
     #[test]

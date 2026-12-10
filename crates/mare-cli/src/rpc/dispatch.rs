@@ -207,7 +207,7 @@ async fn handle(
         activations.extend(pending);
         return Ok(value);
     }
-    // peer socket or restricted remote_admin=false owner
+    // peer socket
     let target_host = request_target_host(conn, method, p);
     let decision = access::authorize(conn, &target_host, access::Op::Protocol(method));
     access::audit_remote_protocol(conn, &target_host, method, decision);

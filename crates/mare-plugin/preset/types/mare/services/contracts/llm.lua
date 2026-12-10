@@ -144,7 +144,6 @@ return {
 			list_auth_keys = {
 				doc = "Stored credential key names in `auth.json`, optionally filtered by literal prefix; never returns secret values.",
 				expose = "both",
-				admin = true,
 				params = object({ prefix = string }),
 				order = { "prefix" },
 				result = list_of(string),
@@ -160,7 +159,6 @@ return {
 					cancel = "fun(): mare.Token|nil",
 				},
 				expose = "both",
-				admin = true,
 				params = object({
 					provider = string,
 					method = { type = "string", enum = { "oauth", "device", "api_key", "auto" } },
@@ -174,7 +172,6 @@ return {
 				doc = "Remove every stored credential of a provider (revoked first where possible); kept "
 					.. "lists the environment and config sources that cannot be removed here.",
 				expose = "both",
-				admin = true,
 				params = object({ provider = string }, { "provider" }),
 				order = { "provider" },
 				result = object({
@@ -188,7 +185,6 @@ return {
 				doc = "Register an LLM provider (`provider`, `default_model?`, `models?`, `replace?`) and optional remote `stream` callback; released on disposer/release or disconnect.",
 				expose = "both",
 				access = "primary",
-				admin = true,
 				scope = "host",
 				registration = true,
 				replace_key = "provider",

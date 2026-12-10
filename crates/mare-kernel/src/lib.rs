@@ -160,8 +160,6 @@ struct State {
     callback_channels: HashMap<u64, std::rc::Rc<dyn crate::dispatch::service_rpc::CallbackChannel>>,
     /// connection-level access rules registered for a JSON caller's ctx, set by its frontend
     caller_access: HashMap<u64, crate::dispatch::service_rpc::CallerAccess>,
-    /// connection-level remote-admin flag authorizers registered for a JSON caller's ctx
-    caller_remote_admin: HashMap<u64, crate::dispatch::service_rpc::CallerPathAuthorizer>,
     /// the lifetime of each registration whose callbacks cross the wire: cancelled on release
     callback_lifetimes: HashMap<String, tokio_util::sync::CancellationToken>,
     /// contract-selected event projection/restoration codecs registered by domain adapters

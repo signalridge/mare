@@ -31,11 +31,7 @@ fn require_method_capabilities(host: &Host, service: &str, method: &str) -> Resu
 
 fn caller_owner(conn: &Conn) -> String {
     // identity: distinguish owner vs peer transaction ownership tags
-    if conn.is_owner() {
-        format!("rpc:owner:{}:{}", conn.id.0, conn.is_remote_admin())
-    } else {
-        format!("rpc:peer:{}", conn.id.0)
-    }
+    if conn.is_owner() { format!("rpc:owner:{}", conn.id.0) } else { format!("rpc:peer:{}", conn.id.0) }
 }
 
 /// May this connection perform contract operation `service.method` on `host`?
@@ -45,49 +41,20 @@ pub(super) fn permits_on(conn: &Conn, host: &Host, service: &str, method: &str) 
 
 /// Connection-level caller access policy registered on `host.kernel` for `ensure_session_ctx`.
 pub(super) fn caller_access(conn: &Rc<Conn>, host: &Arc<Host>) -> Option<mare_kernel::CallerAccess> {
-    // fast path: local owner with static remote_admin never needs per-call authorization closures
-    if conn.is_remote_admin() && !conn.is_remote_transport() {
+    if conn.is_owner() {
         return None;
     }
-    let is_peer = !conn.is_owner();
     let conn_weak = Rc::downgrade(conn);
     let host_weak = Arc::downgrade(host);
-    let path_conn = conn_weak.clone();
-    let path_host = host_weak.clone();
     Some(mare_kernel::CallerAccess {
-        is_peer,
+        is_peer: true,
         allows: Rc::new(move |service, method, access| {
             conn_weak.upgrade().zip(host_weak.upgrade()).is_some_and(|(conn, host)| {
-                let admin = host.kernel.service_method(service, method).is_some_and(|s| s.admin);
-                access::authorize(&conn, &host, access::Op::ContractMeta { service, method, access, admin })
-                    .is_allowed()
+                access::authorize(&conn, &host, access::Op::ContractMeta { service, method, access }).is_allowed()
             })
         }),
-        allows_session_path: Rc::new(move || {
-            path_conn.upgrade().zip(path_host.upgrade()).is_some_and(|(conn, host)| {
-                let decision = access::authorize(&conn, &host, access::Op::SessionLoadByPath);
-                if !decision.is_allowed() {
-                    access::audit_remote_protocol(&conn, &host, "session_path", decision);
-                }
-                decision.is_allowed()
-            })
-        }),
+        allows_session_path: Rc::new(|| false),
     })
-}
-
-/// Connection-level `remote_admin` authorizer registered on `host.kernel` for `ensure_session_ctx`.
-pub(super) fn caller_remote_admin(conn: &Rc<Conn>, host: &Arc<Host>) -> Option<mare_kernel::CallerPathAuthorizer> {
-    if conn.is_remote_admin() && !conn.is_remote_transport() {
-        return None;
-    }
-    let conn_weak = Rc::downgrade(conn);
-    let host_weak = Arc::downgrade(host);
-    Some(Rc::new(move || {
-        conn_weak
-            .upgrade()
-            .zip(host_weak.upgrade())
-            .is_some_and(|(conn, host)| access::authorize(&conn, &host, access::Op::RemoteAdmin).is_allowed())
-    }))
 }
 
 /// The remote operations this connection may call on `host`, as `service.method` names.
@@ -97,10 +64,7 @@ pub(super) fn operations(conn: &Conn, host: &Host) -> Vec<String> {
         let name = service["name"].as_str().unwrap_or_default();
         for (method, spec) in service["methods"].as_object().into_iter().flatten() {
             let access = spec["access"].as_str().unwrap_or_default();
-            let admin = spec["admin"].as_bool().unwrap_or(false);
-            if access::authorize(conn, host, access::Op::ContractMeta { service: name, method, access, admin })
-                .is_allowed()
-            {
+            if access::authorize(conn, host, access::Op::ContractMeta { service: name, method, access }).is_allowed() {
                 names.push(format!("{name}.{method}"));
             }
         }
@@ -196,7 +160,7 @@ fn authorize_resolved_target(
     let decision = access::authorize(
         conn,
         target_host,
-        access::Op::ContractMeta { service, method, access: target_spec.access_name(), admin: target_spec.admin },
+        access::Op::ContractMeta { service, method, access: target_spec.access_name() },
     );
     access::audit_remote_service(conn, target_host, service, method, target_spec.access_name(), decision);
     decision.into_service_error(service, method)
@@ -229,11 +193,8 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             .map_err(orchestrator_error_to_rpc)?;
     }
     let perm_host = Arc::clone(workspace_rt.as_ref().or(session_rt.as_ref()).map(|r| &r.host).unwrap_or(&anchor));
-    let decision = access::authorize(
-        conn,
-        &perm_host,
-        access::Op::ContractMeta { service, method, access: spec.access_name(), admin: spec.admin },
-    );
+    let decision =
+        access::authorize(conn, &perm_host, access::Op::ContractMeta { service, method, access: spec.access_name() });
     access::audit_remote_service(conn, &perm_host, service, method, spec.access_name(), decision);
     decision.into_service_error(service, method)?;
     if spec.supports_registration_scope() {
@@ -291,12 +252,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             let decision = access::authorize(
                 conn,
                 &live_rt.host,
-                access::Op::ContractMeta {
-                    service,
-                    method,
-                    access: target_spec.access_name(),
-                    admin: target_spec.admin,
-                },
+                access::Op::ContractMeta { service, method, access: target_spec.access_name() },
             );
             if let Err(err) = decision.into_service_error(service, method) {
                 rollback_installed(&installed, &logical_id).await;
@@ -548,7 +504,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                     access::authorize(
                         conn,
                         &other.host,
-                        access::Op::ContractMeta { service, method, access: spec.access_name(), admin: spec.admin },
+                        access::Op::ContractMeta { service, method, access: spec.access_name() },
                     )
                     .into_workspace_service_error(service, method)?;
                 }
@@ -829,7 +785,6 @@ async fn list_services(conn: &Rc<Conn>, params: &Option<J>) -> Result<J, proto::
                         service: &name,
                         method,
                         access: spec["access"].as_str().unwrap_or_default(),
-                        admin: spec["admin"].as_bool().unwrap_or(false),
                     },
                 )
                 .is_allowed()
@@ -1320,13 +1275,9 @@ pub(super) async fn inject_global_contract_on(
     }
     let spec =
         rt.host.kernel.service_method(service, method).ok_or_else(|| format!("unknown method `{service}.{method}`"))?;
-    access::authorize(
-        conn,
-        &rt.host,
-        access::Op::ContractMeta { service, method, access: spec.access_name(), admin: spec.admin },
-    )
-    .into_service_error(service, method)
-    .map_err(|e| e.message().to_owned())?;
+    access::authorize(conn, &rt.host, access::Op::ContractMeta { service, method, access: spec.access_name() })
+        .into_service_error(service, method)
+        .map_err(|e| e.message().to_owned())?;
     let ctx_id = conn.ensure_session_ctx(session_id, &rt.host).await.map_err(|e| e.message().to_owned())?;
     CALL_SESSION
         .scope(
@@ -1539,7 +1490,6 @@ mod tests {
             ("forward_ui.rs", "images", r#"o.get::<Option<Table>>("images")"#),
             ("mcp.rs", "message", r#"s("message")"#),
             ("mod.rs", "message", r#"value.get::<String>("message")"#),
-            ("mod.rs", "webserver", r#"host.kernel.config().get("webserver")"#),
             ("tree_hooks.rs", "context", r#"(rpc, "context", ctx_id)"#),
             ("ui_bridge.rs", "message", r#""message": message.into()"#),
         ];

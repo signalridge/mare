@@ -255,8 +255,6 @@ pub struct PanelSpecV1 {
     #[serde(default)]
     pub requires_services: Vec<PanelServiceRequirement>,
     #[serde(default)]
-    pub requires_remote_admin: bool,
-    #[serde(default)]
     pub order: i32,
 }
 
@@ -275,8 +273,6 @@ struct RawPanelSpecV1 {
     scope: PanelScope,
     #[serde(default)]
     requires_services: Vec<PanelServiceRequirement>,
-    #[serde(default)]
-    requires_remote_admin: bool,
     #[serde(default)]
     order: i32,
 }
@@ -300,7 +296,6 @@ impl<'de> Deserialize<'de> for PanelSpecV1 {
             entry: raw.entry,
             scope: raw.scope,
             requires_services: raw.requires_services,
-            requires_remote_admin: raw.requires_remote_admin,
             order: raw.order,
         };
         spec.normalize_and_validate().map_err(serde::de::Error::custom)
@@ -383,7 +378,6 @@ mod tests {
                 optional_methods: vec![],
                 capabilities: vec![],
             }],
-            requires_remote_admin: false,
             order: 20,
         }
     }

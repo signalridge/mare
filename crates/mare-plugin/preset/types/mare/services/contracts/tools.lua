@@ -42,7 +42,6 @@ return {
 					.. "Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`.",
 				expose = "both",
 				access = "peer",
-				admin = true,
 				scope = "host",
 				poisoned = "allow",
 				registration = true,

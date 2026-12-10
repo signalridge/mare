@@ -207,8 +207,6 @@ pub fn schema() -> Value {
     use methods::*;
     let m = |params: Value, result: Value, access: MethodAccess| serde_json::json!({ "params": params, "result": result, "access": access.as_str() });
     let m_errors = |params: Value, result: Value, access: MethodAccess, errors: &[&str]| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "errors": errors });
-    let m_admin = |params: Value, result: Value, access: MethodAccess| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "admin": true });
-    let m_admin_errors = |params: Value, result: Value, access: MethodAccess, errors: &[&str]| serde_json::json!({ "params": params, "result": result, "access": access.as_str(), "admin": true, "errors": errors });
     let cb = |params: Value, result: Value| serde_json::json!({ "params": params, "result": result });
     let mut catalog = serde_json::json!({
         "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
@@ -216,12 +214,12 @@ pub fn schema() -> Value {
         "envelope": s::<Message>(),
         "methods": {
             SERVICES_LIST: m(s::<services::ListParams>(), s::<services::ServicesListResult>(), MethodAccess::Peer),
-            SERVICES_REGISTER: m_admin(s::<services::RegisterParams>(), s::<services::Registration>(), MethodAccess::Primary),
+            SERVICES_REGISTER: m(s::<services::RegisterParams>(), s::<services::Registration>(), MethodAccess::Primary),
             REGISTRATIONS_RELEASE: m(s::<services::ReleaseParams>(), s::<services::ReleaseResult>(), MethodAccess::Peer),
             INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>(), MethodAccess::PeerDefault),
             CONNECTION_SET_CAPABILITIES: m(s::<SetCapabilitiesParams>(), s::<SetCapabilitiesResult>(), MethodAccess::PeerDefault),
             OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" }), MethodAccess::Peer),
-            OPTIONS_SET: m_admin_errors(s::<OptionsSetParams>(), s::<EmptyResult>(), MethodAccess::Primary, &["options.reload_failed"]),
+            OPTIONS_SET: m_errors(s::<OptionsSetParams>(), s::<EmptyResult>(), MethodAccess::Primary, &["options.reload_failed"]),
             CONFIG_DESCRIBE: m(s::<ConfigDescribeParams>(), s::<ConfigDescribeResult>(), MethodAccess::Peer),
             STATE_SNAPSHOT: m(s::<StateSnapshotRequest>(), s::<StateSnapshotResult>(), MethodAccess::Peer),
             STATE_COMPARE_EXCHANGE: m(s::<StateCompareExchangeRequest>(), s::<StateCompareExchangeResult>(), MethodAccess::Primary),
@@ -324,25 +322,6 @@ pub fn protocol_methods() -> &'static BTreeMap<String, MethodAccess> {
 /// [`MethodAccess::Primary`] (owner-only).
 pub fn method_access(method: &str) -> MethodAccess {
     protocol_methods().get(method).copied().unwrap_or(MethodAccess::Primary)
-}
-
-/// Protocol methods declaring `"admin": true` in [`schema`].
-pub fn protocol_admin_methods() -> &'static std::collections::BTreeSet<String> {
-    static ADMIN: OnceLock<std::collections::BTreeSet<String>> = OnceLock::new();
-    ADMIN.get_or_init(|| {
-        schema()["methods"]
-            .as_object()
-            .expect("schema.methods must be an object")
-            .iter()
-            .filter(|(_, entry)| entry.get("admin").and_then(Value::as_bool) == Some(true))
-            .map(|(name, _)| name.clone())
-            .collect()
-    })
-}
-
-/// Whether protocol method `method` requires `webserver.remote_admin = true` on remote connections.
-pub fn method_admin(method: &str) -> bool {
-    protocol_admin_methods().contains(method)
 }
 
 // Schemars emits document-relative references. Each generated document is embedded in our

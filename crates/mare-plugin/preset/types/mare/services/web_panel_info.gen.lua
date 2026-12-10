@@ -12,7 +12,6 @@
 ---@field scope "session"|"host"
 ---@field requires_services {capabilities?: string[], methods?: string[], optional_methods?: string[], service: string}[]
 ---@field methods string[]
----@field requires_remote_admin boolean
 ---@field order integer
 ---@field ready boolean
 ---@field asset_epoch? string

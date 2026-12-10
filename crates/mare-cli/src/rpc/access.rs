@@ -16,8 +16,8 @@ pub(super) enum Op<'a> {
     Protocol(&'a str),
     /// Contract service operation resolved against `host.kernel.service_method`.
     Contract { service: &'a str, method: &'a str },
-    /// Contract service operation whose `access` and `admin` metadata are already known.
-    ContractMeta { service: &'a str, method: &'a str, access: &'a str, admin: bool },
+    /// Contract service operation whose `access` metadata is already known.
+    ContractMeta { service: &'a str, method: &'a str, access: &'a str },
     /// Full event stream access (auto-subscriptions, retained snapshot state).
     EventsStream,
     /// `events.subscribe` call with optional `include` / `exclude` filters.
@@ -30,22 +30,17 @@ pub(super) enum Op<'a> {
     GlobalRegistrations,
     /// Claiming or exercising UI/approval/elicitation answerer/responder authority.
     Answerer,
-    /// Loading a session by arbitrary filesystem path (and restoring uncapped session settings).
-    SessionLoadByPath,
     /// Active remote hook channel check (re-evaluates the hook subscription contract, e.g. `hooks.subscribe`).
     HookActive { service: &'a str, method: &'a str },
     /// Subscribing a remote hook to a bus event name.
     HookEvent(&'a str),
     /// Reading a local filesystem path as an image attachment.
     ImagePath,
-    /// Accessing features gated behind `remote_admin` privilege.
-    RemoteAdmin,
 }
 
 /// Structured reason an authorization check was denied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DenyReason {
-    RemoteAdminRequired,
     PeerNotAllowed,
     PrimaryOnly,
     EventsFilterRestricted,
@@ -69,9 +64,6 @@ impl Decision {
     pub(super) fn into_protocol_error(self, method: &str) -> Result<(), proto::RpcError> {
         match self {
             Self::Allow => Ok(()),
-            Self::Deny(DenyReason::RemoteAdminRequired) => {
-                Err(proto::RpcError::coded("denied", format!("`{method}` requires remote_admin")))
-            }
             Self::Deny(_) => Err(proto::RpcError::core(
                 proto::ErrorCode::MethodNotFound,
                 format!(
@@ -84,9 +76,6 @@ impl Decision {
     pub(super) fn into_service_error(self, service: &str, method: &str) -> Result<(), proto::RpcError> {
         match self {
             Self::Allow => Ok(()),
-            Self::Deny(DenyReason::RemoteAdminRequired) => {
-                Err(proto::RpcError::coded("denied", format!("`{service}.{method}` requires remote_admin")))
-            }
             Self::Deny(_) => {
                 Err(proto::RpcError::coded("denied", format!("`{service}.{method}` is not allowed on this connection")))
             }
@@ -96,10 +85,6 @@ impl Decision {
     pub(super) fn into_workspace_service_error(self, service: &str, method: &str) -> Result<(), proto::RpcError> {
         match self {
             Self::Allow => Ok(()),
-            Self::Deny(DenyReason::RemoteAdminRequired) => Err(proto::RpcError::coded(
-                "denied",
-                format!("`{service}.{method}` requires remote_admin for every session in the workspace"),
-            )),
             Self::Deny(_) => Err(proto::RpcError::coded(
                 "denied",
                 format!("`{service}.{method}` is not allowed on every session in the workspace"),
@@ -110,9 +95,6 @@ impl Decision {
     pub(super) fn into_error(self, op_label: &str) -> Result<(), proto::RpcError> {
         match self {
             Self::Allow => Ok(()),
-            Self::Deny(DenyReason::RemoteAdminRequired) => {
-                Err(proto::RpcError::coded("denied", format!("`{op_label}` requires remote_admin")))
-            }
             Self::Deny(DenyReason::EventsFilterRestricted) => Err(proto::RpcError::coded(
                 "denied",
                 format!(
@@ -221,11 +203,7 @@ pub(super) fn authorize(conn: &Conn, host: &Host, op: Op<'_>) -> Decision {
     match op {
         Op::Protocol(method) => {
             if conn.is_owner() {
-                if conn.is_remote_admin_on(host) || !mare_protocol::method_admin(method) {
-                    Decision::Allow
-                } else {
-                    Decision::Deny(DenyReason::RemoteAdminRequired)
-                }
+                Decision::Allow
             } else {
                 match mare_protocol::method_access(method) {
                     mare_protocol::MethodAccess::PeerDefault => Decision::Allow,
@@ -237,32 +215,18 @@ pub(super) fn authorize(conn: &Conn, host: &Host, op: Op<'_>) -> Decision {
             }
         }
         Op::Contract { service, method } => {
-            let spec = host.kernel.service_method(service, method);
             if conn.is_owner() {
-                let admin = spec.is_some_and(|s| s.admin);
-                if conn.is_remote_admin_on(host) || !admin {
-                    Decision::Allow
-                } else {
-                    Decision::Deny(DenyReason::RemoteAdminRequired)
-                }
+                Decision::Allow
             } else {
-                match spec {
-                    Some(s) => authorize(
-                        conn,
-                        host,
-                        Op::ContractMeta { service, method, access: s.access_name(), admin: s.admin },
-                    ),
+                match host.kernel.service_method(service, method) {
+                    Some(s) => authorize(conn, host, Op::ContractMeta { service, method, access: s.access_name() }),
                     None => Decision::Deny(DenyReason::PeerNotAllowed),
                 }
             }
         }
-        Op::ContractMeta { service, method, access, admin } => {
+        Op::ContractMeta { service, method, access } => {
             if conn.is_owner() {
-                if conn.is_remote_admin_on(host) || !admin {
-                    Decision::Allow
-                } else {
-                    Decision::Deny(DenyReason::RemoteAdminRequired)
-                }
+                Decision::Allow
             } else {
                 match access {
                     "peer_default" => Decision::Allow,
@@ -297,20 +261,11 @@ pub(super) fn authorize(conn: &Conn, host: &Host, op: Op<'_>) -> Decision {
             }
         }
         Op::HookActive { service, method } => authorize(conn, host, Op::Contract { service, method }),
-        Op::GlobalScope | Op::ImagePath => {
+        Op::GlobalScope | Op::ImagePath | Op::GlobalRegistrations | Op::Answerer => {
             if conn.is_owner() {
                 Decision::Allow
             } else {
                 Decision::Deny(DenyReason::PrimaryOnly)
-            }
-        }
-        Op::GlobalRegistrations | Op::Answerer | Op::SessionLoadByPath | Op::RemoteAdmin => {
-            if !conn.is_owner() {
-                Decision::Deny(DenyReason::PrimaryOnly)
-            } else if conn.is_remote_admin_on(host) {
-                Decision::Allow
-            } else {
-                Decision::Deny(DenyReason::RemoteAdminRequired)
             }
         }
         Op::HookEvent(event) => {
@@ -325,35 +280,23 @@ pub(super) fn authorize(conn: &Conn, host: &Host, op: Op<'_>) -> Decision {
     }
 }
 
-pub(super) fn audit_remote_protocol(conn: &Conn, host: &Host, method: &str, decision: Decision) {
+pub(super) fn audit_remote_protocol(conn: &Conn, _host: &Host, method: &str, decision: Decision) {
     if !conn.is_remote_transport() {
         return;
     }
-    match decision {
-        Decision::Deny(DenyReason::RemoteAdminRequired) => {
-            tracing::warn!(
-                target: "mare::web_audit",
-                conn_id = conn.id.0,
-                method = %method,
-                "remote protocol call denied (remote_admin = false)"
-            );
-        }
-        Decision::Allow if !is_peer_default_method(method) => {
-            tracing::info!(
-                target: "mare::web_audit",
-                conn_id = conn.id.0,
-                method = %method,
-                remote_admin = conn.is_remote_admin_on(host),
-                "remote protocol call"
-            );
-        }
-        _ => {}
+    if decision.is_allowed() && !is_peer_default_method(method) {
+        tracing::info!(
+            target: "mare::web_audit",
+            conn_id = conn.id.0,
+            method = %method,
+            "remote protocol call"
+        );
     }
 }
 
 pub(super) fn audit_remote_service(
     conn: &Conn,
-    host: &Host,
+    _host: &Host,
     service: &str,
     method: &str,
     access: &str,
@@ -367,7 +310,6 @@ pub(super) fn audit_remote_service(
             target: "mare::web_audit",
             conn_id = conn.id.0,
             operation = %format!("{service}.{method}"),
-            remote_admin = conn.is_remote_admin_on(host),
             "remote service call denied"
         );
     } else if access == "primary" {
@@ -375,7 +317,6 @@ pub(super) fn audit_remote_service(
             target: "mare::web_audit",
             conn_id = conn.id.0,
             operation = %format!("{service}.{method}"),
-            remote_admin = conn.is_remote_admin_on(host),
             "remote primary service call"
         );
     }
@@ -384,34 +325,6 @@ pub(super) fn audit_remote_service(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-
-    #[test]
-    fn non_admin_owner_cannot_register_subagent_types() {
-        let lua = mlua::Lua::new();
-        let val: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
-        let contracts = mare_kernel::contracts::parse_contracts(&lua, val).unwrap();
-        assert!(contracts["subagent"].methods["register_type"].admin);
-        assert!(!contracts["subagent"].methods["list_types"].admin);
-        assert!(contracts["workspace"].methods["set_trust"].admin);
-        assert!(!contracts["workspace"].methods["get"].admin);
-        assert!(mare_protocol::method_admin(methods::OPTIONS_SET));
-        assert!(mare_protocol::method_admin(methods::SERVICES_REGISTER));
-        assert!(!mare_protocol::method_admin(methods::OPTIONS_GET));
-    }
-
-    /// Every protocol method's `admin` attribute must match `mare_protocol::method_admin`.
-    #[test]
-    fn protocol_admin_attribute_matches_runtime_lookup() {
-        let schema = mare_protocol::schema();
-        for (method, entry) in schema["methods"].as_object().unwrap() {
-            let declared = entry.get("admin").and_then(serde_json::Value::as_bool).unwrap_or(false);
-            assert_eq!(
-                declared,
-                mare_protocol::method_admin(method),
-                "{method}: protocol admin={declared} disagrees with mare_protocol::method_admin"
-            );
-        }
-    }
 
     #[test]
     fn undeclared_and_omitted_protocol_methods_default_closed() {
@@ -543,8 +456,7 @@ pub(super) mod tests {
     }
 
     /// `access::authorize` must be the sole authorization decision point in `src/rpc/`,
-    /// owning all `peer.allow` and `remote_admin` policy checks (except `is_remote_admin_on`
-    /// transport/config lookup on `Conn` in `mod.rs`).
+    /// owning all `peer.allow` policy checks.
     #[test]
     fn authorize_is_the_single_authorization_decision_point() {
         let rpc_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/rpc");
@@ -579,12 +491,7 @@ pub(super) mod tests {
                 if trimmed.starts_with("//") {
                     continue;
                 }
-                if trimmed.contains("peer_allow")
-                    || trimmed.contains("\"peer\"") && trimmed.contains("\"allow\"")
-                    || trimmed.contains("withheld_for_non_admin_contract")
-                    || trimmed.contains("is_remote_admin_protocol_method")
-                    || (name != "mod.rs" && trimmed.contains("is_remote_admin_on("))
-                {
+                if trimmed.contains("peer_allow") || trimmed.contains("\"peer\"") && trimmed.contains("\"allow\"") {
                     scattered.push(format!("{name}:{}: {trimmed}", idx + 1));
                 }
             }
@@ -598,7 +505,7 @@ pub(super) mod tests {
         assert!(scanned_lines["serve.rs"] >= 700, "serve.rs scan truncated: {:?}", scanned_lines.get("serve.rs"));
         assert!(
             scattered.is_empty(),
-            "peer.allow / remote_admin authorization checks must go through `access::authorize`, not scattered call sites:\n{}",
+            "peer.allow authorization checks must go through `access::authorize`, not scattered call sites:\n{}",
             scattered.join("\n")
         );
     }
@@ -700,7 +607,6 @@ pub(super) mod tests {
                     config: json!({
                         "model": "faux/echo",
                         "plugins": { "permissions": { "enabled": false } },
-                        "webserver": { "remote_admin": false },
                         "peer": {
                             "allow": [
                                 "services.list",
@@ -721,7 +627,7 @@ pub(super) mod tests {
                 let rt = manager.create_session(opts.clone()).await.unwrap();
                 let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
 
-                let mk_conn = |principal: Principal| -> Conn {
+                let mk_conn = |principal: Principal, remote_transport: bool| -> Conn {
                     let (out, _rx) = mpsc::channel(8);
                     let (event_barrier, _eb_rx) = mpsc::channel(4);
                     Conn {
@@ -772,23 +678,20 @@ pub(super) mod tests {
                         ui_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
                         replaced_hosts: RefCell::new(std::collections::HashSet::new()),
                         answerer_activation_inflight: Cell::new(0),
-                        remote_transport: !principal.is_remote_admin(),
+                        remote_transport,
                         peer_pid: None,
                         test_flush_barrier: RefCell::new(None),
                         test_disconnect_barrier: RefCell::new(None),
                     }
                 };
 
-                let local = mk_conn(Principal::Owner { remote_admin: true });
-                let remote = mk_conn(Principal::Owner { remote_admin: false });
-                let peer = mk_conn(Principal::Peer);
+                let local = mk_conn(Principal::Owner, false);
+                let remote = mk_conn(Principal::Owner, true);
+                let peer = mk_conn(Principal::Peer, false);
 
-                // Protocol ops
+                // Protocol ops: authenticated owners (local and remote) have full access.
                 assert_eq!(authorize(&local, &rt.host, Op::Protocol(methods::OPTIONS_SET)), Decision::Allow);
-                assert_eq!(
-                    authorize(&remote, &rt.host, Op::Protocol(methods::OPTIONS_SET)),
-                    Decision::Deny(DenyReason::RemoteAdminRequired)
-                );
+                assert_eq!(authorize(&remote, &rt.host, Op::Protocol(methods::OPTIONS_SET)), Decision::Allow);
                 assert_eq!(authorize(&remote, &rt.host, Op::Protocol(methods::OPTIONS_GET)), Decision::Allow);
                 assert_eq!(authorize(&peer, &rt.host, Op::Protocol(methods::PEER_INFO)), Decision::Allow);
                 assert_eq!(authorize(&peer, &rt.host, Op::Protocol(methods::SERVICES_LIST)), Decision::Allow);
@@ -812,7 +715,7 @@ pub(super) mod tests {
                 );
                 assert_eq!(
                     authorize(&remote, &rt.host, Op::Contract { service: "hooks", method: "subscribe" }),
-                    Decision::Deny(DenyReason::RemoteAdminRequired)
+                    Decision::Allow
                 );
                 assert_eq!(
                     authorize(&local, &rt.host, Op::Contract { service: "hooks", method: "subscribe" }),
@@ -830,10 +733,7 @@ pub(super) mod tests {
                 assert_eq!(authorize(&local, &rt.host, Op::Event("internal/private-kernel-event")), Decision::Allow);
                 assert_eq!(authorize(&peer, &rt.host, Op::GlobalScope), Decision::Deny(DenyReason::PrimaryOnly));
                 assert_eq!(authorize(&local, &rt.host, Op::GlobalScope), Decision::Allow);
-                assert_eq!(
-                    authorize(&remote, &rt.host, Op::GlobalRegistrations),
-                    Decision::Deny(DenyReason::RemoteAdminRequired)
-                );
+                assert_eq!(authorize(&remote, &rt.host, Op::GlobalRegistrations), Decision::Allow);
                 assert_eq!(authorize(&local, &rt.host, Op::GlobalRegistrations), Decision::Allow);
                 assert_eq!(authorize(&peer, &rt.host, Op::ImagePath), Decision::Deny(DenyReason::PrimaryOnly));
                 assert_eq!(
@@ -842,38 +742,20 @@ pub(super) mod tests {
                 );
                 assert_eq!(
                     authorize(&remote, &rt.host, Op::HookActive { service: "hooks", method: "subscribe" }),
-                    Decision::Deny(DenyReason::RemoteAdminRequired)
+                    Decision::Allow
                 );
                 assert_eq!(
                     authorize(&local, &rt.host, Op::HookActive { service: "hooks", method: "subscribe" }),
                     Decision::Allow
                 );
                 assert_eq!(authorize(&peer, &rt.host, Op::Answerer), Decision::Deny(DenyReason::PrimaryOnly));
-                assert_eq!(authorize(&remote, &rt.host, Op::Answerer), Decision::Deny(DenyReason::RemoteAdminRequired));
+                assert_eq!(authorize(&remote, &rt.host, Op::Answerer), Decision::Allow);
                 assert_eq!(authorize(&local, &rt.host, Op::Answerer), Decision::Allow);
-                assert_eq!(authorize(&peer, &rt.host, Op::SessionLoadByPath), Decision::Deny(DenyReason::PrimaryOnly));
-                assert_eq!(
-                    authorize(&remote, &rt.host, Op::SessionLoadByPath),
-                    Decision::Deny(DenyReason::RemoteAdminRequired)
-                );
-                assert_eq!(authorize(&local, &rt.host, Op::SessionLoadByPath), Decision::Allow);
 
-                // Live toggle: `webserver.remote_admin = true` unlocks admin ops (including HookActive,
-                // Answerer, and SessionLoadByPath) for remote owner, and clearing `peer.allow` restricts
-                // peer to default events (`status/changed`) only.
+                // Clearing `peer.allow` restricts peer to default events (`status/changed`) only.
                 let mut cfg = rt.host.kernel.config();
-                cfg["webserver"] = json!({ "remote_admin": true });
                 cfg["peer"] = json!({ "allow": [] });
                 rt.host.kernel.set_config(cfg);
-
-                assert_eq!(authorize(&remote, &rt.host, Op::Protocol(methods::OPTIONS_SET)), Decision::Allow);
-                assert_eq!(
-                    authorize(&remote, &rt.host, Op::HookActive { service: "hooks", method: "subscribe" }),
-                    Decision::Allow
-                );
-                assert_eq!(authorize(&remote, &rt.host, Op::GlobalRegistrations), Decision::Allow);
-                assert_eq!(authorize(&remote, &rt.host, Op::Answerer), Decision::Allow);
-                assert_eq!(authorize(&remote, &rt.host, Op::SessionLoadByPath), Decision::Allow);
                 assert_eq!(authorize(&peer, &rt.host, Op::EventsStream), Decision::Deny(DenyReason::PeerNotAllowed));
                 assert_eq!(
                     authorize(&peer, &rt.host, Op::Event("turn/started")),

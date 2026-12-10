@@ -2172,7 +2172,6 @@ fn access_unification_invariants() {
     let list_auth_keys = llm.methods.get("list_auth_keys").expect("llm.list_auth_keys missing");
     assert_eq!(list_auth_keys.expose, mare_kernel::contracts::Expose::Both, "llm.list_auth_keys must be expose=both");
     assert_eq!(list_auth_keys.access, Access::Primary, "llm.list_auth_keys must be primary");
-    assert!(list_auth_keys.admin, "llm.list_auth_keys must require admin");
 
     let session = all.get("session").expect("session contract missing");
     for spi in [
@@ -2532,112 +2531,14 @@ fn session_lifecycle_methods_are_host_provided_and_lua_only_helpers_stay_lua() {
 }
 
 #[test]
-fn admin_declared_set_matches_legacy_admin_policy_without_dead_names() {
-    let lua = mlua::Lua::new();
-    let contracts_val: mlua::Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
-    let contracts = mare_kernel::contracts::parse_contracts(&lua, contracts_val).unwrap();
-
-    let mut declared_contract_admin = BTreeSet::new();
-    let mut declared_remote_admin = BTreeSet::new();
-    for (svc, contract) in &contracts {
-        for (method, spec) in &contract.methods {
-            let desc = spec.describe();
-            if desc.get("admin").and_then(Value::as_bool) == Some(true) {
-                let full = format!("{svc}.{method}");
-                declared_contract_admin.insert(full.clone());
-                if spec.remote() {
-                    declared_remote_admin.insert(full);
-                }
-            }
-        }
-    }
-
-    let proto_schema = mare_protocol::schema();
-    let mut declared_protocol_admin = BTreeSet::new();
-    for (name, entry) in proto_schema["methods"].as_object().unwrap() {
-        if entry.get("admin").and_then(Value::as_bool) == Some(true) {
-            declared_protocol_admin.insert(name.clone());
-            declared_remote_admin.insert(name.clone());
-        }
-    }
-
-    let expected_protocol_admin: BTreeSet<String> =
-        ["options.set", "services.register"].into_iter().map(str::to_owned).collect();
-    assert_eq!(
-        declared_protocol_admin, expected_protocol_admin,
-        "protocol admin=true set must match expected protocol admin methods"
-    );
-
-    let mut expected_contract_admin: BTreeSet<String> = [
-        "llm.list_auth_keys",
-        "llm.login",
-        "llm.logout",
-        "llm.register_provider",
-        "tools.register",
-        "hooks.subscribe",
-        "commands.run",
-        "commands.register",
-        "ui.send_editor",
-        "ui.update_editor",
-        "ui.call_keymap",
-        "ui.set_external_editor",
-        "ui.claim_draft",
-        "ui.settle_draft",
-        "ui.set_keymap",
-        "ui.delete_keymap",
-        "mcp.connect",
-        "mcp.reconnect",
-        "web.register_fetch",
-        "web.register_search",
-        "plugins.install",
-        "plugins.update",
-        "plugins.uninstall",
-        "fs.write",
-        "proc.spawn",
-        "terminal.create",
-        "cells.start",
-        "subagent.register_type",
-        "webserver.register_route",
-        "webserver.register_assets",
-        "webserver.register_panel",
-        "workspace.set_trust",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    for svc in ["permissions", "approvals"] {
-        for method in contracts[svc].methods.keys() {
-            // Read-only remote queries (`permissions.get`, `permissions.list`) match other read queries (non-admin).
-            if svc == "permissions" && matches!(method.as_str(), "get" | "list") {
-                continue;
-            }
-            expected_contract_admin.insert(format!("{svc}.{method}"));
-        }
-    }
-    assert_eq!(
-        declared_contract_admin, expected_contract_admin,
-        "contract admin=true set must equal expected withheld list minus dead names \
-         (process.spawn, sandbox.run, sandbox.start, cells.run) with permissions/approvals expanded"
-    );
-
-    // Every remote-exported admin=true method across contracts + protocol matches the exact live exported admin set.
-    let mut expected_exported_admin: BTreeSet<String> = expected_protocol_admin.clone();
-    for name in &expected_contract_admin {
-        let (svc, meth) = name.split_once('.').unwrap();
-        if contracts[svc].methods[meth].remote() {
-            expected_exported_admin.insert(name.clone());
-        }
-    }
-    assert_eq!(
-        declared_remote_admin, expected_exported_admin,
-        "exported remote admin=true set across contracts and protocol must match expected exported admin methods"
-    );
+fn session_surface_access_and_confinement_match_policy() {
+    let all = contracts();
 
     // Every remote session method (reads + writes) is grantable to peers by full name,
     // and the five session history/trace read methods are sandbox-confined.
     let confined_reads: BTreeSet<&str> =
         ["search", "search_items", "get_item", "trace", "trace_item"].into_iter().collect();
-    for (meth, spec) in &contracts["session"].methods {
+    for (meth, spec) in &all["session"].methods {
         if spec.remote() {
             assert_eq!(spec.access_name(), "peer", "remote session.{meth} must be access=peer");
             if confined_reads.contains(meth.as_str()) {
@@ -2949,14 +2850,11 @@ fn permissions_public_rpc_and_commands_run_session_id_are_locked() {
 
     let all = contracts();
     let perms = all.get("permissions").expect("permissions contract missing");
-    for (name, expected_access, expected_admin) in
-        [("get", Access::Peer, false), ("list", Access::Peer, false), ("set", Access::Primary, true)]
-    {
+    for (name, expected_access) in [("get", Access::Peer), ("list", Access::Peer), ("set", Access::Primary)] {
         let spec = perms.methods.get(name).unwrap_or_else(|| panic!("permissions.{name} missing"));
         assert_eq!(spec.expose, Expose::Both, "permissions.{name} must be expose = both");
         assert_eq!(spec.scope, Scope::Session, "permissions.{name} must be scope = session");
         assert_eq!(spec.access, expected_access, "permissions.{name} access mismatch");
-        assert_eq!(spec.admin, expected_admin, "permissions.{name} admin mismatch");
         assert!(!spec.lua_unchecked, "permissions.{name} must validate both Lua and RPC via the same contract");
         let wire = spec.wire_params();
         assert!(wire.pointer("/properties/session_id").is_some(), "permissions.{name} wire params need session_id");
@@ -2979,7 +2877,6 @@ fn permissions_public_rpc_and_commands_run_session_id_are_locked() {
     let run = cmds.methods.get("run").expect("commands.run missing");
     assert_eq!(run.expose, Expose::Both, "commands.run must be expose = both");
     assert_eq!(run.access, Access::Primary, "commands.run must be access = primary");
-    assert!(run.admin, "commands.run must remain admin = true");
     assert_eq!(run.scope, Scope::Host, "commands.run stays scope = host with optional session_id");
     let run_wire = run.wire_params();
     assert_eq!(

@@ -87,8 +87,6 @@ pub struct MethodSpec {
     pub expose: Expose,
     pub provider: MethodProvider,
     pub access: Access,
-    /// Whether calling this operation remotely requires `webserver.remote_admin = true` (owner-admin gate).
-    pub admin: bool,
     /// True when the contract table explicitly specified `access = ...` (used to enforce
     /// non-remote methods must not declare `access`).
     pub access_declared: bool,
@@ -288,9 +286,6 @@ impl MethodSpec {
         });
         if self.is_host() {
             entry["provider"] = json!("host");
-        }
-        if self.admin {
-            entry["admin"] = json!(true);
         }
         if self.history_result {
             entry["history_result"] = json!(true);
@@ -553,7 +548,6 @@ fn parse_method_json_owned(
                 | "expose"
                 | "provider"
                 | "access"
-                | "admin"
                 | "scope"
                 | "params"
                 | "order"
@@ -659,7 +653,6 @@ fn parse_method_json_owned(
         ));
     }
     let optional = bool_attr(service, method, &table, "optional")?;
-    let admin = bool_attr(service, method, &table, "admin")?;
     let confined = bool_attr(service, method, &table, "confined")?;
     let baseline = bool_attr(service, method, &table, "baseline")?;
     let host_local = bool_attr(service, method, &table, "host_local")?;
@@ -959,7 +952,6 @@ fn parse_method_json_owned(
         expose,
         provider,
         access,
-        admin,
         access_declared,
         scope,
         params,
@@ -1394,10 +1386,7 @@ pub fn rpc_methods_from_contracts<C: std::borrow::Borrow<ServiceContract>>(
     for (service, contract) in contracts {
         let contract = contract.borrow();
         for (method, spec) in contract.methods.iter().filter(|(_, spec)| spec.remote()) {
-            let mut entry = json!({"description": spec.doc, "params": spec.wire_params(), "result": spec.result});
-            if spec.admin {
-                entry["admin"] = json!(true);
-            }
+            let entry = json!({"description": spec.doc, "params": spec.wire_params(), "result": spec.result});
             out.insert(format!("{service}.{method}"), entry);
         }
     }
@@ -2077,41 +2066,21 @@ mod tests {
     }
 
     #[test]
-    fn admin_attribute_parses_and_defaults_false() {
+    fn removed_admin_attribute_is_rejected_by_contract_parser() {
         let lua = Lua::new();
-        let valid: Value = lua
+        let bad_attr: Value = lua
             .load(
                 r#"return {
                     svc = {
                         methods = {
                             remote_op = { doc = "r", expose = "both", admin = true, result = { type = "object" } },
-                            lua_op = { doc = "l", expose = "lua", admin = true, result = { type = "boolean" } },
-                            normal_op = { doc = "n", expose = "both", result = { type = "boolean" } },
                         },
                     },
                 }"#,
             )
             .eval()
             .unwrap();
-        let parsed = parse_contracts(&lua, valid).expect("valid admin declarations");
-        let svc = &parsed["svc"];
-        assert_eq!(svc.methods["remote_op"].describe().get("admin"), Some(&json!(true)));
-        assert_eq!(svc.methods["lua_op"].describe().get("admin"), Some(&json!(true)));
-        assert_eq!(svc.methods["normal_op"].describe().get("admin"), None);
-
-        let bad_type: Value = lua
-            .load(
-                r#"return {
-                    svc = {
-                        methods = {
-                            bad_op = { doc = "s", expose = "both", admin = "yes", result = { type = "boolean" } },
-                        },
-                    },
-                }"#,
-            )
-            .eval()
-            .unwrap();
-        assert!(parse_contracts(&lua, bad_type).is_err(), "non-boolean admin must be rejected");
+        assert!(parse_contracts(&lua, bad_attr).is_err(), "removed `admin` attribute must be rejected");
     }
 
     #[test]

@@ -371,7 +371,6 @@ fn emit_static_contracts(parsed: &std::collections::BTreeMap<String, mare_kernel
             let _ = writeln!(contracts_code, "                expose: {expose},");
             let _ = writeln!(contracts_code, "                provider: {provider},");
             let _ = writeln!(contracts_code, "                access: {access},");
-            let _ = writeln!(contracts_code, "                admin: {},", m.admin);
             let _ = writeln!(contracts_code, "                access_declared: {},", m.access_declared);
             let _ = writeln!(contracts_code, "                scope: {scope},");
             let _ = writeln!(contracts_code, "                params: {params_id},");

@@ -270,7 +270,7 @@ Every error has `error.data.code`, a name from one vocabulary shared with Lua er
 | `unsupported_version` | `-32000` | Unsupported protocol version. |
 | `request_id_conflict` | `-32000` | A `agent.prompt` `request_id` was reused with different content. |
 | `unsupported` | `-32000` | Unsupported capability or media input; `data.data.capability` names it. |
-| `timed_out`, `disconnected`, `denied` | `-32000` | Service call timeout, callback disconnect, or refusal for this connection (disallowed contract service operations and broader `events.subscribe` filters on a peer socket, or `remote_admin`-required calls on a restricted owner connection). A remote implementation's error without a structured code is `internal`. |
+| `timed_out`, `disconnected`, `denied` | `-32000` | Service call timeout, callback disconnect, or refusal for this connection (disallowed contract service operations and broader `events.subscribe` filters on a peer socket). A remote implementation's error without a structured code is `internal`. |
 
 ## Limits
 

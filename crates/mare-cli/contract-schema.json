@@ -1254,8 +1254,7 @@
       ],
       "title": "mare.CellResult",
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "cells.wait": {
     "description": "Wait for an active or completed cell owned by this caller, consuming newly emitted output. terminate cancels the cell and waits up to 5 s. Lua callers may pass `cancel` returning their cancel token.",
@@ -1626,8 +1625,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "commands.run": {
     "description": "Run a slash command line (optionally targeting a loaded `session_id`); returns {result?} on success and throws a coded error on failure.",
@@ -1759,8 +1757,7 @@
         "result": {}
       },
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "compact.run": {
     "description": "Compact the session's context now (`reason`: manual by default); `instructions` adds a focus to the summary. Returns `{status, tokens_before, tokens_after}` (or `{status = \"summarized\", tokens_before = 0, tokens_after = 0, summary, dropped}` with `summarize_only`). A failure raises `compact.not_compacted`.",
@@ -2012,8 +2009,7 @@
       "additionalProperties": false,
       "properties": {},
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "hooks.subscribe": {
     "description": "Subscribe `handle(event, mode, args)` to a bus event or policy decision point. Returns a registration removed on release or client disconnect. `prepend = true` inserts before earlier listeners (`prepend = false` keeps append order); `timeout_ms` requires `>= 1` and is clamped to the host policy timeout ceiling for remote callers.",
@@ -2067,8 +2063,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "jobs.background": {
     "description": "Mark a job as backgrounded so completion emits a notification.",
@@ -2498,8 +2493,7 @@
         "data"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "llm.list_models": {
     "description": "Every visible model with its abilities, sorted by ref.",
@@ -2802,8 +2796,7 @@
       "additionalProperties": false,
       "properties": {},
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "llm.logout": {
     "description": "Remove every stored credential of a provider (revoked first where possible); kept lists the environment and config sources that cannot be removed here.",
@@ -2847,8 +2840,7 @@
         "kept"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "llm.register_provider": {
     "description": "Register an LLM provider (`provider`, `default_model?`, `models?`, `replace?`) and optional remote `stream` callback; released on disposer/release or disconnect.",
@@ -3033,8 +3025,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "llm.set_effort": {
     "description": "Set the reasoning effort of the current model. target session|global (default global) decides whether it is remembered; scope_name names an override scope; also_global updates the unscoped value as well.",
@@ -3340,8 +3331,7 @@
       ],
       "title": "mare.McpServerStatus",
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "mcp.get_prompt": {
     "description": "Expand a prompt on a configured MCP server.",
@@ -3671,8 +3661,7 @@
       ],
       "title": "mare.McpServerStatus",
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "message.append": {
     "description": "Append a custom message that enters model context while honoring display, delivery, and optional `request_id` idempotency.",
@@ -4100,8 +4089,7 @@
         "policy_revision"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "plugins.check": {
     "description": "Fetch and compare plugin revisions without moving checkouts or modifying locks.",
@@ -4254,8 +4242,7 @@
         "log"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "plugins.list": {
     "description": "Declared/installed packages, parsed `mare-plugin.toml` manifests, and resource directories.",
@@ -4516,9 +4503,6 @@
                             "panel_id": {
                               "type": "string"
                             },
-                            "requires_remote_admin": {
-                              "type": "boolean"
-                            },
                             "requires_services": {
                               "items": {
                                 "additionalProperties": false,
@@ -4761,8 +4745,7 @@
         "log"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "plugins.update": {
     "description": "Update declared git packages to their newest allowed revision (`update`); raises `plugins.failed` on error.",
@@ -4841,8 +4824,7 @@
         "log"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "query.call": {
     "description": "Run an in-process query operation inside an ephemeral-read-only sandbox rooted at the active execution context's cwd, or at `mare.cwd` when called directly from Lua without an active `mare.exec.current()`. Lua callers may pass `cancel`, a function returning their cancel token or nil.",
@@ -7753,8 +7735,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "subagent.start": {
     "description": "Start an isolated child subagent and return its subagent info.",
@@ -8556,8 +8537,7 @@
       ],
       "title": "mare.TerminalSessionSnapshot",
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "terminal.list": {
     "description": "List PTY sessions owned by the caller connection or plugin.",
@@ -9754,8 +9734,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "ui.call_keymap": {
     "description": "Dispatch a key sequence or named keymap action in the session runtime.",
@@ -9811,8 +9790,7 @@
         "masked"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "ui.cancel_markdown": {
     "description": "Cancel outstanding presenter work for a Markdown document and fall back to source.",
@@ -9877,8 +9855,7 @@
         "claimed"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "ui.delete_keymap": {
     "description": "Delete the topmost runtime keymap binding of a key sequence in a context.",
@@ -9922,8 +9899,7 @@
         "key"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "ui.delete_markdown": {
     "description": "Remove a caller-owned Markdown document and cancel its pending work.",
@@ -10678,8 +10654,7 @@
         "handled"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "ui.set_external_editor": {
     "description": "Acquire, commit, or cancel the per-session external editor lock.",
@@ -10732,8 +10707,7 @@
         "revision"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "ui.set_keymap": {
     "description": "Bind or mask a key sequence in a context for the caller's lifetime.",
@@ -10795,8 +10769,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "ui.settle_draft": {
     "description": "Restore or discard a claimed editor draft once its submission settles. Scoped to matching `(session_id, session_epoch)` (mismatched `expected_epoch` fails with `stale_session` on RPC); single-use settlement returns `{ settled = false }` on duplicates, unclaimed/expired offers, or session/epoch mismatches, while `action = \"restore\"` fails with `busy` (retaining the claim) when an external editor lock is held and local `restore_local_draft` handles non-RPC fallback recovery.",
@@ -10843,8 +10816,7 @@
         "settled"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "ui.transform_markdown": {
     "description": "Run registered Markdown transformers for a message surface.",
@@ -11017,8 +10989,7 @@
         "revision"
       ],
       "type": "object"
-    },
-    "admin": true
+    }
   },
   "usage.get": {
     "description": "Totals, context tokens and rate limits of the session in one object.",
@@ -11324,8 +11295,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "web.register_search": {
     "description": "Register a search backend owned by the caller; removed on release or disconnect.",
@@ -11377,8 +11347,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "web.search": {
     "description": "Search the web using the currently selected search backend under active sandbox limits.",
@@ -11672,9 +11641,6 @@
               "ready": {
                 "type": "boolean"
               },
-              "requires_remote_admin": {
-                "type": "boolean"
-              },
               "requires_services": {
                 "items": {
                   "additionalProperties": false,
@@ -11735,7 +11701,6 @@
               "scope",
               "requires_services",
               "methods",
-              "requires_remote_admin",
               "order",
               "ready"
             ],
@@ -11830,8 +11795,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "webserver.register_panel": {
     "description": "Register a runtime web panel on the host webserver backed by the caller's web assets.",
@@ -11849,9 +11813,6 @@
         },
         "panel_id": {
           "type": "string"
-        },
-        "requires_remote_admin": {
-          "type": "boolean"
         },
         "requires_services": {
           "items": {
@@ -11920,8 +11881,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "webserver.register_route": {
     "description": "Register a named HTTP route on the host webserver. Requests are forwarded to the caller handler.",
@@ -11970,8 +11930,7 @@
         "registration_id"
       ],
       "additionalProperties": false
-    },
-    "admin": true
+    }
   },
   "workspace.get": {
     "description": "Return the canonical workspace root, trust state, and workspace directory list.",
@@ -12036,7 +11995,6 @@
       "additionalProperties": false,
       "properties": {},
       "type": "object"
-    },
-    "admin": true
+    }
   }
 }

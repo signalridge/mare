@@ -26,7 +26,6 @@ return {
 				provider = "host",
 				async = true,
 				access = "primary",
-				admin = true,
 				scope = "workspace",
 				params = object({
 					trusted = boolean,
