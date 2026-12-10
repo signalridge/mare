@@ -9021,3 +9021,97 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn options_set_disables_and_reenables_contract_providing_plugin_cleanly() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let plugin_dir = home.path().join("config/plugins");
+            std::fs::create_dir_all(&plugin_dir).unwrap();
+            std::fs::write(
+                plugin_dir.join("plugin_a.lua"),
+                r#"return {
+                    name = "plugin_a",
+                    provide = { "svc_a" },
+                    contracts = {
+                        svc_a = {
+                            doc = "Plugin A service",
+                            methods = {
+                                ping = { doc = "ping", result = { type = "string" } },
+                            },
+                        },
+                    },
+                    apply = function(ctx)
+                        local cordis = require("cordis")
+                        local S = cordis.class("SvcA", mare.Service)
+                        function S:constructor(sctx) S.super.constructor(self, sctx, "svc_a") end
+                        function S:ping() return "pong-a" end
+                        ctx:plugin(S)
+                    end,
+                }"#,
+            )
+            .unwrap();
+
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "onboarding": { "plugins": false }, "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({"no_session": true}),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"hooks":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await["error"].is_null());
+            assert!(rt.host.kernel.plugin_active("plugin_a"), "plugin_a must start active");
+            assert!(rt.host.kernel.service("svc_a").is_some(), "svc_a must start provided");
+
+            // Disable contract-providing plugin_a via options.set: must unload cleanly without options.reload_failed.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"options.set","params":{"session_id":s1,"values":{"plugins.plugin_a.enabled":false}}}),
+            )
+            .await;
+            let dis = read_reply(&mut cr, 2).await;
+            assert!(dis["error"].is_null(), "disabling plugin_a via options.set must succeed: {dis}");
+            assert!(!rt.host.kernel.plugin_active("plugin_a"), "plugin_a must become inactive");
+            assert!(rt.host.kernel.service("svc_a").is_none(), "svc_a must be withdrawn when disabled");
+
+            // Re-enable plugin_a via options.set: must start ACTIVE again cleanly.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"options.set","params":{"session_id":s1,"values":{"plugins.plugin_a.enabled":true}}}),
+            )
+            .await;
+            let en = read_reply(&mut cr, 3).await;
+            assert!(en["error"].is_null(), "re-enabling plugin_a via options.set must succeed: {en}");
+            assert!(rt.host.kernel.plugin_active("plugin_a"), "plugin_a must become active again");
+            assert!(rt.host.kernel.service("svc_a").is_some(), "svc_a must be re-registered");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

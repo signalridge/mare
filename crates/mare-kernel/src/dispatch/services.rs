@@ -39,7 +39,7 @@ impl Admitted {
 
 pub(crate) use super::contracts::parse_contracts;
 
-fn compute_enabled_provider_indices(defs: &[crate::PluginDef], config: &serde_json::Value) -> Vec<usize> {
+pub(crate) fn compute_enabled_provider_indices(defs: &[crate::PluginDef], config: &serde_json::Value) -> Vec<usize> {
     let refused: std::collections::HashSet<String> =
         crate::plugins::rows::enabled_refusals(defs, config).into_iter().map(|(name, _, _)| name).collect();
     defs.iter()
@@ -133,6 +133,12 @@ impl Kernel {
             .contracts
             .values()
             .map(Arc::as_ref)
+            .chain(
+                st.enabled_provider_defs
+                    .iter()
+                    .filter_map(|&idx| st.defs.get(idx))
+                    .flat_map(|def| def.contracts.values()),
+            )
             .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
             .flat_map(|contract| contract.events.values())
         {
@@ -1426,6 +1432,78 @@ mod tests {
                     kernel.declared_contract("ev_svc").is_some(),
                     "set_config enabling p_ev must refresh enabled_provider_defs cache"
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn enabled_event_spec_takes_precedence_over_disabled_plugin_event_spec() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = dup_test_kernel(serde_json::json!({ "plugins": { "p_off": { "enabled": false } } }));
+                let def_off = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p_off".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p_off",
+                                provide = { "shared_ev" },
+                                contracts = {
+                                    shared_ev = {
+                                        doc = "Disabled contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                        events = {
+                                            tick = {
+                                                doc = "From disabled",
+                                                mode = "emit",
+                                                expose = "lua",
+                                                data = { type = "object", properties = {}, additionalProperties = false },
+                                            },
+                                        },
+                                    },
+                                },
+                                apply = function() end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def_on = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p_on".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p_on",
+                                provide = { "shared_ev" },
+                                contracts = {
+                                    shared_ev = {
+                                        doc = "Enabled contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                        events = {
+                                            tick = {
+                                                doc = "From enabled",
+                                                mode = "serial",
+                                                expose = "both",
+                                                delivery = "lossy",
+                                                ignorable = true,
+                                                example = {},
+                                                data = { type = "object", properties = {}, additionalProperties = false },
+                                            },
+                                        },
+                                    },
+                                },
+                                apply = function() end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def_off, def_on]);
+                let spec = kernel.event_spec("shared_ev/tick").expect("event_spec must exist");
+                assert_eq!(spec.mode, mare_protocol::EventMode::Serial);
+                assert_eq!(spec.expose, crate::dispatch::contracts::EventReach::Both);
             })
             .await;
     }

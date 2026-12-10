@@ -605,7 +605,7 @@ impl Kernel {
             } else {
                 state.defs.push(def);
             }
-            Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems);
+            Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems, &config);
             Self::rebuild_event_catalog_locked(state, &config);
         }
         crate::dispatch::policy_prims::sync_points(self);
@@ -647,7 +647,7 @@ impl Kernel {
         {
             let mut st = self.st();
             let state = &mut *st;
-            Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems);
+            Self::strip_conflicting_events(&state.contracts, &mut state.defs, &mut state.problems, &config);
             Self::rebuild_event_catalog_locked(state, &config);
         }
         crate::dispatch::policy_prims::sync_points(self);
@@ -693,6 +693,7 @@ impl Kernel {
         builtin: &std::collections::BTreeMap<String, std::sync::Arc<ServiceContract>>,
         defs: &mut [PluginDef],
         problems: &mut Vec<String>,
+        config: &serde_json::Value,
     ) {
         let mut owners: HashMap<String, String> = HashMap::new();
         for (svc, contract) in builtin {
@@ -700,7 +701,9 @@ impl Kernel {
                 owners.insert(spec.name.clone(), format!("built-in contract `{svc}`"));
             }
         }
-        for def in defs {
+        let enabled = crate::dispatch::services::compute_enabled_provider_indices(defs, config);
+        for idx in enabled {
+            let def = &mut defs[idx];
             let plugin_name = def.name.clone();
             for contract in def.contracts.values_mut() {
                 contract.events.retain(|_, spec| {

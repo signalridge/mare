@@ -639,9 +639,18 @@ return function(prims)
 		end
 		local running = false
 		if name then
-			for _, item in ipairs(loader():dump(DUMP_NO_EFFECTS)) do
-				if item.id == name and item.state ~= nil and item.state ~= "NONE" then
-					running = not item.disabled
+			local new_enabled = false
+			for _, row in ipairs(list) do
+				if row.id == name then
+					new_enabled = row.disabled ~= true
+					break
+				end
+			end
+			if new_enabled then
+				for _, item in ipairs(loader():dump(DUMP_NO_EFFECTS)) do
+					if item.id == name and item.state ~= nil and item.state ~= "NONE" then
+						running = not item.disabled
+					end
 				end
 			end
 		end
