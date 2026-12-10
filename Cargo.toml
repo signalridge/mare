@@ -184,7 +184,7 @@ htmd = { version = "0.7", default-features = false, features = ["rcdom"] }
 html5ever = "0.40"
 markup5ever_rcdom = "0.40"
 codepage = "0.1"
-windows-sys = "0.61"
+windows-sys = "0.101"
 # session metadata index: rebuildable from the session files; bundled SQLite
 # (public domain) so every platform gets the same version and no system library is needed
 rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
