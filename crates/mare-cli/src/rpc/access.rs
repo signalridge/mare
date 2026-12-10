@@ -676,6 +676,7 @@ pub(super) mod tests {
                         transport_dropped: Cell::new(false),
                         approvals_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
                         ui_revoked_hosts: RefCell::new(std::collections::HashSet::new()),
+                        ui_declined_hosts: RefCell::new(std::collections::HashSet::new()),
                         replaced_hosts: RefCell::new(std::collections::HashSet::new()),
                         answerer_activation_inflight: Cell::new(0),
                         remote_transport,

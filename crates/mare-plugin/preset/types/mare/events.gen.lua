@@ -60,7 +60,7 @@
 --- `agent/input-ready` (`mode = policy`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class (exact) mare.event.agent__input_ready
 ---@field attempt_id string
----@field cancel mare.Token
+---@field cancel? mare.Token
 ---@field content table<string, any>[]
 ---@field delivery "prompt"|"steer"|"follow_up"
 ---@field input_context? any
@@ -91,7 +91,7 @@
 --- A model step was durably committed to session storage.
 --- `agent/step-committed` (`mode = emit`, `delivery = required`, `scope = turn`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class (exact) mare.event.agent__step_committed
----@field step table<string, any>
+---@field step integer
 ---@field step_id string
 ---@field turn_id string
 
@@ -503,7 +503,7 @@
 ---@field correlation_id? string
 ---@field effort? string
 ---@field global_effort? string
----@field model? {available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: "apply_patch"|"replace", efforts: string[], images: boolean, max_output?: integer, model_id: string, name?: string, parameters: ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, tool_update?: "addition_only", unavailable_reason?: string, wire_route?: string}
+---@field model? table<string, any>
 ---@field params_only? boolean
 ---@field scope? string
 ---@field scoped_only? boolean
@@ -522,7 +522,7 @@
 --- A model parameter changed.
 --- `llm/params-changed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = true`, `on_error = continue`)
 ---@class (exact) mare.event.llm__params_changed
----@field model {available: boolean, context_window?: integer, cost?: {cache_read?: number, cache_write?: number, input?: number, output?: number}, default_effort?: string, edit_tool?: "apply_patch"|"replace", efforts: string[], images: boolean, max_output?: integer, model_id: string, name?: string, parameters: ({cycleable?: boolean, default?: any, name?: string, options: ({cost?: number|table, name?: string, tooltip?: string, value: any})[], parameter_id: string, statusline?: any, tooltip?: string, type?: string, values: any[], visible?: any})[], provider: string, ready: boolean, ready_reason?: string, reasoning: boolean, ref: string, route?: string, route_error?: string, tool_update?: "addition_only", unavailable_reason?: string, wire_route?: string}
+---@field model table<string, any>
 ---@field param string
 ---@field requested? any
 ---@field value? any
@@ -675,7 +675,7 @@
 --- `pipeline/approval-decided` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class mare.event.pipeline__approval_decided
 ---@field call? table<string, any>
----@field child_approval_id? string
+---@field child_approval_id? integer
 ---@field [string] any
 
 --- Automated reviewer outcome recorded inside the approval pipeline.
@@ -880,7 +880,8 @@
 
 --- An exclusive session switch lock completed and released.
 --- `session/switch-completed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
----@alias mare.event.session__switch_completed table
+---@class (exact) mare.event.session__switch_completed
+---@field committed boolean
 
 --- A session transition record was durably committed.
 --- `session/transition-committed` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)

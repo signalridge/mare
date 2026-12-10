@@ -230,6 +230,12 @@ impl UiShellState {
         }
     }
 
+    pub fn set_responder(&self, conn_id: ConnId, responder: bool) {
+        if let Some(att) = self.inner.borrow_mut().attachments.get_mut(&conn_id) {
+            att.responder = responder;
+        }
+    }
+
     pub fn try_mark_mirror_installed(&self) -> bool {
         let mut guard = self.inner.borrow_mut();
         if guard.mirror_installed {

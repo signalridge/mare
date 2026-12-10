@@ -537,7 +537,19 @@ fn subscribe_approvals_on(
                     match serde_json::from_value::<proto::ApprovalRequestResult>(v) {
                         Ok(r) => {
                             let decision = r.decision.as_str().to_string();
-                            let result = vote(&decision, r.reason, r.amendment)?;
+                            let reason = if matches!(decision.as_str(), "deny" | "abort") {
+                                let trimmed = r.reason.as_deref().map(str::trim).unwrap_or("");
+                                if trimmed.is_empty() {
+                                    Some("declined by the user".to_string())
+                                } else if trimmed.starts_with("declined by the user") {
+                                    Some(trimmed.to_string())
+                                } else {
+                                    Some(format!("declined by the user: {trimmed}"))
+                                }
+                            } else {
+                                r.reason
+                            };
+                            let result = vote(&decision, reason, r.amendment)?;
                             if let Value::Table(ref t) = result {
                                 t.set("source", "host")?;
                                 if matches!(decision.as_str(), "allow" | "allow_session" | "allow_amend")

@@ -53,7 +53,7 @@ Use `session_id` to continue the conversation later with `mare -p --resume <sess
 
 Between `session` and `settled`, `type` is the name of a public agent event and `data` is its payload. Event names have the form `area/name`; the full generated list of built-in public events (with delivery class, ignorability, payload fields, and examples) is in the [Event reference](../reference/events.md).
 
-Internal plugin events never appear. To publish custom plugin events on the public stream, declare them in a service contract with `expose = "both"`. Over RPC, the primary connection can also opt into additional JSON kernel events with `events.subscribe { session_id: "...", include: [...] }` (or `{ scope: "all", include: [...] }`).
+Internal plugin events never appear. To publish custom plugin events on the public stream, declare them in a service contract with `expose = "both"`. Over RPC, the primary connection can also pass `events.subscribe { session_id: "...", include: [...] }` (or `{ scope: "all", include: [...] }`), where `include` acts as an explicit allowlist replacing the default public filter.
 
 Built-in events are checked against their schemas before delivery. Payloads must be plain JSON. A plugin event that uses a reserved name (`session`, `turn.failed`, `settled`, `lagged`, `dropped`) fails the run with a stream error. Print the payload schemas with `mare rpc schema`; the stream's own records are under its `headless` key.
 

@@ -1944,6 +1944,9 @@ impl SessionOrchestrator {
 
         let cwd = opt_str(obj, "cwd")?;
         let name = opt_str(obj, "name")?;
+        if name.as_deref().is_some_and(|s| s.trim().is_empty()) {
+            return Err(OrchestratorError::invalid_arguments("name must not be empty"));
+        }
         let fp = json!({ "cwd": cwd, "name": name });
         let receipt_guard = match self.acquire_receipt_slot(caller, "create", req_id.as_deref(), &fp, subscribe).await?
         {

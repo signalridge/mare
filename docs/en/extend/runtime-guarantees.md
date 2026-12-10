@@ -12,7 +12,7 @@ Each promise has a key. To find the tests for a promise, search for its key: `rg
 | `inject-cycle-refused-and-the-rest-starts` | Plugins that inject services only each other provide are refused before they run; the problem names the cycle, and every plugin outside the cycle starts normally. |
 | `dependents-stop-before-their-provider-and-restart-on-the-new-one` | When a provider is reloaded or replaced, the plugins that inject its service are disposed before it and started again on the new provider, never left on the old one. |
 | `dependent-waits-while-its-provider-is-gone` | When a provider goes away, its dependents are disposed (their cleanups run) and wait; that is not a failure, and they start again when a provider comes back. |
-| `provider-outlives-dependents-in-flight-cleanup` | A provider's disposal waits for the cleanups its dependents are still running, so a dependent's cleanup can still call the service it was started on. |
+| `provider-outlives-dependents-in-flight-cleanup` | A provider's `mare.Service` fiber disposal waits for the cleanups its dependents are still running, so a dependent's cleanup can still call the service it was started on (plugin-level `ctx:effect` cleanups on the provider's outer fiber start concurrently with child disposal, so state shared with dependents during cleanup should live on or be torn down inside the child `mare.Service` fiber). |
 
 ## Services
 

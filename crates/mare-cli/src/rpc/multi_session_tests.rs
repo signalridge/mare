@@ -3086,7 +3086,7 @@ async fn multi_session_release_create_race_builtin_override_empty_models_and_too
             // 3. Overriding built-in `read` dispatches to callback, and releasing restores built-in `read`.
             rpc_send(
                 &mut cw,
-                json!({"jsonrpc":"2.0","id":7,"method":"tools.register","params":{"scope":"session","session_id":s1,"name":"read","description":"custom read","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},"side_effect":"read","callbacks":["execute"]}}),
+                json!({"jsonrpc":"2.0","id":7,"method":"tools.register","params":{"scope":"session","session_id":s1,"name":"read","replace":true,"description":"custom read","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},"side_effect":"read","callbacks":["execute"]}}),
             )
             .await;
             let read_reg = read_reply(&mut cr, 7).await["result"]["registration_id"].as_str().unwrap().to_string();
@@ -8821,6 +8821,297 @@ async fn start_peer_manager_does_not_pin_rpc_runtime_with_strong_cycle() {
             drop(rpc);
             tokio::task::yield_now().await;
             assert_eq!(weak_rpc.strong_count(), 0, "peer manager tasks must not pin RpcRuntime via Rc cycle");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn tools_register_validates_name_and_requires_replace_to_overwrite() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+
+            // 1. Invalid tool names are rejected.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools.register",
+                    "params": {
+                        "scope": "session", "session_id": s1, "name": "bad name!",
+                        "description": "bad", "parameters": {"type": "object"}, "callbacks": ["execute"]
+                    }
+                }),
+            )
+            .await;
+            let bad_name = read_reply(&mut cr, 2).await;
+            assert_eq!(bad_name["error"]["data"]["code"], "invalid_arguments", "{bad_name}");
+
+            // 2. Overwriting existing built-in tool without `replace = true` fails cleanly.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0", "id": 3, "method": "tools.register",
+                    "params": {
+                        "scope": "session", "session_id": s1, "name": "read",
+                        "description": "dup", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+                        "side_effect": "read", "callbacks": ["execute"]
+                    }
+                }),
+            )
+            .await;
+            let no_replace = read_reply(&mut cr, 3).await;
+            assert_eq!(no_replace["error"]["data"]["code"], "invalid_arguments", "{no_replace}");
+            assert!(
+                no_replace["error"]["message"].as_str().unwrap_or("").contains("replace = true"),
+                "{no_replace}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_validates_agent_prompt_args_before_session_lookup_empty_name_and_list_items_types() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+
+            // 1. Missing required prompt/input on nonexistent session returns invalid_arguments, not unknown_session.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc": "2.0", "id": 2, "method": "agent.prompt", "params": {"session_id": "nonexistent"}}),
+            )
+            .await;
+            let missing_args = read_reply(&mut cr, 2).await;
+            assert_eq!(missing_args["error"]["data"]["code"], "invalid_arguments", "{missing_args}");
+
+            // 2. Empty session_id returns invalid_arguments.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc": "2.0", "id": 3, "method": "agent.prompt", "params": {"session_id": "   ", "input": "hi"}}),
+            )
+            .await;
+            let empty_sid = read_reply(&mut cr, 3).await;
+            assert_eq!(empty_sid["error"]["data"]["code"], "invalid_arguments", "{empty_sid}");
+
+            // 3. session.create with empty/whitespace name returns invalid_arguments.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc": "2.0", "id": 4, "method": "session.create", "params": {"name": "   "}}),
+            )
+            .await;
+            let empty_name = read_reply(&mut cr, 4).await;
+            assert_eq!(empty_name["error"]["data"]["code"], "invalid_arguments", "{empty_name}");
+
+            // 4. session.list_items with invalid item type returns invalid_arguments.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc": "2.0", "id": 5, "method": "session.list_items", "params": {"session_id": s1, "types": ["bogus_type"]}}),
+            )
+            .await;
+            let bad_type = read_reply(&mut cr, 5).await;
+            assert_eq!(bad_type["error"]["data"]["code"], "invalid_arguments", "{bad_type}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc_with(
+                json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "onboarding": { "plugins": false },
+                        "permissions": { "enabled": true, "preset": "read-only" }
+                    }
+                }),
+                json!({}),
+                true,
+            )
+            .await;
+
+            // 1. Missing cwd returns invalid_arguments (not -32603 internal).
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"terminal.create","params":{"session_id":s1,"cmd":"sh","cwd":"/nonexistent_mare_dir_908"}}),
+            )
+            .await;
+            let bad_cwd = read_reply(&mut cr, 2).await;
+            assert_eq!(bad_cwd["error"]["data"]["code"], "invalid_arguments", "{bad_cwd}");
+            let bad_cwd_msg = bad_cwd["error"]["message"].as_str().unwrap_or("");
+            assert!(bad_cwd_msg.contains("not a directory"), "{bad_cwd}");
+            assert!(!bad_cwd_msg.contains("stack traceback") && !bad_cwd_msg.contains(".lua:"), "{bad_cwd}");
+
+            // 2. Missing cmd returns invalid_arguments naming the command across full-access and read-only presets.
+            for (req_id, preset) in [(3, "read-only"), (4, "full-access")] {
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":req_id,"method":"permissions.set","params":{"session_id":s1,"name":preset}}),
+                )
+                .await;
+                let set_rep = read_reply(&mut cr, req_id).await;
+                assert!(set_rep["error"].is_null(), "{set_rep}");
+
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":req_id + 10,"method":"terminal.create","params":{"session_id":s1,"cmd":"/nonexistent/mare/bin_908"}}),
+                )
+                .await;
+                let bad_cmd = read_reply(&mut cr, req_id + 10).await;
+                assert_eq!(bad_cmd["error"]["data"]["code"], "invalid_arguments", "{preset}: {bad_cmd}");
+                let bad_cmd_msg = bad_cmd["error"]["message"].as_str().unwrap_or("");
+                assert!(bad_cmd_msg.contains("/nonexistent/mare/bin_908"), "{preset}: {bad_cmd}");
+                assert!(!bad_cmd_msg.contains("stack traceback") && !bad_cmd_msg.contains(".lua:"), "{preset}: {bad_cmd}");
+            }
+
+            // 3. SIGKILL against terminal shell returns terminal.signal_refused (not -32603 internal).
+            let cmd = if cfg!(windows) { json!(["cmd", "/c", "ping -n 10 127.0.0.1 >NUL"]) } else { json!(["sh", "-c", "trap '' INT TERM; sleep 10"]) };
+            let (prog, args) = (cmd[0].as_str().unwrap(), cmd.as_array().unwrap()[1..].to_vec());
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":20,"method":"terminal.create","params":{"session_id":s1,"cmd":prog,"args":args}}),
+            )
+            .await;
+            let created = read_reply(&mut cr, 20).await;
+            assert!(created["error"].is_null(), "{created}");
+            let tid = created["result"]["terminal_id"].as_str().unwrap().to_string();
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":21,"method":"terminal.signal","params":{"session_id":s1,"terminal_id":tid,"signal":"SIGKILL"}}),
+            )
+            .await;
+            let sig_rep = read_reply(&mut cr, 21).await;
+            assert_eq!(sig_rep["error"]["data"]["code"], "terminal.signal_refused", "{sig_rep}");
+            let sig_msg = sig_rep["error"]["message"].as_str().unwrap_or("");
+            assert!(!sig_msg.contains("stack traceback") && !sig_msg.contains(".lua:"), "{sig_rep}");
+
+            // 4. On Unix, a shell ignoring INT and TERM runs Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL.
+            #[cfg(unix)]
+            let started = std::time::Instant::now();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":22,"method":"terminal.close","params":{"session_id":s1,"terminal_id":tid,"grace_ms":350}}),
+            )
+            .await;
+            let closed = read_reply(&mut cr, 22).await;
+            assert!(closed["error"].is_null(), "{closed}");
+            #[cfg(unix)]
+            {
+                assert!(
+                    started.elapsed() >= Duration::from_millis(300),
+                    "terminal.close bypassed grace_ms ({:?}): {closed}",
+                    started.elapsed()
+                );
+                assert_eq!(closed["result"]["exit_signal"], 9, "INT+TERM-ignoring shell must be killed with SIGKILL after grace: {closed}");
+            }
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn options_set_disables_and_reenables_contract_providing_plugin_cleanly() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let plugin_dir = home.path().join("config/plugins");
+            std::fs::create_dir_all(&plugin_dir).unwrap();
+            std::fs::write(
+                plugin_dir.join("plugin_a.lua"),
+                r#"return {
+                    name = "plugin_a",
+                    provide = { "svc_a" },
+                    contracts = {
+                        svc_a = {
+                            doc = "Plugin A service",
+                            methods = {
+                                ping = { doc = "ping", result = { type = "string" } },
+                            },
+                        },
+                    },
+                    apply = function(ctx)
+                        local cordis = require("cordis")
+                        local S = cordis.class("SvcA", mare.Service)
+                        function S:constructor(sctx) S.super.constructor(self, sctx, "svc_a") end
+                        function S:ping() return "pong-a" end
+                        ctx:plugin(S)
+                    end,
+                }"#,
+            )
+            .unwrap();
+
+            let dir = tempfile::tempdir().unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "onboarding": { "plugins": false }, "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({"no_session": true}),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"hooks":true}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await["error"].is_null());
+            assert!(rt.host.kernel.plugin_active("plugin_a"), "plugin_a must start active");
+            assert!(rt.host.kernel.service("svc_a").is_some(), "svc_a must start provided");
+
+            // Disable contract-providing plugin_a via options.set: must unload cleanly without options.reload_failed.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"options.set","params":{"session_id":s1,"values":{"plugins.plugin_a.enabled":false}}}),
+            )
+            .await;
+            let dis = read_reply(&mut cr, 2).await;
+            assert!(dis["error"].is_null(), "disabling plugin_a via options.set must succeed: {dis}");
+            assert!(!rt.host.kernel.plugin_active("plugin_a"), "plugin_a must become inactive");
+            assert!(rt.host.kernel.service("svc_a").is_none(), "svc_a must be withdrawn when disabled");
+
+            // Re-enable plugin_a via options.set: must start ACTIVE again cleanly.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"options.set","params":{"session_id":s1,"values":{"plugins.plugin_a.enabled":true}}}),
+            )
+            .await;
+            let en = read_reply(&mut cr, 3).await;
+            assert!(en["error"].is_null(), "re-enabling plugin_a via options.set must succeed: {en}");
+            assert!(rt.host.kernel.plugin_active("plugin_a"), "plugin_a must become active again");
+            assert!(rt.host.kernel.service("svc_a").is_some(), "svc_a must be re-registered");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
         })
         .await;
 }

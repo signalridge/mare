@@ -93,7 +93,7 @@ function M:rules() end
 ---@return {forward: boolean, suppressed: boolean}
 function M:sensitive_suppression() end
 
---- Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error.
+--- Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error. Fails with `permissions.sandbox_failed` (`PTY_POLICY_BUSY`) while an active `terminal` PTY session holds the current policy lease.
 ---@param name string
 ---@param opts? {confirm?: boolean}
 ---@return {desc?: string, grants?: {network?: boolean|string[], read?: string[], write?: string[], [string]: any}, label: string, level?: string, like?: "read-only"|"auto"|"full-access", partial: boolean, policy_revision: integer, preset: string, rules?: table<string, any>[]}

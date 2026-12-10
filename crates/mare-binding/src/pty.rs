@@ -840,6 +840,27 @@ fn pre_exec_restrict(w: &super::ossandbox::Wrapped) -> mlua::Result<Option<PreEx
 fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     crate::exec_lifetime::check_mutation(lua, "pty spawn")?;
     let s = spec(&opts, default_cwd)?;
+    if !std::path::Path::new(&s.cwd).is_dir() {
+        return Err(rt_err(format!("PTY_INVALID_CWD: cwd `{}` is not a directory", s.cwd)));
+    }
+    let path_env = s
+        .env
+        .iter()
+        .rfind(|(k, _)| {
+            #[cfg(windows)]
+            {
+                k.eq_ignore_ascii_case("PATH")
+            }
+            #[cfg(not(windows))]
+            {
+                k == "PATH"
+            }
+        })
+        .map(|(_, v)| std::ffi::OsString::from(v))
+        .or_else(|| if s.clear_env { None } else { std::env::var_os("PATH") });
+    if crate::proc::which_path(&s.cmd, path_env, std::path::Path::new(&s.cwd)).is_none() {
+        return Err(rt_err(format!("PTY_CMD_NOT_FOUND: command not found: {}", s.cmd)));
+    }
     if !(1024..=16 * 1024 * 1024).contains(&s.buffer_bytes) || !(1..=100000).contains(&s.scrollback_lines) {
         return Err(rt_err("PTY_VIEW_LIMIT: invalid history budget"));
     }

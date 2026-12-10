@@ -7,6 +7,27 @@ local DEFAULT_MAX_BYTES = 256 * 1024
 local MAX_MAX_BYTES = DEFAULT_BUFFER_BYTES
 local MAX_WAIT_MS = 60000
 
+local function fail_pty_error(lib, err, session_id)
+	local msg = lib.clean_error(err)
+	if msg:find("refusing SIGKILL", 1, true) then
+		lib.fail("terminal.signal_refused", msg)
+	elseif msg:find("PTY_SIGNAL_UNSUPPORTED:", 1, true) then
+		lib.fail("terminal.signal_refused", (msg:gsub("^.-PTY_SIGNAL_UNSUPPORTED:%s*", "")))
+	elseif msg:find("PTY_FOREGROUND_", 1, true) then
+		lib.fail("terminal.not_running", "terminal foreground process is not available: " .. tostring(session_id or ""))
+	elseif
+		msg:find("PTY_INVALID_CWD:", 1, true)
+		or msg:find("PTY_CMD_NOT_FOUND:", 1, true)
+		or msg:find("PTY_SIZE:", 1, true)
+		or msg:find("PTY_VIEW_LIMIT:", 1, true)
+	then
+		lib.fail("invalid_arguments", (msg:gsub("^.-PTY_[A-Z_]+:%s*", "")))
+	elseif msg:find("PTY_POLICY", 1, true) then
+		lib.fail("denied", (msg:gsub("^.-PTY_[A-Z_]+:%s*", "")))
+	end
+	error(err, 0)
+end
+
 local function resolve_max_bytes(raw)
 	if raw == nil then
 		return DEFAULT_MAX_BYTES
@@ -320,7 +341,7 @@ return {
 			local emulate = opts.emulate ~= false
 			local log_limit =
 				math.max(1024, math.min(DEFAULT_BUFFER_BYTES, math.floor(opts.buffer_bytes or DEFAULT_BUFFER_BYTES)))
-			local pty = mare.pty.spawn({
+			local ok_spawn, pty_or_err = pcall(mare.pty.spawn, {
 				cmd = cmd,
 				args = opts.args,
 				cwd = opts.cwd or mare.cwd,
@@ -331,6 +352,10 @@ return {
 				scrollback_lines = opts.scrollback_lines,
 				emulate = emulate,
 			})
+			if not ok_spawn then
+				fail_pty_error(lib, pty_or_err)
+			end
+			local pty = pty_or_err
 			next_id = next_id + 1
 			local id = "term-" .. tostring(next_id)
 			local session = {
@@ -486,7 +511,10 @@ return {
 				lib.fail("terminal.not_running", "terminal is not running: " .. session.id)
 			end
 			assert(type(opts.signal) == "string", "terminal.signal requires signal")
-			session.pty:signal(opts.signal)
+			local ok_sig, sig_err = pcall(session.pty.signal, session.pty, opts.signal)
+			if not ok_sig then
+				fail_pty_error(lib, sig_err, session.id)
+			end
 			return {}
 		end
 

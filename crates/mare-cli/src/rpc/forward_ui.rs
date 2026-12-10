@@ -87,28 +87,6 @@ fn map_call_result(res: Result<Option<J>, ()>) -> Result<J, &'static str> {
     }
 }
 
-async fn call_ui(
-    conn: Option<&Rc<Conn>>,
-    host: Option<&Arc<Host>>,
-    session_id: &str,
-    method: &str,
-    params: J,
-    cancel: Option<&tokio_util::sync::CancellationToken>,
-) -> Result<J, &'static str> {
-    let (Some(conn), Some(host)) = (conn, host) else {
-        return Err("unavailable");
-    };
-    if ui_unavailable(conn, host) {
-        return Err("unavailable");
-    }
-    let cap_rev = conn.cap_revision.get();
-    let res = map_call_result(call_with_cancel(conn, session_id, method, params, cancel).await);
-    if conn.cap_revision.get() != cap_rev || ui_unavailable(conn, host) {
-        return Err("unavailable");
-    }
-    res
-}
-
 struct UiCallTarget<'a> {
     conn: &'a Rc<Conn>,
     host: &'a Arc<Host>,
@@ -339,6 +317,10 @@ fn dismiss_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
+fn ui_error_reason(e: &mlua::Error) -> String {
+    if e.to_string().contains("cancelled") { "cancelled".to_string() } else { "unavailable".to_string() }
+}
+
 async fn rpc_text_prompt(
     conn: Option<Rc<Conn>>,
     host: Option<Arc<Host>>,
@@ -347,8 +329,20 @@ async fn rpc_text_prompt(
     params: J,
     cancel: Option<tokio_util::sync::CancellationToken>,
 ) -> (Option<String>, Option<String>) {
-    match call_ui(conn.as_ref(), host.as_ref(), session_id, method, params, cancel.as_ref()).await {
-        Err(reason) => (None, Some(reason.to_string())),
+    let (Some(conn), Some(host)) = (conn.as_ref(), host.as_ref()) else {
+        return (None, Some("unavailable".to_string()));
+    };
+    match call_ui_resilient(
+        UiCallTarget { conn, host, fallback_sid: session_id },
+        method,
+        params,
+        cancel.as_ref(),
+        None,
+        None,
+    )
+    .await
+    {
+        Err(reason) => (None, Some(ui_error_reason(&reason))),
         Ok(v) => {
             let proto::UiTextPromptResult { text, reason } = serde_json::from_value(v).unwrap_or_default();
             match text {
@@ -1342,19 +1336,19 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                         _ => return Ok((Value::Boolean(false), None)),
                     };
                     let live_sid = current_session_id(&host, &sid_cap);
-                    let params = proto::UiConfirmParams { session_id: Some(live_sid.clone()), prompt, default };
-                    let v = match call_ui(
-                        Some(&conn),
-                        Some(&host),
-                        &live_sid,
+                    let params = proto::UiConfirmParams { session_id: Some(live_sid), prompt, default };
+                    let v = match call_ui_resilient(
+                        UiCallTarget { conn: &conn, host: &host, fallback_sid: &sid_cap },
                         methods::UI_CONFIRM,
                         serde_json::to_value(params).unwrap_or(J::Null),
                         cancel.as_ref(),
+                        None,
+                        None,
                     )
                     .await
                     {
                         Ok(v) => v,
-                        Err(reason) => return Ok((Value::Nil, Some(reason.to_string()))),
+                        Err(reason) => return Ok((Value::Nil, Some(ui_error_reason(&reason)))),
                     };
                     let r: proto::UiConfirmResult = serde_json::from_value(v).unwrap_or_default();
                     match r.confirmed {

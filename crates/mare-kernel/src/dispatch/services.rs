@@ -39,23 +39,23 @@ impl Admitted {
 
 pub(crate) use super::contracts::parse_contracts;
 
-fn contract_events<'a>(
-    contracts: &'a BTreeMap<String, Arc<ServiceContract>>,
-    defs: &'a [crate::PluginDef],
-) -> impl Iterator<Item = &'a super::contracts::EventSpec> + 'a {
-    contracts
-        .values()
-        .map(Arc::as_ref)
-        .chain(defs.iter().flat_map(|def| def.contracts.values()))
-        .flat_map(|contract| contract.events.values())
+pub(crate) fn compute_enabled_provider_indices(defs: &[crate::PluginDef], config: &serde_json::Value) -> Vec<usize> {
+    let refused = crate::plugins::rows::enabled_cycle_refused_names(defs, config);
+    defs.iter()
+        .enumerate()
+        .filter(|(_, def)| !crate::plugins::rows::is_plugin_disabled(config, &def.name) && !refused.contains(&def.name))
+        .map(|(idx, _)| idx)
+        .collect()
 }
 
 fn contract_for<'a>(st: &'a crate::State, service: &str) -> Option<&'a ServiceContract> {
     st.contracts
         .get(service)
         .map(Arc::as_ref)
-        .or_else(|| st.defs.iter().find_map(|d| d.contracts.get(service)))
         .or_else(|| st.live_service(service).map(|entry| entry.contract.as_ref()))
+        .or_else(|| {
+            st.enabled_provider_defs.iter().find_map(|&idx| st.defs.get(idx).and_then(|d| d.contracts.get(service)))
+        })
 }
 
 impl Kernel {
@@ -92,13 +92,14 @@ impl Kernel {
                 )));
             }
         }
+        let config = self.config();
         {
             let mut st = self.st();
             if !st.services.is_empty() || !st.contracts.is_empty() {
                 return Err(mlua::Error::runtime("service contracts must be installed before services"));
             }
             st.contracts = contracts;
-            Self::rebuild_event_catalog_locked(&mut st);
+            Self::rebuild_event_catalog_locked(&mut st, &config);
         }
         super::policy_prims::sync_points(self);
         self.sync_event_log_contracts();
@@ -108,8 +109,8 @@ impl Kernel {
     pub(crate) fn sync_event_log_contracts(&self) {
         let map = {
             let st = self.st();
-            let mut map = std::collections::HashMap::new();
-            for spec in contract_events(&st.contracts, &st.defs) {
+            let mut map = std::collections::HashMap::with_capacity(st.contract_events_cache.len());
+            for spec in st.contract_events_cache.values() {
                 map.entry(spec.name.clone()).or_insert(super::tap::ContractTapMeta {
                     reach: spec.expose,
                     scope: spec.scope,
@@ -124,13 +125,30 @@ impl Kernel {
         self.taps_changed();
     }
 
-    pub(crate) fn rebuild_event_catalog_locked(st: &mut crate::State) {
-        let (contracts, defs, policy_metadata, policy_points, rewrite_points) =
-            (&st.contracts, &st.defs, &mut st.policy_metadata, &mut st.policy_points, &mut st.rewrite_points);
+    pub(crate) fn rebuild_event_catalog_locked(st: &mut crate::State, config: &serde_json::Value) {
+        st.enabled_provider_defs = compute_enabled_provider_indices(&st.defs, config);
+        st.contract_events_cache.clear();
+        for spec in st
+            .contracts
+            .values()
+            .map(Arc::as_ref)
+            .chain(
+                st.enabled_provider_defs
+                    .iter()
+                    .filter_map(|&idx| st.defs.get(idx))
+                    .flat_map(|def| def.contracts.values()),
+            )
+            .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
+            .flat_map(|contract| contract.events.values())
+        {
+            st.contract_events_cache.entry(spec.name.clone()).or_insert_with(|| spec.clone());
+        }
+        let (events, policy_metadata, policy_points, rewrite_points) =
+            (&st.contract_events_cache, &mut st.policy_metadata, &mut st.policy_points, &mut st.rewrite_points);
         policy_metadata.clear();
         policy_points.clear();
         rewrite_points.clear();
-        for spec in contract_events(contracts, defs) {
+        for spec in events.values() {
             if spec.mode == mare_protocol::EventMode::Policy {
                 policy_points.insert(spec.name.clone());
                 if let Some(meta) = spec.policy_metadata() {
@@ -144,8 +162,7 @@ impl Kernel {
 
     /// Look up one active contract event declaration (`contracts.<root>.events`) by full name.
     pub fn event_spec(&self, event: &str) -> Option<super::contracts::EventSpec> {
-        let st = self.st();
-        contract_events(&st.contracts, &st.defs).find(|spec| spec.name == event).cloned()
+        self.st().contract_events_cache.get(event).cloned()
     }
 
     /// Register a named domain [`crate::EventCodec`] invoked by event contracts that declare
@@ -195,11 +212,11 @@ impl Kernel {
         self.0.event_log.event_ignorable(event)
     }
 
-    /// Asynchronous remote hook mode declared by `PROTOCOL_EVENTS` or an active contract
+    /// Asynchronous hook mode declared by `PROTOCOL_EVENTS` or an active contract
     /// (`emit|parallel|serial|waterfall`). Returns `None` for non-declared events,
-    /// `expose = process`, `mode = bail`, or `mode = policy`
+    /// `mode = bail`, `mode = policy`, or (when `allow_process` is false) `expose = process`
     /// (policy points attach as voters via `mode = "policy"`).
-    pub fn declared_remote_hook_mode(&self, event: &str) -> Option<&'static str> {
+    pub fn declared_hook_mode(&self, event: &str, allow_process: bool) -> Option<&'static str> {
         if let Some(def) = mare_protocol::event_registry::find(event) {
             return match def.mode {
                 mare_protocol::EventMode::Emit => Some("emit"),
@@ -212,7 +229,7 @@ impl Kernel {
             };
         }
         let spec = self.event_spec(event)?;
-        if spec.expose == super::contracts::EventReach::Process {
+        if !allow_process && spec.expose == super::contracts::EventReach::Process {
             return None;
         }
         if spec.mode == mare_protocol::EventMode::Rewrite {
@@ -227,6 +244,13 @@ impl Kernel {
                 None
             }
         }
+    }
+
+    /// Asynchronous remote hook mode declared by `PROTOCOL_EVENTS` or an active contract
+    /// (`emit|parallel|serial|waterfall`). Returns `None` for non-declared events,
+    /// `expose = process`, `mode = bail`, or `mode = policy`.
+    pub fn declared_remote_hook_mode(&self, event: &str) -> Option<&'static str> {
+        self.declared_hook_mode(event, false)
     }
 
     /// Runtime dispatch gate: verify that under any registered contract/protocol root,
@@ -273,7 +297,7 @@ impl Kernel {
         }
 
         let st = self.st();
-        let spec = contract_events(&st.contracts, &st.defs).find(|s| s.name == event);
+        let spec = st.contract_events_cache.get(event);
 
         let Some(spec) = spec else {
             return Err(mlua::Error::runtime(format!(
@@ -321,7 +345,7 @@ impl Kernel {
         let mut out = mare_protocol::event_registry::list_events();
         let mut seen: BTreeSet<String> = out.iter().map(|info| info.name.clone()).collect();
         let st = self.st();
-        for spec in contract_events(&st.contracts, &st.defs) {
+        for spec in st.contract_events_cache.values() {
             if seen.insert(spec.name.clone()) {
                 out.push(spec.to_info());
             }
@@ -331,18 +355,12 @@ impl Kernel {
 
     /// Currently active contract event specs (`contracts.<root>.events`) keyed by full event name.
     pub fn contract_events(&self) -> std::collections::BTreeMap<String, super::contracts::EventSpec> {
-        let mut out = std::collections::BTreeMap::new();
-        let st = self.st();
-        for spec in contract_events(&st.contracts, &st.defs) {
-            out.entry(spec.name.clone()).or_insert_with(|| spec.clone());
-        }
-        out
+        self.st().contract_events_cache.clone()
     }
 
     /// Look up the declared `EventScope` of a loaded contract event, if any.
     pub(crate) fn contract_event_scope(&self, event: &str) -> Option<mare_protocol::EventScope> {
-        let st = self.st();
-        contract_events(&st.contracts, &st.defs).find(|spec| spec.name == event).map(|spec| spec.scope)
+        self.st().contract_events_cache.get(event).map(|spec| spec.scope)
     }
 
     /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
@@ -427,7 +445,20 @@ impl Kernel {
                 )));
             }
             let builtin_decl = st.contracts.get(name).map(Arc::clone);
-            let plugin_decls: Vec<&ServiceContract> = st.defs.iter().filter_map(|d| d.contracts.get(name)).collect();
+            let calling_decl = if !is_root && builtin_decl.is_none() {
+                st.enabled_provider_defs
+                    .iter()
+                    .find_map(|&idx| st.defs.get(idx).filter(|d| d.name == plugin).and_then(|d| d.contracts.get(name)))
+                    .cloned()
+                    .map(Arc::new)
+            } else {
+                None
+            };
+            let plugin_decls: Vec<&ServiceContract> = st
+                .enabled_provider_defs
+                .iter()
+                .filter_map(|&idx| st.defs.get(idx).and_then(|d| d.contracts.get(name)))
+                .collect();
             let total_decls = usize::from(builtin_decl.is_some()) + plugin_decls.len();
             let previous = st.live_service(name).filter(|_| !replacing).map(|entry| Arc::clone(&entry.contract));
             let same = |one: &ServiceContract, two: &ServiceContract| {
@@ -440,28 +471,35 @@ impl Kernel {
                     && one.owner == two.owner
                     && one.events == two.events
             };
-            let contract: Result<Arc<ServiceContract>, String> = match (total_decls, options.contract.as_ref()) {
-                (1, proposed) => {
-                    let one = builtin_decl.unwrap_or_else(|| Arc::new(plugin_decls[0].clone()));
-                    if one.owner.is_some() {
-                        Err(format!(
-                            "`{name}` is an event-only contract owned by `{}`",
-                            one.owner.as_deref().unwrap_or_default()
-                        ))
-                    } else if let Some(proposed) = proposed
-                        && !same(&one, proposed)
-                    {
-                        Err(format!("service `{name}` contract cannot be replaced"))
-                    } else {
-                        Ok(one)
+            let check_decl = |one: Arc<ServiceContract>, proposed: Option<&ServiceContract>| {
+                if one.owner.is_some() {
+                    Err(format!(
+                        "`{name}` is an event-only contract owned by `{}`",
+                        one.owner.as_deref().unwrap_or_default()
+                    ))
+                } else if let Some(proposed) = proposed
+                    && !same(&one, proposed)
+                {
+                    Err(format!("service `{name}` contract cannot be replaced"))
+                } else {
+                    Ok(one)
+                }
+            };
+            let contract: Result<Arc<ServiceContract>, String> = if let Some(own) = calling_decl {
+                check_decl(own, options.contract.as_ref())
+            } else {
+                match (total_decls, options.contract.as_ref()) {
+                    (1, proposed) => {
+                        let one = builtin_decl.unwrap_or_else(|| Arc::new(plugin_decls[0].clone()));
+                        check_decl(one, proposed)
                     }
+                    (0, Some(proposed)) if previous.as_ref().is_some_and(|previous| !same(previous, proposed)) => {
+                        Err(format!("service `{name}` runtime contract cannot be replaced"))
+                    }
+                    (0, Some(proposed)) => Ok(Arc::new(proposed.clone())),
+                    (0, None) => previous.ok_or_else(|| format!("service `{name}` has no declared contract")),
+                    _ => Err(format!("service `{name}` has multiple declared contracts")),
                 }
-                (0, Some(proposed)) if previous.as_ref().is_some_and(|previous| !same(previous, proposed)) => {
-                    Err(format!("service `{name}` runtime contract cannot be replaced"))
-                }
-                (0, Some(proposed)) => Ok(Arc::new(proposed.clone())),
-                (0, None) => previous.ok_or_else(|| format!("service `{name}` has no declared contract")),
-                _ => Err(format!("service `{name}` has multiple declared contracts")),
             };
             (plugin, contract)
         };
@@ -1186,6 +1224,391 @@ mod tests {
                 assert!(
                     kernel.service_provider("policy").is_none(),
                     "root-origin policy service must not be misattributed to user plugin"
+                );
+            })
+            .await;
+    }
+
+    fn dup_test_kernel(config: serde_json::Value) -> Kernel {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        let task = lua.create_table().unwrap();
+        task.set("clock", mare_shared::lua::reg::test_sync_fn(&lua, |_, ()| Ok(0.0_f64)).unwrap()).unwrap();
+        task.set(
+            "token",
+            mare_shared::lua::reg::test_sync_fn(&lua, |_, ()| {
+                Ok(mare_shared::lua::Token(tokio_util::sync::CancellationToken::new()))
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        mare.set("task", task).unwrap();
+        mare.set("log", mare_shared::lua::reg::test_sync_fn(&lua, |_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        Kernel::new(lua, config).unwrap()
+    }
+
+    #[tokio::test]
+    async fn runtime_duplicate_provider_does_not_fail_first_provider_admission() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = dup_test_kernel(serde_json::json!({}));
+                let def1 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p1".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p1",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "First provider contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                    },
+                                },
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup1", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p1" end
+                                    ctx:plugin(S)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def2 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p2".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p2",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "Second provider contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                    },
+                                },
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup2", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p2" end
+                                    ctx:plugin(S)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def1, def2]);
+                let rows = kernel.start_with_tree().await.unwrap();
+                let p1 = rows.iter().find(|r| r.id == "p1").expect("p1 row");
+                assert_eq!(p1.state.as_deref(), Some("ACTIVE"), "p1 must start cleanly: {p1:?}");
+                assert!(kernel.service("dup_svc").is_some(), "dup_svc must be provided by p1");
+                assert!(
+                    kernel.problems().iter().any(|p| p.contains("p2") && p.contains("p1")),
+                    "expected runtime duplicate refusal problem: {:?}",
+                    kernel.problems()
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn disabled_duplicate_provider_does_not_fail_enabled_provider_admission() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = dup_test_kernel(serde_json::json!({ "plugins": { "p1": { "enabled": false } } }));
+                let def1 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p1".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p1",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "Disabled provider contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                    },
+                                },
+                                apply = function() end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def2 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p2".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p2",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "Enabled provider contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                    },
+                                },
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup2", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p2" end
+                                    ctx:plugin(S)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def1, def2]);
+                let rows = kernel.start_with_tree().await.unwrap();
+                let p1 = rows.iter().find(|r| r.id == "p1").expect("p1 row");
+                let p2 = rows.iter().find(|r| r.id == "p2").expect("p2 row");
+                assert!(p1.disabled, "p1 must remain config-disabled: {p1:?}");
+                assert_eq!(p2.state.as_deref(), Some("ACTIVE"), "enabled p2 must start cleanly: {p2:?}");
+                assert!(kernel.service("dup_svc").is_some(), "dup_svc must be provided by enabled p2");
+                assert!(
+                    !kernel.problems().iter().any(|p| p.contains("multiple declared contracts")),
+                    "config-disabled p1 must not trigger multiple declared contracts: {:?}",
+                    kernel.problems()
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn disabled_plugin_events_remain_subscribable_and_set_config_refreshes_provider_cache() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = dup_test_kernel(serde_json::json!({ "plugins": { "p_ev": { "enabled": false } } }));
+                let def_ev = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p_ev".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p_ev",
+                                provide = { "ev_svc" },
+                                contracts = {
+                                    ev_svc = {
+                                        doc = "Event source contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                        events = {
+                                            notice = {
+                                                doc = "Declared notice event",
+                                                mode = "emit",
+                                                expose = "lua",
+                                                data = { type = "object", properties = {}, additionalProperties = false },
+                                            },
+                                        },
+                                    },
+                                },
+                                apply = function() end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def_sub = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p_sub".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p_sub",
+                                inject = { "bus" },
+                                apply = function(ctx)
+                                    ctx:on("ev_svc/notice", function() end)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def_ev, def_sub]);
+                let rows = kernel.start_with_tree().await.unwrap();
+                let p_sub = rows.iter().find(|r| r.id == "p_sub").expect("p_sub row");
+                assert_eq!(p_sub.state.as_deref(), Some("ACTIVE"), "subscriber must start ACTIVE: {p_sub:?}");
+                assert!(
+                    kernel.event_spec("ev_svc/notice").is_some(),
+                    "events from disabled plugins must stay in contract_events_cache"
+                );
+                assert!(
+                    kernel.declared_contract("ev_svc").is_none(),
+                    "disabled plugin must not supply provider contract while disabled"
+                );
+
+                kernel.set_config(serde_json::json!({}));
+                assert!(
+                    kernel.declared_contract("ev_svc").is_some(),
+                    "set_config enabling p_ev must refresh enabled_provider_defs cache"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn enabled_event_spec_takes_precedence_over_disabled_plugin_event_spec() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = dup_test_kernel(serde_json::json!({ "plugins": { "p_off": { "enabled": false } } }));
+                let def_off = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p_off".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p_off",
+                                provide = { "shared_ev" },
+                                contracts = {
+                                    shared_ev = {
+                                        doc = "Disabled contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                        events = {
+                                            tick = {
+                                                doc = "From disabled",
+                                                mode = "emit",
+                                                expose = "lua",
+                                                data = { type = "object", properties = {}, additionalProperties = false },
+                                            },
+                                        },
+                                    },
+                                },
+                                apply = function() end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def_on = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p_on".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p_on",
+                                provide = { "shared_ev" },
+                                contracts = {
+                                    shared_ev = {
+                                        doc = "Enabled contract",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                        events = {
+                                            tick = {
+                                                doc = "From enabled",
+                                                mode = "serial",
+                                                expose = "both",
+                                                delivery = "lossy",
+                                                ignorable = true,
+                                                example = {},
+                                                data = { type = "object", properties = {}, additionalProperties = false },
+                                            },
+                                        },
+                                    },
+                                },
+                                apply = function() end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def_off, def_on]);
+                let spec = kernel.event_spec("shared_ev/tick").expect("event_spec must exist");
+                assert_eq!(spec.mode, mare_protocol::EventMode::Serial);
+                assert_eq!(spec.expose, crate::dispatch::contracts::EventReach::Both);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn enabled_duplicate_contract_providers_admit_first_and_refuse_second_at_runtime() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let kernel = dup_test_kernel(serde_json::json!({}));
+                let def1 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p1".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p1",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "First enabled provider",
+                                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                                    },
+                                },
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup1Live", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p1" end
+                                    ctx:plugin(S)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                let def2 = kernel
+                    .load_def(&crate::PluginSource {
+                        name_hint: "p2".into(),
+                        origin: crate::Origin::User,
+                        path: None,
+                        code: Some(
+                            br#"return {
+                                name = "p2",
+                                provide = { "dup_svc" },
+                                contracts = {
+                                    dup_svc = {
+                                        doc = "Second enabled provider",
+                                        methods = {
+                                            ping = { doc = "ping", result = { type = "string" } },
+                                            extra = { doc = "extra", optional = true, result = { type = "string" } },
+                                        },
+                                    },
+                                },
+                                apply = function(ctx)
+                                    local cordis = require("cordis")
+                                    local S = cordis.class("Dup2Live", mare.Service)
+                                    function S:constructor(sctx) S.super.constructor(self, sctx, "dup_svc") end
+                                    function S:ping() return "from-p2" end
+                                    ctx:plugin(S)
+                                end,
+                            }"#,
+                        ),
+                    })
+                    .unwrap();
+                kernel.set_defs(vec![def1, def2]);
+                let rows = kernel.start_with_tree().await.unwrap();
+                let p1 = rows.iter().find(|r| r.id == "p1").expect("p1 row");
+                assert_eq!(p1.state.as_deref(), Some("ACTIVE"), "first provider p1 must start cleanly: {p1:?}");
+                use mlua::ObjectLike as _;
+                let svc = kernel.service("dup_svc").expect("dup_svc must be live from p1");
+                assert_eq!(svc.as_table().expect("dup_svc table").call_method::<String>("ping", ()).unwrap(), "from-p1");
+                let doc = {
+                    let st = kernel.st();
+                    super::contract_for(&st, "dup_svc").and_then(|c| c.doc.clone())
+                };
+                assert_eq!(doc.as_deref(), Some("First enabled provider"));
+                let problems = kernel.problems();
+                assert!(
+                    problems.iter().any(|p| p.contains("p2") && p.contains("p1")),
+                    "expected runtime already_provided diagnostic naming both p2 and p1: {problems:?}"
+                );
+                assert!(
+                    !problems.iter().any(|p| p.contains("multiple declared contracts")),
+                    "duplicate providers must resolve via Cordis runtime slot instead of admission refusal: {problems:?}"
                 );
             })
             .await;

@@ -3991,7 +3991,7 @@
     }
   },
   "permissions.set": {
-    "description": "Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error.",
+    "description": "Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error. Fails with `permissions.sandbox_failed` (`PTY_POLICY_BUSY`) while an active `terminal` PTY session holds the current policy lease.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -5724,6 +5724,12 @@
         },
         "types": {
           "items": {
+            "enum": [
+              "user_message",
+              "assistant_message",
+              "tool_call",
+              "custom"
+            ],
             "type": "string"
           },
           "type": "array"
@@ -8408,7 +8414,7 @@
     }
   },
   "terminal.create": {
-    "description": "Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.",
+    "description": "Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. Active terminals hold the session's policy lease (`PTY_POLICY_BUSY`), so `permissions.set` fails with `permissions.sandbox_failed` until all active PTYs exit or are closed.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -9606,7 +9612,7 @@
     }
   },
   "tools.register": {
-    "description": "Register a tool owned by the caller; released on disposer/release or disconnect. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`.",
+    "description": "Register a tool owned by the caller; released on disposer/release or disconnect. Tool names must match `^[A-Za-z0-9_-]+$` (1-64 chars). Remote callers must pass `replace = true` to overwrite an existing tool, and releasing a registration restores any previous definition. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`.",
     "params": {
       "additionalProperties": false,
       "properties": {
@@ -9679,6 +9685,9 @@
         "parameters": {
           "additionalProperties": true,
           "type": "object"
+        },
+        "replace": {
+          "type": "boolean"
         },
         "side_effect": {
           "enum": [

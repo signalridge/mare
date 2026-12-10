@@ -102,51 +102,11 @@ return function(prims)
 		return booted -- the host alone
 	end
 
-	-- the library's logger (load failures, cleanup errors) goes to mare's log
-	-- the error a fiber's apply failed with is reported as "plugin X failed", not again here
-	local function applyError(err)
-		for _, rt in ipairs(root.registry:values()) do
-			for _, fiber in ipairs(rt.fibers:values()) do
-				if fiber.error ~= nil and rawequal(fiber.error, err) then
-					return true
-				end
-			end
-		end
-		return false
-	end
-	root.logger:exporter({
-		levels = { default = cordis.LoggerLevel.WARN },
-		export = function(message)
-			local text = cordis.Logger.format({}, message)
-			pcall(mare.log, message.type == "error" and "error" or "warn", "[" .. message.name .. "] " .. text)
-			-- a plugin's error that cordis only logs (an effect cleanup that raised, a task or timer
-			-- callback through the task host plugin) is shown like the kernel's own callbacks':
-			-- problems, log and `kernel/error`
-			if message.type == "error" and prims.handler_failed then
-				local err = message.args and message.args[1]
-				if not applyError(err) then
-					pcall(prims.handler_failed, message.name, "callback", text)
-				end
-			end
-		end,
-	})
-
 	-- host plugins, outside the plugin tree
 	local calls = require("mare_kernel.calls")
+	calls.attach_error_exporter(root, prims, true)
 	calls.coded = prims.coded_error
 	local proto = require("cordis.proto")
-	local fiber_mod = require("cordis.fiber")
-	if not fiber_mod._mare_effect_checked then
-		fiber_mod._mare_effect_checked = true
-		local symbols = require("cordis.symbols")
-		local orig_effect = fiber_mod.Fiber.effect
-		fiber_mod.Fiber.effect = function(self, execute, lbl)
-			if not proto.callable(execute) or symbols.isSymbol(execute) then
-				error(calls.coded("invalid_arguments", "ctx:effect: callback must be callable"), 0)
-			end
-			return orig_effect(self, execute, lbl)
-		end
-	end
 	root:on("internal/provide", function(providing_ctx, name, value)
 		calls.check_internal_provide(providing_ctx, name, value, prims.contracts)
 	end, { global = true })
@@ -372,25 +332,64 @@ return function(prims)
 	local entered = setmetatable({}, { __mode = "k" })
 	-- the labels of a fiber's effects when its dispose began: its unload takes the effects off
 	-- the fiber and runs their cleanups concurrently, so `getEffects()` no longer lists them
+	local FS = cordis.FiberState
+	local STUCK = { [FS.LOADING] = "LOADING", [FS.UNLOADING] = "UNLOADING", [FS.PENDING] = "PENDING" }
 	local unloadEffects = setmetatable({}, { __mode = "k" })
 	local function stamp(fiber)
 		entered[fiber] = mare.task.clock()
 	end
+	local function snapshot_unload(fiber)
+		local labels = {}
+		for _, m in ipairs(fiber:getEffects()) do
+			if not calls.kernel_effects[m] then
+				labels[#labels + 1] = tostring(m.label)
+			end
+		end
+		unloadEffects[fiber] = labels
+	end
+	local Fiber = require("cordis.fiber").Fiber
+	local wrapped_effects = calls.wrapped_effect_classes
+	if not wrapped_effects then
+		wrapped_effects = setmetatable({}, { __mode = "k" })
+		calls.wrapped_effect_classes = wrapped_effects
+	end
+	local effect_observers = wrapped_effects[Fiber]
+	if not effect_observers then
+		effect_observers = setmetatable({}, { __mode = "k" })
+		wrapped_effects[Fiber] = effect_observers
+		local symbols = require("cordis.symbols")
+		local orig_effect = Fiber.effect
+		function Fiber:effect(execute, lbl, ...)
+			if not proto.callable(execute) or symbols.isSymbol(execute) then
+				error(calls.coded("invalid_arguments", "ctx:effect: callback must be callable"), 0)
+			end
+			local disposer = orig_effect(self, execute, lbl, ...)
+			local ctx = self.ctx
+			local fiber_root = ctx and ctx[cordis.Context.root]
+			local observer = fiber_root and effect_observers[fiber_root]
+			if observer then
+				observer(self)
+			end
+			return disposer
+		end
+	end
+	effect_observers[root] = function(fiber)
+		if fiber.state ~= FS.UNLOADING then
+			snapshot_unload(fiber)
+		end
+	end
 	root:on("internal/plugin", function(fiber)
 		stamp(fiber)
-		if fiber.uid == nil then
-			local labels = {}
-			for _, m in ipairs(fiber:getEffects()) do
-				if not calls.kernel_effects[m] then
-					labels[#labels + 1] = tostring(m.label)
-				end
-			end
-			unloadEffects[fiber] = labels
+		if fiber.uid == nil and unloadEffects[fiber] == nil then
+			snapshot_unload(fiber)
 		end
 	end, { global = true })
-	root:on("internal/status", stamp, { global = true })
-	local FS = cordis.FiberState
-	local STUCK = { [FS.LOADING] = "LOADING", [FS.UNLOADING] = "UNLOADING", [FS.PENDING] = "PENDING" }
+	root:on("internal/status", function(fiber)
+		stamp(fiber)
+		if fiber.state ~= FS.UNLOADING then
+			snapshot_unload(fiber)
+		end
+	end, { global = true })
 	-- What has been LOADING, UNLOADING or PENDING for `threshold_ms` or longer, one entry per
 	-- (plugin, state): `{ plugin, state, ms, effects, missing }`. `effects` are effect labels
 	-- (`ctx:effect(fn, label)`): for UNLOADING the effects it held when its dispose began (whose
@@ -560,24 +559,7 @@ return function(prims)
 	local hostServiceFibers = {}
 	local function mount_host_services()
 		cordis.await(booted.kernelFiber)
-		for _, svc_name in ipairs(prims.contracts.host_only_services()) do
-			if not hostServiceFibers[svc_name] and root.reflect:getImpl(svc_name, false) == nil then
-				local HostSvc = cordis.class("HostService_" .. svc_name, booted.Service)
-				function HostSvc:constructor(ctx)
-					local owner = prims.owner.open(svc_name, "root")
-					ctx:effect(function()
-						return function()
-							prims.owner.close(owner)
-						end
-					end, "owner")
-					prims.owner.enter(owner, HostSvc.super.constructor, self, ctx, svc_name)
-				end
-				hostServiceFibers[svc_name] = root:use(HostSvc)
-			end
-		end
-		for _, fiber in pairs(hostServiceFibers) do
-			cordis.await(fiber)
-		end
+		calls.mount_host_services(root, prims, booted.Service, hostServiceFibers)
 	end
 
 	local function start()
@@ -649,9 +631,18 @@ return function(prims)
 		end
 		local running = false
 		if name then
-			for _, item in ipairs(loader():dump(DUMP_NO_EFFECTS)) do
-				if item.id == name and item.state ~= nil and item.state ~= "NONE" then
-					running = not item.disabled
+			local new_enabled = false
+			for _, row in ipairs(list) do
+				if row.id == name then
+					new_enabled = row.disabled ~= true
+					break
+				end
+			end
+			if new_enabled then
+				for _, item in ipairs(loader():dump(DUMP_NO_EFFECTS)) do
+					if item.id == name and item.state ~= nil and item.state ~= "NONE" then
+						running = not item.disabled
+					end
 				end
 			end
 		end

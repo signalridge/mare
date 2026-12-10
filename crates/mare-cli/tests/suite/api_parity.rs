@@ -4051,4 +4051,17 @@ fn session_owner_token_and_llm_model_changed_provenance_contracts() {
     assert!(events_gen.contains("---@field target_scope? string"), "{events_gen}");
     assert!(events_gen.contains("---@field also_global? boolean"), "{events_gen}");
     assert!(events_gen.contains("---@field correlation_id? string"), "{events_gen}");
+
+    // #912: internal event data schemas align with emitted runtime payloads.
+    let agent = all.get("agent").expect("agent contract missing");
+    assert_eq!(agent.events["step-committed"].data["properties"]["step"]["type"], "integer");
+    let input_req: Vec<&str> =
+        agent.events["input-ready"].data["required"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(!input_req.contains(&"cancel"), "agent/input-ready cancel must be optional: {input_req:?}");
+    assert_eq!(mc_props["model"]["additionalProperties"], true);
+    assert_eq!(llm.events["params-changed"].data["properties"]["model"]["additionalProperties"], true);
+    let session = all.get("session").expect("session contract missing");
+    assert_eq!(session.events["switch-completed"].data["properties"]["committed"]["type"], "boolean");
+    let pipeline = all.get("pipeline").expect("pipeline contract missing");
+    assert_eq!(pipeline.events["approval-decided"].data["properties"]["child_approval_id"]["type"], "integer");
 }

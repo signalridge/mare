@@ -24,7 +24,11 @@ fn validate_service_result(
     } else {
         mare_shared::lua::STRICT_JSON_MAX_NODES
     };
-    let mut json = mare_shared::lua::strict_lua_to_json_bounded(lua, value, node_limit).map_err(|e| e.to_string())?;
+    let mut json = if matches!(value, Value::Nil) && super::contracts::allows_null(result_schema) {
+        Json::Null
+    } else {
+        mare_shared::lua::strict_lua_to_json_bounded(lua, value, node_limit).map_err(|e| e.to_string())?
+    };
     let reshaped = response.shape_and_validate_wrapped_result(&mut json, result_schema, node_limit)?;
     Ok((json, reshaped))
 }
@@ -1181,16 +1185,9 @@ impl Kernel {
             definition.response.validate(&json!({"value": held})).map_err(ServiceCallError::Result)?;
             held
         } else {
-            let mut json = mare_shared::lua::strict_lua_to_json(self.lua(), result)
-                .map_err(|error| ServiceCallError::Result(error.to_string()))?;
-            definition
-                .response
-                .shape_and_validate_wrapped_result(
-                    &mut json,
-                    &definition.spec.result,
-                    mare_shared::lua::STRICT_JSON_MAX_NODES,
-                )
-                .map_err(ServiceCallError::Result)?;
+            let (json, _) =
+                validate_service_result(self.lua(), result, &definition.response, &definition.spec.result, false)
+                    .map_err(ServiceCallError::Result)?;
             json
         };
         Ok(result)
@@ -4111,6 +4108,91 @@ mod tests {
                 let (_rep, leave_err): (Value, Value) = leave.call(packed).unwrap();
                 assert!(leave_err.is_nil(), "guard leave failed: {leave_err:?}");
                 assert_eq!(mare_shared::lua::lua_to_json(&lua, Value::Table(out_tbl)).unwrap(), json!({ "items": [] }));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn nullable_service_method_returning_nil_validates_across_lua_and_json_rpc() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = Lua::new();
+                let k = Kernel::new(lua.clone(), json!({})).unwrap();
+                let provider = k.open_owner("nullable-prov", "user").unwrap();
+                let options_tbl = lua.create_table().unwrap();
+                let contract: Value = lua
+                    .load(
+                        r#"return {
+                            doc = "Nullable test service",
+                            methods = {
+                                lookup = {
+                                    doc = "Returns string or nil",
+                                    expose = "both",
+                                    params = {
+                                        type = "object",
+                                        properties = { hit = { type = "boolean" } },
+                                        required = { "hit" },
+                                        additionalProperties = false,
+                                    },
+                                    order = { "hit" },
+                                    result = { type = { "string", "null" } },
+                                },
+                            },
+                        }"#,
+                    )
+                    .eval()
+                    .unwrap();
+                options_tbl.set("contract", contract).unwrap();
+
+                let impl_tbl = lua.create_table().unwrap();
+                impl_tbl
+                    .set(
+                        "lookup",
+                        mare_shared::lua::reg::test_sync_fn(&lua, |_, (_self, hit): (Value, bool)| {
+                            if hit { Ok(Some("found".to_string())) } else { Ok(None) }
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                let val = Value::Table(impl_tbl);
+                let admitted = k.admit_service(provider, "nullable_svc", &val, Some(options_tbl), false).unwrap();
+                let contract = std::sync::Arc::clone(&admitted.exports().as_ref().unwrap().contract);
+                k.register_admitted(provider, "nullable_svc", val, admitted).unwrap();
+
+                let caller = k.open_owner("nullable-caller", "user").unwrap();
+                let miss = k
+                    .call_service_export(
+                        caller,
+                        None,
+                        "nullable_svc",
+                        "lookup",
+                        json!({ "hit": false }),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .expect("nullable method returning nil must succeed over JSON-RPC");
+                assert_eq!(miss, json!(null));
+                let hit = k
+                    .call_service_export(
+                        caller,
+                        None,
+                        "nullable_svc",
+                        "lookup",
+                        json!({ "hit": true }),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(hit, json!("found"));
+
+                let exports = ServiceExports::derive(&lua, "nullable_svc", &contract).unwrap().unwrap();
+                let guard = exports.guard(&lua, "lookup").unwrap().unwrap();
+                let leave: Function = guard.get("leave").unwrap();
+                let packed = lua.create_table().unwrap();
+                packed.set("n", 0).unwrap();
+                let (rep, leave_err): (Value, Value) = leave.call(packed).unwrap();
+                assert!(leave_err.is_nil(), "guard leave failed: {leave_err:?}");
+                assert!(rep.is_nil());
             })
             .await;
     }

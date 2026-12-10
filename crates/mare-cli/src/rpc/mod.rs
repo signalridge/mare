@@ -896,29 +896,10 @@ impl RpcRuntime {
             }
             inject_global_registrations_on(conn, &live_rt).await;
         }
-        // Fallback for sessions opened from Lua (`creator = None`) or by an owner without UI/approvals/elicitation capabilities:
-        // if no connection holds the answerer lease yet, grant it to the earliest ready owner
-        // connection authorized as an answerer that declared UI/approvals/elicitation capabilities.
-        if rt.host.answerer.holder().is_none() {
-            for conn in &conns {
-                if !conn.is_owner() {
-                    continue;
-                }
-                let Ok(_permit) = conn.cap_gate.acquire().await else { continue };
-                let Some((live_rt, live_sid)) = live_session_for_host(conn, rt) else {
-                    break;
-                };
-                if !conn.is_ready() || conn.closed.get() || live_rt.host.answerer.holder().is_some() {
-                    continue;
-                }
-                let caps = conn.caps.borrow().clone();
-                let wants_answerer = caps.ui || caps.approvals || caps.elicitation;
-                if wants_answerer && access::authorize(conn, &live_rt.host, access::Op::Answerer).is_allowed() {
-                    let _ = apply_capabilities_on_session(conn, &live_sid, &live_rt.host, &caps).await;
-                    break;
-                }
-            }
-        }
+        // Fallback for sessions opened from Lua (`creator = None`), by an owner without
+        // UI/approvals/elicitation capabilities, or after an answerer disconnects/detaches: grant
+        // the vacant answerer slot to the best eligible connected owner connection.
+        self.promote_fallback_answerer(&rt.host, &rt.session_id, None, true).await;
         self.wake_events();
     }
 
@@ -1038,6 +1019,92 @@ impl RpcRuntime {
         list.retain(|w| w.strong_count() > 0);
         list.push(Rc::downgrade(&entry));
         entry
+    }
+
+    pub(super) async fn promote_fallback_answerer(
+        &self,
+        host: &Arc<Host>,
+        session_id: &str,
+        exclude_conn: Option<mare_host::ConnId>,
+        allow_unattached_ui: bool,
+    ) {
+        if host.answerer.holder().is_some() {
+            return;
+        }
+        let host_key = Arc::as_ptr(host) as usize;
+        let mut conns: Vec<Rc<Conn>> = self.connections.borrow().values().filter_map(Weak::upgrade).collect();
+        conns.sort_by_key(|c| {
+            let caps = c.caps.borrow();
+            let ui_declined = c.ui_declined_on(host_key);
+            let tier = if host.shell.is_attached(c.id) && !ui_declined && caps.ui {
+                0u8
+            } else if caps.approvals || caps.elicitation {
+                1u8
+            } else {
+                2u8
+            };
+            (tier, c.id.0)
+        });
+        for conn in conns {
+            if exclude_conn.is_some_and(|id| id == conn.id) || !conn.is_owner() {
+                continue;
+            }
+            let Ok(_permit) = conn.cap_gate.acquire().await else { continue };
+            let (live_host, live_sid) = if !session_id.is_empty() && self.attached_host.is_none() {
+                let Some(rt) = self.manager.session(session_id).ok().filter(|rt| Arc::ptr_eq(&rt.host, host)) else {
+                    break;
+                };
+                match live_session_for_host(&conn, &rt) {
+                    Some((live_rt, live_sid)) => (live_rt.host.clone(), live_sid),
+                    None => break,
+                }
+            } else {
+                let sid = if session_id.is_empty() {
+                    host.kernel.event_log().session_identity().0.unwrap_or_default()
+                } else {
+                    session_id.to_owned()
+                };
+                (host.clone(), sid)
+            };
+            if !conn.is_ready() || conn.closed.get() || live_host.answerer.holder().is_some() {
+                continue;
+            }
+            let mut caps = conn.caps.borrow().clone();
+            let ui_declined = conn.ui_declined_on(host_key);
+            let promote_attached_ui = live_host.shell.is_attached(conn.id) && !ui_declined && caps.ui;
+            let wants_answerer = promote_attached_ui
+                || caps.approvals
+                || caps.elicitation
+                || (allow_unattached_ui && !ui_declined && caps.ui);
+            if !wants_answerer || !access::authorize(&conn, &live_host, access::Op::Answerer).is_allowed() {
+                continue;
+            }
+            if promote_attached_ui {
+                live_host.shell.set_responder(conn.id, true);
+            } else if ui_declined {
+                caps.ui = false;
+            }
+            if apply_capabilities_on_session(&conn, &live_sid, &live_host, &caps).await.is_ok() {
+                if promote_attached_ui && live_host.shell.is_responder(conn.id) && !live_sid.is_empty() {
+                    conn.notify(
+                        methods::UI_RESPONDER_CHANGED,
+                        serde_json::to_value(proto::UiResponderChangedParams {
+                            session_id: live_sid.clone(),
+                            responder: true,
+                        })
+                        .unwrap_or(J::Null),
+                    );
+                    if !forward_ui::ui_unavailable(&conn, &live_host) {
+                        let ready_host = live_host.clone();
+                        tokio::task::spawn_local(async move {
+                            ready_host.emit_ui_ready_once().await;
+                        });
+                    }
+                }
+                self.resume_parked_answerers(conn.id);
+                break;
+            }
+        }
     }
 
     fn conn_ready_for_kind(c: &Conn, host: &Arc<Host>, kind: AnswererWaitKind) -> bool {
@@ -1420,6 +1487,8 @@ struct Conn {
     approvals_revoked_hosts: RefCell<std::collections::HashSet<usize>>,
     /// hosts where `capabilities.ui` / UI responder was explicitly withdrawn or closed without handover
     ui_revoked_hosts: RefCell<std::collections::HashSet<usize>>,
+    /// hosts where this connection explicitly attached with `responder = false`
+    ui_declined_hosts: RefCell<std::collections::HashSet<usize>>,
     /// hosts where this connection's AnswererSlot was replaced by another connection (handover)
     replaced_hosts: RefCell<std::collections::HashSet<usize>>,
     /// count of in-flight initialize / set_capabilities / ui.attach responses holding answerer activation
@@ -1843,6 +1912,7 @@ impl Conn {
         if let Some(key) = closed_host_key {
             self.approvals_revoked_hosts.borrow_mut().remove(&key);
             self.ui_revoked_hosts.borrow_mut().remove(&key);
+            self.ui_declined_hosts.borrow_mut().remove(&key);
             self.replaced_hosts.borrow_mut().remove(&key);
         }
         self.global_registrations.borrow_mut().on_session_closed(session_id);
@@ -1945,6 +2015,10 @@ impl Conn {
         self.ui_revoked_hosts.borrow().contains(&host_key)
     }
 
+    pub(super) fn ui_declined_on(&self, host_key: usize) -> bool {
+        self.ui_declined_hosts.borrow().contains(&host_key)
+    }
+
     pub(super) fn replaced_on(&self, host_key: usize) -> bool {
         self.replaced_hosts.borrow().contains(&host_key)
     }
@@ -1967,6 +2041,16 @@ impl Conn {
     pub(super) fn clear_ui_revoked(&self, host: &Host) {
         let key = std::ptr::from_ref(host) as usize;
         self.ui_revoked_hosts.borrow_mut().remove(&key);
+    }
+
+    pub(super) fn mark_ui_declined(&self, host: &Host) {
+        let key = std::ptr::from_ref(host) as usize;
+        self.ui_declined_hosts.borrow_mut().insert(key);
+    }
+
+    pub(super) fn clear_ui_declined(&self, host: &Host) {
+        let key = std::ptr::from_ref(host) as usize;
+        self.ui_declined_hosts.borrow_mut().remove(&key);
     }
 
     pub(super) fn acquire_answerer(self: &Rc<Self>, host: &Arc<Host>, session_id: &str) {

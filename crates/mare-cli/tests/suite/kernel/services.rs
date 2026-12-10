@@ -34,3 +34,135 @@ fn builtin_llm_contract_covers_session_resume_fallbacks() {
         assert!(!spec.get::<Option<bool>>("optional").unwrap().unwrap_or(false), "{method} must be required");
     }
 }
+
+#[tokio::test]
+async fn duplicate_contract_providers_refuse_second_without_failing_first() {
+    use crate::common::{TestEnv, local};
+
+    local(async {
+        let env = TestEnv::new().await;
+        super::write_plugin(
+            &env,
+            "dup1",
+            r#"return {
+                name = "dup1",
+                provide = { "dupsvc" },
+                contracts = {
+                    dupsvc = {
+                        doc = "First provider",
+                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                    },
+                },
+                apply = function(ctx)
+                    local cordis = require("cordis")
+                    local S = cordis.class("Dup1Svc", mare.Service)
+                    function S:constructor(sctx) S.super.constructor(self, sctx, "dupsvc") end
+                    function S:ping() return "ok-dup1" end
+                    ctx:plugin(S)
+                end,
+            }"#,
+        );
+        super::write_plugin(
+            &env,
+            "dup2",
+            r#"return {
+                name = "dup2",
+                provide = { "dupsvc" },
+                contracts = {
+                    dupsvc = {
+                        doc = "Second provider",
+                        methods = { ping = { doc = "ping", result = { type = "string" } } },
+                    },
+                },
+                apply = function(ctx)
+                    local cordis = require("cordis")
+                    local S = cordis.class("Dup2Svc", mare.Service)
+                    function S:constructor(sctx) S.super.constructor(self, sctx, "dupsvc") end
+                    function S:ping() return "ok-dup2" end
+                    ctx:plugin(S)
+                end,
+            }"#,
+        );
+        let h = super::host(&env).await;
+        use mlua::ObjectLike as _;
+        let svc = h.service_table("dupsvc").unwrap_or_else(|| panic!("dupsvc missing: {:?}", h.kernel.problems()));
+        let out: String = svc.call_method("ping", ()).unwrap();
+        assert_eq!(out, "ok-dup1");
+        let problems = h.kernel.problems();
+        assert!(
+            problems.iter().any(|p| p.contains("dup2") && p.contains("dup1")),
+            "expected duplicate refusal problem: {problems:?}"
+        );
+        assert!(
+            !problems.iter().any(|p| p.contains("multiple declared contracts")),
+            "first provider must not fail with multiple declared contracts: {problems:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn disabled_plugin_events_stay_subscribable_for_listeners() {
+    use crate::common::{TestEnv, local};
+
+    local(async {
+        let env = TestEnv::new().await;
+        super::write_plugin(
+            &env,
+            "ev_disabled",
+            r#"return {
+                name = "ev_disabled",
+                provide = { "ev_disabled_svc" },
+                contracts = {
+                    ev_disabled_svc = {
+                        doc = "Disabled plugin event contract",
+                        methods = { status = { doc = "status", result = { type = "string" } } },
+                        events = {
+                            ping = {
+                                doc = "Ping event",
+                                mode = "emit",
+                                expose = "lua",
+                                data = { type = "object", properties = {}, additionalProperties = false },
+                            },
+                        },
+                    },
+                },
+                apply = function() end,
+            }"#,
+        );
+        super::write_plugin(
+            &env,
+            "ev_listener",
+            r#"return {
+                name = "ev_listener",
+                inject = { "bus" },
+                apply = function(ctx)
+                    ctx:on("ev_disabled_svc/ping", function() end)
+                end,
+            }"#,
+        );
+        let h = super::host(&env).await;
+        let mut cfg = h.kernel.config();
+        let plugins = cfg.as_object_mut().unwrap().entry("plugins").or_insert_with(|| serde_json::json!({}));
+        plugins["ev_disabled"] = serde_json::json!({ "enabled": false });
+        h.kernel.set_config(cfg);
+        let reloaded = h.kernel.reload(None).await.unwrap();
+        assert!(reloaded.iter().any(|n| n == "ev_listener"), "expected ev_listener reload: {reloaded:?}");
+        assert!(
+            h.kernel.event_spec("ev_disabled_svc/ping").is_some(),
+            "disabled plugin event must remain in contract_events_cache"
+        );
+        assert!(
+            h.kernel.declared_contract("ev_disabled_svc").is_none(),
+            "disabled plugin provider contract must be excluded"
+        );
+        assert!(
+            h.kernel.problems().is_empty(),
+            "subscribing to disabled plugin event must not record problems: {:?}",
+            h.kernel.problems()
+        );
+        h.shutdown().await;
+    })
+    .await;
+}

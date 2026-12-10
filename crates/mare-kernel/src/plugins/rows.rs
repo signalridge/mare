@@ -17,6 +17,22 @@ use mlua::{Function, Lua, Table, Value};
 use super::inject_cycle;
 use crate::{Kernel, KernelInner};
 
+pub(crate) fn is_plugin_disabled(config: &serde_json::Value, name: &str) -> bool {
+    config
+        .get(mare_shared::PLUGINS_KEY)
+        .and_then(|p| p.as_object())
+        .and_then(|p| p.get(name))
+        .and_then(|p| p.get("enabled"))
+        .and_then(|e| e.as_bool())
+        == Some(false)
+}
+
+pub(crate) fn enabled_cycle_refused_names(defs: &[crate::PluginDef], config: &serde_json::Value) -> HashSet<String> {
+    let enabled_defs: Vec<&crate::PluginDef> =
+        defs.iter().filter(|def| !is_plugin_disabled(config, &def.name)).collect();
+    inject_cycle::cycles(&enabled_defs).into_iter().map(|c| c.plugin).collect()
+}
+
 impl Kernel {
     /// The rows for the current definitions and config. A definition refused by the static
     /// inject-cycle check ([`inject_cycle`]) is left out (it is in [`Self::refused_definitions`]);
@@ -37,15 +53,15 @@ impl Kernel {
 
     fn plugin_rows_scanned(&self) -> mlua::Result<Table> {
         let lua = self.lua();
+        let config = self.config();
         let (defs, declared) = {
             let st = self.st();
             (st.defs.clone(), st.declared.clone())
         };
         // `plugins.<name>.enabled = false` turns a definition off; exclude disabled definitions
         // from static inject-cycle detection so a disabled plugin cannot block enabled ones.
-        let config = self.config();
         let plugins_cfg = config.get(mare_shared::PLUGINS_KEY).and_then(|p| p.as_object());
-        let off = |name: &str| Self::plugin_disabled(&config, name);
+        let off = |name: &str| is_plugin_disabled(&config, name);
         // refused statically: members of an inject cycle among enabled definitions
         let enabled_defs: Vec<&crate::PluginDef> = defs.iter().filter(|d| !off(&d.name)).collect();
         let cycles = inject_cycle::cycles(&enabled_defs);
@@ -631,7 +647,7 @@ impl Kernel {
                 }
             }
         }
-        self.sync_plugin_flags();
+        self.sync_defs_state();
         failures
     }
 }

@@ -50,7 +50,9 @@ return {
 			needs_ui = {
 				doc = "switching to full access with confirm=true requires a connected UI for first-time confirmation",
 			},
-			sandbox_failed = { doc = "the host sandbox failed to apply the requested preset policy" },
+			sandbox_failed = {
+				doc = "the host sandbox failed to apply the requested preset policy (including `PTY_POLICY_BUSY` while an active PTY terminal holds the current policy lease)",
+			},
 		},
 		methods = {
 			get = {
@@ -78,7 +80,7 @@ return {
 				result = string,
 			},
 			set = {
-				doc = "Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error.",
+				doc = "Switch the active permission preset (`confirm` asks before the first switch to full access); returns the updated permission state or raises a coded error. Fails with `permissions.sandbox_failed` (`PTY_POLICY_BUSY`) while an active `terminal` PTY session holds the current policy lease.",
 				expose = "both",
 				access = "primary",
 				scope = "session",

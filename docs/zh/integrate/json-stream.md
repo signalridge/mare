@@ -53,7 +53,7 @@ mare --json "Run the tests and fix any failures"
 
 在 `session` 和 `settled` 之间，`type` 是公开智能体事件的名称，`data` 是它的载荷。事件名称的形式为 `area/name`；全部内置公开事件（含投递类别、可忽略标志、载荷字段与示例）见[事件参考](../reference/events.md)。
 
-内部的插件事件从不出现。要把自定义插件事件发布到公开流中，可在服务契约里将其声明为 `expose = "both"`。通过 RPC 时，主连接也可以用 `events.subscribe { session_id: "...", include: [...] }`（或 `{ scope: "all", include: [...] }`）订阅其他 JSON 内核事件。
+内部的插件事件从不出现。要把自定义插件事件发布到公开流中，可在服务契约里将其声明为 `expose = "both"`。通过 RPC 时，主连接也可以传入 `events.subscribe { session_id: "...", include: [...] }`（或 `{ scope: "all", include: [...] }`），其中的 `include` 会作为显式白名单替换默认的公开过滤集。
 
 内置事件在送达之前会按其 schema 检查。载荷必须是纯 JSON。使用保留名称（`session`、`turn.failed`、`settled`、`lagged`、`dropped`）的插件事件会使运行因流错误而失败。用 `mare rpc schema` 打印载荷的 schema；流本身的记录在其 `headless` 键之下。
 

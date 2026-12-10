@@ -224,6 +224,64 @@ function M.dispose_settled(host, fiber)
 	if done then
 		return done
 	end
+	---Forward Cordis logger errors outside fiber apply failures into `prims.handler_failed` (and
+	---optionally `mare.log`), shared between `boot.lua` and `test_host.lua`.
+	function M.attach_error_exporter(root, prims, log_to_mare)
+		local function applyError(err)
+			for _, rt in ipairs(root.registry:values()) do
+				for _, fiber in ipairs(rt.fibers:values()) do
+					if fiber.error ~= nil and rawequal(fiber.error, err) then
+						return true
+					end
+				end
+			end
+			return false
+		end
+		root.logger:exporter({
+			levels = { default = cordis.LoggerLevel.WARN },
+			export = function(message)
+				local text = cordis.Logger.format({}, message)
+				if log_to_mare and mare and mare.log then
+					pcall(mare.log, message.type == "error" and "error" or "warn", "[" .. message.name .. "] " .. text)
+				end
+				if message.type == "error" and prims.handler_failed then
+					local err = message.args and message.args[1]
+					if not applyError(err) then
+						pcall(prims.handler_failed, message.name, "callback", text)
+					end
+				end
+			end,
+		})
+	end
+
+	---Mount `prims.contracts.host_only_services()` (such as `workspace`) as `mare.Service` fibers
+	---on `root` if not already provided, and await all mounted fibers.
+	function M.mount_host_services(root, prims, Service, fibers)
+		fibers = fibers or {}
+		if not (prims.contracts and prims.contracts.host_only_services) then
+			return fibers
+		end
+		for _, svc_name in ipairs(prims.contracts.host_only_services()) do
+			if not fibers[svc_name] and root.reflect:getImpl(svc_name, false) == nil then
+				local HostSvc = cordis.class("HostService_" .. svc_name, Service)
+				function HostSvc:constructor(ctx)
+					local owner = prims.owner.open(svc_name, "root")
+					ctx:effect(function()
+						return function()
+							prims.owner.close(owner)
+						end
+					end, "owner")
+					prims.owner.enter(owner, HostSvc.super.constructor, self, ctx, svc_name)
+				end
+				fibers[svc_name] = root:use(HostSvc)
+			end
+		end
+		for _, fiber in pairs(fibers) do
+			cordis.await(fiber)
+		end
+		return fibers
+	end
+
 	return M.wait_disposed(host, fiber)
 end
 
@@ -327,6 +385,64 @@ end
 function M.is_child_component(fiber)
 	local rt = fiber.runtime
 	return rt ~= nil and (rt.name ~= nil or cordis.class.is(rt.callback) or fiber.provisions:size() > 0)
+end
+
+---Forward Cordis logger errors outside fiber apply failures into `prims.handler_failed` (and
+---optionally `mare.log`), shared between `boot.lua` and `test_host.lua`.
+function M.attach_error_exporter(root, prims, log_to_mare)
+	local function applyError(err)
+		for _, rt in ipairs(root.registry:values()) do
+			for _, fiber in ipairs(rt.fibers:values()) do
+				if fiber.error ~= nil and rawequal(fiber.error, err) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	root.logger:exporter({
+		levels = { default = cordis.LoggerLevel.WARN },
+		export = function(message)
+			local text = cordis.Logger.format({}, message)
+			if log_to_mare and mare and mare.log then
+				pcall(mare.log, message.type == "error" and "error" or "warn", "[" .. message.name .. "] " .. text)
+			end
+			if message.type == "error" and prims.handler_failed then
+				local err = message.args and message.args[1]
+				if not applyError(err) then
+					pcall(prims.handler_failed, message.name, "callback", text)
+				end
+			end
+		end,
+	})
+end
+
+---Mount `prims.contracts.host_only_services()` (such as `workspace`) as `mare.Service` fibers
+---on `root` if not already provided, and await all mounted fibers.
+function M.mount_host_services(root, prims, Service, fibers)
+	fibers = fibers or {}
+	if not (prims.contracts and prims.contracts.host_only_services) then
+		return fibers
+	end
+	for _, svc_name in ipairs(prims.contracts.host_only_services()) do
+		if not fibers[svc_name] and root.reflect:getImpl(svc_name, false) == nil then
+			local HostSvc = cordis.class("HostService_" .. svc_name, Service)
+			function HostSvc:constructor(ctx)
+				local owner = prims.owner.open(svc_name, "root")
+				ctx:effect(function()
+					return function()
+						prims.owner.close(owner)
+					end
+				end, "owner")
+				prims.owner.enter(owner, HostSvc.super.constructor, self, ctx, svc_name)
+			end
+			fibers[svc_name] = root:use(HostSvc)
+		end
+	end
+	for _, fiber in pairs(fibers) do
+		cordis.await(fiber)
+	end
+	return fibers
 end
 
 return M

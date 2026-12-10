@@ -254,5 +254,118 @@ describe("mare.test", function()
 			expect.truthy(b:get("tools"))
 			b:dispose()
 		end)
+
+		it("validates timers, hooks.subscribe, and config_schema.on_invalid (#896)", function()
+			local host = t.host()
+			expect.settled(host)
+
+			host:load({
+				name = "bad_timers_and_hooks",
+				inject = { "hooks", "task" },
+				apply = function(ctx)
+					expect.error(function()
+						---@diagnostic disable-next-line: param-type-mismatch
+						ctx:after("x", function() end)
+					end, "finite number")
+					expect.error(function()
+						ctx:after(-1, function() end)
+					end, "ms must be >= 0")
+					expect.error(function()
+						ctx:every(0 / 0, function() end)
+					end, "finite number")
+					expect.error(function()
+						ctx:every(-5, function() end)
+					end, "ms must be >= 0")
+					expect.error(function()
+						ctx.hooks:subscribe("nonexistent/event", { handle = function() end })
+					end, "invalid_arguments")
+				end,
+			})
+			expect.settled(host)
+
+			expect.error(function()
+				host:load({
+					name = "bad_on_invalid",
+					config_schema = {
+						---@diagnostic disable-next-line: assign-type-mismatch
+						x = { type = "integer", default = 1, on_invalid = "bogus_mode" },
+					},
+					apply = function() end,
+				})
+			end, "bogus_mode")
+
+			host:dispose()
+		end)
+
+		it("wires bus:emit, kernel:problems, reload_generation, and workspace in test host (#907)", function()
+			local cordis = require("cordis")
+			local host = t.host()
+			local seen = 0
+
+			host:load({
+				name = "evs_prov",
+				inject = { "bus" },
+				provide = { "evs" },
+				contracts = {
+					evs = {
+						doc = "Event test service",
+						methods = {
+							ping = {
+								doc = "Emit evs/hello",
+								params = { type = "object", properties = {}, additionalProperties = false },
+								order = {},
+								result = { type = "boolean" },
+							},
+						},
+						events = {
+							hello = {
+								doc = "Test event",
+								mode = "emit",
+								expose = "lua",
+								data = { type = "object", properties = {}, additionalProperties = false },
+							},
+						},
+					},
+				},
+				apply = function(ctx)
+					local C = cordis.class("EvsTestSvc", mare.Service)
+					function C:constructor(sctx)
+						self.sctx = sctx
+						C.super.constructor(self, sctx, "evs")
+					end
+					function C:ping()
+						self.sctx.bus:emit("evs/hello", {})
+						return true
+					end
+					ctx:plugin(C)
+				end,
+			})
+			host:load({
+				name = "evs_listener",
+				inject = { "bus", "evs", "kernel", "workspace" },
+				apply = function(ctx)
+					ctx:on("evs/hello", function()
+						seen = seen + 1
+					end)
+					ctx.logger:error("boom")
+				end,
+			})
+			expect.settled(host)
+
+			expect.eq(host:get("evs"):ping(), true)
+			expect.eq(seen, 1)
+
+			local k = host:get("kernel")
+			local probs = k:problems()
+			expect.truthy(#probs >= 1)
+			expect.eq(k:reload_generation(), 0)
+			expect.truthy(host:reload("evs_listener"))
+			expect.eq(k:reload_generation(), 1)
+
+			local ws = host:get("workspace"):get()
+			expect.eq(type(ws.root), "string")
+			expect.eq(ws.trusted, false)
+			host:dispose()
+		end)
 	end)
 end)

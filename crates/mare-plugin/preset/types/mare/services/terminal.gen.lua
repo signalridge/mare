@@ -10,7 +10,7 @@ local M = {}
 ---@return mare.TerminalSessionSnapshot
 function M:close(opts) end
 
---- Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends.
+--- Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. Active terminals hold the session's policy lease (`PTY_POLICY_BUSY`), so `permissions.set` fails with `permissions.sandbox_failed` until all active PTYs exit or are closed.
 ---@param opts? {args?: string[], buffer_bytes?: integer, cmd?: string, cols?: integer, cwd?: string, emulate?: boolean, env?: table<string, string>, name?: string, rows?: integer, scrollback_lines?: integer}
 ---@return mare.TerminalSessionSnapshot
 function M:create(opts) end

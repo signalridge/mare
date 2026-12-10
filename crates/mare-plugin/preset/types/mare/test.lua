@@ -102,6 +102,9 @@ function TestHost:error(name) end
 function TestHost:dispose() end
 
 --- Create an isolated real plugin host (Cordis tree, loader, event bus, and contract admission).
+--- Includes kernel services (`kernel`, `task`, `bus`, `policy`, `hooks`, `loader`) and host-only
+--- `workspace`; built-in plugin services must be requested via `opts.builtins`, and `mare-host`
+--- services such as `options` require `host:provide("options", ...)` mocks when injected.
 --- Any test host not explicitly disposed is disposed automatically when its test case finishes.
 ---@async
 ---@param opts? mare.TestHostOptions

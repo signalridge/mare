@@ -8,7 +8,7 @@
 mare --rpc --no-session
 ```
 
-`--mode rpc` is the same thing. Every message is one JSON object on one line. stdout carries protocol messages only; logs go to the log file (see [Files](../reference/files.md)). The process serves one host over stdin and stdout: there is no port and no authentication, because only the parent process holds the pipe.
+`--mode rpc` is the same thing. Every message is one JSON object on one line; JSON-RPC batch arrays are not supported and are rejected with `-32600` (`invalid request`). stdout carries protocol messages only; logs go to the log file (see [Files](../reference/files.md)). The process serves one host over stdin and stdout: there is no port and no authentication, because only the parent process holds the pipe.
 
 Closing stdin (or a read error) ends the session, cancels the active turn and exits with code 0. For one-shot prompts use headless mode instead (see [Headless mode](../use/headless.md)).
 
@@ -243,7 +243,7 @@ mare sends `$/cancel_request {id}` when a callback is no longer active (and acce
 | `$/cancel_request` | `{id}` | A callback or cooperative request was cancelled. |
 | `peer.message_status` | see below | Peer sockets only. |
 
-By default `event` carries the same public events as `mare --json` (see [JSON event stream](json-stream.md)), including contract events declared with `expose = "both"`. `events.subscribe {session_id: "...", include: [...]}` (or `{scope: "all", include: [...]}` on the primary connection) opts into more JSON kernel events by name or `prefix*`. Process-local and provider-private events are never delivered.
+By default `event` carries the same public events as `mare --json` (see [JSON event stream](json-stream.md)), including contract events declared with `expose = "both"`. Passing `include` on `events.subscribe {session_id: "...", include: [...]}` (or `{scope: "all", include: [...]}` on the primary connection) replaces that default filter with an explicit allowlist of JSON kernel event names or `prefix*` patterns (rather than adding to the default stream), and `exclude` subtracts matching patterns. Process-local and provider-private events are never delivered.
 
 ### Resuming and baselines
 

@@ -104,3 +104,99 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_approval_denial_formats_declined_by_the_user_reason() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let script = json!([
+                {"tool_calls": [{"name": "bash", "arguments": {"command": "echo first", "sandbox_permissions": "all", "justification": "t1"}}]},
+                {"tool_calls": [{"name": "bash", "arguments": {"command": "echo second", "sandbox_permissions": "all", "justification": "t2"}}]},
+                {"text": "done"}
+            ]);
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {
+                        "permissions": { "preset": "read-only" },
+                        "provider-faux": { "script_json": script.to_string() }
+                    }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (client, server) = tokio::io::duplex(1 << 20);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            let sid = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version": "3.0", "capabilities":{"approvals":true}}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 1 {}
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":2,"method":"agent.prompt","params":{"session_id":sid,"input":"go"}}),
+            )
+            .await;
+
+            // Answer 1st approval with explicit reason, 2nd with no reason.
+            let mut asked = 0;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let m = rpc_read(&mut cr).await;
+                    if m["method"] == "approval.request" {
+                        asked += 1;
+                        let reply = if asked == 1 {
+                            json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"deny","reason":"use ls instead"}})
+                        } else {
+                            json!({"jsonrpc":"2.0","id":m["id"],"result":{"decision":"deny"}})
+                        };
+                        rpc_send(&mut cw, reply).await;
+                    } else if m["method"] == "event" && m["params"]["type"] == "turn/completed" {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("turn must finish");
+
+            assert_eq!(asked, 2);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"session.list_items","params":{"session_id":sid,"types":["tool_call"]}}),
+            )
+            .await;
+            let items_reply = loop {
+                let m = rpc_read(&mut cr).await;
+                if m["id"] == 3 {
+                    break m;
+                }
+            };
+            assert!(items_reply["error"].is_null(), "{items_reply}");
+            let hist_str = items_reply["result"].to_string();
+            assert!(hist_str.contains("Tool call denied by the user: use ls instead."), "{hist_str}");
+            assert!(hist_str.contains("Tool call denied by the user."), "{hist_str}");
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}

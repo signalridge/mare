@@ -7,11 +7,12 @@ local function array_of(items)
 	return { type = "array", items = items }
 end
 local any_object = { type = "object", additionalProperties = true }
+local session_item_type = { type = "string", enum = { "user_message", "assistant_message", "tool_call", "custom" } }
 local session_item = object({
 	item_id = string,
 	entry_id = string,
 	parent_entry_id = string,
-	type = { type = "string", enum = { "user_message", "assistant_message", "tool_call", "custom" } },
+	type = session_item_type,
 	message = any_object,
 	tool_call_id = string,
 	name = string,
@@ -315,7 +316,7 @@ return {
 				doc = "An exclusive session switch lock completed and released.",
 				mode = "emit",
 				expose = "process",
-				data = object({}),
+				data = object({ committed = boolean }, { "committed" }),
 			},
 			["transition-committed"] = {
 				doc = "A session transition record was durably committed.",
@@ -526,7 +527,7 @@ return {
 				poisoned = "allow",
 				params = object(S.merged(S.page_params_props, {
 					branch = { type = "string", enum = { "current", "all" } },
-					types = array_of(string),
+					types = array_of(session_item_type),
 					direction = { type = "string", enum = { "asc", "desc" } },
 				})),
 				order = { "..." },

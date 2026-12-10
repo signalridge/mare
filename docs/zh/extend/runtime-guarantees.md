@@ -12,7 +12,7 @@ mare 对插件作者在生命周期、服务、登记、重载和清理上的承
 | `inject-cycle-refused-and-the-rest-starts` | 互相注入只有对方才提供的服务的插件在运行前被拒绝；问题信息会指出这个环，环外的插件照常启动。 |
 | `dependents-stop-before-their-provider-and-restart-on-the-new-one` | 提供者被重载或替换时，注入其服务的插件先于它卸载，然后在新提供者上重新启动，绝不会留在旧提供者上。 |
 | `dependent-waits-while-its-provider-is-gone` | 提供者离开时，依赖它的插件被卸载（清理会运行）并进入等待；这不算失败，提供者回来后它们再次启动。 |
-| `provider-outlives-dependents-in-flight-cleanup` | 提供者的卸载会等待依赖方仍在进行的清理，因此依赖方的清理仍可调用它启动时所用的服务。 |
+| `provider-outlives-dependents-in-flight-cleanup` | 提供者的 `mare.Service` fiber 卸载会等待依赖方仍在进行的清理，因此依赖方的清理仍可调用它启动时所用的服务（提供者外层 fiber 上的插件级 `ctx:effect` 清理会与子 fiber 卸载并发开始，因此清理期间仍需供依赖方使用的状态应放在子 `mare.Service` fiber 内管理或回收）。 |
 
 ## 服务
 

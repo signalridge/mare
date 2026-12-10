@@ -10,6 +10,7 @@ return function(outer, test_prims, helpers, opts)
 	local proto = require("cordis.proto")
 
 	local root = cordis.Context.new({ host = host })
+	calls.attach_error_exporter(root, test_prims, false)
 	outer.bind_service_root(root, test_prims)
 
 	-- Enforce `mare.Service` admission for every declared service on this isolated tree.
@@ -158,6 +159,7 @@ return function(outer, test_prims, helpers, opts)
 	cordis.await(policy_fiber)
 	cordis.await(hooks_fiber)
 	cordis.await(loader_fiber)
+	calls.mount_host_services(root, test_prims, Service)
 
 	local loader = root.reflect:get("loader", false)
 
@@ -335,6 +337,7 @@ return function(outer, test_prims, helpers, opts)
 				end
 				return false, calls.error_message(err)
 			end
+			helpers.bump_reload_generation()
 			return true
 		end
 		loader:apply_rows(current_rows()):await()
@@ -350,6 +353,7 @@ return function(outer, test_prims, helpers, opts)
 			loader:apply_rows(current_rows()):await()
 			return false, err_msg
 		end
+		helpers.bump_reload_generation()
 		return true
 	end
 
