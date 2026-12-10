@@ -283,6 +283,10 @@ return function(D)
 		return t
 	end
 
+	local function is_abs_path(p)
+		return type(p) == "string" and (p:sub(1, 1) == "/" or p:sub(1, 2) == "\\\\" or p:match("^%a:[/\\]") ~= nil)
+	end
+
 	--- the effective, expanded spec of an entry; fills e.missing
 	local function resolve(e)
 		e.problem = nil
@@ -291,12 +295,7 @@ return function(D)
 		local defer_env = (e.source == "project" and (not mare.trusted or not approved(e)))
 			or (e.source == "env" and not approved(e))
 		local srv = defer_env and copy_tree(raw) or expand_tree(raw, missing)
-		if
-			type(srv.cwd) == "string"
-			and srv.cwd ~= ""
-			and not srv.cwd:match("^/")
-			and not srv.cwd:match("^%a:[/\\]")
-		then
+		if type(srv.cwd) == "string" and srv.cwd ~= "" and not is_abs_path(srv.cwd) then
 			local cwd_base = (
 				e.source == "project"
 				and mare.project
@@ -375,7 +374,7 @@ return function(D)
 				end
 			else
 				local p = srv.env_file
-				if not p:match("^/") and not p:match("^%a:[/\\]") then
+				if not is_abs_path(p) then
 					p = (srv.cwd or mare.cwd) .. "/" .. p
 				end
 				local ok, text = pcall(mare.fs.read, p)

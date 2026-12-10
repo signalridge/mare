@@ -26,6 +26,7 @@ Some notes on how these are chosen:
 - `--timeout` bounds the whole run, including delivering output. When it fires, mare cancels the turn, tries to write `turn.failed` and `settled` (with `timeout`) and exits 4. If the reader of stdout is blocked, the stream can end without them, so treat a missing `settled` as a failure.
 - The first SIGINT cancels the turn and finishes normally with 130. A second SIGINT exits at once with 130 and writes no `settled` record.
 - A usage error under `--json` still prints `session`, `turn.failed` and `settled` lines so a script reading the stream always gets an outcome.
+- In plain `-p` mode, runs that fail without a final answer write the error to stderr and leave stdout empty (no trailing blank line).
 - `--timeout` is refused with 2 outside headless runs (`-p` and `--json`).
 
 ```sh

@@ -2843,4 +2843,34 @@ fn project_cwd_env_file_validation_and_clean_stdio_init_error() {
         !combined.contains("ProgressTrackingTransport"),
         "must strip internal ProgressTrackingTransport wrapper:\n{combined}"
     );
+
+    // 3. #890: Windows UNC `cwd` paths (`\\server\share\proj` and `//server/share/proj`) are
+    //    treated as absolute and never joined onto `mare.project.root`.
+    let home3 = tempfile::tempdir().unwrap();
+    let proj3 = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(proj3.path()).status().unwrap().success()
+    );
+    std::fs::write(
+        proj3.path().join(".mcp.json"),
+        json!({
+            "mcpServers": {
+                "unc-bs": { "command": "sh", "cwd": "\\\\fileserver\\share\\proj" },
+                "unc-fs": { "command": "sh", "cwd": "//fileserver/share/proj" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let list3 = mare_cmd()
+        .args(["--trust", "--approve-mcps", "mcp", "list"])
+        .current_dir(proj3.path())
+        .env("MARE_HOME", home3.path())
+        .run_output();
+    let stdout3 = String::from_utf8_lossy(&list3.stdout);
+    assert_eq!(list3.status.code(), Some(1), "expected exit 1 on missing UNC dirs:\n{stdout3}");
+    assert!(
+        stdout3.contains(": \\\\fileserver\\share\\proj") && stdout3.contains(": //fileserver/share/proj"),
+        "UNC cwd must stay intact without joining onto project root:\n{stdout3}"
+    );
 }

@@ -1707,7 +1707,7 @@ async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cance
                     client,
                     {
                         id = "req-869-1",
-                        property_order = { "zebra", "alpha" },
+                        property_order = { "zebra", "env", "alpha" },
                         params = {
                             mode = "form",
                             message = "Configure server",
@@ -1715,6 +1715,7 @@ async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cance
                                 type = "object",
                                 properties = {
                                     alpha = { type = "string", title = "Alpha" },
+                                    env = { type = "string", title = "Env", enum = { "dev", "prod" } },
                                     zebra = { type = "string", title = "Zebra" },
                                 },
                             },
@@ -1728,14 +1729,27 @@ async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cance
 
         t.until("elicit overview open", |s| s.contains("MCP demo asks for input") && s.contains("Answer")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("zebra requested first (1/2) with placeholder", |s| {
-            s.contains("Zebra (1/2)") && s.contains("Enter value")
+        t.until("zebra requested first (1/3) with placeholder", |s| {
+            s.contains("Zebra (1/3)") && s.contains("Enter value")
         })
         .await;
         t.vt.type_str("z-val");
         t.key(KeyCode::Enter, Modifiers::NONE);
 
-        t.until("alpha requested second (2/2)", |s| s.contains("Alpha (2/2)")).await;
+        t.until("short enum env requested second (2/3)", |s| {
+            s.contains("Env (2/3)") && s.contains("dev") && s.contains("prod")
+        })
+        .await;
+        t.vt.type_str("zzz");
+        t.step().await;
+        let enum_screen = t.screen();
+        assert!(
+            enum_screen.contains("dev") && enum_screen.contains("prod") && !enum_screen.contains("zzz"),
+            "short enum select (<=3 items) must disable search typeahead:\n{enum_screen}"
+        );
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        t.until("alpha requested third (3/3)", |s| s.contains("Alpha (3/3)")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until_vt("cancelled elicit responded", |t| {
             eval::<bool>(&t.vt.host, "return ELICIT_ORDER_RES ~= nil").now_or_never().unwrap_or(false)

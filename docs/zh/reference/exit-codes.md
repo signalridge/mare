@@ -26,6 +26,7 @@
 - `--timeout` 约束整个运行，包括输出的送达。触发时，mare 取消这一轮，尝试写入 `turn.failed` 和 `settled`（reason 为 `timeout`），并以 4 退出。如果标准输出的读取方被阻塞，流可能在没有它们的情况下结束，因此请将缺失的 `settled` 视为失败。
 - 第一次 SIGINT 取消这一轮并正常结束，退出码为 130。第二次 SIGINT 会立即以 130 退出，且不写入 `settled` 记录。
 - `--json` 下的用法错误仍会打印 `session`、`turn.failed` 和 `settled` 行，这样读取流的脚本总能得到结果。
+- 在普通 `-p` 模式下，没有产生最终回答就出错退出的运行会把错误写入 stderr，而保持 stdout 为空（不输出多余的空行）。
 - 在无界面运行（`-p` 和 `--json`）之外使用 `--timeout` 会以 2 被拒绝。
 
 ```sh

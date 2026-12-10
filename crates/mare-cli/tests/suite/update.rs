@@ -654,4 +654,11 @@ fn update_json_error_emits_valid_json_on_stdout_and_exits_2() {
         "expected JSON error describing unknown method: {parsed}"
     );
     assert!(stderr.contains("mare:"), "expected mare: diagnostic on stderr: {stderr}");
+
+    // Plain-text unknown `--method` also exits 2 (usage parity with `--json`).
+    let plain = mare_cmd().args(["update", "--self", "--method", "bogus"]).env("MARE_HOME", home.path()).run_output();
+    assert_eq!(plain.status.code(), Some(2), "plain-text unknown --method must also exit 2");
+    assert!(plain.stdout.is_empty(), "plain-text error must not write to stdout");
+    let plain_err = String::from_utf8_lossy(&plain.stderr);
+    assert!(plain_err.contains("mare:") && plain_err.contains("bogus"), "got stderr: {plain_err:?}");
 }

@@ -278,13 +278,17 @@ pub(crate) async fn run(args: UpdateArgs, cli: &Cli, cwd: &Path) -> Result<i32> 
     match run_inner(args, cli, cwd).await {
         Ok(code) => Ok(code),
         Err(e) => {
+            let msg = mare_shared::redact::redact_str(&format!("{e:#}"));
+            let code = if msg.contains("unknown --method") { 2 } else { 1 };
             if json {
-                let msg = mare_shared::redact::redact_str(&format!("{e:#}"));
-                let code = if msg.contains("unknown --method") { 2 } else { 1 };
                 let report = UpdateReport { error: Some(msg.clone()), self_update: None, plugins: None };
                 crate::signals::write_stdout_line(&serde_json::to_string_pretty(&report)?)?;
                 eprintln!("mare: {msg}");
                 return Ok(code);
+            }
+            if code == 2 {
+                eprintln!("mare: {msg}");
+                return Ok(2);
             }
             Err(e)
         }

@@ -379,4 +379,26 @@ fn doctor_treats_missing_lazy_dirs_as_warning_and_healthy_session_index_unwarned
     let idx = checks.iter().find(|c| c["name"] == "session index").expect("session index check");
     assert_eq!(idx["ok"], true, "{idx}");
     assert!(idx["warn"].is_null() || idx["warn"] == false, "healthy session index must not warn: {idx}");
+
+    // When `session index` has `ok == false` (e.g. unindexed headerless session file), doctor
+    // reports it with `warn: true` (`!` mark) rather than a hard error (`✗`).
+    let bad_dir = home.path().join("state/sessions/proj");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::write(bad_dir.join("noheader.jsonl"), "not a valid header\n").unwrap();
+
+    let doc_warn_json = mare_cmd().args(["doctor", "--json"]).env("MARE_HOME", home.path()).run_output();
+    let warn_report: Value = serde_json::from_slice(&doc_warn_json.stdout).unwrap();
+    let idx_warn = warn_report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "session index")
+        .expect("session index check");
+    assert_eq!(idx_warn["ok"], false, "{idx_warn}");
+    assert_eq!(idx_warn["warn"], true, "unhealthy session index must mark warn=true: {idx_warn}");
+
+    let doc_warn_plain = mare_cmd().args(["doctor"]).env("MARE_HOME", home.path()).run_output();
+    let plain_out = String::from_utf8_lossy(&doc_warn_plain.stdout);
+    let idx_line = plain_out.lines().find(|l| l.contains("session index")).unwrap_or("");
+    assert!(idx_line.starts_with('!'), "expected `!` warning mark for session index line, got: {idx_line:?}");
 }

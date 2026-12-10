@@ -141,7 +141,12 @@ local function elicit(e, client, ev, ctx, svc)
 			for eidx, v in ipairs(enum) do
 				enum_items[eidx] = tostring(v)
 			end
-			local j, jerr = mare.ui.select({ title = title, items = enum_items, background = true })
+			local j, jerr = mare.ui.select({
+				title = title,
+				items = enum_items,
+				allow_search = #enum_items > 3 and nil or false,
+				background = true,
+			})
 			if not j then
 				notify_cancelled(jerr)
 				return answer({ action = "cancel" })

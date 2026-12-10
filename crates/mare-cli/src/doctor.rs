@@ -525,7 +525,7 @@ fn session_index(r: &mut Report, root: &Path) {
     };
     let ok = !warn && note.is_empty() && rows == files as i64;
     let detail = format!("{state}: {rows} rows, {files} session files ({} journal){note}", ix.journal_mode());
-    r.check(ok, warn, "session index", &detail);
+    r.check(ok, !ok, "session index", &detail);
 }
 
 /// Directory and permission checks; with `fix`, create missing directories and set 0700 / 0600.
