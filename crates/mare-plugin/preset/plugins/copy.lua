@@ -218,7 +218,7 @@ return {
 				end
 			else
 				local hint = r.bytes > mare.clipboard.max_osc52_bytes
-						and " — use `w` in the /copy picker to write a file"
+						and " — use `Ctrl+W` in the /copy picker to write a file"
 					or ""
 				ui.notify(("Could not copy %s: %s%s"):format(target, tostring(r.error), hint), "error")
 			end

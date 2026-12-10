@@ -110,11 +110,21 @@ def format_key_label(seq: str) -> str:
     return " ".join(one(part) for part in seq.split())
 
 
-def format_when(when: object, cell_fn: Callable[[str], str]) -> str:
+def _default_code_cell(text: str) -> str:
+    s = text.replace("\n", " ").strip().replace("|", "\\|")
+    return f"`` {s} ``" if "`" in s else f"`{s}`"
+
+
+def format_when(
+    when: object,
+    cell_fn: Callable[[str], str],
+    code_fn: Callable[[str], str] | None = None,
+) -> str:
+    code = code_fn or _default_code_cell
     if isinstance(when, str) and when:
-        return f"`{cell_fn(when)}`"
+        return code(when)
     if isinstance(when, list) and when:
-        return ", ".join(f"`{cell_fn(str(item))}`" for item in when)
+        return ", ".join(code(str(item)) for item in when)
     return ""
 
 
@@ -195,7 +205,13 @@ def normalize_platform_keymaps(
 
 
 
-def gen_keymaps_table(keymaps: list[dict], cols: tuple[str, ...], cell_fn: Callable[[str], str]) -> str:
+def gen_keymaps_table(
+    keymaps: list[dict],
+    cols: tuple[str, ...],
+    cell_fn: Callable[[str], str],
+    code_fn: Callable[[str], str] | None = None,
+) -> str:
+    code = code_fn or _default_code_cell
     order_idx = {ctx: i for i, ctx in enumerate(KEYMAP_CONTEXT_ORDER)}
     lines = [f"| {cols[0]} | {cols[1]} | {cols[2]} | {cols[3]} | {cols[4]} |", "|---|---|---|---|---|"]
     ordered = sorted(
@@ -204,13 +220,20 @@ def gen_keymaps_table(keymaps: list[dict], cols: tuple[str, ...], cell_fn: Calla
     )
     for item in ordered:
         lines.append(
-            f"| `{cell_fn(str(item.get('context') or ''))}` | `{cell_fn(format_key_label(str(item.get('key') or '')))}` "
-            f"| `{cell_fn(str(item.get('action') or ''))}` | {format_when(item.get('when'), cell_fn)} | {cell_fn(str(item.get('desc') or ''))} |"
+            f"| {code(str(item.get('context') or ''))} | {code(format_key_label(str(item.get('key') or '')))} "
+            f"| {code(str(item.get('action') or ''))} | {format_when(item.get('when'), cell_fn, code)} | {cell_fn(str(item.get('desc') or ''))} |"
         )
     return "\n".join(lines)
 
 
-def update_keymaps_doc(root: Path, rel: str, keymaps: list[dict], cols: tuple[str, ...], cell_fn: Callable[[str], str]) -> str:
+def update_keymaps_doc(
+    root: Path,
+    rel: str,
+    keymaps: list[dict],
+    cols: tuple[str, ...],
+    cell_fn: Callable[[str], str],
+    code_fn: Callable[[str], str] | None = None,
+) -> str:
     text = (root / rel).read_text(encoding="utf-8")
     lines = text.splitlines()
     begin_occ, end_occ = sum(l.count(KEYMAPS_BEGIN) for l in lines), sum(l.count(KEYMAPS_END) for l in lines)
@@ -222,4 +245,4 @@ def update_keymaps_doc(root: Path, rel: str, keymaps: list[dict], cols: tuple[st
             f"(found {begin_occ}/{len(begins)} begin, {end_occ}/{len(ends)} end)"
         )
     head, tail = "\n".join(lines[: begins[0] + 1]), "\n".join(lines[ends[0] :])
-    return f"{head}\n{gen_keymaps_table(keymaps, cols, cell_fn)}\n{tail}" + ("\n" if text.endswith("\n") else "")
+    return f"{head}\n{gen_keymaps_table(keymaps, cols, cell_fn, code_fn)}\n{tail}" + ("\n" if text.endswith("\n") else "")

@@ -223,6 +223,8 @@ mare.keymap.set("editor", "<C-y>", "review.viewer")
 mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 ```
 
+注意：`background`（`Ctrl+B`）只将智能体正在运行的 `bash` 工具命令转入后台任务；它不会将交互式 `!cmd` shell 模式命令转入后台（后者请按 `Esc` 中断）。
+
 <!-- BEGIN GENERATED KEYMAPS (scripts/gen_docs.py) -->
 | 上下文 | 按键 | 动作 | 条件 | 说明 |
 |---|---|---|---|---|
@@ -235,7 +237,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Alt+S` | `select-mode` |  | select text in the live area with the mouse, release copies |
 | `editor` | `Alt+V` | `paste-image` |  | paste an image from the clipboard (Windows) |
 | `editor` | `Ctrl+[` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
-| `editor` | `Ctrl+B` | `background` |  | move the running command to the background |
+| `editor` | `Ctrl+B` | `background` |  | move the running agent bash command to the background |
 | `editor` | `Ctrl+D` | `quit-if-empty` |  | exit when the input is empty |
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |

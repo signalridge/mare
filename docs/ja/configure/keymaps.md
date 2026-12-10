@@ -223,6 +223,8 @@ mare.keymap.set("editor", "<C-y>", "review.viewer")
 mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 ```
 
+注: `background` (`Ctrl+B`) はエージェントが実行中の `bash` ツールコマンドをバックグラウンドジョブに移します。対話的な `!cmd` シェルモードコマンドは対象外です（`Esc` で中断してください）。
+
 <!-- BEGIN GENERATED KEYMAPS (scripts/gen_docs.py) -->
 | コンテキスト | キー | アクション | 条件 | 説明 |
 |---|---|---|---|---|
@@ -235,7 +237,7 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Alt+S` | `select-mode` |  | select text in the live area with the mouse, release copies |
 | `editor` | `Alt+V` | `paste-image` |  | paste an image from the clipboard (Windows) |
 | `editor` | `Ctrl+[` | `interrupt` |  | interrupt the agent · twice when idle: rewind picker (/undo) |
-| `editor` | `Ctrl+B` | `background` |  | move the running command to the background |
+| `editor` | `Ctrl+B` | `background` |  | move the running agent bash command to the background |
 | `editor` | `Ctrl+D` | `quit-if-empty` |  | exit when the input is empty |
 | `editor` | `Ctrl+G` | `external-editor` |  | edit the input in $EDITOR |
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |

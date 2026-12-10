@@ -466,7 +466,7 @@ Result: `ConfigDescribeResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `options` | `map&lt;string, OptionDescriptor&gt;` | yes |  |
+| `options` | `map<string, OptionDescriptor>` | yes |  |
 | `warnings` | `string[]` |  |  |
 
 ### connection
@@ -900,7 +900,7 @@ Result: `mare.McpServerStatus`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `arguments` | `map&lt;string, string&gt;` |  |  |
+| `arguments` | `map<string, string>` |  |  |
 | `name` | `string` | yes |  |
 | `server` | `string` | yes |  |
 
@@ -1300,7 +1300,7 @@ Result: `ServicesListResult`
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | `string` | yes |  |
-| `methods` | `map&lt;string, MethodSpec&gt;` | yes |  |
+| `methods` | `map<string, MethodSpec>` | yes |  |
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
@@ -2153,7 +2153,7 @@ Result: `mare.TerminalSessionSnapshot`
 | `cols` | `integer` |  | Terminal columns (1..500, default 80). |
 | `cwd` | `string` |  |  |
 | `emulate` | `boolean` |  |  |
-| `env` | `map&lt;string, string&gt;` |  |  |
+| `env` | `map<string, string>` |  |  |
 | `name` | `string` |  | Optional unique name within this owner (1..128 bytes). |
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
@@ -2305,12 +2305,12 @@ Result: `mare.ThemeSnapshot`
 | `appearance` | `"dark" \| "light"` | yes |  |
 | `component` | `any` | yes |  |
 | `dark` | `string` | yes |  |
-| `icons` | `map&lt;string, string&gt;` | yes |  |
+| `icons` | `map<string, string>` | yes |  |
 | `light` | `string` | yes |  |
 | `preference` | `string` | yes |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | yes |  |
-| `styles` | `map&lt;string, object&gt;` | yes |  |
+| `styles` | `map<string, object>` | yes |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.get`
@@ -2325,12 +2325,12 @@ Result: `mare.ThemeSnapshot`
 | `appearance` | `"dark" \| "light"` | yes |  |
 | `component` | `any` | yes |  |
 | `dark` | `string` | yes |  |
-| `icons` | `map&lt;string, string&gt;` | yes |  |
+| `icons` | `map<string, string>` | yes |  |
 | `light` | `string` | yes |  |
 | `preference` | `string` | yes |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | yes |  |
-| `styles` | `map&lt;string, object&gt;` | yes |  |
+| `styles` | `map<string, object>` | yes |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.list`
@@ -2357,12 +2357,12 @@ Result: `mare.ThemeSnapshot`
 | `appearance` | `"dark" \| "light"` | yes |  |
 | `component` | `any` | yes |  |
 | `dark` | `string` | yes |  |
-| `icons` | `map&lt;string, string&gt;` | yes |  |
+| `icons` | `map<string, string>` | yes |  |
 | `light` | `string` | yes |  |
 | `preference` | `string` | yes |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | yes |  |
-| `styles` | `map&lt;string, object&gt;` | yes |  |
+| `styles` | `map<string, object>` | yes |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.register`
@@ -2384,7 +2384,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `layer_id` | `string` | yes |  |
-| `styles` | `map&lt;string, object&gt;` | yes |  |
+| `styles` | `map<string, object>` | yes |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |
 
@@ -2409,12 +2409,12 @@ Result: `mare.ThemeSnapshot`
 | `appearance` | `"dark" \| "light"` | yes |  |
 | `component` | `any` | yes |  |
 | `dark` | `string` | yes |  |
-| `icons` | `map&lt;string, string&gt;` | yes |  |
+| `icons` | `map<string, string>` | yes |  |
 | `light` | `string` | yes |  |
 | `preference` | `string` | yes |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | yes |  |
-| `styles` | `map&lt;string, object&gt;` | yes |  |
+| `styles` | `map<string, object>` | yes |  |
 | `syntax` | `string` |  |  |
 
 ### tools
@@ -2844,7 +2844,7 @@ Result:
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `context_tokens` | `integer` | yes |  |
-| `rate_limits` | `map&lt;string, { credits?: string, limit_name?: string, primary?: object, reached?: string, received_at_ms: integer, secondary?: object }&gt;` | yes |  |
+| `rate_limits` | `map<string, { credits?: string, limit_name?: string, primary?: object, reached?: string, received_at_ms: integer, secondary?: object }>` | yes |  |
 | `totals` | `object` | yes |  |
 
 ### web
@@ -3497,7 +3497,7 @@ Result: `UiQuestionsResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `answers` | `map&lt;string, UiQuestionAnswer&gt;` |  | (default `{}`) |
+| `answers` | `map<string, UiQuestionAnswer>` |  | (default `{}`) |
 | `dismissed` | `boolean \| null` |  |  |
 | `reason` | `string \| null` |  |  |
 | `note` | `string \| null` |  |  |

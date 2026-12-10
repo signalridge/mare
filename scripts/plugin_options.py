@@ -355,7 +355,13 @@ def _flatten_schema(schema: dict[str, Any], prefix: str = "") -> list[tuple[str,
     return rows
 
 
-def render_plugin_options_md(lua: str, lang: str, cell_fn) -> list[str]:
+def _default_code_cell(text: str) -> str:
+    s = text.replace("\n", " ").strip().replace("|", "\\|")
+    return f"`` {s} ``" if "`" in s else f"`{s}`"
+
+
+def render_plugin_options_md(lua: str, lang: str, cell_fn, code_fn=None) -> list[str]:
+    code = code_fn or _default_code_cell
     plugins = [p for p in load_plugin_schemas(lua) if p.get("schema")]
     heading, intro = HEADINGS[lang]
     cols = COLS[lang]
@@ -378,7 +384,7 @@ def render_plugin_options_md(lua: str, lang: str, cell_fn) -> list[str]:
             if env_var := entry.get("env"):
                 env_note = f"**Env:** `{env_var}`."
                 desc = f"{env_note} {desc}".strip()
-            default_cell = f"`{cell_fn(default)}`" if default else ""
+            default_cell = code(default) if default else ""
             out.append(f"| `{path}` | {cell_fn(ty)} | {default_cell} | {cell_fn(desc)} |")
     return out
 

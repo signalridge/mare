@@ -1,6 +1,6 @@
 # Local WebSocket and HTTP listener
 
-mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.2 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). It does not bundle a standalone frontend app by itself; plugins or external clients supply the UI over those endpoints.
+mare includes an authenticated host HTTP/WebSocket listener (`--web` / `webserver`) that exposes mare RPC protocol 3.2 (JSON-RPC 2.0 envelope) over WebSocket, plugin HTTP routes, and declarative static web assets (`web = { dir }`). The `mare` binary does not embed a frontend app itself; instead, when you launch `--web` or `--web-listen` and no web UI plugin mounting `/` or `/ui` is already configured or installed, mare automatically installs `signalridge/mare-web` (`webserver.ui_package`) unless you pass `--no-web-ui`, set `webserver.auto_install = false`, or set `MARE_OFFLINE=1` (when not already cloned). When no web UI plugin is mounted at `/` or `/ui`, `GET`/`HEAD` on `/`, `/ui`, and `/ui/` serve a built-in recovery page directly with `200 OK` (`/` only returns `303 See Other` to `/ui/` when a web UI plugin mounts `/ui` without mounting `/`).
 
 ## Starting the listener
 
@@ -8,15 +8,21 @@ The host listener runs only in RPC mode. Running plain `mare` opens the interact
 
 ```sh
 mare --web                          # binds 127.0.0.1:0 (OS-assigned ephemeral port)
+mare --web --no-web-ui              # skip automatic signalridge/mare-web installation
+MARE_OFFLINE=1 mare --web           # skip cloning when offline; serves /ui/ recovery page
 mare --web-listen 127.0.0.1:7432    # binds an explicit HOST:PORT
+mare --web-listen "[::1]:7432"      # wrap IPv6 hosts in [...]
 mare --rpc                          # also starts the listener when webserver.enabled = true
 ```
+
+`--web-listen` requires `[HOST]:PORT` bracket syntax for IPv6 literals (unbracketed IPv6 addresses exit `2`).
 
 ```lua
 -- ~/.config/mare/init.lua (takes effect under `mare --rpc`)
 mare.setup {
   webserver = {
     enabled = true,
+    auto_install = true,            -- set false to disable automatic mare-web bootstrap
     host = "127.0.0.1",
     port = 7432,
   },
@@ -36,11 +42,12 @@ Opening that `?token=...` URL in a browser exchanges it for a session cookie and
 | Path | Auth required | Purpose |
 |---|---|---|
 | `/readyz`, `/healthz` | No | Health check: `GET` returns `{"status":"ready"}`, `HEAD` returns status `200` with an empty body |
-| `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.2 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
-| Plugin routes (`webserver.register_route`) | Yes | Dynamic HTTP handlers registered by Lua plugins or RPC (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `ANY`; max 256 routes) |
-| Static assets (`web = { dir }`) | Yes | Static files mounted by plugins or `webserver.register_assets` (max 64 mounts, 32 MiB max per file) |
+| `/rpc`, `/` (WebSocket upgrade) | Yes | Bidirectional mare RPC protocol 3.2 stream using JSON-RPC 2.0 envelopes (`one JSON object per text frame`, max `64 MiB` message size; binary frames close with `1003`). Closing or dropping the socket cancels pending callbacks and releases connection-owned subscriptions and registrations |
+| Plugin routes (`webserver.register_route`) | Yes | Dynamic HTTP handlers registered by Lua plugins or RPC (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `ANY`; max 256 routes, `16 MiB` default max request body) |
+| Static assets (`web = { dir }`) | Yes | Static files mounted by plugins or `webserver.register_assets` (max 64 mounts, `32 MiB` max per file) |
+| `/`, `/ui`, `/ui/` recovery page | Yes | Built-in setup/recovery page served directly (`200 OK`) when no web UI plugin mounts `/` or `/ui` (when a plugin mounts `/ui` without `/`, `/` redirects with `303` to `/ui/`) |
 
-Plugin routes cannot override `/readyz`, `/healthz`, or `/rpc`.
+Plugin routes cannot override `/readyz`, `/healthz`, or `/rpc`. Image resources and prompt image attachments are capped at `8 MiB` per image (`32 MiB` image cache).
 
 ## Authentication and token rotation
 

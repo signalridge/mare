@@ -127,7 +127,7 @@ Saved as `~/.config/mare/prompts/review-staged.md`, this runs as `/review-staged
 
 ## File mentions
 
-`@path` in your message attaches the file's contents to that message, `@"path with spaces"` quotes a path, and a directory attaches its listing. Limits are 100 KiB per file and 256 KiB per message. See [Interactive interface](tui.md). On the command line, a separate argument that starts with `@` attaches a text file to the first prompt: `mare "review" @src/lib.rs`. The command line reads the whole file with none of those limits, and an image or an unreadable path stays as written.
+`@path` in your message attaches the file's contents to that message, `@"path with spaces"` quotes a path, and a directory attaches its listing. Limits are 100 KiB per file and 256 KiB per message. See [Interactive interface](tui.md). On the command line, a separate argument that starts with `@` is joined into the first prompt (auto-quoted when the path contains spaces or quotes) and expanded under the exact same 100 KiB per-file and 256 KiB per-message limits; oversized, binary, or unreadable paths insert an explanatory note instead of file contents.
 
 ## How compaction treats context
 

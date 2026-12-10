@@ -46,16 +46,22 @@ return {
 
 ### 主なライフサイクルとポリシーのフックポイント
 
-| イベント / ポイント | 種別 | 主な用途 |
-|---|---|---|
-| `app/ready`, `app/shutdown` | Notify | UI とプラグインの起動直後や終了直前の処理 |
-| `session/started`, `session/loaded`, `session/changed` | Notify | セッションの新規開始・読み込み・切り替えへの追従 |
-| `input/submit`, `input/transform` | Notify / Waterfall | ターン開始前のユーザー入力の検査や書き換え |
-| `request/prepare`, `request/ready`, `request/build` | Checked / Policy / Waterfall checked | モデルへの送信リクエストの検証、拒否、加工 |
-| `context/system`, `context/transform` | Waterfall | システムプロンプトへの動的追記やメッセージ列の加工 |
-| `tool/rewrite`, `tool/before`, `tool/approval`, `tool/after` | Rewrite / Policy / Waterfall | 引数の補正、危険な呼び出しの拒否、ツール出力の変換 |
-| `turn/started`, `turn/completed`, `agent/settled` | Notify | ターンの開始・終了を追跡 (`turn/completed` が先に発火し、全リスナーが戻った後に `busy` 付きの `agent/settled` が発火) |
-| `option/changed`, `reload/completed` | Notify | 実行時の設定変更や `/reload` 完了への反応 |
+すべてのフックポイントが `mare.on` で購読できるわけではありません。**バスイベント**（Notify / Checked / Waterfall）は `mare.on` / `ctx:on`、**ポリシーポイント**（Policy）は `mare.policy.voter` / `ctx.policy:voter` が必要で、`tool/rewrite`（Rewrite）はプラグイン専用の `ctx.policy:rewriter` のみで登録できます（`init.lua` では `mare.policy.rewriter` は `nil` です）。ポリシーや書き換えポイントに対して `mare.on` を呼ぶとエラーにはなりませんが、コールバックは呼ばれません。
+
+| イベント / ポイント | 種別 | 購読方法 | 主な用途 |
+|---|---|---|---|
+| `app/ready`, `app/shutdown` | Notify | `mare.on` / `ctx:on` | UI とプラグインの起動直後や終了直前の処理 |
+| `session/started`, `session/loaded`, `session/changed` | Notify | `mare.on` / `ctx:on` | セッションの新規開始・読み込み・切り替えへの追従 |
+| `input/submit` | Notify（対話型 UI 専用、`mare -p` / `--json` では発火しません） | `mare.on` / `ctx:on` | 対話型 TUI/UI での入力送信の監視 |
+| `input/transform` | Waterfall | `mare.on` / `ctx:on` | ターン開始前のユーザー入力の検査や書き換え（ヘッドレス `-p` を含む） |
+| `request/prepare`, `request/build` | Checked / Waterfall checked | `mare.on` / `ctx:on` | 状態の更新やモデルへの送信リクエストの加工 |
+| `request/ready` | Policy | `mare.policy.voter` / `ctx.policy:voter` | プロバイダー I/O に入る前に送信リクエストを拒否 |
+| `context/system`, `context/transform` | Waterfall | `mare.on` / `ctx:on` | システムプロンプトへの動的追記やメッセージ列の加工 |
+| `tool/rewrite` | Rewrite（プラグイン専用） | `ctx.policy:rewriter` | ポリシー判定・実行前のツール引数の補正や書き換え |
+| `tool/before`, `tool/approval` | Policy | `mare.policy.voter` / `ctx.policy:voter` | 危険な呼び出しの拒否や承認ゲート制御 |
+| `tool/after` | Waterfall | `mare.on` / `ctx:on` | ツール出力の変換 |
+| `turn/started`, `turn/completed`, `agent/settled` | Notify | `mare.on` / `ctx:on` | ターンの開始・終了を追跡 (`turn/completed` が先に発火し、全リスナーが戻った後に `busy` 付きの `agent/settled` が発火) |
+| `option/changed`, `reload/completed` | Notify | `mare.on` / `ctx:on` | 実行時の設定変更や `/reload` 完了への反応 |
 
 ### エラー時の挙動
 

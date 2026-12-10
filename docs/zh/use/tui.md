@@ -59,7 +59,7 @@ mare.setup { editor = "nvim" }
 | `Ctrl+S` | 把输入送入正在运行的这一轮（引导）。 |
 | `Alt+Enter` | 把输入作为后续消息排队（支持 Kitty keyboard 的终端）。不支持该协议的终端（如 Apple Terminal、Windows）请使用 `Ctrl+Q`。 |
 | `Ctrl+V` | 粘贴剪贴板中的图片。在 Windows 上该键是 `Alt+V`。 |
-| `Ctrl+B` | 把正在运行的 shell 命令移到后台；没有运行中的命令时，光标左移。 |
+| `Ctrl+B` | 把智能体正在运行的 `bash` 工具命令移到后台（不适用于用户 `!cmd` shell 模式命令，后者按 `Esc` 中断）；没有运行中的命令时，光标左移。 |
 | `Ctrl+L` | 重绘屏幕。 |
 | `Ctrl+Z` | 挂起 mare（用 `fg` 恢复）。Windows 上不可用。 |
 | `Alt+S` | 选择模式：用鼠标在动态区域拖动选择文本；松开即复制。 |

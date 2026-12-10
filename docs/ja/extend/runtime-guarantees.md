@@ -57,7 +57,7 @@
 | キー | 保証 |
 |---|---|
 | `config-change-restarts-only-its-plugin` | あるプラグインのオプションを変えると、そのプラグインだけが再起動します。 |
-| `rejected-config-keeps-the-previous-one` | プラグインのスキーマが拒否した設定は適用されず、以前の設定のまま動きます。修正した編集は適用されます。 |
+| `rejected-config-keeps-the-previous-one` | 既定 (`on_invalid = "warn_default"`) では拒否されたオプションは警告を出してスキーマ既定値に戻ります。`on_invalid = "error"`（または `"fail"`）を指定したオプションは、リロード時に実行中の以前の設定を保ちます。修正した編集は適用されます。 |
 | `cancelled-reload-waits-for-disposal` | クリーンアップ中に取り消されたリロードは、破棄が半分で止まったプラグインを残しません。再試行はまずその破棄を待ちます。 |
 | `full-reload-keeps-startup-and-session` | 完全な `/reload` はすべてのプラグインを再起動しますが、起動処理を再実行せず（`app/ready` も `session/start` も二度目はありません）、ユーザーが今いるセッションを保ちます。 |
 | `reload-rereads-plugin-modules` | プラグインをリロードすると、それが `require` したモジュールは破棄され、編集したモジュールファイルが読み直されます。 |

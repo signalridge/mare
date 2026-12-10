@@ -35,7 +35,7 @@ return function(D)
 	else
 		ctx:inject({ "ui" }, function(ui_ctx)
 			ui_ctx.ui:action("background", detach_background, {
-				desc = "move the running command to the background",
+				desc = "move the running agent bash command to the background",
 				contexts = { "editor" },
 				keys = { editor = "<C-b>" },
 			})

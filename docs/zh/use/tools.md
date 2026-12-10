@@ -31,10 +31,15 @@ mare.plugin("tools", {
   edit_mode = "auto",        -- "auto" | "apply_patch" | "replace"
   read_before_edit = true,
   bash_timeout_ms = 120000,
+  stall_ms = 30000,
   max_lines = 2000,
   max_bytes = 50 * 1024,
 })
 ```
+
+### Bash 超时与自动转入后台
+
+`bash` 调用默认使用 `bash_timeout_ms`（120000 毫秒），单次调用也可传 `timeout_ms`（受 `bash_max_timeout_ms` 上限 600000 毫秒约束），同时还会通过 `stall_ms`（30000 毫秒；`0` 表示关闭静默检测）监控无输出超时。在 `jobs` 插件启用时（默认如此），命令超出超时或 `stall_ms`（或用户按 `Ctrl+B`）**不会**直接杀死进程，而是将其转入后台任务（返回 `is_error = false`，并发出 `jobs/changed` 事件），代理之后可用 `job_output` 查看输出或用 `job_kill` 终止它。如果命令运行在持久 bash shell 中，转入后台同时会重置持久 shell，使下一次 `bash` 调用在全新环境中启动（保留最后有效的工作目录）。仅当 `jobs` 插件被禁用或不可用时，`bash` 才会在超时时直接杀死命令（`is_error = true`）。
 
 ### 禁用工具或注册命令工具
 
@@ -115,13 +120,13 @@ mare.plugin("images", {
 !!cat .env.example       # 运行命令；输出只显示在终端，不进入上下文
 ```
 
-命令运行中按 `Esc` 或 `Ctrl+C` 中止；空 shell 行按 `Backspace` 退出 shell 模式。进入上下文的输出会保留首尾、中间截断，上限 `2000` 行 / `50 KiB`。
+命令运行中按 `Esc` 或 `Ctrl+C` 中止（用户 `!` shell 命令不会通过 `Ctrl+B` 转入后台任务）；空 shell 行按 `Backspace` 退出 shell 模式。进入上下文的输出会保留首尾、中间截断，上限 `2000` 行 / `50 KiB`。
 
 ### 后台任务（`jobs`）
 
-耗时较长的命令可以在后台运行，不阻塞当前交互：
+耗时较长的智能体 shell 命令可以在后台运行，不阻塞当前交互：
 
-- 前台命令运行时按 `Ctrl+B` 把它转入后台。
+- 当智能体的 `bash` 工具在前台运行时按 `Ctrl+B` 可将其转入后台（不适用于用户 `!` shell 模式命令）。
 - 模型可在 `bash` 里传 `run_in_background = true`（需要交互时加 `tty = true` 或 `stdin = true`），再用 `job_output`（支持 `until = "<正则>"` 或 `tail = N`）、`job_write` 和 `job_kill` 管理。
 - 输入 `/jobs` 查看所有运行中和已结束的任务、查看末尾输出或停止任务。任务结束时，mare 会附带最多 `notify_inline_bytes`（2048 字节）输出通知代理。
 

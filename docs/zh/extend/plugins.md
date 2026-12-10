@@ -61,7 +61,7 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 | `inject` | 字符串列表 | 此插件需要的服务。在每一个都有提供者之前，它等待而不启动。 |
 | `provide` | 字符串列表 | 它提供的服务（一个 `mare.Service`，见[服务与事件](services-and-events.md)）。两个已启用的插件不能声明同一个：加载顺序靠后的被拒绝，错误中写明两个文件。 |
 | `contracts` | 表 | 它定义的新服务的方法列表。见[服务与事件](services-and-events.md)。 |
-| `config_schema` | 表 | 插件的选项，每项一条声明：`{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。由它得出 `apply` 收到的 `cfg` 默认值，并对每个入口（init.lua、`--set`、`MARE_*`、运行时 `mare.plugin` 写入）做同样的检查；无效值会报告并保留默认值。`type = "union", variants = {…}` 要求值恰好符合其中一种形式。`on_invalid = "fail"` 让插件不启动，而不是退回默认值（用于审批策略这类限制性设置）。运行时写入先经 `option/apply` 交给所属插件应用（那里出错，如写盘失败，写入即失败、什么都不变），生效后再发 `option/changed`。用户用 `mare.plugin(name, {...})` 设置选项。 |
+| `config_schema` | 表 | 插件的选项，每项一条声明：`{ type, default, desc, choices?, min?, max?, fields?, items?, values?, variants?, on_invalid?, apply? }`。由它得出 `apply` 收到的 `cfg` 默认值，并对每个入口（init.lua、`--set`、`MARE_*`、运行时 `mare.plugin` 写入）做同样的检查；默认（`on_invalid = "warn_default"`）下无效值会报告并回退到 schema 默认值。`type = "union", variants = {…}` 要求值恰好符合其中一种形式。`on_invalid = "error"` 报错并在重载时保留先前的运行值；`on_invalid = "fail"` 还会在启动时阻止插件启动（用于审批策略这类限制性设置）。运行时写入会按变更的叶子项依次通过 `option/apply` 交给所属插件应用；若某项应用失败（如写盘失败），先前已应用的项保持已提交状态，被拒绝的项与后续未应用的项保持不变并通过 `not_applied` 报告，已成功的叶子项会发出 `option/changed`。用户用 `mare.plugin(name, {...})` 设置选项。 |
 | `config_api` | 表 | 在 `init.lua` 中成为 `mare.<name>` 的函数。见下文。 |
 | `apply` | 函数 | `apply(ctx, cfg)`。在启动时和每次重新加载后运行。可以 yield。 |
 | `required` | 布尔值 | 如果启动失败，所有模型请求都会被拒绝，直到完整的 `/reload` 成功。 |
@@ -175,13 +175,13 @@ mare.setup { plugins = { preset = "minimal" } }
 mare.plugin("jobs", { enabled = true }) -- 需要什么再加回来
 ```
 
-`minimal` 关掉所有既没有 `minimal` 也没有 `provider` 标签的内置插件。带 `minimal` 标签的有 `agent`、`agent-approvals`、`approval-review-model`、`approvals`、`baseline`、`commands`、`context`、`conversations`、`fs`、`keymap-default`、`llm`、`permissions`、`session`、`statusline`、`theme-default`、`tools`、`ui`、`webserver`，以及所有带 `provider` 标签的内置 provider（`provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`，以及仅在 debug 或启用 `faux` 特性的构建中提供的 `provider-faux`）。替换了内置插件的插件，以及所有包、用户、项目插件，都不受影响。任何一层显式写的 `enabled` 都压过预设。未知的预设名是配置错误：会报告，并按没有预设处理（`--strict-config` 下拒绝启动）。`preset` 是保留字，插件不能叫这个名字。
+`minimal` 关掉所有既没有 `minimal` 也没有 `provider` 标签的内置插件。带 `minimal` 标签的有 `agent`、`agent-approvals`、`approval-review-model`、`approvals`、`commands`、`context`、`conversations`、`fs`、`keymap-default`、`llm`、`permissions`、`session`、`statusline`、`tasks`、`theme-default`、`tools`、`ui`、`webserver`，以及所有带 `provider` 标签的内置 provider（`provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`，以及仅在 debug 或启用 `faux` 特性的构建中提供的 `provider-faux`）。替换了内置插件的插件，以及所有包、用户、项目插件，都不受影响。任何一层显式写的 `enabled` 都压过预设。未知的预设名是配置错误：会报告，并按没有预设处理（`--strict-config` 下拒绝启动）。`preset` 是保留字，插件不能叫这个名字。
 
 按领域划分的内置插件：
 
 | 领域 | 插件 |
 |---|---|
-| 核心 | `agent`、`baseline`、`cells`、`compact`、`context`、`conversations`、`fs`、`jobs`、`llm`、`mcp`、`message`、`proc`、`query`、`query-disk`、`session`、`spill`、`subagent`、`terminal`、`tools`、`tools-apply-patch`、`web`、`web-fetch-http`、`webserver` |
+| 核心 | `agent`、`cells`、`compact`、`context`、`conversations`、`fs`、`jobs`、`llm`、`mcp`、`message`、`proc`、`query`、`query-disk`、`session`、`spill`、`subagent`、`tasks`、`terminal`、`tools`、`tools-apply-patch`、`web`、`web-fetch-http`、`webserver` |
 | Provider | `provider-anthropic`、`provider-google`、`provider-openai`、`provider-openai-compat`、`provider-opencode-go`、`provider-faux`（仅 debug 构建或显式启用 `faux` 特性的 release 构建提供） |
 | 安全 | `permissions`、`approvals`、`approval-review-model`、`agent-approvals`、`repeat-guard` |
 | 界面 | `ui`、`statusline`、`theme-default`、`keymap-default`、`commands`、`copy`、`images`、`file-ref`、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status` |

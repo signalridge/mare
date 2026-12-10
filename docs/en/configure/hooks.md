@@ -46,16 +46,22 @@ For full plugin-level control (`ctx:on`, `ctx.policy:rewriter`, `ctx.bus:waterfa
 
 ### Key lifecycle and policy hook points
 
-| Event / Point | Kind | Common use |
-|---|---|---|
-| `app/ready`, `app/shutdown` | Notify | Run setup after UI/plugins start or clean up before exit |
-| `session/started`, `session/loaded`, `session/changed` | Notify | React when sessions open or switch |
-| `input/submit`, `input/transform` | Notify / Waterfall | Inspect or rewrite user input before a turn starts |
-| `request/prepare`, `request/ready`, `request/build` | Checked / Policy / Waterfall checked | Block or customize outbound model requests |
-| `context/system`, `context/transform` | Waterfall | Append dynamic context or filter messages |
-| `tool/rewrite`, `tool/before`, `tool/approval`, `tool/after` | Rewrite / Policy / Waterfall | Sanitize arguments, block dangerous calls, or transform tool outputs |
-| `turn/started`, `turn/completed`, `agent/settled` | Notify | Track turn start/finish (`turn/completed` runs first; `agent/settled` fires after all its listeners return, carrying `busy`) |
-| `option/changed`, `reload/completed` | Notify | React to runtime option edits and reloads |
+Not every hook point uses `mare.on`: **bus events** (`Notify`, `Checked`, `Waterfall`) use `mare.on` / `ctx:on`, **policy points** (`Policy`) require `mare.policy.voter` / `ctx.policy:voter`, and `tool/rewrite` (`Rewrite`) is plugin-only via `ctx.policy:rewriter` (`mare.policy.rewriter` is `nil` in `init.lua`). Calling `mare.on` on a policy or rewrite point silently succeeds without firing.
+
+| Event / Point | Kind | Subscribe with | Common use |
+|---|---|---|---|
+| `app/ready`, `app/shutdown` | Notify | `mare.on` / `ctx:on` | Run setup after UI/plugins start or clean up before exit |
+| `session/started`, `session/loaded`, `session/changed` | Notify | `mare.on` / `ctx:on` | React when sessions open or switch |
+| `input/submit` | Notify (interactive UI only; not fired by `mare -p` / `--json`) | `mare.on` / `ctx:on` | Observe interactive TUI/UI input submissions |
+| `input/transform` | Waterfall | `mare.on` / `ctx:on` | Inspect or rewrite user input before a turn starts (including headless `-p`) |
+| `request/prepare`, `request/build` | Checked / Waterfall checked | `mare.on` / `ctx:on` | Refresh state or customize outbound model requests |
+| `request/ready` | Policy | `mare.policy.voter` / `ctx.policy:voter` | Block outbound model requests before provider I/O |
+| `context/system`, `context/transform` | Waterfall | `mare.on` / `ctx:on` | Append dynamic context or filter messages |
+| `tool/rewrite` | Rewrite (plugin-only) | `ctx.policy:rewriter` | Sanitize or rewrite tool call arguments before policy/execution |
+| `tool/before`, `tool/approval` | Policy | `mare.policy.voter` / `ctx.policy:voter` | Block dangerous calls or gate approvals |
+| `tool/after` | Waterfall | `mare.on` / `ctx:on` | Transform tool outputs |
+| `turn/started`, `turn/completed`, `agent/settled` | Notify | `mare.on` / `ctx:on` | Track turn start/finish (`turn/completed` runs first; `agent/settled` fires after all its listeners return, carrying `busy`) |
+| `option/changed`, `reload/completed` | Notify | `mare.on` / `ctx:on` | React to runtime option edits and reloads |
 
 ### Error behavior
 

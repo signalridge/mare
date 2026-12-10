@@ -59,7 +59,7 @@ The bindings below are the defaults. Press `?` on an empty input, or run `/hotke
 | `Ctrl+S` | Send the input into the running turn (steer). |
 | `Alt+Enter` | Queue the input as a follow-up (terminals with Kitty keyboard support). Terminals without it (e.g. Apple Terminal, Windows) use `Ctrl+Q`. |
 | `Ctrl+V` | Paste an image from the clipboard. On Windows the key is `Alt+V`. |
-| `Ctrl+B` | Move the running shell command to the background; with nothing running, cursor left. |
+| `Ctrl+B` | Move the agent's running `bash` tool command to the background (does not apply to user `!cmd` shell-mode commands, which are cancelled with `Esc`); with nothing running, cursor left. |
 | `Ctrl+L` | Redraw the screen. |
 | `Ctrl+Z` | Suspend mare (`fg` resumes it). Not available on Windows. |
 | `Alt+S` | Select mode: drag with the mouse to select text in the live area; releasing copies. |

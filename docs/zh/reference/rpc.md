@@ -466,7 +466,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `options` | `map&lt;string, OptionDescriptor&gt;` | 是 |  |
+| `options` | `map<string, OptionDescriptor>` | 是 |  |
 | `warnings` | `string[]` |  |  |
 
 ### connection
@@ -900,7 +900,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `arguments` | `map&lt;string, string&gt;` |  |  |
+| `arguments` | `map<string, string>` |  |  |
 | `name` | `string` | 是 |  |
 | `server` | `string` | 是 |  |
 
@@ -1300,7 +1300,7 @@ Release one registration this connection holds; answered once it is withdrawn.
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `name` | `string` | 是 |  |
-| `methods` | `map&lt;string, MethodSpec&gt;` | 是 |  |
+| `methods` | `map<string, MethodSpec>` | 是 |  |
 | `scope` | `RegistrationScopeKind \| null` |  |  |
 | `session_id` | `string \| null` |  |  |
 
@@ -2153,7 +2153,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `cols` | `integer` |  | Terminal columns (1..500, default 80). |
 | `cwd` | `string` |  |  |
 | `emulate` | `boolean` |  |  |
-| `env` | `map&lt;string, string&gt;` |  |  |
+| `env` | `map<string, string>` |  |  |
 | `name` | `string` |  | Optional unique name within this owner (1..128 bytes). |
 | `rows` | `integer` |  | Terminal rows (1..200, default 24). |
 | `scrollback_lines` | `integer` |  |  |
@@ -2305,12 +2305,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `appearance` | `"dark" \| "light"` | 是 |  |
 | `component` | `any` | 是 |  |
 | `dark` | `string` | 是 |  |
-| `icons` | `map&lt;string, string&gt;` | 是 |  |
+| `icons` | `map<string, string>` | 是 |  |
 | `light` | `string` | 是 |  |
 | `preference` | `string` | 是 |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | 是 |  |
-| `styles` | `map&lt;string, object&gt;` | 是 |  |
+| `styles` | `map<string, object>` | 是 |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.get`
@@ -2325,12 +2325,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `appearance` | `"dark" \| "light"` | 是 |  |
 | `component` | `any` | 是 |  |
 | `dark` | `string` | 是 |  |
-| `icons` | `map&lt;string, string&gt;` | 是 |  |
+| `icons` | `map<string, string>` | 是 |  |
 | `light` | `string` | 是 |  |
 | `preference` | `string` | 是 |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | 是 |  |
-| `styles` | `map&lt;string, object&gt;` | 是 |  |
+| `styles` | `map<string, object>` | 是 |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.list`
@@ -2357,12 +2357,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `appearance` | `"dark" \| "light"` | 是 |  |
 | `component` | `any` | 是 |  |
 | `dark` | `string` | 是 |  |
-| `icons` | `map&lt;string, string&gt;` | 是 |  |
+| `icons` | `map<string, string>` | 是 |  |
 | `light` | `string` | 是 |  |
 | `preference` | `string` | 是 |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | 是 |  |
-| `styles` | `map&lt;string, object&gt;` | 是 |  |
+| `styles` | `map<string, object>` | 是 |  |
 | `syntax` | `string` |  |  |
 
 #### `theme.register`
@@ -2384,7 +2384,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `layer_id` | `string` | 是 |  |
-| `styles` | `map&lt;string, object&gt;` | 是 |  |
+| `styles` | `map<string, object>` | 是 |  |
 | `scope` | `"all" \| "session"` |  |  |
 | `session_id` | `string` |  |  |
 
@@ -2409,12 +2409,12 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | `appearance` | `"dark" \| "light"` | 是 |  |
 | `component` | `any` | 是 |  |
 | `dark` | `string` | 是 |  |
-| `icons` | `map&lt;string, string&gt;` | 是 |  |
+| `icons` | `map<string, string>` | 是 |  |
 | `light` | `string` | 是 |  |
 | `preference` | `string` | 是 |  |
 | `preview` | `string` |  |  |
 | `revision` | `integer` | 是 |  |
-| `styles` | `map&lt;string, object&gt;` | 是 |  |
+| `styles` | `map<string, object>` | 是 |  |
 | `syntax` | `string` |  |  |
 
 ### tools
@@ -2844,7 +2844,7 @@ Settle a `Claimed` draft within the live `(session_id, session_epoch)`. Duplicat
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `context_tokens` | `integer` | 是 |  |
-| `rate_limits` | `map&lt;string, { credits?: string, limit_name?: string, primary?: object, reached?: string, received_at_ms: integer, secondary?: object }&gt;` | 是 |  |
+| `rate_limits` | `map<string, { credits?: string, limit_name?: string, primary?: object, reached?: string, received_at_ms: integer, secondary?: object }>` | 是 |  |
 | `totals` | `object` | 是 |  |
 
 ### web
@@ -3497,7 +3497,7 @@ checked against its result schema.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `answers` | `map&lt;string, UiQuestionAnswer&gt;` |  | (default `{}`) |
+| `answers` | `map<string, UiQuestionAnswer>` |  | (default `{}`) |
 | `dismissed` | `boolean \| null` |  |  |
 | `reason` | `string \| null` |  |  |
 | `note` | `string \| null` |  |  |

@@ -57,7 +57,7 @@ mare 对插件作者在生命周期、服务、登记、重载和清理上的承
 | 键 | 承诺 |
 |---|---|
 | `config-change-restarts-only-its-plugin` | 修改某个插件的选项只重启这个插件。 |
-| `rejected-config-keeps-the-previous-one` | 被插件 schema 拒绝的配置不会生效，旧配置继续运行；改正后的编辑会生效。 |
+| `rejected-config-keeps-the-previous-one` | 默认（`on_invalid = "warn_default"`）下被拒绝的选项会发出警告并回退到其 schema 默认值；声明了 `on_invalid = "error"`（或 `"fail"`）的选项在重载时会保留先前运行中的配置；改正后的编辑会生效。 |
 | `cancelled-reload-waits-for-disposal` | 清理进行中被取消的重载不会留下卸载了一半的插件：重试会先等这次卸载完成。 |
 | `full-reload-keeps-startup-and-session` | 完整 `/reload` 重启每个插件，但不重放启动流程（不会再有 `app/ready`、`session/start`），并保持用户当前所在的会话。 |
 | `reload-rereads-plugin-modules` | 重载插件会丢弃它 `require` 过的模块，修改后的模块文件会被重新读取。 |
