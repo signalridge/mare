@@ -218,7 +218,7 @@ pub const ARTIFACTS: &[Artifact] = &[
         lock: LockKind::None,
         corrupt: CorruptPolicy::Discard,
         mode: WriteMode::Private,
-        bound: Bound::PerProcess,
+        bound: Bound::AgeDays(spill::local::DEFAULT_CLEANUP_DAYS),
         content: ContentClass::UserContent,
     },
     Artifact {

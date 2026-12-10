@@ -1140,3 +1140,108 @@ async fn spill_exec_ctx_session_takes_precedence_over_active_session_after_switc
     })
     .await;
 }
+
+/// Regression for #986: default startup sweep cleans aged orphaned `state/spill/bash-*.log`
+/// files while keeping recent bash spills and non-bash files untouched.
+#[tokio::test]
+async fn startup_spill_sweep_cleans_aged_orphaned_bash_spills_only() {
+    local(async {
+        let env = TestEnv::new().await;
+        let bash_dir = env.home.path().join("state/spill");
+        mare_shared::private::create_dir_all(&bash_dir).unwrap();
+
+        let aged_bash = bash_dir.join("bash-42-s1-20250101-000000-deadbe.log");
+        let f_aged = mare_shared::private::create_new(&aged_bash).unwrap();
+        f_aged
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400)),
+            )
+            .unwrap();
+
+        let fresh_bash = bash_dir.join("bash-42-s1-20260101-000000-abcdef.log");
+        mare_shared::private::create_new(&fresh_bash).unwrap();
+
+        let unmanaged = bash_dir.join("hooks-kept.log");
+        let f_unmanaged = mare_shared::private::create_new(&unmanaged).unwrap();
+        f_unmanaged
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400)),
+            )
+            .unwrap();
+
+        let h = env.host().builtins(&["spill"]).no_session().build().await;
+        h.shutdown().await;
+
+        assert!(!aged_bash.exists(), "aged orphaned bash spill should be swept at startup");
+        assert!(fresh_bash.exists(), "fresh bash spill must be kept");
+        assert!(unmanaged.exists(), "non-bash file in state/spill must be kept");
+    })
+    .await;
+}
+
+/// Regression for #990 F3: configuring a custom `plugins.spill.root` still sweeps aged orphaned
+/// `state/spill/bash-*.log` files at startup while leaving unrelated `new_local({ root = ... })`
+/// calls isolated from global `state/spill`.
+#[tokio::test]
+async fn custom_spill_root_still_sweeps_aged_bash_spills_while_new_local_stays_isolated() {
+    local(async {
+        let env = TestEnv::new().await;
+        let custom_root = env.cwd.join("custom-spill-root");
+        let bash_dir = env.home.path().join("state/spill");
+        mare_shared::private::create_dir_all(&bash_dir).unwrap();
+
+        let aged_bash = bash_dir.join("bash-99-s1-20250101-000000-deadbe.log");
+        let f_aged = mare_shared::private::create_new(&aged_bash).unwrap();
+        f_aged
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400)),
+            )
+            .unwrap();
+
+        let fresh_bash = bash_dir.join("bash-99-s1-20260101-000000-abcdef.log");
+        mare_shared::private::create_new(&fresh_bash).unwrap();
+
+        // 1. An unrelated `mare.spill.new_local({ root = ... })` without `sweep_bash_spills` must NOT
+        //    scan global `state/spill`.
+        let plain_host = env.host().builtins(&[]).no_session().build().await;
+        expose(&plain_host);
+        exec(
+            &plain_host,
+            r#"
+            local store = mare.spill.new_local({ root = "custom-spill-root", cleanup_period_days = 1 })
+            store.dispose()
+            "#,
+        )
+        .await;
+        plain_host.shutdown().await;
+        assert!(aged_bash.exists(), "unrelated new_local({{ root = ... }}) must not sweep global state/spill");
+
+        // 2. Built-in `spill` plugin with custom `plugins.spill.root` MUST still sweep aged `state/spill/bash-*.log`
+        //    and keep saving into `custom_root`.
+        let h = env
+            .host()
+            .builtins(&["spill"])
+            .no_session()
+            .config(serde_json::json!({
+                "plugins": {
+                    "spill": { "root": custom_root.to_string_lossy() }
+                }
+            }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "SP", h.service_table("spill").unwrap());
+        let saved_ok: bool =
+            eval(&h, "local r = SP:save_owned('s1', 'custom\\n'); return type(r.spill_id) == 'string'").await;
+        assert!(saved_ok);
+        h.shutdown().await;
+
+        assert!(!aged_bash.exists(), "custom spill.root startup must still sweep aged bash spill in state/spill");
+        assert!(fresh_bash.exists(), "fresh bash spill must stay untouched");
+        assert!(custom_root.exists(), "custom spill root should be created/used separately");
+    })
+    .await;
+}

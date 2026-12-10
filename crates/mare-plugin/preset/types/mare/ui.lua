@@ -401,7 +401,7 @@ function ui.notification_history() end
 ---@field tabs? {name: string, items: mare.SelectItem[], selected?: integer}[]
 ---@field tab? integer
 ---@field kind? "list"|"confirm"
----@field keys? (string|{key: string, label?: string})[]
+---@field keys? (string|{key: string, label?: string, allow_empty?: boolean})[]
 ---@field body? string|string[]
 ---@field vim? boolean
 ---@field background? boolean

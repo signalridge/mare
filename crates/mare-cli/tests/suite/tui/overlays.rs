@@ -2099,3 +2099,37 @@ async fn issue_861_agents_empty_list_handles_ctrl_g_to_open_resume() {
     })
     .await
 }
+
+/// Regression for #988: `/model` picker's `Tab` scope switch must NOT close or accept when the
+/// search filter matches zero models (`allow_empty = false` default).
+#[tokio::test]
+async fn model_picker_empty_filter_tab_does_not_close_or_accept() {
+    local(async {
+        let mut t = Term::with_all_builtins(
+            json!([]),
+            json!({ "plugins": { "permissions": { "enabled": false } } }),
+            json!({}),
+            100,
+            24,
+            |_| {},
+        )
+        .await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("/model").await;
+        t.until("model picker open", |s| s.contains("Select model") && s.contains("faux/echo")).await;
+        t.vt.type_str("zzzz_no_such_model_988");
+        t.until("filtered to empty", |s| s.contains("zzzz_no_such_model_988") && s.contains("(no matches)")).await;
+
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.step().await;
+        assert!(
+            t.vt.has_modal(),
+            "Tab on empty filtered /model must keep modal open rather than closing/accepting:\n{}",
+            t.screen()
+        );
+        assert!(t.screen().contains("zzzz_no_such_model_988"), "filter must remain intact:\n{}", t.screen());
+    })
+    .await
+}

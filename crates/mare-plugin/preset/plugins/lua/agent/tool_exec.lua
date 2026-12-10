@@ -303,11 +303,17 @@ return function(D)
 			return res
 		end
 		if res.refused then
-			-- never started (denied, invalid, blocked): no tool/after, no truncation
+			-- never started (denied, blocked, or invalid arguments): no tool/after, no truncation
+			local not_denied = res._mare_not_denied == true
 			res.refused = nil
-			res.details = type(res.details) == "table" and res.details or {}
-			res.details.denied = true
-			res._mare_result_status = "denied"
+			res._mare_not_denied = nil
+			if not_denied then
+				res._mare_result_status = "error"
+			else
+				res.details = type(res.details) == "table" and res.details or {}
+				res.details.denied = true
+				res._mare_result_status = "denied"
+			end
 			return res
 		end
 		local cancelled = res.cancelled == true

@@ -132,6 +132,8 @@ struct State {
     /// what every definition read for the current config declares, the ones left out
     /// (`enabled = false`, `plugins.preset`) included ([`Kernel::set_declared`])
     declared: Vec<Declared>,
+    /// same-origin duplicates and reserved-name refusals recorded for the current definitions
+    override_refusals: Vec<OverrideRefusal>,
     /// plugin name -> the `cfg` table its fiber received (the loader's mark_active): a runtime
     /// write of an option declared `apply = "live"`/`"next_op"` updates it in place
     cfgs: HashMap<String, mlua::Table>,

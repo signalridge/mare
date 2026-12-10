@@ -389,26 +389,30 @@ async fn repro_437_double_bordered_input_modal_fits_at_max_h_4() {
         .await;
         t.until("input modal rendered", |s| s.contains("hello")).await;
         let screen = t.screen();
-        assert!(
-            screen.contains("─ Notes ─") && screen.contains("hello") && screen.contains('╰'),
-            "at max_h=4 the input modal must fit title, content, and bottom border:\n{screen}"
-        );
+        let assert_fits_4_rows = |screen: &str, title: &str, body: &str| {
+            let lines: Vec<&str> = screen.lines().collect();
+            let top = lines.iter().position(|l| l.contains('╭') && l.contains(title));
+            let bot = lines.iter().position(|l| l.contains('╰'));
+            assert!(
+                top.is_some()
+                    && bot.is_some()
+                    && bot.unwrap() > top.unwrap()
+                    && bot.unwrap() - top.unwrap() < 4
+                    && lines[top.unwrap() + 1..bot.unwrap()].iter().any(|l| l.contains('│') && l.contains(body)),
+                "at max_h=4 modal {title} must fit top border, body {body:?}, and bottom border in <=4 rows:\n{screen}"
+            );
+        };
+        assert_fits_4_rows(&screen, "Notes", "hello");
         t.key(KeyCode::Escape, Modifiers::NONE);
 
         t.until("multiline input modal at max_h=4", |s| s.contains("─ Multi ─") && s.contains("L3")).await;
         let multi = t.screen();
-        assert!(
-            multi.contains("─ Multi ─") && multi.contains("L3") && multi.contains('╰'),
-            "at max_h=4 multiline input modal must fit title, cursor line, and bottom border:\n{multi}"
-        );
+        assert_fits_4_rows(&multi, "Multi", "L3");
         t.key(KeyCode::Escape, Modifiers::NONE);
 
         t.until("secret fallback input modal at max_h=4", |s| s.contains("─ Secret ─") && s.contains("••••")).await;
         let secret = t.screen();
-        assert!(
-            secret.contains("─ Secret ─") && secret.contains("••••") && secret.contains('╰'),
-            "at max_h=4 secret input modal (Fallback path) must fit title, masked input, and bottom border:\n{secret}"
-        );
+        assert_fits_4_rows(&secret, "Secret", "••••");
     })
     .await;
 }

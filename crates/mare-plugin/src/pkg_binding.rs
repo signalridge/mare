@@ -150,11 +150,16 @@ fn plugin_name_check(cfg: &J, cwd: &std::path::Path, trusted: bool) -> (bool, St
         let where_ = |s: &mare_kernel::PluginSource| {
             s.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| s.origin.as_str().to_string())
         };
-        let same_origin = list.windows(2).any(|w| w[0].origin == w[1].origin);
-        let places: Vec<String> = list.iter().map(where_).collect();
-        if same_origin {
+        let mut by_origin: BTreeMap<mare_kernel::Origin, Vec<String>> = BTreeMap::new();
+        for s in list {
+            by_origin.entry(s.origin).or_default().push(where_(s));
+        }
+        let mut had_clash = false;
+        for places in by_origin.values().filter(|places| places.len() > 1) {
+            had_clash = true;
             clashes.push(format!("{name}: {}", places.join(" and ")));
-        } else {
+        }
+        if !had_clash {
             overrides.push(format!(
                 "{name} ({} overrides {})",
                 list.last().unwrap().origin.as_str(),
@@ -163,7 +168,7 @@ fn plugin_name_check(cfg: &J, cwd: &std::path::Path, trusted: bool) -> (bool, St
         }
     }
     if !clashes.is_empty() {
-        return (false, format!("defined twice in one place (the later one wins): {}", clashes.join("; ")));
+        return (false, format!("defined twice in one place (neither is loaded): {}", clashes.join("; ")));
     }
     if overrides.is_empty() {
         (true, "no duplicate names".into())

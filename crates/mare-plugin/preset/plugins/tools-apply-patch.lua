@@ -430,9 +430,9 @@ return {
 						else
 							cur = { version = virtual_exists[k] and (cur.version or true) or nil }
 						end
-						local dest
+						local dest, dk
 						if ch.move_to then
-							local dk = key(ch.move_to)
+							dk = case_only_move(ch.path, ch.move_to) == true and k or key(ch.move_to)
 							dest = guarded[dk]
 							if dest == nil then
 								local gdest, derr = tools:fs_guard(ch.move_to, "write", "apply_patch")
@@ -459,7 +459,6 @@ return {
 						elseif ch.kind == "add" then
 							virtual_exists[k] = true
 						elseif ch.move_to then
-							local dk = key(ch.move_to)
 							if dk ~= k then
 								virtual_exists[k] = false
 							end
@@ -576,7 +575,7 @@ return {
 										end
 									end
 									if ok then
-										tools:observe(ch.path)
+										tools:observe(ch.move_to)
 									end
 								end
 							else

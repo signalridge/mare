@@ -623,6 +623,7 @@ impl Kernel {
         {
             let mut st = self.st();
             st.defs = out;
+            push_unique_refusals(&mut st.override_refusals, &refused);
             st.problems.extend(refused.iter().map(OverrideRefusal::message));
         }
         self.sync_defs_state();
@@ -639,6 +640,7 @@ impl Kernel {
             let mut st = self.st();
             let state = &mut *st;
             let (replaced, refused) = overrides::merge(&mut state.defs, defs);
+            push_unique_refusals(&mut state.override_refusals, &refused);
             state.problems.extend(refused.iter().map(OverrideRefusal::message));
             (replaced, refused)
         };
@@ -692,6 +694,11 @@ impl Kernel {
     /// with all of them, before leaving out the turned-off ones).
     pub fn set_declared(&self, declared: Vec<Declared>) {
         self.st().declared = declared;
+    }
+
+    /// Records the host's same-origin duplicate and reserved-name refusals for `refused_definitions`.
+    pub fn set_override_refusals(&self, refusals: Vec<OverrideRefusal>) {
+        self.st().override_refusals = refusals;
     }
 
     /// What plugin `name` declares: its registered definition, else the last definition read
@@ -756,6 +763,15 @@ impl Kernel {
     pub fn plugin_status_in(&self, tree: &[crate::PluginTreeRow]) -> Vec<(String, String, bool)> {
         let active = |name: &str| Self::active_in(tree, name);
         self.st().defs.iter().map(|d| (d.name.clone(), d.source.origin.as_str().to_string(), active(&d.name))).collect()
+    }
+}
+
+pub(crate) fn push_unique_refusals(dst: &mut Vec<OverrideRefusal>, src: &[OverrideRefusal]) {
+    for r in src {
+        if !dst.iter().any(|x| x.name == r.name && x.source.origin == r.source.origin && x.source.path == r.source.path)
+        {
+            dst.push(r.clone());
+        }
     }
 }
 

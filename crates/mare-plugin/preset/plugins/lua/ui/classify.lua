@@ -14,20 +14,40 @@ local function first_arg(words, from)
 	return nil
 end
 local function classify(call)
-	local a = call.arguments or {}
+	if type(call) ~= "table" or type(call.arguments) ~= "table" then
+		return "Unknown"
+	end
+	local a = call.arguments
 	local n = call.name
 	if n == "read" then
+		if a.path ~= nil and type(a.path) ~= "string" then
+			return "Unknown"
+		end
 		return "Read", a.path
 	elseif n == "ls" then
+		if a.path ~= nil and type(a.path) ~= "string" then
+			return "Unknown"
+		end
 		return "ListFiles", a.path or "."
 	elseif n == "grep" or n == "search" or n == "rg" then
-		return "Search", a.pattern or a.query
+		local lbl = a.pattern or a.query
+		if lbl ~= nil and type(lbl) ~= "string" then
+			return "Unknown"
+		end
+		return "Search", lbl
 	elseif n == "find" or n == "glob" or n == "fd" then
-		return "ListFiles", a.pattern or a.path
+		local lbl = a.pattern or a.path
+		if lbl ~= nil and type(lbl) ~= "string" then
+			return "Unknown"
+		end
+		return "ListFiles", lbl
 	elseif n ~= "bash" then
 		return "Unknown"
 	end
-	local cmd = a.command or ""
+	if type(a.command) ~= "string" then
+		return "Unknown"
+	end
+	local cmd = a.command
 	-- ignore a leading `cd dir &&` and anything after a pipe into head/tail/wc
 	cmd = string.gsub(cmd, "^%s*cd%s+[^;&|]+%s*&&%s*", "")
 	cmd = string.gsub(cmd, "%s*|%s*(head|tail|wc)[^|]*$", "")

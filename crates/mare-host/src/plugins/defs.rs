@@ -64,7 +64,12 @@ pub(crate) fn wanted_defs(
             .iter()
             .find(|x| x.name == d.name && x.source.origin == d.source.origin && !std::ptr::eq(*x, d))
             .map(|o| o.source.clone())
-            .or_else(|| kept_twins.iter().find(|k| k.name_hint == d.name && k.origin == d.source.origin).cloned());
+            .or_else(|| {
+                kept_twins
+                    .iter()
+                    .find(|k| k.name_hint == d.name && k.origin == d.source.origin && k.path != d.source.path)
+                    .cloned()
+            });
         let refusal = mare_kernel::OverrideRefusal {
             name: d.name.clone(),
             source: d.source.clone(),
@@ -116,5 +121,6 @@ pub(crate) fn wanted_defs(
         }
     }
     kernel.set_declared(declared);
+    kernel.set_override_refusals(refusals.clone());
     (defs.into_iter().filter(|d| open.contains(&d.name)).collect(), refusals)
 }

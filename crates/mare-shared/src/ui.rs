@@ -302,6 +302,21 @@ impl Dismissed {
     }
 }
 
+/// An extra action key declared on `mare.ui.select({ keys = ... })`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectKey {
+    pub key: char,
+    pub label: String,
+    /// Whether the key still fires when no selectable item is currently highlighted.
+    pub allow_empty: bool,
+}
+
+impl SelectKey {
+    pub fn new(key: char, label: impl Into<String>) -> Self {
+        Self { key, label: label.into(), allow_empty: false }
+    }
+}
+
 /// A select's highlighted item, checked items, and active tab (all indices are 0-based).
 #[derive(Clone, Debug, Default)]
 pub struct SelectReply {
@@ -425,7 +440,7 @@ pub enum UiCmd {
         kind: String,
         /// extra action keys `(key, label)`: pressed (while not searching) they return the
         /// highlighted item with that key (e.g. `w` = write to file in /copy's picker)
-        keys: Vec<(char, String)>,
+        keys: Vec<SelectKey>,
         /// explanatory lines shown above the options (e.g. the trust overlay's directory and
         /// resources)
         body: Vec<String>,

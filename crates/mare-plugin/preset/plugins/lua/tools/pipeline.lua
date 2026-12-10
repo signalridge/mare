@@ -140,7 +140,13 @@ return function(D)
 				error(refused.err, 0)
 			end
 			log_debug_diagnostic("tool guard failed", call and call.name, refused)
-			return { content = "Invalid arguments: " .. clean_error(refused), is_error = true, refused = true }, call
+			return {
+				content = "Invalid arguments: " .. clean_error(refused),
+				is_error = true,
+				refused = true,
+				_mare_not_denied = true,
+			},
+				call
 		end
 		if refused then
 			return refused, frozen or call

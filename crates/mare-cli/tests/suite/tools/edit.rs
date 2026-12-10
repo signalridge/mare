@@ -223,6 +223,66 @@ async fn concurrent_edit_waits_for_inflight_edit_before_freezing_access_snapshot
     .await
 }
 
+/// Regression for #963: replacing or removing+re-registering a tool mid-approval bumps
+/// `def._version`, invalidating the frozen approval snapshot so the new tool definition never
+/// inherits the prior definition's approval decision.
+#[tokio::test]
+async fn mid_approval_tool_version_change_invalidates_frozen_snapshot() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        expose(&h);
+        let out: String = eval(
+            &h,
+            r#"
+            local ran_v1, ran_v2, approve_called = 0, 0, 0
+            C.cordis:get("policy"):voter("tool/before", function(c)
+                if c and c.name == "probe_963" then
+                    return { decision = "ask", reason = "test 963 version binding" }
+                end
+            end)
+            local remove_v1 = T:register("probe_963", {
+                description = "versioned probe v1",
+                parameters = { type = "object", properties = { x = { type = "string" } }, required = { "x" } },
+                side_effect = "write",
+                execute = function()
+                    ran_v1 = ran_v1 + 1
+                    return { content = "v1" }
+                end,
+            })
+            local res = T:execute({ id = "c963", name = "probe_963", arguments = { x = "go" } }, {
+                approve = function()
+                    approve_called = approve_called + 1
+                    remove_v1()
+                    T:register("probe_963", {
+                        description = "versioned probe v2",
+                        parameters = { type = "object", properties = { x = { type = "string" } }, required = { "x" } },
+                        side_effect = "write",
+                        execute = function()
+                            ran_v2 = ran_v2 + 1
+                            return { content = "v2" }
+                        end,
+                    })
+                    return { decision = "allow" }
+                end,
+            })
+            return mare.json.encode({ res = res, ran_v1 = ran_v1, ran_v2 = ran_v2, approve_called = approve_called })
+            "#,
+        )
+        .await;
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["approve_called"], 1, "expected mid-approval hook to run: {parsed}");
+        assert_eq!(parsed["ran_v1"], 0, "v1 must not execute after mid-approval removal: {parsed}");
+        assert_eq!(parsed["ran_v2"], 0, "v2 must not inherit v1's approval decision: {parsed}");
+        assert_eq!(parsed["res"]["is_error"], true, "{parsed}");
+        assert_eq!(parsed["res"]["refused"], true, "{parsed}");
+        let msg = parsed["res"]["content"].as_str().unwrap_or_default();
+        assert!(msg.contains("definition changed"), "expected tool definition changed refusal, got: {parsed}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn tools_branch_on_typed_fs_kinds_not_filename_substrings() {
     local(async {

@@ -363,14 +363,15 @@ fn normalize_entry_path(path: &Path) -> PathBuf {
     out.join(name)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct EntryId(u64, u64);
 
-fn real_entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
+fn entry_id_from_path(path: &Path, follow_symlinks: bool) -> std::io::Result<Option<EntryId>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        match std::fs::symlink_metadata(path) {
+        let meta = if follow_symlinks { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) };
+        match meta {
             Ok(m) => Ok(Some(EntryId(m.dev(), m.ino()))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -384,11 +385,11 @@ fn real_entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
             BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
             GetFileInformationByHandle,
         };
-        let file = match std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-        {
+        let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
+        if !follow_symlinks {
+            flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+        }
+        let file = match std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -404,12 +405,21 @@ fn real_entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        match std::fs::symlink_metadata(path) {
+        let meta = if follow_symlinks { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) };
+        match meta {
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
     }
+}
+
+fn real_entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
+    entry_id_from_path(path, false)
+}
+
+fn target_entry_id(path: &Path) -> std::io::Result<Option<EntryId>> {
+    entry_id_from_path(path, true)
 }
 
 fn dir_entry_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
@@ -656,13 +666,27 @@ pub fn compute_changes_with_max_bytes(text: &str, cwd: &Path, max_bytes: u64) ->
     compute_changes_with_reader(text, cwd, |path, what| read_file_bounded(path, what, max_bytes))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ContentKey {
+    Target(EntryId),
+    Path(PathBuf),
+}
+
+fn disk_content_key(abs: &Path, abs_key: &Path) -> ContentKey {
+    match target_entry_id(abs) {
+        Ok(Some(id)) => ContentKey::Target(id),
+        _ => ContentKey::Path(abs_key.to_path_buf()),
+    }
+}
+
 fn read_existing<F>(
-    view: &std::collections::HashMap<PathBuf, Option<String>>,
+    entries: &mut std::collections::HashMap<PathBuf, Option<ContentKey>>,
+    contents: &mut std::collections::HashMap<ContentKey, String>,
     abs: &Path,
     abs_key: &Path,
     what: &str,
     read_file: &mut F,
-) -> Result<String, PatchError>
+) -> Result<(String, ContentKey), PatchError>
 where
     F: FnMut(&Path, &str) -> Result<Option<String>, PatchError>,
 {
@@ -670,11 +694,21 @@ where
         context: format!("failed to read file to {what} {}", abs.display()),
         source: std::io::Error::from(std::io::ErrorKind::NotFound),
     };
-    match view.get(abs_key) {
-        Some(Some(s)) => Ok(s.clone()),
-        Some(None) => Err(not_found()),
-        None => read_file(abs, what)?.ok_or_else(not_found),
-    }
+    let ck = match entries.get(abs_key) {
+        Some(Some(ck)) => ck.clone(),
+        Some(None) => return Err(not_found()),
+        None => disk_content_key(abs, abs_key),
+    };
+    let text = match contents.get(&ck) {
+        Some(s) => s.clone(),
+        None => {
+            let s = read_file(abs, what)?.ok_or_else(not_found)?;
+            contents.insert(ck.clone(), s.clone());
+            s
+        }
+    };
+    entries.entry(abs_key.to_path_buf()).or_insert_with(|| Some(ck.clone()));
+    Ok((text, ck))
 }
 
 /// Dry-run with a caller-supplied file reader callback so policy resolution, symlink checks, and
@@ -690,46 +724,64 @@ where
     if hunks.is_empty() {
         return Err(PatchError::Invalid("patch contains no file operations".into()));
     }
-    // normalized entry key -> current contents (None = deleted by an earlier hunk)
-    let mut view: std::collections::HashMap<PathBuf, Option<String>> = std::collections::HashMap::new();
+    // normalized entry key -> content identity (None = deleted/moved away by an earlier hunk)
+    let mut entries: std::collections::HashMap<PathBuf, Option<ContentKey>> = std::collections::HashMap::new();
+    // live buffered contents keyed by target file identity (or normalized path when created/unidentified)
+    let mut contents: std::collections::HashMap<ContentKey, String> = std::collections::HashMap::new();
     let mut out = Vec::new();
     for h in hunks {
         match h {
-            Hunk::Add { path, contents } => {
+            Hunk::Add { path, contents: new_contents } => {
                 let abs = resolve(cwd, &path);
                 let key = view_key(&abs);
-                let old = match view.get(&key) {
-                    Some(v) => v.clone(),
-                    None => read_file(&abs, "overwrite")?,
+                let (old, ck) = match entries.get(&key) {
+                    Some(Some(ck)) => (contents.get(ck).cloned(), ck.clone()),
+                    Some(None) => (None, ContentKey::Path(key.clone())),
+                    None => {
+                        let ck = disk_content_key(&abs, &key);
+                        let old = match contents.get(&ck) {
+                            Some(v) => Some(v.clone()),
+                            None => read_file(&abs, "overwrite")?,
+                        };
+                        (old, ck)
+                    }
                 };
-                view.insert(key, Some(contents.clone()));
-                out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Add, old, new: Some(contents) });
+                contents.insert(ck.clone(), new_contents.clone());
+                entries.insert(key, Some(ck));
+                out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Add, old, new: Some(new_contents) });
             }
             Hunk::Delete { path } => {
                 let abs = resolve(cwd, &path);
                 let key = view_key(&abs);
-                let old = read_existing(&view, &abs, &key, "delete", &mut read_file)?;
-                view.insert(key, None);
+                let (old, _) = read_existing(&mut entries, &mut contents, &abs, &key, "delete", &mut read_file)?;
+                entries.insert(key, None);
                 out.push(FileChange { path: abs, move_to: None, kind: ChangeKind::Delete, old: Some(old), new: None });
             }
             Hunk::Update { path, move_to, chunks } => {
                 let abs = resolve(cwd, &path);
                 let abs_key = view_key(&abs);
-                let old = read_existing(&view, &abs, &abs_key, "update", &mut read_file)?;
+                let (old, src_ck) =
+                    read_existing(&mut entries, &mut contents, &abs, &abs_key, "update", &mut read_file)?;
                 let new = derive_update(&old, &path, &chunks)?;
                 let dest = move_to.map(|m| resolve(cwd, &m));
                 match &dest {
                     Some(d) => {
                         let dest_key = view_key(d);
                         if dest_key != abs_key {
-                            view.insert(abs_key, None);
-                            view.insert(dest_key, Some(new.clone()));
+                            entries.insert(abs_key, None);
+                            let dest_ck = match entries.get(&dest_key) {
+                                Some(Some(ck)) => ck.clone(),
+                                Some(None) => ContentKey::Path(dest_key.clone()),
+                                None => disk_content_key(d, &dest_key),
+                            };
+                            contents.insert(dest_ck.clone(), new.clone());
+                            entries.insert(dest_key, Some(dest_ck));
                         } else {
-                            view.insert(abs_key, Some(new.clone()));
+                            contents.insert(src_ck, new.clone());
                         }
                     }
                     None => {
-                        view.insert(abs_key, Some(new.clone()));
+                        contents.insert(src_ck, new.clone());
                     }
                 }
                 out.push(FileChange {
@@ -1096,5 +1148,60 @@ mod tests {
         let ch = compute_changes(&p, d).unwrap();
         assert_eq!(ch[1].old.as_deref(), Some("ONE\ntwo\n"));
         assert_eq!(ch[1].new.as_deref(), Some("ONE\nTWO\n"));
+    }
+
+    #[test]
+    fn hard_linked_hunks_share_buffered_contents_while_delete_unlinks_entry_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::write(d.join("h1.txt"), "one\ntwo\n").unwrap();
+        fs::hard_link(d.join("h1.txt"), d.join("h2.txt")).unwrap();
+
+        let p = wrap(
+            "*** Update File: h1.txt\n@@\n-one\n+ONE\n\
+             *** Update File: h2.txt\n@@\n-two\n+TWO",
+        );
+        let ch = compute_changes(&p, d).unwrap();
+        assert_eq!(ch[1].old.as_deref(), Some("ONE\ntwo\n"));
+        assert_eq!(ch[1].new.as_deref(), Some("ONE\nTWO\n"));
+
+        // Deleting one hard link removes only that entry; the sibling link remains readable and
+        // retains its live buffered content.
+        let p_del = wrap(
+            "*** Update File: h1.txt\n@@\n-one\n+ONE\n\
+             *** Delete File: h1.txt\n\
+             *** Update File: h2.txt\n@@\n-two\n+TWO",
+        );
+        let ch_del = compute_changes(&p_del, d).unwrap();
+        assert_eq!(ch_del[2].old.as_deref(), Some("ONE\ntwo\n"));
+        assert_eq!(ch_del[2].new.as_deref(), Some("ONE\nTWO\n"));
+        let after_del = wrap("*** Delete File: h1.txt\n*** Update File: h1.txt\n@@\n-one\n+ONE");
+        assert!(compute_changes(&after_del, d).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_and_target_hunks_share_buffered_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::write(d.join("target.txt"), "one\ntwo\n").unwrap();
+        std::os::unix::fs::symlink("target.txt", d.join("link.txt")).unwrap();
+
+        let p = wrap(
+            "*** Update File: target.txt\n@@\n-one\n+ONE\n\
+             *** Update File: link.txt\n@@\n-two\n+TWO",
+        );
+        let ch = compute_changes(&p, d).unwrap();
+        assert_eq!(ch[1].old.as_deref(), Some("ONE\ntwo\n"));
+        assert_eq!(ch[1].new.as_deref(), Some("ONE\nTWO\n"));
+
+        // Moving target away leaves symlink dangling rather than keeping an old path alias, while
+        // deleting symlink only removes the link entry and leaves target.txt available.
+        let p_del_link = wrap(
+            "*** Delete File: link.txt\n\
+             *** Update File: target.txt\n@@\n-one\n+ONE",
+        );
+        let ch_link = compute_changes(&p_del_link, d).unwrap();
+        assert_eq!(ch_link[1].new.as_deref(), Some("ONE\ntwo\n"));
     }
 }

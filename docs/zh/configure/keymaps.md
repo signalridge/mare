@@ -105,6 +105,7 @@ mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" 
 | `paste_burst` | 一连串快速的按键被当作粘贴处理。 |
 | `working` | 智能体正在运行。 |
 | `kitty_keyboard` | 终端支持 Kitty keyboard 协议。 |
+| `history_browsing` | 输入框正在通过 `↑`/`↓` 浏览历史输入。 |
 
 ```lua
 -- F6 queues a follow-up, but only while the agent is busy
@@ -243,7 +244,8 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `Ctrl+L` | `redraw` |  | redraw the screen |
 | `editor` | `Ctrl+O` | `toggle-expand` |  | toggle compact / expanded tool output and thinking |
 | `editor` | `Ctrl+Q` | `follow-up` | `working` | queue the input as a follow-up |
-| `editor` | `Ctrl+R` | `review.viewer` |  | review changes: mare's edits per turn, or git unstaged / staged / last commit |
+| `editor` | `Ctrl+R` | `history-search` |  | search input history |
+| `editor` | `Ctrl+R` | `review.viewer` | `!history_browsing` | review changes: mare's edits per turn, or git unstaged / staged / last commit |
 | `editor` | `Ctrl+S` | `steer` |  | send the input into the running turn |
 | `editor` | `Ctrl+T` | `transcript` |  | expanded transcript |
 | `editor` | `Ctrl+V` | `paste-image` |  | paste an image from the clipboard (Unix / macOS) |
@@ -254,7 +256,6 @@ mare.keymap.set("editor", "<M-a>", "agents", { when = "editor_empty" })
 | `editor` | `←` | `agents` | `editor_empty` | sub-agents and other sessions (/agents) |
 | `editor` | `Shift+Tab` | `permissions.cycle` | `!completion_open` | cycle permission mode |
 | `editor` | `Tab` | `complete` |  | complete @file or /command |
-| `editor.history` | `Ctrl+R` | `history-search` |  | search input history |
 | `text` | `Alt+B` | `text.word_left` |  | one word left |
 | `text` | `Alt+Backspace` | `text.delete_word_back` |  | delete the word before the cursor |
 | `text` | `Alt+D` | `text.delete_word_forward` |  | delete the word after the cursor |

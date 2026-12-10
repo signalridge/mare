@@ -1667,3 +1667,116 @@ async fn mcp_detail_dialog_shows_key_fields_first_and_scroll_hint_on_short_scree
     })
     .await
 }
+
+/// Regression for #103: invalid-argument tool calls render the real `"Invalid arguments: ..."`
+/// error in compact transcript output instead of `"— denied"`.
+#[tokio::test]
+async fn invalid_tool_arguments_render_real_error_instead_of_denied_in_compact_transcript() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [{ "name": "write", "arguments": { "path": 123 } }],
+                "text": ""
+            },
+            { "text": "fixed arguments next" }
+        ]);
+        let mut t = Term::with(script, json!({ "reduce_motion": true }), 110, 26).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("bad write").await;
+        t.until("reply settled", |s| s.contains("fixed arguments next")).await;
+        t.idle().await;
+
+        let live = t.history();
+        assert!(
+            live.contains("Invalid arguments:"),
+            "compact transcript must display the real invalid-arguments error:\n{live}"
+        );
+        assert!(!live.contains("— denied"), "invalid arguments must not render as denied:\n{live}");
+    })
+    .await
+}
+
+/// Regression for #990/#103: non-string `bash.command` (e.g. an array) must render safely via
+/// `bash_node` in compact transcript without crashing on `cmd .. "\n"` or dropping the card.
+#[tokio::test]
+async fn invalid_non_string_bash_command_renders_without_crashing() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [{ "name": "bash", "arguments": { "command": ["echo", "hi"] } }],
+                "text": ""
+            },
+            { "text": "used string command next" }
+        ]);
+        let mut t = Term::with(script, json!({ "reduce_motion": true }), 110, 26).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("bad bash").await;
+        t.until("reply settled", |s| s.contains("used string command next")).await;
+        t.idle().await;
+
+        let live = t.history();
+        assert!(
+            live.contains(r#"Ran ["echo","hi"]"#) && live.contains("Invalid arguments:"),
+            "compact transcript must render non-string bash command and its invalid-arguments error:\n{live}"
+        );
+        assert!(!live.contains("— denied"), "invalid bash arguments must not render as denied:\n{live}");
+    })
+    .await
+}
+
+/// Regression for #990/#103: `session/loaded` replay (`/resume`) must safely classify and render
+/// non-string tool arguments (e.g. `bash.command` array, `read.path` integer) without aborting
+/// `session/loaded` or dropping subsequent turns.
+#[tokio::test]
+async fn invalid_non_string_bash_command_replays_cleanly_on_session_loaded_and_resume() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [{ "name": "bash", "arguments": { "command": ["echo", "hi"] } }],
+                "text": ""
+            },
+            { "text": "used string command next" },
+            {
+                "tool_calls": [{ "name": "read", "arguments": { "path": 42 } }],
+                "text": ""
+            },
+            { "text": "post invalid bash turn" }
+        ]);
+        let mut t = Term::with(script, json!({ "reduce_motion": true }), 110, 26).await;
+        t.until_vt("startup", |t| !t.vt.starting()).await;
+        t.vt.dismiss_notices();
+
+        t.submit("bad bash").await;
+        t.until("first turn settled", |s| s.contains("used string command next")).await;
+        t.idle().await;
+
+        t.submit("bad read").await;
+        t.until("second turn settled", |s| s.contains("post invalid bash turn")).await;
+        t.idle().await;
+
+        global(&t.vt.host, "S", t.vt.host.service_table("session").unwrap());
+        let sid: String = eval(&t.vt.host, "return S:info().session_id").await;
+        t.submit(&format!("/resume {sid}")).await;
+        t.until("resumed transcript replays subsequent turn", |s| {
+            s.contains("Resumed") && s.contains("post invalid bash turn")
+        })
+        .await;
+
+        let replayed = t.history();
+        assert!(
+            replayed.contains(r#"Ran ["echo","hi"]"#)
+                && replayed.contains("Invalid arguments:")
+                && replayed.contains("post invalid bash turn"),
+            "resumed transcript must replay invalid non-string calls and later turns cleanly:\n{replayed}"
+        );
+        assert!(
+            !replayed.contains("— denied") && !replayed.contains("session/loaded"),
+            "resumed transcript must not show denied or session/loaded hook error:\n{replayed}"
+        );
+    })
+    .await
+}

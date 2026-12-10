@@ -172,8 +172,9 @@ impl App {
                 }
                 _ => None,
             };
-            let extra = ctrl_char.filter(|cc| keys.iter().any(|(k, _)| k == cc)).or_else(|| {
-                if ks == "tab" && keys.iter().any(|(k, _)| *k == '\t') {
+            let extra_matches = |sk: &mare_shared::ui::SelectKey, ch: char| sk.key == ch && (sel_ok || sk.allow_empty);
+            let extra = ctrl_char.filter(|cc| keys.iter().any(|sk| extra_matches(sk, *cc))).or_else(|| {
+                if ks == "tab" && keys.iter().any(|sk| extra_matches(sk, '\t')) {
                     return Some('\t');
                 }
                 match key.code {
@@ -188,7 +189,7 @@ impl App {
                             ) =>
                     {
                         let fc = fold_fullwidth_ascii(c);
-                        keys.iter().any(|(k, _)| *k == fc).then_some(fc)
+                        keys.iter().any(|sk| extra_matches(sk, fc)).then_some(fc)
                     }
                     _ => None,
                 }

@@ -259,6 +259,7 @@ return function(D, projection)
 						content = "Invalid arguments: " .. mare_lib.clean_error(verr),
 						is_error = true,
 						refused = true,
+						_mare_not_denied = true,
 					}
 				end
 				local frozen_access = access.evaluate(def, rewritten, call_cwd(def, rewritten))

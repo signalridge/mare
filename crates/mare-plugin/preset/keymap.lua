@@ -137,7 +137,7 @@ local function when_overlaps(a_all, a_none, b_all, b_none)
 	return (a_all & b_none) == 0 and (a_none & b_all) == 0
 end
 
-local ALL_STATES = km_host.all_states()
+local ALL_STATES = -1
 
 local function state_mask(all, none)
 	return km_host.when_mask(all, none)
@@ -940,7 +940,8 @@ end
 --- opts (Neovim `vim.keymap.set`): `desc`; `unique = true` refuses a key already bound in one
 --- of the contexts (an error, like Neovim); `priority` breaks ties within the same layer;
 --- `when` = a predicate or a list of them, all of which must hold for the binding to take the key
---- ("editor_empty", "completion_open", "paste_burst", "working"; "!x" negates). `context` may be
+--- ("editor_empty", "completion_open", "paste_burst", "working", "kitty_keyboard",
+--- "history_browsing"; "!x" negates). `context` may be
 --- a list of contexts. The returned handle undoes the binding: `handle:remove()` or
 --- `mare.keymap.remove(handle)`.
 local function set(context, key, action, opts, src)
@@ -2094,7 +2095,7 @@ end
 
 --- resolve(context, seq, opts?) -> { key, masked, candidates }: resolve a key sequence along
 --- `context`'s lookup chain under optional predicate flags (`{ editor_empty?, working?,
---- completion_open?, paste_burst? }`).
+--- completion_open?, paste_burst?, kitty_keyboard?, history_browsing? }`).
 function mare.keymap.resolve(context, seq, opts)
 	if type(context) ~= "string" then
 		error("mare.keymap.resolve: context must be a string", 2)

@@ -988,10 +988,25 @@ return function(D)
 			local res = msg and { content = msg.content, is_error = msg.is_error, details = msg.details } or nil
 			local denied = item.result_status == "denied" or is_denied_result(res)
 			if not t then
-				if denied then
-					close_group()
-					push_done("tool", { node = denied_node(item, res, false), expanded = denied_node(item, res, true) })
-					working(W.verb("reasoning", "Thinking"))
+				local tools_svc = ctx:get("tools")
+				local policy = projector.tool_transcript_policy(tools_svc, item)
+				local suppressed = policy
+					and projector.should_suppress_result(policy, item, res, { ctx = ctx, mode = "live" })
+				if not suppressed then
+					if denied then
+						close_group()
+						push_done(
+							"tool",
+							{ node = denied_node(item, res, false), expanded = denied_node(item, res, true) }
+						)
+						working(W.verb("reasoning", "Thinking"))
+					elseif res then
+						close_group()
+						local inner = unwrap_call_tool(item)
+						local node_fn = (inner and inner.name == "bash") and bash_node or tool_node
+						push_done("tool", { node = node_fn(item, res, false), expanded = node_fn(item, res, true) })
+						working(W.verb("reasoning", "Thinking"))
+					end
 				end
 				return
 			end

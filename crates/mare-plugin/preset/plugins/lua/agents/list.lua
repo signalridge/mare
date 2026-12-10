@@ -247,7 +247,7 @@ return function(ctx, cfg, store, peers, svc)
 			split = cfg.split or { ratio = 0.5, min = 80 },
 			tabs = tabs,
 			tab = st.tab,
-			keys = { { key = "ctrl+g", label = "sessions (/resume)" } },
+			keys = { { key = "ctrl+g", label = "sessions (/resume)", allow_empty = true } },
 		},
 			maps
 	end

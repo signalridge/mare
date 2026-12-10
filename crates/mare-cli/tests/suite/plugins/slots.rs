@@ -451,6 +451,16 @@ async fn an_unreadable_running_plugin_and_its_new_same_source_twin_leave_the_slo
         std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
         let _ = h.reload_all().await;
         assert!(!active(&h, "review"), "no twin runs and the built-in is off by the preset: {:?}", slot(&h, "review"));
+        let tree = h.kernel.plugin_tree().unwrap();
+        let refused_row = tree
+            .iter()
+            .find(|r| r.id == "review" && r.refused.is_some())
+            .unwrap_or_else(|| panic!("unreadable kept_twin + new twin must surface in refused definitions: {tree:?}"));
+        let reason = refused_row.refused.as_deref().unwrap();
+        assert!(
+            reason.contains("defined twice in one user source") && reason.contains("review.lua"),
+            "unexpected refused reason: {reason}"
+        );
         h.shutdown().await;
     })
     .await

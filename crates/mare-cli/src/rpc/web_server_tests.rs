@@ -1864,6 +1864,37 @@ async fn non_loopback_wildcard_and_hostname_binds_require_tls_or_plain_http() {
                     Some(format!("https://127.0.0.1:{}", srv_tls.addr.port()).as_str())
                 );
                 srv_tls.shutdown().await;
+
+                // Wildcard TLS with trusted_hosts prefers the first configured trusted host in advertised URLs.
+                let mut srv_tls_trusted = start_host_webserver(
+                    &rpc,
+                    &json!({
+                        "webserver": {
+                            "enabled": true,
+                            "host": wildcard,
+                            "port": 0,
+                            "token": token,
+                            "tls_cert": cert_path,
+                            "tls_key": key_path,
+                            "trusted_hosts": ["api.mare.test"],
+                            "accept_partial": ["fs_host_protect"]
+                        }
+                    }),
+                    None,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("wildcard `{wildcard}` with TLS+trusted_hosts must succeed: {e}"));
+                let info_trusted = rpc.manager.web().listener();
+                assert_eq!(
+                    info_trusted.url.as_deref(),
+                    Some(format!("https://api.mare.test:{}", srv_tls_trusted.addr.port()).as_str())
+                );
+                assert_eq!(
+                    info_trusted.ws_url.as_deref(),
+                    Some(format!("wss://api.mare.test:{}/rpc", srv_tls_trusted.addr.port()).as_str())
+                );
+                assert_eq!(info_trusted.host.as_deref(), Some("api.mare.test"));
+                srv_tls_trusted.shutdown().await;
             }
 
             // 4. Concrete non-loopback address WITH plain_http = true passes policy (binds if assigned, else reaches TcpListener::bind).

@@ -292,8 +292,11 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
         };
         let default_selected = items.len().saturating_sub(1);
         let cur_selected = selected.unwrap_or(default_selected).min(default_selected);
-        let keys =
-            if has_more { vec![('e', if expanded { "collapse" } else { "expand list" }.into())] } else { vec![] };
+        let keys = if has_more {
+            vec![mare_shared::ui::SelectKey::new('e', if expanded { "collapse" } else { "expand list" })]
+        } else {
+            vec![]
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let sent = host.ui.send(mare_shared::ui::UiCmd::Select {
             title: "Trust this folder?".into(),

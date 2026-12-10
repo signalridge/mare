@@ -792,10 +792,10 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
     km_core.set(
         "when_mask",
         mare_shared::lua::reg::internal_sync_fn(lua, move |_, (all, none): (u8, u8)| {
-            Ok(mare_shared::bindings::When { all, none }.state_mask())
+            Ok(mare_shared::bindings::When { all, none }.state_mask() as i64)
         })?,
     )?;
-    km_core.set("all_states", mare_shared::lua::reg::internal_sync_fn(lua, |_, ()| Ok(u32::MAX))?)?;
+    km_core.set("all_states", mare_shared::lua::reg::internal_sync_fn(lua, |_, ()| Ok(-1i64))?)?;
     // Shares `mare_shared::bindings::is_printable_key_name` with TUI dispatch.
     km_core.set(
         "is_printable",
@@ -861,6 +861,9 @@ pub(super) fn install(lua: &Lua, ui: &Table, shared: &Arc<UiShared>) -> mlua::Re
                     }
                     if o.get::<Option<bool>>("kitty_keyboard")?.unwrap_or(false) {
                         bits |= mare_shared::bindings::KITTY_KEYBOARD;
+                    }
+                    if o.get::<Option<bool>>("history_browsing")?.unwrap_or(false) {
+                        bits |= mare_shared::bindings::HISTORY_BROWSING;
                     }
                 }
                 let km = s.keymap.read().unwrap();

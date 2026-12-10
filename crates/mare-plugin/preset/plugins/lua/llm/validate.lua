@@ -383,7 +383,11 @@ local function build_model_static(m, m_props, extra_m_checks, pname, idx)
 						type(v)
 					)
 			end
-		elseif type(v) ~= "function" then
+		elseif type(v) == "function" then
+			return nil,
+				("models[%d].%s"):format(idx, tostring(k)),
+				("expected non-function value for field `%s`, got function"):format(tostring(k))
+		else
 			out[k] = copy_array_if_empty(v, m_props[k])
 		end
 	end
@@ -473,7 +477,9 @@ local function prepare_static_entry(tbl, p_props, m_props, extra_p_checks, extra
 			if not ok then
 				return nil, k, ("expected %s for field `%s`, got %s"):format(expected, k, type(v))
 			end
-		elseif type(v) ~= "function" then
+		elseif type(v) == "function" then
+			return nil, tostring(k), ("expected non-function value for field `%s`, got function"):format(tostring(k))
+		else
 			out[k] = copy_array_if_empty(v, p_props[k])
 		end
 	end

@@ -648,14 +648,22 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
                 if let Some(opts) = &opts {
                     for item in opts.clone().pairs::<String, mlua::Value>() {
                         let (key, _) = item?;
-                        if !matches!(key.as_str(), "root" | "cleanup_period_days" | "cancel") {
+                        if !matches!(key.as_str(), "root" | "cleanup_period_days" | "cancel" | "sweep_bash_spills") {
                             return Err(rt_err(format!("unknown local spill option: {key}")));
                         }
                     }
                 }
                 let root = opts.as_ref().map(|o| o.get::<Option<String>>("root")).transpose()?.flatten();
                 let days = opts.as_ref().map(|o| o.get::<Option<u32>>("cleanup_period_days")).transpose()?.flatten();
-                let config = local::Config::resolve(root.as_deref().map(Path::new), &cwd, days).map_err(rt_err)?;
+                let sweep_bash_spills =
+                    opts.as_ref().map(|o| o.get::<Option<bool>>("sweep_bash_spills")).transpose()?.flatten();
+                let config = local::Config::resolve_with_bash_spills(
+                    root.as_deref().map(Path::new),
+                    &cwd,
+                    days,
+                    sweep_bash_spills,
+                )
+                .map_err(rt_err)?;
                 check(&lua, &config.root, false)?;
                 let scope = current_scope(&lua, &opts)?;
                 if scope.cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
