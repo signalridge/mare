@@ -144,7 +144,7 @@ local function elicit(e, client, ev, ctx, svc)
 			local j, jerr = mare.ui.select({
 				title = title,
 				items = enum_items,
-				allow_search = #enum_items > 3 and nil or false,
+				allow_search = #enum_items > 3,
 				background = true,
 			})
 			if not j then

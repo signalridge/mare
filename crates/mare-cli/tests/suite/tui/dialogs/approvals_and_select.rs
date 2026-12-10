@@ -1707,7 +1707,7 @@ async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cance
                     client,
                     {
                         id = "req-869-1",
-                        property_order = { "zebra", "env", "alpha" },
+                        property_order = { "zebra", "env", "region", "alpha" },
                         params = {
                             mode = "form",
                             message = "Configure server",
@@ -1716,6 +1716,11 @@ async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cance
                                 properties = {
                                     alpha = { type = "string", title = "Alpha" },
                                     env = { type = "string", title = "Env", enum = { "dev", "prod" } },
+                                    region = {
+                                        type = "string",
+                                        title = "Region",
+                                        enum = { "us-east", "us-west", "eu-west", "ap-south", "sa-east" },
+                                    },
                                     zebra = { type = "string", title = "Zebra" },
                                 },
                             },
@@ -1729,15 +1734,15 @@ async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cance
 
         t.until("elicit overview open", |s| s.contains("MCP demo asks for input") && s.contains("Answer")).await;
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("zebra requested first (1/3) with placeholder", |s| {
-            s.contains("Zebra (1/3)") && s.contains("Enter value")
+        t.until("zebra requested first (1/4) with placeholder", |s| {
+            s.contains("Zebra (1/4)") && s.contains("Enter value")
         })
         .await;
         t.vt.type_str("z-val");
         t.key(KeyCode::Enter, Modifiers::NONE);
 
-        t.until("short enum env requested second (2/3)", |s| {
-            s.contains("Env (2/3)") && s.contains("dev") && s.contains("prod")
+        t.until("short enum env requested second (2/4)", |s| {
+            s.contains("Env (2/4)") && s.contains("dev") && s.contains("prod")
         })
         .await;
         t.vt.type_str("zzz");
@@ -1749,7 +1754,15 @@ async fn elicit_preserves_property_order_shows_placeholder_and_notifies_on_cance
         );
         t.key(KeyCode::Enter, Modifiers::NONE);
 
-        t.until("alpha requested third (3/3)", |s| s.contains("Alpha (3/3)")).await;
+        t.until("long enum region requested third (3/4)", |s| {
+            s.contains("Region (3/4)") && s.contains("us-east") && s.contains("ap-south")
+        })
+        .await;
+        t.vt.type_str("ap-s");
+        t.until("long enum (>3 items) filters via search", |s| s.contains("ap-south") && !s.contains("us-east")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        t.until("alpha requested fourth (4/4)", |s| s.contains("Alpha (4/4)")).await;
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until_vt("cancelled elicit responded", |t| {
             eval::<bool>(&t.vt.host, "return ELICIT_ORDER_RES ~= nil").now_or_never().unwrap_or(false)
