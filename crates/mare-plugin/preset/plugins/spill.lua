@@ -14,7 +14,11 @@ return {
 	apply = function(ctx, cfg)
 		local lib = require("mare_lib")
 		local service = {}
-		local local_store = mare.spill.new_local({ root = cfg.root, cleanup_period_days = cfg.cleanup_period_days })
+		local local_store = mare.spill.new_local({
+			root = cfg.root,
+			cleanup_period_days = cfg.cleanup_period_days,
+			sweep_bash_spills = true,
+		})
 		ctx:effect(function()
 			return function()
 				local_store.dispose()

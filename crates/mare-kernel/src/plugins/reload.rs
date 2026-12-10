@@ -61,7 +61,11 @@ impl Kernel {
     ) -> (Vec<String>, Vec<String>, Vec<String>, Vec<OverrideRefusal>) {
         let mut wanted: Vec<PluginDef> = Vec::new();
         let (_, refused) = overrides::merge(&mut wanted, defs);
-        self.st().problems.extend(refused.iter().map(OverrideRefusal::message));
+        {
+            let mut st = self.st();
+            super::definitions::push_unique_refusals(&mut st.override_refusals, &refused);
+            st.problems.extend(refused.iter().map(OverrideRefusal::message));
+        }
         let current = self.st().defs.clone();
         let removed: Vec<String> =
             current.iter().filter(|c| !wanted.iter().any(|w| w.name == c.name)).map(|c| c.name.clone()).collect();

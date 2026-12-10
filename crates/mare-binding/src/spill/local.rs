@@ -103,6 +103,15 @@ pub(crate) const DEFAULT_CLEANUP_DAYS: u32 = 30;
 
 impl Config {
     pub fn resolve(root: Option<&Path>, cwd: &Path, days: Option<u32>) -> io::Result<Self> {
+        Self::resolve_with_bash_spills(root, cwd, days, None)
+    }
+
+    pub fn resolve_with_bash_spills(
+        root: Option<&Path>,
+        cwd: &Path,
+        days: Option<u32>,
+        sweep_bash_spills: Option<bool>,
+    ) -> io::Result<Self> {
         if !cwd.is_absolute() {
             return Err(io::Error::other("spill cwd must be absolute"));
         }
@@ -120,7 +129,8 @@ impl Config {
         if resolved.parent().is_none() {
             return Err(io::Error::other("filesystem root cannot be spill storage"));
         }
-        let bash_spill_dir = root.is_none().then(|| mare_shared::paths::state_dir().join("spill"));
+        let include_bash_spills = sweep_bash_spills.unwrap_or(root.is_none());
+        let bash_spill_dir = include_bash_spills.then(|| mare_shared::paths::state_dir().join("spill"));
         Ok(Self { root: resolved, bash_spill_dir, cleanup_period_days: days.unwrap_or(DEFAULT_CLEANUP_DAYS) })
     }
 }

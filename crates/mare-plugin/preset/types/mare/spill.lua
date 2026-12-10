@@ -71,6 +71,6 @@ function mare.spill.read_bytes(spill_id, opts) end
 --- cached methods then reject calls.
 --- Reconstructing the same root permits reading its surviving session-owned spill objects.
 ---@async
----@param opts? {root?: string, cleanup_period_days?: integer, cancel?: mare.Token}
+---@param opts? {root?: string, cleanup_period_days?: integer, cancel?: mare.Token, sweep_bash_spills?: boolean}
 ---@return mare.LocalSpill
 function mare.spill.new_local(opts) end

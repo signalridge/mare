@@ -139,20 +139,18 @@ impl Kernel {
                     c.reason(),
                 ));
             }
-            // Same-origin duplicate definitions: declared but not effective while an earlier
-            // lower-origin definition stays active. Lower-origin definitions replaced by a
-            // higher-origin plugin are not refusals.
-            for d in st.declared.iter().filter(|d| !d.effective) {
-                let Some(kept) = by_name.get(d.name.as_str()).copied() else { continue };
-                if kept.source.path.is_some() && kept.source.path == d.path {
-                    continue;
+            // Same-origin duplicate and reserved-name refusals: surface the Host/Kernel's
+            // recorded OverrideRefusals directly so twins paired with an unreadable `kept_twin`
+            // (not in `st.declared`) and refusals with no kept lower-origin def still appear.
+            for r in &st.override_refusals {
+                if r.twin.is_some() || r.kept == r.source.origin {
+                    refused.push((
+                        r.name.clone(),
+                        r.source.origin.as_str().to_string(),
+                        path_of(&r.source.path),
+                        r.message(),
+                    ));
                 }
-                let is_twin = st.declared.iter().filter(|x| x.name == d.name && x.origin == d.origin).count() > 1;
-                if !is_twin {
-                    continue;
-                }
-                let reason = format!("defined twice in one {} source; remove or rename one of them", d.origin);
-                refused.push((d.name.clone(), d.origin.clone(), path_of(&d.path), reason));
             }
             refused
         };

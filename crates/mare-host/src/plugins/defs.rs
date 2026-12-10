@@ -121,5 +121,6 @@ pub(crate) fn wanted_defs(
         }
     }
     kernel.set_declared(declared);
+    kernel.set_override_refusals(refusals.clone());
     (defs.into_iter().filter(|d| open.contains(&d.name)).collect(), refusals)
 }

@@ -81,6 +81,10 @@ fn doctor_shows_overrides_and_refused_collisions() {
     assert!(!text.contains("overrides built-in"), "{text}");
     assert!(text.contains("defined twice in one user source"), "{text}");
     assert!(text.contains("defined twice in one place (neither is loaded)"), "{text}");
+    assert!(
+        !text.contains("review: builtin") && !text.contains("builtin and "),
+        "kept lower-priority builtin must not be listed under neither is loaded:\n{text}"
+    );
 }
 
 /// a built-in's wire module stays overridable via `require("provider-openai.wire")`: replacing a
