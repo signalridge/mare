@@ -198,8 +198,8 @@ async fn replayed_sessions_show_no_internal_markers() {
 }
 
 /// The resumed view is the live view: `Ran cmd` (not `Bash(cmd)`), exploration
-/// grouped under a count header (`Read 1 file`); a failed call has the error style and its exit
-/// code; a long output shows its last lines.
+/// grouped under a count header (`Failed to read 1 file` for a failed call); a failed call has
+/// the error style and its exit code; a long output shows its last lines.
 #[tokio::test]
 async fn replayed_tool_calls_look_like_the_live_ones() {
     local(async {
@@ -222,7 +222,7 @@ async fn replayed_tool_calls_look_like_the_live_ones() {
         let h = t.history();
         assert!(h.contains("Ran seq 20") && !h.contains("Bash("), "the live form:\n{h}");
         assert!(h.contains("line 20") && !h.contains("line 1\n"), "the last lines, not the first:\n{h}");
-        assert!(h.contains("Read 1 file") && h.contains("Read missing.txt (exit 1)"), "a failed read:\n{h}");
+        assert!(h.contains("Failed to read 1 file") && h.contains("Read missing.txt (exit 1)"), "a failed read:\n{h}");
         assert!(h.contains("Ran make build (exit 2)"), "a failed command:\n{h}");
         // the exit code is in the error color
         let screen = t.parser.screen();

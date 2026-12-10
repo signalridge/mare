@@ -1151,7 +1151,8 @@ async fn dock_unfocused_hints_tight_budget_no_eviction_grey_hint_and_focus_resto
         .await;
         assert!(!t.screen().contains("x stop") && !t.screen().contains("x to stop"), "{}", t.screen());
 
-        // 2. Tight `max_height = 2` with 2 active subagents: focusing via <Down> must NOT evict row 2.
+        // 2. Tight `max_height = 2` with 2 active subagents: footer stays visible (`cap = 1` + 1 footer),
+        // focusing via <Down> does not shrink visible slots, and <Down> scrolls cleanly to `dock-two`.
         exec(
             &t.vt.host,
             r#"
@@ -1171,16 +1172,19 @@ async fn dock_unfocused_hints_tight_budget_no_eviction_grey_hint_and_focus_resto
             "#,
         )
         .await;
-        t.until("two rows render under max_height=2", |s| s.contains("dock-one") && s.contains("dock-two")).await;
+        t.until("max_height=2 renders dock-one + overflow footer", |s| {
+            s.contains("dock-one") && !s.contains("dock-two") && s.contains("↓ 1 more")
+        })
+        .await;
 
         t.key(KeyCode::Down, Modifiers::NONE);
-        t.until("focusing dock under max_height=2 keeps both rows visible", |s| {
-            s.contains("▸") && s.contains("dock-one") && s.contains("dock-two")
+        t.until("focusing dock under max_height=2 keeps dock-one and footer visible", |s| {
+            s.contains("▸") && s.contains("dock-one") && s.contains("Enter to view")
         })
         .await;
         t.key(KeyCode::Down, Modifiers::NONE);
-        t.until("Down reaches dock-two under max_height=2", |s| {
-            s.lines().any(|l| l.contains("▸") && l.contains("dock-two")) && s.contains("dock-one")
+        t.until("Down scrolls to dock-two under max_height=2", |s| {
+            s.lines().any(|l| l.contains("▸") && l.contains("dock-two")) && s.contains("↑ 1 more")
         })
         .await;
 
@@ -1663,6 +1667,49 @@ async fn dock_summary_hint_safe_cancel_default_and_cancelled_workflow_grouping()
         t.until("max_height=1 summary shows /agents hint", |s| s.contains("● 3 agents · /agents")).await;
         assert!(!t.screen().contains("↓"), "summary_only must not show ↓:\n{}", t.screen());
 
+        // #848: `max_height = 2` with 2 tasks and `max_height = 3` with 3 tasks both reserve 1 row
+        // for the footer hint bar instead of dropping it, and `max_height = 3` with 2 tasks shows
+        // the `↓ focus · Enter view · x stop` hint.
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 3 } } })
+            "#,
+        )
+        .await;
+        t.until("max_height=3 with 3 rows reserves footer (2 rows + ↓ 1 more)", |s| {
+            s.contains("build-pipeline") && s.contains("child-alpha") && !s.contains("child-beta") && s.contains("↓ 1 more")
+        })
+        .await;
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:finish("ch-beta", "completed")
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 2 } } })
+            "#,
+        )
+        .await;
+        t.until("max_height=2 with 2 rows reserves footer (1 row + ↓ 1 more)", |s| {
+            s.contains("build-pipeline") && !s.contains("child-alpha") && s.contains("↓ 1 more")
+        })
+        .await;
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 3 } } })"#).await;
+        t.until("max_height=3 with 2 rows shows unfocused key hints", |s| {
+            s.contains("build-pipeline")
+                && s.contains("child-alpha")
+                && s.contains("↓ focus · Enter view · x stop")
+        })
+        .await;
+        exec(
+            &t.vt.host,
+            r#"
+            local ts = C.cordis:get("tasks")
+            ts:register({ task_id = "ch-gamma", kind = "subagent", type = "tester", label = "child-beta", parent_id = "wf-pipe" })
+            "#,
+        )
+        .await;
+
         // Restore normal height, focus workflow, and verify `x` + `Enter` defaults to No (#849).
         exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
         t.until("workflow rows restored", |s| s.contains("▾ build-pipeline") && s.contains("child-beta")).await;
@@ -1704,7 +1751,7 @@ async fn dock_summary_hint_safe_cancel_default_and_cancelled_workflow_grouping()
             r#"
             local ts = C.cordis:get("tasks")
             ts:finish("ch-alpha", "cancelled")
-            ts:finish("ch-beta", "cancelled")
+            ts:finish("ch-gamma", "cancelled")
             "#,
         )
         .await;

@@ -492,9 +492,7 @@ return function(ctx, _cfg, store, view, svc)
 			if mh == 1 then
 				return 1, false
 			end
-			local has_overflow = nav_count > cap or nav_count > mh
-			local fits_with_footer = nav_count <= math.min(cap, mh - 1)
-			local show_footer = has_overflow or fits_with_footer
+			local show_footer = nav_count > 0
 			local reserve = show_footer and 1 or 0
 			cap = math.max(1, math.min(cap, mh - reserve))
 			return cap, show_footer

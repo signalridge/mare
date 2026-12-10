@@ -2286,3 +2286,163 @@ async fn failed_tool_verbs_and_collapsed_denied_reasons_render_cleanly() {
     })
     .await
 }
+
+/// Issue #838: Exploration group headers never report failed `read` / `search` / `ls` calls
+/// under past-tense success headings (`Read 1 file`, `Searched 1 pattern`, `Listed 1 directory`),
+/// and mixed groups count only succeeded calls separately from failures across live and replay.
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_explore_group_headers_render_cleanly_live_and_replayed() {
+    local(async {
+        let script = json!([
+            {
+                "tool_calls": [
+                    { "name": "read", "arguments": { "path": "missing.txt" } }
+                ]
+            },
+            { "text": "read_failed_done" },
+            {
+                "tool_calls": [
+                    { "name": "bash", "arguments": { "command": "grep needle no_such_dir" } }
+                ]
+            },
+            { "text": "search_failed_done" },
+            {
+                "tool_calls": [
+                    { "name": "ls", "arguments": { "path": "no_such_dir" } }
+                ]
+            },
+            { "text": "ls_failed_done" },
+            {
+                "tool_calls": [
+                    { "name": "read", "arguments": { "path": "present.txt" } },
+                    { "name": "read", "arguments": { "path": "missing.txt" } },
+                    { "name": "bash", "arguments": { "command": "grep needle no_such_dir" } }
+                ]
+            },
+            { "text": "mixed_done" }
+        ]);
+        let cfg_full = json!({
+            "plugins": {
+                "permissions": { "enabled": true, "preset": "full-access", "untrusted_preset": "full-access" }
+            }
+        });
+        let mut t = Term::with_all_builtins(script, cfg_full, json!({}), 110, 30, |env| {
+            std::fs::write(env.cwd.join("present.txt"), "present line\n").unwrap();
+        })
+        .await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+
+        // 1a. Live single failed read.
+        t.submit("read missing").await;
+        t.until("failed read done", |s| s.contains("read_failed_done")).await;
+        t.idle().await;
+        let h_read = t.history();
+        assert!(h_read.contains("Failed to read 1 file"), "failed read group header missing:\n{h_read}");
+        assert!(!h_read.contains("Read 1 file"), "failed read must not show success Read 1 file:\n{h_read}");
+
+        // 1b. Live single failed search (`grep`).
+        t.submit("search missing").await;
+        t.until("failed search done", |s| s.contains("search_failed_done")).await;
+        t.idle().await;
+        let h_search = t.history();
+        assert!(
+            h_search.contains("Failed to search 1 pattern"),
+            "failed search group header missing:\n{h_search}"
+        );
+        assert!(
+            !h_search.contains("Searched 1 pattern"),
+            "failed search must not show success Searched 1 pattern:\n{h_search}"
+        );
+
+        // 1c. Live single failed ls.
+        t.submit("ls missing").await;
+        t.until("failed ls done", |s| s.contains("ls_failed_done")).await;
+        t.idle().await;
+        let h_ls = t.history();
+        assert!(h_ls.contains("Failed to list 1 directory"), "failed ls group header missing:\n{h_ls}");
+        assert!(!h_ls.contains("Listed 1 directory"), "failed ls must not show success Listed 1 directory:\n{h_ls}");
+
+        // 2. Live mixed succeeded + failed explore group.
+        t.submit("mixed explore").await;
+        t.until("mixed explore done", |s| s.contains("mixed_done")).await;
+        t.idle().await;
+        let h_mixed = t.history();
+        assert!(
+            h_mixed.contains("Read 1 file, failed to read 1 file, search 1 pattern"),
+            "mixed explore group header must count succeeded and failed separately:\n{h_mixed}"
+        );
+        assert!(
+            !h_mixed.contains("Read 2 files"),
+            "failed read must not be counted in succeeded Read 2 files:\n{h_mixed}"
+        );
+
+        // 3. Replay path covering single failed search, single failed ls, and mixed succeeded + failed group.
+        let replay_msgs = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "replay explore failures" }] },
+            {
+                "role": "assistant",
+                "content": [{ "type": "tool_call", "id": "r_s1", "name": "search", "arguments": { "pattern": "missing_pat" } }],
+                "stop_reason": "tool_use"
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "r_s1",
+                "tool_name": "search",
+                "is_error": true,
+                "content": [{ "type": "text", "text": "search failed" }]
+            },
+            { "role": "assistant", "content": [{ "type": "text", "text": "sep_search" }] },
+            {
+                "role": "assistant",
+                "content": [{ "type": "tool_call", "id": "r_l1", "name": "ls", "arguments": { "path": "missing_dir" } }],
+                "stop_reason": "tool_use"
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "r_l1",
+                "tool_name": "ls",
+                "is_error": true,
+                "content": [{ "type": "text", "text": "ls failed" }]
+            },
+            { "role": "assistant", "content": [{ "type": "text", "text": "sep_ls" }] },
+            {
+                "role": "assistant",
+                "content": [
+                    { "type": "tool_call", "id": "r_r_ok", "name": "read", "arguments": { "path": "present.txt" } },
+                    { "type": "tool_call", "id": "r_r_err", "name": "read", "arguments": { "path": "absent.txt" } }
+                ],
+                "stop_reason": "tool_use"
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "r_r_ok",
+                "tool_name": "read",
+                "is_error": false,
+                "content": [{ "type": "text", "text": "present line\n" }]
+            },
+            {
+                "role": "tool_result",
+                "tool_call_id": "r_r_err",
+                "tool_name": "read",
+                "is_error": true,
+                "content": [{ "type": "text", "text": "no such file" }]
+            },
+            { "role": "assistant", "content": [{ "type": "text", "text": "replay_explore_done" }] }
+        ]);
+        t.vt.host.emit_json("session/loaded", json!({ "messages": replay_msgs })).await;
+        t.until("replayed explore groups", |s| s.contains("replay_explore_done")).await;
+        let h_replay = t.history();
+        assert!(h_replay.contains("Failed to search 1 pattern"), "replayed failed search:\n{h_replay}");
+        assert!(h_replay.contains("Failed to list 1 directory"), "replayed failed ls:\n{h_replay}");
+        assert!(
+            h_replay.contains("Read 1 file, failed to read 1 file"),
+            "replayed mixed read group:\n{h_replay}"
+        );
+        assert!(
+            !h_replay.contains("Searched 1 pattern") && !h_replay.contains("Listed 1 directory"),
+            "replayed failed explore must not render past-tense success headings:\n{h_replay}"
+        );
+    })
+    .await
+}
