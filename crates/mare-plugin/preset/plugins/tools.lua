@@ -299,7 +299,7 @@ return {
 			ui_ctx.ui:action("background", function()
 				return D.detach_background()
 			end, {
-				desc = "move the running command to the background",
+				desc = "move the running agent bash command to the background",
 				contexts = { "editor" },
 				keys = { editor = "<C-b>" },
 			})

@@ -120,13 +120,13 @@ mare.plugin("images", {
 !!cat .env.example       # 运行命令；输出只显示在终端，不进入上下文
 ```
 
-命令运行中按 `Esc` 或 `Ctrl+C` 中止；空 shell 行按 `Backspace` 退出 shell 模式。进入上下文的输出会保留首尾、中间截断，上限 `2000` 行 / `50 KiB`。
+命令运行中按 `Esc` 或 `Ctrl+C` 中止（用户 `!` shell 命令不会通过 `Ctrl+B` 转入后台任务）；空 shell 行按 `Backspace` 退出 shell 模式。进入上下文的输出会保留首尾、中间截断，上限 `2000` 行 / `50 KiB`。
 
 ### 后台任务（`jobs`）
 
-耗时较长的命令可以在后台运行，不阻塞当前交互：
+耗时较长的智能体 shell 命令可以在后台运行，不阻塞当前交互：
 
-- 前台命令运行时按 `Ctrl+B` 把它转入后台。
+- 当智能体的 `bash` 工具在前台运行时按 `Ctrl+B` 可将其转入后台（不适用于用户 `!` shell 模式命令）。
 - 模型可在 `bash` 里传 `run_in_background = true`（需要交互时加 `tty = true` 或 `stdin = true`），再用 `job_output`（支持 `until = "<正则>"` 或 `tail = N`）、`job_write` 和 `job_kill` 管理。
 - 输入 `/jobs` 查看所有运行中和已结束的任务、查看末尾输出或停止任务。任务结束时，mare 会附带最多 `notify_inline_bytes`（2048 字节）输出通知代理。
 

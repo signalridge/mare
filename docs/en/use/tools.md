@@ -121,13 +121,13 @@ Start a line with `!` on an empty input to run a command yourself using the same
 !!cat .env.example       # runs command; shows output in scrollback, keeps it out of context
 ```
 
-Press `Esc` or `Ctrl+C` to cancel a running `!` command, or `Backspace` on an empty shell line to leave shell mode. Model-visible output is middle-truncated to `2000` lines / `50 KiB`.
+Press `Esc` or `Ctrl+C` to cancel a running `!` command (user `!` shell commands do not move to background jobs with `Ctrl+B`), or `Backspace` on an empty shell line to leave shell mode. Model-visible output is middle-truncated to `2000` lines / `50 KiB`.
 
 ### Background jobs (`jobs`)
 
-Long-running shell commands can run in the background without blocking your conversation:
+Long-running agent shell commands can run in the background without blocking your conversation:
 
-- Press `Ctrl+B` while a foreground command runs to move it to the background.
+- Press `Ctrl+B` while an agent `bash` tool call is running in the foreground to move it to the background (does not apply to user `!` shell-mode commands).
 - The model can start commands with `run_in_background = true` (and `tty = true` or `stdin = true` for interactive processes) and monitor them via `job_output` (including `until = "<regex>"` or `tail = N`), `job_write`, and `job_kill`.
 - Run `/jobs` to list running and finished jobs, inspect their live tail, or stop one. When a background job finishes, mare notifies the agent with up to `notify_inline_bytes` (2048 bytes) of output.
 
