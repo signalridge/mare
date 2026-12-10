@@ -211,7 +211,7 @@ return function(D)
 			return tool_node(call, res, expanded, live)
 		end
 		local args = (type(display_call) == "table" and type(display_call.arguments) == "table")
-			and display_call.arguments
+				and display_call.arguments
 			or nil
 		local raw_cmd = args and args.command
 		local cmd
