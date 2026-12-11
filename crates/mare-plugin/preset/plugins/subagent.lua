@@ -976,12 +976,17 @@ return {
 				if type(resolved.model) ~= "string" or resolved.model:match("^%s*$") then
 					lib.fail("invalid_arguments", "subagent model must be a non-empty string")
 				end
-				if
-					llm
-					and llm.resolve
-					and not (opts.config and opts.config.plugins)
-					and not llm:resolve(resolved.model)
-				then
+				-- the child loads its own plugins (custom `config.plugins`, or another workspace's
+				-- project plugins for a different `cwd`): only it can tell whether the model exists
+				local parent_cwd = (
+					tool_context
+					and type(tool_context.cwd) == "string"
+					and tool_context.cwd ~= ""
+					and tool_context.cwd
+				) or mare.cwd
+				local own_plugins = (opts.config and opts.config.plugins)
+					or (resolved_cwd ~= nil and resolved_cwd ~= mare.fs.resolve(parent_cwd))
+				if llm and llm.resolve and not own_plugins and not llm:resolve(resolved.model) then
 					lib.fail("invalid_arguments", "unknown subagent model: " .. tostring(resolved.model))
 				end
 			end

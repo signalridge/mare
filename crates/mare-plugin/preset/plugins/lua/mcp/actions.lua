@@ -5,7 +5,7 @@ return function(D)
 	local servers, SOURCE_RANK = D.servers, D.SOURCE_RANK
 	local approved, approve, enabled, set_enabled =
 		D.approvals.approved, D.approvals.approve, D.approvals.enabled, D.approvals.set_enabled
-	local order, blocked = D.config.order, D.config.blocked
+	local order, blocked, resolve = D.config.order, D.config.blocked, D.config.resolve
 	local eager, tool_tier = D.exposure.eager, D.exposure.tool_tier
 	local connect, client_of, unregister, fail, handle_request_error, disconnect, clear_backoff =
 		D.connection.connect,
@@ -214,6 +214,9 @@ return function(D)
 			return true
 		end
 		e.error = nil
+		-- re-resolve the spec so a fixed environment (a created `cwd`, an added env file or
+		-- variable) is picked up without a /reload
+		e.srv = resolve(e)
 		return connect(name, true), e.error
 	end
 	function actions.enable(name)

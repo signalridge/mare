@@ -136,6 +136,39 @@ fn rpc_mcp_methods_cover_servers_list_connect_reconnect_resources_read_prompts_g
     rpc.shutdown_and_wait();
 }
 
+/// A server whose `cwd` is missing at startup reports the problem, and `mcp.reconnect` once the
+/// directory exists re-checks the spec and connects without a `/reload`.
+#[test]
+fn rpc_mcp_reconnect_rechecks_a_cwd_created_after_startup() {
+    let home = tempfile::tempdir().unwrap();
+    let late = home.path().join("late");
+    let bin = serde_json::to_string(fake_mcp_bin()).unwrap();
+    let cwd = serde_json::to_string(&late).unwrap();
+    write_rpc_init(
+        home.path(),
+        &format!(r#"{{ s = {{ command = {bin}, args = {{ "simple" }}, cwd = {cwd}, tier = "direct" }} }}"#),
+    );
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session"]).env("MARE_HOME", home.path()).current_dir(home.path()).stderr(Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+
+    let blocked = rpc.call_raw("mcp.reconnect", json!({ "server": "s" }), |_| json!(null));
+    assert_eq!(blocked["error"]["data"]["code"], "mcp.connect_failed", "{blocked}");
+    assert!(
+        blocked["error"]["message"].as_str().unwrap_or("").contains("cwd is not an existing directory"),
+        "{blocked}"
+    );
+
+    std::fs::create_dir_all(&late).unwrap();
+    let res = rpc.call_raw("mcp.reconnect", json!({ "server": "s" }), |_| json!(null));
+    assert_eq!(res["result"]["state"], "connected", "{res}");
+    assert_eq!(res["result"]["tools"], 1, "{res}");
+
+    rpc.shutdown_and_wait();
+}
+
 #[test]
 fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
     let home = tempfile::tempdir().unwrap();
