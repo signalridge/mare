@@ -146,7 +146,7 @@ pub(super) struct RuntimeDefaults {
     pub anchor_reload_epoch: Option<u64>,
     /// The anchor a `session.create` switched to after these defaults were written, with its
     /// reload epoch then: a `/reload config` there clears them too.
-    pub switched_anchor: Option<(String, u64)>,
+    pub switched_anchor: Option<(String, SyncWeak<Host>, u64)>,
     pub model: Option<J>,
     pub effort: Option<J>,
     pub options: serde_json::Map<String, J>,
@@ -560,8 +560,8 @@ impl RpcRuntime {
                 }
             }
         }
-        if let Some((sid, epoch)) = defaults.switched_anchor.clone()
-            && self.manager.session(&sid).is_ok_and(|rt| rt.host.reload_epoch() != epoch)
+        if let Some((_, host, epoch)) = &defaults.switched_anchor
+            && host.upgrade().is_some_and(|h| h.reload_epoch() != *epoch)
         {
             *defaults = RuntimeDefaults::default();
         }
@@ -882,7 +882,8 @@ impl RpcRuntime {
             {
                 let mut defaults = self.runtime_defaults.borrow_mut();
                 if defaults.anchor_session_id.as_deref().is_some_and(|sid| sid != rt.session_id) {
-                    defaults.switched_anchor = Some((rt.session_id.clone(), rt.host.reload_epoch()));
+                    defaults.switched_anchor =
+                        Some((rt.session_id.clone(), Arc::downgrade(&rt.host), rt.host.reload_epoch()));
                 }
             }
             *self.anchor_session_id.borrow_mut() = Some(rt.session_id.clone());
@@ -921,6 +922,14 @@ impl RpcRuntime {
     }
 
     pub(super) fn on_session_closed(&self, session_id: &str) {
+        // settle a reload of the switched anchor before it goes away
+        self.refresh_runtime_defaults();
+        {
+            let mut defaults = self.runtime_defaults.borrow_mut();
+            if defaults.switched_anchor.as_ref().is_some_and(|(sid, _, _)| sid == session_id) {
+                defaults.switched_anchor = None;
+            }
+        }
         if self.anchor_session_id.borrow().as_deref() == Some(session_id) {
             *self.anchor_session_id.borrow_mut() = None;
         }

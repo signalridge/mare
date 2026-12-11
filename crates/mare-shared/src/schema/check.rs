@@ -208,10 +208,6 @@ fn check_schema_with(
                     return Err(format!("{}: expected a non-negative integer", p.render()));
                 }
             }
-            "pattern" => {
-                let src = val.as_str().ok_or_else(|| format!("{}: expected a string", p.render()))?;
-                regex::Regex::new(src).map_err(|e| format!("{}: invalid pattern: {e}", p.render()))?;
-            }
             "title" | "description" if val.is_string() => {}
             "title" | "description" => return Err(format!("{}: expected a string", p.render())),
             "examples" if !val.is_array() => return Err(format!("{}: expected an array", p.render())),

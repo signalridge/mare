@@ -1654,6 +1654,28 @@ async fn reload_config_on_anchor_session_clears_runtime_defaults_for_session_cre
             let g5 = read_reply(&mut cr, 11).await["result"].clone();
             assert_eq!(g5["model"], base_opts["model"], "{g5}");
 
+            // ...also when that anchor is closed after its reload.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":12,"method":"options.set","params":{"session_id":s5,"values":{"model":"faux/echo2"}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 12).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":13,"method":"session.create","params":{}})).await;
+            let s6 = read_reply(&mut cr, 13).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc.manager.session(&s6).unwrap().host.reload_config().await.unwrap();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":14,"method":"session.close","params":{"session_id":s6}})).await;
+            assert!(read_reply(&mut cr, 14).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":15,"method":"session.create","params":{}})).await;
+            let s7 = read_reply(&mut cr, 15).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":16,"method":"options.get","params":{"session_id":s7,"keys":["model"]}}),
+            )
+            .await;
+            let g7 = read_reply(&mut cr, 16).await["result"].clone();
+            assert_eq!(g7["model"], base_opts["model"], "{g7}");
+
             drop(cw);
             drop(cr);
             tokio::time::timeout(Duration::from_secs(30), task)

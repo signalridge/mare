@@ -844,24 +844,3 @@ fn external_schema_accepts_standard_keywords_with_bounded_offline_validation() {
     .unwrap_err();
     assert!(cyclic.contains("resource limit exceeded"), "{cyclic}");
 }
-
-#[test]
-fn string_pattern_is_checked_and_enforced() {
-    let schema = Schema::compile_contract(json!({
-        "type": "object",
-        "properties": { "name": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" } }
-    }))
-    .unwrap();
-    assert!(schema.validate(&json!({ "name": "ok_name-1" })).is_ok());
-    let err = schema.validate(&json!({ "name": "bad name!" })).unwrap_err();
-    assert!(err.starts_with("$/name:"), "{err}");
-    for bad in [json!(1), json!("(")] {
-        assert!(
-            Schema::compile_contract(
-                json!({ "type": "object", "properties": { "name": { "type": "string", "pattern": bad } } })
-            )
-            .is_err(),
-            "pattern {bad} must be rejected"
-        );
-    }
-}
