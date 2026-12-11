@@ -390,3 +390,56 @@ async fn faux_echo_compaction_accounts_for_system_and_tools_so_tokens_after_is_s
     })
     .await;
 }
+
+/// Issue #882: when the provider's reported usage differs from the local estimate, a measured
+/// `tokens_before` is not compared with an estimated `tokens_after` (the compacted context has no
+/// usage yet): both are reported on the estimate basis.
+#[tokio::test]
+async fn compaction_reports_before_and_after_on_one_basis_when_provider_usage_differs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": { "compact": { "auto": false, "keep_recent_tokens": 150, "recent_user_tokens": 0 } }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r#"
+            local turn = 0
+            L:provider('faux').stream = function(req, sink)
+                turn = turn + 1
+                local text = req.purpose == 'compact' and '## Summary\nshort summary'
+                    or ('answer ' .. turn .. ' ' .. string.rep('detail ', 600))
+                sink({type = 'text_delta', delta = text})
+                -- a provider whose count of the same context is far below the local estimate
+                return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = text}},
+                    usage = {input = 50, output = 10, cache_read = 0, cache_write = 0}}
+            end
+            COMPLETED = nil
+            C.cordis:on('compact/completed', function(ev) COMPLETED = ev end)
+            "#,
+        )
+        .await;
+        for i in 0..3 {
+            let r = h.prompt(&format!("turn {i}"), json!({})).await.unwrap();
+            assert!(r["error"].is_null(), "{r}");
+        }
+        let (status, before, after, before_measured, after_measured): (String, i64, i64, bool, bool) = eval(
+            &h,
+            r#"
+            local r = K:run(nil, { reason = "manual" })
+            return tostring(r and r.status), r.tokens_before, r.tokens_after,
+                COMPLETED.tokens_before_measured == true, COMPLETED.tokens_after_measured == true
+            "#,
+        )
+        .await;
+        assert_eq!(status, "compacted");
+        assert_eq!(before_measured, after_measured, "before and after must share one basis");
+        assert!(before > after, "compaction must not report a token increase: {before} -> {after}");
+        h.shutdown().await;
+    })
+    .await;
+}

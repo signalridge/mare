@@ -3576,10 +3576,10 @@ fn cli_flag_validation_and_error_stream_consistency() {
     assert!(!String::from_utf8_lossy(&plug.stderr).trim().is_empty());
 }
 
-/// Issue #876: unknown `compact.stages` names fail `--strict-config` and warn in `mare doctor`,
+/// Issue #876: unknown `compact.stages` names fail `--strict-config` and fail `mare doctor`,
 /// while custom stages registered via `compact.register_stage` pass validation cleanly.
 #[test]
-fn compact_stages_unknown_warns_doctor_and_fails_strict_config() {
+fn compact_stages_unknown_fails_doctor_and_strict_config() {
     let home = tempfile::tempdir().unwrap();
     let cfg_dir = home.path().join("config");
     std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
@@ -3613,7 +3613,7 @@ fn compact_stages_unknown_warns_doctor_and_fails_strict_config() {
         .find(|c| c["name"] == "compact stages")
         .unwrap_or_else(|| panic!("expected compact stages check in doctor output: {doc}"));
     assert_eq!(stage_check["ok"], false, "{stage_check}");
-    assert_eq!(stage_check["warn"], true, "{stage_check}");
+    assert_ne!(stage_check["warn"], true, "an unknown stage disables compaction: a failure, not a warning");
     assert!(
         stage_check["detail"].as_str().unwrap_or("").contains("bogus"),
         "expected bogus stage in doctor detail: {stage_check}"
@@ -3666,6 +3666,11 @@ return {
     assert!(
         !ok_checks.iter().any(|c| c["name"] == "compact stages" && c["ok"] == false),
         "registered custom stage must not warn in doctor: {doc_ok}"
+    );
+    assert_eq!(
+        doc["failures"].as_u64().unwrap(),
+        doc_ok["failures"].as_u64().unwrap() + 1,
+        "the unknown stage must count as a doctor failure: {doc} vs {doc_ok}"
     );
 
     // (a) Duplicate disposer() on A while same-named B stays active must keep stage active
