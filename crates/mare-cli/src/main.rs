@@ -295,10 +295,6 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
             if matches!(mode, Mode::Print | Mode::Json) {
                 return Ok(crate::headless::usage_error(mode == Mode::Json, &msg));
             }
-            if cli.effort.as_deref().is_some_and(|eff| !is_valid_effort_name(eff)) {
-                eprintln!("mare: {msg}");
-                return Ok(2);
-            }
             return Err(e);
         }
     };
@@ -343,13 +339,6 @@ fn resolve_mode(cli: &Cli) -> Mode {
     }
 }
 
-pub(crate) fn is_valid_effort_name(s: &str) -> bool {
-    matches!(
-        s,
-        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "none" | "light" | "extra_high" | "ultra"
-    )
-}
-
 pub(crate) fn write_startuptime(path: Option<&Path>) {
     let Some(path) = path else {
         return;
@@ -389,9 +378,6 @@ pub(crate) fn build_cli_config_and_trust(
         cfg.value["model"] = serde_json::Value::String(m.clone());
     }
     if let Some(e) = &cli.effort {
-        if !is_valid_effort_name(e) {
-            anyhow::bail!("invalid effort {e:?}; expected one of: off, minimal, low, medium, high, xhigh, max");
-        }
         cfg.value["effort"] = serde_json::Value::String(e.clone());
     }
     if let Some(t) = &cli.tools {
@@ -914,12 +900,6 @@ pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::re
                 warnings.extend(plugin_warns);
             }
         }
-    }
-    if let Some(effort) = host.config().get("effort").and_then(serde_json::Value::as_str)
-        && !is_valid_effort_name(effort)
-    {
-        warnings
-            .push(format!("unknown effort `{effort}`; expected one of: off, minimal, low, medium, high, xhigh, max"));
     }
     if warnings.is_empty() {
         return Ok(());

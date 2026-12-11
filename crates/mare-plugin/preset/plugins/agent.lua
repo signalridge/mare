@@ -44,9 +44,9 @@ return {
 		},
 		max_image_wire_bytes = {
 			type = "integer",
-			min = 1,
+			min = 0,
 			default = 20 * 1024 * 1024,
-			desc = "Maximum estimated inline image bytes before offloading older images.",
+			desc = "Maximum estimated inline image bytes before offloading older images; 0 disables offloading.",
 		},
 	},
 	apply = function(ctx, cfg)

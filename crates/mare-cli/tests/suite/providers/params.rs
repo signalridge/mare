@@ -1006,6 +1006,37 @@ async fn invocation_effort_overrides_per_model_values_in_cli_then_environment_or
     .await
 }
 
+/// An invocation effort names any level a model defines, not only the built-in ones: `MARE_EFFORT`
+/// with a model-defined level reaches the request and is no configuration warning.
+#[tokio::test]
+async fn invocation_effort_accepts_a_model_defined_level() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        env.set_var("MARE_EFFORT", "deep");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.params { match = \"openai/gpt-6.1-terra\", define = { effort = { only = { \"low\", \"medium\", \"high\", \"deep\" }, options = { { value = \"deep\" } } } } }\n",
+        )
+        .unwrap();
+        let h =
+            env.host().user_config(false).config(json!({ "model": "openai/gpt-6.1-terra" })).no_session().build().await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (effort, error, warnings): (String, String, String) = eval(
+            &h,
+            r#"local R = LLM:resolve_params(LLM:resolve("openai/gpt-6.1-terra"))
+               return tostring(R.params.effort), tostring(R.error), table.concat(mare.config_warnings(), "\n")"#,
+        )
+        .await;
+        assert_eq!(effort, "deep", "error: {error}; warnings: {warnings}");
+        assert!(!warnings.contains("effort"), "{warnings}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn old_global_effort_state_does_not_override_the_model_default() {
     local(async {
