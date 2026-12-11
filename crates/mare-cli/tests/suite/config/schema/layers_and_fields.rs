@@ -585,7 +585,6 @@ async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
             r#"
             mare.setup {
                 model = 'faux/echo',
-                effort = 'bogus_effort',
                 border = 'invalid_border',
                 cache_retention = 'forever',
                 trust_default = 'always',
@@ -602,7 +601,6 @@ async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
         expose(&h);
         let warnings: String = eval(&h, "return table.concat(mare.config_warnings(), '\\n')").await;
         for path in [
-            "effort",
             "border",
             "cache_retention",
             "trust_default",
@@ -639,7 +637,6 @@ async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
 
             local desc = mare.config_describe()
             local border_choices = desc["border"] and desc["border"].choices or {}
-            local effort_choices = desc["effort"] and desc["effort"].choices or {}
             local icons_choices = desc["icons"] and desc["icons"].choices or {}
             return mare.json.encode({
                 zero_ok = zero_ok,
@@ -653,7 +650,6 @@ async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
                 false_proto = false_proto,
                 no_new_warnings = warn_after == warn_before,
                 border_choices = border_choices,
-                effort_count = #effort_choices,
                 icons_choices = icons_choices,
             })
             "#,
@@ -674,8 +670,26 @@ async fn wave3e_enum_choices_min_bounds_and_invocation_only_runtime_checks() {
             parsed["border_choices"],
             json!(["rounded", "single", "plain", "double", "thick", "hidden", "none"])
         );
-        assert_eq!(parsed["effort_count"], json!(11), "{parsed}");
         assert_eq!(parsed["icons_choices"], json!(["nerd", "unicode", "ascii"]));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `plugins.agent.max_image_wire_bytes = 0` disables image offloading: it is a valid value, not a
+/// configuration warning.
+#[tokio::test]
+async fn agent_max_image_wire_bytes_zero_is_valid() {
+    local(async {
+        let (_env, h) = probe_host("mare.plugin('agent', { max_image_wire_bytes = 0 })\n").await;
+        expose(&h);
+        let (value, warnings): (i64, String) = eval(
+            &h,
+            "return mare.config.plugins.agent.max_image_wire_bytes, table.concat(mare.config_warnings(), '\\n')",
+        )
+        .await;
+        assert!(!warnings.contains("max_image_wire_bytes"), "{warnings}");
+        assert_eq!(value, 0);
         h.shutdown().await;
     })
     .await

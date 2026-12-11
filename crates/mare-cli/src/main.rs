@@ -295,10 +295,6 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
             if matches!(mode, Mode::Print | Mode::Json) {
                 return Ok(crate::headless::usage_error(mode == Mode::Json, &msg));
             }
-            if cli.effort.as_deref().is_some_and(|eff| !is_valid_effort_name(eff)) {
-                eprintln!("mare: {msg}");
-                return Ok(2);
-            }
             return Err(e);
         }
     };
@@ -343,13 +339,6 @@ fn resolve_mode(cli: &Cli) -> Mode {
     }
 }
 
-pub(crate) fn is_valid_effort_name(s: &str) -> bool {
-    matches!(
-        s,
-        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "none" | "light" | "extra_high" | "ultra"
-    )
-}
-
 pub(crate) fn write_startuptime(path: Option<&Path>) {
     let Some(path) = path else {
         return;
@@ -389,9 +378,6 @@ pub(crate) fn build_cli_config_and_trust(
         cfg.value["model"] = serde_json::Value::String(m.clone());
     }
     if let Some(e) = &cli.effort {
-        if !is_valid_effort_name(e) {
-            anyhow::bail!("invalid effort {e:?}; expected one of: off, minimal, low, medium, high, xhigh, max");
-        }
         cfg.value["effort"] = serde_json::Value::String(e.clone());
     }
     if let Some(t) = &cli.tools {
@@ -915,11 +901,26 @@ pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::re
             }
         }
     }
-    if let Some(effort) = host.config().get("effort").and_then(serde_json::Value::as_str)
-        && !is_valid_effort_name(effort)
+    // an invocation effort may name any level a model defines, so it is checked by the model-aware
+    // parameter resolution rather than against a fixed list; an unknown `--effort` is a usage error
+    if host.config().get("effort").and_then(serde_json::Value::as_str).is_some()
+        && let Some(llm) = host.service_table("llm")
+        && let Ok((Some(err), layer)) = host
+            .lua()
+            .load(
+                "local L = ...; local m = L:current(); local R = m and L:resolve_params(m)\n\
+                 local src = mare.config_sources and mare.config_sources().effort\n\
+                 return R and R.error, src and src.layer",
+            )
+            .set_name("@core/effort_check")
+            .call_async::<(Option<String>, Option<String>)>(llm)
+            .await
+        && err.starts_with("unknown effort")
     {
-        warnings
-            .push(format!("unknown effort `{effort}`; expected one of: off, minimal, low, medium, high, xhigh, max"));
+        if layer.as_deref() == Some("cli") {
+            return Err(err);
+        }
+        warnings.push(err);
     }
     if warnings.is_empty() {
         return Ok(());

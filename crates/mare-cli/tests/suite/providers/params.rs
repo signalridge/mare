@@ -1006,6 +1006,63 @@ async fn invocation_effort_overrides_per_model_values_in_cli_then_environment_or
     .await
 }
 
+/// An invocation effort names any level a model defines, not only the built-in ones: `MARE_EFFORT`
+/// with a model-defined level reaches the request and is no configuration warning.
+#[tokio::test]
+async fn invocation_effort_accepts_a_model_defined_level() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        env.set_var("MARE_EFFORT", "deep");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.params { match = \"openai/gpt-6.1-terra\", define = { effort = { only = { \"low\", \"medium\", \"high\", \"deep\" }, options = { { value = \"deep\" } } } } }\n",
+        )
+        .unwrap();
+        let h =
+            env.host().user_config(false).config(json!({ "model": "openai/gpt-6.1-terra" })).no_session().build().await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (effort, error, warnings): (String, String, String) = eval(
+            &h,
+            r#"local R = LLM:resolve_params(LLM:resolve("openai/gpt-6.1-terra"))
+               return tostring(R.params.effort), tostring(R.error), table.concat(mare.config_warnings(), "\n")"#,
+        )
+        .await;
+        assert_eq!(effort, "deep", "error: {error}; warnings: {warnings}");
+        assert!(!warnings.contains("effort"), "{warnings}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `--strict-config` refuses an invocation effort no model defines and accepts a model-defined one.
+#[test]
+fn strict_config_checks_the_invocation_effort_against_model_levels() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        "mare.params { match = \"faux/echo\", define = { effort = { only = { \"low\", \"deep\" }, options = { { value = \"deep\" } } } } }\n",
+    )
+    .unwrap();
+    let run = |effort: &str| {
+        mare_cmd()
+            .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "hi"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_EFFORT", effort)
+            .current_dir(home.path())
+            .stdin(std::process::Stdio::null())
+            .run_output()
+    };
+    let bogus = run("bogus");
+    assert_eq!(bogus.status.code(), Some(2), "{}", String::from_utf8_lossy(&bogus.stderr));
+    assert!(String::from_utf8_lossy(&bogus.stderr).contains("unknown effort \"bogus\""));
+    let deep = run("deep");
+    assert!(deep.status.success(), "{}", String::from_utf8_lossy(&deep.stderr));
+}
+
 #[tokio::test]
 async fn old_global_effort_state_does_not_override_the_model_default() {
     local(async {
