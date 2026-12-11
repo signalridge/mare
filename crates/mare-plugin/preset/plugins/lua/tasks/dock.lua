@@ -543,7 +543,7 @@ return function(ctx, _cfg, store, view, svc)
 		local summary_only = mh == 1 and #nav_rows > 1
 		local narrow_ultra_short = (h <= 12 and w <= 42 and #nav_rows > cap)
 		local reachable = {}
-		local pin_n, extra_waiting, scroll_cap
+		local pin_n, extra_waiting, scroll_cap, slot_cap
 		if summary_only then
 			pin_n = 0
 			extra_waiting = #pinned
@@ -554,15 +554,29 @@ return function(ctx, _cfg, store, view, svc)
 				extra_waiting = #pinned
 				scroll_cap = 0
 			else
-				local slot_cap = math.max(1, cap - 1)
+				slot_cap = math.max(1, cap - 1)
 				pin_n = math.min(#pinned, slot_cap)
 				extra_waiting = #pinned - pin_n
 				scroll_cap = math.max(0, slot_cap - pin_n)
 			end
 		else
+			slot_cap = cap
 			pin_n = math.min(#pinned, cap)
 			extra_waiting = #pinned - pin_n
 			scroll_cap = math.max(0, cap - pin_n)
+		end
+		if focused and slot_cap and scroll_cap == 0 and extra_waiting == 0 and pin_n > 0 and #scrollable > 0 then
+			-- while navigating, every waiting row fits but leaves no room to scroll: scroll over all
+			-- rows (waiting rows first) so the other tasks stay reachable; unfocused, the waiting
+			-- rows stay pinned in view
+			local all = {}
+			for _, r in ipairs(pinned) do
+				all[#all + 1] = r
+			end
+			for _, r in ipairs(scrollable) do
+				all[#all + 1] = r
+			end
+			scrollable, pin_n, scroll_cap = all, 0, slot_cap
 		end
 		for i = 1, pin_n do
 			reachable[#reachable + 1] = pinned[i]

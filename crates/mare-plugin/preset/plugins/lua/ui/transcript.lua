@@ -709,7 +709,7 @@ return function(D)
 		elseif text ~= raw or cur.text.dirty then
 			U.update(cur.text.id, { markdown = text })
 		end
-		present_text(cur.text.id, raw, node, false)
+		present_text(cur.text.id, text, node, false)
 		U.finish(cur.text.id)
 		cur.text = nil
 	end
