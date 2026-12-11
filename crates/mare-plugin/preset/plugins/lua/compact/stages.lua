@@ -314,6 +314,12 @@ return function(D)
 			other_errs = other_errs + 1
 		end
 		local after, after_measured, est_after = measure_with_basis(nil, { include_estimate = true })
+		-- report both counts on one basis: the compacted context has no provider usage yet, so a
+		-- measured `before` beside an estimated `after` is replaced by the estimate of `before`
+		local report_before, report_before_measured = before, before_measured
+		if before_measured and not after_measured and est_before then
+			report_before, report_before_measured = est_before, false
+		end
 		local budget_after = math.max(after, est_after or after)
 		local local_after = estimate(messages())
 		local progressed = (did or S.version > version_before) and local_after < local_before
@@ -416,9 +422,9 @@ return function(D)
 			status = compact_status,
 			stalled = stalled_info ~= nil or nil,
 			summary = st.summary,
-			tokens_before = before,
+			tokens_before = report_before,
 			tokens_after = after,
-			tokens_before_measured = before_measured,
+			tokens_before_measured = report_before_measured,
 			tokens_after_measured = after_measured,
 			pruned_count = st.pruned_count,
 			offloaded_count = st.offloaded,
@@ -451,9 +457,9 @@ return function(D)
 				item = {
 					type = "compaction",
 					reason = reason,
-					tokens_before = before,
+					tokens_before = report_before,
 					tokens_after = after,
-					tokens_before_measured = before_measured,
+					tokens_before_measured = report_before_measured,
 					tokens_after_measured = after_measured,
 					pruned_count = st.pruned_count,
 					offloaded_count = st.offloaded,
@@ -477,7 +483,7 @@ return function(D)
 				and not st.length_suppressed
 				and reason ~= "model_switch"
 			then
-				return { status = "nothing_to_compact", tokens_before = before, tokens_after = after }
+				return { status = "nothing_to_compact", tokens_before = report_before, tokens_after = after }
 			end
 			return nil,
 				err,
@@ -488,7 +494,7 @@ return function(D)
 		end
 		return {
 			status = (did or summarized or S.version > version_before) and "compacted" or "unchanged",
-			tokens_before = before,
+			tokens_before = report_before,
 			tokens_after = after,
 		}
 	end

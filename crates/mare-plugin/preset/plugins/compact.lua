@@ -461,7 +461,6 @@ return {
 				checks[#checks + 1] = {
 					name = "compact stages",
 					ok = false,
-					warn = true,
 					detail = table.concat(warnings, "; "),
 				}
 			end
