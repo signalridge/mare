@@ -1185,6 +1185,36 @@ async fn startup_spill_sweep_cleans_aged_orphaned_bash_spills_only() {
     .await;
 }
 
+/// The startup sweep keeps an aged `state/spill/bash-*.log` whose writer (the pid and start time
+/// in its name) is still running: a command silent for longer than `cleanup_period_days` keeps its
+/// log.
+#[tokio::test]
+async fn startup_spill_sweep_keeps_the_log_of_a_still_running_command() {
+    local(async {
+        let env = TestEnv::new().await;
+        let bash_dir = env.home.path().join("state/spill");
+        mare_shared::private::create_dir_all(&bash_dir).unwrap();
+        let pid = std::process::id();
+        let tag = match mare_binding::peers::start_time(pid) {
+            Some(start) => format!("{pid}-s{start}"),
+            None => pid.to_string(),
+        };
+        let live = bash_dir.join(format!("bash-{tag}-20250101-000000-abcdef.log"));
+        let file = mare_shared::private::create_new(&live).unwrap();
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400)),
+        )
+        .unwrap();
+
+        let h = env.host().builtins(&["spill"]).no_session().build().await;
+        h.shutdown().await;
+
+        assert!(live.exists(), "the log of a still-running command must survive the startup sweep");
+    })
+    .await;
+}
+
 /// Regression for #990 F3: configuring a custom `plugins.spill.root` still sweeps aged orphaned
 /// `state/spill/bash-*.log` files at startup while leaving unrelated `new_local({ root = ... })`
 /// calls isolated from global `state/spill`.
