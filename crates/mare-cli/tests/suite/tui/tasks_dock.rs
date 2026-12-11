@@ -934,6 +934,19 @@ async fn single_waiting_row_at_one_row_cap_keeps_other_tasks_reachable() {
         t.step().await;
         let opened: String = eval(&t.vt.host, r#"return OPENED_IDS[#OPENED_IDS] or """#).await;
         assert_eq!(opened, "run-two");
+
+        // Unfocused, the waiting row is shown again even though the dock was scrolled past it.
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("blurred dock shows the waiting row", |s| s.contains("! wait-one") && !s.contains("▸")).await;
+
+        // The narrow short layout reaches the other task the same way.
+        exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
+        t.vt.resize(40, 12);
+        t.until("narrow dock shows the waiting row", |s| s.contains("! wait-one")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("narrow dock focused on wait-one", |s| s.contains("▸ ! wait-one")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("narrow Down reaches run-two", |s| s.lines().any(|l| l.contains("▸") && l.contains("run-two"))).await;
     })
     .await;
 }
