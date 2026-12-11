@@ -140,6 +140,8 @@ impl Kernel {
             )
             .chain(st.defs.iter().flat_map(|def| def.contracts.values()))
             .flat_map(|contract| contract.events.values())
+            // definitions turned off before registration keep their events subscribable too
+            .chain(st.declared.iter().filter(|d| d.effective).flat_map(|d| d.events.iter()))
         {
             st.contract_events_cache.entry(spec.name.clone()).or_insert_with(|| spec.clone());
         }

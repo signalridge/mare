@@ -737,7 +737,14 @@ impl Kernel {
     /// Records what every definition read for the current config declares (the host calls it
     /// with all of them, before leaving out the turned-off ones).
     pub fn set_declared(&self, declared: Vec<Declared>) {
-        self.st().declared = declared;
+        let config = self.config();
+        {
+            let mut st = self.st();
+            st.declared = declared;
+            Self::rebuild_event_catalog_locked(&mut st, &config);
+        }
+        crate::dispatch::policy_prims::sync_points(self);
+        self.sync_event_log_contracts();
     }
 
     /// Records the host's same-origin duplicate and reserved-name refusals for `refused_definitions`.

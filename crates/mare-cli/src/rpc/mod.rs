@@ -144,6 +144,9 @@ impl Principal {
 pub(super) struct RuntimeDefaults {
     pub anchor_session_id: Option<String>,
     pub anchor_reload_epoch: Option<u64>,
+    /// The anchor a `session.create` switched to after these defaults were written, with its
+    /// reload epoch then: a `/reload config` there clears them too.
+    pub switched_anchor: Option<(String, u64)>,
     pub model: Option<J>,
     pub effort: Option<J>,
     pub options: serde_json::Map<String, J>,
@@ -557,6 +560,11 @@ impl RpcRuntime {
                 }
             }
         }
+        if let Some((sid, epoch)) = defaults.switched_anchor.clone()
+            && self.manager.session(&sid).is_ok_and(|rt| rt.host.reload_epoch() != epoch)
+        {
+            *defaults = RuntimeDefaults::default();
+        }
         defaults.clone()
     }
 
@@ -868,6 +876,15 @@ impl RpcRuntime {
 
     async fn on_session_opened(&self, rt: &Rc<SessionRuntime>, creator: Option<&Rc<Conn>>, make_default: bool) {
         if make_default || self.anchor_session_id.borrow().is_none() || self.anchor_session().is_err() {
+            // Runtime defaults follow the anchor: a `/reload config` on the new anchor clears
+            // them, as one on the anchor they were written on does.
+            self.refresh_runtime_defaults();
+            {
+                let mut defaults = self.runtime_defaults.borrow_mut();
+                if defaults.anchor_session_id.as_deref().is_some_and(|sid| sid != rt.session_id) {
+                    defaults.switched_anchor = Some((rt.session_id.clone(), rt.host.reload_epoch()));
+                }
+            }
             *self.anchor_session_id.borrow_mut() = Some(rt.session_id.clone());
             let prev = self.fallback_host.borrow_mut().replace(rt.host.clone());
             self.shutdown_detached_host(prev).await;
@@ -1036,12 +1053,15 @@ impl RpcRuntime {
         conns.sort_by_key(|c| {
             let caps = c.caps.borrow();
             let ui_declined = c.ui_declined_on(host_key);
-            let tier = if host.shell.is_attached(c.id) && !ui_declined && caps.ui {
-                0u8
-            } else if caps.approvals || caps.elicitation {
-                1u8
-            } else {
-                2u8
+            // The slot answers approvals too: a client that can answer them comes before an
+            // attached UI-only one, which would leave every approval unavailable.
+            let attached_ui = host.shell.is_attached(c.id) && !ui_declined && caps.ui;
+            let tier = match (attached_ui, caps.approvals) {
+                (true, true) => 0u8,
+                (false, true) => 1,
+                (true, false) => 2,
+                (false, false) if caps.elicitation => 3,
+                (false, false) => 4,
             };
             (tier, c.id.0)
         });

@@ -48,7 +48,7 @@ return {
 				registration = true,
 				replace_key = "name",
 				params = object({
-					name = { type = "string", minLength = 1, maxLength = 64 },
+					name = { type = "string", minLength = 1, maxLength = 64, pattern = "^[A-Za-z0-9_-]+$" },
 					description = { type = "string", minLength = 1 },
 					parameters = { type = "object", additionalProperties = true },
 					snippet = string,

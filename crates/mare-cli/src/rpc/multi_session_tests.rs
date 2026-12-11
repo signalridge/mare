@@ -1628,6 +1628,32 @@ async fn reload_config_on_anchor_session_clears_runtime_defaults_for_session_cre
             assert_eq!(g3["plugins.approvals.policy"], base_opts["plugins.approvals.policy"], "{g3}");
             assert_eq!(g3["model"], base_opts["model"], "{g3}");
 
+            // `session.create` moves the anchor: `/reload config` on the NEW anchor clears the
+            // defaults written on the old one as well.
+            assert_eq!(rpc.anchor_session_id.borrow().as_deref(), Some(s3.as_str()));
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":8,"method":"options.set","params":{"session_id":s3,"values":{"model":"faux/echo2"}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 8).await.get("error").is_none());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":9,"method":"session.create","params":{}})).await;
+            let s4 = read_reply(&mut cr, 9).await["result"]["session_id"].as_str().unwrap().to_string();
+            assert_eq!(rpc.anchor_session_id.borrow().as_deref(), Some(s4.as_str()));
+            let s4_rt = rpc.manager.session(&s4).unwrap();
+            let before_epoch = s4_rt.host.reload_epoch();
+            s4_rt.host.reload_config().await.unwrap();
+            assert!(s4_rt.host.reload_epoch() > before_epoch);
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":10,"method":"session.create","params":{}})).await;
+            let s5 = read_reply(&mut cr, 10).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":11,"method":"options.get","params":{"session_id":s5,"keys":["model"]}}),
+            )
+            .await;
+            let g5 = read_reply(&mut cr, 11).await["result"].clone();
+            assert_eq!(g5["model"], base_opts["model"], "{g5}");
+
             drop(cw);
             drop(cr);
             tokio::time::timeout(Duration::from_secs(30), task)
