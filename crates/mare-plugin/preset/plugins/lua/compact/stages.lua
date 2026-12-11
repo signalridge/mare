@@ -220,8 +220,6 @@ return function(D)
 			instructions = instructions,
 			over = math.max(before, est_before) > limit,
 			force_prune = reason == "overflow",
-			before_measured = before_measured,
-			initial_before = before,
 		}
 		if S.prepared then
 			S.prepared.length_suppressed = nil
@@ -315,9 +313,9 @@ return function(D)
 		end
 		local after, after_measured, est_after = measure_with_basis(nil, { include_estimate = true })
 		-- report both counts on one basis: the compacted context has no provider usage yet, so a
-		-- measured `before` beside an estimated `after` is replaced by the estimate of `before`
+		-- `before` that is (partly) provider-measured is replaced by the estimate of the same context
 		local report_before, report_before_measured = before, before_measured
-		if before_measured and not after_measured and est_before then
+		if not after_measured and est_before then
 			report_before, report_before_measured = est_before, false
 		end
 		local budget_after = math.max(after, est_after or after)

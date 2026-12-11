@@ -2961,7 +2961,7 @@ async fn session_resume_marks_trailing_empty_usage_turn_as_estimated() {
 }
 
 #[tokio::test]
-async fn smaller_provider_usage_stays_measured_across_statusline_and_compact() {
+async fn smaller_provider_usage_stays_measured_in_statusline_and_compaction_reports_one_basis() {
     local(async {
         let mut t = Term::with(
             json!([]),
@@ -3050,16 +3050,19 @@ async fn smaller_provider_usage_stays_measured_across_statusline_and_compact() {
         .await;
         t.submit("/compact").await;
         t.until_vt("compaction settled", |t| !t.vt.busy() && t.history().contains("Compacted")).await;
-        let (tb, tbm, basis, hist): (i64, bool, String, String) = (
+        let (tb, ta, tbm, basis, hist): (i64, i64, bool, String, String) = (
             eval(&t.vt.host, "local ents = S:entries(); for i = #ents, 1, -1 do if ents[i].type == 'compaction' then return ents[i].tokens_before or -1 end end; return -1").await,
+            eval(&t.vt.host, "local ents = S:entries(); for i = #ents, 1, -1 do if ents[i].type == 'compaction' then return ents[i].tokens_after or -1 end end; return -1").await,
             eval(&t.vt.host, "return COMPACT_EV ~= nil and COMPACT_EV.tokens_before_measured == true").await,
             eval(&t.vt.host, "local ents = S:entries(); for i = #ents, 1, -1 do if ents[i].type == 'compaction' then return tostring(ents[i].token_basis) end end; return 'missing'").await,
             t.history(),
         );
-        assert_eq!(tb, 80, "compaction before-count must share the same measured source (80), not heuristic");
-        assert!(tbm, "compact/completed must mark tokens_before_measured = true when provider usage was valid");
-        assert_eq!(basis, "context_measured_before");
-        assert!(hist.contains("80 → ~") && !hist.contains("~80 →"), "compaction notice must show measured 80 before -> ~estimated after:\n{hist}");
+        // #882: the compacted context has no provider usage yet, so before and after are both
+        // estimates of the context rather than the provider's 80 beside an estimate
+        assert!(tb > ta && ta > 0, "the record compares on one basis: {tb} -> {ta}");
+        assert!(!tbm, "compact/completed reports the estimated before-count beside the estimated after-count");
+        assert_eq!(basis, "context_estimated");
+        assert!(!hist.contains("80 → ~"), "compaction notice must not mix measured and estimated counts:\n{hist}");
     })
     .await
 }
@@ -3191,7 +3194,9 @@ async fn smaller_usage_with_trailing_empty_usage_stays_consistent_between_status
         )
         .await;
         assert_eq!(before_ev_tokens, basis_tokens, "compact/before.tokens must match statusline/basis");
-        assert_eq!(completed_before, basis_tokens, "compact/completed.tokens_before must match statusline/basis");
+        // #882: the after-count is an estimate, so the reported before-count is the estimate of the
+        // same context (the conservative measure), not the partly measured basis
+        assert_eq!(completed_before, conservative, "compact/completed.tokens_before must be the context estimate");
         assert!(!completed_measured);
     })
     .await
