@@ -8974,7 +8974,7 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
             }
 
             // 3. SIGKILL against terminal shell returns terminal.signal_refused (not -32603 internal).
-            let cmd = if cfg!(windows) { json!(["cmd", "/c", "ping -n 10 127.0.0.1 >NUL"]) } else { json!(["sh", "-c", "trap '' INT TERM; sleep 10"]) };
+            let cmd = if cfg!(windows) { json!(["cmd", "/c", "ping -n 10 127.0.0.1 >NUL"]) } else { json!(["sh", "-c", "trap '' INT TERM; echo TRAPS_SET; sleep 10"]) };
             let (prog, args) = (cmd[0].as_str().unwrap(), cmd.as_array().unwrap()[1..].to_vec());
             rpc_send(
                 &mut cw,
@@ -8996,6 +8996,26 @@ async fn terminal_validation_sigkill_refusal_and_unix_close_grace() {
             assert!(!sig_msg.contains("stack traceback") && !sig_msg.contains(".lua:"), "{sig_rep}");
 
             // 4. On Unix, a shell ignoring INT and TERM runs Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL.
+            // Close only once the traps are in place: before that, Ctrl+C ends the shell at once.
+            #[cfg(unix)]
+            {
+                let mut seen = String::new();
+                let mut cursor = 0u64;
+                let mut id = 100;
+                while !seen.contains("TRAPS_SET") {
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","id":id,"method":"terminal.read","params":{"session_id":s1,"terminal_id":tid,"output_offset":cursor,"wait_ms":5000}}),
+                    )
+                    .await;
+                    let r = read_reply(&mut cr, id).await;
+                    assert!(r["error"].is_null(), "{r}");
+                    assert_eq!(r["result"]["status"], "running", "shell ended before its traps were set: {r}");
+                    seen.push_str(r["result"]["text"].as_str().unwrap_or(""));
+                    cursor = r["result"]["next_output_offset"].as_u64().unwrap();
+                    id += 1;
+                }
+            }
             #[cfg(unix)]
             let started = std::time::Instant::now();
             rpc_send(
