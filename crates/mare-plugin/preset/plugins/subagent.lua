@@ -976,8 +976,9 @@ return {
 				if type(resolved.model) ~= "string" or resolved.model:match("^%s*$") then
 					lib.fail("invalid_arguments", "subagent model must be a non-empty string")
 				end
-				-- the child loads its own plugins (custom `config.plugins`, or another workspace's
-				-- project plugins for a different `cwd`): only it can tell whether the model exists
+				-- the child loads its own plugins with custom `config.plugins`, and maybe another
+				-- project's for a different `cwd`: leave those to `mare.subagent.start`, which
+				-- compares the project roots and still rejects an unknown model in this project
 				local parent_cwd = (
 					tool_context
 					and type(tool_context.cwd) == "string"

@@ -1391,14 +1391,14 @@ async fn start_prepared(
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| StartError::coded("invalid_arguments", "subagent model must be a non-empty string"))?;
-        // The child loads its own plugins (custom `config.plugins`, or another workspace's project
-        // plugins for a different `cwd`): only it can tell whether the model exists.
+        // The child loads its own plugins (custom `config.plugins`, or another project's plugins
+        // for a `cwd` under a different project root): only it can tell whether the model exists.
         let has_custom_plugins = spec.get("config").and_then(|c| c.get("plugins")).is_some_and(|v| !v.is_null());
         let parent = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade());
         let other_workspace = spec.get("cwd").and_then(|v| v.as_str()).is_some_and(|cwd| {
             parent.as_ref().is_some_and(|host| {
-                let canon = |p: &std::path::Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                canon(std::path::Path::new(cwd)) != canon(&host.cwd)
+                let root = |p: &std::path::Path| mare_shared::project::resource_root(p).root;
+                root(&host.cwd.join(cwd)) != root(&host.cwd)
             })
         });
         if !has_custom_plugins

@@ -2586,6 +2586,15 @@ end }
             json!(null)
         });
     assert_eq!(unknown["error"]["data"]["code"], "invalid_arguments", "{unknown}");
+    // a subdirectory of the parent's own project is not another workspace: still rejected up front
+    let sub = work.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let unknown_sub = rpc.call_raw(
+        "subagent.start",
+        json!({ "session_id": sid, "prompt": "hi", "cwd": sub, "model": "custom/model" }),
+        |_| json!(null),
+    );
+    assert_eq!(unknown_sub["error"]["data"]["code"], "invalid_arguments", "{unknown_sub}");
 
     let started = rpc.call_raw(
         "subagent.start",
