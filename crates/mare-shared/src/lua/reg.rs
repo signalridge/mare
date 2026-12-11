@@ -510,8 +510,24 @@ where
     table.set(name, f)
 }
 
+/// The receiver of a method call: a wrong one (e.g. `obj.method(x)` instead of `obj:method(x)`)
+/// is reported like a bad argument instead of as mlua's own conversion error.
+fn method_receiver<U: mlua::FromLua>(
+    lua: &Lua,
+    full: &str,
+    class_name: &str,
+    args: &mut MultiValue,
+) -> mlua::Result<U> {
+    let this = args.pop_front().unwrap_or(Value::Nil);
+    let got = this.type_name();
+    U::from_lua(this, lua).map_err(|err| match err {
+        mlua::Error::UserDataBorrowError | mlua::Error::UserDataBorrowMutError => err,
+        _ => mlua::Error::runtime(format!("{full}: bad self (expected {class_name}, got {got}; call it with `:`)")),
+    })
+}
+
 /// Register a public synchronous `UserData` method under `"{class_name}:{name}"`.
-pub fn sync_method<T, UDM, M, A, R>(methods: &mut UDM, class_name: &str, name: &str, method: M)
+pub fn sync_method<T: 'static, UDM, M, A, R>(methods: &mut UDM, class_name: &str, name: &str, method: M)
 where
     UDM: UserDataMethods<T>,
     M: Fn(&Lua, &T, A) -> mlua::Result<R> + MaybeSend + 'static,
@@ -519,16 +535,17 @@ where
     R: IntoLuaMulti,
 {
     let full = format!("{class_name}:{name}");
+    let class = class_name.to_owned();
     record_public(None, &full, false);
-    methods.add_method(name, move |lua, this, args: MultiValue| {
-        parse_args::<A>(lua, &full, args)
-            .and_then(|parsed| method(lua, this, parsed))
+    methods.add_function(name, move |lua, mut args: MultiValue| {
+        method_receiver::<mlua::UserDataRef<T>>(lua, &full, &class, &mut args)
+            .and_then(|this| parse_args::<A>(lua, &full, args).and_then(|parsed| method(lua, &this, parsed)))
             .map_err(|err| clean_method_error(lua, err))
     });
 }
 
 /// Register a public mutable synchronous `UserData` method under `"{class_name}:{name}"`.
-pub fn sync_method_mut<T, UDM, M, A, R>(methods: &mut UDM, class_name: &str, name: &str, mut method: M)
+pub fn sync_method_mut<T: 'static, UDM, M, A, R>(methods: &mut UDM, class_name: &str, name: &str, mut method: M)
 where
     UDM: UserDataMethods<T>,
     M: FnMut(&Lua, &mut T, A) -> mlua::Result<R> + MaybeSend + 'static,
@@ -536,10 +553,11 @@ where
     R: IntoLuaMulti,
 {
     let full = format!("{class_name}:{name}");
+    let class = class_name.to_owned();
     record_public(None, &full, false);
-    methods.add_method_mut(name, move |lua, this, args: MultiValue| {
-        parse_args::<A>(lua, &full, args)
-            .and_then(|parsed| method(lua, this, parsed))
+    methods.add_function_mut(name, move |lua, mut args: MultiValue| {
+        method_receiver::<mlua::UserDataRefMut<T>>(lua, &full, &class, &mut args)
+            .and_then(|mut this| parse_args::<A>(lua, &full, args).and_then(|parsed| method(lua, &mut this, parsed)))
             .map_err(|err| clean_method_error(lua, err))
     });
 }
@@ -554,10 +572,11 @@ where
     R: IntoLuaMulti,
 {
     let full = format!("{class_name}:{name}");
+    let class = class_name.to_owned();
     record_public(None, &full, true);
-    methods.add_async_method(name, move |lua, this, args: MultiValue| {
-        let parsed = parse_args::<A>(&lua, &full, args);
-        let fut = parsed.map(|p| method(lua.clone(), this, p));
+    methods.add_async_function(name, move |lua, mut args: MultiValue| {
+        let fut = method_receiver::<mlua::UserDataRef<T>>(&lua, &full, &class, &mut args)
+            .and_then(|this| parse_args::<A>(&lua, &full, args).map(|p| method(lua.clone(), this, p)));
         async move {
             match fut {
                 Ok(fut) => fut.await,
@@ -578,10 +597,11 @@ where
     R: IntoLuaMulti,
 {
     let full = format!("{class_name}:{name}");
+    let class = class_name.to_owned();
     record_public(None, &full, true);
-    methods.add_async_method_mut(name, move |lua, this, args: MultiValue| {
-        let parsed = parse_args::<A>(&lua, &full, args);
-        let fut = parsed.map(|p| method(lua.clone(), this, p));
+    methods.add_async_function(name, move |lua, mut args: MultiValue| {
+        let fut = method_receiver::<mlua::UserDataRefMut<T>>(&lua, &full, &class, &mut args)
+            .and_then(|this| parse_args::<A>(&lua, &full, args).map(|p| method(lua.clone(), this, p)));
         async move {
             match fut {
                 Ok(fut) => fut.await,
@@ -860,6 +880,8 @@ mod tests {
                     function() return P:check() end,
                     function() return P:fail() end,
                     function() return P:later({}) end,
+                    function() return P.check(nil, "x") end,
+                    function() return P.later(nil, "x") end,
                 }) do
                     local ok, e = pcall(f)
                     assert(not ok)
@@ -877,6 +899,8 @@ mod tests {
         assert!(errs[0].trim_end().starts_with("mare.Probe:check: bad argument"), "{}", errs[0]);
         assert_eq!(errs[1].trim_end(), "mare.Probe:fail: nope");
         assert!(errs[2].trim_end().starts_with("mare.Probe:later: bad argument"), "{}", errs[2]);
+        assert_eq!(errs[3].trim_end(), "mare.Probe:check: bad self (expected mare.Probe, got nil; call it with `:`)");
+        assert!(errs[4].trim_end().starts_with("mare.Probe:later: bad self"), "{}", errs[4]);
     }
 
     #[test]
