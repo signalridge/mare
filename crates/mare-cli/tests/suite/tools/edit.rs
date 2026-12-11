@@ -537,6 +537,32 @@ async fn edits_of_a_hard_linked_file_keep_the_link() {
     .await
 }
 
+/// Read-before-edit is keyed by the resolved path (#967): reading one hard link does not let
+/// the other name be edited unread, while a symlink shares its target's observation.
+#[cfg(unix)]
+#[tokio::test]
+async fn read_before_edit_keys_hard_links_by_path_and_symlinks_by_target() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("h1.txt"), "one\ntwo\n").unwrap();
+        std::fs::hard_link(env.cwd.join("h1.txt"), env.cwd.join("h2.txt")).unwrap();
+        std::fs::write(env.cwd.join("target.txt"), "alpha\n").unwrap();
+        std::os::unix::fs::symlink("target.txt", env.cwd.join("link.txt")).unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "h1.txt" })).await;
+        let r = call(&h, "edit", json!({ "path": "h2.txt", "old_string": "two", "new_string": "TWO" })).await;
+        assert!(r["is_error"] == true && text(&r).contains("not_observed"), "{r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("h1.txt")).unwrap(), "one\ntwo\n");
+
+        call(&h, "read", json!({ "path": "target.txt" })).await;
+        let r = call(&h, "edit", json!({ "path": "link.txt", "old_string": "alpha", "new_string": "ALPHA" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("target.txt")).unwrap(), "ALPHA\n");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn concurrent_edits_via_different_path_spellings_share_one_lock_and_queue() {
     local(async {
