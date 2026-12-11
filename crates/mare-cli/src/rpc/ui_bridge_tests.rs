@@ -6429,6 +6429,10 @@ async fn answerer_slot_hands_back_on_ui_detach_and_disconnect_to_eligible_owner(
             );
 
             // 4. Two Web UI tabs: tab2 attaches taking over responder; closing tab2 hands UI responder back to tab1!
+            // (tab1 answers approvals again, as a web tab does: an attached UI-only client ranks after
+            // the raw approvals client.)
+            rpc_send(&mut cw_tab1, json!({"jsonrpc":"2.0","id":6,"method":"connection.set_capabilities","params":{"capabilities":{"callbacks":false,"ui":true,"approvals":true,"elicitation":false}}})).await;
+            assert!(read_reply(&mut cr_tab1, 6).await["error"].is_null());
             rpc_send(&mut cw_tab1, json!({"jsonrpc":"2.0","id":5,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
             assert_eq!(read_reply(&mut cr_tab1, 5).await["result"]["responder"], true);
             let (t_tab2, mut cr_tab2, mut cw_tab2) = spawn_conn(&rpc);
@@ -6453,6 +6457,93 @@ async fn answerer_slot_hands_back_on_ui_detach_and_disconnect_to_eligible_owner(
 
             drop((cw_raw, cr_raw));
             tokio::time::timeout(Duration::from_secs(2), t_raw).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+/// When the answerer disconnects, a client that can answer approvals takes the slot ahead of an
+/// attached UI-only client, so approvals stay answerable.
+#[tokio::test]
+async fn answerer_handoff_prefers_approvals_client_over_attached_ui_only_client() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "onboarding": { "plugins": false }, "permissions": { "preset": "read-only" } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+
+            let spawn_conn = |rpc: &Rc<RpcRuntime>| {
+                let (client, server) = tokio::io::duplex(131072);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner,
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, cw) = tokio::io::split(client);
+                (task, BufReader::new(cr), cw)
+            };
+
+            // C: UI only, attached as responder first (a web tab without approvals).
+            let (t_c, mut cr_c, mut cw_c) = spawn_conn(&rpc);
+            rpc_send(&mut cw_c, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}})).await;
+            assert!(read_reply(&mut cr_c, 1).await["error"].is_null());
+            rpc_send(&mut cw_c, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
+            assert!(read_reply(&mut cr_c, 2).await["error"].is_null());
+
+            // A: UI + approvals, attaches as responder later and takes the answerer over from C.
+            let (t_a, mut cr_a, mut cw_a) = spawn_conn(&rpc);
+            rpc_send(&mut cw_a, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true,"approvals":true}}})).await;
+            assert!(read_reply(&mut cr_a, 1).await["error"].is_null());
+            rpc_send(&mut cw_a, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
+            assert_eq!(read_reply(&mut cr_a, 2).await["result"]["responder"], true);
+            let a_holder = rt.host.answerer.holder().expect("A holds the answerer");
+
+            // B: approvals only.
+            let (t_b, mut cr_b, mut cw_b) = spawn_conn(&rpc);
+            rpc_send(&mut cw_b, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false,"approvals":true}}})).await;
+            assert!(read_reply(&mut cr_b, 1).await["error"].is_null());
+            assert_eq!(rt.host.answerer.holder(), Some(a_holder));
+
+            drop((cw_a, cr_a));
+            tokio::time::timeout(Duration::from_secs(2), t_a).await.unwrap().unwrap();
+            let holder = rt.host.answerer.holder().expect("the answerer is handed on");
+            assert_ne!(holder, a_holder);
+            let holder_caps = rpc
+                .connections
+                .borrow()
+                .values()
+                .filter_map(std::rc::Weak::upgrade)
+                .find(|c| c.id == holder)
+                .map(|c| c.caps.borrow().clone())
+                .expect("the holder is a live connection");
+            assert!(holder_caps.approvals, "the new answerer must answer approvals: {holder_caps:?}");
+
+            drop((cw_c, cr_c, cw_b, cr_b));
+            tokio::time::timeout(Duration::from_secs(2), t_c).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), t_b).await.unwrap().unwrap();
             let _ = rpc.manager.shutdown_all().await;
         })
         .await;

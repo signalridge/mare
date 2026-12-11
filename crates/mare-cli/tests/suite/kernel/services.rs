@@ -102,6 +102,64 @@ async fn duplicate_contract_providers_refuse_second_without_failing_first() {
     .await;
 }
 
+/// A plugin turned off by config at startup (never registered) still declares its events, so a
+/// listener subscribing with `ctx.hooks:subscribe` loads, as `ctx:on` does.
+#[tokio::test]
+async fn startup_disabled_plugin_events_stay_subscribable_via_hooks_subscribe() {
+    use crate::common::{TestEnv, local};
+
+    local(async {
+        let env = TestEnv::new().await;
+        super::write_plugin(
+            &env,
+            "ev_disabled",
+            r#"return {
+                name = "ev_disabled",
+                provide = { "ev_disabled_svc" },
+                contracts = {
+                    ev_disabled_svc = {
+                        doc = "Disabled plugin event contract",
+                        methods = { status = { doc = "status", result = { type = "string" } } },
+                        events = {
+                            ping = {
+                                doc = "Ping event",
+                                mode = "emit",
+                                expose = "lua",
+                                data = { type = "object", properties = {}, additionalProperties = false },
+                            },
+                        },
+                    },
+                },
+                apply = function() end,
+            }"#,
+        );
+        super::write_plugin(
+            &env,
+            "ev_listener",
+            r#"return {
+                name = "ev_listener",
+                inject = { "hooks" },
+                apply = function(ctx)
+                    ctx.hooks:subscribe("ev_disabled_svc/ping", { handle = function() end })
+                end,
+            }"#,
+        );
+        let h = env
+            .host()
+            .user_plugins()
+            .no_session()
+            .config(serde_json::json!({ "plugins": { "ev_disabled": { "enabled": false } } }))
+            .build_unchecked_exposed()
+            .await;
+        assert!(!h.kernel.plugin_active("ev_disabled"), "ev_disabled must stay off");
+        assert!(h.kernel.plugin_active("ev_listener"), "listener must load: {:?}", h.kernel.problems());
+        assert!(h.kernel.event_spec("ev_disabled_svc/ping").is_some(), "the turned-off plugin's event stays declared");
+        assert!(h.kernel.declared_contract("ev_disabled_svc").is_none(), "its provider contract stays excluded");
+        h.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn disabled_plugin_events_stay_subscribable_for_listeners() {
     use crate::common::{TestEnv, local};
