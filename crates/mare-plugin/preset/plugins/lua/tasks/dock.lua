@@ -563,6 +563,18 @@ return function(ctx, _cfg, store, view, svc)
 			pin_n = math.min(#pinned, cap)
 			extra_waiting = #pinned - pin_n
 			scroll_cap = math.max(0, cap - pin_n)
+			if scroll_cap == 0 and extra_waiting == 0 and pin_n > 0 and #scrollable > 0 then
+				-- every waiting row fits but leaves no room to scroll: scroll over all rows (waiting
+				-- rows first) so the other tasks stay reachable
+				local all = {}
+				for _, r in ipairs(pinned) do
+					all[#all + 1] = r
+				end
+				for _, r in ipairs(scrollable) do
+					all[#all + 1] = r
+				end
+				scrollable, pin_n, scroll_cap = all, 0, cap
+			end
 		end
 		for i = 1, pin_n do
 			reachable[#reachable + 1] = pinned[i]

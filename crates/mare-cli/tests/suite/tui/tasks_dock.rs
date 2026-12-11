@@ -900,6 +900,44 @@ async fn waiting_rows_at_or_above_dock_cap_and_narrow_viewport_never_select_hidd
     .await;
 }
 
+/// With `max_height = 2` (one task row plus the footer) and a single waiting row, the other task
+/// stays reachable: <Down> scrolls past the waiting row instead of stopping at it.
+#[tokio::test]
+async fn single_waiting_row_at_one_row_cap_keeps_other_tasks_reachable() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"
+            OPENED_IDS = {}
+            local ts = C.cordis:get("tasks")
+            for _, id in ipairs({ "wait-one", "run-two" }) do
+                ts:register({
+                    task_id = id,
+                    kind = "subagent",
+                    label = id,
+                    callbacks = { open = function(tid) OPENED_IDS[#OPENED_IDS + 1] = tid end },
+                })
+            end
+            ts:update({ task_id = "wait-one", waiting = true, waiting_reason = "Waiting for approval" })
+            mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 2 } } })
+            "#,
+        )
+        .await;
+        t.until("max_height=2 shows the waiting row", |s| s.contains("! wait-one") && !s.contains("run-two")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock focused on wait-one", |s| s.contains("▸ ! wait-one")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down reaches run-two", |s| s.lines().any(|l| l.contains("▸") && l.contains("run-two"))).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        let opened: String = eval(&t.vt.host, r#"return OPENED_IDS[#OPENED_IDS] or """#).await;
+        assert_eq!(opened, "run-two");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn below_editor_dock_respects_global_clip_and_competing_widgets() {
     local(async {

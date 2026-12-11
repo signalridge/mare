@@ -2118,6 +2118,41 @@ async fn custom_tool_hooks_and_assistant_marker_apply_across_bash_exploration_an
     .await
 }
 
+/// A custom `AssistantMessage:marker()` keeps the Markdown transform's output once the reply
+/// finishes (the finished presentation is built from the transformed text, not the raw text).
+#[cfg(unix)]
+#[tokio::test]
+async fn custom_assistant_marker_keeps_markdown_transform_output_after_finish() {
+    local(async {
+        let script = json!([{ "text": "hello there" }]);
+        let mut t = Term::with_all_builtins(script, json!({}), json!({}), 100, 30, |_| {}).await;
+        t.until_vt("startup settled", |t| !t.vt.starting()).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "U", t.vt.host.service_table("ui").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+            function mare.ui.AssistantMessage:marker()
+                return ">> "
+            end
+            U:register_markdown_transform({
+                transform = function(md) return (md:gsub("hello", "WORLDX")) end,
+                message_types = { "assistant" },
+            })
+            "#,
+        )
+        .await;
+
+        t.submit("go").await;
+        t.until("reply rendered", |s| s.contains("there")).await;
+        t.idle().await;
+        let hist = t.history();
+        assert!(hist.contains(">> WORLDX there"), "transformed reply lost after finish:\n{hist}");
+        assert!(!hist.contains("hello there"), "raw text replaced the transformed reply:\n{hist}");
+    })
+    .await
+}
+
 /// Issue #831: `ToolCall:header` and `ToolCall:render` overridden in `init.lua` (before `ui`
 /// plugin apply) independently take effect across `bash`, `read` (exploration group), and `write`
 /// without `mare.ui.renderer(...)`.
