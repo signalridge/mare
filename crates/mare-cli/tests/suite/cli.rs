@@ -3098,7 +3098,13 @@ fn invalid_effort_cli_is_rejected_and_not_persisted() {
     assert_eq!(last["data"]["error"]["code"], "invalid_arguments", "{last}");
 
     let sessions_dir = home.path().join("state/sessions");
-    let count = if sessions_dir.exists() { std::fs::read_dir(&sessions_dir).unwrap().count() } else { 0 };
+    // the effort is checked once the host is up, so the shared session index may exist; no
+    // workspace session directory (and so no session) is written
+    let count = if sessions_dir.exists() {
+        std::fs::read_dir(&sessions_dir).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir()).count()
+    } else {
+        0
+    };
     assert_eq!(count, 0, "invalid -e run must not persist a session");
 }
 

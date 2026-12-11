@@ -901,6 +901,27 @@ pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::re
             }
         }
     }
+    // an invocation effort may name any level a model defines, so it is checked by the model-aware
+    // parameter resolution rather than against a fixed list; an unknown `--effort` is a usage error
+    if host.config().get("effort").and_then(serde_json::Value::as_str).is_some()
+        && let Some(llm) = host.service_table("llm")
+        && let Ok((Some(err), layer)) = host
+            .lua()
+            .load(
+                "local L = ...; local m = L:current(); local R = m and L:resolve_params(m)\n\
+                 local src = mare.config_sources and mare.config_sources().effort\n\
+                 return R and R.error, src and src.layer",
+            )
+            .set_name("@core/effort_check")
+            .call_async::<(Option<String>, Option<String>)>(llm)
+            .await
+        && err.starts_with("unknown effort")
+    {
+        if layer.as_deref() == Some("cli") {
+            return Err(err);
+        }
+        warnings.push(err);
+    }
     if warnings.is_empty() {
         return Ok(());
     }

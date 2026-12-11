@@ -5,7 +5,7 @@
 --- Options for built-in plugin `agent` (`mare.plugin("agent", { ... })`).
 ---@class (exact) mare.PluginOpts.Agent
 ---@field enabled? boolean Enable or disable this plugin.
----@field max_image_wire_bytes? integer Maximum estimated inline image bytes before offloading older images; 0 disables offloading.
+---@field max_image_wire_bytes? integer Maximum estimated inline image bytes before offloading older images; 0 turns off this size check.
 ---@field max_overflow_compactions? integer Consecutive context overflow, compact, retry rounds.
 ---@field max_parallel? integer Concurrency-safe tool calls of one turn run in parallel, at most this many at once.
 ---@field max_turns? integer Most model turns in one run.

@@ -61,7 +61,7 @@
 
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `max_image_wire_bytes` | integer | `20971520` | Maximum estimated inline image bytes before offloading older images; 0 disables offloading. |
+| `max_image_wire_bytes` | integer | `20971520` | Maximum estimated inline image bytes before offloading older images; 0 turns off this size check. |
 | `max_overflow_compactions` | integer | `3` | Consecutive context overflow, compact, retry rounds. |
 | `max_parallel` | integer | `10` | Concurrency-safe tool calls of one turn run in parallel, at most this many at once. |
 | `max_turns` | integer | `200` | Most model turns in one run. |

@@ -46,7 +46,7 @@ return {
 			type = "integer",
 			min = 0,
 			default = 20 * 1024 * 1024,
-			desc = "Maximum estimated inline image bytes before offloading older images; 0 disables offloading.",
+			desc = "Maximum estimated inline image bytes before offloading older images; 0 turns off this size check.",
 		},
 	},
 	apply = function(ctx, cfg)
