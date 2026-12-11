@@ -1391,9 +1391,19 @@ async fn start_prepared(
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| StartError::coded("invalid_arguments", "subagent model must be a non-empty string"))?;
+        // The child loads its own plugins (custom `config.plugins`, or another project's plugins
+        // for a `cwd` under a different project root): only it can tell whether the model exists.
         let has_custom_plugins = spec.get("config").and_then(|c| c.get("plugins")).is_some_and(|v| !v.is_null());
+        let parent = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade());
+        let other_workspace = spec.get("cwd").and_then(|v| v.as_str()).is_some_and(|cwd| {
+            parent.as_ref().is_some_and(|host| {
+                let root = |p: &std::path::Path| mare_shared::project::resource_root(p).root;
+                root(&host.cwd.join(cwd)) != root(&host.cwd)
+            })
+        });
         if !has_custom_plugins
-            && let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
+            && !other_workspace
+            && let Some(host) = parent
             && let Some(llm_svc) = host.service_table(mare_shared::LLM_SERVICE_NAME)
         {
             let resolve: mlua::Function = llm_svc.get("resolve")?;

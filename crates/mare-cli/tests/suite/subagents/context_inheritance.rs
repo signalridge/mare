@@ -2537,3 +2537,76 @@ async fn native_subagent_validates_complete_agents_relative_path() {
     })
     .await;
 }
+
+/// A model registered only by a trusted foreign workspace's own project plugin is valid for a
+/// subagent started with `cwd` there: the parent's model registry must not reject it up front.
+#[test]
+fn foreign_cwd_subagent_accepts_a_model_from_that_workspace_plugin() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let foreign = tempfile::tempdir().unwrap();
+    let foreign_cwd = dunce::canonicalize(foreign.path()).unwrap();
+    assert!(
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(&foreign_cwd).status().unwrap().success()
+    );
+    write_file(
+        &foreign_cwd.join(".mare/plugins/custom.lua"),
+        r#"
+return { name = "custom", inject = { "llm" }, apply = function(ctx)
+    ctx.llm:register_provider({
+        provider = "custom", no_key = true,
+        models = { { model_id = "model", context_window = 64000, max_output = 4096 } },
+        stream = function()
+            return { role = "assistant", content = { { type = "text", text = "custom-reply" } }, stop_reason = "stop" }
+        end,
+    })
+end }
+"#,
+    );
+    let trust = mare_cmd()
+        .args(["trust", foreign_cwd.to_str().unwrap()])
+        .env("MARE_HOME", home.path())
+        .stdin(std::process::Stdio::null())
+        .run_output();
+    assert!(trust.status.success(), "{}", String::from_utf8_lossy(&trust.stderr));
+
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(work.path())
+        .stderr(std::process::Stdio::null());
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+    let created = rpc.call_raw("session.create", json!({}), |_| json!(null));
+    let sid = created["result"]["session_id"].as_str().unwrap().to_string();
+
+    let unknown =
+        rpc.call_raw("subagent.start", json!({ "session_id": sid, "prompt": "hi", "model": "custom/model" }), |_| {
+            json!(null)
+        });
+    assert_eq!(unknown["error"]["data"]["code"], "invalid_arguments", "{unknown}");
+    // a subdirectory of the parent's own project is not another workspace: still rejected up front
+    let sub = work.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let unknown_sub = rpc.call_raw(
+        "subagent.start",
+        json!({ "session_id": sid, "prompt": "hi", "cwd": sub, "model": "custom/model" }),
+        |_| json!(null),
+    );
+    assert_eq!(unknown_sub["error"]["data"]["code"], "invalid_arguments", "{unknown_sub}");
+
+    let started = rpc.call_raw(
+        "subagent.start",
+        json!({ "session_id": sid, "prompt": "hi", "cwd": foreign_cwd, "model": "custom/model" }),
+        |_| json!(null),
+    );
+    let child = started["result"]["subagent_id"].as_str().unwrap_or_else(|| panic!("{started}")).to_string();
+    let done =
+        rpc.call_raw("subagent.wait", json!({ "session_id": sid, "subagent_id": child, "timeout_ms": 30000 }), |_| {
+            json!(null)
+        });
+    assert_eq!(done["result"]["status"], "completed", "{done}");
+    assert!(done.to_string().contains("custom-reply"), "{done}");
+    rpc.shutdown_and_wait();
+}

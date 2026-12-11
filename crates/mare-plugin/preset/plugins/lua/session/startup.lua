@@ -17,13 +17,21 @@ return function(D)
 		return D.pickers.pick_session(...)
 	end
 
-	--- start a new session with a given id (--session-id); refused when one exists
-	local function use_id(id)
+	--- why a --session-id can't name a new session (bad form, or the id exists), or nil
+	local function check_id(id)
 		if type(id) ~= "string" or not id:match("^[%w%-_]+$") or #id < 8 or #id > 64 then
-			return nil, ("--session-id %q: use 8-64 letters, digits, - or _ (e.g. a UUID)"):format(tostring(id))
+			return ("--session-id %q: use 8-64 letters, digits, - or _ (e.g. a UUID)"):format(tostring(id))
 		end
 		if #mare.store.index_read({ session_id = id, kind = "any", archived = "any" }) > 0 then
-			return nil, ("a session with id %s already exists — resume it with --resume %s"):format(id, id)
+			return ("a session with id %s already exists — resume it with --resume %s"):format(id, id)
+		end
+	end
+
+	--- start a new session with a given id (--session-id); refused when one exists
+	local function use_id(id)
+		local bad = check_id(id)
+		if bad then
+			return nil, bad
 		end
 		S.id = id
 		if D.store.rotate_owner_secret then
@@ -161,7 +169,10 @@ return function(D)
 			local text = type(e) == "table" and type(e.message) == "string" and e.message or tostring(e)
 			err = prefix and (prefix .. tostring(e)) or text
 		end
-		if disabled and (args.continue or args.resume ~= nil) then
+		if fork and fork.id ~= nil and mare.mode ~= "child" and check_id(fork.id) then
+			-- the copy gets this id: refuse it before anything is opened, as for a new session
+			err, err_code = check_id(fork.id), "usage"
+		elseif disabled and (args.continue or args.resume ~= nil) then
 			-- nothing is opened
 			err = "--no-session: sessions are neither resumed nor written (drop -c / --resume or --no-session)"
 		elseif args.continue then
