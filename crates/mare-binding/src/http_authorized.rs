@@ -402,6 +402,9 @@ pub(super) async fn send_authorized(
             return Err(rt_err(format!("too many redirects (> {})", p.max_redirects)));
         }
         if p.redirect == Redirect::SameOrigin && url.origin() != first_origin {
+            if let Some(safe) = safe_redirect_url(&url) {
+                return Err(rt_err(format!("cross-origin redirect blocked: {safe}")));
+            }
             return Err(rt_err("cross-origin redirect blocked"));
         }
         // 303 (and 301/302 for non-GET, as browsers do) switch to GET without a body

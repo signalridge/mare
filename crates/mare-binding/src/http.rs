@@ -469,6 +469,7 @@ struct Parts {
     redirect: Redirect,
     max_redirects: usize,
     block_private: bool,
+    allow_private_hosts: Vec<String>,
 }
 
 /// Explicit redirect controls only narrow the core network authorization policy.
@@ -502,10 +503,23 @@ fn redirect_policy(mode: Redirect, max: usize) -> reqwest::redirect::Policy {
         if mode == Redirect::SameOrigin
             && attempt.previous().first().is_some_and(|u| u.origin() != attempt.url().origin())
         {
+            if let Some(safe) = safe_redirect_url(attempt.url()) {
+                return attempt.error(format!("cross-origin redirect blocked: {safe}"));
+            }
             return attempt.error("cross-origin redirect blocked");
         }
         attempt.follow()
     })
+}
+
+fn safe_redirect_url(url: &url::Url) -> Option<String> {
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return None;
+    }
+    let mut safe = url.clone();
+    strip_userinfo(&mut safe);
+    safe.set_fragment(None);
+    Some(mare_shared::redact::redact_str(safe.as_str()))
 }
 
 fn strip_userinfo(u: &mut url::Url) {
@@ -650,7 +664,20 @@ fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
     };
     let max_redirects = opts.get::<Option<usize>>("max_redirects")?.unwrap_or(MAX_REDIRECTS);
     let block_private = opts.get::<Option<bool>>("block_private")?.unwrap_or(false);
-    Ok(Parts { method, headers, body, timeout, header_timeout, fresh, route, redirect, max_redirects, block_private })
+    let allow_private_hosts = opts.get::<Option<Vec<String>>>("allow_private_hosts")?.unwrap_or_default();
+    Ok(Parts {
+        method,
+        headers,
+        body,
+        timeout,
+        header_timeout,
+        fresh,
+        route,
+        redirect,
+        max_redirects,
+        block_private,
+        allow_private_hosts,
+    })
 }
 
 fn is_credential_header(lower_name: &str) -> bool {

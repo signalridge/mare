@@ -648,6 +648,7 @@ return {
 						zero_tools_hint = zero_tools_hint,
 						tools_lines = tools_lines,
 						tools_text = tools_text,
+						approval_details = D.config.approval_details,
 					}, args)
 				end,
 			})

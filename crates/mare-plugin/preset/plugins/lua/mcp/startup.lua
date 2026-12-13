@@ -227,10 +227,17 @@ return function(D)
 											.. table.concat(type(e.srv.args) == "table" and e.srv.args or {}, " ")
 									)
 								or mare.mcp.redact(tostring(e.srv.url))
+							local body = { what }
+							if D.config and D.config.approval_details then
+								for _, line in ipairs(D.config.approval_details(e.raw)) do
+									body[#body + 1] = line
+								end
+							end
+							body[#body + 1] = "Approval is remembered until its configuration changes."
 							local ok, err = pcall(function()
 								local i = mare.ui.select({
 									title = ("Start the MCP server %s from %s?"):format(e.name, e.file),
-									body = { what, "Approval is remembered until its configuration changes." },
+									body = body,
 									items = { "Approve and start", "Not now" },
 									allow_search = false,
 									background = true,

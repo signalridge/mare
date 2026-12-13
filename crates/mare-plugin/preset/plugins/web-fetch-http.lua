@@ -40,8 +40,41 @@ return {
 			default = "mare-web-fetch/1",
 			desc = "User-Agent header sent on fetch requests.",
 		},
+		allow_private_hosts = {
+			type = "list",
+			items = { type = "string" },
+			default = {},
+			desc = "User-scoped list of private or local host patterns web_fetch may reach.",
+		},
 	},
 	apply = function(ctx, cfg)
+		local sources = type(mare.config_sources) == "function" and mare.config_sources() or nil
+		if type(sources) == "table" then
+			local prefix = "plugins.web-fetch-http.allow_private_hosts"
+			for k, src in pairs(sources) do
+				if
+					(k == prefix or k:sub(1, #prefix + 1) == prefix .. ".")
+					and type(src) == "table"
+					and src.layer == "project"
+				then
+					error("allow_private_hosts is user-scoped and cannot be set in project config", 0)
+				end
+			end
+		end
+		assert(type(cfg.allow_private_hosts) == "table", "allow_private_hosts must be a list of host patterns")
+		for _, host in ipairs(cfg.allow_private_hosts) do
+			local core = type(host) == "string" and host:gsub("^%*%*%.", ""):gsub("^%*%.", "") or ""
+			assert(
+				type(host) == "string"
+					and host ~= ""
+					and not host:find("[%c%s]")
+					and core ~= ""
+					and not core:find("*", 1, true)
+					and host ~= "*"
+					and host ~= "**",
+				"invalid allow_private_hosts entry"
+			)
+		end
 		for key, bounds in pairs(LIMITS) do
 			local val = cfg[key]
 			assert(type(val) == "number" and val >= bounds[1] and val % 1 == 0, key .. " must be an integer in range")

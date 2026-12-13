@@ -38,6 +38,11 @@ return function(D, args)
 		end
 		body[#body + 1] = ("transport: %s %s"):format(lib.sanitize_label(kind), lib.sanitize_label(where))
 		body[#body + 1] = ("source: %s (%s)"):format(lib.sanitize_label(e.source), lib.sanitize_label(e.file))
+		if D.approval_details then
+			for _, line in ipairs(D.approval_details(e.raw)) do
+				body[#body + 1] = lib.sanitize_label(line)
+			end
+		end
 		if login_pending(e.name) then
 			body[#body + 1] = "login: in progress"
 		end
@@ -203,7 +208,7 @@ return function(D, args)
 			or sub == "tools"
 		) and name == ""
 	then
-		return ui.notify("usage: /mcp " .. sub .. " <server>", "error")
+		return mare.ui.notify("usage: /mcp " .. sub .. " <server>", "error")
 	end
 	local e = servers[name]
 	if sub == "login" then

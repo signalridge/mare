@@ -514,6 +514,7 @@
 
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
+| `allow_private_hosts` | list | `{}` | User-scoped list of private or local host patterns web_fetch may reach. |
 | `max_output_bytes` | integer | `100000` | Maximum extracted text/markdown output size in bytes. |
 | `max_redirects` | integer | `5` | Maximum number of HTTP redirects to follow. |
 | `max_response_bytes` | integer | `5000000` | Maximum raw HTTP response body size in bytes. |

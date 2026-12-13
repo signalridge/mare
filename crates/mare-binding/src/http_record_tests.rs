@@ -754,6 +754,109 @@ fn append_refuses_a_credential_in_base64_or_split_across_sse_events() {
     append(&path, it, None).unwrap();
 }
 
+#[tokio::test]
+async fn wire_log_records_redacted_http_and_timing_independently_of_cassette() {
+    const CHILD: &str = "MARE_WIRE_LOG_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = srv.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                let body = r#"{"ok":true,"token":"resp_secret_token_999"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let wire_dir = std::path::PathBuf::from(std::env::var_os("MARE_WIRE_LOG").unwrap());
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::http::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.globals().set("TARGET", format!("http://127.0.0.1:{port}/v1/chat?api_key=query_secret_123&ok=1")).unwrap();
+        let _: String = lua
+            .load(
+                r#"
+                local r = mare.http.request({
+                    method = "POST",
+                    url = TARGET,
+                    headers = { ["authorization"] = "Bearer header_secret_abc", ["content-type"] = "application/json" },
+                    json = { api_key = "body_secret_xyz", model = "demo" },
+                })
+                return r:text()
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+
+        let entries: Vec<_> = std::fs::read_dir(&wire_dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(entries.len(), 1, "expected one wire log file in {}", wire_dir.display());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&wire_dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(&entries[0]).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let raw = std::fs::read_to_string(&entries[0]).unwrap();
+        assert!(!raw.contains("header_secret_abc"), "header secret leaked: {raw}");
+        assert!(!raw.contains("query_secret_123"), "query secret leaked: {raw}");
+        assert!(!raw.contains("body_secret_xyz"), "body secret leaked: {raw}");
+        assert!(!raw.contains("resp_secret_token_999"), "response secret leaked: {raw}");
+        let rec: Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+        assert_eq!(rec["request"]["method"], "POST");
+        assert_eq!(rec["response"]["status"], 200);
+        assert!(rec["ttfb_ms"].as_u64().is_some(), "missing ttfb_ms: {rec}");
+        assert!(rec["total_ms"].as_u64().is_some(), "missing total_ms: {rec}");
+
+        // Pre-header connection error is also captured in MARE_WIRE_LOG with timing.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        lua.globals().set("CLOSED", format!("http://127.0.0.1:{closed_port}/fail?token=err_secret")).unwrap();
+        let _: (bool, mlua::Value) = lua
+            .load(r#"return pcall(mare.http.request, { method = "GET", url = CLOSED })"#)
+            .eval_async()
+            .await
+            .unwrap();
+        let raw_after = std::fs::read_to_string(&entries[0]).unwrap();
+        assert!(!raw_after.contains("err_secret"), "error query secret leaked: {raw_after}");
+        let lines: Vec<_> = raw_after.lines().collect();
+        assert_eq!(lines.len(), 2, "expected 2 wire log entries: {raw_after}");
+        let err_rec: Value = serde_json::from_str(lines[1]).unwrap();
+        assert!(err_rec["error"].as_str().is_some_and(|s| !s.is_empty()), "missing error field: {err_rec}");
+        assert!(err_rec["ttfb_ms"].as_u64().is_some(), "missing error ttfb_ms: {err_rec}");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let wire_dir = dir.path().join("wire");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "http_record::tests::wire_log_records_redacted_http_and_timing_independently_of_cassette",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("MARE_WIRE_LOG", &wire_dir)
+        .env_remove("MARE_RECORD_CASSETTE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "wire log child failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn concat_sse(events: &[Value]) -> String {
     events.iter().map(|v| format!("data: {v}\n\n")).collect::<String>() + "data: [DONE]\n\n"
 }

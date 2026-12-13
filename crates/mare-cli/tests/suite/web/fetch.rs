@@ -792,3 +792,115 @@ async fn web_fetch_honors_net_fake_ip_off_vs_auto_under_open_network() {
     })
     .await
 }
+
+#[tokio::test]
+async fn web_fetch_pagination_cache_cross_origin_redirect_url_and_allow_private_hosts() {
+    local(async {
+        let server = MockServer::start().await;
+        let port = host_port(&server.base);
+        let page_body = (0..120).map(|i| format!("row{i:03} ")).collect::<String>();
+        server.route("/paged", vec![resp_with(200, "text/plain; charset=utf-8", &page_body)]);
+        server.route(
+            "/redir",
+            vec![redirect_resp(&format!("http://alice:s3cr3t@other.test:{port}/next?token=tok123&ok=1#frag"))],
+        );
+
+        let _guard = ResolverGuard;
+        let pub_ip: std::net::IpAddr = "93.184.216.34".parse().unwrap();
+        let priv_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([
+            ("origin.test".to_string(), vec![pub_ip]),
+            ("other.test".to_string(), vec![pub_ip]),
+            ("intranet.local".to_string(), vec![priv_ip]),
+        ])));
+
+        // 1. Pagination via start_char/max_chars uses session cache (single HTTP GET) + allow_private_hosts reaches 127.0.0.1 under auto preset.
+        {
+            let env = TestEnv::new().await;
+            let script = json!([
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://127.0.0.1:{port}/paged"), "max_chars": 50 } }] },
+                { "text": "p1" },
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://127.0.0.1:{port}/paged"), "start_char": 50, "max_chars": 50 } }] },
+                { "text": "p2" },
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": "http://198.18.0.5/paged" } }] },
+                { "text": "blocked-other-priv" },
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://127.0.0.1:{port}/redir") } }] },
+                { "text": "redir-done" }
+            ]);
+            let mut b = env
+                .host()
+                .builtins(&["web", "web-fetch-http"])
+                .faux(script)
+                .args(json!({ "no_session": true }))
+                .config(json!({
+                    "plugins": {
+                        "permissions": { "enabled": true, "preset": "auto" },
+                        "approvals": { "policy": "never" },
+                        "web-fetch-http": { "allow_private_hosts": ["127.0.0.1"] }
+                    }
+                }));
+            b.opts.project_trusted = true;
+            let h = b.build().await;
+
+            let r1 = h.prompt("first page", json!({})).await.unwrap().to_string();
+            assert!(r1.contains("row000") && r1.contains("start_char=50"), "page 1 should have first slice & continuation hint: {r1}");
+            let r2 = h.prompt("second page", json!({})).await.unwrap().to_string();
+            assert!(
+                r2.contains("Characters: 50-100 of 840") && r2.contains("row008") && !r2.contains("row000"),
+                "page 2 should advance to start_char=50: {r2}"
+            );
+            assert_eq!(server.count("/paged"), 1, "paginating cached URL must not re-fetch from origin");
+
+            let r3 = h.prompt("non-allowlisted private", json!({})).await.unwrap().to_string();
+            assert!(r3.contains("WEB_BLOCKED_URL"), "non-allowlisted private IP must stay blocked: {r3}");
+
+            let r4 = h.prompt("cross-origin redir", json!({})).await.unwrap().to_string();
+            assert!(
+                r4.contains(&format!("http://other.test:{port}/next?token=[REDACTED]&ok=1")),
+                "blocked cross-origin redirect must return sanitized destination URL: {r4}"
+            );
+            assert!(
+                !r4.contains("alice") && !r4.contains("s3cr3t") && !r4.contains("tok123"),
+                "redirect notice must redact credentials: {r4}"
+            );
+            h.shutdown().await;
+        }
+
+        // 2. Project config (.mare/init.lua) must not be allowed to set allow_private_hosts.
+        {
+            let env = TestEnv::new().await;
+            std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
+            std::fs::write(
+                env.cwd.join(".mare/init.lua"),
+                r#"mare.plugin("web-fetch-http", { allow_private_hosts = { "127.0.0.1" } })"#,
+            )
+            .unwrap();
+            let script = json!([
+                { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": format!("http://127.0.0.1:{port}/paged") } }] },
+                { "text": "done" }
+            ]);
+            let mut b = env
+                .host()
+                .builtins(&["web", "web-fetch-http"])
+                .faux(script)
+                .args(json!({ "no_session": true }))
+                .config(json!({
+                    "plugins": {
+                        "permissions": { "enabled": true, "preset": "auto" },
+                        "approvals": { "policy": "never" }
+                    }
+                }));
+            b.opts.project_trusted = true;
+            let h = b.build().await;
+            let errs = h.plugin_startup_errors();
+            let res = h.prompt("project attempt", json!({})).await.unwrap().to_string();
+            assert!(
+                !errs.is_empty() || res.contains("WEB_BLOCKED_URL"),
+                "project allow_private_hosts must be rejected or ignored: errs={errs:?} res={res}"
+            );
+            assert_eq!(server.count("/paged"), 1, "project allow_private_hosts must not reach 127.0.0.1");
+            h.shutdown().await;
+        }
+    })
+    .await
+}

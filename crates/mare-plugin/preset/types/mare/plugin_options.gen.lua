@@ -411,6 +411,7 @@
 --- Options for built-in plugin `web-fetch-http` (`mare.plugin("web-fetch-http", { ... })`).
 ---@class (exact) mare.PluginOpts.WebFetchHttp
 ---@field enabled? boolean Enable or disable this plugin.
+---@field allow_private_hosts? string[] User-scoped list of private or local host patterns web_fetch may reach.
 ---@field max_output_bytes? integer Maximum extracted text/markdown output size in bytes.
 ---@field max_redirects? integer Maximum number of HTTP redirects to follow.
 ---@field max_response_bytes? integer Maximum raw HTTP response body size in bytes.
