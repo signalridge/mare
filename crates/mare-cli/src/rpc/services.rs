@@ -647,7 +647,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 } else {
                     None
                 };
-                let invalidate_viewport = if service == "ui" && method == "invalidate" {
+                let invalidate_viewport = if spec.updates_viewport {
                     object
                         .get("viewport")
                         .cloned()
@@ -1645,6 +1645,23 @@ mod tests {
         assert!(!spec_has_optional_source(&agent.methods["cancel"]));
         assert!(!spec_has_optional_source(&contracts["session"].methods["get"]));
         assert!(!spec_has_optional_source(&contracts["workspace"].methods["get"]));
+    }
+
+    #[test]
+    fn viewport_update_flag_exclusively_covers_ui_invalidate() {
+        let lua = mlua::Lua::new();
+        let val: Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        let contracts = mare_kernel::contracts::parse_contracts(&lua, val).unwrap();
+        let mut matched: Vec<(String, String)> = Vec::new();
+        for (svc_name, contract) in &contracts {
+            for (method_name, spec) in &contract.methods {
+                if spec.updates_viewport {
+                    matched.push((svc_name.clone(), method_name.clone()));
+                }
+            }
+        }
+        assert_eq!(matched, vec![("ui".to_owned(), "invalidate".to_owned())]);
+        assert!(!contracts["ui"].methods["render_markdown"].updates_viewport);
     }
 
     #[test]

@@ -134,6 +134,8 @@ pub struct MethodSpec {
     pub replace_key: Option<String>,
     /// Automatic release trigger for registrations held by a client connection.
     pub release_on: ReleaseOn,
+    /// Remote session-scoped method whose optional `viewport` argument updates the caller's shell viewport.
+    pub updates_viewport: bool,
     /// When true on a scoped registration, callers must pass an explicit `session_id` or `scope = "all"` (no implicit default).
     pub require_explicit_scope: bool,
     /// Named capabilities from the service contract that the active provider must implement for this method.
@@ -565,6 +567,7 @@ fn parse_method_json_owned(
                 | "host_anchor"
                 | "replace_key"
                 | "release_on"
+                | "updates_viewport"
                 | "require_explicit_scope"
                 | "requires_capabilities"
                 | "lua_unchecked"
@@ -682,6 +685,7 @@ fn parse_method_json_owned(
         },
         ReleaseOn::Callbacks,
     )?;
+    let updates_viewport = bool_attr(service, method, &table, "updates_viewport")?;
     let require_explicit_scope = bool_attr(service, method, &table, "require_explicit_scope")?;
     let lua_unchecked = bool_attr(service, method, &table, "lua_unchecked")?;
     let history_result = bool_attr(service, method, &table, "history_result")?;
@@ -738,6 +742,12 @@ fn parse_method_json_owned(
     }
     if release_on == ReleaseOn::UiDetach && scope != Scope::Session {
         return Err(error(service, format!("`{method}`: `release_on = \"ui_detach\"` requires `scope = \"session\"`")));
+    }
+    if updates_viewport && (!remote_flag || scope != Scope::Session) {
+        return Err(error(
+            service,
+            format!("`{method}`: `updates_viewport = true` requires `expose = \"both\"` and `scope = \"session\"`"),
+        ));
     }
     if require_explicit_scope && !(remote_flag && registration && scope == Scope::Host && !host_local) {
         return Err(error(
@@ -972,6 +982,7 @@ fn parse_method_json_owned(
         host_anchor,
         replace_key,
         release_on,
+        updates_viewport,
         require_explicit_scope,
         requires_capabilities,
         project_scoped: false,

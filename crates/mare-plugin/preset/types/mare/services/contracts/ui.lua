@@ -348,6 +348,7 @@ return {
 				expose = "both",
 				access = "primary",
 				scope = "session",
+				updates_viewport = true,
 				order = { "component", "..." },
 				params = object({
 					component = {
