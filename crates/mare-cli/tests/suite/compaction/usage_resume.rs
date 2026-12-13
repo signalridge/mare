@@ -390,3 +390,156 @@ async fn faux_echo_compaction_accounts_for_system_and_tools_so_tokens_after_is_s
     })
     .await;
 }
+
+/// Issue #882: when the provider's reported usage differs from the local estimate, a measured
+/// `tokens_before` is not compared with an estimated `tokens_after` (the compacted context has no
+/// usage yet): both are reported on the estimate basis.
+#[tokio::test]
+async fn compaction_reports_before_and_after_on_one_basis_when_provider_usage_differs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": { "compact": { "auto": false, "keep_recent_tokens": 150, "recent_user_tokens": 0 } }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r#"
+            local turn = 0
+            L:provider('faux').stream = function(req, sink)
+                turn = turn + 1
+                local text = req.purpose == 'compact' and '## Summary\nshort summary'
+                    or ('answer ' .. turn .. ' ' .. string.rep('detail ', 600))
+                sink({type = 'text_delta', delta = text})
+                -- a provider whose count of the same context is far below the local estimate
+                return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = text}},
+                    usage = {input = 50, output = 10, cache_read = 0, cache_write = 0}}
+            end
+            COMPLETED = nil
+            C.cordis:on('compact/completed', function(ev) COMPLETED = ev end)
+            "#,
+        )
+        .await;
+        for i in 0..3 {
+            let r = h.prompt(&format!("turn {i}"), json!({})).await.unwrap();
+            assert!(r["error"].is_null(), "{r}");
+        }
+        let (status, before, after, before_measured, after_measured): (String, i64, i64, bool, bool) = eval(
+            &h,
+            r#"
+            local r = K:run(nil, { reason = "manual" })
+            return tostring(r and r.status), r.tokens_before, r.tokens_after,
+                COMPLETED.tokens_before_measured == true, COMPLETED.tokens_after_measured == true
+            "#,
+        )
+        .await;
+        assert_eq!(status, "compacted");
+        assert_eq!(before_measured, after_measured, "before and after must share one basis");
+        assert!(before > after, "compaction must not report a token increase: {before} -> {after}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression: a no-op compaction with trailing unmeasured messages must report `tokens_before`
+/// and `tokens_after` on the same estimate basis so they remain equal rather than comparing an
+/// estimated `tokens_before` against `measured + trailing_est`.
+#[tokio::test]
+async fn noop_compaction_with_trailing_unmeasured_messages_keeps_before_and_after_equal() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "keep_recent_tokens": 100000,
+                    "recent_user_tokens": 0,
+                    "stages": ["prune"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r#"
+            local turn = 0
+            L:provider('faux').stream = function(_req, sink)
+                turn = turn + 1
+                if turn == 1 then
+                    local text = 'measured reply ' .. string.rep('detail ', 400)
+                    sink({type = 'text_delta', delta = text})
+                    return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = text}},
+                        usage = {input = 60, output = 20, cache_read = 0, cache_write = 0}}
+                end
+                local text = 'trailing unmeasured reply'
+                sink({type = 'text_delta', delta = text})
+                return {role = 'assistant', stop_reason = 'stop', content = {{type = 'text', text = text}},
+                    usage = {}}
+            end
+            COMPLETED, ITEM_COMPLETED = nil, nil
+            C.cordis:on('compact/completed', function(ev) COMPLETED = ev end)
+            C.cordis:on('item/completed', function(ev)
+                if ev and ev.item and ev.item.type == 'compaction' then ITEM_COMPLETED = ev.item end
+            end)
+            "#,
+        )
+        .await;
+        let r1 = h.prompt(&format!("turn 1 {}", "detail ".repeat(400)), json!({})).await.unwrap();
+        assert!(r1["error"].is_null(), "{r1}");
+        let r2 = h.prompt("turn 2", json!({})).await.unwrap();
+        assert!(r2["error"].is_null(), "{r2}");
+
+        // Precondition: measure({ basis = true }) is partly measured (measured + trailing_est)
+        // and differs from the full local estimate.
+        let (basis_tokens, basis_est, full_est): (i64, bool, i64) =
+            eval(&h, "local b = K:measure({ basis = true }); return b.tokens, b.estimated, K:measure()").await;
+        assert!(basis_est && full_est > basis_tokens, "precondition failed: basis={basis_tokens}, full={full_est}");
+
+        // Manual no-op (`nothing_to_compact`): return value, `compact/completed`, and
+        // `item/completed` all report equal counts on the estimate basis.
+        let (status, r_before, r_after, ev_before, ev_after, item_before, item_after, ev_bm, ev_am): (
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            COMPLETED, ITEM_COMPLETED = nil, nil
+            C.cordis:emit('turn/started', { turn_id = 't-noop' })
+            local r = K:run(nil, { reason = "manual" })
+            C.cordis:emit('turn/completed', { turn_id = 't-noop' })
+            return tostring(r and r.status), r.tokens_before, r.tokens_after,
+                COMPLETED.tokens_before, COMPLETED.tokens_after,
+                ITEM_COMPLETED.tokens_before, ITEM_COMPLETED.tokens_after,
+                COMPLETED.tokens_before_measured == true, COMPLETED.tokens_after_measured == true
+            "#,
+        )
+        .await;
+        assert_eq!(status, "nothing_to_compact");
+        assert_eq!(r_before, r_after, "no-op return must report equal counts: {r_before} -> {r_after}");
+        assert_eq!(ev_before, ev_after, "no-op event must report equal counts: {ev_before} -> {ev_after}");
+        assert_eq!(
+            item_before, item_after,
+            "no-op item/completed must report equal counts: {item_before} -> {item_after}"
+        );
+        assert_eq!(r_before, full_est);
+        assert_eq!(ev_before, full_est);
+        assert_eq!(item_before, full_est);
+        assert!(!ev_bm && !ev_am);
+
+        h.shutdown().await;
+    })
+    .await;
+}
