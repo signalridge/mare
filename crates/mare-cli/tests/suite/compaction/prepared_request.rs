@@ -1396,3 +1396,164 @@ async fn summarize_preflight_handles_prefix_drop_invalid_history_and_image_trim_
     })
     .await
 }
+
+/// Regression (#1046): auto-compaction pressure calibrates provider usage with local delta
+/// (`measured + (local_used - local_at_usage)`) so dense code/CJK + trailing tool result growth
+/// triggers compaction even when `max(local_used, measured)` is still below the threshold.
+#[tokio::test]
+async fn calibrated_provider_usage_plus_local_growth_triggers_auto_compaction() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(
+            env.cwd.join("dense.txt"),
+            "中文密集代码测试 const fn αβγ() -> usize { 42 }\n".repeat(35),
+        )
+        .unwrap();
+        let base = super::stages::overhead(&env).await;
+        let cfg = json!({ "plugins": { "compact": {
+            "threshold_tokens": base + 2000,
+            "keep_recent_tokens": 1,
+            "recent_user_tokens": 0,
+            "stages": ["local"]
+        } } });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            &format!(
+                r###"
+                COMPACTED, SENT = 0, {{}}
+                C.cordis:on("compact/completed", function(ev)
+                    if ev.reason == "auto" and ev.status == "completed" then
+                        COMPACTED = COMPACTED + 1
+                    end
+                end)
+                local turn = 0
+                local base = {base}
+                L:provider("faux").stream = function(req, sink)
+                    if req.purpose == "compact" then
+                        return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "## Summary\nCALIBRATED-SUMMARY" }} }} }}
+                    end
+                    turn = turn + 1
+                    SENT[turn] = mare.json.encode(req.messages)
+                    if turn == 1 then
+                        return {{
+                            role = "assistant",
+                            stop_reason = "tool_use",
+                            content = {{ {{ type = "tool_call", id = "c1", name = "read", arguments = {{ path = "dense.txt" }} }} }},
+                            usage = {{ input = base + 1700, output = 100, cache_read = 0, cache_write = 0 }},
+                        }}
+                    end
+                    sink({{ type = "text_delta", delta = "done" }})
+                    return {{
+                        role = "assistant",
+                        stop_reason = "stop",
+                        content = {{ {{ type = "text", text = "done" }} }},
+                        usage = {{ input = 50, output = 10, cache_read = 0, cache_write = 0 }},
+                    }}
+                end
+                "###
+            ),
+        )
+        .await;
+
+        let res = h.prompt("inspect dense.txt", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let (compacted, second_req): (i64, String) =
+            eval(&h, "return COMPACTED, SENT[2] or ''").await;
+        assert_eq!(
+            compacted, 1,
+            "measured (base+1800) + trailing tool_result (~400) > base+2000 must trigger auto-compaction"
+        );
+        assert!(
+            second_req.contains("CALIBRATED-SUMMARY"),
+            "second request must carry the calibrated compaction summary: {second_req}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#1046): shrinking overhead (`usage_overhead_epoch` via `mcp/changed`) or
+/// unloading tools (`usage_tools_rev` via tool disposal) invalidates stale provider usage so
+/// `prepare_request` falls back to `local_used` instead of triggering early compaction.
+#[tokio::test]
+async fn shrinking_overhead_or_unloading_tools_invalidates_stale_provider_usage() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        for mode in ["tools_rev", "overhead_epoch"] {
+            let cfg = json!({ "plugins": { "compact": {
+                "threshold_tokens": base + 2000,
+                "keep_recent_tokens": 1,
+                "recent_user_tokens": 0,
+                "stages": ["local"]
+            } } });
+            let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+            expose(&h);
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "T", h.service_table("tools").unwrap());
+            global(&h, "MODE", mode);
+            exec(
+                &h,
+                &format!(
+                    r###"
+                    COMPACTED = 0
+                    C.cordis:on("compact/started", function(ev)
+                        if ev.reason == "auto" then COMPACTED = COMPACTED + 1 end
+                    end)
+                    local base = {base}
+                    local dispose_big_tool = nil
+                    if MODE == "tools_rev" then
+                        dispose_big_tool = T:register("big_ephemeral_tool", {{
+                            description = "ephemeral " .. string.rep("schema ", 800),
+                            parameters = {{ type = "object", properties = {{}} }},
+                            execute = function() return {{ content = "ok" }} end,
+                        }})
+                    end
+                    local turn = 0
+                    L:provider("faux").stream = function(req, sink)
+                        if req.purpose == "compact" then
+                            return {{ role = "assistant", stop_reason = "stop", content = {{ {{ type = "text", text = "## Summary\nUNEXPECTED" }} }} }}
+                        end
+                        turn = turn + 1
+                        sink({{ type = "text_delta", delta = "ok" }})
+                        return {{
+                            role = "assistant",
+                            stop_reason = "stop",
+                            content = {{ {{ type = "text", text = "ok" }} }},
+                            usage = {{ input = base + 4500, output = 50, cache_read = 0, cache_write = 0 }},
+                        }}
+                    end
+                    function SHRINK()
+                        if MODE == "tools_rev" and dispose_big_tool then
+                            dispose_big_tool()
+                            dispose_big_tool = nil
+                        elseif MODE == "overhead_epoch" then
+                            C.cordis:emit("mcp/changed", {{}})
+                        end
+                    end
+                    "###
+                ),
+            )
+            .await;
+
+            let r1 = h.prompt("turn 1", json!({})).await.unwrap();
+            assert!(r1["error"].is_null(), "{mode} turn 1: {r1}");
+            assert_eq!(eval::<i64>(&h, "return COMPACTED").await, 0, "{mode}: turn 1 precondition");
+
+            exec(&h, "SHRINK()").await;
+            let r2 = h.prompt("tiny follow-up", json!({})).await.unwrap();
+            assert!(r2["error"].is_null(), "{mode} turn 2: {r2}");
+            assert_eq!(
+                eval::<i64>(&h, "return COMPACTED").await,
+                0,
+                "{mode}: stale provider usage must be invalidated rather than triggering early compaction"
+            );
+            h.shutdown().await;
+        }
+    })
+    .await
+}

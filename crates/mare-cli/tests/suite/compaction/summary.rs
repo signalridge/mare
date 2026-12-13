@@ -1832,3 +1832,240 @@ async fn openai_responses_refusal_is_rejected_by_local_compaction() {
     })
     .await
 }
+
+/// Regression (#1047): incremental compaction must preserve the raw model-generated summary body
+/// across compactions (even when model prose contains `\n\n<recovery>` or
+/// `\n\n## Current Todo List`) while keeping `strip_summary()` as legacy fallback.
+#[tokio::test]
+async fn incremental_compaction_preserves_raw_model_summary_and_supports_legacy_fallback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "stages": ["local"]
+                }
+            }
+        });
+        let first_raw = "## Summary\nPart one\n\n## Current Todo List\n- model note before marker\nAFTER-TODO-MARKER\n\n<recovery>\nModel recovery note\n</recovery>\nAFTER-RECOVERY-MARKER";
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([
+                { "text": first_raw },
+                { "text": "## Summary\nSECOND-RAW" },
+                { "text": "## Summary\nLEGACY-NEXT" }
+            ]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, RECORD_REQUESTS).await;
+        exec(
+            &h,
+            r#"
+            C.cordis:provide("todo", {
+                snapshot = function()
+                    return { todos = { { status = "pending", content = "LIVE-TODO-ITEM" } } }
+                end,
+            })
+            "#,
+        )
+        .await;
+        exec(&h, &long_history(3)).await;
+        exec(
+            &h,
+            r#"
+            local m = A:list_messages().data
+            m[#m + 1] = { role = "assistant", content = { { type = "tool_call", id = "c1", name = "read", arguments = { path = "src/real_read.rs" } } } }
+            m[#m + 1] = { role = "tool_result", tool_call_id = "c1", tool_name = "read", content = { { type = "text", text = "ok" } } }
+            m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL-1" } } }
+            A:set_messages(m)
+            assert(K:run().status == "compacted")
+
+            local m2 = A:list_messages().data
+            for i = 1, 3 do
+                m2[#m2 + 1] = { role = "user", content = { { type = "text", text = ("NEW-%d "):format(i) .. string.rep("words ", 60) } } }
+                m2[#m2 + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
+            end
+            m2[#m2 + 1] = { role = "user", content = { { type = "text", text = "TAIL-2" } } }
+            A:set_messages(m2)
+            assert(K:run().status == "compacted")
+            "#,
+        )
+        .await;
+        let sent_second: String = eval(&h, "return SENT[2]").await;
+        assert!(
+            sent_second.contains("AFTER-TODO-MARKER") && sent_second.contains("AFTER-RECOVERY-MARKER"),
+            "raw model summary text after ## Current Todo List / <recovery> must be preserved into <previous-summary>: {sent_second}"
+        );
+        assert!(
+            !sent_second.contains("LIVE-TODO-ITEM")
+                && !sent_second.contains("src/real_read.rs")
+                && !sent_second.contains("The compacted messages are kept in this session's log"),
+            "mare-appended todo/file/recovery sections must not leak into <previous-summary>: {sent_second}"
+        );
+
+        // Legacy session entry without `details.raw_summary` still strips mare-appended sections.
+        exec(
+            &h,
+            r###"
+            local legacy_text = "## Summary\nLEGACY-BODY\n\n<read-files>\nold_read.rs\n</read-files>\n\n## Current Todo List\n- [ ] old todo\n\n<recovery>\n## Context Recovery\nold log\n</recovery>"
+            A:set_messages({
+                { role = "user", compaction = true, summary = legacy_text, content = { { type = "text", text = require("mare_lib").compaction_summary_wrap(legacy_text) } } },
+                { role = "user", content = { { type = "text", text = "FOLLOW " .. string.rep("words ", 200) } } },
+                { role = "assistant", content = { { type = "text", text = "ack" } } },
+                { role = "user", content = { { type = "text", text = "TAIL-3" } } },
+            })
+            assert(K:run().status == "compacted")
+            "###,
+        )
+        .await;
+        let sent_legacy: String = eval(&h, "return SENT[3]").await;
+        assert!(sent_legacy.contains("LEGACY-BODY"), "{sent_legacy}");
+        assert!(
+            !sent_legacy.contains("old_read.rs")
+                && !sent_legacy.contains("old todo")
+                && !sent_legacy.contains("Context Recovery"),
+            "legacy compaction without raw_summary must fall back to strip_summary(): {sent_legacy}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Regression (#1047): `track_files()` excludes failed/denied/cancelled tool calls (`is_error == true`)
+/// from `<read-files>` and `<modified-files>`, while preserving known partial writes in
+/// `apply_patch` `details.outcomes`.
+#[tokio::test]
+async fn track_files_excludes_failed_tool_calls_and_preserves_partial_apply_patch_writes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "auto": false,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env
+            .host()
+            .builtins(&["compact", "usage"])
+            .faux(json!([{ "text": "## Summary\nFILE-TRACKING" }]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (summary_text, details_json): (String, String) = eval(
+            &h,
+            r#"
+            local patch_err_input = "*** Begin Patch\n*** Update File: src/guard_failed.rs\n@@\n-a\n+b\n*** End Patch"
+            local patch_partial_input = table.concat({
+                "*** Begin Patch",
+                "*** Update File: src/patch_done.rs",
+                "@@\n-a\n+b",
+                "*** Update File: src/patch_unknown.rs",
+                "@@\n-a\n+b",
+                "*** Update File: src/patch_failed.rs",
+                "@@\n-a\n+b",
+                "*** Update File: src/patch_skipped.rs",
+                "@@\n-a\n+b",
+                "*** End Patch",
+            }, "\n")
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = string.rep("work ", 250) } } },
+                { role = "assistant", content = {
+                    { type = "tool_call", id = "r_ok", name = "read", arguments = { path = "src/ok_read.rs" } },
+                    { type = "tool_call", id = "r_err", name = "read", arguments = { path = "src/err_read.rs" } },
+                    { type = "tool_call", id = "w_ok", name = "write", arguments = { path = "src/ok_write.rs" } },
+                    { type = "tool_call", id = "w_err", name = "write", arguments = { path = "src/denied_write.rs" } },
+                    { type = "tool_call", id = "e_err", name = "edit", arguments = { path = "src/cancelled_edit.rs" } },
+                    { type = "tool_call", id = "p_err", name = "apply_patch", arguments = { input = patch_err_input } },
+                    { type = "tool_call", id = "p_partial", name = "apply_patch", arguments = { input = patch_partial_input } },
+                } },
+                { role = "tool_result", tool_call_id = "r_ok", tool_name = "read", is_error = false, content = { { type = "text", text = string.rep("code ", 150) } } },
+                { role = "tool_result", tool_call_id = "r_err", tool_name = "read", is_error = true, content = { { type = "text", text = "File not found" } } },
+                { role = "tool_result", tool_call_id = "w_ok", tool_name = "write", is_error = false, content = { { type = "text", text = "ok" } } },
+                { role = "tool_result", tool_call_id = "w_err", tool_name = "write", is_error = true, content = { { type = "text", text = "denied" } } },
+                { role = "tool_result", tool_call_id = "e_err", tool_name = "edit", is_error = true, content = { { type = "text", text = "Tool call cancelled" } } },
+                { role = "tool_result", tool_call_id = "p_err", tool_name = "apply_patch", is_error = true, content = { { type = "text", text = "guard failed" } } },
+                {
+                    role = "tool_result",
+                    tool_call_id = "p_partial",
+                    tool_name = "apply_patch",
+                    is_error = true,
+                    content = { { type = "text", text = "Patch stopped" } },
+                    details = {
+                        version = 2,
+                        changes = {
+                            { path = "src/patch_done.rs", kind = "update" },
+                            { path = "src/patch_unknown.rs", kind = "update" },
+                            { path = "src/patch_failed.rs", kind = "update" },
+                            { path = "src/patch_skipped.rs", kind = "update" },
+                        },
+                        outcomes = {
+                            { path = "src/patch_done.rs", status = "completed" },
+                            { path = "src/patch_unknown.rs", status = "unknown" },
+                            { path = "src/patch_failed.rs", status = "failed" },
+                            { path = "src/patch_skipped.rs", status = "skipped" },
+                        },
+                    },
+                },
+                { role = "assistant", content = { { type = "text", text = "done" } } },
+                { role = "user", content = { { type = "text", text = "tail" } } },
+            })
+            assert(K:run().status == "compacted")
+            local c = A:list_messages().data[1]
+            return c.content[1].text, mare.json.encode(c.details or {})
+            "#,
+        )
+        .await;
+        let details: serde_json::Value = serde_json::from_str(&details_json).unwrap();
+        let read_files: Vec<&str> = details["read_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let mod_files: Vec<&str> = details["modified_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+
+        assert_eq!(read_files, vec!["src/ok_read.rs"], "{summary_text}");
+        assert!(
+            mod_files.contains(&"src/ok_write.rs")
+                && mod_files.contains(&"src/patch_done.rs")
+                && mod_files.contains(&"src/patch_unknown.rs"),
+            "successful write and partial apply_patch completed/unknown writes must be tracked: {mod_files:?}"
+        );
+        for excluded in [
+            "src/err_read.rs",
+            "src/denied_write.rs",
+            "src/cancelled_edit.rs",
+            "src/guard_failed.rs",
+            "src/patch_failed.rs",
+            "src/patch_skipped.rs",
+        ] {
+            assert!(
+                !summary_text.contains(excluded) && !mod_files.contains(&excluded) && !read_files.contains(&excluded),
+                "failed/skipped tool call path {excluded} must be excluded: {summary_text}"
+            );
+        }
+        h.shutdown().await;
+    })
+    .await
+}
