@@ -267,7 +267,7 @@ fn spawn_contained(c: Command) -> Result<Box<dyn ChildWrapper>> {
     #[cfg(windows)]
     {
         use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-        wrap.wrap(CreationFlags(CREATE_NO_WINDOW));
+        wrap.wrap(CreationFlags(CREATE_NO_WINDOW.0));
         wrap.wrap(JobObject);
     }
     wrap.spawn().context("running git")
