@@ -556,6 +556,11 @@ async fn drive_with_options<R: AsyncBufRead + Unpin, W: Write>(
         let initial = initial.filter(|t| !t.trim().is_empty());
         tokio::task::spawn_local(async move {
             if let Err(err) = crate::app::settle_and_ask_trust(&h).await {
+                if strict_config {
+                    let msg = crate::strict_startup_error(&h).await.unwrap_or_else(|| format!("{err:#}"));
+                    let _ = startup_tx.send(Err(msg));
+                    return;
+                }
                 let _ = h.ui.send(UiCmd::Notify {
                     text: format!("Startup blocked: {err:#}"),
                     level: "error".into(),

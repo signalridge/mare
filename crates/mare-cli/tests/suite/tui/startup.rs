@@ -614,3 +614,78 @@ async fn tui_startup_defers_gc_threshold_restore_until_after_first_frame() {
     })
     .await
 }
+
+/// Issue #1013: unsupported effort clamp/ignore warnings must appear only once per model/effort
+/// pair across `ui/ready`, model switch, and the first LLM request in the TUI.
+#[tokio::test]
+async fn unsupported_effort_clamp_warns_only_once_across_startup_and_first_turn() {
+    local(async {
+        let mut t = Term::with(json!([{ "text": "ok" }]), json!({ "effort": "xhigh" }), 120, 24).await;
+        t.until_vt("startup settled", |t| t.vt.startup_finished()).await;
+        expose(&t.vt.host);
+        // Set `mare.config_sources` like CLI `-e xhigh` if not already tagged as cli, then fire
+        // `llm/model-changed` / `ui/ready` and run the first prompt.
+        exec(
+            &t.vt.host,
+            r#"
+            local orig = mare.config_sources
+            mare.config_sources = function()
+                local s = orig and orig() or {}
+                s.effort = s.effort or { layer = "cli" }
+                return s
+            end
+            C.cordis:get("bus"):emit("ui/ready", {})
+            "#,
+        )
+        .await;
+        t.until("startup clamp warning", |s| s.contains("doesn't support effort xhigh")).await;
+
+        t.submit("hi").await;
+        t.idle().await;
+
+        let clamp_count: i64 = eval(
+            &t.vt.host,
+            r#"
+            local n = 0
+            for _, item in ipairs(mare.ui.notification_history()) do
+                if tostring(item.text or ""):find("faux/echo doesn't support effort xhigh", 1, true) then
+                    n = n + 1
+                end
+            end
+            return n
+            "#,
+        )
+        .await;
+        assert_eq!(
+            clamp_count, 1,
+            "expected exactly 1 clamp warning for faux/echo xhigh across ui/ready and first turn, got {clamp_count}; history:\n{}",
+            t.history()
+        );
+
+        // Switching to a model without an effort parameter (`faux/echo2`) must also warn once, not twice.
+        exec(&t.vt.host, r#"C.cordis:get("llm"):set_model("faux/echo2")"#).await;
+        t.until("unsupported effort warning on non-reasoning model", |s| {
+            s.contains("faux/echo2 doesn't support effort xhigh")
+        })
+        .await;
+        let unsupported_count: i64 = eval(
+            &t.vt.host,
+            r#"
+            local n = 0
+            for _, item in ipairs(mare.ui.notification_history()) do
+                if tostring(item.text or ""):find("faux/echo2 doesn't support effort xhigh", 1, true) then
+                    n = n + 1
+                end
+            end
+            return n
+            "#,
+        )
+        .await;
+        assert_eq!(
+            unsupported_count, 1,
+            "expected exactly 1 unsupported effort warning for faux/echo2, got {unsupported_count}; history:\n{}",
+            t.history()
+        );
+    })
+    .await
+}

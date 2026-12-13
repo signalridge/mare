@@ -514,6 +514,12 @@ pub(crate) fn build_host_options(
         args["add_dirs"] = serde_json::json!(add_dirs);
     }
     let mut cli_flag_paths: Vec<&'static str> = Vec::new();
+    if cli.effort.is_some() {
+        cli_flag_paths.push("effort");
+    }
+    if cli.model.is_some() {
+        cli_flag_paths.push("model");
+    }
     if cli.yolo || cli.permission.is_some() {
         cli_flag_paths.push("plugins.permissions.preset");
     }

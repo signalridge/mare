@@ -669,7 +669,7 @@
 | `ctx.tools:output_channel()` | Open an optional streaming output channel owned by the tools service, or `nil, err`. |
 | `ctx.tools:process_env()` | Return `MARE_*` environment variables passed to child tool processes. |
 | `ctx.tools:readonly(name)` | Whether the named tool is declared read-only. |
-| `ctx.tools:register(name, opts)` | Register a tool owned by the caller; released on disposer/release or disconnect. Tool names must match `^[A-Za-z0-9_-]+$` (1-64 chars). Remote callers must pass `replace = true` to overwrite an existing tool, and releasing a registration restores any previous definition. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`. |
+| `ctx.tools:register(name, opts)` | Register a tool owned by the caller; released on disposer/release or disconnect. Tool names must match `^[A-Za-z0-9_-]+$` (1-64 chars). Remote callers must pass `replace = true` to shadow the current definition on the tool's registration stack; releasing a registration exposes the most recent shadowed definition that is still registered, if any. Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`. |
 | `ctx.tools:register_executor(executor_id, definition)` | Register a named tool executor backend owned by the calling ctx. |
 | `ctx.tools:register_search_source(definition)` | Register a search source prepared before `tool_search` reads the deferred catalog. |
 | `ctx.tools:result_codes()` | Return the tool-result error code constants owned by the `tools` service. |

@@ -100,7 +100,12 @@ return {
 					env = map(string),
 					cols = cols_schema,
 					rows = rows_schema,
-					buffer_bytes = { type = "integer", minimum = 1024, maximum = 4194304 },
+					buffer_bytes = {
+						type = "integer",
+						minimum = 1024,
+						maximum = 4194304,
+						description = "Retained output ring-buffer size in bytes (1024..4194304, default 4 MiB).",
+					},
 					scrollback_lines = { type = "integer", minimum = 0 },
 					emulate = boolean,
 				}),

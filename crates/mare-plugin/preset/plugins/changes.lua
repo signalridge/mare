@@ -564,7 +564,7 @@ return {
 		end
 
 		local function turn_still_present(turn_id)
-			for _, t in ipairs(changes.turns(changes, ctx)) do
+			for _, t in ipairs(project_turns(mare.snapshot.turns() or {}, true)) do
 				if t.turn == turn_id then
 					return true
 				end
@@ -591,7 +591,7 @@ return {
 			local stamp = session_stamp(raw_turns)
 			local leaf_at_open = current_leaf()
 			local suffix_shell_by_turn = suffix_shell_map(raw_turns)
-			local list = project_turns(raw_turns)
+			local list = project_turns(raw_turns, true)
 			if #list == 0 then
 				local has_shell = false
 				for _, t in ipairs(raw_turns) do
@@ -630,11 +630,11 @@ return {
 					local t = list[i]
 					items[#items + 1] = {
 						label = t.label,
-						detail = ("%d file%s%s"):format(
+						detail = #t.files > 0 and ("%d file%s%s"):format(
 							#t.files,
 							#t.files == 1 and "" or "s",
 							t.shell and " · shell commands ran (may have unrecorded changes)" or ""
-						),
+						) or "shell commands only (shell side effects are not rolled back)",
 					}
 					turns[#turns + 1] = t
 				end

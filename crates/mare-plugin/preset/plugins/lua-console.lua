@@ -114,7 +114,7 @@ return {
 			end
 			error("module '" .. name .. "' is not available in /lua sandbox", 2)
 		end
-		local active_task = nil
+		local active = nil
 		local env = {
 			mare = mare,
 			ui = ui,
@@ -184,22 +184,27 @@ return {
 			-- Run user code in an abortable task under the VM's native watchdog hook so
 			-- synchronous infinite loops trip the watchdog across all coroutines and async calls
 			-- can be interrupted cleanly with Esc / Ctrl+C.
-			local prev_task = active_task
+			local prev = active
 			local task = ctx:spawn(function()
 				return table.pack(pcall(f))
 			end)
-			active_task = task
+			local entry = { task = task, cancelled = false }
+			active = entry
 			local _guard <close> = setmetatable({}, {
 				__close = function()
 					if not task:done() then
 						pcall(task.abort, task)
 					end
-					if active_task == task then
-						active_task = prev_task
+					if active == entry then
+						active = prev
 					end
 				end,
 			})
 			local wait_ok, res = pcall(task.wait, task)
+			if entry.cancelled then
+				print_lines("  ", "cancelled", "MareMuted")
+				return
+			end
 			if not wait_ok then
 				print_lines("  ", tostring(res), "MareError")
 				return
@@ -254,8 +259,9 @@ return {
 		end
 
 		ctx.ui:handler("interrupt", "lua-console", { order = 15 }, function()
-			if active_task and not active_task:done() then
-				active_task:abort()
+			if active and not active.task:done() then
+				active.cancelled = true
+				active.task:abort()
 				return true
 			end
 			return false

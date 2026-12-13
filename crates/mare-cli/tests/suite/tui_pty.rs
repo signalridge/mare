@@ -611,6 +611,73 @@ fn strict_config_catches_late_app_ready_plugin_warnings_in_tui_and_plain() {
     );
 }
 
+/// Issue #1018: `--strict-config` in TUI and `TERM=dumb` plain modes must enforce strict checks
+/// on project config warnings AND project config errors after choosing "Trust and load".
+#[test]
+fn strict_config_rejects_project_config_warnings_and_errors_after_trust_in_tui_and_plain() {
+    // 1. Full PTY TUI: untrusted project with `.mare/init.lua` config warning; choosing "Trust and load"
+    //    must exit 2 under `--strict-config`.
+    let p_warn = MareCmd::new().faux(json!([])).arg("--strict-config").no_term_probe();
+    std::fs::create_dir_all(p_warn.work_path().join(".mare")).unwrap();
+    std::fs::write(p_warn.work_path().join(".mare/init.lua"), "mare.setup { bogus_proj_opt = 1 }\n").unwrap();
+    let mut p_warn = p_warn.pty(100, 30);
+    p_warn.wait_screen("trust dialog opens", |s| s.contains("Trust this folder?"));
+    // "Trust and load" is item 0 (1 of 4); default selection is "Not now" (4 of 4). Down wraps to 1 of 4.
+    p_warn.send(b"\x1b[B");
+    p_warn.wait_screen("Trust and load highlighted", |s| s.contains("1 of 4"));
+    p_warn.send(b"\r");
+    let warn_code = p_warn.wait_exit_code(15);
+    let warn_out = p_warn.text();
+    assert_eq!(
+        warn_code,
+        Some(2),
+        "TUI --strict-config must exit 2 on project config warning after Trust and load; output: {warn_out:?}"
+    );
+    assert!(
+        warn_out.contains("--strict-config") && warn_out.contains("bogus_proj_opt"),
+        "TUI --strict-config must report project config warning: {warn_out:?}"
+    );
+
+    // 2. Full PTY TUI: untrusted project with `.mare/init.lua` runtime error; choosing "Trust and load"
+    //    must exit 2 under `--strict-config` instead of entering StartupBlocked.
+    let p_err = MareCmd::new().faux(json!([])).arg("--strict-config").no_term_probe();
+    std::fs::create_dir_all(p_err.work_path().join(".mare")).unwrap();
+    std::fs::write(p_err.work_path().join(".mare/init.lua"), "error('BROKEN_PROJECT_INIT')\n").unwrap();
+    let mut p_err = p_err.pty(100, 30);
+    p_err.wait_screen("trust dialog opens", |s| s.contains("Trust this folder?"));
+    p_err.send(b"\x1b[B");
+    p_err.wait_screen("Trust and load highlighted", |s| s.contains("1 of 4"));
+    p_err.send(b"\r");
+    let err_code = p_err.wait_exit_code(15);
+    let err_out = p_err.text();
+    assert_eq!(
+        err_code,
+        Some(2),
+        "TUI --strict-config must exit 2 on project init error after Trust and load; output: {err_out:?}"
+    );
+    assert!(err_out.contains("BROKEN_PROJECT_INIT"), "TUI --strict-config must report project init error: {err_out:?}");
+
+    // 3. `TERM=dumb` plain mode: untrusted project with `.mare/init.lua` config warning; choosing "1"
+    //    ("Trust and load") must exit 2 under `--strict-config`.
+    let p_dumb = MareCmd::new().faux(json!([])).arg("--strict-config").env("TERM", "dumb").no_term_probe();
+    std::fs::create_dir_all(p_dumb.work_path().join(".mare")).unwrap();
+    std::fs::write(p_dumb.work_path().join(".mare/init.lua"), "mare.setup { bogus_dumb_opt = 1 }\n").unwrap();
+    let mut p_dumb = p_dumb.pty(100, 30);
+    p_dumb.wait_text("plain trust prompt opens", |s| s.contains("Trust this folder?"));
+    p_dumb.send(b"1\r");
+    let dumb_code = p_dumb.wait_exit_code(15);
+    let dumb_out = p_dumb.text();
+    assert_eq!(
+        dumb_code,
+        Some(2),
+        "TERM=dumb --strict-config must exit 2 on project config warning after Trust and load; output: {dumb_out:?}"
+    );
+    assert!(
+        dumb_out.contains("--strict-config") && dumb_out.contains("bogus_dumb_opt"),
+        "TERM=dumb --strict-config must report project config warning: {dumb_out:?}"
+    );
+}
+
 /// Invalid `--effort` is a CLI usage error in both full PTY TUI and `TERM=dumb` plain TUI even
 /// without `--strict-config`, and must not emit unrelated non-strict config warnings to stderr.
 #[test]

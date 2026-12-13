@@ -121,7 +121,7 @@ mare.keymap.set("editor", "<M-g>", "transcript", { desc = "open the transcript" 
 - TUI では、ダイアログにファイル、行、エラーの最初の行が表示されます。エディター (`editor` オプション、なければ `$VISUAL` / `$EDITOR`) でファイルを開く、終了する、続行する、を選べます。続行すると、ファイルを直して `/reload` が成功するまで、モデルへのリクエストはすべてブロックされます。ステータスラインには `config error · /reload` と表示されます。
 - `-p`、`--json`、`--rpc` ではダイアログはなく、mare はエラーを出力して終了コード 2 で終了します。
 
-未知のオプション名や型の誤りのように、エラーではない間違いは警告です。`/config` に表示され、ヘッドレスと RPC モードでは stderr に `mare: config warning: ...` として出力されます。`--strict-config` を指定すると、この 2 つのモードは代わりに終了コード 2 で終了します。
+未知のオプション名や型の誤りのように、エラーではない間違いは警告です。`/config` に表示され、ヘッドレスと RPC モードでは stderr に `mare: config warning: ...` として出力されます。`--strict-config` を指定すると、ヘッドレス・RPC・TUI の各モード（プロジェクトを信頼して読み込んだ後も含む）で、設定の警告・設定エラー・プラグイン起動失敗があれば終了コード 2 で終了します。
 
 ```sh
 mare -p --strict-config "summarize README.md"

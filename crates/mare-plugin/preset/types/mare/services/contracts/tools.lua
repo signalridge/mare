@@ -39,7 +39,7 @@ return {
 		methods = {
 			register = {
 				doc = "Register a tool owned by the caller; released on disposer/release or disconnect. "
-					.. "Tool names must match `^[A-Za-z0-9_-]+$` (1-64 chars). Remote callers must pass `replace = true` to overwrite an existing tool, and releasing a registration restores any previous definition. "
+					.. "Tool names must match `^[A-Za-z0-9_-]+$` (1-64 chars). Remote callers must pass `replace = true` to shadow the current definition on the tool's registration stack; releasing a registration exposes the most recent shadowed definition that is still registered, if any. "
 					.. "Remote registrations force `unconfined = true` and dispatch `execute(args, ctx)` via `callback.call`.",
 				expose = "both",
 				access = "peer",
