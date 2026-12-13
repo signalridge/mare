@@ -180,20 +180,44 @@ fn plain_dir(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 type BlockingHook = Box<dyn FnOnce() + Send>;
 #[cfg(test)]
-static BLOCKING_IO_HOOK: std::sync::Mutex<Option<BlockingHook>> = std::sync::Mutex::new(None);
+type ScopedHookSlot = std::sync::Mutex<Vec<(PathBuf, BlockingHook)>>;
 #[cfg(test)]
-static PENDING_DROP_HOOK: std::sync::Mutex<Option<BlockingHook>> = std::sync::Mutex::new(None);
+static BLOCKING_IO_HOOK: ScopedHookSlot = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+static PENDING_DROP_HOOK: ScopedHookSlot = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
-fn fire_test_hook(slot: &std::sync::Mutex<Option<BlockingHook>>) {
-    if let Some(hook) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+struct HookGuard {
+    slot: &'static ScopedHookSlot,
+    root: PathBuf,
+}
+#[cfg(test)]
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).retain(|(root, _)| root != &self.root);
+    }
+}
+
+#[cfg(test)]
+fn install_test_hook(slot: &'static ScopedHookSlot, root: PathBuf, hook: BlockingHook) -> HookGuard {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).push((root.clone(), hook));
+    HookGuard { slot, root }
+}
+
+#[cfg(test)]
+fn fire_test_hook(slot: &ScopedHookSlot, matches: impl Fn(&Path) -> bool) {
+    let hook = {
+        let mut hooks = slot.lock().unwrap_or_else(|e| e.into_inner());
+        hooks.iter().position(|(root, _)| matches(root)).map(|idx| hooks.swap_remove(idx).1)
+    };
+    if let Some(hook) = hook {
         hook();
     }
 }
 
 fn validate(base: &Path, path: &Path) -> mlua::Result<()> {
     #[cfg(test)]
-    fire_test_hook(&BLOCKING_IO_HOOK);
+    fire_test_hook(&BLOCKING_IO_HOOK, |root| root == base);
     let parent = path.parent().ok_or_else(|| rt_err("invalid spill path"))?;
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     let owner = parent.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -250,7 +274,7 @@ fn save(base: &Path, owner: &str, text: &[u8]) -> mlua::Result<PathBuf> {
 }
 fn save_with_name(base: &Path, owner: &str, text: &[u8], suggested_name: Option<&str>) -> mlua::Result<PathBuf> {
     #[cfg(test)]
-    fire_test_hook(&BLOCKING_IO_HOOK);
+    fire_test_hook(&BLOCKING_IO_HOOK, |root| root == base);
     if owner.is_empty() {
         return Err(rt_err("spill requires a session id"));
     }
@@ -358,7 +382,7 @@ impl Drop for PendingFile {
     fn drop(&mut self) {
         if let Some(path) = self.0.take() {
             #[cfg(test)]
-            fire_test_hook(&PENDING_DROP_HOOK);
+            fire_test_hook(&PENDING_DROP_HOOK, |root| path.starts_with(root));
             let _ = fs::remove_file(path);
         }
     }
@@ -859,8 +883,8 @@ mod tests {
 
                 let (save_entered, save_release, save_hook) = blocking_gate();
                 let (drop_entered, drop_release, drop_hook) = blocking_gate();
-                *BLOCKING_IO_HOOK.lock().unwrap() = Some(save_hook);
-                *PENDING_DROP_HOOK.lock().unwrap() = Some(drop_hook);
+                let _save_guard = install_test_hook(&BLOCKING_IO_HOOK, root.clone(), save_hook);
+                let _drop_guard = install_test_hook(&PENDING_DROP_HOOK, root.clone(), drop_hook);
 
                 let save_task = tokio::task::spawn_local(async move {
                     save_fn.call_async::<mlua::Value>(("owner-cancel", "payload")).await
@@ -902,6 +926,7 @@ mod tests {
                 for op in ["read", "read_bytes", "delete"] {
                     let tmp = tempfile::tempdir().unwrap();
                     let config = local::Config::resolve(Some(Path::new("results")), tmp.path(), Some(0)).unwrap();
+                    let root = config.root.clone();
                     let store = local::Store::new(config);
                     let lua = Lua::new();
                     let api = store_api(&lua, store.clone(), "mare.LocalSpill", true).unwrap();
@@ -910,7 +935,7 @@ mod tests {
                     let spill_id: String = saved.get("spill_id").unwrap();
 
                     let (entered, release, hook) = blocking_gate();
-                    *BLOCKING_IO_HOOK.lock().unwrap() = Some(hook);
+                    let _hook_guard = install_test_hook(&BLOCKING_IO_HOOK, root, hook);
 
                     let op_fn: mlua::Function = api.get(op).unwrap();
                     let opts = lua.create_table().unwrap();
