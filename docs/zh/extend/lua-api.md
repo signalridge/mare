@@ -551,12 +551,15 @@
 |---|---|
 | `ctx.spill:delete(spill_id)` | Invalidate and delete a session-owned spill object. |
 | `ctx.spill:delete_owned(session_id, spill_id)` | Delete a spill object owned by an explicit `session_id` (Lua-only). |
+| `ctx.spill:inherits(child_session_id, ancestor_session_id)` | Whether `child_session_id` equals or inherits from `ancestor_session_id` (Lua-only). |
 | `ctx.spill:read(spill_id, opts)` | Read a UTF-8 text page (default) or base64 byte page (`encoding = "base64"`) from a session-owned spill object. |
 | `ctx.spill:read_bytes(session_id, spill_id, opts)` | Read raw binary bytes owned by an explicit `session_id` (Lua-only; used by UI image materializers). |
 | `ctx.spill:read_owned(session_id, spill_id, opts)` | Read UTF-8 text owned by an explicit `session_id` (Lua-only). |
 | `ctx.spill:save(opts)` | Persist UTF-8 text (`content`) or strict padded base64 bytes (`data_base64`, max 8 MiB decoded) in the active session's spill storage. |
 | `ctx.spill:save_bytes(session_id, bytes, opts)` | Save raw binary bytes (max 8 MiB) owned by an explicit `session_id` (Lua-only; includes host `path`). |
+| `ctx.spill:save_file(session_id, src_path, opts)` | Adopt a UTF-8 file by streaming from disk under `session_id` without buffering in Lua (Lua-only). |
 | `ctx.spill:save_owned(session_id, content, opts)` | Save UTF-8 text owned by an explicit `session_id` (Lua-only; includes host `path`). |
+| `ctx.spill:share(source_session_id, fork_session_id)` | Share spill inheritance from `source_session_id` to forked `fork_session_id` (Lua-only). |
 
 ## ctx.status
 
@@ -1311,6 +1314,10 @@
 | `mare.spill.save(session_id, text, opts)` |  |
 | `mare.spill.read(spill_id, opts)` | Bounded UTF-8 pagination (max 2000 lines/50KiB). next_byte continues a giant line exactly. Ownership is checked against the active execution context's session. Inside a confined call, `opts.session_id` may only equal the active context session; passing a different session fails with `denied`. |
 | `mare.spill.delete(spill_id, opts)` | Delete a session-owned spill object. Ownership is checked against the active session. Inside a confined call, `opts.session_id` may only equal the active context session; passing a different session fails with `denied`. |
+| `mare.spill.save_file(session_id, src_path, opts)` | Adopt a UTF-8 text file into session-owned spill storage by streaming from `src_path`. |
+| `mare.spill.share(source_session_id, fork_session_id)` | Record inherited spill ownership from `source_session_id` to forked `fork_session_id`. |
+| `mare.spill.release_session(session_id)` | Release `session_id` from shared spill ownership, removing unreferenced spills. |
+| `mare.spill.inherits(child_session_id, ancestor_session_id)` | Return whether `child_session_id` equals or inherits from `ancestor_session_id`. |
 | `mare.spill.save_bytes(session_id, bytes, opts)` | Persist raw bytes (including NUL/non-UTF-8); at most 8 MiB per call. Same spill_ids, owner checks, permission policy, cancellation cleanup and explicit delete as text save. |
 | `mare.spill.read_bytes(spill_id, opts)` | Read a byte page without text decoding. Cursor is zero-based, beyond EOF is refused. Default limit 1 MiB, maximum 8 MiB. EOF returns empty bytes, more=false. Text read still rejects non-UTF-8; byte read works for both text and binary output. No image/MIME inference. Inside a confined call, `opts.session_id` may only equal the active context session; passing a different session fails with `denied`. |
 | `mare.spill.new_local(opts)` | Construct an owned local backend, using the same text/binary I/O and permissions. Relative root resolves against the host session cwd, fixed at construction. cleanup_period_days defaults to 30; integer 0 disables cleanup. A one-shot background sweep removes only strictly expired managed private regular files, never follows links, preserves active directories and reports failures as warnings without blocking saves. Maintenance freezes its originating policy and optional cancellation token; it never reads a later wider global policy. Supply the operation token when constructing inside cancelable work; an available execution-context cancel token is inherited by default. Reads never start maintenance. Call dispose from the owning context's ctx:effect cleanup; cached methods then reject calls. Reconstructing the same root permits reading its surviving session-owned spill objects. |

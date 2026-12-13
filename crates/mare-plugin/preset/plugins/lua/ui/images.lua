@@ -53,6 +53,7 @@ return function(D, service)
 		local owner = session:info()
 		assert(not session:switching(), "output image belongs to another session")
 		if owner.session_id ~= artifact.session_id then
+			assert(type(artifact.session_id) == "string", "output image belongs to another session")
 			local spill = ctx:get("spill")
 			local inherited = (spill and spill.inherits and spill:inherits(owner.session_id, artifact.session_id))
 				or (mare.spill and mare.spill.inherits and mare.spill.inherits(owner.session_id, artifact.session_id))

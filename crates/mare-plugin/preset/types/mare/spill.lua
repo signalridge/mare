@@ -39,13 +39,16 @@ function mare.spill.delete(spill_id, opts) end
 ---@param opts? mare.SpillSaveFileOpts
 ---@return mare.SpillRef
 function mare.spill.save_file(session_id, src_path, opts) end
+--- Record inherited spill ownership from `source_session_id` to forked `fork_session_id`.
 ---@async
 ---@param source_session_id string
 ---@param fork_session_id string
 function mare.spill.share(source_session_id, fork_session_id) end
+--- Release `session_id` from shared spill ownership, removing unreferenced spills.
 ---@async
 ---@param session_id string
 function mare.spill.release_session(session_id) end
+--- Return whether `child_session_id` equals or inherits from `ancestor_session_id`.
 ---@param child_session_id string
 ---@param ancestor_session_id string
 ---@return boolean
