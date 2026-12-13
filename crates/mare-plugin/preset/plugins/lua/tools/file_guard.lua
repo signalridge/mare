@@ -75,17 +75,18 @@ return function(D)
 	-- keeps the record, and a hard link is a different path that must be read on its own
 	local function obs_key(path)
 		local abs = mare.fs.resolve(path)
-		local key, ci = path_key(abs, abs)
-		if mare.fs.identity(abs) then
-			key = mare.fs.realpath(abs)
+		local ok, rp = pcall(mare.fs.resolve_path, abs)
+		if ok and type(rp) == "table" and type(rp.physical) == "string" then
+			local key = rp.physical
 			if mare.os == "windows" then
 				key = key:gsub("\\", "/")
 			end
-			if ci then
+			if rp.case_insensitive == true then
 				key = key:lower()
 			end
+			return key
 		end
-		return key
+		return (path_key(abs, abs))
 	end
 	local function record(path, obs)
 		observed[obs_key(path)] = obs

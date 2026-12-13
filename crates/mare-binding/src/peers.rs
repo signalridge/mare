@@ -149,17 +149,22 @@ pub fn start_time(pid: u32) -> Option<u64> {
     }
 }
 
-/// Whether `pid` is still running and (when both `expected_start` and the OS start time are
-/// available) matches `expected_start`. Prevents deleting files of a newly-spawned process that
-/// reused an old PID.
-pub fn alive_with_start_time(pid: u32, expected_start: Option<u64>) -> bool {
-    if !alive(pid) {
-        return false;
-    }
-    match (expected_start, start_time(pid)) {
+fn start_time_matches(
+    expected_start: Option<u64>,
+    actual_start: Option<u64>,
+    self_start: impl FnOnce() -> Option<u64>,
+) -> bool {
+    match (expected_start, actual_start) {
         (Some(expected), Some(actual)) => actual == expected,
-        _ => true,
+        (Some(_), None) => self_start().is_none(),
+        (None, _) => true,
     }
+}
+
+/// Whether `pid` is still running and matches `expected_start` when provided. Prevents mistaking
+/// a newly-spawned or unrelated process that reused an old PID for the original owner.
+pub fn alive_with_start_time(pid: u32, expected_start: Option<u64>) -> bool {
+    alive(pid) && start_time_matches(expected_start, start_time(pid), || start_time(std::process::id()))
 }
 
 fn remove_entry_in(d: &Path, pid: u32) {
@@ -411,6 +416,17 @@ mod tests {
             assert!(alive_with_start_time(me, Some(st)));
             assert!(!alive_with_start_time(me, Some(st ^ 1)), "mismatched start time means reused pid");
         }
+        assert!(start_time_matches(Some(10), Some(10), || Some(42)));
+        assert!(!start_time_matches(Some(10), Some(11), || Some(42)));
+        assert!(start_time_matches(None, None, || Some(42)));
+        assert!(
+            !start_time_matches(Some(10), None, || Some(42)),
+            "uninspectable pid on a platform with start_time must not match expected_start"
+        );
+        assert!(
+            start_time_matches(Some(10), None, || None),
+            "platform without start_time support falls back to alive(pid)"
+        );
     }
 
     /// Peer registry directory refuses regular files, mismatched ownership, and loose modes.

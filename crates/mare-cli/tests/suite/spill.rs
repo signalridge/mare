@@ -1195,22 +1195,33 @@ async fn startup_spill_sweep_keeps_the_log_of_a_still_running_command() {
         let bash_dir = env.home.path().join("state/spill");
         mare_shared::private::create_dir_all(&bash_dir).unwrap();
         let pid = std::process::id();
-        let tag = match mare_binding::peers::start_time(pid) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400);
+        let start = mare_binding::peers::start_time(pid);
+        let tag = match start {
             Some(start) => format!("{pid}-s{start}"),
             None => pid.to_string(),
         };
         let live = bash_dir.join(format!("bash-{tag}-20250101-000000-abcdef.log"));
-        let file = mare_shared::private::create_new(&live).unwrap();
-        file.set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400)),
-        )
-        .unwrap();
+        mare_shared::private::create_new(&live)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let reused = start.map(|start| {
+            let p = bash_dir.join(format!("bash-{pid}-s{}-20250101-000000-deadbe.log", start ^ 1));
+            mare_shared::private::create_new(&p)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(old))
+                .unwrap();
+            p
+        });
 
         let h = env.host().builtins(&["spill"]).no_session().build().await;
         h.shutdown().await;
 
         assert!(live.exists(), "the log of a still-running command must survive the startup sweep");
+        if let Some(reused) = reused {
+            assert!(!reused.exists(), "an aged log with a mismatched start time (reused pid) must be swept");
+        }
     })
     .await;
 }

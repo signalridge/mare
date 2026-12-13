@@ -548,7 +548,33 @@ async fn read_before_edit_keys_hard_links_by_path_and_symlinks_by_target() {
         std::fs::hard_link(env.cwd.join("h1.txt"), env.cwd.join("h2.txt")).unwrap();
         std::fs::write(env.cwd.join("target.txt"), "alpha\n").unwrap();
         std::os::unix::fs::symlink("target.txt", env.cwd.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("missing.txt", env.cwd.join("dangling.txt")).unwrap();
         let h = host(&env).await;
+        let (id_calls, rp_calls, dangling_kind): (usize, usize, String) = eval(
+            &h,
+            r#"
+            local id_calls, rp_calls = 0, 0
+            local orig_identity, orig_realpath = mare.fs.identity, mare.fs.realpath
+            mare.fs.identity = function(...) id_calls = id_calls + 1; return orig_identity(...) end
+            mare.fs.realpath = function(...) rp_calls = rp_calls + 1; return orig_realpath(...) end
+            T:observe("h1.txt")
+            assert(T:observation("h1.txt") ~= nil)
+            assert(T:observation("h2.txt") == nil)
+            T:observe("target.txt")
+            assert(T:observation("link.txt") ~= nil)
+            T:observe("absent.txt")
+            assert(T:observation("absent.txt").kind == "absent")
+            local saved_id, saved_rp = id_calls, rp_calls
+            T:observe("dangling.txt")
+            local dangling = T:observation("dangling.txt")
+            mare.fs.identity, mare.fs.realpath = orig_identity, orig_realpath
+            return saved_id, saved_rp, dangling and dangling.kind or "nil"
+            "#,
+        )
+        .await;
+        assert_eq!(id_calls, 0, "obs_key must not call mare.fs.identity (#967)");
+        assert_eq!(rp_calls, 0, "obs_key must use resolve_path without redundant realpath");
+        assert_eq!(dangling_kind, "absent", "dangling symlink observation should fall back cleanly");
         call(&h, "read", json!({ "path": "h1.txt" })).await;
         let r = call(&h, "edit", json!({ "path": "h2.txt", "old_string": "two", "new_string": "TWO" })).await;
         assert!(r["is_error"] == true && text(&r).contains("not_observed"), "{r}");
