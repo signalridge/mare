@@ -175,6 +175,77 @@ pub(crate) struct SteerMessage {
     pub receipt: Option<tokio::sync::oneshot::Sender<Result<SteerReceipt, String>>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct ResumeSpec {
+    pub raw_spec: serde_json::Value,
+    pub cwd: std::path::PathBuf,
+    pub transcript_path: Option<std::path::PathBuf>,
+    pub last_model: Option<String>,
+    pub last_effort: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum BeginResumeError {
+    Unknown,
+    Rejected(String),
+}
+
+pub(crate) struct ResumeSeed {
+    pub id: String,
+    pub info: AgentInfo,
+    pub spec: ResumeSpec,
+    pub retained_messages: Option<Vec<serde_json::Value>>,
+    pub has_session_file: bool,
+}
+
+pub(crate) struct ResumeGuard {
+    registry: AgentRegistry,
+    id: Option<String>,
+}
+
+impl Drop for ResumeGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take()
+            && let Ok(mut inner) = self.registry.inner.lock()
+            && let Some(entry) = inner.entries.get_mut(&id)
+        {
+            entry.resuming = false;
+        }
+    }
+}
+
+impl ResumeGuard {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit(
+        mut self,
+        info: AgentInfo,
+        result_rx: watch::Receiver<Option<Result<serde_json::Value, crate::agent::ChildError>>>,
+        cancel: CancellationToken,
+        cancel_scope: Option<crate::agent_tree::Scope>,
+        inherits_parent_preset: bool,
+        steer: mpsc::Sender<SteerMessage>,
+        transcript_cmd: Option<mpsc::UnboundedSender<ChildTranscriptCmd>>,
+        resume_spec: ResumeSpec,
+    ) {
+        let Some(id) = self.id.take() else { return };
+        let mut inner = self.registry.inner.lock().unwrap();
+        if let Some(entry) = inner.entries.get_mut(&id) {
+            entry.info = info;
+            entry.result_rx = result_rx;
+            entry.cancel = cancel;
+            entry.cancel_scope = cancel_scope;
+            entry.inherits_parent_preset = inherits_parent_preset;
+            entry.steer = steer;
+            entry.transcript_cmd = transcript_cmd;
+            entry.retained_messages = None;
+            entry.final_status = None;
+            entry.collected = false;
+            entry.resume_spec = Some(resume_spec);
+            entry.resuming = false;
+        }
+    }
+}
+
 pub(crate) struct AgentEntry {
     pub info: AgentInfo,
     pub parent_session_epoch: Option<String>,
@@ -188,6 +259,8 @@ pub(crate) struct AgentEntry {
     pub retained_messages: Option<Vec<serde_json::Value>>,
     pub final_status: Option<serde_json::Value>,
     pub collected: bool,
+    pub resume_spec: Option<ResumeSpec>,
+    pub resuming: bool,
 }
 
 #[derive(Default)]
@@ -300,7 +373,7 @@ impl AgentRegistry {
             .enumerate()
             .filter_map(|(idx, id)| {
                 let e = inner.entries.get(id)?;
-                if e.info.status == AgentStatus::Running || !e.collected {
+                if e.info.status == AgentStatus::Running || e.resuming || !e.collected {
                     return None;
                 }
                 Some((id.clone(), e.info.ended_at_ms.unwrap_or(e.info.started_at_ms), idx))
@@ -326,7 +399,7 @@ impl AgentRegistry {
                 .enumerate()
                 .filter_map(|(idx, id)| {
                     let e = inner.entries.get(id)?;
-                    if e.info.status == AgentStatus::Running {
+                    if e.info.status == AgentStatus::Running || e.resuming {
                         return None;
                     }
                     Some((id.clone(), e.info.ended_at_ms.unwrap_or(e.info.started_at_ms), idx))
@@ -398,6 +471,57 @@ impl AgentRegistry {
                 entry.final_status = final_status;
             }
         }
+    }
+
+    pub(crate) fn update_resume_model(&self, session_id: &str, model: Option<String>, effort: Option<String>) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(entry) = inner.entries.get_mut(session_id)
+            && let Some(spec) = entry.resume_spec.as_mut()
+        {
+            if model.is_some() {
+                spec.last_model = model;
+            }
+            if effort.is_some() {
+                spec.last_effort = effort;
+            }
+        }
+    }
+
+    pub(crate) fn begin_resume(&self, id_or_name: &str) -> Result<(ResumeSeed, ResumeGuard), BeginResumeError> {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(id) = self.resolve_id_locked(&inner, id_or_name).map(str::to_owned) else {
+            return Err(BeginResumeError::Unknown);
+        };
+        let entry = inner.entries.get_mut(&id).expect("resolved id exists");
+        if entry.resuming {
+            return Err(BeginResumeError::Rejected(format!("subagent is already resuming: {id}")));
+        }
+        match entry.info.status {
+            AgentStatus::Running => {
+                return Err(BeginResumeError::Rejected(format!("subagent is still running: {id}")));
+            }
+            AgentStatus::Failed => {
+                return Err(BeginResumeError::Rejected(format!("cannot resume subagent with status 'failed': {id}")));
+            }
+            AgentStatus::Cancelled => {
+                return Err(BeginResumeError::Rejected(format!(
+                    "cannot resume subagent with status 'cancelled': {id}"
+                )));
+            }
+            AgentStatus::Completed => {}
+        }
+        let Some(spec) = entry.resume_spec.clone() else {
+            return Err(BeginResumeError::Rejected(format!("subagent cannot be resumed: {id}")));
+        };
+        entry.resuming = true;
+        let seed = ResumeSeed {
+            id: id.clone(),
+            info: entry.info.clone(),
+            spec,
+            retained_messages: entry.retained_messages.clone(),
+            has_session_file: entry.has_session_file,
+        };
+        Ok((seed, ResumeGuard { registry: self.clone(), id: Some(id) }))
     }
 
     pub(crate) fn mark_finished(
@@ -782,6 +906,8 @@ mod tests {
             retained_messages: None,
             final_status: None,
             collected: false,
+            resume_spec: None,
+            resuming: false,
         };
         (entry, res_tx, steer_rx)
     }
@@ -1082,5 +1208,88 @@ mod tests {
 
         assert!(reg.cancel("child-41").unwrap());
         assert!(reg.cancel("child-42").unwrap());
+    }
+
+    #[tokio::test]
+    async fn begin_resume_validates_state_commits_updates_and_rolls_back_on_drop() {
+        let reg = AgentRegistry::default();
+        assert!(matches!(reg.begin_resume("missing"), Err(BeginResumeError::Unknown)));
+
+        let res = reg.reserve_name(Some("resumable")).unwrap();
+        let (mut entry, res_tx1, _steer_rx1) = dummy_entry(51, Some("resumable"));
+        entry.has_session_file = false;
+        entry.resume_spec = Some(ResumeSpec {
+            raw_spec: serde_json::json!({ "type": "general" }),
+            cwd: std::path::PathBuf::from("/tmp"),
+            transcript_path: None,
+            last_model: Some("openai/gpt-5".into()),
+            last_effort: Some("medium".into()),
+        });
+        reg.insert(res, entry);
+
+        // Running subagents cannot be resumed.
+        assert!(matches!(reg.begin_resume("resumable"), Err(BeginResumeError::Rejected(_))));
+
+        // Failed / Cancelled subagents cannot be resumed.
+        let r_fail = reg.reserve_name(Some("failed-one")).unwrap();
+        let (e_fail, _, _) = dummy_entry(52, Some("failed-one"));
+        reg.insert(r_fail, e_fail);
+        reg.mark_finished(
+            "child-52",
+            AgentStatus::Failed,
+            Some(mare_protocol::events::EventError { code: "failed".into(), message: "boom".into(), data: None }),
+            None,
+        );
+        assert!(matches!(reg.begin_resume("failed-one"), Err(BeginResumeError::Rejected(_))));
+
+        let r_canc = reg.reserve_name(Some("cancelled-one")).unwrap();
+        let (e_canc, _, _) = dummy_entry(53, Some("cancelled-one"));
+        reg.insert(r_canc, e_canc);
+        reg.mark_finished("child-53", AgentStatus::Cancelled, None, None);
+        assert!(matches!(reg.begin_resume("cancelled-one"), Err(BeginResumeError::Rejected(_))));
+
+        // Complete child-51 and verify guard drop rollback, concurrent rejection, and commit.
+        let _ = res_tx1.send(Some(Ok(serde_json::json!({ "text": "turn1" }))));
+        reg.set_final_snapshot("child-51", Some(vec![serde_json::json!({ "role": "user", "content": "hi" })]), None);
+        reg.mark_finished("child-51", AgentStatus::Completed, None, None);
+
+        let (seed, guard) = reg.begin_resume("resumable").expect("completed entry should open for resume");
+        assert_eq!(seed.id, "child-51");
+        assert_eq!(seed.retained_messages.as_ref().map(Vec::len), Some(1));
+        // Concurrent resume attempt while guard is held must be rejected.
+        assert!(matches!(reg.begin_resume("child-51"), Err(BeginResumeError::Rejected(_))));
+        // Dropping guard without commit rolls `resuming` back cleanly.
+        drop(guard);
+
+        let (_seed2, guard2) = reg.begin_resume("child-51").expect("dropped guard must release resuming flag");
+        let (res_tx2, _res_rx2) = watch::channel(None);
+        let (steer_tx2, _steer_rx2) = mpsc::channel(STEER_QUEUE_CAPACITY);
+        let mut new_info = reg.get("child-51").unwrap();
+        new_info.status = AgentStatus::Running;
+        new_info.ended_at_ms = None;
+        guard2.commit(
+            new_info,
+            _res_rx2,
+            CancellationToken::new(),
+            None,
+            true,
+            steer_tx2,
+            None,
+            ResumeSpec {
+                raw_spec: serde_json::json!({ "type": "general" }),
+                cwd: std::path::PathBuf::from("/tmp"),
+                transcript_path: None,
+                last_model: None,
+                last_effort: None,
+            },
+        );
+        assert_eq!(reg.get("child-51").unwrap().status, AgentStatus::Running);
+
+        reg.update_resume_model("child-51", Some("anthropic/claude-4".into()), Some("high".into()));
+        let _ = res_tx2.send(Some(Ok(serde_json::json!({ "text": "turn2" }))));
+        reg.mark_finished("child-51", AgentStatus::Completed, None, None);
+        let (seed3, _guard3) = reg.begin_resume("resumable").expect("second resume should succeed");
+        assert_eq!(seed3.spec.last_model.as_deref(), Some("anthropic/claude-4"));
+        assert_eq!(seed3.spec.last_effort.as_deref(), Some("high"));
     }
 }

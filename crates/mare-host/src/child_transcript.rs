@@ -90,6 +90,26 @@ pub struct PreparedTranscript {
     seen_ids: HashSet<String>,
 }
 
+pub struct ReopenedTranscript {
+    pub transcript: Transcript,
+    pub messages: Vec<Json>,
+    pub cwd: Option<String>,
+    pub agent_type: Option<String>,
+    pub label: Option<String>,
+    pub task: Option<String>,
+    pub run_id: Option<String>,
+    pub seq: Option<u64>,
+    pub last_model: Option<String>,
+    pub last_effort: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum ReopenTranscriptError {
+    Mismatch(String),
+    Rejected(String),
+    Io(String),
+}
+
 #[cfg(test)]
 type AfterFinishCreateOpenHook = Box<dyn FnOnce(&Path)>;
 
@@ -463,6 +483,132 @@ impl Transcript {
         tokio::task::spawn_blocking(move || state.lock().unwrap_or_else(|e| e.into_inner()).close(&id, ok))
             .await
             .map_err(|e| anyhow::anyhow!("child transcript close task failed: {e}"))?
+    }
+
+    /// Reopen an existing cleanly completed child transcript on disk for a follow-up turn.
+    pub(crate) async fn reopen_async(
+        path: std::path::PathBuf,
+        expected_id: String,
+        expected_parent_id: Option<String>,
+    ) -> Result<ReopenedTranscript, ReopenTranscriptError> {
+        tokio::task::spawn_blocking(move || Self::reopen_sync(&path, &expected_id, expected_parent_id.as_deref()))
+            .await
+            .map_err(|e| ReopenTranscriptError::Io(format!("child transcript reopen task failed: {e}")))?
+    }
+
+    fn reopen_sync(
+        path: &Path,
+        expected_id: &str,
+        expected_parent_id: Option<&str>,
+    ) -> Result<ReopenedTranscript, ReopenTranscriptError> {
+        let mut file = mare_store::SessionFile::open_existing(path, None)
+            .map_err(|e| ReopenTranscriptError::Io(format!("opening child transcript: {e}")))?;
+        let entries = file
+            .read_snapshot(None)
+            .map_err(|e| ReopenTranscriptError::Io(format!("reading child transcript: {e}")))?;
+        let Some(header) = entries.first() else {
+            return Err(ReopenTranscriptError::Mismatch("child transcript is missing header".into()));
+        };
+        if header.get("type").and_then(Json::as_str) != Some(mare_store::record::CoreRecordType::Session.as_str())
+            || header.get("session_id").and_then(Json::as_str) != Some(expected_id)
+        {
+            return Err(ReopenTranscriptError::Mismatch(format!(
+                "child transcript does not match subagent {expected_id}"
+            )));
+        }
+        if let Some(expected_parent) = expected_parent_id
+            && header.get("parent_session_id").and_then(Json::as_str) != Some(expected_parent)
+        {
+            return Err(ReopenTranscriptError::Mismatch(format!(
+                "child transcript {expected_id} does not belong to current session"
+            )));
+        }
+        let mut last_state: Option<String> = None;
+        let mut last_state_ok: Option<bool> = None;
+        let mut last: Option<String> = None;
+        let mut seen_ids = HashSet::new();
+        let mut messages = Vec::new();
+        let mut last_model: Option<String> = None;
+        let mut last_effort: Option<String> = None;
+        for entry in &entries {
+            if let Some(eid) = entry.get("entry_id").and_then(Json::as_str) {
+                seen_ids.insert(eid.to_string());
+            }
+            match entry.get("type").and_then(Json::as_str) {
+                Some("state") => {
+                    last_state = entry.get("state").and_then(Json::as_str).map(str::to_owned);
+                    last_state_ok = entry.get("ok").and_then(Json::as_bool);
+                }
+                Some("model") => {
+                    if let Some(m) = entry.get("model").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+                        last_model = Some(m.to_owned());
+                        last_effort = entry.get("effort").and_then(Json::as_str).map(str::to_owned);
+                    }
+                }
+                Some(key) if key == mare_shared::MESSAGE_KEY => {
+                    if let Some(eid) = entry.get("entry_id").and_then(Json::as_str) {
+                        last = Some(eid.to_owned());
+                    }
+                    if let Some(msg) = entry.get(mare_shared::MESSAGE_KEY) {
+                        if msg.get("role").and_then(Json::as_str) == Some("assistant")
+                            && let (Some(pid), Some(mid)) = (
+                                msg.get("provider_id").and_then(Json::as_str),
+                                msg.get("model_id").and_then(Json::as_str),
+                            )
+                            && !pid.is_empty()
+                            && !mid.is_empty()
+                        {
+                            last_model = Some(format!("{pid}/{mid}"));
+                        }
+                        messages.push(msg.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if last_state.as_deref() != Some("closed") || last_state_ok != Some(true) {
+            return Err(ReopenTranscriptError::Rejected(format!(
+                "cannot resume subagent {expected_id}: child transcript did not complete cleanly"
+            )));
+        }
+        file.append(
+            &json!({"type":"state", "state":"running", "created_at_ms":mare_binding::task::now_ms() as i64}),
+            true,
+        )
+        .map_err(|e| ReopenTranscriptError::Io(format!("reopening child transcript: {e}")))?;
+
+        let cwd = header.get("cwd").and_then(Json::as_str).map(str::to_owned);
+        let agent_type = header.pointer("/meta/type").and_then(Json::as_str).map(str::to_owned);
+        let task = header.pointer("/meta/task").and_then(Json::as_str).map(str::to_owned);
+        let label = header.get("label").and_then(Json::as_str).map(str::to_owned);
+        let run_id = header.get("run_id").and_then(Json::as_str).map(str::to_owned);
+        let seq = header.get("seq").and_then(Json::as_u64);
+
+        let transcript = Self {
+            id: expected_id.to_owned(),
+            path: file.path().to_path_buf(),
+            inner: Arc::new(TranscriptInner {
+                op_gate: tokio::sync::Mutex::new(()),
+                state: Arc::new(std::sync::Mutex::new(TranscriptState {
+                    file: Some(file),
+                    last,
+                    seen_ids,
+                    wrote_new_message: false,
+                })),
+            }),
+        };
+        Ok(ReopenedTranscript {
+            transcript,
+            messages,
+            cwd,
+            agent_type,
+            label,
+            task,
+            run_id,
+            seq,
+            last_model,
+            last_effort,
+        })
     }
 }
 
@@ -1206,5 +1352,95 @@ mod tests {
             "{\"type\":\"session\",\"version\":3,\"session_id\":\"replacement-id\"}\n",
             "replacement file on disk must remain completely intact"
         );
+    }
+
+    #[tokio::test]
+    async fn reopen_preserves_messages_and_parent_chain_and_rejects_unclean_or_mismatched() {
+        let dir = TempDir::new("mare-child-transcript-reopen-test");
+        let root = dir.path().to_str().unwrap();
+        let spec = json!({ "type": "general", "task": "initial", "run_id": "run_reopen", "seq": 1 });
+        let prep = Transcript::prepare(root, "parent-A", dir.path(), &spec, None, None).unwrap();
+        let child_id = prep.id.clone();
+        let t1 = Transcript::finish_create(prep).unwrap();
+        let path = t1.path().to_path_buf();
+
+        let e1 = t1.append(json!({ "role": "user", "content": [{ "type": "text", "text": "turn1" }] }), None).unwrap();
+        let e2 = t1
+            .append(
+                json!({
+                    "role": "assistant",
+                    "provider_id": "spy",
+                    "model_id": "echo",
+                    "content": [{ "type": "text", "text": "reply1" }]
+                }),
+                None,
+            )
+            .unwrap();
+
+        // Still-running transcript (lock held or unclosed `state: "running"` on disk) must be rejected.
+        let running_err = Transcript::reopen_async(path.clone(), child_id.clone(), Some("parent-A".into()))
+            .await
+            .err()
+            .expect("live open transcript must fail reopen");
+        assert!(matches!(running_err, ReopenTranscriptError::Rejected(_) | ReopenTranscriptError::Io(_)));
+
+        // Even after lock release without a clean close, a transcript ending in `state: "running"`
+        // must be rejected as `Rejected`.
+        let prep_unclosed = Transcript::prepare(root, "parent-A", dir.path(), &spec, None, None).unwrap();
+        let unclosed_id = prep_unclosed.id.clone();
+        let t_unclosed = Transcript::finish_create(prep_unclosed).unwrap();
+        let unclosed_path = t_unclosed.path().to_path_buf();
+        drop(t_unclosed);
+        assert!(matches!(
+            Transcript::reopen_async(unclosed_path, unclosed_id, Some("parent-A".into())).await.err(),
+            Some(ReopenTranscriptError::Rejected(_))
+        ));
+
+        // Close cleanly and reopen.
+        t1.close(true).unwrap();
+
+        // Wrong session_id or wrong parent_session_id must be rejected as Mismatch.
+        assert!(matches!(
+            Transcript::reopen_async(path.clone(), "wrong-id".into(), Some("parent-A".into())).await.err(),
+            Some(ReopenTranscriptError::Mismatch(_))
+        ));
+        assert!(matches!(
+            Transcript::reopen_async(path.clone(), child_id.clone(), Some("parent-B".into())).await.err(),
+            Some(ReopenTranscriptError::Mismatch(_))
+        ));
+
+        let reopened = Transcript::reopen_async(path.clone(), child_id.clone(), Some("parent-A".into()))
+            .await
+            .expect("cleanly closed transcript should reopen");
+        assert_eq!(reopened.messages.len(), 2);
+        assert_eq!(reopened.last_model.as_deref(), Some("spy/echo"));
+        assert_eq!(reopened.agent_type.as_deref(), Some("general"));
+        let e3 = reopened
+            .transcript
+            .append_async(json!({ "role": "user", "content": [{ "type": "text", "text": "turn2" }] }), None)
+            .await
+            .unwrap();
+        reopened.transcript.close_async(true).await.unwrap();
+
+        // Verify `e3` chained its `parent_entry_id` directly to `e2`.
+        let mut f = mare_store::SessionFile::open_existing(&path, None).unwrap();
+        let entries = f.read_snapshot(None).unwrap();
+        let m3 = entries.iter().find(|e| e["entry_id"] == e3).expect("turn2 message entry");
+        assert_eq!(m3["parent_entry_id"].as_str(), Some(e2.as_str()));
+        assert_ne!(e1, e3);
+        let last_state = entries.iter().rfind(|e| e["type"] == "state").unwrap();
+        assert_eq!(last_state["state"], "closed");
+        assert_eq!(last_state["ok"], true);
+
+        // Failed (`ok = false`) transcript must also be rejected on reopen.
+        let prep_fail = Transcript::prepare(root, "parent-A", dir.path(), &spec, None, None).unwrap();
+        let fail_id = prep_fail.id.clone();
+        let t_fail = Transcript::finish_create(prep_fail).unwrap();
+        let fail_path = t_fail.path().to_path_buf();
+        t_fail.close(false).unwrap();
+        assert!(matches!(
+            Transcript::reopen_async(fail_path, fail_id, Some("parent-A".into())).await.err(),
+            Some(ReopenTranscriptError::Rejected(_))
+        ));
     }
 }

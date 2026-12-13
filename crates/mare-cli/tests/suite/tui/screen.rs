@@ -48,7 +48,11 @@ async fn an_overflowing_answer_commits_to_scrollback_once_and_keeps_the_input_bo
         #[cfg(windows)]
         insta::assert_snapshot!("overflow_screen_windows", t.snap().await);
         #[cfg(not(windows))]
-        insta::assert_snapshot!("overflow_screen", t.snap().await);
+        {
+            // Baseline prompt tokens sit on the 5.5% rounding boundary across CI runner temp paths.
+            let snap = t.snap().await.replace("▱▱▱▱▱▱ 5%", "▱▱▱▱▱▱ <PCT>").replace("▱▱▱▱▱▱ 6%", "▱▱▱▱▱▱ <PCT>");
+            insta::assert_snapshot!("overflow_screen", snap);
+        }
     })
     .await
 }

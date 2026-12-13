@@ -1977,6 +1977,33 @@ Result:
 |---|---|---|---|
 | `registration_id` | `string` | yes |  |
 
+#### `subagent.resume`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `prompt` | `string` | yes |  |
+| `subagent_id` | `string` | yes |  |
+| `session_id` | `string` | yes |  |
+| `expected_epoch` | `string` |  |  |
+
+Result:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `{ code: string, data?: any, message: string }` |  |  |
+| `error_kind` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | yes |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | yes |  |
+| `subagent_id` | `string` | yes | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
+| `type` | `string` |  |  |
+
 #### `subagent.start`
 
 | Field | Type | Required | Description |

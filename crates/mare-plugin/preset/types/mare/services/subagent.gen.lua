@@ -39,6 +39,12 @@ function M:list_types() end
 ---@return fun() dispose releases this registration
 function M:register_type(definition, opts) end
 
+--- Continue a completed subagent with a follow-up prompt as a new turn.
+---@param subagent_id string
+---@param prompt string
+---@return {ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string, type?: string}
+function M:resume(subagent_id, prompt) end
+
 --- Start an isolated child subagent and return its subagent info.
 ---@param opts mare.SubagentStartParams
 ---@return {ended_at_ms?: integer, error?: {code: string, data?: any, message: string}, error_kind?: string, label?: string, name?: string, parent_session_id?: string, run_id?: string, seq?: integer, started_at_ms: integer, status: "running"|"completed"|"failed"|"cancelled"|"interrupted", subagent_id: string, task?: string, type?: string}

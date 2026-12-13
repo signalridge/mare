@@ -7743,6 +7743,106 @@
       "additionalProperties": false
     }
   },
+  "subagent.resume": {
+    "description": "Continue a completed subagent with a follow-up prompt as a new turn.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "prompt": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "subagent_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "expected_epoch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "subagent_id",
+        "prompt",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "ended_at_ms": {
+          "type": "integer"
+        },
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "data": {},
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        },
+        "error_kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent_session_id": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "started_at_ms": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ],
+          "type": "string"
+        },
+        "subagent_id": {
+          "description": "Unique identifier (child session id) of the subagent.",
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "subagent_id",
+        "status",
+        "started_at_ms"
+      ],
+      "type": "object"
+    }
+  },
   "subagent.start": {
     "description": "Start an isolated child subagent and return its subagent info.",
     "params": {

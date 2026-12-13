@@ -40,6 +40,17 @@ mare.subagent = {}
 ---@field tool_discovery_names? string[]
 ---@field tool_ceiling_denied? string[]
 
+---@class (exact) mare.SubagentResumeOptions
+---@field prompt string
+---@field transcript_path? string
+---@field subagent_id? string
+---@field name? string
+---@field tools? string[]
+---@field permission? string
+---@field permission_ceiling? string
+---@field config? table
+---@field tool_ceiling_denied? string[]
+
 ---@class (exact) mare.SubagentWaitOpts
 ---@field timeout_ms? integer
 ---@field cancel? mare.Token
@@ -71,6 +82,13 @@ mare.subagent = {}
 ---@param opts mare.SubagentStartOptions
 ---@return mare.SubagentHandle
 function mare.subagent.start(opts) end
+--- Continue an existing completed subagent with a follow-up prompt as a new turn.
+--- Re-evaluates the parent's current permission, sandbox, and trust state when reopening it.
+---@async
+---@param id string
+---@param opts mare.SubagentResumeOptions
+---@return mare.SubagentHandle
+function mare.subagent.resume(id, opts) end
 --- Close admission for the current session and wait for its children and lifecycle events.
 ---@async
 function mare.subagent.drain_session() end
