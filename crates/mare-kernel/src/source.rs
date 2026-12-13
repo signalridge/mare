@@ -194,6 +194,9 @@ pub struct Declared {
     pub provide: Vec<String>,
     /// Service names declared by contracts, retained when this definition is disabled.
     pub contracts: Vec<String>,
+    /// Events its contracts declare, retained when this definition is disabled so another
+    /// plugin can still subscribe to them.
+    pub events: Vec<crate::dispatch::contracts::EventSpec>,
     /// the one the same-name rule picks for the name (not a refused twin); the host marks it
     /// ([`Kernel::set_declared`])
     pub effective: bool,
@@ -211,6 +214,7 @@ impl PluginDef {
             path: self.source.path.clone(),
             provide: self.provide.clone(),
             contracts: self.contracts.keys().cloned().collect(),
+            events: self.contracts.values().flat_map(|c| c.events.values().cloned()).collect(),
             effective: false,
         }
     }

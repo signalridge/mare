@@ -81,6 +81,7 @@ pub(super) async fn options_set(
         let mut defaults = conn.rpc.runtime_defaults.borrow_mut();
         defaults.anchor_session_id = Some(rt.session_id.clone());
         defaults.anchor_reload_epoch = Some(rt.host.reload_epoch());
+        defaults.switched_anchor = None;
         for (k, v) in &values {
             if let Some(keys) = allowed
                 && !keys.iter().any(|ak| ak == k)
