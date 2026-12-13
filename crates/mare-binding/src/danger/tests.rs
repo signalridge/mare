@@ -836,7 +836,7 @@ fn single_source_wrapper_boundary() {
         assert!(rust_keys.insert(w), "duplicate wrapper in Rust WRAPPER_NAMES: {w}");
         assert!(is_wrapper(w), "is_wrapper({w}) must be true");
     }
-    assert_eq!(rust_keys.len(), 20, "expected curated 20 wrappers in WRAPPER_NAMES");
+    assert_eq!(rust_keys.len(), 26, "expected curated 26 wrappers in WRAPPER_NAMES");
 }
 
 #[test]
@@ -944,4 +944,132 @@ fn unwrap_info_reports_index_name_wrapped_and_uncertainty() {
     for cmd in builtin_cmds {
         assert_eq!(dangerous(cmd, false, false), Some(Match::ForcedRm), "expected ForcedRm: {cmd}");
     }
+}
+
+#[test]
+fn wrapper_unwrapping_parity_for_process_wrappers() {
+    for cmd in [
+        "strace rm -rf /",
+        "strace -f -o /tmp/trace.log -e trace=file rm -rf /",
+        "strace -p 1234 rm -rf /",
+        "strace --quiet --output=/tmp/t rm -rf /",
+        "strace --trace openat --output /tmp/t rm -rf /",
+        "ltrace rm -rf /",
+        "ltrace -f -o /tmp/l.log -e malloc rm -rf /",
+        "ltrace --output /tmp/l.log rm -rf /",
+        "nsenter -t 1 -m rm -rf /",
+        "nsenter --all -t 1 rm -rf /",
+        "nsenter -t 1 --mount=/proc/1/ns/mnt --wd=/tmp rm -rf /",
+        "nsenter -t 1 --mount rm -rf /",
+        "unshare -r rm -rf /",
+        "unshare -f --mount --pid -R /tmp rm -rf /",
+        "unshare --user --map-root-user --mount-proc rm -rf /",
+        "taskset -c 0 rm -rf /",
+        "taskset 0x1 rm -rf /",
+        "taskset -ac 0,1 rm -rf /",
+        "taskset --cpu-list 0-3 rm -rf /",
+        "taskset -- 0x1 rm -rf /",
+        "rlwrap rm -rf /",
+        "rlwrap -a -H /tmp/hist -f /tmp/comp rm -rf /",
+        "rlwrap --always-readline --history-filename /tmp/hist rm -rf /",
+    ] {
+        assert_eq!(dangerous(cmd, false, false), Some(Match::ForcedRm), "expected ForcedRm: {cmd}");
+    }
+
+    for benign in [
+        "strace ls",
+        "strace -p 1234",
+        "ltrace ls",
+        "ltrace -p 1234",
+        "taskset -p 1234",
+        "taskset -pc 0,1 1234",
+        "taskset -p 0x1 1234",
+        "taskset -c 0 ls",
+        "nsenter -t 1 -m ls",
+        "unshare -r ls",
+        "rlwrap cat",
+    ] {
+        assert_eq!(dangerous(benign, false, false), None, "expected benign None: {benign}");
+    }
+
+    assert_eq!(
+        unwrap_info(&["strace", "-e", "trace=file", "rm", "-rf", "/"].map(str::to_string)),
+        UnwrapInfo {
+            argv: vec!["rm".into(), "-rf".into(), "/".into()],
+            command_index: 4,
+            command_name: Some("rm".into()),
+            wrapped: true,
+            uncertain: false,
+        }
+    );
+    assert_eq!(
+        unwrap_info(&["ltrace", "-o", "/tmp/l", "rm", "-rf", "/"].map(str::to_string)),
+        UnwrapInfo {
+            argv: vec!["rm".into(), "-rf".into(), "/".into()],
+            command_index: 4,
+            command_name: Some("rm".into()),
+            wrapped: true,
+            uncertain: false,
+        }
+    );
+    assert_eq!(
+        unwrap_info(&["nsenter", "-t", "1", "-m", "rm", "-rf", "/"].map(str::to_string)),
+        UnwrapInfo {
+            argv: vec!["rm".into(), "-rf".into(), "/".into()],
+            command_index: 5,
+            command_name: Some("rm".into()),
+            wrapped: true,
+            uncertain: false,
+        }
+    );
+    assert_eq!(
+        unwrap_info(&["unshare", "-r", "-w", "/tmp", "rm", "-rf", "/"].map(str::to_string)),
+        UnwrapInfo {
+            argv: vec!["rm".into(), "-rf".into(), "/".into()],
+            command_index: 5,
+            command_name: Some("rm".into()),
+            wrapped: true,
+            uncertain: false,
+        }
+    );
+    assert_eq!(
+        unwrap_info(&["taskset", "-c", "0", "rm", "-rf", "/"].map(str::to_string)),
+        UnwrapInfo {
+            argv: vec!["rm".into(), "-rf".into(), "/".into()],
+            command_index: 4,
+            command_name: Some("rm".into()),
+            wrapped: true,
+            uncertain: false,
+        }
+    );
+    assert_eq!(
+        unwrap_info(&["taskset", "0x1", "rm", "-rf", "/"].map(str::to_string)),
+        UnwrapInfo {
+            argv: vec!["rm".into(), "-rf".into(), "/".into()],
+            command_index: 3,
+            command_name: Some("rm".into()),
+            wrapped: true,
+            uncertain: false,
+        }
+    );
+    let taskset_pid = unwrap_info(&["taskset", "-p", "1234"].map(str::to_string));
+    assert_eq!(taskset_pid.argv, vec!["taskset", "-p", "1234"]);
+    assert!(taskset_pid.wrapped);
+    assert!(taskset_pid.uncertain);
+
+    assert_eq!(
+        unwrap_info(&["rlwrap", "-H", "/tmp/h", "rm", "-rf", "/"].map(str::to_string)),
+        UnwrapInfo {
+            argv: vec!["rm".into(), "-rf".into(), "/".into()],
+            command_index: 4,
+            command_name: Some("rm".into()),
+            wrapped: true,
+            uncertain: false,
+        }
+    );
+
+    // `expect` is a Tcl interpreter, not a command-prefix wrapper.
+    let expect_cmd = unwrap_info(&["expect", "-c", "spawn ls"].map(str::to_string));
+    assert!(!expect_cmd.wrapped);
+    assert_eq!(expect_cmd.command_name.as_deref(), Some("expect"));
 }

@@ -235,7 +235,7 @@ fn on_first_frame(
 
 pub(crate) enum EventSource {
     Tty(tty::Events),
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "test-support"))]
     Channel {
         rx: mpsc::Receiver<tty::TimedEvent>,
         retained: std::collections::VecDeque<tty::TimedEvent>,
@@ -243,9 +243,21 @@ pub(crate) enum EventSource {
 }
 
 impl EventSource {
+    fn is_channel(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            matches!(self, Self::Channel { .. })
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            false
+        }
+    }
+
     fn pause(&mut self) {
         match self {
             Self::Tty(e) => e.pause(),
+            #[cfg(any(test, feature = "test-support"))]
             Self::Channel { rx, retained } => {
                 // Mirror tty::Events::pause: discard pre-read key/paste/mouse events across handoff
                 // while retaining terminal state events (focus/resize).
@@ -260,14 +272,17 @@ impl EventSource {
     }
 
     fn resume(&mut self) {
-        if let Self::Tty(e) = self {
-            e.resume();
+        match self {
+            Self::Tty(e) => e.resume(),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Channel { .. } => {}
         }
     }
 
     async fn next(&mut self) -> Option<std::io::Result<tty::TimedEvent>> {
         match self {
             Self::Tty(e) => e.next().await,
+            #[cfg(any(test, feature = "test-support"))]
             Self::Channel { rx, retained } => {
                 if let Some(ev) = retained.pop_front() {
                     return Some(Ok(ev));
@@ -280,6 +295,7 @@ impl EventSource {
     fn try_next(&mut self) -> Option<Option<std::io::Result<tty::TimedEvent>>> {
         match self {
             Self::Tty(e) => e.try_next().map(Some),
+            #[cfg(any(test, feature = "test-support"))]
             Self::Channel { rx, retained } => {
                 if let Some(ev) = retained.pop_front() {
                     return Some(Some(Ok(ev)));
@@ -356,7 +372,7 @@ fn drain_tty_events(
     let mut ev = first_ev;
     // Live TTY input (`EventSource::Tty`) already runs through `LiveDecoder` in `tty`, so only
     // synthetic `EventSource::Channel` batches need `EscJoin` disambiguation here.
-    let use_esc_join = matches!(state.events, Some(EventSource::Channel { .. }));
+    let use_esc_join = state.events.as_ref().is_some_and(EventSource::is_channel);
     // handle every input event that is already available before the next frame,
     // so a burst of keys costs one redraw, not one per key
     loop {
