@@ -512,7 +512,11 @@ return function(ctx, _cfg, store, view, svc)
 		return nil, nil
 	end
 
-	local function dock_window_state(w, max_h)
+	local function dock_window_state(w, max_h, as_focused)
+		local is_focused = focused
+		if as_focused ~= nil then
+			is_focused = as_focused
+		end
 		local nav_rows, pinned, scrollable = partition_rows()
 		w = w or ui.width() or 80
 		local h = ui.height() or 24
@@ -543,7 +547,7 @@ return function(ctx, _cfg, store, view, svc)
 		local summary_only = mh == 1 and #nav_rows > 1
 		local narrow_ultra_short = (h <= 12 and w <= 42 and #nav_rows > cap)
 		local reachable = {}
-		local pin_n, extra_waiting, scroll_cap
+		local pin_n, extra_waiting, scroll_cap, slot_cap
 		if summary_only then
 			pin_n = 0
 			extra_waiting = #pinned
@@ -554,15 +558,29 @@ return function(ctx, _cfg, store, view, svc)
 				extra_waiting = #pinned
 				scroll_cap = 0
 			else
-				local slot_cap = math.max(1, cap - 1)
+				slot_cap = math.max(1, cap - 1)
 				pin_n = math.min(#pinned, slot_cap)
 				extra_waiting = #pinned - pin_n
 				scroll_cap = math.max(0, slot_cap - pin_n)
 			end
 		else
+			slot_cap = cap
 			pin_n = math.min(#pinned, cap)
 			extra_waiting = #pinned - pin_n
 			scroll_cap = math.max(0, cap - pin_n)
+		end
+		if is_focused and slot_cap and scroll_cap == 0 and extra_waiting == 0 and pin_n > 0 and #scrollable > 0 then
+			-- while navigating, every waiting row fits but leaves no room to scroll: scroll over all
+			-- rows (waiting rows first) so the other tasks stay reachable; unfocused, the waiting
+			-- rows stay pinned in view
+			local all = {}
+			for _, r in ipairs(pinned) do
+				all[#all + 1] = r
+			end
+			for _, r in ipairs(scrollable) do
+				all[#all + 1] = r
+			end
+			scrollable, pin_n, scroll_cap = all, 0, slot_cap
 		end
 		for i = 1, pin_n do
 			reachable[#reachable + 1] = pinned[i]
@@ -639,7 +657,7 @@ return function(ctx, _cfg, store, view, svc)
 			for i = 1, st.pin_n do
 				out[#out + 1] = render_row(st.pinned[i], st.w, focused and st.pinned[i].task.id == selected_id)
 			end
-			local max_offset = math.max(0, #st.scrollable - st.scroll_cap)
+			local max_offset = st.scroll_cap > 0 and math.max(0, #st.scrollable - st.scroll_cap) or 0
 			scroll_offset = math.max(0, math.min(scroll_offset, max_offset))
 			if st.scroll_cap > 0 then
 				if focused and selected_id then
@@ -676,7 +694,7 @@ return function(ctx, _cfg, store, view, svc)
 			return ui.Lines(out)
 		end
 
-		local max_offset = math.max(0, #st.scrollable - st.scroll_cap)
+		local max_offset = st.scroll_cap > 0 and math.max(0, #st.scrollable - st.scroll_cap) or 0
 		scroll_offset = math.max(0, math.min(scroll_offset, max_offset))
 
 		if focused and selected_id and st.scroll_cap > 0 then
@@ -982,7 +1000,7 @@ return function(ctx, _cfg, store, view, svc)
 		if disposed or below_hidden then
 			return false
 		end
-		local st = dock_window_state()
+		local st = dock_window_state(nil, nil, true)
 		if #st.reachable == 0 then
 			selected_id = nil
 			scroll_offset = 0
