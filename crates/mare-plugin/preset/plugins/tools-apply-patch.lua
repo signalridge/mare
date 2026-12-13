@@ -386,21 +386,25 @@ return {
 					local changes = res.changes
 					local function key(path)
 						local abs = mare.fs.resolve(path)
+						local dir, name = parent_and_name(abs)
+						if dir and name then
+							local ok_rp, rp = pcall(mare.fs.resolve_path, dir)
+							if ok_rp and type(rp) == "table" and type(rp.physical) == "string" then
+								local pdir = mare.os == "windows" and rp.physical:gsub("\\", "/") or rp.physical
+								if pdir:sub(-1) ~= "/" then
+									pdir = pdir .. "/"
+								end
+								local entry = pdir .. name
+								return rp.case_insensitive == true and entry:lower() or entry
+							end
+						end
 						local ok_rp, rp = pcall(mare.fs.resolve_path, abs)
 						local ci = ok_rp and type(rp) == "table" and rp.case_insensitive == true
-						local resolved
-						if mare.fs.stat(abs) then
-							resolved = mare.fs.realpath(abs)
-							if mare.os == "windows" then
-								resolved = resolved:gsub("\\", "/")
-							end
-						elseif ok_rp and type(rp) == "table" and type(rp.physical) == "string" then
-							resolved = rp.physical
-							if mare.os == "windows" then
-								resolved = resolved:gsub("\\", "/")
-							end
-						else
-							resolved = abs
+						local resolved = (ok_rp and type(rp) == "table" and type(rp.physical) == "string")
+								and rp.physical
+							or abs
+						if mare.os == "windows" then
+							resolved = resolved:gsub("\\", "/")
 						end
 						return ci and resolved:lower() or resolved
 					end

@@ -1291,3 +1291,71 @@ fn safe_clone_refuses_non_empty_unknown_dir_and_replaces_empty_dir() {
     assert!(dir.join(".git").is_dir());
     assert_eq!(std::fs::read_to_string(dir.join("README.md")).unwrap(), "hello\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn checkout_does_not_pass_end_of_options_rejected_by_git_2_34() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    let shim_dir = tempfile::tempdir().unwrap();
+    let old_path = std::env::var_os("PATH");
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = crate::git::test_git(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    let seed = remote.path().join("pkg-234");
+    std::fs::create_dir_all(seed.join("plugins")).unwrap();
+    std::fs::write(seed.join("plugins/p.lua"), "return { name = 'v1' }\n").unwrap();
+    git(&seed, &["init", "-b", "main"]);
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "v1"]);
+    let rev1 = git(&seed, &["rev-parse", "HEAD"]);
+
+    std::fs::write(seed.join("plugins/p.lua"), "return { name = 'v2' }\n").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "v2"]);
+
+    // Resolve real git path before prepending the shim dir to PATH.
+    let real_git = std::process::Command::new("which")
+        .arg("git")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap();
+    let shim_git = shim_dir.path().join("git");
+    let script = format!(
+        "#!/bin/sh\nis_checkout=0\nhas_eoo=0\nfor a in \"$@\"; do\n  case \"$a\" in\n    checkout) is_checkout=1 ;;\n    --end-of-options) has_eoo=1 ;;\n  esac\ndone\nif [ \"$is_checkout\" = 1 ] && [ \"$has_eoo\" = 1 ]; then\n  echo \"fatal: only one reference expected, 2 given.\" >&2\n  exit 128\nfi\nexec \"{real_git}\" \"$@\"\n"
+    );
+    std::fs::write(&shim_git, script).unwrap();
+    std::fs::set_permissions(&shim_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let new_path = match &old_path {
+        Some(p) => format!("{}:{}", shim_dir.path().display(), p.to_string_lossy()),
+        None => shim_dir.path().display().to_string(),
+    };
+    unsafe { std::env::set_var("PATH", &new_path) };
+
+    let cfg = serde_json::json!({
+        "packages": [{ "name": "me/pkg-234", "url": seed.to_string_lossy(), "rev": rev1 }],
+    });
+    let res = crate::ops::sync::sync(&cfg, &mut |_| ());
+
+    match old_path {
+        Some(p) => unsafe { std::env::set_var("PATH", p) },
+        None => unsafe { std::env::remove_var("PATH") },
+    }
+    res.expect("sync should succeed when git checkout rejects --end-of-options (git 2.34)");
+}

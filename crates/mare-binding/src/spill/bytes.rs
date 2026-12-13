@@ -80,10 +80,17 @@ pub(super) fn install(lua: &Lua, api: &Table, store: std::sync::Arc<local::Store
                 };
                 let lease = store.lease().await?;
                 let base = store.config.root.clone();
-                let path = match path_for_spill_id(&base, &owner, &spill_id) {
-                    Ok(p) => p,
-                    Err((code, msg)) => return coded_result(&lua, code, &msg),
-                };
+                let auth_base = base.clone();
+                let auth_owner = owner.clone();
+                let auth_id = spill_id.clone();
+                let path =
+                    match tokio::task::spawn_blocking(move || resolve_read_path(&auth_base, &auth_owner, &auth_id))
+                        .await
+                        .map_err(rt_err)?
+                    {
+                        Ok(p) => p,
+                        Err((code, msg)) => return coded_result(&lua, code, &msg),
+                    };
                 if let Err(e) = check(&lua, &path, true) {
                     return coded_result(&lua, "denied", &e.to_string());
                 }

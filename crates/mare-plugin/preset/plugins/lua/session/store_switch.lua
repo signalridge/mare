@@ -178,7 +178,17 @@ local function drain_side(st, wait_turn, expected_owner, action_desc)
 	if not coroutine.isyieldable() then
 		return nil, "Cannot switch sessions: requests are still stopping; try again"
 	end
-	local deadline = mare.task.clock() + 1000
+	local timeout_ms = 1000
+	if wait_turn and wait_turn() then
+		local tools_cfg = mare.config and mare.config.plugins and mare.config.plugins.tools
+		local grace = type(tools_cfg) == "table"
+				and type(tools_cfg.cancel_grace_ms) == "number"
+				and tools_cfg.cancel_grace_ms >= 0
+				and tools_cfg.cancel_grace_ms
+			or 2000
+		timeout_ms = math.max(1000, grace + 500)
+	end
+	local deadline = mare.task.clock() + timeout_ms
 	while pending() do
 		if st.S.id ~= owner then
 			return nil, fail_msg("the active session changed")

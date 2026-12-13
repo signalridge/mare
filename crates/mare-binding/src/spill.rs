@@ -5,9 +5,11 @@ use mare_shared::lua::rt_err;
 mod bytes;
 use mlua::{Lua, Table};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     fs,
-    io::{BufRead, BufReader, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 fn digest(bytes: &[u8]) -> String {
@@ -144,15 +146,242 @@ fn stem_for(suggested_name: Option<&str>) -> String {
     let base = raw.strip_suffix(".txt").unwrap_or(raw);
     format!("{id}-{}", encode_segment(base))
 }
-fn path_for_spill_id(base: &Path, owner: &str, spill_id: &str) -> Result<PathBuf, (&'static str, String)> {
+fn parse_spill_id(base: &Path, spill_id: &str) -> Result<(String, String, PathBuf), (&'static str, String)> {
     let (key, id) = spill_id.split_once(':').ok_or_else(|| ("invalid_arguments", "invalid spill_id".into()))?;
     if !valid_stem(id) || key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(("invalid_arguments", "invalid spill_id".into()));
     }
-    if key != owner_key(owner) {
+    Ok((key.to_owned(), id.to_owned(), base.join(key).join(format!("{id}.txt"))))
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct OwnershipState {
+    #[serde(default)]
+    parents: HashMap<String, String>,
+    #[serde(default)]
+    revoked: HashMap<String, HashSet<String>>,
+    #[serde(default)]
+    deleted_sessions: HashSet<String>,
+}
+
+impl OwnershipState {
+    fn state_path(base: &Path) -> PathBuf {
+        base.join(".ownership.json")
+    }
+
+    fn lock_path(base: &Path) -> PathBuf {
+        base.join(".ownership.lock")
+    }
+
+    fn load_if_exists(base: &Path) -> Self {
+        let p = Self::state_path(base);
+        let Ok(bytes) = fs::read(p) else {
+            return Self::default();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_default()
+    }
+
+    fn save(&self, base: &Path) -> mlua::Result<()> {
+        plain_dir(base).map_err(rt_err)?;
+        let data = serde_json::to_vec(self).map_err(rt_err)?;
+        let tmp = base.join(format!(".ownership.tmp.{}", uuid::Uuid::new_v4()));
+        let mut f = mare_shared::private::create_new(&tmp).map_err(rt_err)?;
+        if let Err(e) = f.write_all(&data).and_then(|()| f.sync_all()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(rt_err(e));
+        }
+        drop(f);
+        if let Err(e) = fs::rename(&tmp, Self::state_path(base)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(rt_err(e));
+        }
+        Ok(())
+    }
+}
+
+fn lock_ownership(base: &Path) -> mlua::Result<mare_shared::private::LockGuard> {
+    plain_dir(base).map_err(rt_err)?;
+    mare_shared::private::lock_file_blocking(
+        &OwnershipState::lock_path(base),
+        Some(Duration::from_secs(10)),
+        Duration::from_millis(5),
+        true,
+        None,
+    )
+    .map_err(|e| rt_err(format!("spill ownership lock failed: {e:?}")))
+}
+
+fn open_sessions_index() -> Option<mare_store::index::Index> {
+    let dir = mare_shared::paths::sessions_dir();
+    if !dir.join("index.sqlite").exists() {
+        return None;
+    }
+    mare_store::index::Index::open(&dir).ok()
+}
+
+fn resolve_ancestor_keys(base: &Path, owner: &str, ownership: &OwnershipState) -> HashSet<String> {
+    let me = owner_key(owner);
+    let mut ancestors = HashSet::new();
+    let mut visited = HashSet::from([me.clone()]);
+    let mut key_queue = VecDeque::from([me]);
+    let mut sid_queue = VecDeque::from([owner.to_owned()]);
+    let index = open_sessions_index();
+
+    let mut steps = 0usize;
+    while (!sid_queue.is_empty() || !key_queue.is_empty()) && steps < 1000 {
+        while let Some(sid) = sid_queue.pop_front() {
+            steps += 1;
+            if steps >= 1000 {
+                break;
+            }
+            if let Some(idx) = index.as_ref()
+                && let Ok(rows) = idx.rows_by_keys(&[sid.as_str()], &[])
+                && let Some(parent_sid) = rows.first().and_then(|r| r.parent_session_id.as_deref())
+            {
+                let pk = owner_key(parent_sid);
+                if visited.insert(pk.clone()) {
+                    ancestors.insert(pk.clone());
+                    key_queue.push_back(pk);
+                    sid_queue.push_back(parent_sid.to_owned());
+                }
+            }
+        }
+        while let Some(k) = key_queue.pop_front() {
+            steps += 1;
+            if steps >= 1000 {
+                break;
+            }
+            if let Some(pk) = ownership.parents.get(&k)
+                && visited.insert(pk.clone())
+            {
+                ancestors.insert(pk.clone());
+                key_queue.push_back(pk.clone());
+            }
+        }
+    }
+    let _ = base;
+    ancestors
+}
+
+fn has_surviving_other_owners(target_key: &str, spill_id: &str, exclude_key: &str, ownership: &OwnershipState) -> bool {
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    for (child_k, parent_k) in &ownership.parents {
+        children.entry(parent_k.clone()).or_default().push(child_k.clone());
+    }
+    if let Some(idx) = open_sessions_index()
+        && let Ok((rows, _)) = idx.list(&mare_store::index::Query {
+            kinds: mare_store::index::Kinds::Any,
+            archived: None,
+            limit: Some(100_000),
+            ..Default::default()
+        })
+    {
+        for row in rows {
+            if let Some(parent_sid) = row.parent_session_id.as_deref() {
+                children.entry(owner_key(parent_sid)).or_default().push(owner_key(&row.session_id));
+            }
+        }
+    }
+    let revoked = ownership.revoked.get(spill_id);
+    let mut seen = HashSet::from([target_key.to_owned()]);
+    let mut queue = VecDeque::from([target_key.to_owned()]);
+    while let Some(k) = queue.pop_front() {
+        if k != exclude_key && !ownership.deleted_sessions.contains(&k) && !revoked.is_some_and(|r| r.contains(&k)) {
+            return true;
+        }
+        if let Some(kids) = children.get(&k) {
+            for kid in kids {
+                if seen.insert(kid.clone()) {
+                    queue.push_back(kid.clone());
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn resolve_read_path(base: &Path, owner: &str, spill_id: &str) -> Result<PathBuf, (&'static str, String)> {
+    let (target_key, _stem, path) = parse_spill_id(base, spill_id)?;
+    let me = owner_key(owner);
+    let ownership = OwnershipState::load_if_exists(base);
+    if ownership.revoked.get(spill_id).is_some_and(|s| s.contains(&me)) {
+        return Err(("spill.unknown_spill", "spill object not found".into()));
+    }
+    if target_key == me || resolve_ancestor_keys(base, owner, &ownership).contains(&target_key) {
+        return Ok(path);
+    }
+    Err(("spill.unknown_spill", "spill object does not belong to this session".into()))
+}
+
+#[cfg(test)]
+fn path_for_spill_id(base: &Path, owner: &str, spill_id: &str) -> Result<PathBuf, (&'static str, String)> {
+    resolve_read_path(base, owner, spill_id)
+}
+
+fn share_ownership(base: &Path, source_id: &str, fork_id: &str) -> mlua::Result<()> {
+    if source_id.is_empty() || fork_id.is_empty() || source_id == fork_id {
+        return Ok(());
+    }
+    let _guard = lock_ownership(base)?;
+    let mut ownership = OwnershipState::load_if_exists(base);
+    let src_key = owner_key(source_id);
+    let fork_key = owner_key(fork_id);
+    ownership.parents.insert(fork_key.clone(), src_key.clone());
+    ownership.deleted_sessions.remove(&fork_key);
+    for revoked_owners in ownership.revoked.values_mut() {
+        if revoked_owners.contains(&src_key) {
+            revoked_owners.insert(fork_key.clone());
+        }
+    }
+    ownership.save(base)
+}
+
+fn release_session_ownership(base: &Path, session_id: &str) -> mlua::Result<()> {
+    if session_id.is_empty() {
+        return Ok(());
+    }
+    if !OwnershipState::state_path(base).exists() {
+        return Ok(());
+    }
+    let _guard = lock_ownership(base)?;
+    let mut ownership = OwnershipState::load_if_exists(base);
+    let me = owner_key(session_id);
+    ownership.deleted_sessions.insert(me.clone());
+    let candidate_ids: Vec<String> = ownership.revoked.keys().cloned().collect();
+    for spill_id in candidate_ids {
+        if let Ok((target_key, _stem, path)) = parse_spill_id(base, &spill_id)
+            && !has_surviving_other_owners(&target_key, &spill_id, &me, &ownership)
+        {
+            let _ = fs::remove_file(&path);
+            ownership.revoked.remove(&spill_id);
+        }
+    }
+    ownership.save(base)
+}
+
+fn delete_spill_for_owner(base: &Path, owner: &str, spill_id: &str) -> Result<(), (&'static str, String)> {
+    let (target_key, _stem, path) = parse_spill_id(base, spill_id)?;
+    let me = owner_key(owner);
+    let ownership_exists = OwnershipState::state_path(base).exists();
+    let _guard = lock_ownership(base).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+    let mut ownership = OwnershipState::load_if_exists(base);
+    if ownership.revoked.get(spill_id).is_some_and(|s| s.contains(&me)) {
+        return Err(("spill.unknown_spill", "spill object not found".into()));
+    }
+    if target_key != me && !resolve_ancestor_keys(base, owner, &ownership).contains(&target_key) {
         return Err(("spill.unknown_spill", "spill object does not belong to this session".into()));
     }
-    Ok(base.join(key).join(format!("{id}.txt")))
+    validate(base, &path).map_err(unknown_spill_err)?;
+    if has_surviving_other_owners(&target_key, spill_id, &me, &ownership) {
+        ownership.revoked.entry(spill_id.to_owned()).or_default().insert(me);
+        ownership.save(base).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+        return Ok(());
+    }
+    fs::remove_file(&path).map_err(unknown_spill_err)?;
+    if ownership_exists && ownership.revoked.remove(spill_id).is_some() {
+        ownership.save(base).map_err(|e| ("spill.unknown_spill", e.to_string()))?;
+    }
+    Ok(())
 }
 fn root() -> PathBuf {
     mare_shared::paths::state_dir().join("spill-results")
@@ -406,6 +635,7 @@ fn current_scope(lua: &Lua, opts: &Option<Table>) -> mlua::Result<local::Scope> 
 pub(super) struct SaveOpts {
     pub suggested_name: Option<String>,
     pub source: Option<SaveSource>,
+    pub max_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -456,13 +686,14 @@ fn parse_source(tbl: &Table) -> mlua::Result<SaveSource> {
     }
 }
 
-pub(super) fn parse_save_opts(opts: Option<&Table>) -> mlua::Result<SaveOpts> {
+pub(super) fn parse_save_opts_ex(opts: Option<&Table>, allow_max_bytes: bool) -> mlua::Result<SaveOpts> {
     let Some(opts) = opts else {
         return Ok(SaveOpts::default());
     };
     for item in opts.clone().pairs::<String, mlua::Value>() {
         let (key, _) = item?;
-        if !matches!(key.as_str(), "suggested_name" | "source" | "backend") {
+        if !matches!(key.as_str(), "suggested_name" | "source" | "backend") && !(allow_max_bytes && key == "max_bytes")
+        {
             return Err(rt_err(format!("unknown spill save option: {key}")));
         }
     }
@@ -472,13 +703,163 @@ pub(super) fn parse_save_opts(opts: Option<&Table>) -> mlua::Result<SaveOpts> {
         mlua::Value::Table(t) => Some(parse_source(&t)?),
         _ => return Err(rt_err("spill source must be a table")),
     };
-    Ok(SaveOpts { suggested_name, source })
+    let max_bytes =
+        if allow_max_bytes { opt_nonneg_u64(Some(opts), "max_bytes").map_err(|(_, m)| rt_err(m))? } else { None };
+    Ok(SaveOpts { suggested_name, source, max_bytes })
+}
+
+pub(super) fn parse_save_opts(opts: Option<&Table>) -> mlua::Result<SaveOpts> {
+    parse_save_opts_ex(opts, false)
+}
+
+const fn utf8_char_width(b: u8) -> usize {
+    if b < 0x80 {
+        1
+    } else if b & 0xE0 == 0xC0 {
+        2
+    } else if b & 0xF0 == 0xE0 {
+        3
+    } else if b & 0xF8 == 0xF0 {
+        4
+    } else {
+        0
+    }
+}
+
+fn validate_utf8_chunk(carry: &mut [u8; 4], carry_len: &mut usize, chunk: &[u8]) -> Result<(), ()> {
+    let mut rest = chunk;
+    if *carry_len > 0 {
+        let need = utf8_char_width(carry[0]);
+        if need == 0 {
+            return Err(());
+        }
+        let take = (need - *carry_len).min(rest.len());
+        carry[*carry_len..*carry_len + take].copy_from_slice(&rest[..take]);
+        *carry_len += take;
+        rest = &rest[take..];
+        if *carry_len < need {
+            return match std::str::from_utf8(&carry[..*carry_len]) {
+                Ok(_) => {
+                    *carry_len = 0;
+                    Ok(())
+                }
+                Err(e) if e.error_len().is_none() => Ok(()),
+                Err(_) => Err(()),
+            };
+        }
+        if std::str::from_utf8(&carry[..*carry_len]).is_err() {
+            return Err(());
+        }
+        *carry_len = 0;
+    }
+    match std::str::from_utf8(rest) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error_len().is_none() => {
+            let rem = &rest[e.valid_up_to()..];
+            carry[..rem.len()].copy_from_slice(rem);
+            *carry_len = rem.len();
+            Ok(())
+        }
+        Err(_) => Err(()),
+    }
+}
+
+fn save_from_file(
+    base: &Path,
+    owner: &str,
+    src_path: &Path,
+    suggested_name: Option<&str>,
+    max_bytes: Option<u64>,
+) -> Result<(PathBuf, u64), (&'static str, String)> {
+    #[cfg(test)]
+    fire_test_hook(&BLOCKING_IO_HOOK, |root| root == base);
+    if owner.is_empty() {
+        return Err(("invalid_arguments", "spill requires a session id".into()));
+    }
+    let mut src = open_read(src_path).map_err(|e| ("invalid_arguments", e.to_string()))?;
+    let meta = src.metadata().map_err(|e| ("invalid_arguments", e.to_string()))?;
+    if let Some(limit) = max_bytes
+        && meta.len() > limit
+    {
+        return Err(("invalid_arguments", format!("spill file exceeds {limit}-byte limit")));
+    }
+    plain_dir(base).map_err(|e| ("io_failed", e.to_string()))?;
+    local::trusted_root(base).map_err(|e| ("io_failed", e.to_string()))?;
+    let dir = base.join(owner_key(owner));
+    plain_dir(&dir).map_err(|e| ("io_failed", e.to_string()))?;
+    let dest_path = dir.join(format!("{}.txt", stem_for(suggested_name)));
+    let mut dest = mare_shared::private::create_new(&dest_path).map_err(|e| ("io_failed", e.to_string()))?;
+    let mut pending = PendingFile(Some(dest_path.clone()));
+    let mut buf = [0u8; 64 * 1024];
+    let mut carry = [0u8; 4];
+    let mut carry_len = 0usize;
+    let mut total = 0u64;
+    loop {
+        let n = src.read(&mut buf).map_err(|e| ("io_failed", e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if let Some(limit) = max_bytes
+            && total > limit
+        {
+            return Err(("invalid_arguments", format!("spill file exceeds {limit}-byte limit")));
+        }
+        if validate_utf8_chunk(&mut carry, &mut carry_len, &buf[..n]).is_err() {
+            return Err(("invalid_arguments", "stream did not contain valid UTF-8".into()));
+        }
+        dest.write_all(&buf[..n]).map_err(|e| ("io_failed", e.to_string()))?;
+    }
+    if carry_len != 0 {
+        return Err(("invalid_arguments", "stream did not contain valid UTF-8".into()));
+    }
+    dest.sync_all().map_err(|e| ("io_failed", e.to_string()))?;
+    #[cfg(unix)]
+    fs::File::open(&dir).and_then(|d| d.sync_all()).map_err(|e| ("io_failed", e.to_string()))?;
+    pending.0.take();
+    Ok((dest_path, total))
 }
 
 struct LeasedPendingFile {
     // Field drop order is significant: clean up the unadvertised file before releasing the store lease.
     pending: PendingFile,
     _lease: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+
+fn build_save_result(
+    lua: &Lua,
+    key: &str,
+    path: &Path,
+    size: u64,
+    source: Option<SaveSource>,
+) -> mlua::Result<(bool, mlua::Value)> {
+    let path_str = path.to_string_lossy();
+    let result = lua.create_table()?;
+    result.set("path", path_str.as_ref())?;
+    result.set("size", size)?;
+    result.set("spill_id", format!("{}:{}", key, path.file_stem().unwrap_or_default().to_string_lossy()))?;
+    result.set(
+        "retrieval_hint",
+        format!("Use read_spill with offset/limit, or read (offset/limit) / grep at {path_str}."),
+    )?;
+    if let Some(src) = source {
+        let s = lua.create_table()?;
+        match src {
+            SaveSource::Tool { tool_name, tool_call_id, label } => {
+                s.set("kind", "tool")?;
+                s.set("tool_name", tool_name)?;
+                s.set("tool_call_id", tool_call_id)?;
+                s.set("label", label)?;
+            }
+            SaveSource::SessionReference { session_id, label } => {
+                s.set("kind", "session-reference")?;
+                s.set("session_id", session_id)?;
+                s.set("label", label)?;
+            }
+        }
+        result.set("source", s)?;
+    }
+    Ok((true, mlua::Value::Table(result)))
 }
 
 async fn save_value(
@@ -518,35 +899,10 @@ async fn save_value(
     if scope.cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
         return Err(rt_err("spill owner was canceled"));
     }
-    let path = pending.pending.0.as_ref().ok_or_else(|| rt_err("spill write did not produce a file"))?;
-    let path_str = path.to_string_lossy();
-    let result = lua.create_table()?;
-    result.set("path", path_str.as_ref())?;
-    result.set("size", size)?;
-    result.set("spill_id", format!("{}:{}", key, path.file_stem().unwrap_or_default().to_string_lossy()))?;
-    result.set(
-        "retrieval_hint",
-        format!("Use read_spill with offset/limit, or read (offset/limit) / grep at {path_str}."),
-    )?;
-    if let Some(src) = opts.source {
-        let s = lua.create_table()?;
-        match src {
-            SaveSource::Tool { tool_name, tool_call_id, label } => {
-                s.set("kind", "tool")?;
-                s.set("tool_name", tool_name)?;
-                s.set("tool_call_id", tool_call_id)?;
-                s.set("label", label)?;
-            }
-            SaveSource::SessionReference { session_id, label } => {
-                s.set("kind", "session-reference")?;
-                s.set("session_id", session_id)?;
-                s.set("label", label)?;
-            }
-        }
-        result.set("source", s)?;
-    }
+    let path = pending.pending.0.as_ref().ok_or_else(|| rt_err("spill write did not produce a file"))?.clone();
+    let res = build_save_result(lua, &key, &path, size as u64, opts.source)?;
     pending.pending.0.take();
-    Ok((true, mlua::Value::Table(result)))
+    Ok(res)
 }
 fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_dispose: bool) -> mlua::Result<Table> {
     use mare_shared::lua::reg;
@@ -609,7 +965,13 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
             };
             let lease = store.lease().await?;
             let base = store.config.root.clone();
-            let path = match path_for_spill_id(&base, &owner, &spill_id) {
+            let auth_base = base.clone();
+            let auth_owner = owner.clone();
+            let auth_id = spill_id.clone();
+            let path = match tokio::task::spawn_blocking(move || resolve_read_path(&auth_base, &auth_owner, &auth_id))
+                .await
+                .map_err(rt_err)?
+            {
                 Ok(p) => p,
                 Err((code, msg)) => return coded_result(&lua, code, &msg),
             };
@@ -662,17 +1024,23 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                 };
                 let lease = store.lease().await?;
                 let base = store.config.root.clone();
-                let path = match path_for_spill_id(&base, &owner, &spill_id) {
-                    Ok(p) => p,
-                    Err((code, msg)) => return coded_result(&lua, code, &msg),
-                };
+                let auth_base = base.clone();
+                let auth_owner = owner.clone();
+                let auth_id = spill_id.clone();
+                let path =
+                    match tokio::task::spawn_blocking(move || resolve_read_path(&auth_base, &auth_owner, &auth_id))
+                        .await
+                        .map_err(rt_err)?
+                    {
+                        Ok(p) => p,
+                        Err((code, msg)) => return coded_result(&lua, code, &msg),
+                    };
                 if let Err(e) = check(&lua, &path, false) {
                     return coded_result(&lua, "denied", &e.to_string());
                 }
                 let removed = tokio::task::spawn_blocking(move || {
                     let _lease = lease;
-                    validate(&base, &path).map_err(unknown_spill_err)?;
-                    fs::remove_file(path).map_err(unknown_spill_err)
+                    delete_spill_for_owner(&base, &owner, &spill_id)
                 })
                 .await
                 .map_err(rt_err)?;
@@ -683,6 +1051,132 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
             }
         })?;
     api.set("delete", mare_shared::lua_error::wrap_coded(lua, "@spill/wrap", delete_raw)?)?;
+    let save_file_store = store.clone();
+    let save_file_raw = reg::async_fn(
+        lua,
+        &format!("{prefix}.save_file"),
+        move |lua, (owner, src_path, opts): (String, String, Option<Table>)| {
+            let store = save_file_store.clone();
+            async move {
+                let save_opts = match parse_save_opts_ex(opts.as_ref(), true) {
+                    Ok(v) => v,
+                    Err(e) => return coded_result(&lua, "invalid_arguments", &e.to_string()),
+                };
+                let lease = store.lease().await?;
+                let scope = current_scope(&lua, &None)?;
+                if scope.cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
+                    return Err(rt_err("spill owner was canceled"));
+                }
+                let base = store.config.root.clone();
+                let src = PathBuf::from(&src_path);
+                if let Err(e) = check(&lua, &src, true) {
+                    return coded_result(&lua, "denied", &e.to_string());
+                }
+                if let Err(e) = check(&lua, &base, false) {
+                    return coded_result(&lua, "denied", &e.to_string());
+                }
+                let policy = crate::exec_ctx::active(&lua)?
+                    .map(|a| a.policy)
+                    .or_else(|| crate::ossandbox::enforce_ceiling(&lua, crate::ossandbox::current(&lua)));
+                if policy.is_some_and(|p| !p.can_read(&base)) {
+                    return coded_result(
+                        &lua,
+                        "denied",
+                        "sandbox: recovery storage is not readable under the current policy",
+                    );
+                }
+                store.start(scope.clone()).await;
+                let key = owner_key(&owner);
+                let suggested_name = save_opts.suggested_name.clone();
+                let max_bytes = save_opts.max_bytes;
+                let adopted = tokio::task::spawn_blocking(move || {
+                    let (dest_path, size) = save_from_file(&base, &owner, &src, suggested_name.as_deref(), max_bytes)?;
+                    Ok::<_, (&'static str, String)>((
+                        LeasedPendingFile { pending: PendingFile(Some(dest_path)), _lease: lease },
+                        size,
+                    ))
+                })
+                .await
+                .map_err(rt_err)?;
+                let (mut pending, size) = match adopted {
+                    Ok(v) => v,
+                    Err((code, msg)) => return coded_result(&lua, code, &msg),
+                };
+                if scope.cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
+                    return Err(rt_err("spill owner was canceled"));
+                }
+                let path =
+                    pending.pending.0.as_ref().ok_or_else(|| rt_err("spill save_file did not produce a file"))?.clone();
+                let res = build_save_result(&lua, &key, &path, size, save_opts.source)?;
+                pending.pending.0.take();
+                Ok(res)
+            }
+        },
+    )?;
+    api.set("save_file", mare_shared::lua_error::wrap_coded(lua, "@spill/wrap", save_file_raw)?)?;
+    let share_store = store.clone();
+    api.set(
+        "share",
+        reg::async_fn(lua, &format!("{prefix}.share"), move |lua, (source_id, fork_id): (String, String)| {
+            let store = share_store.clone();
+            async move {
+                if mare_shared::exec_ctx::current(&lua).is_some() {
+                    return Err(rt_err("spill share is not allowed inside a confined call"));
+                }
+                let lease = store.lease().await?;
+                let base = store.config.root.clone();
+                check(&lua, &base, false)?;
+                tokio::task::spawn_blocking(move || {
+                    let _lease = lease;
+                    share_ownership(&base, &source_id, &fork_id)
+                })
+                .await
+                .map_err(rt_err)??;
+                Ok(())
+            }
+        })?,
+    )?;
+    let release_store = store.clone();
+    api.set(
+        "release_session",
+        reg::async_fn(lua, &format!("{prefix}.release_session"), move |lua, session_id: String| {
+            let store = release_store.clone();
+            async move {
+                if mare_shared::exec_ctx::current(&lua).is_some() {
+                    return Err(rt_err("spill release_session is not allowed inside a confined call"));
+                }
+                let lease = store.lease().await?;
+                let base = store.config.root.clone();
+                check(&lua, &base, false)?;
+                tokio::task::spawn_blocking(move || {
+                    let _lease = lease;
+                    release_session_ownership(&base, &session_id)
+                })
+                .await
+                .map_err(rt_err)??;
+                Ok(())
+            }
+        })?,
+    )?;
+    let inherits_store = store.clone();
+    api.set(
+        "inherits",
+        mare_shared::lua::reg::sync_fn(
+            lua,
+            &format!("{prefix}.inherits"),
+            move |_, (child_id, ancestor_id): (String, String)| {
+                if child_id.is_empty() || ancestor_id.is_empty() {
+                    return Ok(false);
+                }
+                if child_id == ancestor_id {
+                    return Ok(true);
+                }
+                let base = inherits_store.config.root.clone();
+                let ownership = OwnershipState::load_if_exists(&base);
+                Ok(resolve_ancestor_keys(&base, &child_id, &ownership).contains(&owner_key(&ancestor_id)))
+            },
+        )?,
+    )?;
     bytes::install(lua, &api, store.clone(), prefix)?;
     if with_dispose {
         api.set(
@@ -961,5 +1455,63 @@ mod tests {
                 }
             })
             .await;
+    }
+
+    #[test]
+    fn save_from_file_streams_utf8_across_chunk_boundaries_and_preserves_invalid_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("spill-results");
+        // Place a 4-byte emoji right across the 64 KiB buffer boundary.
+        let mut utf8_payload = vec![b'a'; 64 * 1024 - 2];
+        utf8_payload.extend_from_slice("🚀tail\n".as_bytes());
+        let src_ok = tmp.path().join("bash-ok.log");
+        fs::write(&src_ok, &utf8_payload).unwrap();
+
+        let (dest, size) = save_from_file(&base, "sess-1", &src_ok, Some("bash.txt"), None).unwrap();
+        assert_eq!(size, utf8_payload.len() as u64);
+        assert_eq!(fs::read(&dest).unwrap(), utf8_payload);
+        validate(&base, &dest).unwrap();
+
+        // Exceeding max_bytes rejects cleanly and preserves source.
+        let err_big = save_from_file(&base, "sess-1", &src_ok, Some("bash.txt"), Some(1024)).unwrap_err();
+        assert_eq!(err_big.0, "invalid_arguments");
+        assert!(src_ok.exists());
+
+        // Non-UTF-8 source fails cleanly and preserves source without leaving partial targets.
+        let src_bad = tmp.path().join("bash-bad.log");
+        fs::write(&src_bad, [b'o', b'k', 0xff, 0xfe, b'\n']).unwrap();
+        let err_bad = save_from_file(&base, "sess-1", &src_bad, Some("bash.txt"), None).unwrap_err();
+        assert_eq!(err_bad.0, "invalid_arguments");
+        assert!(src_bad.exists());
+    }
+
+    #[test]
+    fn shared_fork_ownership_resolves_ancestors_and_preserves_until_last_owner_releases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("spill-results");
+        let path = save(&base, "root-s", b"shared payload\n").unwrap();
+        let stem = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        let spill_id = format!("{}:{stem}", owner_key("root-s"));
+
+        share_ownership(&base, "root-s", "child-s").unwrap();
+        share_ownership(&base, "child-s", "grandchild-s").unwrap();
+
+        assert_eq!(resolve_read_path(&base, "child-s", &spill_id).unwrap(), path);
+        assert_eq!(resolve_read_path(&base, "grandchild-s", &spill_id).unwrap(), path);
+        assert_eq!(resolve_read_path(&base, "unrelated-s", &spill_id).unwrap_err().0, "spill.unknown_spill");
+
+        // Parent deletes while child & grandchild survive: physical file stays readable for forks.
+        delete_spill_for_owner(&base, "root-s", &spill_id).unwrap();
+        assert_eq!(resolve_read_path(&base, "root-s", &spill_id).unwrap_err().0, "spill.unknown_spill");
+        assert_eq!(resolve_read_path(&base, "child-s", &spill_id).unwrap(), path);
+        assert!(path.exists());
+
+        // Child deletes while grandchild still survives via session, then grandchild session is released.
+        delete_spill_for_owner(&base, "child-s", &spill_id).unwrap();
+        assert!(path.exists());
+        assert_eq!(resolve_read_path(&base, "grandchild-s", &spill_id).unwrap(), path);
+
+        release_session_ownership(&base, "grandchild-s").unwrap();
+        assert!(!path.exists(), "physical spill file must be removed once last surviving owner is released");
     }
 }

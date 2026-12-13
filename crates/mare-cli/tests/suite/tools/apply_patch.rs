@@ -737,3 +737,36 @@ async fn apply_patch_hardlinks_and_symlinks_share_live_edits() {
     })
     .await
 }
+
+/// Regression for #1008: deleting a symlink removes only the link entry while leaving the
+/// target's read-before-edit observation and existence intact for a subsequent Update File hunk.
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_patch_deleting_symlink_and_updating_target_succeeds() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("target.txt"), "one\ntwo\n").unwrap();
+        std::os::unix::fs::symlink("target.txt", env.cwd.join("link.txt")).unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "link.txt" })).await;
+        call(&h, "read", json!({ "path": "target.txt" })).await;
+        let patch = "*** Begin Patch\n*** Delete File: link.txt\n*** Update File: target.txt\n@@\n one\n-two\n+TWO\n*** End Patch";
+        let r = call(&h, "apply_patch", json!({ "input": patch })).await;
+        assert!(r["is_error"] != true, "Delete File link.txt + Update File target.txt failed: {r}");
+        assert!(std::fs::symlink_metadata(env.cwd.join("link.txt")).is_err(), "link.txt must be deleted");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("target.txt")).unwrap(), "one\nTWO\n");
+
+        // Replacing a deleted symlink with a new regular file in the same patch while also updating
+        // its old target must keep both operations' virtual existence distinct.
+        std::os::unix::fs::symlink("target.txt", env.cwd.join("replace.txt")).unwrap();
+        call(&h, "read", json!({ "path": "replace.txt" })).await;
+        let replace_patch = "*** Begin Patch\n*** Delete File: replace.txt\n*** Add File: replace.txt\n+fresh\n*** Update File: target.txt\n@@\n one\n-TWO\n+THREE\n*** End Patch";
+        let rr = call(&h, "apply_patch", json!({ "input": replace_patch })).await;
+        assert!(rr["is_error"] != true, "Delete+Add replace.txt + Update target.txt failed: {rr}");
+        assert!(!std::fs::symlink_metadata(env.cwd.join("replace.txt")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(env.cwd.join("replace.txt")).unwrap(), "fresh\n");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("target.txt")).unwrap(), "one\nTHREE\n");
+        h.shutdown().await;
+    })
+    .await
+}

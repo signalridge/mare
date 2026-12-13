@@ -725,6 +725,9 @@ return function(D)
 			lib.fail("persist_failed", "snapshot file close failed: " .. tostring(cok and clerr or cerr))
 		end
 		pcall(mare.store.index_append, { session_id = snapshot.id, path = snapshot.path, cwd = snapshot.cwd })
+		if D.share_spill then
+			D.share_spill(source.id, snapshot.id)
+		end
 		lease.committed_id = nil
 		lease.committed_path = nil
 		lease.created_path = nil

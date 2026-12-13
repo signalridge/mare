@@ -635,6 +635,11 @@ return function(D)
 			end, true)
 			attempt(index_update)
 			attempt(function()
+				if D.share_spill then
+					D.share_spill(source.id, snapshot.id)
+				end
+			end)
+			attempt(function()
 				ctx.bus:emit("agent/messages-replaced", { messages = msgs })
 			end)
 			attempt(function()

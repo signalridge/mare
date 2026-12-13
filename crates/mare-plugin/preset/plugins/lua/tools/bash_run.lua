@@ -73,7 +73,7 @@ return function(D)
 			}
 		end
 		local tail = "" -- last few KB only, for the live view (full output comes from proc.run)
-		local last = 0
+		local last, last_tail = 0, ""
 		local prog, args, input, senv = (command_of or function(c)
 			return tools.shell_command(tools, ctx, c)
 		end)(a.command)
@@ -98,12 +98,17 @@ return function(D)
 			on_output = function(chunk)
 				tail = tail .. chunk
 				if #tail > 2 * LIVE_TAIL_BYTES then
-					tail = string.sub(tail, -LIVE_TAIL_BYTES)
+					local start = D.bash_output.utf8_align_start(tail, #tail - LIVE_TAIL_BYTES + 1)
+					tail = string.sub(tail, start)
 				end
 				local now = mare.task.clock()
 				if t.update and now - last > UPDATE_INTERVAL_MS then
-					last = now
-					t.update({ output = tail })
+					local live = mare.text.utf8_trim_tail(tail)
+					if live ~= "" and live ~= last_tail then
+						last = now
+						last_tail = live
+						t.update({ output = live })
+					end
 				end
 			end,
 		})
@@ -217,7 +222,7 @@ return function(D)
 		local st
 		-- silence (`stall_ms`) and Ctrl+B move it to the background too, like the persistent
 		-- shell
-		local last_out, last_bytes, gen0 = t0, 0, detach_gen
+		local last_out, last_bytes, gen0, last_tail = t0, 0, detach_gen, ""
 		local why -- "stalled" | "detached" | nil (timeout)
 		fg_commands = fg_commands + 1
 		local _fg_guard <close> = require("mare_lib").guard(function()
@@ -230,7 +235,11 @@ return function(D)
 			end
 			st = h:wait({ timeout_ms = math.min(150, left), cancel = t.cancel })
 			if t.update then
-				t.update({ output = h:tail(LIVE_TAIL_BYTES) })
+				local tail = h:tail(LIVE_TAIL_BYTES)
+				if tail ~= "" and tail ~= last_tail then
+					last_tail = tail
+					t.update({ output = tail })
+				end
 			end
 			if st.state == "exited" or st.cancelled or st.background_left then
 				break

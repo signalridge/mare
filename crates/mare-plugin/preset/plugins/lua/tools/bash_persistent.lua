@@ -135,6 +135,14 @@ local function new_scanner(s, h, START, END)
 			acc:push(chunk)
 		end,
 	}
+	local function end_prefix_overlap(win)
+		for k = math.min(#win, #END - 1), 1, -1 do
+			if string.sub(win, -k) == string.sub(END, 1, k) then
+				return k
+			end
+		end
+		return 0
+	end
 	function sc.feed(text)
 		if sc.phase == "start" then
 			local win = sc.carry .. text
@@ -143,14 +151,35 @@ local function new_scanner(s, h, START, END)
 				sc.carry = string.sub(win, -(#START - 1))
 				return
 			end
-			sc.phase, sc.carry, text = "body", "", string.sub(win, sp + #START)
+			local after = sp + #START
+			local nl = string.sub(win, after, after)
+			if nl == "" then
+				sc.carry = string.sub(win, sp)
+				return
+			end
+			if nl == "\r" then
+				local nl2 = string.sub(win, after + 1, after + 1)
+				if nl2 == "" then
+					sc.carry = string.sub(win, sp)
+					return
+				end
+				if nl2 == "\n" then
+					after = after + 2
+				end
+			elseif nl == "\n" then
+				after = after + 1
+			end
+			sc.phase, sc.carry, text = "body", "", string.sub(win, after)
 		end
 		if sc.phase == "body" then
 			local win = sc.carry .. text
 			local e = string.find(win, END, 1, true)
 			if not e then
-				local keep = math.min(#win, #END - 1)
+				local keep = end_prefix_overlap(win)
 				local emit_end = s.utf8_align_end(win, #win - keep)
+				if emit_end > 0 then
+					emit_end = #mare.text.utf8_trim_tail(string.sub(win, 1, emit_end))
+				end
 				if emit_end > 0 then
 					sc.sink(string.sub(win, 1, emit_end))
 				end
@@ -168,21 +197,10 @@ local function new_scanner(s, h, START, END)
 	function sc.so_far(keep_carry)
 		if sc.phase == "body" then
 			-- keep only the part of the carry that could still begin the END marker
-			local keep = 0
-			if keep_carry then
-				for k = math.min(#sc.carry, #END - 1), 1, -1 do
-					if string.sub(sc.carry, -k) == string.sub(END, 1, k) then
-						keep = k
-						break
-					end
-				end
-			end
+			local keep = keep_carry and end_prefix_overlap(sc.carry) or 0
 			local emit_end = #sc.carry - keep
 			if keep_carry and emit_end > 0 then
-				emit_end = s.utf8_align_end(sc.carry, emit_end)
-				if keep == 0 then
-					emit_end = #mare.text.utf8_trim_tail(string.sub(sc.carry, 1, emit_end))
-				end
+				emit_end = #mare.text.utf8_trim_tail(string.sub(sc.carry, 1, s.utf8_align_end(sc.carry, emit_end)))
 			end
 			if emit_end > 0 then
 				acc:push(string.sub(sc.carry, 1, emit_end))
@@ -190,7 +208,6 @@ local function new_scanner(s, h, START, END)
 			sc.carry = string.sub(sc.carry, emit_end + 1)
 		end
 		local res = acc:result()
-		res.out = string.gsub(res.out, "^\r?\n", "")
 		res.sandbox = s.sandbox_report(h)
 		return res
 	end
@@ -532,6 +549,22 @@ local function run_persistent(s, a, t)
 	end)
 	local sc = new_scanner(s, h, START, END)
 	local last = 0
+	local last_sent = ""
+	local function emit_live_tail(force)
+		if not t.update then
+			return
+		end
+		local now = mare.task.clock()
+		if not force and now - last <= UPDATE_INTERVAL_MS then
+			return
+		end
+		local tail = sc.acc:tail_of(LIVE_TAIL_BYTES)
+		if tail ~= "" and tail ~= last_sent then
+			last = now
+			last_sent = tail
+			t.update({ output = tail })
+		end
+	end
 	local limit = math.min(a.timeout_ms or s.cfg.bash_timeout_ms, s.cfg.bash_max_timeout_ms)
 	local t0 = mare.task.clock()
 	local last_out = t0
@@ -546,13 +579,11 @@ local function run_persistent(s, a, t)
 			local code, dir = string.match(sc.trailer, "^(%d+):([^\n]*)\n")
 			if code then
 				settled = true
+				emit_live_tail(true)
 				return finish_trailer(s, code, dir, h, sc, notes, fresh)
 			end
 		end
-		if t.update and mare.task.clock() - last > UPDATE_INTERVAL_MS then
-			last = mare.task.clock()
-			t.update({ output = sc.acc:tail_of(LIVE_TAIL_BYTES) })
-		end
+		emit_live_tail(false)
 		local st = h:wait({ timeout_ms = 50, cancel = t.cancel })
 		if st.state == "exited" then
 			settled = true
