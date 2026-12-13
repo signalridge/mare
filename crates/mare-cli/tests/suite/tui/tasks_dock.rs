@@ -910,36 +910,63 @@ async fn single_waiting_row_at_one_row_cap_keeps_other_tasks_reachable() {
         exec(
             &t.vt.host,
             r#"
-            OPENED_IDS = {}
             local ts = C.cordis:get("tasks")
-            for _, id in ipairs({ "wait-one", "run-two" }) do
-                ts:register({
-                    task_id = id,
-                    kind = "subagent",
-                    label = id,
-                    callbacks = { open = function(tid) OPENED_IDS[#OPENED_IDS + 1] = tid end },
-                })
+            mare.subagent = mare.subagent or {}
+            mare.subagent.open_transcript = function()
+                return {
+                    snapshot = function() return { live = true, status = "running", messages = {}, active_items = {}, queue = {} } end,
+                    next_event = function() mare.task.sleep(60000); return nil end,
+                    close = function() end,
+                }
             end
+            ts:register({ task_id = "wait-one", kind = "subagent", label = "wait-one", subagent_id = "sub-wait-one" })
+            ts:register({ task_id = "run-two", kind = "subagent", label = "run-two", subagent_id = "sub-run-two" })
             ts:update({ task_id = "wait-one", waiting = true, waiting_reason = "Waiting for approval" })
             mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 2 } } })
             "#,
         )
         .await;
-        t.until("max_height=2 shows the waiting row", |s| s.contains("! wait-one") && !s.contains("run-two")).await;
+        t.until("max_height=2 shows the waiting row", |s| {
+            s.contains("! wait-one") && !s.contains("run-two") && s.contains("1 more")
+        })
+        .await;
         t.key(KeyCode::Down, Modifiers::NONE);
         t.until("dock focused on wait-one", |s| s.contains("▸ ! wait-one")).await;
         t.key(KeyCode::Down, Modifiers::NONE);
         t.until("Down reaches run-two", |s| s.lines().any(|l| l.contains("▸") && l.contains("run-two"))).await;
-        t.key(KeyCode::Enter, Modifiers::NONE);
-        t.step().await;
-        let opened: String = eval(&t.vt.host, r#"return OPENED_IDS[#OPENED_IDS] or """#).await;
-        assert_eq!(opened, "run-two");
 
-        // Unfocused, the waiting row is shown again even though the dock was scrolled past it.
+        // Unfocused, the waiting row is shown again and the footer still advertises `1 more`.
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("blurred dock shows the waiting row", |s| s.contains("! wait-one") && !s.contains("▸")).await;
+        assert!(
+            t.screen().contains("1 more"),
+            "blurred dock after scrolling to run-two must still show `1 more`:\n{}",
+            t.screen()
+        );
 
-        // The narrow short layout reaches the other task the same way.
+        // Opening run-two and returning via Esc (`on_back` -> `restore_focus("run-two")`) keeps run-two selected.
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("dock refocused on wait-one", |s| s.contains("▸ ! wait-one")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.until("Down reaches run-two again", |s| s.lines().any(|l| l.contains("▸") && l.contains("run-two"))).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("run-two view opens", |s| s.contains("Steer run-two")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("returning from run-two restores dock focus", |s| !s.contains("Steer run-two") && s.contains("▸")).await;
+        assert!(
+            t.screen().lines().any(|l| l.contains("▸") && l.contains("run-two")),
+            "restore_focus('run-two') must preserve selection on run-two:\n{}",
+            t.screen()
+        );
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("blurred dock shows the waiting row again", |s| s.contains("! wait-one") && !s.contains("▸")).await;
+        assert!(
+            t.screen().contains("1 more"),
+            "blurred dock after restore_focus must still show `1 more`:\n{}",
+            t.screen()
+        );
+
+        // The narrow short layout reaches the other task the same way and preserves `1 more` on blur.
         exec(&t.vt.host, r#"mare.ui.set_layout({ regions = { ["below-editor"] = { max_height = 6 } } })"#).await;
         t.vt.resize(40, 12);
         t.until("narrow dock shows the waiting row", |s| s.contains("! wait-one")).await;
@@ -947,6 +974,9 @@ async fn single_waiting_row_at_one_row_cap_keeps_other_tasks_reachable() {
         t.until("narrow dock focused on wait-one", |s| s.contains("▸ ! wait-one")).await;
         t.key(KeyCode::Down, Modifiers::NONE);
         t.until("narrow Down reaches run-two", |s| s.lines().any(|l| l.contains("▸") && l.contains("run-two"))).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("blurred narrow dock shows the waiting row", |s| s.contains("! wait-one") && !s.contains("▸")).await;
+        assert!(t.screen().contains("1 more"), "blurred narrow dock must keep `1 more`:\n{}", t.screen());
     })
     .await;
 }
