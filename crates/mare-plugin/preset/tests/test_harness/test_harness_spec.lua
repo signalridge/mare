@@ -367,5 +367,33 @@ describe("mare.test", function()
 			expect.eq(ws.trusted, false)
 			host:dispose()
 		end)
+
+		it("supports isolated ctx:on_ready across load, reload, and validation in test host", function()
+			local host = t.host()
+			local calls = 0
+
+			host:load({
+				name = "ready_probe",
+				apply = function(ctx)
+					local off = ctx:on_ready(function()
+						calls = calls + 1
+					end)
+					expect.truthy(type(off) == "function" or type(off) == "table")
+					expect.error(function()
+						---@diagnostic disable-next-line: param-type-mismatch
+						ctx:on_ready("not-a-function")
+					end, "callback must be callable")
+				end,
+			})
+			expect.settled(host)
+			expect.eq(calls, 0)
+
+			-- Reloading inside an isolated test host must not leak outer host readiness.
+			expect.truthy(host:reload("ready_probe"))
+			expect.settled(host)
+			expect.eq(calls, 0)
+
+			host:dispose()
+		end)
 	end)
 end)

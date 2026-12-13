@@ -445,4 +445,45 @@ function M.mount_host_services(root, prims, Service, fibers)
 	return fibers
 end
 
+---Install `ctx:on_ready(fn)` on `root.events` and mix it into `root` contexts.
+---`is_ready_fn()` returns whether `app/ready` has already completed for this tree.
+function M.install_on_ready(root, cordis_mod, is_ready_fn)
+	local proto = require("cordis.proto")
+	local symbols = require("cordis.symbols")
+	local events_svc = root.events
+	while proto.isProxy(events_svc) do
+		events_svc = proto.proxyTarget(events_svc)
+	end
+	local FS_UNLOADING = cordis_mod.FiberState.UNLOADING
+	local function coded(code, message)
+		if M.coded then
+			return M.coded(code, message)
+		end
+		return { code = code, message = message }
+	end
+	proto.defineOwn(events_svc, "on_ready", function(ev_self, fn)
+		if not proto.callable(fn) or symbols.isSymbol(fn) then
+			error(coded("invalid_arguments", "ctx:on_ready: callback must be callable"), 0)
+		end
+		local caller_ctx = ev_self.ctx
+		if type(caller_ctx) ~= "table" or not caller_ctx.fiber then
+			error(coded("invalid_arguments", "ctx:on_ready: missing caller context"), 0)
+		end
+		local fiber = caller_ctx.fiber
+		fiber:assertActive()
+		if fiber.state == FS_UNLOADING then
+			error(require("cordis.error").CordisError.new("INACTIVE_EFFECT"), 0)
+		end
+		if is_ready_fn() then
+			local bound = caller_ctx.reflect:bind(fn)
+			bound()
+			return function() end
+		end
+		return ev_self:once("app/ready", function()
+			return fn()
+		end)
+	end)
+	root:mixin("events", { "on_ready" })
+end
+
 return M

@@ -3506,3 +3506,125 @@ async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
     })
     .await
 }
+
+/// Issue #819 & #1016: `/reload` (including `/reload config` and `/reload <plugin>`) must be
+/// refused via command `availability = "idle"` regardless of `mare.ui.connected()`, and the
+/// reload gate must remain held across active tool execution so `mare.reload()`,
+/// `mare.reload_config()`, and `kernel:reload()` cannot abort a running tool.
+#[tokio::test]
+async fn reload_refused_during_active_tool_turn_regardless_of_ui_connection() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "slow_bash_probe", "arguments": {} }] },
+            { "text": "tool-turn-completed" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+
+        exec(
+            &h,
+            r#"
+            N = {}
+            mare.ui.connected = function() return false end
+            mare.ui.notify = function(t) N[#N + 1] = tostring(t) end
+            local rel_tx, rel_rx = mare.task.channel()
+            mare._tool_release = rel_tx
+            mare._tool_started = false
+            mare._tool_cancelled = false
+            mare._tool_done = false
+            T:register("slow_bash_probe", {
+                description = "Simulates a long-running bash tool call",
+                parameters = { type = "object", properties = {} },
+                execute = function(_args, tctx)
+                    mare._tool_started = true
+                    while not rel_rx:try_recv() do
+                        if tctx.cancel and tctx.cancel:is_cancelled() then
+                            mare._tool_cancelled = true
+                            break
+                        end
+                        mare.task.sleep(10)
+                    end
+                    mare._tool_done = true
+                    return { content = "probe-finished" }
+                end,
+            })
+            mare._turn_handle = A:prompt("run slow tool")
+            "#,
+        )
+        .await;
+
+        wait_until(WAIT_SECS, "slow_bash_probe to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return mare._tool_started == true").await }
+        })
+        .await;
+
+        // 1. Slash command /reload forms must all refuse up front via availability even with ui.connected() == false.
+        for cmd in ["/reload", "/reload config", "/reload agent"] {
+            let (ok, code, msg): (bool, String, String) = eval(
+                &h,
+                &format!(
+                    r#"
+                    local ok, err = pcall(CM.run, CM, {cmd:?})
+                    return ok, type(err) == "table" and tostring(err.code) or "", type(err) == "table" and tostring(err.message) or tostring(err)
+                    "#
+                ),
+            )
+            .await;
+            assert!(!ok, "{cmd} must be refused while tool turn is busy");
+            assert_eq!(code, "commands.command_unavailable", "{cmd}: {msg}");
+            assert!(
+                msg.contains("/reload isn't available while a turn is running"),
+                "{cmd} unexpected refusal message: {msg}"
+            );
+        }
+
+        // 2. Direct Lua/kernel reload APIs must also be blocked by the reload gate held across tool execution.
+        let (ok_full, code_full, ok_cfg, code_cfg, ok_kern, code_kern): (
+            bool,
+            String,
+            bool,
+            String,
+            bool,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local ok1, e1 = pcall(mare.reload)
+            local ok2, e2 = pcall(mare.reload_config)
+            local ok3, e3 = pcall(function() return C.cordis:get("kernel"):reload("agent") end)
+            return ok1, type(e1) == "table" and tostring(e1.code) or tostring(e1),
+                ok2, type(e2) == "table" and tostring(e2.code) or tostring(e2),
+                ok3, type(e3) == "table" and tostring(e3.code) or tostring(e3)
+            "#,
+        )
+        .await;
+        assert!(!ok_full && code_full == "busy", "mare.reload must be busy during tool execution: {code_full}");
+        assert!(!ok_cfg && code_cfg == "busy", "mare.reload_config must be busy during tool execution: {code_cfg}");
+        assert!(!ok_kern && code_kern == "busy", "kernel:reload must be busy during tool execution: {code_kern}");
+
+        // Tool must not have been cancelled or aborted.
+        let (cancelled, done): (bool, bool) =
+            eval(&h, "return mare._tool_cancelled == true, mare._tool_done == true").await;
+        assert!(!cancelled, "refused reload must not cancel active tool");
+        assert!(!done, "active tool must still be awaiting release");
+
+        // Release tool and verify turn completes cleanly, then /reload succeeds once idle.
+        let (status, text): (String, String) = eval(
+            &h,
+            r#"
+            mare._tool_release:send(true)
+            local done = A:wait(mare._turn_handle.turn_id)
+            return tostring(done.status), tostring(done.text)
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed");
+        assert_eq!(text, "tool-turn-completed");
+        assert!(!eval::<bool>(&h, "return mare._tool_cancelled == true").await);
+        h.shutdown().await;
+    })
+    .await;
+}

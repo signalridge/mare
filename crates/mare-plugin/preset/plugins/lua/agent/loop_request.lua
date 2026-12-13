@@ -546,7 +546,7 @@ return function(D)
 	---@param S { usage: table, last_text: string, final_text: string, run_error: any, structured: any, termination_reason: any, stop_reason: any, truncated: boolean, error_kind: any, turns: integer, requested: boolean, initial_admitted: boolean, skip_turn_aborted: boolean, overflow_rounds: integer, image_rounds: integer, token: mare.Token, compiled_output_schema: any, input_ready_voters_seen: boolean, no_images: any, unadmitted: any, interrupt: fun() }
 	---@param req mare.LlmRequest
 	---@return mare.Message, string
-	local function execute_request(S, req, request_lease, sink, flush, reset_id, decl_holder)
+	local function execute_request(S, req, sink, flush, reset_id, decl_holder)
 		-- request marker: a stable id, generated on the first submission
 		-- and reused by network retries (llm) and crash retries (resume); written durably
 		-- before the request is sent. Only the marker — never streamed partial replies.
@@ -598,7 +598,6 @@ return function(D)
 		D.activity.request(req)
 		local msg = ctx.llm:stream(req, sink, control)
 		D.activity.settled()
-		request_lease:release()
 		flush()
 		msg.timestamp = require("mare_lib").to_epoch_ms(mare.task.now())
 		add_usage(S, msg, req.model)

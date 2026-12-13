@@ -863,3 +863,160 @@ async fn provider_plugins_apply_synchronously_and_hydrate_catalog_in_request_bar
     })
     .await
 }
+
+/// Issue #1053: `mare.app.ready()` exposes level-triggered app readiness (`false` before
+/// `app/ready`, `true` after `app/ready` and across reloads), and `ctx:on_ready(fn)` runs once
+/// at `app/ready` or immediately when loaded/reloaded after `app/ready` without retaining the
+/// `app/ready` event itself.
+#[tokio::test]
+async fn app_ready_is_level_triggered_and_ctx_on_ready_runs_after_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("ready-probe.lua"),
+            r#"return {
+  name = "ready-probe",
+  apply = function(ctx)
+    local st = mare.shared("ready_probe_test")
+    st.applies = (st.applies or 0) + 1
+    st.ready_at_apply = st.ready_at_apply or {}
+    st.ready_at_apply[#st.ready_at_apply + 1] = mare.app.ready()
+    st.app_ready_events = st.app_ready_events or 0
+    st.on_ready_calls = st.on_ready_calls or 0
+    st.disposed = st.disposed or 0
+    ctx:on("app/ready", function()
+      st.app_ready_events = st.app_ready_events + 1
+    end)
+    local off = ctx:on_ready(function()
+      st.on_ready_calls = st.on_ready_calls + 1
+      ctx:effect(function()
+        return function()
+          st.disposed = st.disposed + 1
+        end
+      end, "ready-probe-effect")
+    end)
+    assert(
+      type(off) == "function" or (type(off) == "table" and type(getmetatable(off)) == "table" and getmetatable(off).__call ~= nil),
+      "ctx:on_ready must return a callable disposer"
+    )
+    local cancelled_off = ctx:on_ready(function()
+      st.cancelled_calls = (st.cancelled_calls or 0) + 1
+    end)
+    if not mare.app.ready() then
+      cancelled_off()
+    end
+    st.captured_ctx = ctx
+  end,
+}"#,
+        )
+        .unwrap();
+
+        let h = mare_host::Host::new_deferred(env.host().user_plugins().no_session().opts).await.unwrap();
+        assert!(h.kernel.problems().is_empty(), "plugin problems: {:?}", h.kernel.problems());
+
+        let (before_ready, before_calls, before_events): (bool, i64, i64) = eval(
+            &h,
+            r#"
+            local st = mare.shared("ready_probe_test")
+            return mare.app.ready(), st.on_ready_calls, st.app_ready_events
+            "#,
+        )
+        .await;
+        assert!(!before_ready, "mare.app.ready() must be false before emit_app_ready()");
+        assert_eq!(before_calls, 0, "on_ready must not fire before app/ready");
+        assert_eq!(before_events, 0, "app/ready event must not have fired yet");
+
+        h.emit_app_ready().await;
+
+        let (after_ready, after_calls, after_events, ready_at_1, cancelled_calls): (bool, i64, i64, bool, i64) = eval(
+            &h,
+            r#"
+            local st = mare.shared("ready_probe_test")
+            return mare.app.ready(), st.on_ready_calls, st.app_ready_events, st.ready_at_apply[1], st.cancelled_calls or 0
+            "#,
+        )
+        .await;
+        assert!(after_ready, "mare.app.ready() must be true after emit_app_ready()");
+        assert_eq!(after_calls, 1, "on_ready must fire once on app/ready");
+        assert_eq!(after_events, 1, "app/ready event must fire once at startup");
+        assert!(!ready_at_1, "during initial apply before app/ready, mare.app.ready() must be false");
+        assert_eq!(cancelled_calls, 0, "cancelled on_ready callback must not run at app/ready");
+
+        // Reloading the plugin after app/ready must keep `mare.app.ready() == true`, fire
+        // `ctx:on_ready` again without re-emitting `app/ready`, and clean up prior `on_ready`
+        // registrations when reloaded again.
+        h.kernel.reload(Some("ready-probe")).await.unwrap();
+        let (still_ready, calls_after_reload, events_after_reload, ready_at_2, disposed): (bool, i64, i64, bool, i64) =
+            eval(
+                &h,
+                r#"
+                local st = mare.shared("ready_probe_test")
+                return mare.app.ready(), st.on_ready_calls, st.app_ready_events, st.ready_at_apply[2], st.disposed
+                "#,
+            )
+            .await;
+        assert!(still_ready, "mare.app.ready() must remain true after single-plugin reload");
+        assert_eq!(calls_after_reload, 2, "reloaded plugin must run ctx:on_ready immediately");
+        assert_eq!(events_after_reload, 1, "app/ready must NOT be replayed on reload");
+        assert!(ready_at_2, "during post-ready reload apply, mare.app.ready() must be true");
+        assert_eq!(disposed, 1, "effect registered inside ctx:on_ready must be disposed on reload");
+
+        // Dynamically adding a new plugin after app/ready via full reload must run its
+        // `ctx:on_ready` callback and keep `mare.app.ready() == true`.
+        std::fs::write(
+            plugins_dir.join("late-ready-plugin.lua"),
+            r#"return {
+  name = "late-ready-plugin",
+  apply = function(ctx)
+    local st = mare.shared("ready_probe_test")
+    st.late_ready_seen = mare.app.ready()
+    ctx:on_ready(function()
+      st.late_ran = (st.late_ran or 0) + 1
+    end)
+  end,
+}"#,
+        )
+        .unwrap();
+        h.reload_all().await.unwrap();
+
+        let (post_full_ready, calls_after_full, events_after_full, late_seen, late_ran, bad_cb_err, dead_ctx_err): (
+            bool,
+            i64,
+            i64,
+            bool,
+            i64,
+            bool,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            local st = mare.shared("ready_probe_test")
+            local ok_bad = pcall(function() st.captured_ctx:on_ready("not-a-fn") end)
+            local child = st.captured_ctx:extend()
+            local f = st.captured_ctx:plugin({ apply = function(sub) st.sub_ctx = sub end })
+            f:dispose():await()
+            local ok_dead = pcall(function() st.sub_ctx:on_ready(function() end) end)
+            return mare.app.ready(),
+                st.on_ready_calls,
+                st.app_ready_events,
+                st.late_ready_seen == true,
+                st.late_ran or 0,
+                not ok_bad,
+                not ok_dead
+            "#,
+        )
+        .await;
+        assert!(post_full_ready, "mare.app.ready() must remain true after full reload");
+        assert_eq!(calls_after_full, 3, "full reload must re-run on_ready for existing plugin");
+        assert_eq!(events_after_full, 1, "full reload must NOT replay app/ready");
+        assert!(late_seen, "newly added plugin after app/ready must observe mare.app.ready() == true");
+        assert_eq!(late_ran, 1, "newly added plugin after app/ready must run ctx:on_ready");
+        assert!(bad_cb_err, "ctx:on_ready must reject non-callable argument");
+        assert!(dead_ctx_err, "ctx:on_ready must reject disposed fiber context");
+
+        h.shutdown().await;
+    })
+    .await;
+}

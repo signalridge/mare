@@ -305,6 +305,7 @@ local function register_ops(ctx, commands)
 	reg("reload", {
 		args = "[plugin|config]",
 		auto_execute = true,
+		availability = "idle",
 		description = "Reload plugins (/reload [plugin]) or the configuration (/reload config)",
 		run = function(args)
 			return require("commands.reload")(ctx, args)

@@ -505,6 +505,13 @@ impl Host {
         mare_shared::lua::reg::set_sync_fn(kernel.lua(), &mare, "mare", "is_shutting_down", move |_, ()| {
             Ok(shutdown_cancel.is_cancelled())
         })?;
+        let app_ready_done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let app_tbl = kernel.lua().create_table()?;
+        let ready_flag = std::rc::Rc::clone(&app_ready_done);
+        mare_shared::lua::reg::set_sync_fn(kernel.lua(), &app_tbl, "mare.app", "ready", move |_, ()| {
+            Ok(ready_flag.get())
+        })?;
+        mare.set("app", app_tbl)?;
         crate::web_registry::install_lua(
             kernel.lua(),
             &mare,
@@ -615,7 +622,7 @@ impl Host {
             waits,
             orchestrator: std::cell::RefCell::new(None),
             startup_gc: std::cell::RefCell::new(if opts.mode == Mode::Tui { startup_gc.take() } else { None }),
-            app_ready_done: std::cell::Cell::new(false),
+            app_ready_done,
             ui_ready_emitted: std::cell::Cell::new(false),
         });
         let _ = host_slot.set(Arc::downgrade(&host));

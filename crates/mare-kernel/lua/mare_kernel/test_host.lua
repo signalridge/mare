@@ -85,6 +85,13 @@ return function(outer, test_prims, helpers, opts)
 			end
 		end
 	end
+	local ready = false
+	root:on("app/ready", function()
+		ready = true
+	end, { global = true })
+	calls.install_on_ready(root, cordis, function()
+		return ready
+	end)
 
 	local kernel_fiber = root:use(require("mare_kernel.plugins.kernel")(test_prims, Service))
 	local policy_fiber = root:use(require("mare_kernel.plugins.policy")(test_prims, Service, bus))

@@ -190,6 +190,12 @@ return function(prims)
 			end
 		end
 	end
+	calls.install_on_ready(root, cordis, function()
+		return type(mare) == "table"
+			and type(mare.app) == "table"
+			and type(mare.app.ready) == "function"
+			and mare.app.ready() == true
+	end)
 	-- the `kernel` service (introspection and reload, the old Ctx methods); a mare.Service, so it
 	-- comes after `mare.Service` and the contracts host plugin
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
