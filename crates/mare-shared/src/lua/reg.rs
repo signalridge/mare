@@ -532,7 +532,7 @@ fn cached_clean_method<T, UDF, Build>(
     is_async: bool,
     build_inner: Build,
 ) where
-    UDF: UserDataFields<T>,
+    UDF: UserDataFields<T> + UserDataMethods<T>,
     Build: FnOnce(&Lua, String, String) -> mlua::Result<Function> + MaybeSend + 'static,
 {
     let full = format!("{class_name}:{name}");
@@ -553,12 +553,17 @@ fn cached_clean_method<T, UDF, Build>(
         cache.raw_set(cache_id, &wrapped)?;
         Ok(wrapped)
     });
+    // Registering field getters switches mlua's `__index` from a plain method table (where missing
+    // keys yield `nil`) to `__mlua_index` (which errors with "attempt to get an unknown field"
+    // unless an `__index` fallback is present). Install a `nil` fallback so probing optional
+    // methods/fields (e.g. `if ud.release then ...`) keeps standard Lua semantics.
+    fields.add_meta_function(mlua::MetaMethod::Index, |_, (_ud, _key): (Value, Value)| Ok(Value::Nil));
 }
 
 /// Register a public synchronous `UserData` method under `"{class_name}:{name}"`.
 pub fn sync_method<T: 'static, UDF, M, A, R>(fields: &mut UDF, class_name: &str, name: &str, method: M)
 where
-    UDF: UserDataFields<T>,
+    UDF: UserDataFields<T> + UserDataMethods<T>,
     M: Fn(&Lua, &T, A) -> mlua::Result<R> + MaybeSend + 'static,
     A: FromLuaMulti,
     R: IntoLuaMulti,
@@ -577,7 +582,7 @@ where
 /// Register a public mutable synchronous `UserData` method under `"{class_name}:{name}"`.
 pub fn sync_method_mut<T: 'static, UDF, M, A, R>(fields: &mut UDF, class_name: &str, name: &str, mut method: M)
 where
-    UDF: UserDataFields<T>,
+    UDF: UserDataFields<T> + UserDataMethods<T>,
     M: FnMut(&Lua, &mut T, A) -> mlua::Result<R> + MaybeSend + 'static,
     A: FromLuaMulti,
     R: IntoLuaMulti,
@@ -596,7 +601,7 @@ where
 /// Register a public asynchronous `UserData` method under `"{class_name}:{name}"`.
 pub fn async_method<T: 'static, UDF, M, A, MR, R>(fields: &mut UDF, class_name: &str, name: &str, method: M)
 where
-    UDF: UserDataFields<T>,
+    UDF: UserDataFields<T> + UserDataMethods<T>,
     M: Fn(Lua, mlua::UserDataRef<T>, A) -> MR + MaybeSend + 'static,
     A: FromLuaMulti,
     MR: Future<Output = mlua::Result<R>> + MaybeSend + 'static,
@@ -620,7 +625,7 @@ where
 /// Register a public mutable asynchronous `UserData` method under `"{class_name}:{name}"`.
 pub fn async_method_mut<T: 'static, UDF, M, A, MR, R>(fields: &mut UDF, class_name: &str, name: &str, method: M)
 where
-    UDF: UserDataFields<T>,
+    UDF: UserDataFields<T> + UserDataMethods<T>,
     M: Fn(Lua, mlua::UserDataRefMut<T>, A) -> MR + MaybeSend + 'static,
     A: FromLuaMulti,
     MR: Future<Output = mlua::Result<R>> + MaybeSend + 'static,
@@ -1075,6 +1080,25 @@ mod tests {
         lua.globals().set("SB", SharedB("beta")).unwrap();
         let (ta, tb): (String, String) = lua.load("return SA:tag(), SB:tag()").eval().unwrap();
         assert_eq!((ta, tb), ("alpha".into(), "beta".into()));
+
+        // Probing unknown keys on UserData with clean methods yields `nil` rather than throwing
+        // mlua's "attempt to get an unknown field" error.
+        let (missing_str, missing_int, call_err): (Value, Value, String) = lua
+            .load(
+                r#"
+                local ok, err = pcall(function() return P:nonexistent() end)
+                assert(not ok)
+                return P.release, P[123], tostring(err)
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert!(matches!(missing_str, Value::Nil), "expected nil for unknown string key, got {missing_str:?}");
+        assert!(matches!(missing_int, Value::Nil), "expected nil for unknown int key, got {missing_int:?}");
+        assert!(
+            call_err.contains("attempt to call a nil value"),
+            "missing method call should report standard nil call error, got {call_err:?}"
+        );
     }
 
     #[test]
