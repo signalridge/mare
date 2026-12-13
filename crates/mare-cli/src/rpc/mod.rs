@@ -143,6 +143,7 @@ impl Principal {
 #[derive(Clone, Debug, Default)]
 pub(super) struct RuntimeDefaults {
     pub anchor_session_id: Option<String>,
+    pub anchor_host: Option<SyncWeak<Host>>,
     pub anchor_reload_epoch: Option<u64>,
     /// The anchor a `session.create` switched to after these defaults were written, with its
     /// reload epoch then: a `/reload config` there clears them too.
@@ -548,22 +549,36 @@ impl RpcRuntime {
 
     pub(super) fn refresh_runtime_defaults(&self) -> RuntimeDefaults {
         let mut defaults = self.runtime_defaults.borrow_mut();
+        let switched_reloaded = defaults
+            .switched_anchor
+            .as_ref()
+            .is_some_and(|(_, host, epoch)| host.upgrade().is_some_and(|h| h.reload_epoch() != *epoch));
+        if switched_reloaded {
+            *defaults = RuntimeDefaults::default();
+            return defaults.clone();
+        }
         if let Some(sid) = defaults.anchor_session_id.as_deref() {
-            match self.manager.session(sid) {
-                Ok(anchor_rt) => {
-                    if defaults.anchor_reload_epoch.is_some_and(|epoch| epoch != anchor_rt.host.reload_epoch()) {
-                        *defaults = RuntimeDefaults::default();
-                    }
-                }
-                Err(_) => {
+            let host_reloaded = defaults
+                .anchor_host
+                .as_ref()
+                .and_then(SyncWeak::upgrade)
+                .is_some_and(|h| defaults.anchor_reload_epoch.is_some_and(|epoch| epoch != h.reload_epoch()));
+            if host_reloaded {
+                *defaults = RuntimeDefaults::default();
+            } else if let Ok(anchor_rt) = self.manager.session(sid) {
+                if defaults.anchor_reload_epoch.is_some_and(|epoch| epoch != anchor_rt.host.reload_epoch()) {
                     *defaults = RuntimeDefaults::default();
                 }
+            } else if let Some((sw_sid, sw_host, sw_epoch)) = defaults.switched_anchor.clone()
+                && self.manager.session(&sw_sid).is_ok()
+            {
+                defaults.anchor_session_id = Some(sw_sid);
+                defaults.anchor_host = Some(sw_host);
+                defaults.anchor_reload_epoch = Some(sw_epoch);
+                defaults.switched_anchor = None;
+            } else {
+                *defaults = RuntimeDefaults::default();
             }
-        }
-        if let Some((_, host, epoch)) = &defaults.switched_anchor
-            && host.upgrade().is_some_and(|h| h.reload_epoch() != *epoch)
-        {
-            *defaults = RuntimeDefaults::default();
         }
         defaults.clone()
     }

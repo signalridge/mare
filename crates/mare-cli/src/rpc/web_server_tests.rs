@@ -5272,3 +5272,190 @@ async fn persistent_hmac_cookie_survives_restart_and_ui_html_emits_security_head
         })
         .await;
 }
+
+/// `#1051`: Remote WebSocket transports (`remote_transport = true`) must reject host-path image
+/// attachments (`Op::ImagePath`) on `agent.prompt` and `ui.send_editor` with `-32602` telling the
+/// caller to pass inline base64 `data`, while local transports allow valid workspace image paths and
+/// remote WebSocket connections still accept inline base64 `data`.
+#[tokio::test]
+async fn ws_rpc_rejects_image_path_while_local_allows_and_ws_inline_data_works() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let token = "ws-image-path-token-0123456789abcdef";
+            let (_dir, _guard, rpc, mut cr, mut cw, task, sid) = setup_web_rpc(json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "preset": "auto" } },
+                "webserver": {
+                    "enabled": true,
+                    "host": "127.0.0.1",
+                    "port": 0,
+                    "token": token,
+                    "accept_partial": ["fs_host_protect"]
+                }
+            }))
+            .await;
+
+            // 1x1 PNG in workspace cwd.
+            let png_bytes: &[u8] = &[
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
+                0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00,
+                0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+                0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+            ];
+            let rt = rpc.manager.session(&sid).unwrap();
+            let img_path = rt.host.cwd.join("sample.png");
+            std::fs::write(&img_path, png_bytes).unwrap();
+            let png_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png_bytes);
+
+            let cfg = rt.host.config();
+            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let addr = srv.addr;
+
+            // 1. Local stdio/socket transport allows `Op::ImagePath`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await["error"].is_null());
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "agent.prompt",
+                    "params": {
+                        "session_id": sid,
+                        "input": [
+                            { "type": "text", "text": "local image" },
+                            { "type": "image", "path": "sample.png" }
+                        ]
+                    }
+                }),
+            )
+            .await;
+            let local_prompt = read_reply(&mut cr, 2).await;
+            assert!(local_prompt["error"].is_null(), "local transport must allow image path: {local_prompt}");
+            let tid = local_prompt["result"]["turn_id"].as_str().unwrap();
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": 3, "method": "agent.wait", "params": { "session_id": sid, "turn_id": tid } }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await["error"].is_null());
+
+            // 2. Remote WebSocket transport (Principal::Owner, remote_transport = true) rejects `Op::ImagePath`.
+            let mut req = format!("ws://{addr}/rpc").into_client_request().unwrap();
+            req.headers_mut().insert("x-mare-token", token.parse().unwrap());
+            let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+
+            ws.send(Message::Text(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "initialize",
+                    "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": { "ui": true } }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+            let ws_init: J = serde_json::from_str(&ws_next_text_matching(&mut ws, "\"id\":10").await).unwrap();
+            assert!(ws_init["error"].is_null(), "{ws_init}");
+
+            ws.send(Message::Text(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "agent.prompt",
+                    "params": {
+                        "session_id": sid,
+                        "input": [
+                            { "type": "text", "text": "remote image" },
+                            { "type": "image", "path": "sample.png" }
+                        ]
+                    }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+            let ws_prompt_err: J = serde_json::from_str(&ws_next_text_matching(&mut ws, "\"id\":11").await).unwrap();
+            assert_eq!(ws_prompt_err["error"]["code"], codes::INVALID_PARAMS, "{ws_prompt_err}");
+            assert!(
+                ws_prompt_err["error"]["message"].as_str().unwrap_or("").contains("inline base64 `data`"),
+                "expected inline base64 guidance in error: {ws_prompt_err}"
+            );
+
+            ws.send(Message::Text(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "ui.send_editor",
+                    "params": {
+                        "session_id": sid,
+                        "text": "send editor path",
+                        "attachments": [{ "kind": "image", "path": "sample.png" }]
+                    }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+            let ws_editor_err: J = serde_json::from_str(&ws_next_text_matching(&mut ws, "\"id\":12").await).unwrap();
+            assert_eq!(ws_editor_err["error"]["code"], codes::INVALID_PARAMS, "{ws_editor_err}");
+            assert!(
+                ws_editor_err["error"]["message"].as_str().unwrap_or("").contains("inline base64 `data`"),
+                "expected inline base64 guidance on ui.send_editor: {ws_editor_err}"
+            );
+
+            // 3. Remote WebSocket inline base64 `data` continues working cleanly.
+            ws.send(Message::Text(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "agent.prompt",
+                    "params": {
+                        "session_id": sid,
+                        "input": [
+                            { "type": "text", "text": "inline image" },
+                            { "type": "image", "data": png_b64, "mime": "image/png" }
+                        ]
+                    }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+            let ws_inline_ok: J = serde_json::from_str(&ws_next_text_matching(&mut ws, "\"id\":13").await).unwrap();
+            assert!(ws_inline_ok["error"].is_null(), "inline base64 image must work over WS: {ws_inline_ok}");
+            let tid2 = ws_inline_ok["result"]["turn_id"].as_str().unwrap();
+            ws.send(Message::Text(
+                json!({ "jsonrpc": "2.0", "id": 14, "method": "agent.wait", "params": { "session_id": sid, "turn_id": tid2 } })
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            let ws_wait: J = serde_json::from_str(&ws_next_text_matching(&mut ws, "\"id\":14").await).unwrap();
+            assert!(ws_wait["error"].is_null(), "{ws_wait}");
+
+            let _ = ws.close(None).await;
+            drop((cw, cr));
+            srv.shutdown().await;
+            task.abort();
+            let _ = task.await;
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

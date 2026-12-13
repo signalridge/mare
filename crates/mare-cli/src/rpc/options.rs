@@ -241,6 +241,7 @@ pub(super) async fn options_set(
         let _ = conn.rpc.refresh_runtime_defaults();
         let mut defaults = conn.rpc.runtime_defaults.borrow_mut();
         defaults.anchor_session_id = Some(rt.session_id.clone());
+        defaults.anchor_host = Some(Arc::downgrade(&rt.host));
         defaults.anchor_reload_epoch = Some(rt.host.reload_epoch());
         defaults.switched_anchor = None;
         for (k, v) in entries {

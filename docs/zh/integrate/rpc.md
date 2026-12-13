@@ -178,6 +178,7 @@ proc.wait()
 
 - `terminal.create`：`buffer_bytes` 最小值为 `1024`（最大 `4194304`）。可选字段 `name` 仅在调用方**存活中**的终端之间要求唯一——终端关闭（`terminal.close`）后即可立即复用同一名称。
 - `terminal.read`：`offset` 和 `count` 仅在 `emulate = true` 且未传 `output_offset` 时用于按 VT 屏幕/回滚行分页；否则会忽略 `offset` 和 `count`（传入 `output_offset` 时改为按字节切片读取原始流）。
+- `terminal.close`：在 Unix 上会向终端进程树发送 `SIGTERM`，最多等待 `grace_ms`（默认 `3000`）毫秒，超时未退出则升级为 `SIGKILL`（不会先发送 Ctrl+C `\x03`）。对于沙箱化的终端（Linux 上的 `bwrap` 或 Windows 上的桥接 ConPTY 运行器），沙箱包装器/作业会在停止时立即退出，而不会给受限子进程单独的 `SIGTERM` 宽限窗口。
 
 ## 来自 mare 的回调
 

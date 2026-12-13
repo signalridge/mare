@@ -145,6 +145,13 @@ fn park_miss_error(
     }
 }
 
+fn can_park_ui(c: &Conn, rev: u64, host_key: usize) -> bool {
+    !c.owns_process_lifecycle
+        && !c.rpc.approval_reconnect_grace.get().is_zero()
+        && !c.ui_revoked_on(host_key)
+        && ((c.transport_dropped.get() && c.cap_revision.get() == rev) || c.replaced_on(host_key))
+}
+
 async fn call_ui_resilient(
     target: UiCallTarget<'_>,
     method: &str,
@@ -159,12 +166,6 @@ async fn call_ui_resilient(
     let has_open = open_fut.is_some();
     let mut cur_conn = Rc::clone(conn);
     let mut cur_cap_rev = cur_conn.cap_revision.get();
-    let can_park_ui = |c: &Conn, rev: u64| {
-        !c.owns_process_lifecycle
-            && !c.rpc.approval_reconnect_grace.get().is_zero()
-            && !c.ui_revoked_on(host_key)
-            && ((c.transport_dropped.get() && c.cap_revision.get() == rev) || c.replaced_on(host_key))
-    };
 
     loop {
         if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
@@ -180,7 +181,7 @@ async fn call_ui_resilient(
         }
         let live_sid = current_session_id(host, fallback_sid);
         if ui_unavailable(&cur_conn, host) {
-            if can_park_ui(&cur_conn, cur_cap_rev)
+            if can_park_ui(&cur_conn, cur_cap_rev, host_key)
                 && let Some((next_conn, next_rev)) =
                     park_ui_answerer(&cur_conn, host, &live_sid, &identity, cancel, select_transfer, &mut open_fut)
                         .await?
@@ -273,7 +274,7 @@ async fn call_ui_resilient(
                     || cur_conn.ui_revoked_on(host_key)
                     || ui_unavailable(&cur_conn, host)
                 {
-                    if can_park_ui(&cur_conn, cur_cap_rev)
+                    if can_park_ui(&cur_conn, cur_cap_rev, host_key)
                         && let Some((next_conn, next_rev)) = park_ui_answerer(
                             &cur_conn,
                             host,
@@ -295,7 +296,7 @@ async fn call_ui_resilient(
             }
             Err("cancelled") => return Err(mlua::Error::external("cancelled")),
             Err(_) => {
-                if can_park_ui(&cur_conn, cur_cap_rev)
+                if can_park_ui(&cur_conn, cur_cap_rev, host_key)
                     && let Some((next_conn, next_rev)) =
                         park_ui_answerer(&cur_conn, host, &live_sid, &identity, cancel, select_transfer, &mut open_fut)
                             .await?
@@ -999,7 +1000,9 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None, None));
                 };
-                if ui_unavailable(&conn, &host) {
+                if ui_unavailable(&conn, &host)
+                    && !can_park_ui(&conn, conn.cap_revision.get(), Arc::as_ptr(&host) as usize)
+                {
                     return Ok((None, Some(Value::String(lua.create_string("unavailable")?)), None, None, None));
                 }
                 let items = parse_select_items(&lua, t.get::<Option<Table>>("items")?)?;
@@ -1162,6 +1165,9 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
             let sid_cap = sid_cap.clone();
             async move {
                 let cancel = mare_binding::task::checked_token(&t)?;
+                if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                    return Ok((None, Some("cancelled".to_string())));
+                }
                 let live_sid =
                     wh.upgrade().map(|h| current_session_id(&h, &sid_cap)).unwrap_or_else(|| sid_cap.clone());
                 let params = proto::UiEditorParams {
@@ -1197,6 +1203,9 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     active: false,
                 };
                 if let (Some(c), Some(h)) = (w.upgrade(), wh.upgrade()) {
+                    if ui_unavailable(&c, &h) && !can_park_ui(&c, c.cap_revision.get(), Arc::as_ptr(&h) as usize) {
+                        return Ok((None, Some("unavailable".to_string())));
+                    }
                     match h.shell.set_callback_editor_active(Some(&live_sid), true) {
                         Ok(st) => {
                             guard.active = true;
@@ -1233,7 +1242,9 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
                 };
-                if ui_unavailable(&conn, &host) {
+                if ui_unavailable(&conn, &host)
+                    && !can_park_ui(&conn, conn.cap_revision.get(), Arc::as_ptr(&host) as usize)
+                {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
                 }
                 let mut questions = vec![];
@@ -1316,7 +1327,9 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                         return Ok((Value::Nil, Some("unavailable".to_string())));
                     };
-                    if ui_unavailable(&conn, &host) {
+                    if ui_unavailable(&conn, &host)
+                        && !can_park_ui(&conn, conn.cap_revision.get(), Arc::as_ptr(&host) as usize)
+                    {
                         return Ok((Value::Nil, Some("unavailable".to_string())));
                     }
                     let (prompt, default, cancel) = match prompt_or_tbl {

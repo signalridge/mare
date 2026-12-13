@@ -11,17 +11,26 @@ pub(super) fn rpc_err(code: proto::ErrorCode, message: impl Into<String>) -> pro
     proto::RpcError::core(code, message)
 }
 
+pub(super) fn check_image_path_access(conn: &Conn, host: &Host) -> Result<(), proto::RpcError> {
+    match access::authorize(conn, host, access::Op::ImagePath) {
+        access::Decision::Allow => Ok(()),
+        access::Decision::Deny(access::DenyReason::LocalTransportRequired) => Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            "remote connections cannot attach image paths; pass inline base64 `data` instead",
+        )),
+        access::Decision::Deny(_) => Err(rpc_err(
+            proto::ErrorCode::InvalidArguments,
+            "peer connections cannot attach image paths; pass inline base64 `data` instead",
+        )),
+    }
+}
+
 pub(super) async fn read_policy_image(
     conn: &Conn,
     host: &Host,
     raw_path: &str,
 ) -> Result<mare_binding::image::Encoded, proto::RpcError> {
-    if !access::authorize(conn, host, access::Op::ImagePath).is_allowed() {
-        return Err(rpc_err(
-            proto::ErrorCode::InvalidArguments,
-            "peer connections cannot attach image paths; pass inline base64 `data` instead",
-        ));
-    }
+    check_image_path_access(conn, host)?;
     host.read_policy_image(raw_path).await.map_err(|e| match e {
         mare_host::PolicyImageError::InvalidArguments(msg) => rpc_err(proto::ErrorCode::InvalidArguments, msg),
         mare_host::PolicyImageError::Internal(msg) => rpc_err(proto::ErrorCode::Internal, msg),

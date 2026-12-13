@@ -187,7 +187,7 @@ return {
 				errors = { "unknown_terminal", "not_running", "signal_refused" },
 			},
 			close = {
-				doc = "Stop and close an owned PTY session cleanly.",
+				doc = "Stop and close an owned PTY session cleanly (on Unix sends SIGTERM, waits `grace_ms`, then escalates to SIGKILL; on Windows sends Ctrl+C first before terminating the job).",
 				expose = "both",
 				access = "primary",
 				scope = "session",
@@ -197,7 +197,7 @@ return {
 						type = "integer",
 						minimum = 0,
 						maximum = 30000,
-						description = "Optional SIGTERM grace period in milliseconds (0..30000, default 3000).",
+						description = "Optional SIGTERM grace period in milliseconds (0..30000, default 3000). For sandboxed terminals, the sandbox wrapper/job tears down immediately on stop without granting the confined child a separate SIGTERM window.",
 					},
 				}, { "terminal_id" }),
 				order = { "..." },

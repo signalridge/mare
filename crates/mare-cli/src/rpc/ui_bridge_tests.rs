@@ -6500,6 +6500,203 @@ async fn ui_confirm_and_input_park_across_disconnect_and_reoffer_on_reattach() {
         .await;
 }
 
+/// `#834`: `ui.confirm`, `ui.input`, and `ui.editor` survive Web UI disconnect/reconnect, appear in
+/// `events.subscribe` `retained.pending_interactions`, and complete the Lua command cleanly when
+/// answered after reconnect (including releasing `external_editor_running` for `ui.editor`).
+#[tokio::test]
+async fn ui_confirm_input_editor_restored_in_pending_interactions_after_reconnect() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            mare_shared::ui::install_hooks(mare_tui::hooks());
+            let dir = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "onboarding": { "plugins": false }, "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let sid = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(sid.clone()), false);
+            rpc.set_approval_reconnect_grace(Duration::from_secs(3));
+
+            let cmds = rt.host.service_table("commands").unwrap();
+            rt.host.lua().globals().set("TEST_CMDS_PENDING_INTERACTIONS", cmds).unwrap();
+            rt.host
+                .lua()
+                .load(
+                    r#"
+                    TEST_CMDS_PENDING_INTERACTIONS:register("pi-confirm", {
+                        run = function()
+                            local ok, err = mare.ui.confirm("Confirm reload?")
+                            return { ok = ok, err = err }
+                        end,
+                    })
+                    TEST_CMDS_PENDING_INTERACTIONS:register("pi-input", {
+                        run = function()
+                            local text, err = mare.ui.input({ title = "Input reload?" })
+                            return { text = text, err = err }
+                        end,
+                    })
+                    TEST_CMDS_PENDING_INTERACTIONS:register("pi-editor", {
+                        run = function()
+                            local text, err = mare.ui.editor({ title = "Edit reload?", prefill = "draft" })
+                            return { text = text, err = err }
+                        end,
+                    })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+            let spawn_web = |rpc: &Rc<RpcRuntime>| {
+                let (client, server) = tokio::io::duplex(131072);
+                let (sr, sw) = tokio::io::split(server);
+                let task = tokio::task::spawn_local(super::serve::serve_inner(
+                    rpc.clone(),
+                    sr,
+                    sw,
+                    Principal::Owner,
+                    false,
+                    None,
+                    std::future::pending(),
+                ));
+                let (cr, cw) = tokio::io::split(client);
+                (task, BufReader::new(cr), cw)
+            };
+
+            let (c_ctrl, s_ctrl) = tokio::io::duplex(131072);
+            let (sr_ctrl, sw_ctrl) = tokio::io::split(s_ctrl);
+            let task_ctrl = tokio::task::spawn_local(super::serve::serve_inner(
+                rpc.clone(),
+                sr_ctrl,
+                sw_ctrl,
+                Principal::Owner,
+                true,
+                None,
+                std::future::pending(),
+            ));
+            let (cr_ctrl, mut cw_ctrl) = tokio::io::split(c_ctrl);
+            let mut cr_ctrl = BufReader::new(cr_ctrl);
+            rpc_send(
+                &mut cw_ctrl,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr_ctrl, 1).await["error"].is_null());
+
+            let (mut cur_task, mut cur_cr, mut cur_cw) = spawn_web(&rpc);
+            rpc_send(&mut cur_cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":true}}})).await;
+            assert!(read_reply(&mut cur_cr, 1).await["error"].is_null());
+            rpc_send(&mut cur_cw, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
+            assert!(read_reply(&mut cur_cr, 2).await["error"].is_null());
+
+            let mut cmd_id = 10u64;
+            for (line, expected_method, reply_payload, result_field, expected_val) in [
+                ("/pi-confirm", "ui.confirm", json!({"confirmed":true}), "ok", json!(true)),
+                ("/pi-input", "ui.input", json!({"text":"after-reload-input"}), "text", json!("after-reload-input")),
+                ("/pi-editor", "ui.editor", json!({"text":"after-reload-editor"}), "text", json!("after-reload-editor")),
+            ] {
+                cmd_id += 1;
+                rpc_send(
+                    &mut cw_ctrl,
+                    json!({"jsonrpc":"2.0","id":cmd_id,"method":"commands.run","params":{"session_id":sid,"line":line}}),
+                )
+                .await;
+                loop {
+                    let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut cur_cr)).await.unwrap();
+                    if m["method"] == expected_method {
+                        break;
+                    }
+                }
+                if expected_method == "ui.editor" {
+                    assert!(rt.host.shell.is_external_editor_running());
+                }
+
+                // Simulate browser reload on active UI tab.
+                drop((cur_cw, cur_cr));
+                tokio::time::timeout(Duration::from_secs(2), cur_task).await.unwrap().unwrap();
+
+                // Reconnect fresh tab: `initialize` -> `ui.attach` -> `events.subscribe` (baseline snapshot).
+                let (next_task, mut next_cr, mut next_cw) = spawn_web(&rpc);
+                rpc_send(&mut next_cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}})).await;
+                assert!(read_reply(&mut next_cr, 1).await["error"].is_null());
+                rpc_send(&mut next_cw, json!({"jsonrpc":"2.0","id":2,"method":"ui.attach","params":{"session_id":sid,"responder":true}})).await;
+                let mut buffered = Vec::new();
+                let attach = loop {
+                    let m = tokio::time::timeout(Duration::from_secs(2), rpc_read(&mut next_cr)).await.unwrap();
+                    if m.get("method").is_none() && m["id"] == 2 {
+                        break m;
+                    }
+                    buffered.push(m);
+                };
+                assert!(attach["error"].is_null(), "{attach}");
+                if expected_method == "ui.editor" {
+                    assert_eq!(
+                        attach["result"]["snapshot"]["editor_state"]["external_editor_running"],
+                        true,
+                        "{attach}"
+                    );
+                }
+
+                // Subscribe right after `ui.attach` and verify `pending_interactions` in baseline snapshot!
+                rpc_send(&mut next_cw, json!({"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"session_id":sid}})).await;
+                let mut saw_prompt = buffered.iter().find(|m| m["method"] == expected_method).cloned();
+                let mut saw_snap = buffered.iter().find(|m| m["method"] == methods::SNAPSHOT).cloned();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                while saw_snap.is_none() || saw_prompt.is_none() {
+                    let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let m = tokio::time::timeout(rem, rpc_read(&mut next_cr))
+                        .await
+                        .unwrap_or_else(|_| panic!("timed out waiting for {expected_method} (prompt={saw_prompt:?}) and snapshot (snap={saw_snap:?})"));
+                    if m["method"] == expected_method {
+                        saw_prompt = Some(m);
+                    } else if m["method"] == methods::SNAPSHOT {
+                        saw_snap = Some(m);
+                    }
+                }
+                let reoffered = saw_prompt.unwrap();
+                let snap = saw_snap.unwrap();
+                let pending = snap["params"]["retained"]["pending_interactions"]
+                    .as_array()
+                    .expect("baseline snapshot must include pending_interactions array");
+                assert!(
+                    pending.iter().any(|item| item["method"] == expected_method && item["id"] == reoffered["id"]),
+                    "{expected_method} must appear in baseline retained.pending_interactions (snap={snap}, reoffered={reoffered})"
+                );
+
+                // Answer the re-offered prompt and verify the Lua command completes cleanly.
+                rpc_send(&mut next_cw, json!({"jsonrpc":"2.0","id":reoffered["id"],"result":reply_payload})).await;
+                let cmd_res = read_reply(&mut cr_ctrl, cmd_id).await;
+                assert!(cmd_res["error"].is_null(), "{line} failed: {cmd_res}");
+                assert_eq!(cmd_res["result"]["result"][result_field], expected_val, "{cmd_res}");
+                if expected_method == "ui.editor" {
+                    assert!(!rt.host.shell.is_external_editor_running(), "editor guard must clear after reply");
+                }
+
+                cur_task = next_task;
+                cur_cr = next_cr;
+                cur_cw = next_cw;
+            }
+
+            drop((cur_cw, cur_cr, cw_ctrl, cr_ctrl));
+            tokio::time::timeout(Duration::from_secs(2), cur_task).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), task_ctrl).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn answerer_slot_hands_back_on_ui_detach_and_disconnect_to_eligible_owner() {
     tokio::task::LocalSet::new()

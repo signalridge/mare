@@ -2145,7 +2145,7 @@ Result:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
+| `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). For sandboxed terminals, the sandbox wrapper/job tears down immediately on stop without granting the confined child a separate SIGTERM window. |
 | `terminal_id` | `string` | yes | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | yes |  |
 | `expected_epoch` | `string` |  |  |

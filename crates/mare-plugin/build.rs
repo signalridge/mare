@@ -411,6 +411,11 @@ fn emit_static_contracts(parsed: &std::collections::BTreeMap<String, mare_kernel
             let _ = writeln!(contracts_code, "                host_local: {},", m.host_local);
             let _ = writeln!(contracts_code, "                host_anchor: {},", m.host_anchor);
             let _ = writeln!(contracts_code, "                replace_key: {},", fmt_opt_str(&m.replace_key));
+            let _ = writeln!(
+                contracts_code,
+                "                remote_identifier_key: {},",
+                fmt_opt_str(&m.remote_identifier_key)
+            );
             let _ = writeln!(contracts_code, "                release_on: {release_on},");
             let _ = writeln!(contracts_code, "                updates_viewport: {},", m.updates_viewport);
             let _ = writeln!(contracts_code, "                require_explicit_scope: {},", m.require_explicit_scope);

@@ -43,6 +43,7 @@ pub(super) enum Op<'a> {
 pub(super) enum DenyReason {
     PeerNotAllowed,
     PrimaryOnly,
+    LocalTransportRequired,
     EventsFilterRestricted,
     EventNotAllowed,
     ProcessEventForbidden,
@@ -104,6 +105,9 @@ impl Decision {
             )),
             Self::Deny(DenyReason::PrimaryOnly) => {
                 Err(proto::RpcError::coded("denied", format!("{op_label} is only allowed on the primary connection")))
+            }
+            Self::Deny(DenyReason::LocalTransportRequired) => {
+                Err(proto::RpcError::coded("denied", format!("{op_label} requires a local connection")))
             }
             Self::Deny(DenyReason::ProcessEventForbidden) => Err(proto::RpcError::coded(
                 "denied",
@@ -261,7 +265,16 @@ pub(super) fn authorize(conn: &Conn, host: &Host, op: Op<'_>) -> Decision {
             }
         }
         Op::HookActive { service, method } => authorize(conn, host, Op::Contract { service, method }),
-        Op::GlobalScope | Op::ImagePath | Op::GlobalRegistrations | Op::Answerer => {
+        Op::ImagePath => {
+            if !conn.is_owner() {
+                Decision::Deny(DenyReason::PrimaryOnly)
+            } else if conn.is_remote_transport() {
+                Decision::Deny(DenyReason::LocalTransportRequired)
+            } else {
+                Decision::Allow
+            }
+        }
+        Op::GlobalScope | Op::GlobalRegistrations | Op::Answerer => {
             if conn.is_owner() {
                 Decision::Allow
             } else {
@@ -737,6 +750,8 @@ pub(super) mod tests {
                 assert_eq!(authorize(&remote, &rt.host, Op::GlobalRegistrations), Decision::Allow);
                 assert_eq!(authorize(&local, &rt.host, Op::GlobalRegistrations), Decision::Allow);
                 assert_eq!(authorize(&peer, &rt.host, Op::ImagePath), Decision::Deny(DenyReason::PrimaryOnly));
+                assert_eq!(authorize(&local, &rt.host, Op::ImagePath), Decision::Allow);
+                assert!(!authorize(&remote, &rt.host, Op::ImagePath).is_allowed());
                 assert_eq!(
                     authorize(&peer, &rt.host, Op::HookActive { service: "hooks", method: "subscribe" }),
                     Decision::Deny(DenyReason::PeerNotAllowed)
