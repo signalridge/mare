@@ -121,7 +121,7 @@ An error in `init.lua` does not stop mare from starting. The part of the file be
 - In the TUI a dialog names the file, the line and the first line of the error. You can open the file in your editor (`editor` option, else `$VISUAL` / `$EDITOR`), exit, or continue. If you continue, every model request is blocked until the file is fixed and `/reload` succeeds. The status line shows `config error · /reload`.
 - With `-p`, `--json` or `--rpc` there is no dialog: mare prints the error and exits with code 2.
 
-Mistakes that are not errors, such as an unknown option name or a value of the wrong type, are warnings. They appear in `/config`, and in headless and RPC modes on stderr as `mare: config warning: ...`. With `--strict-config`, those two modes exit with code 2 instead.
+Mistakes that are not errors, such as an unknown option name or a value of the wrong type, are warnings. They appear in `/config`, and in headless and RPC modes on stderr as `mare: config warning: ...`. With `--strict-config`, mare exits with code 2 on any configuration warning, config error, or plugin startup failure in headless, RPC, and TUI modes (including after trusting a project).
 
 ```sh
 mare -p --strict-config "summarize README.md"

@@ -123,20 +123,6 @@ function M.step(ctx, dir)
 	M.set(ctx, nxt)
 end
 
-local notified_adjustment = {}
-
-local function notify_once(m, raw, eff_or_tag, msg)
-	if not ui.connected() then
-		return
-	end
-	local key = ("%s\0%s\0%s"):format(tostring(m.ref), tostring(raw), tostring(eff_or_tag))
-	if notified_adjustment[key] then
-		return
-	end
-	notified_adjustment[key] = true
-	ui.notify(msg, "warning")
-end
-
 --- after a model switch: restore the effort remembered for it, else say when the current
 --- effort is adjusted to what the model supports (llm clamps per request)
 ---@param m mare.Model
@@ -150,13 +136,9 @@ function M.on_model_changed(ctx, m)
 			local raw = mare.config.effort
 			if llm.note_param then
 				llm:note_param(m, { param = "effort", from = raw, to = nil, kind = "unsupported" })
+			elseif ui.connected() then
+				ui.notify(("%s doesn't support effort %s — ignoring effort"):format(m.ref, tostring(raw)), "warning")
 			end
-			notify_once(
-				m,
-				raw,
-				"unsupported",
-				("%s doesn't support effort %s — ignoring effort"):format(m.ref, tostring(raw))
-			)
 		end
 		return
 	end
@@ -165,9 +147,10 @@ function M.on_model_changed(ctx, m)
 	if raw and eff and raw ~= eff then
 		-- recorded for /profile (llm.params_log) whether or not a UI is connected
 		if llm.note_param then
-			llm:note_param(m, { param = "effort", from = raw, to = eff, kind = "switch" })
+			llm:note_param(m, { param = "effort", from = raw, to = eff, kind = "clamp" })
+		elseif ui.connected() then
+			ui.notify(("%s doesn't support effort %s — using %s"):format(m.ref, raw, eff), "warning")
 		end
-		notify_once(m, raw, eff, ("%s doesn't support effort %s — using %s"):format(m.ref, raw, eff))
 	end
 end
 

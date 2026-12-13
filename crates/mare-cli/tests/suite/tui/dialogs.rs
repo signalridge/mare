@@ -691,6 +691,48 @@ async fn confirm_select_respects_custom_and_empty_accept_labels() {
     .await
 }
 
+/// Issue #1014: when a confirm modal preselects "No" (`selected = 2`), the footer must not claim
+/// `Enter <accept_label>` (e.g. `Enter stop`) while "No" is highlighted.
+#[tokio::test]
+async fn confirm_select_with_no_preselected_shows_accept_label_only_on_yes() {
+    local(async {
+        let mut t = Term::new(json!([]), 120, 24).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare.task.spawn(function()
+                 PICK = mare.ui.select({
+                   title = 'Cancel task? Stop running task "job"',
+                   kind = 'confirm',
+                   accept_label = 'stop',
+                   items = {
+                     { label = 'Yes', detail = 'request cooperative stop' },
+                     { label = 'No', detail = 'return without stopping' },
+                   },
+                   selected = 2,
+                 })
+               end)"#,
+        )
+        .await;
+        t.until("task stop confirmation", |s| s.contains("Cancel task?")).await;
+        let screen_no = t.screen();
+        assert!(
+            !screen_no.contains("Enter stop") && screen_no.contains("Enter confirm"),
+            "footer must not show 'Enter stop' while No is preselected:\n{screen_no}"
+        );
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("Yes selected shows Enter stop", |s| s.contains("Enter stop")).await;
+        t.key(KeyCode::Tab, Modifiers::NONE);
+        t.until("No selected restores Enter confirm", |s| !s.contains("Enter stop") && s.contains("Enter confirm"))
+            .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("dialog closed", |s| !s.contains("Cancel task?")).await;
+        let pick: i64 = eval(&t.vt.host, "return PICK").await;
+        assert_eq!(pick, 2, "pressing Enter on preselected No must return 2 (No)");
+    })
+    .await
+}
+
 /// The search hint must describe the first Escape action, not also advertise cancellation.
 #[tokio::test]
 async fn searching_select_shows_only_clear_search_escape_hint() {

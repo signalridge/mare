@@ -121,7 +121,7 @@ mare.keymap.set("editor", "<M-g>", "transcript", { desc = "open the transcript" 
 - 在 TUI 中，对话框会写明文件、行号和错误的第一行。你可以在编辑器中打开文件（`editor` 选项，否则用 `$VISUAL` / `$EDITOR`）、退出或继续。如果继续，所有模型请求都会被阻止，直到文件修复且 `/reload` 成功。状态栏显示 `config error · /reload`。
 - 使用 `-p`、`--json` 或 `--rpc` 时没有对话框：mare 打印错误并以退出码 2 退出。
 
-不算错误的失误，例如未知的选项名或类型错误的值，属于警告。它们出现在 `/config` 中，在无界面和 RPC 模式下则以 `mare: config warning: ...` 的形式输出到标准错误。使用 `--strict-config` 时，这两种模式会改为以退出码 2 退出。
+不算错误的失误，例如未知的选项名或类型错误的值，属于警告。它们出现在 `/config` 中，在无界面和 RPC 模式下则以 `mare: config warning: ...` 的形式输出到标准错误。使用 `--strict-config` 时，无界面、RPC 和 TUI 模式（包括信任项目加载项目配置之后）遇到任何配置警告、配置错误或插件启动失败都会以退出码 2 退出。
 
 ```sh
 mare -p --strict-config "summarize README.md"

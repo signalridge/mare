@@ -51,8 +51,9 @@ async fn lua_console_cancels_async_on_esc_aborts_loops_via_watchdog_and_keeps_co
         t.submit("/lua local co = coroutine.create(function() return 7 end); return coroutine.resume(co)").await;
         t.until_vt("coroutine result printed", |t| t.history().contains("true, 7")).await;
 
-        // 2. Pressing `Esc` cancels a long async `/lua` sleep immediately via interrupt handler.
-        t.submit("/lua mare._sleep_started = true; mare.task.sleep(60000); mare._sleep_done = true").await;
+        // 2. Pressing `Esc` cancels a long async `/lua` loop/sleep cleanly with "cancelled" and no traceback.
+        t.submit("/lua mare._sleep_started = true; while true do mare.task.sleep(100) end; mare._sleep_done = true")
+            .await;
         expose(&t.vt.host);
         let loop_deadline = Instant::now() + WAIT;
         while !eval::<bool>(&t.vt.host, "return mare._sleep_started == true").await {
@@ -64,10 +65,23 @@ async fn lua_console_cancels_async_on_esc_aborts_loops_via_watchdog_and_keeps_co
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until_vt("Esc cancelled /lua sleep", |t| {
             let h = t.history();
-            h.contains("cancel") || h.contains("abort")
+            h.contains("cancelled")
         })
         .await;
+        assert!(
+            !t.history().contains("stack traceback:") && !t.history().contains("task aborted"),
+            "cancelling /lua must print a short 'cancelled' line without raw error/traceback:\n{}",
+            t.history()
+        );
         assert!(!eval::<bool>(&t.vt.host, "return mare._sleep_done == true").await);
+
+        // Real runtime errors must still report their error message.
+        t.submit("/lua local function boom() error('real-' .. 'fault') end; boom()").await;
+        t.until_vt("real /lua error shows message", |t| {
+            let h = t.history();
+            h.contains("real-fault")
+        })
+        .await;
 
         // 3. Native watchdog aborts infinite synchronous loops (directly, under `pcall`, and in
         // a child `coroutine.create`) without custom per-command instruction caps.

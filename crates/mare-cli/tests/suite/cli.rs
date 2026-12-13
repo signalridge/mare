@@ -3428,7 +3428,21 @@ fn headless_effort_clamp_prints_stderr_warning() {
         err.contains("warning:") && err.contains("doesn't support effort xhigh") && err.contains("using high"),
         "expected visible effort clamp warning on stderr: {err:?}"
     );
+    assert_eq!(
+        err.matches("doesn't support effort xhigh").count(),
+        1,
+        "expected effort clamp warning exactly once on stderr: {err:?}"
+    );
     assert!(!err.contains("ignoring effort"), "clamped effort must not also say ignoring effort: {err:?}");
+
+    // `--clean` with `-e xhigh` must also emit the clamp warning once.
+    let (clean_code, _clean_out, clean_err) = headless(home.path(), &["--clean", "-e", "xhigh", "hi"], None);
+    assert_eq!(clean_code, Some(0), "stderr={clean_err}");
+    assert_eq!(
+        clean_err.matches("doesn't support effort xhigh").count(),
+        1,
+        "expected `--clean -e xhigh` clamp warning exactly once on stderr: {clean_err:?}"
+    );
 }
 
 #[test]

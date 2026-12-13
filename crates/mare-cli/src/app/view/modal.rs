@@ -292,14 +292,15 @@ impl App {
             }
         }
         match &self.modal {
-            Some(Modal::Select { kind, accept_label, .. }) if kind == "confirm" => {
+            Some(Modal::Select { kind, accept_label, selected, .. }) if kind == "confirm" => {
                 let c = &["confirm"];
                 push(&mut h, self.modal_hint_entry(&["confirm.yes"], c, "yes"));
                 push(&mut h, self.modal_hint_entry(&["confirm.no"], c, "no"));
                 push(&mut h, self.modal_hint_entry(&["confirm.toggle"], c, "choose"));
                 let accept = accept_label.as_deref().unwrap_or("confirm");
                 if !accept.is_empty() {
-                    push(&mut h, self.modal_hint_entry(&["confirm.accept"], c, accept));
+                    let label = if *selected == 0 { accept } else { "confirm" };
+                    push(&mut h, self.modal_hint_entry(&["confirm.accept"], c, label));
                 }
                 push(&mut h, self.modal_hint_entry(&["confirm.cancel"], c, "cancel"));
             }

@@ -318,17 +318,22 @@ fn record_cli_leaves(lua: &mlua::Lua, sources: &Table, cli: &serde_json::Value) 
     Ok(())
 }
 
-fn snapshot_cli_flag_values(
-    lua: &mlua::Lua,
-    cli: &serde_json::Value,
-    cli_flag_paths: &[String],
-) -> mlua::Result<Table> {
+fn pick_cli_flag_values(cli: &serde_json::Value, cli_flag_paths: &[String]) -> mare_config::Config {
     let mut pinned = mare_config::Config { value: serde_json::json!({}), warnings: vec![] };
     for path in cli_flag_paths {
         if let Some(val) = dotted_get(cli, path) {
             pinned.set_dotted(path, val.clone());
         }
     }
+    pinned
+}
+
+fn snapshot_cli_flag_values(
+    lua: &mlua::Lua,
+    cli: &serde_json::Value,
+    cli_flag_paths: &[String],
+) -> mlua::Result<Table> {
+    let pinned = pick_cli_flag_values(cli, cli_flag_paths);
     match mare_shared::lua::config_to_lua(lua, &pinned.value)? {
         Value::Table(t) => Ok(t),
         _ => lua.create_table(),
@@ -350,10 +355,14 @@ pub(crate) fn apply_clean_cli(
     mare_shared::lua::core::config::push_warnings(lua, mare_config::env_warnings())?;
     let out = check_layer(lua, &check, cli, "cli")?;
     // Snapshot only dedicated CLI flag paths (not arbitrary `HostOptions.config` in tests/children).
-    let cli_snapshot = snapshot_cli_flag_values(lua, &out, cli_flag_paths)?;
+    let pinned_cli = pick_cli_flag_values(&out, cli_flag_paths);
+    let cli_snapshot = match mare_shared::lua::config_to_lua(lua, &pinned_cli.value)? {
+        Value::Table(t) => t,
+        _ => lua.create_table()?,
+    };
     mare_shared::lua::core::config::set_cli_values(lua, cli_snapshot)?;
-    // Keep `load_init = false` sources untouched outside `plugins.*` so clean/test
-    // hosts do not tag `opts.config.model` or `opts.config.effort` as CLI-requested.
+    // Keep `load_init = false` sources untouched outside `plugins.*` and dedicated CLI flag paths
+    // so clean/test hosts do not tag `opts.config.model` or `opts.config.effort` as CLI-requested.
     if let Some(plugins) = out.get(mare_shared::PLUGINS_KEY) {
         let only_plugins = serde_json::Value::Object(serde_json::Map::from_iter([(
             mare_shared::PLUGINS_KEY.to_string(),
@@ -361,6 +370,7 @@ pub(crate) fn apply_clean_cli(
         )]));
         record_cli_leaves(lua, &sources, &only_plugins)?;
     }
+    record_cli_leaves(lua, &sources, &pinned_cli.value)?;
     match mare.get::<Value>("config")? {
         Value::Table(cfg_tbl) => refill_config_table(lua, &cfg_tbl, &out)?,
         _ => mare.set("config", mare_shared::lua::config_to_lua(lua, &out)?)?,

@@ -918,10 +918,15 @@ return function(D)
 		return nil
 	end
 
+	local function note_sig(n)
+		local kind = n.kind == "switch" and "clamp" or n.kind
+		return tostring(n.from) .. "\0" .. tostring(n.to) .. "\0" .. tostring(kind)
+	end
+
 	local log, last = {}, {}
 	function P.note(model, n)
 		local key = tostring(model.ref) .. "\0" .. n.param
-		local sig = tostring(n.from) .. "\0" .. tostring(n.to) .. "\0" .. n.kind
+		local sig = note_sig(n)
 		if last[key] == sig then
 			return
 		end

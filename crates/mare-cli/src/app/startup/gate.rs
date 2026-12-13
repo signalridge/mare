@@ -24,6 +24,11 @@ pub(in crate::app) async fn complete_startup(
 ) {
     host.restore_startup_gc();
     if let Err(error) = settle_and_ask_trust(&host).await {
+        if strict_config {
+            let message = crate::strict_startup_error(&host).await.unwrap_or_else(|| format!("{error:#}"));
+            let _ = tx.send(AppMsg::StartupStrictError(message));
+            return;
+        }
         let _ = tx.send(AppMsg::StartupFailed(format!("{error:#}"), StartupFailure::Trust));
         return;
     }

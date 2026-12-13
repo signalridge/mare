@@ -2148,7 +2148,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `args` | `string[]` |  |  |
-| `buffer_bytes` | `integer` |  |  |
+| `buffer_bytes` | `integer` |  | Retained output ring-buffer size in bytes (1024..4194304, default 4 MiB). |
 | `cmd` | `string` |  |  |
 | `cols` | `integer` |  | Terminal columns (1..500, default 80). |
 | `cwd` | `string` |  |  |

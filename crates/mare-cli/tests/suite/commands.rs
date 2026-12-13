@@ -232,7 +232,16 @@ async fn startup_effort_clamp_notifies_on_ui_ready() {
         let h = env.host().faux(json!([])).config(json!({ "models": models, "effort": "xhigh" })).build().await;
         expose(&h);
         fake_ui(&h).await;
-        exec(&h, r#"mare.config_sources = function() return { effort = { layer = "cli" } } end"#).await;
+        exec(
+            &h,
+            r#"
+            C.cordis:on("host/notice", function(ev)
+                mare.ui.notify(ev.text or tostring(ev), ev.level or "warning")
+            end)
+            mare.config_sources = function() return { effort = { layer = "cli" } } end
+            "#,
+        )
+        .await;
         h.kernel.emit_json("ui/ready", json!({})).await;
         let n = notices(&h).await;
         assert!(n.contains("doesn't support effort xhigh") && n.contains("using high"), "{n}");

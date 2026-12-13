@@ -1755,8 +1755,15 @@ async fn repro_233_rewind_warns_when_later_turn_in_suffix_ran_shell() {
             mare.ui.notify = function(msg, level)
                 notes[#notes + 1] = tostring(level or "info") .. ":" .. tostring(msg)
             end
-            mare.ui.select = function()
-                return 1 -- Turn 1, then "Restore files"
+            mare.ui.select = function(opts)
+                if tostring(opts.title or ""):find("Rewind to before which turn?", 1, true) then
+                    for idx, item in ipairs(opts.items or {}) do
+                        if tostring(item.label or ""):find("first edit only", 1, true) then
+                            return idx
+                        end
+                    end
+                end
+                return 1 -- "Restore files"
             end
             mare.ui.confirm = function(msg)
                 confirms[#confirms + 1] = tostring(msg)
@@ -1845,14 +1852,27 @@ async fn diff_and_rewind_surface_shell_only_turns_clearly() {
             async move { eval::<bool>(&h, "return DIFF_TITLE ~= ''").await }
         })
         .await;
-        exec(&h, r#"CMD:run("/rewind")"#).await;
-        wait_until(WAIT_SECS, "/rewind notice", || {
+        exec(
+            &h,
+            r#"
+            REWIND_ITEMS = {}
+            mare.ui.select = function(opts)
+                if tostring(opts.title or ""):find("Rewind to before which turn?", 1, true) then
+                    REWIND_ITEMS = opts.items or {}
+                end
+                return nil
+            end
+            CMD:run("/rewind")
+            "#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "/rewind turn list", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return #DIFF_NOTES > 0").await }
+            async move { eval::<bool>(&h, "return #REWIND_ITEMS > 0").await }
         })
         .await;
-        let (overlay_title, overlay_body, notes): (String, String, Vec<String>) =
-            eval(&h, "return DIFF_TITLE, DIFF_BODY, DIFF_NOTES").await;
+        let (overlay_title, overlay_body, rewind_detail): (String, String, String) =
+            eval(&h, "return DIFF_TITLE, DIFF_BODY, tostring(REWIND_ITEMS[1] and REWIND_ITEMS[1].detail or '')").await;
 
         assert_eq!(overlay_title, "Changes by turn");
         assert!(
@@ -1860,10 +1880,72 @@ async fn diff_and_rewind_surface_shell_only_turns_clearly() {
             "/diff must flag shell-only turns:\n{overlay_body}"
         );
         assert!(
-            notes
-                .iter()
-                .any(|n| n.starts_with("warning:") && n.contains("only shell commands ran") && n.contains("/undo")),
-            "/rewind must warn about shell-only turns:\n{notes:?}"
+            rewind_detail.contains("shell commands only") && rewind_detail.contains("not rolled back"),
+            "/rewind must list shell-only turns with side-effect note; got {rewind_detail:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #1015: `/rewind` must include shell-only turns (with a note that shell side effects are
+/// not rolled back) and allow rewinding the conversation across them.
+#[cfg(unix)]
+#[tokio::test]
+async fn rewind_includes_shell_only_turns_and_notes_unrestored_side_effects() {
+    local(async {
+        let env = TestEnv::new().await;
+        let shell_out = env.cwd.join("shell_only_1015.txt");
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "printf 'kept\\n' > shell_only_1015.txt" } }] },
+            { "text": "shell turn done" }
+        ]);
+        let h = env.host().builtins(&["changes", "commands"]).faux(script).build_exposed().await;
+        h.prompt("run shell only turn", json!({})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&shell_out).unwrap(), "kept\n");
+
+        global(&h, "CMD", h.service_table("commands").unwrap());
+        global(&h, "AG", h.service_table("agent").unwrap());
+        let (turn_detail, shell_confirm, notes, msg_count): (String, String, Vec<String>, i64) = eval(
+            &h,
+            r#"
+            local turn_detail, shell_confirm = "", ""
+            local notes = {}
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(msg, level)
+                notes[#notes + 1] = tostring(level or "info") .. ":" .. tostring(msg)
+            end
+            mare.ui.select = function(opts)
+                local title = tostring(opts.title or "")
+                if title:find("Rewind to before which turn?", 1, true) then
+                    turn_detail = tostring(opts.items[1] and opts.items[1].detail or "")
+                    return 1
+                end
+                return 2 -- Restore files and the conversation
+            end
+            mare.ui.confirm = function(msg)
+                shell_confirm = tostring(msg)
+                return true
+            end
+            CMD:run("/rewind")
+            return turn_detail, shell_confirm, notes, #(AG:list_messages().data or {})
+            "#,
+        )
+        .await;
+
+        assert!(
+            !turn_detail.is_empty() && turn_detail.to_ascii_lowercase().contains("shell"),
+            "expected shell-only turn in /rewind picker with shell side-effect note; got detail={turn_detail:?}, notes={notes:?}"
+        );
+        assert!(
+            shell_confirm.to_ascii_lowercase().contains("shell"),
+            "expected shell side-effect confirmation before rewinding; got {shell_confirm:?}"
+        );
+        assert_eq!(msg_count, 0, "conversation must rewind to before the shell-only turn");
+        assert_eq!(
+            std::fs::read_to_string(&shell_out).unwrap(),
+            "kept\n",
+            "shell side effects on disk must remain untouched"
         );
         h.shutdown().await;
     })
