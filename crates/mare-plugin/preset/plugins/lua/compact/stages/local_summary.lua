@@ -459,7 +459,15 @@ return function(D)
 				prefix[#prefix + 1] = msgs[i]
 			end
 		end
-		local prev_text = prev and not prev.remote and strip_summary(prev.summary or text_of(prev)) or nil
+		local prev_text = nil
+		if prev and not prev.remote then
+			local raw_prev = type(prev.details) == "table"
+					and type(prev.details.raw_summary) == "string"
+					and prev.details.raw_summary ~= ""
+					and prev.details.raw_summary
+				or nil
+			prev_text = raw_prev or strip_summary(prev.summary or text_of(prev))
+		end
 		local instruction = SYSTEM
 			.. "\n\n"
 			.. (prev_text and ("<previous-summary>\n" .. prev_text .. "\n</previous-summary>\n\n" .. UPDATE) or SUMMARIZE)
@@ -1006,6 +1014,7 @@ return function(D)
 		end
 		local details = files
 		details.dropped = dropped_range
+		details.raw_summary = summary
 		local total_before, total_after, token_basis = D.commit.record_counts(st, tokens_before, candidate)
 		local new, cerr = commit(full, kept, total_before, details, {
 			method = "local",

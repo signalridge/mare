@@ -130,8 +130,19 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 			local limit = budget.limit
 			local local_used, breakdown = metrics.request_tokens(req)
 			local used = local_used
-			if S.svc.usage and S.usage_version == S.version and S.usage_model == model.ref then
-				used = math.max(used, S.svc.usage:context_tokens() or 0)
+			local usage_valid, measured = metrics.usage_valid(model)
+			if usage_valid and type(S.local_at_usage) == "number" then
+				used = math.max(used, measured + (local_used - S.local_at_usage))
+			end
+			local function record_pending(tokens)
+				local tools_svc = S.svc.tools or ctx:get("tools")
+				S.pending_request = {
+					tokens = tokens,
+					model = model.ref,
+					version = S.version,
+					overhead_epoch = S.overhead_epoch,
+					tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0,
+				}
 			end
 			if (S.stalled or S.length_cap_key) and limit and used <= limit * 0.9 then
 				S.reset_compaction_guard()
@@ -152,6 +163,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 						level = "warning",
 						text = "Automatic compaction skipped: the prepared request cannot be mapped uniquely to the current history",
 					})
+					record_pending(local_used)
 					return { messages = msgs, compacted = false }
 				end
 				S.prepared = {
@@ -208,6 +220,16 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 						math.min((S.fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
 					S.retry_at = mare.task.clock() + S.fail_backoff
 				end
+				local pending_tokens = local_used
+				if changed then
+					pending_tokens = metrics.request_tokens({
+						system = req.system,
+						tools = req.tools,
+						output_schema = req.output_schema,
+						messages = msgs,
+					})
+				end
+				record_pending(pending_tokens)
 				return { messages = msgs, compacted = changed }
 			elseif limit and used > limit * 0.9 and not S.warned_near then
 				S.warned_near = true
@@ -216,6 +238,7 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 					ui.notify("Context is nearly full — it will be compacted soon", "info")
 				end
 			end
+			record_pending(local_used)
 		end
 		return { messages = msgs, compacted = false }
 	end

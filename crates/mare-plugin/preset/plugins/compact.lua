@@ -125,6 +125,8 @@ return {
 			usage_overhead_epoch = nil,
 			usage_tools_rev = nil,
 			usage_msg_count = nil,
+			local_at_usage = nil,
+			pending_request = nil,
 			overhead_epoch = 0,
 			overhead_cache = nil,
 			warned_near = false,
@@ -250,20 +252,50 @@ return {
 			end
 		end
 
-		local function record_provider_usage(model_ref, msg_count)
+		local function tools_revision()
+			local tools_svc = S.svc.tools or ctx:get("tools")
+			return tools_svc and tools_svc.revision and tools_svc:revision() or 0
+		end
+		local function estimate_local_at_usage(msgs, count, model_ref, extra_tokens)
+			local m_api = get_metrics()
+			local prefix = {}
+			for i = 1, count do
+				prefix[i] = msgs[i]
+			end
+			local target_model = (model_ref and ctx.llm:resolve(model_ref)) or ctx.llm:current()
+			local ok, oh = pcall(m_api.overhead_cached, target_model)
+			return m_api.estimate(prefix) + (ok and oh or 0) + (extra_tokens or 0)
+		end
+		local function pending_local_for(model_ref)
+			local pending = S.pending_request
+			if
+				type(pending) == "table"
+				and pending.version == S.version
+				and pending.model == model_ref
+				and pending.overhead_epoch == S.overhead_epoch
+				and pending.tools_rev == tools_revision()
+			then
+				return pending.tokens
+			end
+			return nil
+		end
+
+		local function record_provider_usage(model_ref, msg_count, local_at_usage)
 			S.usage_version = S.version
 			S.context_estimated = false
 			S.usage_model = model_ref
 			S.usage_overhead_epoch = S.overhead_epoch
-			local tools_svc = S.svc.tools
-			S.usage_tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
+			S.usage_tools_rev = tools_revision()
 			S.usage_msg_count = msg_count
+			S.local_at_usage = local_at_usage
 		end
 		local function clear_provider_usage()
 			S.usage_model = nil
 			S.usage_overhead_epoch = nil
 			S.usage_tools_rev = nil
 			S.usage_msg_count = nil
+			S.local_at_usage = nil
+			S.pending_request = nil
 		end
 
 		ctx:on("turn/started", function(ev)
@@ -292,7 +324,11 @@ return {
 						break
 					end
 				end
-				record_provider_usage(model_ref, idx)
+				local base_local = pending_local_for(model_ref)
+				local local_at = base_local and (base_local + mare_lib.message_tokens(m))
+					or estimate_local_at_usage(msgs, idx, model_ref)
+				S.pending_request = nil
+				record_provider_usage(model_ref, idx, local_at)
 			end
 		end)
 		ctx:on("llm/usage", function(ev)
@@ -304,7 +340,12 @@ return {
 				local cur = ctx.llm:current()
 				local model_ref = (type(ev.model_ref) == "string" and ev.model_ref ~= "" and ev.model_ref)
 					or (type(cur) == "table" and cur.ref or nil)
-				record_provider_usage(model_ref, #ctx.agent:messages())
+				local msgs = ctx.agent:messages()
+				local out_tokens = tonumber(ev.usage.output) or 0
+				local base_local = pending_local_for(model_ref)
+				local local_at = base_local and (base_local + out_tokens)
+					or estimate_local_at_usage(msgs, #msgs, model_ref, out_tokens)
+				record_provider_usage(model_ref, #msgs, local_at)
 			end
 		end)
 		ctx:on("session/new", function()
@@ -344,7 +385,7 @@ return {
 						local model_ref = (type(m.provider_id) == "string" and type(m.model_id) == "string")
 								and (m.provider_id .. "/" .. m.model_id)
 							or (type(cur) == "table" and cur.ref or nil)
-						record_provider_usage(model_ref, i)
+						record_provider_usage(model_ref, i, estimate_local_at_usage(msgs, i, model_ref))
 						found = true
 						break
 					end
@@ -364,6 +405,7 @@ return {
 				if S.usage_model and next_ref and S.usage_model ~= next_ref then
 					S.usage_version = -1
 					S.context_estimated = true
+					clear_provider_usage()
 				end
 				check_model_budget(ev and ev.model)
 			end

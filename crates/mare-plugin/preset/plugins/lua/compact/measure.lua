@@ -89,22 +89,29 @@ function M.create(ctx, cfg, S)
 	--- provider usage for the active model and unchanged context up to `S.usage_msg_count`,
 	--- adds estimates for any trailing unmeasured messages, and falls back to `est` when
 	--- usage is absent, stale, or invalidated.
-	function m.measure_with_basis(msgs, opts)
-		local ag = ctx.agent
-		local model = (S.prepared and S.prepared.model) or S.target_model or ctx.llm:current()
+	function m.usage_valid(model)
+		if S.transaction then
+			return false, 0
+		end
 		local active_ref = type(model) == "table" and model.ref or nil
 		local tools_svc = S.svc.tools or ctx:get("tools")
 		local tools_rev = tools_svc and tools_svc.revision and tools_svc:revision() or 0
-		local cur_msgs = msgs or (S.transaction and S.transaction.messages) or ag:messages()
-		local measured = (S.svc.usage and not S.transaction) and (S.svc.usage:context_tokens() or 0) or 0
-		local usage_valid = not S.transaction
-			and measured > 0
+		local measured = S.svc.usage and (S.svc.usage:context_tokens() or 0) or 0
+		local valid = measured > 0
 			and S.usage_version == S.version
 			and not S.context_estimated
 			and (S.usage_model == active_ref)
 			and (not S.prepared or S.prepared.model.ref == active_ref)
 			and (S.usage_overhead_epoch == nil or S.usage_overhead_epoch == (S.overhead_epoch or 0))
 			and (S.usage_tools_rev == nil or S.usage_tools_rev == tools_rev)
+		return valid, measured
+	end
+
+	function m.measure_with_basis(msgs, opts)
+		local ag = ctx.agent
+		local model = (S.prepared and S.prepared.model) or S.target_model or ctx.llm:current()
+		local cur_msgs = msgs or (S.transaction and S.transaction.messages) or ag:messages()
+		local usage_valid, measured = m.usage_valid(model)
 
 		local function compute_est()
 			local msg_tokens = #cur_msgs > 0 and estimate(cur_msgs) or 0
@@ -189,6 +196,8 @@ function M.create(ctx, cfg, S)
 		S.usage_overhead_epoch = nil
 		S.usage_tools_rev = nil
 		S.usage_msg_count = nil
+		S.local_at_usage = nil
+		S.pending_request = nil
 		if S.prepared then
 			S.prepared.history = mare_lib.copy_deep(new)
 		end

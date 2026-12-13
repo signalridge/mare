@@ -75,10 +75,9 @@ return function(D)
 		return new
 	end
 
-	--- the model's part of a stored summary: what mare appended (dropped-range note, file lists,
-	--- todo list, recovery footer) and the compaction wrapper come off before it is reused as
-	--- <previous-summary> — otherwise each compaction carries them into the next and mare
-	--- appends them once more
+	--- Fallback for legacy compaction entries lacking `details.raw_summary`: strip mare's
+	--- appended sections (dropped-range note, file lists, todo list, recovery footer) and the
+	--- compaction wrapper before reusing as <previous-summary>.
 	local function strip_summary(text)
 		text = tostring(text or "")
 		if text:find("^The conversation history before this point was compacted") then

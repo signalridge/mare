@@ -53,6 +53,45 @@ return function(D)
 				end
 			end
 		end
+		local function touch_patch_input(input)
+			if type(input) ~= "string" then
+				return
+			end
+			local parsed = mare.text.patch_paths(input)
+			if type(parsed) == "table" then
+				for _, hunk in ipairs(parsed) do
+					touch(hunk.path, true)
+					if hunk.move_to then
+						touch(hunk.move_to, true)
+					end
+				end
+			end
+		end
+		local function touch_partial_patch(res)
+			if type(res) ~= "table" or type(res.details) ~= "table" then
+				return
+			end
+			---@type table<string, any>
+			local details = res.details
+			local outcomes = type(details.outcomes) == "table" and details.outcomes or nil
+			if not outcomes then
+				return
+			end
+			local changes = type(details.changes) == "table" and details.changes or nil
+			for i, o in ipairs(outcomes) do
+				if type(o) == "table" and (o.status == "completed" or o.status == "unknown") then
+					local ch = changes and changes[i]
+					if type(ch) == "table" and ch.path then
+						touch(ch.path, true)
+						if ch.move_to then
+							touch(ch.move_to, true)
+						end
+					elseif o.path then
+						touch(o.path, true)
+					end
+				end
+			end
+		end
 		for _, p in ipairs(prev and prev.read_files or {}) do
 			touch(p, false)
 		end
@@ -64,25 +103,28 @@ return function(D)
 				loaded[name] = true
 			end
 		end
+		local results = {}
+		for _, m in ipairs(msgs) do
+			if m.role == "tool_result" and type(m.tool_call_id) == "string" and m.tool_call_id ~= "" then
+				results[m.tool_call_id] = m
+			end
+		end
 		for _, m in ipairs(msgs) do
 			if m.role == "assistant" then
 				for _, b in ipairs(m.content or {}) do
 					if b.type == "tool_call" then
-						local a = b.arguments or {}
-						if b.name == "read" and a.path then
-							touch(a.path, false)
-						elseif (b.name == "write" or b.name == "edit") and a.path then
-							touch(a.path, true)
-						elseif b.name == "apply_patch" and type(a.input) == "string" then
-							local parsed = mare.text.patch_paths(a.input)
-							if type(parsed) == "table" then
-								for _, hunk in ipairs(parsed) do
-									touch(hunk.path, true)
-									if hunk.move_to then
-										touch(hunk.move_to, true)
-									end
-								end
+						local res = type(b.id) == "string" and results[b.id] or nil
+						if res and not res.is_error then
+							local a = b.arguments or {}
+							if b.name == "read" and a.path then
+								touch(a.path, false)
+							elseif (b.name == "write" or b.name == "edit") and a.path then
+								touch(a.path, true)
+							elseif b.name == "apply_patch" then
+								touch_patch_input(a.input)
 							end
+						elseif res and res.is_error and b.name == "apply_patch" then
+							touch_partial_patch(res)
 						end
 					end
 				end
