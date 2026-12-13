@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, Table, UserData, UserDataRegistry, Value};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -194,7 +194,7 @@ impl Ws {
 }
 
 impl UserData for Ws {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         // send(text, opts?): one text frame with optional { timeout_ms?, cancel? }.
         reg::async_method(m, "mare.WebSocket", "send", |lua, this, (text, opts): (String, Option<Table>)| async move {
             crate::exec_gate::check_unpoisoned(&lua)?;

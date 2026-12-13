@@ -3,7 +3,7 @@
 use super::{Registry, State, error, state};
 use mare_shared::lua::reg;
 use mare_shared::wire_projection::{WireByteStream, hook as wire_hook};
-use mlua::{Lua, Table, UserData, UserDataMethods};
+use mlua::{Lua, Table, UserData, UserDataRegistry};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -223,7 +223,7 @@ impl Stream {
     }
 }
 impl UserData for Stream {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method_mut(m, "mare.ProjectionStream", "push", |_, this, chunk: String| this.push(chunk));
         reg::sync_method_mut(m, "mare.ProjectionStream", "finish", |_, this, ()| this.finish());
         reg::sync_method_mut(m, "mare.ProjectionStream", "close", |_, this, ()| {

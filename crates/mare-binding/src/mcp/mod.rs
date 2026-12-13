@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mare_shared::lua::{json_to_lua, lua_to_json, reg};
-use mlua::{Lua, LuaSerdeExt, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, LuaSerdeExt, Table, UserData, UserDataRegistry, Value};
 
 pub use oauth::{FileCredentialStore, OAuthLogin, oauth_file};
 
@@ -242,7 +242,8 @@ impl UserData for McpClient {
         );
     }
 
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
+        Self::add_fields(m);
         reg::async_method(m, "mare.McpClient", "info", |lua, this, ()| async move {
             json_to_lua(&lua, &this.0.info().await)
         });
@@ -322,7 +323,8 @@ impl UserData for OAuthLogin {
         f.add_field_method_get("url", |_, this| Ok(this.url.clone()));
         f.add_field_method_get("redirect", |_, this| Ok(this.redirect.clone()));
     }
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
+        Self::add_fields(m);
         reg::async_method(m, "mare.McpOAuthLogin", "finish", |lua, this, timeout_ms: Option<u64>| async move {
             crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.oauth.finish")?;
             this.finish(Duration::from_millis(timeout_ms.unwrap_or(300_000))).await.map_err(rt_err)

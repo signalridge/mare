@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mare_shared::lua::reg;
 use mare_shared::wire_projection::{WireByteStream, hook as projection_hook};
-use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods};
+use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataRegistry};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::ChildStdin;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
@@ -601,7 +601,7 @@ async fn close_all_procs(mgr: ProcManager) -> mlua::Result<()> {
 }
 
 impl UserData for ProcManager {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut UserDataRegistry<Self>) {
         reg::sync_method(methods, "mare.ProcManager", "spawn", |lua, this, opts: Table| spawn_process(lua, this, opts));
         reg::async_method(methods, "mare.ProcManager", "write", |lua, this, opts: Table| {
             let mgr = this.clone();

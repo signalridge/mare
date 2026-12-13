@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
-use mlua::{Lua, Table, UserData, UserDataMethods};
+use mlua::{Lua, Table, UserData, UserDataRegistry};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::ChildStdin;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -471,7 +471,7 @@ impl JobInner {
 }
 
 impl UserData for Job {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.Job", "pid", |_, this, ()| Ok(this.0.pid));
         reg::sync_method(m, "mare.Job", "status", |lua, this, ()| this.0.status(lua));
         // sandbox() -> what was actually enforced; sandbox_denied(output?) -> real refusals only

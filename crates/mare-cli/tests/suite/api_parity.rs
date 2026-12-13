@@ -3800,13 +3800,13 @@ function mare.dyn.info() end
         // Mutation 3: Two distinct UserData classes registering the same method name `run`
         struct ClassA;
         impl mlua::UserData for ClassA {
-            fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
+            fn register(m: &mut mlua::UserDataRegistry<Self>) {
                 reg::sync_method(m, "mare.ParityClassA", "run", |_, _, ()| Ok("a"));
             }
         }
         struct ClassB;
         impl mlua::UserData for ClassB {
-            fn add_methods<M: mlua::UserDataMethods<Self>>(m: &mut M) {
+            fn register(m: &mut mlua::UserDataRegistry<Self>) {
                 reg::async_method(m, "mare.ParityClassB", "run", |_, _, ()| async { Ok("b") });
             }
         }

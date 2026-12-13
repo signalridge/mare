@@ -19,7 +19,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, Table, UserData, UserDataRegistry, Value};
 
 use super::ossandbox::{Backend, Prepared};
 #[cfg(unix)]
@@ -458,7 +458,7 @@ impl Pty {
 }
 
 impl UserData for Pty {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.Pty", "write", |lua, this, data: mlua::LuaString| {
             crate::exec_lifetime::check_mutation(lua, "pty write")?;
             this.lease.check(lua)?;

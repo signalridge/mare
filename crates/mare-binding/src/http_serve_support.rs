@@ -93,7 +93,7 @@ impl Drop for HttpServer {
 }
 
 impl UserData for HttpServer {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.HttpServer", "addr", |_, this, ()| Ok(this.addr.to_string()));
         reg::sync_method(m, "mare.HttpServer", "port", |_, this, ()| Ok(this.addr.port()));
         reg::async_method(m, "mare.HttpServer", "close", |_, this, ()| async move {

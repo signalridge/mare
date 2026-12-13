@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
-use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, MultiValue, Table, UserData, UserDataRegistry, Value};
 
 struct PathGlob {
     matcher: GlobMatcher,
@@ -67,7 +67,7 @@ impl PathGlob {
 }
 
 impl UserData for PathGlob {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut UserDataRegistry<Self>) {
         mare_shared::lua::reg::sync_method(
             methods,
             "mare.PathGlob",

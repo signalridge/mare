@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::Result;
 use mlua::thread::ThreadStatus;
-use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, MetaMethod, MultiValue, Table, UserData, UserDataRegistry, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::Host;
@@ -119,7 +119,7 @@ impl Drop for RequestLease {
 }
 
 impl UserData for RequestLease {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut UserDataRegistry<Self>) {
         mare_shared::lua::reg::sync_method_mut(methods, "mare.host.RequestLease", "release", |_, this, ()| {
             this.clear();
             Ok(())

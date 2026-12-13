@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, Table, UserData, UserDataRegistry, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::Mutex as AsyncMutex;
@@ -126,7 +126,7 @@ pub(crate) fn status_table(lua: &Lua, st: std::process::ExitStatus) -> mlua::Res
 }
 
 impl UserData for Process {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.Process", "pid", |_, this, ()| Ok(this.pid));
         // sandbox() -> what is enforced on this platform (nil when unsandboxed)
         reg::sync_method(m, "mare.Process", "sandbox", |lua, this, ()| {

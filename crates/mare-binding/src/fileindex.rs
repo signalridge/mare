@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use mlua::{Lua, Table, UserData, UserDataMethods};
+use mlua::{Lua, Table, UserData, UserDataRegistry};
 
 use mare_shared::lua::rt_err;
 
@@ -322,7 +322,7 @@ impl Index {
 pub struct LuaIndex(Arc<Index>);
 
 impl UserData for LuaIndex {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         // refresh{min_interval_ms = 1000} -> generation
         mare_shared::lua::reg::async_method(m, "mare.FileIndex", "refresh", |lua, this, opts: Option<Table>| {
             let allowed = crate::exec_ctx::check(&lua, "read", &this.0.root.to_string_lossy())

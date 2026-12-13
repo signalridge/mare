@@ -2,7 +2,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use mare_shared::lua::{json_to_lua, lua_to_json, reg};
-use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, MultiValue, Table, UserData, UserDataRegistry, Value};
 
 use super::*;
 
@@ -45,7 +45,7 @@ fn output(lua: &Lua, result: super::Result<serde_json::Value>) -> mlua::Result<M
     }
 }
 impl UserData for PeerClient {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.PeerClient", "info", |lua, this, ()| json_to_lua(lua, &this.info));
         reg::async_method(m, "mare.PeerClient", "status", |lua, this, opts: Option<Table>| async move {
             if let Err(error) = check(&lua, &this) {
