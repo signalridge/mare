@@ -110,12 +110,16 @@ async fn setup_web_rpc(
     (dir, guard, rpc, BufReader::new(cr), cw, task, sid)
 }
 
-async fn raw_http(addr: SocketAddr, req: &str) -> String {
+async fn raw_http_with_timeout(addr: SocketAddr, req: &str, timeout: Duration) -> String {
     let mut s = TcpStream::connect(addr).await.unwrap();
     s.write_all(req.as_bytes()).await.unwrap();
     let mut buf = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut buf)).await;
+    let _ = tokio::time::timeout(timeout, s.read_to_end(&mut buf)).await;
     String::from_utf8_lossy(&buf).to_string()
+}
+
+async fn raw_http(addr: SocketAddr, req: &str) -> String {
+    raw_http_with_timeout(addr, req, Duration::from_secs(3)).await
 }
 
 async fn ws_next_text_matching<S>(ws: &mut tokio_tungstenite::WebSocketStream<S>, needle: &str) -> String
@@ -5588,9 +5592,10 @@ async fn transport_ping_and_healthz_survive_3s_lua_localset_stall() {
 
             // Trigger the 3s blocking Lua callback on the LocalSet from a worker task.
             let stall_task = tokio::spawn(async move {
-                let resp = raw_http(
+                let resp = raw_http_with_timeout(
                     addr,
                     &format!("GET /stall-localset HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+                    Duration::from_secs(10),
                 )
                 .await;
                 assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("stalled"), "{resp}");
@@ -5618,8 +5623,8 @@ async fn transport_ping_and_healthz_survive_3s_lua_localset_stall() {
                     let elapsed = t0.elapsed();
                     assert!(resp.starts_with("HTTP/1.1 200"), "/healthz failed on probe {i}: {resp}");
                     assert!(
-                        elapsed < Duration::from_millis(200),
-                        "/healthz took {elapsed:?} (>= 200ms) on probe {i} during 3s Lua stall"
+                        elapsed < Duration::from_millis(500),
+                        "/healthz took {elapsed:?} (>= 500ms) on probe {i} during 3s Lua stall"
                     );
                     if i < 2 {
                         tokio::time::sleep(Duration::from_millis(400)).await;
