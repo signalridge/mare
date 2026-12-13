@@ -190,43 +190,12 @@ return function(prims)
 			end
 		end
 	end
-	do
-		local events_svc = root.events
-		while proto.isProxy(events_svc) do
-			events_svc = proto.proxyTarget(events_svc)
-		end
-		local symbols = require("cordis.symbols")
-		local FS_UNLOADING = cordis.FiberState.UNLOADING
-		local function is_app_ready()
-			return type(mare) == "table"
-				and type(mare.app) == "table"
-				and type(mare.app.ready) == "function"
-				and mare.app.ready() == true
-		end
-		proto.defineOwn(events_svc, "on_ready", function(ev_self, fn)
-			if not proto.callable(fn) or symbols.isSymbol(fn) then
-				error(calls.coded("invalid_arguments", "ctx:on_ready: callback must be callable"), 0)
-			end
-			local caller_ctx = ev_self.ctx
-			if type(caller_ctx) ~= "table" or not caller_ctx.fiber then
-				error(calls.coded("invalid_arguments", "ctx:on_ready: missing caller context"), 0)
-			end
-			local fiber = caller_ctx.fiber
-			fiber:assertActive()
-			if fiber.state == FS_UNLOADING then
-				error(require("cordis.error").CordisError.new("INACTIVE_EFFECT"), 0)
-			end
-			if is_app_ready() then
-				local bound = caller_ctx.reflect:bind(fn)
-				bound()
-				return function() end
-			end
-			return ev_self:once("app/ready", function()
-				return fn()
-			end)
-		end)
-		root:mixin("events", { "on_ready" })
-	end
+	calls.install_on_ready(root, cordis, function()
+		return type(mare) == "table"
+			and type(mare.app) == "table"
+			and type(mare.app.ready) == "function"
+			and mare.app.ready() == true
+	end)
 	-- the `kernel` service (introspection and reload, the old Ctx methods); a mare.Service, so it
 	-- comes after `mare.Service` and the contracts host plugin
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
