@@ -265,7 +265,25 @@ impl UiShellState {
     pub fn set_viewport(&self, conn_id: ConnId, viewport: UiViewport) {
         let mut guard = self.inner.borrow_mut();
         if let Some(att) = guard.attachments.get_mut(&conn_id) {
-            att.viewport = Some(viewport);
+            let merged = match att.viewport.take() {
+                Some(mut prev) => {
+                    if viewport.width.is_some() {
+                        prev.width = viewport.width;
+                    }
+                    if viewport.height.is_some() {
+                        prev.height = viewport.height;
+                    }
+                    if viewport.supports_images.is_some() {
+                        prev.supports_images = viewport.supports_images;
+                    }
+                    if viewport.supports_artifact_images.is_some() {
+                        prev.supports_artifact_images = viewport.supports_artifact_images;
+                    }
+                    prev
+                }
+                None => viewport,
+            };
+            att.viewport = Some(merged);
             guard.viewport_seq = guard.viewport_seq.wrapping_add(1);
             let seq = guard.viewport_seq;
             guard.viewport_order.insert(conn_id, seq);

@@ -339,41 +339,41 @@ function state.config_run(job)
 			own[o.k] = nil
 		end
 		I().clear_sources(o.path)
-		if o.partial then
-			for sk, src in pairs(old_sources) do
-				s.sources[sk] = src
-			end
-			if o.op.kind == "clear" then
+		if o.op.kind == "clear" then
+			if o.partial then
+				for sk, src in pairs(old_sources) do
+					s.sources[sk] = src
+				end
 				local base_sources = o.base and o.base.sources or old_sources
 				for _, al in ipairs(o.changes) do
 					I().clear_sources(al.path)
 					restore_sources_below(s.sources, base_sources, al.path)
 				end
 			else
-				s.remember_base(o.path, o.old_c.present, o.old_c.value, old_sources)
-				s.sources[o.path] = { layer = s.layer_runtime, where = job.at }
-				for _, al in ipairs(o.changes) do
-					I().clear_sources(al.path)
-					local v = get_in(o.new_c.value, al.keys)
-					if v ~= nil then
-						I().record_leaves(al.path, v, s.layer_runtime, job.at)
+				if o.base then
+					for sk, src in pairs(o.base.sources or {}) do
+						s.sources[sk] = src
+					end
+				else
+					for sk, src in pairs(old_sources) do
+						s.sources[sk] = src
 					end
 				end
+				s.runtime_base[o.path] = nil
 			end
-		elseif o.op.kind == "clear" then
-			if o.base then
-				for sk, src in pairs(o.base.sources or {}) do
-					s.sources[sk] = src
-				end
-			else
-				for sk, src in pairs(old_sources) do
-					s.sources[sk] = src
-				end
-			end
-			s.runtime_base[o.path] = nil
 		else
-			I().record_leaves(o.path, o.new_c.value, s.layer_runtime, job.at)
+			for sk, src in pairs(old_sources) do
+				s.sources[sk] = src
+			end
 			s.remember_base(o.path, o.old_c.present, o.old_c.value, old_sources)
+			s.sources[o.path] = { layer = s.layer_runtime, where = job.at }
+			for _, al in ipairs(o.changes) do
+				I().clear_sources(al.path)
+				local v = get_in(o.new_c.value, al.keys)
+				if v ~= nil then
+					I().record_leaves(al.path, v, s.layer_runtime, job.at)
+				end
+			end
 		end
 		if o.new_c.present then
 			s.plugin_kernel_sync(o.p, o.k, o.new_c.value)
@@ -455,7 +455,8 @@ end
 
 --- A runtime write of `batch = { [plugin] = { [key] = value } }`; `dotted[plugin][key]` marks a
 --- key written below its top (RPC `plugins.p.k.leaf`: the value is then the sparse patch).
-function state.config_write(batch, dotted, at)
+--- Returns `(ok, msg, info)` so host callers can inspect partial-commit metadata without raising.
+function state.config_write_detailed(batch, dotted, at)
 	local plugins = {}
 	for p in pairs(batch) do
 		plugins[#plugins + 1] = p
@@ -477,7 +478,11 @@ function state.config_write(batch, dotted, at)
 			}
 		end
 	end
-	local ok, msg, info = S().config_submit({ ops = ops, at = at })
+	return S().config_submit({ ops = ops, at = at })
+end
+
+function state.config_write(batch, dotted, at)
+	local ok, msg, info = state.config_write_detailed(batch, dotted, at)
 	if not ok then
 		raise(msg, info)
 	end

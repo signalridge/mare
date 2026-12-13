@@ -115,6 +115,7 @@ impl App {
             theme_osc11_due: None,
             win_appearance_due: None,
             last_win_console_bg: None,
+            startup_strict_error: None,
         };
         app.renderer.height = h as usize;
         if let Some(text) = startup_hint {

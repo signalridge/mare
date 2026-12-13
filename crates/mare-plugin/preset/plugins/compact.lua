@@ -189,8 +189,8 @@ return {
 					)
 				end
 			end
-			if type(mare.g) == "table" then
-				mare.g["compact.config_warnings"] = #warnings > 0 and warnings or nil
+			if mare.config_set_warnings then
+				mare.config_set_warnings("compact", #warnings > 0 and warnings or nil)
 			end
 			local key = table.concat(warnings, "\0")
 			if key ~= "" and key ~= last_stage_warnings_key then

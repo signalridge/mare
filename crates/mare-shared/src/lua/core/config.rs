@@ -81,7 +81,12 @@ pub fn begin_reeval_state(lua: &Lua, undo: Table) -> mlua::Result<Table> {
         Value::Table(t) => shallow_clone_table(lua, &t)?,
         _ => lua.create_table()?,
     };
+    let plugin_warnings = match prev.raw_get::<Value>("plugin_warnings")? {
+        Value::Table(t) => shallow_clone_table(lua, &t)?,
+        _ => lua.create_table()?,
+    };
     next.raw_set("sensitive_config", sensitive)?;
+    next.raw_set("plugin_warnings", plugin_warnings)?;
     next.raw_set("policy_points", prev.raw_get::<Value>("policy_points")?)?;
     next.raw_set("on_now", prev.raw_get::<Value>("on_now")?)?;
     next.raw_set("on_unsub", prev.raw_get::<Value>("on_unsub")?)?;
@@ -134,7 +139,23 @@ pub fn ensure_sources(lua: &Lua) -> mlua::Result<Table> {
 }
 
 pub fn warnings(lua: &Lua) -> mlua::Result<Vec<String>> {
-    let raw = state(lua)?.raw_get::<Option<Vec<String>>>("warnings")?.unwrap_or_default();
+    let st = state(lua)?;
+    let mut raw = st.raw_get::<Option<Vec<String>>>("warnings")?.unwrap_or_default();
+    if let Value::Table(buckets) = st.raw_get::<Value>("plugin_warnings")? {
+        let mut keys: Vec<String> = buckets
+            .pairs::<Value, Value>()
+            .filter_map(|kv| match kv.ok()? {
+                (Value::String(k), Value::Table(_)) => k.to_str().ok().map(|s| s.to_owned()),
+                _ => None,
+            })
+            .collect();
+        keys.sort();
+        for key in keys {
+            if let Ok(Some(items)) = buckets.raw_get::<Option<Vec<String>>>(key.as_str()) {
+                raw.extend(items);
+            }
+        }
+    }
     Ok(raw.into_iter().map(|w| crate::redact::redact_str(&w)).collect())
 }
 
@@ -144,6 +165,23 @@ pub fn warnings_from_lua(lua: &Lua) -> Vec<String> {
 
 pub fn ensure_warnings_table(lua: &Lua) -> mlua::Result<Table> {
     ensure_state_table(lua, "warnings")
+}
+
+/// Append deduplicated config warnings into `core.config.state.warnings`.
+pub fn push_warnings(lua: &Lua, warnings: impl IntoIterator<Item = String>) -> mlua::Result<()> {
+    let mut iter = warnings.into_iter().peekable();
+    if iter.peek().is_none() {
+        return Ok(());
+    }
+    let list = ensure_warnings_table(lua)?;
+    let mut seen: Vec<String> = list.sequence_values::<String>().filter_map(Result::ok).collect();
+    for warning in iter {
+        if !seen.contains(&warning) {
+            list.raw_push(warning.clone())?;
+            seen.push(warning);
+        }
+    }
+    Ok(())
 }
 
 pub fn set_layer(lua: &Lua, layer: &str) -> mlua::Result<()> {
@@ -544,13 +582,64 @@ pub fn install_introspection_fns(lua: &Lua, mare: &Table) -> mlua::Result<()> {
           local st = cfg.state
           local raw = (st and st.warnings) or {}
           local redact = mare.text and mare.text.redact
-          if not redact then return raw end
           local out = {}
+          local function append(w)
+            if type(w) == 'string' then
+              out[#out + 1] = redact and redact(w) or w
+            else
+              out[#out + 1] = w
+            end
+          end
           for i = 1, #raw do
-            local w = raw[i]
-            out[i] = type(w) == 'string' and redact(w) or w
+            append(raw[i])
+          end
+          local buckets = st and st.plugin_warnings
+          if type(buckets) == 'table' then
+            local keys = {}
+            for k, v in pairs(buckets) do
+              if type(k) == 'string' and type(v) == 'table' then
+                keys[#keys + 1] = k
+              end
+            end
+            table.sort(keys)
+            for i = 1, #keys do
+              local items = buckets[keys[i]]
+              for j = 1, #items do
+                append(items[j])
+              end
+            end
           end
           return out
+        end
+        function mare.config_set_warnings(source, warnings)
+          if type(source) ~= 'string' or source == '' then
+            error('config_set_warnings expects a non-empty string source', 2)
+          end
+          local st = cfg.state
+          if type(st) ~= 'table' then
+            st = {}
+            cfg.state = st
+          end
+          local buckets = st.plugin_warnings
+          if type(buckets) ~= 'table' then
+            buckets = {}
+            st.plugin_warnings = buckets
+          end
+          if warnings == nil then
+            buckets[source] = nil
+            return
+          end
+          if type(warnings) ~= 'table' then
+            error('config_set_warnings expects a table of strings or nil', 2)
+          end
+          local copy = {}
+          for i = 1, #warnings do
+            local w = warnings[i]
+            if type(w) == 'string' and w ~= '' then
+              copy[#copy + 1] = w
+            end
+          end
+          buckets[source] = #copy > 0 and copy or nil
         end"#,
     )
     .set_name("=config_introspection")
@@ -672,6 +761,11 @@ pub fn deepcopy_fn(lua: &Lua) -> mlua::Result<Function> {
 /// Run the transactional `plugins.*` config write helper (used by `options.set`), if installed.
 pub fn opt_config_write_fn(lua: &Lua) -> mlua::Result<Option<Function>> {
     state(lua)?.raw_get::<Option<Function>>("config_write")
+}
+
+/// Run the transactional `plugins.*` config write helper returning `(ok, msg, info)` without raising.
+pub fn opt_config_write_detailed_fn(lua: &Lua) -> mlua::Result<Option<Function>> {
+    state(lua)?.raw_get::<Option<Function>>("config_write_detailed")
 }
 
 /// Enable deferred `option/changed` announcements for an in-flight `options.set` batch.

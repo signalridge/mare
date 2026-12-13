@@ -552,6 +552,65 @@ fn strict_config_refuses_tui_startup_with_exit_code_2() {
     );
 }
 
+/// Regression for #1035: `--strict-config` in TUI and `TERM=dumb` plain modes must re-check
+/// `strict_startup_error` after `app/ready` completes so late plugin config warnings
+/// (`--exclude-tools BogusTool`, unknown `compact.stages`) exit with code 2.
+#[test]
+fn strict_config_catches_late_app_ready_plugin_warnings_in_tui_and_plain() {
+    // 1. Full PTY TUI with `--strict-config --exclude-tools BogusTool` exits with code 2.
+    let mut p_tui = MareCmd::new()
+        .faux(json!([]))
+        .args(["--strict-config", "--exclude-tools", "BogusTool"])
+        .no_term_probe()
+        .pty(100, 30);
+    let tui_code = p_tui.wait_exit_code(10);
+    let tui_out = p_tui.text();
+    assert_eq!(tui_code, Some(2), "TUI --strict-config --exclude-tools BogusTool must exit 2; output: {tui_out:?}");
+    assert!(
+        tui_out.contains("--strict-config") && tui_out.contains("BogusTool"),
+        "TUI --strict-config must report late BogusTool warning: {tui_out:?}"
+    );
+
+    // 2. `TERM=dumb` plain mode with `--strict-config --exclude-tools BogusTool` exits with code 2.
+    let mut p_dumb = MareCmd::new()
+        .faux(json!([]))
+        .args(["--strict-config", "--exclude-tools", "BogusTool"])
+        .env("TERM", "dumb")
+        .no_term_probe()
+        .pty(100, 30);
+    let dumb_code = p_dumb.wait_exit_code(10);
+    let dumb_out = p_dumb.text();
+    assert_eq!(
+        dumb_code,
+        Some(2),
+        "TERM=dumb --strict-config --exclude-tools BogusTool must exit 2; output: {dumb_out:?}"
+    );
+    assert!(
+        dumb_out.contains("--strict-config") && dumb_out.contains("BogusTool"),
+        "TERM=dumb --strict-config must report late BogusTool warning: {dumb_out:?}"
+    );
+
+    // 3. `TERM=dumb` plain mode with `--strict-config` and unknown `compact.stages` exits with code 2.
+    let mut p_compact = MareCmd::new()
+        .faux(json!([]))
+        .init_tail("mare.plugin('compact', { stages = { 'bogus_stage' } })\n")
+        .arg("--strict-config")
+        .env("TERM", "dumb")
+        .no_term_probe()
+        .pty(100, 30);
+    let compact_code = p_compact.wait_exit_code(10);
+    let compact_out = p_compact.text();
+    assert_eq!(
+        compact_code,
+        Some(2),
+        "TERM=dumb --strict-config with unknown compact.stages must exit 2; output: {compact_out:?}"
+    );
+    assert!(
+        compact_out.contains("--strict-config") && compact_out.contains("bogus_stage"),
+        "TERM=dumb --strict-config must report late compact.stages warning: {compact_out:?}"
+    );
+}
+
 /// Invalid `--effort` is a CLI usage error in both full PTY TUI and `TERM=dumb` plain TUI even
 /// without `--strict-config`, and must not emit unrelated non-strict config warnings to stderr.
 #[test]

@@ -816,3 +816,68 @@ async fn option_changed_txn_emitter_matches_closed_schema_for_ordinary_and_redac
     })
     .await
 }
+
+/// Regression for #1041: a sparse/dotted object write via `config_txn` must preserve
+/// source provenance (`layer` and `where`) of untouched sibling leaves.
+#[tokio::test]
+async fn sparse_object_write_preserves_untouched_sibling_source_provenance() {
+    local(async {
+        let (_env, h) = host(
+            r#"
+mare.plugin('tools', { env = { include = { 'FOO' } } })
+mare.plugin('own', { obj = { a = 1, b = 2 } })
+"#,
+        )
+        .await;
+
+        let before: Value =
+            serde_json::from_str(&eval::<String>(&h, "return mare.json.encode(mare.config_sources())").await).unwrap();
+        assert_eq!(before["plugins.tools.env.include"]["layer"], json!("user"), "{before}");
+        assert_eq!(before["plugins.own.obj.b"]["layer"], json!("user"), "{before}");
+        let orig_include_where = before["plugins.tools.env.include"]["where"].clone();
+        let orig_b_where = before["plugins.own.obj.b"]["where"].clone();
+
+        let res_tools: String = h
+            .lua()
+            .load("return W(function() OPT_SET({ ['plugins.tools.env.exclude'] = { 'SECRET_*' } }) end)")
+            .set_name("@sparse_tools.lua")
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(res_tools, "ok");
+
+        let res_own: String = h
+            .lua()
+            .load("return W(function() mare.plugin('own', { obj = { a = 10 } }) end)")
+            .set_name("@sparse_own.lua")
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(res_own, "ok");
+
+        let after: Value =
+            serde_json::from_str(&eval::<String>(&h, "return mare.json.encode(mare.config_sources())").await).unwrap();
+        assert_eq!(
+            after["plugins.tools.env.include"]["layer"],
+            json!("user"),
+            "untouched sibling plugins.tools.env.include must keep user provenance: {after}"
+        );
+        assert_eq!(after["plugins.tools.env.include"]["where"], orig_include_where, "{after}");
+        assert_eq!(after["plugins.tools.env.exclude"]["layer"], json!("runtime"), "{after}");
+        assert_eq!(after["plugins.tools.env"]["layer"], json!("runtime"), "{after}");
+
+        assert_eq!(
+            after["plugins.own.obj.b"]["layer"],
+            json!("user"),
+            "untouched sibling plugins.own.obj.b must keep user provenance: {after}"
+        );
+        assert_eq!(after["plugins.own.obj.b"]["where"], orig_b_where, "{after}");
+        assert_eq!(after["plugins.own.obj.a"]["layer"], json!("runtime"), "{after}");
+        assert_eq!(after["plugins.own.obj.a"]["where"], json!("sparse_own.lua:1"), "{after}");
+        assert_eq!(after["plugins.own.obj"]["layer"], json!("runtime"), "{after}");
+        assert_eq!(after["plugins.own.obj"]["where"], json!("sparse_own.lua:1"), "{after}");
+
+        h.shutdown().await;
+    })
+    .await
+}

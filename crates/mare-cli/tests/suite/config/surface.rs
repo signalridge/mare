@@ -494,6 +494,75 @@ async fn config_warnings_are_redacted_across_all_exits() {
     .await
 }
 
+/// Regression for #1042: env warnings and plugin config warnings (tools, compact, theme) must
+/// all funnel into the shared config warnings list read by `mare.config_warnings()`,
+/// `warnings_from_lua()`, and `config.describe` (`redacted_warnings`), while preserving
+/// #1029's `compact stages` doctor failure (`ok = false`).
+#[tokio::test]
+async fn config_warnings_unify_env_and_plugin_sources_across_lua_rust_and_describe() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        env.set_var("MARE_PROVIDERS", r#"{"openai":{"api_key":"broken"#);
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+mare.setup {
+    model = "faux/echo",
+    flavor = "no_such_theme_xyz",
+    plugins = {
+        compact = { stages = { "bogus_stage" } },
+    },
+}
+"#,
+        )
+        .unwrap();
+
+        let h =
+            env.host().user_config(true).config(json!({ "tools_excluded": ["BogusTool"] })).no_session().build().await;
+
+        let lua_warns: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        let rust_warns = mare_shared::lua::core::config::warnings_from_lua(h.lua());
+        let describe_warns = mare_host::config::options::redacted_warnings(&h.kernel).await.unwrap();
+
+        for (label, warns) in [
+            ("mare.config_warnings()", &lua_warns),
+            ("warnings_from_lua()", &rust_warns),
+            ("config.describe redacted_warnings()", &describe_warns),
+        ] {
+            assert!(warns.iter().any(|w| w.contains("MARE_PROVIDERS")), "{label} missing env warning: {warns:?}");
+            assert!(
+                warns.iter().any(|w| w.contains("BogusTool")),
+                "{label} missing tools warning (--exclude-tools BogusTool): {warns:?}"
+            );
+            assert!(
+                warns.iter().any(|w| w.contains("bogus_stage")),
+                "{label} missing compact.stages warning: {warns:?}"
+            );
+            assert!(warns.iter().any(|w| w.contains("no_such_theme_xyz")), "{label} missing theme warning: {warns:?}");
+        }
+
+        // Preserve #1029: compact stages doctor check remains a hard failure (`ok = false`).
+        expose(&h);
+        let doctor_ok: Option<bool> = eval(
+            &h,
+            r#"
+            local checks = {}
+            C.cordis:emit("kernel/doctor", checks)
+            for _, c in ipairs(checks) do
+                if c.name == "compact stages" then return c.ok end
+            end
+            return nil
+            "#,
+        )
+        .await;
+        assert_eq!(doctor_ok, Some(false), "compact stages doctor check must stay ok = false");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn config_eval_exposes_no_config_staging_fields_and_preserves_keys_components_reload() {
     local(async {

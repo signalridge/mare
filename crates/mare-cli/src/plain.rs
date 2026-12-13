@@ -64,7 +64,7 @@ pub async fn run(
     }
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     let mut out = std::io::stdout();
-    let code = drive(host.clone(), ui, rx, input, &mut out, initial, true).await;
+    let code = drive_with_options(host.clone(), ui, rx, input, &mut out, initial, true, strict_config).await;
     crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
     host.shutdown().await;
     crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
@@ -519,7 +519,21 @@ fn apply(b: &mut PlainBlock, p: mare_shared::ui::BlockPatch) {
 
 /// The plain session loop over any line input and output (tests drive it in-process). Input EOF
 /// ends the session once the running turn is over.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
+    host: Arc<Host>,
+    ui: Arc<UiShared>,
+    rx: mpsc::UnboundedReceiver<UiCmd>,
+    input: R,
+    out: &mut W,
+    initial: Option<String>,
+    interactive: bool,
+) -> i32 {
+    drive_with_options(host, ui, rx, input, out, initial, interactive, false).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_with_options<R: AsyncBufRead + Unpin, W: Write>(
     host: Arc<Host>,
     ui: Arc<UiShared>,
     mut rx: mpsc::UnboundedReceiver<UiCmd>,
@@ -527,6 +541,7 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     out: &mut W,
     initial: Option<String>,
     interactive: bool,
+    strict_config: bool,
 ) -> i32 {
     let mut p =
         Plain { out, ui, blocks: HashMap::new(), pending: None, working: None, pending_prompt: None, quit: false };
@@ -535,19 +550,44 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     for (p2, level) in host.startup_notices() {
         p.say(&format!("[{level}] {p2}"));
     }
+    let (startup_tx, mut startup_rx) = oneshot::channel::<std::result::Result<(), String>>();
     {
         let h = host.clone();
+        let initial = initial.filter(|t| !t.trim().is_empty());
         tokio::task::spawn_local(async move {
+            if let Err(err) = crate::app::settle_and_ask_trust(&h).await {
+                let _ = h.ui.send(UiCmd::Notify {
+                    text: format!("Startup blocked: {err:#}"),
+                    level: "error".into(),
+                    id: None,
+                });
+                let _ = startup_tx.send(Ok(()));
+                return;
+            }
             h.emit_json("app/ready", serde_json::json!({})).await;
+            if strict_config && let Some(msg) = crate::strict_startup_error(&h).await {
+                let _ = startup_tx.send(Err(msg));
+                return;
+            }
+            if let Some(err) = crate::headless::resume_error(&h).await {
+                let _ = h.ui.send(UiCmd::Notify {
+                    text: format!("Startup blocked: {err}"),
+                    level: "error".into(),
+                    id: None,
+                });
+                let _ = startup_tx.send(Ok(()));
+                return;
+            }
             h.emit_json("ui/ready", serde_json::json!({})).await;
+            if let Some(text) = initial {
+                h.submit(&text).await;
+            }
+            let _ = startup_tx.send(Ok(()));
         });
-    }
-    if let Some(text) = initial.filter(|t| !t.trim().is_empty()) {
-        let h = host.clone();
-        tokio::task::spawn_local(async move { h.submit(&text).await });
     }
     let mut lines = input.lines();
     let mut eof = false;
+    let mut startup_done = false;
     let mut prompted = false;
     let mut exit_code = 0;
     // after input ends: leave once nothing has happened for a moment (a submitted line may start a
@@ -562,7 +602,12 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     tokio::pin!(terminate);
     loop {
         if p.quit
-            || (eof && p.working.is_none() && p.pending.is_none() && rx.is_empty() && quiet_since.elapsed() > quiet)
+            || (eof
+                && startup_done
+                && p.working.is_none()
+                && p.pending.is_none()
+                && rx.is_empty()
+                && quiet_since.elapsed() > quiet)
         {
             break;
         }
@@ -578,6 +623,15 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
         let prompt_at = p.pending_prompt;
         tokio::select! {
             biased;
+            res = &mut startup_rx, if !startup_done => {
+                startup_done = true;
+                quiet_since = std::time::Instant::now();
+                if let Ok(Err(msg)) = res {
+                    eprintln!("mare: {msg}");
+                    exit_code = 2;
+                    break;
+                }
+            }
             Some(cmd) = rx.recv() => {
                 quiet_since = std::time::Instant::now();
                 p.handle(cmd);
@@ -1151,6 +1205,385 @@ mod tests {
                 assert!(after_summary.contains("\n> "), "prompt must follow summary:\n{text}");
                 assert!(!text.contains("> worked 3s"), "prompt must never precede summary:\n{text}");
                 host.shutdown().await;
+            })
+            .await;
+    }
+
+    struct ScopedHome(Option<std::ffi::OsString>);
+    impl ScopedHome {
+        fn set(path: &std::path::Path) -> Self {
+            let prev = std::env::var_os("MARE_HOME");
+            // SAFETY: callers hold `crate::HOST_TEST_LOCK`.
+            unsafe { std::env::set_var("MARE_HOME", path) };
+            Self(prev)
+        }
+    }
+    impl Drop for ScopedHome {
+        fn drop(&mut self) {
+            // SAFETY: paired with `ScopedHome::set` under `crate::HOST_TEST_LOCK`.
+            match self.0.take() {
+                Some(v) => unsafe { std::env::set_var("MARE_HOME", v) },
+                None => unsafe { std::env::remove_var("MARE_HOME") },
+            }
+        }
+    }
+
+    /// Regression for #1033: plain mode must wait for `app/ready` (including `--resume` picker)
+    /// before dispatching the initial CLI prompt, and skip it when `resume_error` is set.
+    #[tokio::test(flavor = "current_thread")]
+    async fn plain_initial_prompt_waits_for_app_ready_resume_picker_and_skips_on_resume_error() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _lock = crate::HOST_TEST_LOCK.lock().await;
+                let home = tempfile::tempdir().unwrap();
+                let _home = ScopedHome::set(home.path());
+                let work = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(home.path().join("config")).unwrap();
+                std::fs::write(
+                    home.path().join("config/init.lua"),
+                    "mare.setup { model = 'faux/echo', plugins = { permissions = { enabled = false }, onboarding = { enabled = false, plugins = false } } }\n",
+                )
+                .unwrap();
+
+                // 1. Seed a real saved session on disk for `work`.
+                let saved_id = "saved-resume-s1".to_string();
+                let sess_dir = home.path().join("state/sessions").join(mare_store::cwd_slug(work.path()));
+                std::fs::create_dir_all(&sess_dir).unwrap();
+                let header = serde_json::json!({
+                    "type": "session",
+                    "version": mare_store::CURRENT_VERSION,
+                    "session_id": saved_id,
+                    "cwd": work.path()
+                });
+                let msg = serde_json::json!({
+                    "type": "message",
+                    "entry_id": "old-1",
+                    "parent_entry_id": null,
+                    "message": { "role": "user", "content": [{ "type": "text", "text": "earlier context" }] }
+                });
+                std::fs::write(
+                    sess_dir.join("2026-01-01T00-00-00_resume.jsonl"),
+                    format!("{header}\n{msg}\n"),
+                )
+                .unwrap();
+
+                // 2. Start plain mode with `--resume` (picker) + initial prompt.
+                let ui = UiShared::new();
+                let (tx, rx) = mpsc::unbounded_channel();
+                *ui.tx.write().unwrap() = Some(tx);
+                let host = Host::with_ui(
+                    HostOptions {
+                        cwd: work.path().to_path_buf(),
+                        mode: Mode::Tui,
+                        config: serde_json::json!({
+                            "model": "faux/echo",
+                            "plugins": {
+                                "permissions": { "enabled": false },
+                                "onboarding": { "enabled": false, "plugins": false },
+                                "provider-faux": { "script_json": serde_json::json!([{ "text": "resumed-reply" }]).to_string() }
+                            }
+                        }),
+                        load_init: true,
+                        project_trusted: false,
+                        args: serde_json::json!({ "resume": "" }),
+                        no_user_plugins: false,
+                    },
+                    ui.clone(),
+                )
+                .await
+                .unwrap();
+
+                // Record whether any agent request fired before we answer the resume picker.
+                host.lua()
+                    .load(
+                        r#"
+                        mare.g.picker_answered = false
+                        mare.g.req_before_pick = false
+                        mare.g.req_count = 0
+                        mare.on("turn/started", function()
+                            mare.g.req_count = (mare.g.req_count or 0) + 1
+                            if not mare.g.picker_answered then
+                                mare.g.req_before_pick = true
+                            end
+                        end)
+                        "#,
+                    )
+                    .exec()
+                    .unwrap();
+
+                let (mut in_tx, in_rx) = tokio::io::duplex(256);
+                let h_probe = host.clone();
+                tokio::task::spawn_local(async move {
+                    // Hold the resume picker open for 200ms so any concurrent h.submit race fires first.
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    let _ = h_probe.lua().load("mare.g.picker_answered = true").exec();
+                    use tokio::io::AsyncWriteExt;
+                    let _ = in_tx.write_all(b"1\n").await;
+                    let _ = in_tx.flush().await;
+                    // Wait for the initial prompt's turn to complete, then send EOF.
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while std::time::Instant::now() < deadline {
+                        let count: i64 = h_probe.lua().load("return mare.g.req_count or 0").eval().unwrap_or(0);
+                        if count > 0 {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    drop(in_tx);
+                });
+
+                let mut out = Vec::new();
+                let _ = drive(
+                    host.clone(),
+                    ui,
+                    rx,
+                    tokio::io::BufReader::new(in_rx),
+                    &mut out,
+                    Some("after resume".into()),
+                    true,
+                )
+                .await;
+
+                let rendered = String::from_utf8_lossy(&out);
+                assert!(rendered.contains("Resume session"), "resume picker must open in plain mode:\n{rendered}");
+                let req_before_pick: bool = host.lua().load("return mare.g.req_before_pick == true").eval().unwrap();
+                let req_count: i64 = host.lua().load("return mare.g.req_count or 0").eval().unwrap();
+                let final_id = host.kernel.event_log().session_identity().0;
+                assert!(
+                    !req_before_pick,
+                    "initial prompt must NOT race ahead of app/ready resume picker"
+                );
+                assert_eq!(req_count, 1, "initial prompt must run once after resume picker completes");
+                assert_eq!(
+                    final_id.as_deref(),
+                    Some(saved_id.as_str()),
+                    "initial prompt must land on resumed session {saved_id}, got {final_id:?}"
+                );
+                host.shutdown().await;
+                let _ = mare_store::index::close_idle(&home.path().join("state/sessions"));
+
+                // 3. When `--continue` finds no session and sets `resume_error`, the initial prompt must be skipped.
+                let empty_work = tempfile::tempdir().unwrap();
+                let ui2 = UiShared::new();
+                let (tx2, rx2) = mpsc::unbounded_channel();
+                *ui2.tx.write().unwrap() = Some(tx2);
+                let host2 = Host::with_ui(
+                    HostOptions {
+                        cwd: empty_work.path().to_path_buf(),
+                        mode: Mode::Tui,
+                        config: serde_json::json!({
+                            "model": "faux/echo",
+                            "plugins": {
+                                "permissions": { "enabled": false },
+                                "onboarding": { "enabled": false, "plugins": false },
+                                "provider-faux": { "script_json": serde_json::json!([{ "text": "should-not-run" }]).to_string() }
+                            }
+                        }),
+                        load_init: true,
+                        project_trusted: false,
+                        args: serde_json::json!({ "continue": true }),
+                        no_user_plugins: false,
+                    },
+                    ui2.clone(),
+                )
+                .await
+                .unwrap();
+                host2
+                    .lua()
+                    .load(
+                        r#"
+                        mare.g.req_count = 0
+                        mare.on("turn/started", function() mare.g.req_count = mare.g.req_count + 1 end)
+                        "#,
+                    )
+                    .exec()
+                    .unwrap();
+                let mut out2 = Vec::new();
+                let _ = drive(
+                    host2.clone(),
+                    ui2,
+                    rx2,
+                    tokio::io::empty(),
+                    &mut out2,
+                    Some("must be skipped".into()),
+                    false,
+                )
+                .await;
+                assert!(
+                    crate::headless::resume_error(&host2).await.is_some(),
+                    "test precondition: --continue in empty dir must set resume_error"
+                );
+                let req_count2: i64 = host2.lua().load("return mare.g.req_count or 0").eval().unwrap();
+                assert_eq!(req_count2, 0, "initial prompt must be skipped when resume_error is present");
+                host2.shutdown().await;
+            })
+            .await;
+    }
+
+    /// Regression for #1034: plain mode must run `Host::settle_trust()` so `trust_default = "trust"`
+    /// settles pending trust, `trust/resolve` fires for already-saved trusted dirs (and can revoke),
+    /// and interactive trust prompts work through `UiCmd::Select`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn plain_mode_settles_trust_default_trust_resolve_and_interactive_prompt() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _lock = crate::HOST_TEST_LOCK.lock().await;
+
+                // (a) `trust_default = "trust"` settles pending trust in plain mode and loads `.mare/init.lua`.
+                {
+                    let home = tempfile::tempdir().unwrap();
+                    let _home = ScopedHome::set(home.path());
+                    let project = tempfile::tempdir().unwrap();
+                    std::fs::create_dir_all(home.path().join("config")).unwrap();
+                    std::fs::write(
+                        home.path().join("config/init.lua"),
+                        "mare.setup { trust_default = 'trust', plugins = { onboarding = { enabled = false, plugins = false } } }\n",
+                    )
+                    .unwrap();
+                    std::fs::create_dir_all(project.path().join(".mare")).unwrap();
+                    std::fs::write(
+                        project.path().join(".mare/init.lua"),
+                        "mare.g.plain_default_trusted = true\n",
+                    )
+                    .unwrap();
+
+                    let ui = UiShared::new();
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    *ui.tx.write().unwrap() = Some(tx);
+                    let host = Host::with_ui(
+                        HostOptions {
+                            cwd: project.path().to_path_buf(),
+                            mode: Mode::Tui,
+                            config: serde_json::json!({}),
+                            load_init: true,
+                            project_trusted: false,
+                            args: serde_json::json!({
+                                "trust_source": "pending",
+                                "trust_pending": true,
+                                "no_session": true
+                            }),
+                            no_user_plugins: false,
+                        },
+                        ui.clone(),
+                    )
+                    .await
+                    .unwrap();
+                    let mut out = Vec::new();
+                    let _ = drive(host.clone(), ui, rx, tokio::io::empty(), &mut out, None, false).await;
+                    assert!(host.is_project_trusted(), "trust_default = 'trust' must settle pending trust in plain mode");
+                    let loaded: bool =
+                        host.lua().load("return mare.g.plain_default_trusted == true").eval().unwrap();
+                    assert!(loaded, ".mare/init.lua must load after trust_default settles in plain mode");
+                    host.shutdown().await;
+                }
+
+                // (b) `trust/resolve` fires for already-saved trusted directories in plain mode and can revoke trust.
+                {
+                    let home = tempfile::tempdir().unwrap();
+                    let _home = ScopedHome::set(home.path());
+                    let project = tempfile::tempdir().unwrap();
+                    std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+                    std::fs::write(
+                        home.path().join("config/init.lua"),
+                        "mare.setup { plugins = { onboarding = { enabled = false, plugins = false } } }\n",
+                    )
+                    .unwrap();
+                    std::fs::write(
+                        home.path().join("config/plugins/revoke-trust.lua"),
+                        r#"
+return {
+    name = "revoke-trust",
+    apply = function(ctx)
+        ctx:on("trust/resolve", function(ev)
+            mare.g.trust_resolve_fired = true
+            mare.g.trust_resolve_saved = ev.saved
+            return { decision = false }
+        end)
+    end,
+}
+"#,
+                    )
+                    .unwrap();
+                    std::fs::create_dir_all(project.path().join(".mare")).unwrap();
+                    std::fs::write(project.path().join(".mare/init.lua"), "mare.g.saved_proj = true\n").unwrap();
+
+                    let ui = UiShared::new();
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    *ui.tx.write().unwrap() = Some(tx);
+                    let host = Host::with_ui(
+                        HostOptions {
+                            cwd: project.path().to_path_buf(),
+                            mode: Mode::Tui,
+                            config: serde_json::json!({}),
+                            load_init: true,
+                            project_trusted: true,
+                            args: serde_json::json!({
+                                "trust_source": "saved",
+                                "no_session": true
+                            }),
+                            no_user_plugins: false,
+                        },
+                        ui.clone(),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(host.is_project_trusted(), "saved trust starts trusted before settle_trust()");
+                    let mut out = Vec::new();
+                    let _ = drive(host.clone(), ui, rx, tokio::io::empty(), &mut out, None, false).await;
+                    let fired: bool = host.lua().load("return mare.g.trust_resolve_fired == true").eval().unwrap();
+                    assert!(fired, "trust/resolve must fire for saved trusted directories in plain mode");
+                    assert!(!host.is_project_trusted(), "trust/resolve returning decision=false must revoke trust");
+                    host.shutdown().await;
+                }
+
+                // (c) Interactive `ask_trust` routes through plain mode's `UiCmd::Select`.
+                {
+                    let home = tempfile::tempdir().unwrap();
+                    let _home = ScopedHome::set(home.path());
+                    let project = tempfile::tempdir().unwrap();
+                    std::fs::create_dir_all(home.path().join("config")).unwrap();
+                    std::fs::write(
+                        home.path().join("config/init.lua"),
+                        "mare.setup { trust_default = 'ask', plugins = { onboarding = { enabled = false, plugins = false } } }\n",
+                    )
+                    .unwrap();
+                    std::fs::create_dir_all(project.path().join(".mare")).unwrap();
+                    std::fs::write(project.path().join(".mare/init.lua"), "mare.g.plain_asked_trusted = true\n")
+                        .unwrap();
+
+                    let ui = UiShared::new();
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    *ui.tx.write().unwrap() = Some(tx);
+                    let host = Host::with_ui(
+                        HostOptions {
+                            cwd: project.path().to_path_buf(),
+                            mode: Mode::Tui,
+                            config: serde_json::json!({}),
+                            load_init: true,
+                            project_trusted: false,
+                            args: serde_json::json!({
+                                "trust_source": "pending",
+                                "trust_pending": true,
+                                "no_session": true
+                            }),
+                            no_user_plugins: false,
+                        },
+                        ui.clone(),
+                    )
+                    .await
+                    .unwrap();
+                    let mut out = Vec::new();
+                    // Answer "2" ("Trust this session only") to the "Trust this folder?" select prompt.
+                    let _ = drive(host.clone(), ui, rx, &b"2\n"[..], &mut out, None, true).await;
+                    let rendered = String::from_utf8_lossy(&out);
+                    assert!(rendered.contains("Trust this folder?"), "trust prompt must appear in plain output:\n{rendered}");
+                    assert!(host.is_project_trusted(), "answering trust prompt must trust the project");
+                    let loaded: bool =
+                        host.lua().load("return mare.g.plain_asked_trusted == true").eval().unwrap();
+                    assert!(loaded, ".mare/init.lua must load after answering trust prompt");
+                    host.shutdown().await;
+                }
             })
             .await;
     }

@@ -647,6 +647,21 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 } else {
                     None
                 };
+                let invalidate_viewport = if service == "ui" && method == "invalidate" {
+                    object
+                        .get("viewport")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value::<proto::UiViewport>(v).ok())
+                        .filter(|vp| {
+                            vp.validate().is_ok()
+                                && (vp.width.is_some()
+                                    || vp.height.is_some()
+                                    || vp.supports_images.is_some()
+                                    || vp.supports_artifact_images.is_some())
+                        })
+                } else {
+                    None
+                };
                 let reg_id = delivery.as_ref().and_then(|d| d.id().map(str::to_owned));
                 let call = invoke_export_on_with_id(
                     &rt.host,
@@ -682,6 +697,9 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                         "stale_session",
                         format!("session `{named}` changed while `{service}.{method}` ran"),
                     ));
+                }
+                if let Some(vp) = invalidate_viewport {
+                    rt.host.shell.set_viewport(conn.id, vp);
                 }
                 if let Some(d) = delivery.take() {
                     let _ = REQUEST_ACTIVATIONS.try_with(|list| {

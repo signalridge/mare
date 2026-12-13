@@ -145,6 +145,7 @@ pub(crate) async fn evaluate_config(
             record_layer_leaves(lua, &sources, &k, val, &layer)?;
         }
     }
+    mare_shared::lua::core::config::push_warnings(lua, mare_config::env_warnings())?;
     for binding in mare_shared::lua::core::config::plugin_env_bindings(lua)? {
         let Ok(raw) = std::env::var(&binding.env_var) else {
             continue;
@@ -346,6 +347,7 @@ pub(crate) fn apply_clean_cli(
     let sources = mare_shared::lua::core::config::ensure_sources(lua)?;
     mare_shared::lua::core::config::set_preset_cleared(lua, false);
     let check = mare_shared::lua::core::config::check_config_fn(lua)?;
+    mare_shared::lua::core::config::push_warnings(lua, mare_config::env_warnings())?;
     let out = check_layer(lua, &check, cli, "cli")?;
     // Snapshot only dedicated CLI flag paths (not arbitrary `HostOptions.config` in tests/children).
     let cli_snapshot = snapshot_cli_flag_values(lua, &out, cli_flag_paths)?;

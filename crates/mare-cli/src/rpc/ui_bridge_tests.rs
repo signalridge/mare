@@ -1705,6 +1705,148 @@ async fn multi_client_viewport_restores_remaining_client_on_detach() {
         .await;
 }
 
+/// Regression for #1040: `ui.invalidate` viewport updates must be recorded in `UiShellState`
+/// so detaching another client restores the resized viewport rather than the stale attach-time size.
+#[tokio::test]
+async fn ui_invalidate_viewport_update_is_restored_after_other_client_detaches() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_dir, _guard, rpc, mut cr1, mut cw1, task1, sid) = setup_rpc(true).await;
+            let rt = rpc.manager.session(&sid).unwrap();
+
+            // Client A attaches with viewport 80x24.
+            rpc_send(
+                &mut cw1,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "ui.attach",
+                    "params": {
+                        "session_id": sid,
+                        "responder": true,
+                        "viewport": { "width": 80, "height": 24 }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 10).await.get("error").is_none());
+            assert_eq!(rt.host.ui.width.load(std::sync::atomic::Ordering::Relaxed), 80);
+            assert_eq!(rt.host.ui.height.load(std::sync::atomic::Ordering::Relaxed), 24);
+
+            // Client A resizes via ui.invalidate to 120x40.
+            rpc_send(
+                &mut cw1,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "ui.invalidate",
+                    "params": {
+                        "session_id": sid,
+                        "viewport": { "width": 120, "height": 40 }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 11).await.get("error").is_none());
+            assert_eq!(rt.host.ui.width.load(std::sync::atomic::Ordering::Relaxed), 120);
+            assert_eq!(rt.host.ui.height.load(std::sync::atomic::Ordering::Relaxed), 40);
+
+            // Client B attaches with viewport 100x30.
+            let (c2, s2) = tokio::io::duplex(65536);
+            let (sr2, sw2) = tokio::io::split(s2);
+            let task2 = tokio::task::spawn_local(serve_manager(rpc.clone(), sr2, sw2, true, None, std::future::pending()));
+            let (cr2, mut cw2) = tokio::io::split(c2);
+            let mut cr2 = BufReader::new(cr2);
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{"ui":false}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 1).await.get("error").is_none());
+            rpc_send(
+                &mut cw2,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "ui.attach",
+                    "params": {
+                        "session_id": sid,
+                        "responder": false,
+                        "viewport": { "width": 100, "height": 30 }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 2).await.get("error").is_none());
+            assert_eq!(rt.host.ui.width.load(std::sync::atomic::Ordering::Relaxed), 100);
+            assert_eq!(rt.host.ui.height.load(std::sync::atomic::Ordering::Relaxed), 30);
+
+            // Client B detaches -> must restore Client A's resized viewport (120x40), not stale (80x24).
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":3,"method":"ui.detach","params":{"session_id":sid}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 3).await.get("error").is_none());
+            assert_eq!(
+                rt.host.ui.width.load(std::sync::atomic::Ordering::Relaxed),
+                120,
+                "detaching client B must restore client A's invalidated width (120), not attach-time 80"
+            );
+            assert_eq!(
+                rt.host.ui.height.load(std::sync::atomic::Ordering::Relaxed),
+                40,
+                "detaching client B must restore client A's invalidated height (40), not attach-time 24"
+            );
+
+            // Partial ui.invalidate (width-only) preserves Client A's height (40) across B re-attach/detach.
+            rpc_send(
+                &mut cw1,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "ui.invalidate",
+                    "params": {
+                        "session_id": sid,
+                        "viewport": { "width": 132 }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr1, 12).await.get("error").is_none());
+            rpc_send(
+                &mut cw2,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "ui.attach",
+                    "params": {
+                        "session_id": sid,
+                        "responder": false,
+                        "viewport": { "width": 90, "height": 28 }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 4).await.get("error").is_none());
+            rpc_send(
+                &mut cw2,
+                json!({"jsonrpc":"2.0","id":5,"method":"ui.detach","params":{"session_id":sid}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr2, 5).await.get("error").is_none());
+            assert_eq!(rt.host.ui.width.load(std::sync::atomic::Ordering::Relaxed), 132);
+            assert_eq!(rt.host.ui.height.load(std::sync::atomic::Ordering::Relaxed), 40);
+
+            drop((cw2, cr2));
+            tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+            drop((cw1, cr1));
+            tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn multi_client_viewport_restores_remaining_client_on_disconnect() {
     tokio::task::LocalSet::new()

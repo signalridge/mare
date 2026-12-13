@@ -778,9 +778,8 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
         }
     }
     merge_package_opts(&lua, &mut cfg.value, None)?;
-    let mut warnings = mare_config::env_warnings();
-    warnings.extend(mare_shared::lua::core::config::warnings(&lua)?);
-    cfg.warnings = warnings;
+    mare_shared::lua::core::config::push_warnings(&lua, mare_config::env_warnings())?;
+    cfg.warnings = mare_shared::lua::core::config::warnings(&lua)?;
     Ok(cfg)
 }
 

@@ -99,7 +99,7 @@ impl Vt {
             let h = self.host.clone();
             let tx = self.app.app_tx.clone();
             self.startup = Some(tokio::task::spawn_local(async move {
-                crate::app::startup::gate::complete_startup(h, tx, false).await;
+                crate::app::startup::gate::complete_startup(h, tx, false, false).await;
             }));
             for _ in 0..4 {
                 tokio::task::yield_now().await;

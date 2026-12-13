@@ -179,6 +179,7 @@ fn on_first_frame(
     host: &Arc<Host>,
     ui: &Arc<UiShared>,
     had_boot_frame: bool,
+    strict_config: bool,
     events: &mut Option<EventSource>,
     startuptime: &Option<PathBuf>,
 ) -> (AskpassGuard, Option<tokio::task::JoinHandle<ProbeReply>>) {
@@ -197,7 +198,7 @@ fn on_first_frame(
     let h = host.clone();
     let ready_tx = app.app_tx.clone();
     tokio::task::spawn_local(async move {
-        crate::app::startup::gate::complete_startup(h, ready_tx, true).await;
+        crate::app::startup::gate::complete_startup(h, ready_tx, true, strict_config).await;
     });
     let _ = mare_binding::blocking::spawn(host.lua(), || {
         if let Err(e) = mare_plugin::runtime::ensure() {
@@ -311,6 +312,7 @@ pub(crate) struct LoopState {
     frame_log_t0: Instant,
     askpass: AskpassGuard,
     had_boot_frame: bool,
+    strict_config: bool,
     startuptime: Option<PathBuf>,
     shutdown_code: Option<i32>,
     editor_sigint_grace: Option<Instant>,
@@ -336,6 +338,7 @@ impl LoopState {
             frame_log_t0: now,
             askpass: Default::default(),
             had_boot_frame: false,
+            strict_config: false,
             startuptime: None,
             shutdown_code: None,
             editor_sigint_grace: None,
@@ -469,6 +472,10 @@ pub(in crate::app) fn handle_app_msg(app: &mut App, msg: AppMsg) {
     match msg {
         AppMsg::StartupReady => app.startup_ready(),
         AppMsg::StartupFailed(error, kind) => app.startup_failed(error, kind),
+        AppMsg::StartupStrictError(message) => {
+            app.startup_strict_error = Some(message);
+            app.quit = true;
+        }
         AppMsg::StartupRecovered => app.startup_recovered(),
         AppMsg::SetEditor(text) => app.apply_set_editor(text),
         AppMsg::Caps(caps) => app.apply_caps(caps),
@@ -603,14 +610,22 @@ pub(crate) async fn step_loop(
         if !state.ready_sent {
             // first frame drawn: startup-to-input ends here
             state.ready_sent = true;
-            let (askpass, query) =
-                on_first_frame(app, &host, &ui, state.had_boot_frame, &mut state.events, &state.startuptime);
+            let (askpass, query) = on_first_frame(
+                app,
+                &host,
+                &ui,
+                state.had_boot_frame,
+                state.strict_config,
+                &mut state.events,
+                &state.startuptime,
+            );
             state.askpass = askpass;
             state.bg_query = query;
         }
     }
     if app.quit {
-        crate::signals::begin_forceable_shutdown(state.shutdown_code.unwrap_or(0));
+        let code = if app.startup_strict_error.is_some() { 2 } else { state.shutdown_code.unwrap_or(0) };
+        crate::signals::begin_forceable_shutdown(code);
         return true;
     }
     if app.suspend_requested {
@@ -981,6 +996,7 @@ pub async fn run(
         frame_log_t0: loop_t0,
         askpass: Default::default(),
         had_boot_frame,
+        strict_config,
         startuptime,
         shutdown_code: None,
         editor_sigint_grace: None,
@@ -991,6 +1007,13 @@ pub async fn run(
     #[cfg(unix)]
     drop(state.askpass);
     drop(state.events.take());
+    if let Some(message) = app.startup_strict_error.take() {
+        app.renderer.erase();
+        drop(guard);
+        let _ = finish_boot_exit(2, Some(host)).await;
+        eprintln!("mare: {message}");
+        return Ok(2);
+    }
     shutdown(&mut app, &host, guard).await;
     Ok(resolve_shutdown_code(state.shutdown_code))
 }

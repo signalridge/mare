@@ -4616,6 +4616,278 @@ async fn rpc_options_set_does_not_elevate_into_cli_layer_or_bypass_untrusted_cei
         .await;
 }
 
+/// Regression for #1036 (part 1): when `options.set` partially commits earlier keys before
+/// failing on a later service error (`effort`) or plugin owner refusal (`option/apply`),
+/// committed keys (and ONLY committed keys) must be recorded in `runtime_defaults` and
+/// replayed on subsequent `session.create`.
+#[tokio::test]
+async fn options_set_partial_commit_on_error_replays_committed_subset_on_session_create() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+            std::fs::write(
+                home.path().join("config/plugins/rejector.lua"),
+                r#"
+return {
+    name = "rejector",
+    config_schema = {
+        a_good = { type = "string", default = "init", apply = "live", desc = "accepted before refusal" },
+        m_bad = { type = "string", default = "init", apply = "live", desc = "refused on nope" },
+        z_after = { type = "string", default = "init", apply = "live", desc = "unapplied after refusal" },
+    },
+    apply = function(ctx)
+        ctx:on("option/apply", function(ev)
+            if ev.name == "plugins.rejector.m_bad" and ev.value == "nope" then
+                error("rejector refused m_bad")
+            end
+        end)
+    end,
+}
+"#,
+            )
+            .unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', border = 'rounded', plugins = { permissions = { enabled = false } } })\n",
+            )
+            .unwrap();
+
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: true,
+                project_trusted: false,
+                args: json!({
+                    "no_session": true,
+                    "faux": [
+                        { "text": "a" },
+                        { "id": "echo2", "text": "b" }
+                    ]
+                }),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), true);
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // 1. Service failure on `effort` after `model` committed (and before `border` ran).
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": {
+                            "model": "faux/echo2",
+                            "effort": "high",
+                            "border": "thick"
+                        }
+                    }
+                }),
+            )
+            .await;
+            let r2 = read_reply(&mut cr, 2).await;
+            assert!(r2.get("error").is_some(), "expected effort service error: {r2}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"session.create","params":{}})).await;
+            let s2 = read_reply(&mut cr, 3).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"options.get","params":{"session_id":s2,"keys":["model","border"]}}),
+            )
+            .await;
+            let g2 = read_reply(&mut cr, 4).await["result"].clone();
+            assert_eq!(g2["model"], "faux/echo2", "committed model must replay on session.create: {g2}");
+            assert_eq!(g2["border"], "rounded", "unapplied border must NOT replay on session.create: {g2}");
+
+            // 2. Plugin owner refusal on `m_bad` after `border` and `a_good` committed (and before `z_after` runs).
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s2,
+                        "values": {
+                            "border": "thick",
+                            "plugins.rejector.a_good": "kept",
+                            "plugins.rejector.m_bad": "nope",
+                            "plugins.rejector.z_after": "skipped"
+                        }
+                    }
+                }),
+            )
+            .await;
+            let r5 = read_reply(&mut cr, 5).await;
+            assert!(r5.get("error").is_some(), "expected owner refusal error: {r5}");
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":6,"method":"session.create","params":{}})).await;
+            let s3 = read_reply(&mut cr, 6).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "options.get",
+                    "params": {
+                        "session_id": s3,
+                        "keys": ["model", "border", "plugins.rejector.a_good", "plugins.rejector.m_bad", "plugins.rejector.z_after"]
+                    }
+                }),
+            )
+            .await;
+            let g3 = read_reply(&mut cr, 7).await["result"].clone();
+            assert_eq!(g3["model"], "faux/echo2", "{g3}");
+            assert_eq!(g3["border"], "thick", "committed border must replay on session.create: {g3}");
+            assert_eq!(g3["plugins.rejector.a_good"], "kept", "committed plugin key must replay: {g3}");
+            assert_eq!(g3["plugins.rejector.m_bad"], "init", "refused plugin key must NOT replay: {g3}");
+            assert_eq!(g3["plugins.rejector.z_after"], "init", "unapplied trailing plugin key must NOT replay: {g3}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+/// Regression for #1036 (part 2): map/object writes via `options.set` (dotted or nested object)
+/// must merge sibling keys in `runtime_defaults` rather than clobbering prior sibling keys.
+#[tokio::test]
+async fn options_set_map_writes_preserve_sibling_keys_on_session_create() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', plugins = { permissions = { enabled = false } } })\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: true,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), true);
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // 1. Set country via dotted subpath.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": { "plugins.web.location.country": "JP" }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 10).await.get("error").is_none());
+
+            // 2. Set city via parent object write -> must preserve `country`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": { "plugins.web.location": { "city": "Tokyo" } }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 11).await.get("error").is_none());
+
+            // 3. Set region via dotted subpath -> must preserve both `country` and `city`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": { "plugins.web.location.region": "Kanto" }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 12).await.get("error").is_none());
+
+            // Create a new session and verify all sibling keys replay.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":13,"method":"session.create","params":{}})).await;
+            let s2 = read_reply(&mut cr, 13).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 14,
+                    "method": "options.get",
+                    "params": { "session_id": s2, "keys": ["plugins.web.location"] }
+                }),
+            )
+            .await;
+            let g2 = read_reply(&mut cr, 14).await["result"].clone();
+            assert_eq!(
+                g2["plugins.web.location"],
+                json!({ "country": "JP", "city": "Tokyo", "region": "Kanto" }),
+                "session.create must receive all merged sibling keys of plugins.web.location: {g2}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn user_session_override_still_gets_one_runtime_per_create() {
     tokio::task::LocalSet::new()

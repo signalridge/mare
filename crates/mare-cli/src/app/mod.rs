@@ -48,7 +48,7 @@ use input::paste::{ClipboardPaste, ClipboardReader, PasteQueue, PasteTarget, rea
 use input::prompt_history::PromptHistory;
 use mare_shared::ui::EditorBridge;
 use startup::gate::StartupGate;
-use startup::trust::settle_and_ask_trust;
+pub(crate) use startup::trust::settle_and_ask_trust;
 pub(crate) use term::term_guard::{hand_off_terminal, reclaim_terminal_for_exit, take_back_terminal};
 use view::block::Block;
 use view::modal::Modal;
@@ -77,6 +77,8 @@ enum AppMsg {
     /// Trust and startup session work completed: prompts may be sent.
     StartupReady,
     StartupFailed(String, StartupFailure),
+    /// `--strict-config` caught late post-`app/ready` warnings or plugin startup errors: exit 2.
+    StartupStrictError(String),
     /// What blocked startup was fixed (a session was started or loaded, or a reload succeeded):
     /// the block lifts (nothing is sent on its own).
     StartupRecovered,
@@ -299,6 +301,8 @@ struct App {
     win_appearance_due: Option<Instant>,
     /// Last Windows console background RGB read via `winprobe::console_background`.
     last_win_console_bg: Option<[u8; 3]>,
+    /// Post-`app/ready` `--strict-config` failure message (triggers clean exit code 2).
+    startup_strict_error: Option<String>,
 }
 
 impl App {
