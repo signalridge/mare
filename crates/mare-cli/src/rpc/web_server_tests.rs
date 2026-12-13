@@ -5459,3 +5459,194 @@ async fn ws_rpc_rejects_image_path_while_local_allows_and_ws_inline_data_works()
         })
         .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transport_ping_and_healthz_survive_3s_lua_localset_stall() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let plugins_dir = dir.path().join(".mare").join("plugins");
+            std::fs::create_dir_all(&plugins_dir).unwrap();
+            let entered_label = format!("stall_probe:entered:{}", std::process::id());
+            let token = "test-stall-token-0123456789abcdef";
+            std::fs::write(
+                plugins_dir.join("stall_probe.lua"),
+                format!(
+                    r#"return {{
+    name = "stall_probe",
+    inject = {{ "webserver" }},
+    apply = function(ctx)
+        ctx.webserver:register_route("/stall-localset", {{
+            method = "GET",
+            handle = function()
+                mare.profile.mark("{entered_label}")
+                local t0 = mare.task.now()
+                while (mare.task.now() - t0) < 3000 do
+                end
+                return {{ status = 200, body = "stalled" }}
+            end,
+        }})
+    end,
+}}"#
+                ),
+            )
+            .unwrap();
+
+            let opts = HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": {
+                        "enabled": true,
+                        "host": "127.0.0.1",
+                        "port": 0,
+                        "token": token,
+                        "accept_partial": ["fs_host_protect"]
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
+            let cfg = rt.host.config();
+            let mut srv = crate::web::start_host_webserver_with_overrides(
+                &rpc,
+                &cfg,
+                None,
+                crate::web::WebTransportOverrides {
+                    ws_ping_interval: Some(Duration::from_millis(150)),
+                    ws_pong_timeout: Some(Duration::from_millis(400)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let addr = srv.addr;
+
+            let ping_count = Arc::new(AtomicUsize::new(0));
+            let stop_hold = Arc::new(AtomicBool::new(false));
+            let (ws_ready_tx, ws_ready_rx) = tokio::sync::oneshot::channel::<()>();
+            let ping_count_ws = Arc::clone(&ping_count);
+            let stop_hold_ws = Arc::clone(&stop_hold);
+            let ws_url = format!("ws://{addr}/rpc?token={token}");
+            let ws_task = tokio::spawn(async move {
+                let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+                ws.send(Message::Text(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} }
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+                let _ = ws_next_text_matching(&mut ws, "\"id\":1").await;
+                let _ = ws_ready_tx.send(());
+
+                while !stop_hold_ws.load(Ordering::Acquire) {
+                    match tokio::time::timeout(Duration::from_millis(50), ws.next()).await {
+                        Ok(Some(Ok(Message::Ping(p)))) => {
+                            ping_count_ws.fetch_add(1, Ordering::AcqRel);
+                            ws.send(Message::Pong(p)).await.unwrap();
+                        }
+                        Ok(Some(Ok(Message::Text(_)))) | Ok(Some(Ok(Message::Pong(_)))) | Err(_) => {}
+                        Ok(Some(Ok(Message::Close(cf)))) => {
+                            panic!("WS dropped with Close during 3s Lua stall: {cf:?}");
+                        }
+                        Ok(Some(Err(e))) => panic!("WS errored during 3s Lua stall: {e}"),
+                        Ok(None) => panic!("WS closed unexpectedly during 3s Lua stall"),
+                        Ok(Some(Ok(other))) => panic!("unexpected WS frame during 3s Lua stall: {other:?}"),
+                    }
+                }
+
+                // Connection must remain usable for RPC once LocalSet resumes.
+                ws.send(Message::Text(
+                    json!({ "jsonrpc": "2.0", "id": 2, "method": "webserver.get", "params": {} }).to_string().into(),
+                ))
+                .await
+                .unwrap();
+                let reply = tokio::time::timeout(Duration::from_secs(3), ws_next_text_matching(&mut ws, "\"id\":2"))
+                    .await
+                    .expect("post-stall webserver.get timed out");
+                let parsed: J = serde_json::from_str(&reply).unwrap();
+                assert!(parsed["error"].is_null(), "post-stall RPC failed: {parsed}");
+            });
+
+            ws_ready_rx.await.unwrap();
+
+            // Trigger the 3s blocking Lua callback on the LocalSet from a worker task.
+            let stall_task = tokio::spawn(async move {
+                let resp = raw_http(
+                    addr,
+                    &format!("GET /stall-localset HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("stalled"), "{resp}");
+            });
+
+            // Wait until the Lua callback is actively holding the LocalSet, then probe /healthz.
+            let entered_probe = entered_label.clone();
+            let health_task = tokio::spawn(async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !mare_shared::profile::entries().iter().any(|e| e.label == entered_probe) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("Lua stall callback did not enter within 5s");
+
+                for i in 0..3 {
+                    let t0 = std::time::Instant::now();
+                    let resp = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        raw_http(addr, &format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")),
+                    )
+                    .await
+                    .expect("/healthz timed out during 3s Lua stall");
+                    let elapsed = t0.elapsed();
+                    assert!(resp.starts_with("HTTP/1.1 200"), "/healthz failed on probe {i}: {resp}");
+                    assert!(
+                        elapsed < Duration::from_millis(200),
+                        "/healthz took {elapsed:?} (>= 200ms) on probe {i} during 3s Lua stall"
+                    );
+                    if i < 2 {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                    }
+                }
+            });
+
+            tokio::time::timeout(Duration::from_secs(10), health_task)
+                .await
+                .expect("health_task timed out")
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), stall_task)
+                .await
+                .expect("stall_task timed out")
+                .unwrap();
+
+            let pings = ping_count.load(Ordering::Acquire);
+            assert!(pings >= 5, "expected >= 5 WS pings during 3s Lua stall, got {pings}");
+            stop_hold.store(true, Ordering::Release);
+            tokio::time::timeout(Duration::from_secs(5), ws_task)
+                .await
+                .expect("ws_task timed out")
+                .unwrap();
+
+            srv.shutdown().await;
+            let _ = rpc.manager.shutdown_all().await;
+            drop(guard);
+        })
+        .await;
+}

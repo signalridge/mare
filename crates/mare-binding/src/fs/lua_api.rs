@@ -919,13 +919,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                             .map_err(rt_err)?
                             .map_err(|e| rt_err(FsFailure::from(e).with_context("rename", &a_raw)))
                     } else {
-                        match tokio::runtime::Handle::try_current() {
-                            Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-                                tokio::task::block_in_place(do_rename)
-                            }
-                            _ => do_rename(),
-                        }
-                        .map_err(|e| rt_err(FsFailure::from(e).with_context("rename", &a_raw)))
+                        do_rename().map_err(|e| rt_err(FsFailure::from(e).with_context("rename", &a_raw)))
                     }
                 }
             },

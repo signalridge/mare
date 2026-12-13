@@ -97,14 +97,35 @@ impl crate::Kernel {
 }
 
 /// Run `fut` and measure the time spent inside its polls (CPU time on the loop thread, awaits
-/// excluded).
+/// excluded). Also records outermost (non-nested) poll time into process `LocalSet` busy-time
+/// telemetry.
 pub async fn timed<F: std::future::Future>(fut: F) -> (F::Output, std::time::Duration) {
+    thread_local! {
+        static TIMED_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    struct DepthGuard(u32);
+    impl Drop for DepthGuard {
+        fn drop(&mut self) {
+            TIMED_DEPTH.with(|c| c.set(self.0));
+        }
+    }
+
     let mut fut = std::pin::pin!(fut);
     let mut busy = std::time::Duration::ZERO;
     let out = std::future::poll_fn(|cx| {
+        let prev = TIMED_DEPTH.with(|c| {
+            let d = c.get();
+            c.set(d.saturating_add(1));
+            d
+        });
+        let _guard = DepthGuard(prev);
         let t0 = std::time::Instant::now();
         let r = fut.as_mut().poll(cx);
-        busy += t0.elapsed();
+        let elapsed = t0.elapsed();
+        busy += elapsed;
+        if prev == 0 {
+            mare_shared::profile::record_localset_busy(elapsed);
+        }
         r
     })
     .await;
@@ -275,5 +296,27 @@ mod timing_tests {
         )
         .unwrap();
         assert_eq!(k.callback_thresholds(), (SLOW_CALLBACK, PROFILE_SLOW_CALLBACK));
+    }
+
+    #[tokio::test]
+    async fn timed_nested_scopes_do_not_double_count_localset_busy() {
+        let before = mare_shared::profile::localset_busy_stats();
+        let ((), outer_busy) = timed(async {
+            let ((), inner_busy) = timed(async {
+                let t0 = std::time::Instant::now();
+                while t0.elapsed() < std::time::Duration::from_millis(10) {}
+            })
+            .await;
+            assert!(inner_busy >= std::time::Duration::from_millis(10));
+        })
+        .await;
+        let after = mare_shared::profile::localset_busy_stats();
+        let delta_ms = after.busy_ms - before.busy_ms;
+        let outer_ms = outer_busy.as_secs_f64() * 1000.0;
+        assert!(outer_ms >= 10.0, "{outer_ms}");
+        assert!(
+            delta_ms >= 10.0 && delta_ms < outer_ms + 5.0,
+            "nested timed must not double-count localset busy: delta_ms={delta_ms}, outer_ms={outer_ms}"
+        );
     }
 }

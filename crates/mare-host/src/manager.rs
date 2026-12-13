@@ -104,6 +104,10 @@ impl HostManager {
         self.orchestrator.active_ids()
     }
 
+    pub fn for_each_session(&self, f: impl FnMut(&Rc<SessionRuntime>)) {
+        self.orchestrator.for_each_session(f);
+    }
+
     pub fn active_and_closing_ids(&self) -> HashSet<String> {
         self.orchestrator.active_and_closing_ids()
     }

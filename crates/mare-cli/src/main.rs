@@ -175,12 +175,12 @@ pub fn main() -> Result<()> {
     }
     mare_shared::ui::install_hooks(mare_tui::hooks());
     mare_shared::profile::start();
-    // Actor model: the main Lua VM is owned by this single-threaded runtime; everything that
-    // touches Lua runs on its LocalSet. Blocking work goes to the blocking pool.
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let local = tokio::task::LocalSet::new();
     let parsed = parse_cli_with_discovery(|pre_cwd, no_plugins, cli_trust| {
-        local.block_on(&rt, mare_host::discover_cli_flags(pre_cwd, no_plugins, cli_trust))
+        let Ok(disc_rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            return Vec::new();
+        };
+        let disc_local = tokio::task::LocalSet::new();
+        disc_local.block_on(&disc_rt, mare_host::discover_cli_flags(pre_cwd, no_plugins, cli_trust))
     });
     mare_shared::profile::mark("cli parsed");
     if parsed.cli.startuptime.is_some() || parsed.cli.profile_startup {
@@ -196,6 +196,16 @@ pub fn main() -> Result<()> {
     mare_shared::profile::mark("logging");
     install_crash_hook();
     let _crash = CrashGuard;
+    // Actor model: the main Lua VM / HostManager / WebRegistry stay thread-affine on `local`.
+    // Managed Web/RPC server mode (`Mode::Rpc`) uses a small multi-threaded Tokio worker pool
+    // so Send transport tasks stay responsive while Lua is busy; single-session/interactive modes
+    // keep `current_thread`.
+    let rt = if use_multi_thread_runtime(&parsed.cli) {
+        tokio::runtime::Builder::new_multi_thread().worker_threads(managed_worker_threads()).enable_all().build()?
+    } else {
+        tokio::runtime::Builder::new_current_thread().enable_all().build()?
+    };
+    let local = tokio::task::LocalSet::new();
     let code = match local.block_on(&rt, run(parsed.cli, parsed.flags)) {
         Ok(code) => code,
         Err(e) if signals::is_broken_pipe_err(&e) => signals::STDOUT_CLOSED_CODE,
@@ -322,6 +332,14 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
     };
     let opts = build_host_options(&cli, &cwd, mode, &cfg, &trust, trusted, no_plugins, &prompt, &add_dirs, cli_flags);
     run_mode(mode, &cli, opts, prompt, output_schema, deadline).await
+}
+
+fn managed_worker_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get().clamp(2, 4)).unwrap_or(2)
+}
+
+fn use_multi_thread_runtime(cli: &Cli) -> bool {
+    cli.command.is_none() && resolve_mode(cli) == Mode::Rpc
 }
 
 fn resolve_mode(cli: &Cli) -> Mode {
@@ -1070,5 +1088,28 @@ mod tests {
             std::fs::write(dq_bs_dir.join(r"foo\"), "ok").unwrap();
             assert_eq!(join_prompt_args(&[r#"@dir "dq"/foo\"#.into()], dir.path()), r#"@'dir "dq"/foo\\'"#);
         }
+    }
+
+    #[test]
+    fn managed_runtime_selection_uses_multi_thread_only_for_rpc_and_web() {
+        use super::{managed_worker_threads, use_multi_thread_runtime};
+        use crate::cli::parse_cli_with_discovery_from;
+
+        let parse =
+            |args: &[&str]| parse_cli_with_discovery_from(args.iter().copied(), |_, _, _| Vec::new()).unwrap().cli;
+        assert!(use_multi_thread_runtime(&parse(&["mare", "--mode", "rpc"])));
+        assert!(use_multi_thread_runtime(&parse(&["mare", "--rpc"])));
+        assert!(use_multi_thread_runtime(&parse(&["mare", "--web"])));
+        assert!(use_multi_thread_runtime(&parse(&["mare", "--web-listen", "127.0.0.1:0"])));
+
+        assert!(!use_multi_thread_runtime(&parse(&["mare", "--print", "hi"])));
+        assert!(!use_multi_thread_runtime(&parse(&["mare", "--json", "hi"])));
+        assert!(!use_multi_thread_runtime(&parse(&["mare", "--mode", "text", "hi"])));
+        assert!(!use_multi_thread_runtime(&parse(&["mare", "--mode", "json", "hi"])));
+        assert!(!use_multi_thread_runtime(&parse(&["mare", "acp"])));
+        assert!(!use_multi_thread_runtime(&parse(&["mare", "web", "url"])));
+
+        let workers = managed_worker_threads();
+        assert!((2..=4).contains(&workers), "unexpected worker count: {workers}");
     }
 }

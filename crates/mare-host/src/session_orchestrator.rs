@@ -1274,6 +1274,12 @@ impl SessionOrchestrator {
         self.sessions.borrow().keys().cloned().collect()
     }
 
+    pub fn for_each_session(&self, mut f: impl FnMut(&Rc<SessionRuntime>)) {
+        for rt in self.sessions.borrow().values() {
+            f(rt);
+        }
+    }
+
     pub fn active_and_closing_ids(&self) -> HashSet<String> {
         let mut ids: HashSet<String> = self.sessions.borrow().keys().cloned().collect();
         ids.extend(self.closing.borrow().keys().cloned());

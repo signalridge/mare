@@ -137,6 +137,16 @@ return setmetatable({}, {
                 Ok(t)
             },
         )?;
+        mare_shared::lua::reg::set_sync_fn(lua, &profile, "mare.profile", "localset_busy", |lua, ()| {
+            let s = mare_shared::profile::localset_busy_stats();
+            let r = lua.create_table()?;
+            r.set("busy_ms", s.busy_ms)?;
+            r.set("uptime_ms", s.uptime_ms)?;
+            r.set("busy_pct", s.busy_pct)?;
+            r.set("max_poll_ms", s.max_poll_ms)?;
+            r.set("poll_count", s.poll_count)?;
+            Ok(r)
+        })?;
         mare.raw_set("profile", profile)
     }
 }

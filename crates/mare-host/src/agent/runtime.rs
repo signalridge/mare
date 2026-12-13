@@ -235,6 +235,7 @@ pub(super) fn spawn_child_thread(args: ChildRuntimeArgs) -> mlua::Result<()> {
 }
 
 fn run_child_thread(args: ChildRuntimeArgs) {
+    mare_shared::profile::set_localset_busy_excluded(true);
     let _reservation = args.reservation;
     let child_id = args.meta.child_id;
     let session_id = args.meta.session_id.clone();

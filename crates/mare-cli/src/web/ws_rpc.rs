@@ -6,7 +6,6 @@
 //! the host process (`owns_process_lifecycle = false`).
 
 use std::net::SocketAddr;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
@@ -24,8 +23,8 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::sync::CancellationToken;
 
-use crate::rpc::serve::{ChannelMessageReader, Line, MAX_LINE, serve_with_io};
-use crate::rpc::{OUT_QUEUE, OutLine, Principal, RpcRuntime};
+use crate::rpc::serve::{ChannelMessageReader, Line, MAX_LINE};
+use crate::rpc::{OUT_QUEUE, OutLine};
 
 const WS_CLOSE_OVERLOADED: u16 = 1013;
 const WS_CLOSE_AUTH_REVOKED: u16 = 4001;
@@ -226,6 +225,7 @@ where
         ping_tick.tick().await;
         let mut waiting_pong = false;
         let mut drain_close = false;
+        let mut pending_in: Option<Line> = None;
         let pong_deadline = tokio::time::sleep(IDLE_PONG_SENTINEL);
         tokio::pin!(pong_deadline);
 
@@ -245,6 +245,14 @@ where
                         break;
                     }
                 }
+                res = inbound_tx.reserve(), if pending_in.is_some() => match res {
+                    Ok(permit) => {
+                        if let Some(line) = pending_in.take() {
+                            permit.send(line);
+                        }
+                    }
+                    Err(_) => break,
+                },
                 maybe_out = out_rx.recv() => match maybe_out {
                     Some(line) => {
                         if is_token_revoked(&auth, initial_token.as_deref()) {
@@ -280,10 +288,19 @@ where
                             drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
                             break;
                         }
-                        if txt.len() > MAX_LINE {
-                            let _ = inbound_tx.send(Line::TooLong).await;
-                        } else if inbound_tx.send(Line::Text(txt.to_string())).await.is_err() {
+                        if pending_in.is_some() {
+                            close_code_hint.store(WS_CLOSE_OVERLOADED, Ordering::Release);
+                            drain_close = send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
+                            let _ = inbound_tx.try_send(Line::Eof);
                             break;
+                        }
+                        let line = if txt.len() > MAX_LINE { Line::TooLong } else { Line::Text(txt.to_string()) };
+                        match inbound_tx.try_send(line) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(line)) => {
+                                pending_in = Some(line);
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => break,
                         }
                     }
                     Some(Ok(Message::Binary(_))) => {
@@ -372,10 +389,15 @@ where
     })
 }
 
-/// Upgrade an authenticated HTTP request into a live WebSocket RPC session on the `LocalSet`.
+pub(super) fn channel_reader(inbound_rx: mpsc::Receiver<Line>) -> ChannelMessageReader {
+    ChannelMessageReader::new(inbound_rx)
+}
+
+/// Upgrade an authenticated HTTP request into a live WebSocket transport pump on the worker
+/// pool, then hand the RPC stream over to the `LocalSet` dispatcher.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_ws_rpc(
-    rpc: Rc<RpcRuntime>,
+    owner_tx: mpsc::Sender<super::LocalWebCmd>,
     on_upgrade: hyper::upgrade::OnUpgrade,
     opts: WsTransportOptions,
     peer_addr: SocketAddr,
@@ -385,13 +407,15 @@ pub(super) fn spawn_ws_rpc(
     shutdown: CancellationToken,
     permit: Arc<OwnedSemaphorePermit>,
 ) {
-    mare_shared::txn_scope::spawn_local(async move {
-        let _permit = permit;
-        let upgraded = match on_upgrade.await {
-            Ok(u) => u,
-            Err(e) => {
-                tracing::debug!(remote = %peer_addr, error = %e, "ws upgrade failed");
-                return;
+    tokio::spawn(async move {
+        let upgraded = tokio::select! {
+            _ = shutdown.cancelled() => return,
+            res = on_upgrade => match res {
+                Ok(u) => u,
+                Err(e) => {
+                    tracing::debug!(remote = %peer_addr, error = %e, "ws upgrade failed");
+                    return;
+                }
             }
         };
         let mut ws_stream =
@@ -426,9 +450,145 @@ pub(super) fn spawn_ws_rpc(
             ?origin,
             "ws rpc session opened"
         );
-        let reader = ChannelMessageReader::new(inbound_rx);
-        let stop = shutdown.cancelled_owned();
-        serve_with_io(rpc, reader, out_tx, writer, Some(close_code_hint), Principal::Owner, false, true, None, stop)
-            .await;
+        let cmd = super::LocalWebCmd::ServeWs {
+            inbound_rx,
+            out_tx,
+            writer,
+            close_code_hint,
+            shutdown: shutdown.clone(),
+            permit,
+        };
+        tokio::select! {
+            _ = shutdown.cancelled() => {}
+            res = owner_tx.send(cmd) => {
+                if res.is_err() {
+                    tracing::debug!(remote = %peer_addr, "ws rpc local dispatcher closed before handoff");
+                }
+            }
+        }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use mare_binding::http_serve::host_transport::TokenSource;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn ws_pump_inbound_saturation_does_not_starve_ping_pong_shutdown_or_token_rotation() {
+        async fn setup_saturated_pump(
+            auth: Arc<AuthState>,
+            initial_token: Option<String>,
+        ) -> (
+            WebSocketStream<tokio::io::DuplexStream>,
+            mpsc::Receiver<Line>,
+            mpsc::Sender<OutLine>,
+            CancellationToken,
+            tokio::task::JoinHandle<std::io::Result<()>>,
+        ) {
+            let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+            let server_ws = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+            let mut client_ws = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+            let (inbound_tx, inbound_rx) = mpsc::channel::<Line>(64);
+            let (out_tx, out_rx) = mpsc::channel::<OutLine>(16);
+            let shutdown = CancellationToken::new();
+            let pump = spawn_ws_pump(WsPumpArgs {
+                ws_stream: server_ws,
+                inbound_tx,
+                out_rx,
+                close_code_hint: Arc::new(AtomicU16::new(1000)),
+                shutdown: shutdown.clone(),
+                auth,
+                initial_token,
+                ping_interval: Duration::from_millis(60),
+                pong_timeout: Duration::from_millis(250),
+            });
+
+            // Saturate the 64-slot bounded inbound channel + 1 pending slot without draining `inbound_rx`.
+            for i in 0..65 {
+                client_ws.send(Message::Text(format!(r#"{{"id":{i}}}"#).into())).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            (client_ws, inbound_rx, out_tx, shutdown, pump)
+        }
+
+        // 1) Ping/pong and shutdown must not starve while inbound_rx is saturated.
+        let auth1 = Arc::new(AuthState::new(TokenSource::Static("tok-a-0123456789abcdef".into())).unwrap());
+        let (mut client_ws, mut inbound_rx, _out_tx, shutdown, pump) = setup_saturated_pump(auth1, None).await;
+
+        let saw_server_ping = match tokio::time::timeout(Duration::from_millis(500), client_ws.next()).await {
+            Ok(Some(Ok(Message::Ping(p)))) => {
+                client_ws.send(Message::Pong(p)).await.unwrap();
+                true
+            }
+            Ok(Some(Ok(other))) => panic!("unexpected frame while checking ping: {other:?}"),
+            Ok(Some(Err(e))) => panic!("ws error while checking ping: {e}"),
+            Ok(None) => panic!("ws closed unexpectedly while checking ping"),
+            Err(_) => false,
+        };
+        assert!(saw_server_ping, "server ping starved during inbound saturation");
+
+        shutdown.cancel();
+        let close_code = tokio::time::timeout(Duration::from_millis(500), async {
+            loop {
+                match client_ws.next().await {
+                    Some(Ok(Message::Close(cf))) => break cf.map(|c| u16::from(c.code)),
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = client_ws.send(Message::Pong(p)).await;
+                    }
+                    other => panic!("expected Close(1000) on shutdown, got {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("shutdown close starved during inbound saturation");
+        assert_eq!(close_code, Some(1000));
+        let _ = tokio::time::timeout(Duration::from_secs(1), pump).await.unwrap();
+        drop(inbound_rx.try_recv());
+
+        // 2) Token rotation must also fire immediately (Close 4001) while inbound_rx is saturated.
+        let home = tempfile::tempdir().unwrap();
+        let tok_path = home.path().join("host-token");
+        let tok1 = mare_binding::http_serve::rotate_host_token_at(&tok_path).unwrap();
+        let auth2 = Arc::new(AuthState::new(TokenSource::RuntimeFile { path: tok_path.clone() }).unwrap());
+        let (mut client_ws2, _inbound_rx2, _out_tx2, _shutdown2, pump2) = setup_saturated_pump(auth2, Some(tok1)).await;
+
+        let _tok2 = mare_binding::http_serve::rotate_host_token_at(&tok_path).unwrap();
+        let rot_code = tokio::time::timeout(Duration::from_millis(500), async {
+            loop {
+                match client_ws2.next().await {
+                    Some(Ok(Message::Close(cf))) => break cf.map(|c| u16::from(c.code)),
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = client_ws2.send(Message::Pong(p)).await;
+                    }
+                    other => panic!("expected Close(4001) on token rotation, got {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("token rotation close starved during inbound saturation");
+        assert_eq!(rot_code, Some(4001));
+        let _ = tokio::time::timeout(Duration::from_secs(1), pump2).await.unwrap();
+
+        // 3) Sending a 66th message while all 64+1 slots remain undrained triggers bounded Close(1013).
+        let auth3 = Arc::new(AuthState::new(TokenSource::Static("tok-b-0123456789abcdef".into())).unwrap());
+        let (mut client_ws3, _inbound_rx3, _out_tx3, _shutdown3, pump3) = setup_saturated_pump(auth3, None).await;
+        client_ws3.send(Message::Text(r#"{"id":65}"#.into())).await.unwrap();
+        let overload_code = tokio::time::timeout(Duration::from_millis(500), async {
+            loop {
+                match client_ws3.next().await {
+                    Some(Ok(Message::Close(cf))) => break cf.map(|c| u16::from(c.code)),
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = client_ws3.send(Message::Pong(p)).await;
+                    }
+                    other => panic!("expected Close(1013) on inbound overload, got {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("inbound overload close timed out");
+        assert_eq!(overload_code, Some(1013));
+        let _ = tokio::time::timeout(Duration::from_secs(1), pump3).await.unwrap();
+    }
 }
