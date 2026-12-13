@@ -100,7 +100,7 @@ impl Drop for SnapshotLease {
 }
 
 impl mlua::UserData for SnapshotLease {
-    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut mlua::UserDataRegistry<Self>) {
         mare_shared::lua::reg::sync_method_mut(methods, "mare.ApprovalSnapshotLease", "release", |_, this, ()| {
             this.release();
             Ok(())

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataRegistry, Value};
 
 use mare_shared::lua::{nil_err, reg};
 
@@ -19,7 +19,7 @@ pub use truncate::{Keep, Truncated, cut, retain, truncate};
 pub struct Regex(regex::Regex);
 
 impl UserData for Regex {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         use mare_shared::lua::reg;
         reg::sync_method(m, "mare.Regex", "is_match", |_, this, s: String| Ok(this.0.is_match(&s)));
         // find(s, init?) -> start, end (1-based inclusive) | nil

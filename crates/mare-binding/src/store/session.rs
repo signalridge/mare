@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, Table, UserData, UserDataRegistry, Value};
 use tokio::sync::watch;
 
 use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua, lua_to_json_lossy_bounded, reg, rt_err};
@@ -359,7 +359,7 @@ pub(super) struct SnapshotRevision {
 impl UserData for SnapshotRevision {}
 
 impl UserData for LuaSessionFile {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         // append(entry, {sync = false, ack}) — sync fsyncs now (semantic boundaries: before a model
         // call, before a side-effecting tool, at each step start); otherwise a plain write, made
         // durable by the next sync / flush. `ack = tool_call_id` requires a matching tool_state/started

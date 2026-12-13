@@ -2,7 +2,7 @@
 use super::{bridge, limits::Limits};
 use mare_shared::lua::{json_to_lua_lossless, nil_err, reg, strict_lua_to_json};
 use mlua::{
-    Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib, Table, UserData, UserDataMethods, Value,
+    Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib, Table, UserData, UserDataRegistry, Value,
     VmState,
 };
 use std::sync::{
@@ -192,7 +192,7 @@ impl Sandbox {
     }
 }
 impl UserData for Sandbox {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.LuaSandbox", "configure", |parent, this, opts: Table| {
             let limits = Limits::new(&Some(opts.clone()))?;
             this.vm.set_memory_limit(limits.memory)?;

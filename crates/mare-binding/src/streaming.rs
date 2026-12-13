@@ -10,7 +10,7 @@
 pub struct TextBuffer(Vec<u8>);
 
 impl mlua::UserData for TextBuffer {
-    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut mlua::UserDataRegistry<Self>) {
         use mare_shared::lua::reg;
         reg::sync_method_mut(methods, "mare.StreamBuffer", "append", |_, this, bytes: mlua::LuaString| {
             this.append(bytes.as_bytes().as_ref());
@@ -240,7 +240,7 @@ fn lua_kind(kind: &str) -> mlua::Result<DeltaKind> {
 }
 
 impl mlua::UserData for LuaCoalescer {
-    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut mlua::UserDataRegistry<Self>) {
         use mare_shared::lua::reg;
         reg::sync_method_mut(
             methods,

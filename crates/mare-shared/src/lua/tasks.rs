@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use mlua::{AnyUserData, Function, Lua, MultiValue, UserData, UserDataMethods};
+use mlua::{AnyUserData, Function, Lua, MultiValue, UserData, UserDataRegistry};
 use tokio::task::JoinHandle;
 
 #[derive(Default)]
@@ -117,7 +117,7 @@ impl TaskHandle {
 }
 
 impl UserData for TaskHandle {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         // task:wait() -> results... (raises the task's error)
         super::reg::async_method(m, "mare.Task", "wait", |_, this, ()| async move {
             // Every waiter observes the task-owned outcome without holding any borrow across await,
@@ -152,7 +152,7 @@ impl UserData for TaskHandle {
 pub struct Token(pub tokio_util::sync::CancellationToken);
 
 impl UserData for Token {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         super::reg::sync_method(m, "mare.Token", "cancel", |_, this, ()| {
             this.0.cancel();
             Ok(())

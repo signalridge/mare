@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use futures_util::future::select_all;
-use mlua::{AnyUserData, Function, Lua, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value};
+use mlua::{AnyUserData, Function, Lua, MultiValue, ObjectLike, Table, UserData, UserDataRegistry, Value};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -52,7 +52,7 @@ pub struct BoundedReceiver {
 }
 
 impl UserData for Sender {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         mare_shared::lua::reg::sync_method(m, "mare.Sender", "send", |_, this, v: Value| {
             if this.closed.is_cancelled() {
                 return Ok(false);
@@ -68,7 +68,7 @@ impl UserData for Sender {
 macro_rules! impl_receiver_methods {
     ($ty:ty) => {
         impl UserData for $ty {
-            fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+            fn register(m: &mut UserDataRegistry<Self>) {
                 mare_shared::lua::reg::async_method(m, "mare.Receiver", "recv", |_, this, ()| async move {
                     let mut rx = this.rx.lock().await;
                     if this.closed.is_cancelled() {
@@ -105,7 +105,7 @@ macro_rules! impl_receiver_methods {
 impl_receiver_methods!(Receiver);
 
 impl UserData for BoundedSender {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         mare_shared::lua::reg::async_method(m, "mare.BoundedSender", "send", |_, this, v: Value| {
             let tx = this.tx.clone();
             let closed = this.closed.clone();

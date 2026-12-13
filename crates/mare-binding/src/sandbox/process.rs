@@ -1,6 +1,6 @@
 use super::{execution::Session, limits::Limits, wire::Capability};
 use mare_shared::lua::{nil_err, reg, strict_lua_to_json};
-use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataRegistry, Value};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -188,7 +188,7 @@ impl Sandbox {
     }
 }
 impl UserData for Sandbox {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut UserDataRegistry<Self>) {
         reg::sync_method(methods, "mare.LuaSandbox", "stop", |_, this, ()| {
             if let Some(limits) = this.active.lock().unwrap().as_ref() {
                 limits.stop("cancelled");

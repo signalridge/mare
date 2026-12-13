@@ -236,7 +236,8 @@ impl UserData for Response {
         f.add_field_method_get("ok", |_, this| Ok((200..300).contains(&this.status)));
         f.add_field_method_get("headers", |lua, this| headers_table(lua, &this.headers));
     }
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
+        Self::add_fields(m);
         // read() -> next body chunk | nil
         reg::async_method(m, "mare.Response", "read", |lua, this, ()| async move {
             let mut g = this.body.lock().await;

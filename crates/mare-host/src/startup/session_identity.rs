@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 use mlua::thread::ThreadStatus;
-use mlua::{MetaMethod, Table, UserData, UserDataMethods, Value};
+use mlua::{MetaMethod, Table, UserData, UserDataRegistry, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::startup::request_gate::HostSlot;
@@ -263,7 +263,7 @@ impl Drop for SessionSwitchHandle {
 }
 
 impl UserData for SessionSwitchHandle {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut UserDataRegistry<Self>) {
         mare_shared::lua::reg::sync_method_mut(
             methods,
             "mare.host.SessionSwitchHandle",

@@ -8,7 +8,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use mlua::{Lua, Table, UserData, UserDataMethods};
+use mlua::{Lua, Table, UserData, UserDataRegistry};
 
 use mare_shared::lua::rt_err;
 use mare_shared::private::{LockError, LockGuard, create_dir_all, lock_file_async, lock_opened_file_async};
@@ -16,7 +16,7 @@ use mare_shared::private::{LockError, LockGuard, create_dir_all, lock_file_async
 struct Guard(std::sync::Mutex<Option<LockGuard>>);
 
 impl UserData for Guard {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         mare_shared::lua::reg::sync_method(m, "mare.FileLockGuard", "release", |_, this, ()| {
             if let Ok(mut g) = this.0.lock()
                 && let Some(mut guard) = g.take()

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, MultiValue, Table, UserData, UserDataRegistry, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::sync::{Mutex, watch};
 
@@ -141,7 +141,7 @@ impl UnixConn {
 }
 
 impl UserData for UnixConn {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         // conn:write_line(s [, {timeout_ms}]) -> true | nil, err
         reg::async_method(
             m,
@@ -207,7 +207,7 @@ impl Drop for UnixServer {
 }
 
 impl UserData for UnixServer {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.UnixServer", "path", |_, this, ()| Ok(this.path.to_string_lossy().into_owned()));
         reg::sync_method_mut(m, "mare.UnixServer", "close", |_, this, ()| {
             this.close();

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mlua::{Table, UserData, UserDataMethods, Value};
+use mlua::{Table, UserData, UserDataRegistry, Value};
 
 use mare_shared::style::Theme;
 use mare_shared::ui::{SelectItem, SelectTab, UiCmd, UiShared};
@@ -71,7 +71,7 @@ pub(crate) struct SelectHandle {
 }
 
 impl UserData for SelectHandle {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+    fn register(methods: &mut UserDataRegistry<Self>) {
         // update(items) | update{items = …} | update{tabs = …} -> still open
         mare_shared::lua::reg::sync_method(methods, "mare.SelectHandle", "update", |_, this, t: Table| {
             if !this.open.load(Ordering::SeqCst) {

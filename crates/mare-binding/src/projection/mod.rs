@@ -1,6 +1,6 @@
 //! Explicit, VM-local sensitive value projection. No environment discovery or persistence.
 use mare_shared::lua::reg;
-use mlua::{Lua, Table, UserData, UserDataFields, UserDataMethods, Value};
+use mlua::{Lua, Table, UserData, UserDataFields, UserDataRegistry, Value};
 use std::collections::HashSet;
 use std::sync::{
     Arc, Mutex,
@@ -57,7 +57,7 @@ struct Changes {
 }
 
 impl UserData for Changes {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.ProjectionChanges", "close", |_, this, ()| {
             this.closed.cancel();
             Ok(())
@@ -128,7 +128,8 @@ impl UserData for Lease {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("reference", |_, this| Ok(this.reference.clone()));
     }
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
+        Self::add_fields(m);
         reg::sync_method(m, "mare.ProjectionLease", "close", |_, this, ()| {
             this.close();
             Ok(())

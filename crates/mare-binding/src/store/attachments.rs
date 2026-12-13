@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use mlua::{Lua, UserData, UserDataMethods};
+use mlua::{Lua, UserData, UserDataRegistry};
 
 use mare_shared::lua::{reg, rt_err};
 
@@ -252,7 +252,7 @@ impl AttachmentStage {
 }
 
 impl UserData for AttachmentStage {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.AttachmentStage", "close", |lua, this, ()| {
             host_only(lua, "close attachment staging")?;
             this.inner.lock().unwrap().take();

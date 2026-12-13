@@ -9,7 +9,7 @@ use http_body_util::BodyExt;
 use hyper::body::{Frame, Incoming};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
+use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataRegistry, Value};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
@@ -120,7 +120,8 @@ impl UserData for HttpRequest {
         f.add_field_method_get("cancel", |_, this| Ok(Token(this.cancel.clone())));
     }
 
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
+        Self::add_fields(m);
         reg::async_method(m, "mare.HttpRequest", "read", |lua, this, ()| async move {
             let mut st = this.body.lock().await;
             let Some(inc) = st.incoming.as_mut() else {

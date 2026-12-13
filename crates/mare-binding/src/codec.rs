@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataRegistry, Value};
 use sha2::{Digest, Sha256};
 
 use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, nil_err, reg, rt_err, strict_lua_to_json};
@@ -125,7 +125,7 @@ struct OutputSchema {
 }
 
 impl UserData for OutputSchema {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.OutputSchema", "value", |lua, this, ()| {
             let value = json_to_lua_lossless(lua, &this.wire)?;
             mare_shared::lua::mark_tool_schema(lua, &value)?;
@@ -148,7 +148,7 @@ struct ToolSchema {
 }
 
 impl UserData for ToolSchema {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::sync_method(m, "mare.ToolSchema", "value", |lua, this, ()| {
             let value = json_to_lua_lossless(lua, &this.wire)?;
             mare_shared::lua::mark_tool_schema(lua, &value)?;

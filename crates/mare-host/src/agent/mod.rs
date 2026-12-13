@@ -7,7 +7,7 @@ mod runtime;
 
 use std::path::PathBuf;
 
-use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use mlua::{Lua, Table, UserData, UserDataRegistry, Value};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -255,7 +255,7 @@ pub struct AgentHandle {
 }
 
 impl UserData for AgentHandle {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         use mare_shared::lua::reg;
         reg::sync_method(m, "mare.SubagentHandle", "subagent_id", |_, this, ()| Ok(this.id.clone()));
         reg::sync_method(m, "mare.SubagentHandle", "info", |lua, this, ()| {
@@ -337,7 +337,7 @@ impl SubagentTranscriptReader {
 }
 
 impl UserData for SubagentTranscriptReader {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         use mare_shared::lua::reg;
         reg::sync_method(m, "mare.SubagentTranscriptReader", "snapshot", |lua, this, ()| {
             json_to_lua_lossless_bounded(

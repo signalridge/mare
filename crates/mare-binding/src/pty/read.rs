@@ -25,7 +25,7 @@ impl Pty {
     }
 }
 
-pub(super) fn methods<M: UserDataMethods<Pty>>(m: &mut M) {
+pub(super) fn methods(m: &mut UserDataRegistry<Pty>) {
     reg::sync_method(m, "mare.Pty", "view", |lua, this, opts: Option<Table>| {
         this.lease.check(lua)?;
         if !this.view_enabled {

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use mlua::{Table, UserData, UserDataMethods};
+use mlua::{Table, UserData, UserDataRegistry};
 #[cfg(test)]
 use tokio::io::AsyncWrite;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
@@ -432,7 +432,7 @@ impl Drop for ServerWs {
 }
 
 impl UserData for ServerWs {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+    fn register(m: &mut UserDataRegistry<Self>) {
         reg::async_method(
             m,
             "mare.ServerWs",

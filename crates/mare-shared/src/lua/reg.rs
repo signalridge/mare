@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use mlua::{
@@ -20,6 +21,9 @@ use mlua::{
 
 const VM_MANIFEST_KEY: &str = "mare.lua_api.manifest";
 const CLEAN_TRAMPOLINE_KEY: &str = "mare.lua_api.clean_trampoline";
+const METHOD_CACHE_KEY: &str = "mare.lua_api.methods";
+
+static NEXT_METHOD_ID: AtomicI64 = AtomicI64::new(1);
 
 fn friendly_rust_type(rust_ty: &str) -> String {
     let trimmed = rust_ty.trim();
@@ -105,7 +109,7 @@ fn clean_error_text(raw: &str) -> String {
     s.trim_end().to_owned()
 }
 
-fn settle_to_lua_pair(lua: &Lua, res: mlua::Result<MultiValue>) -> mlua::Result<MultiValue> {
+fn settle_to_lua_pair(lua: &Lua, res: mlua::Result<MultiValue>, flatten_coded: bool) -> mlua::Result<MultiValue> {
     match res {
         Ok(mut mv) => {
             mv.push_front(Value::Boolean(true));
@@ -118,7 +122,9 @@ fn settle_to_lua_pair(lua: &Lua, res: mlua::Result<MultiValue>) -> mlua::Result<
             if let Some(tbl) = crate::lua_error::recall_mlua_error(lua, &err) {
                 return Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::Table(tbl)]));
             }
-            if let Some(coded) = err.chain().find_map(|cause| cause.downcast_ref::<crate::errors::Coded>()) {
+            if flatten_coded
+                && let Some(coded) = err.chain().find_map(|cause| cause.downcast_ref::<crate::errors::Coded>())
+            {
                 let tbl = crate::lua_error::error_value(lua, coded.code, &coded.message, Value::Nil)?;
                 return Ok(MultiValue::from_vec(vec![Value::Boolean(false), Value::Table(tbl)]));
             }
@@ -131,39 +137,32 @@ fn settle_to_lua_pair(lua: &Lua, res: mlua::Result<MultiValue>) -> mlua::Result<
     }
 }
 
-/// A `UserData` method cannot be wrapped in the Lua trampoline [`wrap_clean`] gives functions, so
-/// mlua always attaches a stack traceback to its errors. Plain errors (the ones a function reports
-/// as a clean message) are nested in a traceback-free callback error: mlua then shows only the
-/// innermost traceback, which is empty. Structured and uncatchable errors pass through unchanged.
-fn clean_method_error(lua: &Lua, err: mlua::Error) -> mlua::Error {
-    if is_uncatchable_error(&err)
-        || should_propagate_raw(&err)
-        || crate::lua_error::recall_mlua_error(lua, &err).is_some()
-        || err.chain().any(|cause| cause.downcast_ref::<crate::errors::Coded>().is_some())
-    {
-        return err;
+fn ensure_clean_trampoline(lua: &Lua) -> mlua::Result<Function> {
+    if let Ok(f) = lua.named_registry_value::<Function>(CLEAN_TRAMPOLINE_KEY) {
+        return Ok(f);
     }
-    mlua::Error::CallbackError {
-        traceback: String::new(),
-        cause: std::sync::Arc::new(mlua::Error::external(clean_error_text(&err.to_string()))),
-    }
+    let f: Function = lua
+        .load(
+            "local function check(ok, ...) if not ok then error(..., 0) end return ... end\n\
+             return function(f) return function(...) return check(f(...)) end end",
+        )
+        .set_name("@core/reg_clean")
+        .eval()?;
+    lua.set_named_registry_value(CLEAN_TRAMPOLINE_KEY, &f)?;
+    Ok(f)
 }
 
 fn wrap_clean(lua: &Lua, inner: Function) -> mlua::Result<Function> {
-    let trampoline = if let Ok(f) = lua.named_registry_value::<Function>(CLEAN_TRAMPOLINE_KEY) {
-        f
-    } else {
-        let f: Function = lua
-            .load(
-                "local function check(ok, ...) if not ok then error(..., 0) end return ... end\n\
-                 return function(f) return function(...) return check(f(...)) end end",
-            )
-            .set_name("@core/reg_clean")
-            .eval()?;
-        lua.set_named_registry_value(CLEAN_TRAMPOLINE_KEY, &f)?;
-        f
-    };
-    trampoline.call(inner)
+    ensure_clean_trampoline(lua)?.call(inner)
+}
+
+fn ensure_method_cache(lua: &Lua) -> mlua::Result<Table> {
+    if let Ok(tbl) = lua.named_registry_value::<Table>(METHOD_CACHE_KEY) {
+        return Ok(tbl);
+    }
+    let tbl = lua.create_table()?;
+    lua.set_named_registry_value(METHOD_CACHE_KEY, tbl.clone())?;
+    Ok(tbl)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,7 +339,7 @@ where
     let inner = lua.create_function(move |lua, args: MultiValue| {
         let res =
             parse_args::<A>(lua, &name, args).and_then(|parsed| func(lua, parsed).and_then(|r| r.into_lua_multi(lua)));
-        settle_to_lua_pair(lua, res)
+        settle_to_lua_pair(lua, res, true)
     })?;
     wrap_clean(lua, inner)
 }
@@ -357,7 +356,7 @@ where
     let inner = lua.create_function_mut(move |lua, args: MultiValue| {
         let res =
             parse_args::<A>(lua, &name, args).and_then(|parsed| func(lua, parsed).and_then(|r| r.into_lua_multi(lua)));
-        settle_to_lua_pair(lua, res)
+        settle_to_lua_pair(lua, res, true)
     })?;
     wrap_clean(lua, inner)
 }
@@ -380,7 +379,7 @@ where
                 Ok(f) => f.await.and_then(|r| r.into_lua_multi(&lua)),
                 Err(e) => Err(e),
             };
-            settle_to_lua_pair(&lua, res)
+            settle_to_lua_pair(&lua, res, true)
         }
     })?;
     wrap_clean(lua, inner)
@@ -526,89 +525,119 @@ fn method_receiver<U: mlua::FromLua>(
     })
 }
 
+fn cached_clean_method<T, UDF, Build>(
+    fields: &mut UDF,
+    class_name: &str,
+    name: &str,
+    is_async: bool,
+    build_inner: Build,
+) where
+    UDF: UserDataFields<T>,
+    Build: FnOnce(&Lua, String, String) -> mlua::Result<Function> + MaybeSend + 'static,
+{
+    let full = format!("{class_name}:{name}");
+    let class = class_name.to_owned();
+    record_public(None, &full, is_async);
+    let cache_id = NEXT_METHOD_ID.fetch_add(1, Ordering::Relaxed);
+    let state = Mutex::new(Some((build_inner, full, class)));
+    fields.add_field_function_get(name, move |lua, _| {
+        let cache = ensure_method_cache(lua)?;
+        if let Some(cached) = cache.raw_get::<Option<Function>>(cache_id)? {
+            return Ok(cached);
+        }
+        let trampoline = ensure_clean_trampoline(lua)?;
+        let (build, full, class) =
+            state.lock().expect("lua method registration lock").take().ok_or(mlua::Error::CallbackDestructed)?;
+        let inner = build(lua, full, class)?;
+        let wrapped: Function = trampoline.call(inner)?;
+        cache.raw_set(cache_id, &wrapped)?;
+        Ok(wrapped)
+    });
+}
+
 /// Register a public synchronous `UserData` method under `"{class_name}:{name}"`.
-pub fn sync_method<T: 'static, UDM, M, A, R>(methods: &mut UDM, class_name: &str, name: &str, method: M)
+pub fn sync_method<T: 'static, UDF, M, A, R>(fields: &mut UDF, class_name: &str, name: &str, method: M)
 where
-    UDM: UserDataMethods<T>,
+    UDF: UserDataFields<T>,
     M: Fn(&Lua, &T, A) -> mlua::Result<R> + MaybeSend + 'static,
     A: FromLuaMulti,
     R: IntoLuaMulti,
 {
-    let full = format!("{class_name}:{name}");
-    let class = class_name.to_owned();
-    record_public(None, &full, false);
-    methods.add_function(name, move |lua, mut args: MultiValue| {
-        method_receiver::<mlua::UserDataRef<T>>(lua, &full, &class, &mut args)
-            .and_then(|this| parse_args::<A>(lua, &full, args).and_then(|parsed| method(lua, &this, parsed)))
-            .map_err(|err| clean_method_error(lua, err))
+    cached_clean_method(fields, class_name, name, false, move |lua, full, class| {
+        lua.create_function(move |lua, mut args: MultiValue| {
+            let res = method_receiver::<mlua::UserDataRef<T>>(lua, &full, &class, &mut args).and_then(|this| {
+                parse_args::<A>(lua, &full, args)
+                    .and_then(|parsed| method(lua, &this, parsed).and_then(|r| r.into_lua_multi(lua)))
+            });
+            settle_to_lua_pair(lua, res, false)
+        })
     });
 }
 
 /// Register a public mutable synchronous `UserData` method under `"{class_name}:{name}"`.
-pub fn sync_method_mut<T: 'static, UDM, M, A, R>(methods: &mut UDM, class_name: &str, name: &str, mut method: M)
+pub fn sync_method_mut<T: 'static, UDF, M, A, R>(fields: &mut UDF, class_name: &str, name: &str, mut method: M)
 where
-    UDM: UserDataMethods<T>,
+    UDF: UserDataFields<T>,
     M: FnMut(&Lua, &mut T, A) -> mlua::Result<R> + MaybeSend + 'static,
     A: FromLuaMulti,
     R: IntoLuaMulti,
 {
-    let full = format!("{class_name}:{name}");
-    let class = class_name.to_owned();
-    record_public(None, &full, false);
-    methods.add_function_mut(name, move |lua, mut args: MultiValue| {
-        method_receiver::<mlua::UserDataRefMut<T>>(lua, &full, &class, &mut args)
-            .and_then(|mut this| parse_args::<A>(lua, &full, args).and_then(|parsed| method(lua, &mut this, parsed)))
-            .map_err(|err| clean_method_error(lua, err))
+    cached_clean_method(fields, class_name, name, false, move |lua, full, class| {
+        lua.create_function_mut(move |lua, mut args: MultiValue| {
+            let res = method_receiver::<mlua::UserDataRefMut<T>>(lua, &full, &class, &mut args).and_then(|mut this| {
+                parse_args::<A>(lua, &full, args)
+                    .and_then(|parsed| method(lua, &mut this, parsed).and_then(|r| r.into_lua_multi(lua)))
+            });
+            settle_to_lua_pair(lua, res, false)
+        })
     });
 }
 
 /// Register a public asynchronous `UserData` method under `"{class_name}:{name}"`.
-pub fn async_method<T: 'static, UDM, M, A, MR, R>(methods: &mut UDM, class_name: &str, name: &str, method: M)
+pub fn async_method<T: 'static, UDF, M, A, MR, R>(fields: &mut UDF, class_name: &str, name: &str, method: M)
 where
-    UDM: UserDataMethods<T>,
+    UDF: UserDataFields<T>,
     M: Fn(Lua, mlua::UserDataRef<T>, A) -> MR + MaybeSend + 'static,
     A: FromLuaMulti,
     MR: Future<Output = mlua::Result<R>> + MaybeSend + 'static,
     R: IntoLuaMulti,
 {
-    let full = format!("{class_name}:{name}");
-    let class = class_name.to_owned();
-    record_public(None, &full, true);
-    methods.add_async_function(name, move |lua, mut args: MultiValue| {
-        let fut = method_receiver::<mlua::UserDataRef<T>>(&lua, &full, &class, &mut args)
-            .and_then(|this| parse_args::<A>(&lua, &full, args).map(|p| method(lua.clone(), this, p)));
-        async move {
-            match fut {
-                Ok(fut) => fut.await,
-                Err(err) => Err(err),
+    cached_clean_method(fields, class_name, name, true, move |lua, full, class| {
+        lua.create_async_function(move |lua, mut args: MultiValue| {
+            let fut = method_receiver::<mlua::UserDataRef<T>>(&lua, &full, &class, &mut args)
+                .and_then(|this| parse_args::<A>(&lua, &full, args).map(|p| method(lua.clone(), this, p)));
+            async move {
+                let res = match fut {
+                    Ok(fut) => fut.await.and_then(|r| r.into_lua_multi(&lua)),
+                    Err(err) => Err(err),
+                };
+                settle_to_lua_pair(&lua, res, false)
             }
-            .map_err(|err| clean_method_error(&lua, err))
-        }
+        })
     });
 }
 
 /// Register a public mutable asynchronous `UserData` method under `"{class_name}:{name}"`.
-pub fn async_method_mut<T: 'static, UDM, M, A, MR, R>(methods: &mut UDM, class_name: &str, name: &str, method: M)
+pub fn async_method_mut<T: 'static, UDF, M, A, MR, R>(fields: &mut UDF, class_name: &str, name: &str, method: M)
 where
-    UDM: UserDataMethods<T>,
+    UDF: UserDataFields<T>,
     M: Fn(Lua, mlua::UserDataRefMut<T>, A) -> MR + MaybeSend + 'static,
     A: FromLuaMulti,
     MR: Future<Output = mlua::Result<R>> + MaybeSend + 'static,
     R: IntoLuaMulti,
 {
-    let full = format!("{class_name}:{name}");
-    let class = class_name.to_owned();
-    record_public(None, &full, true);
-    methods.add_async_function(name, move |lua, mut args: MultiValue| {
-        let fut = method_receiver::<mlua::UserDataRefMut<T>>(&lua, &full, &class, &mut args)
-            .and_then(|this| parse_args::<A>(&lua, &full, args).map(|p| method(lua.clone(), this, p)));
-        async move {
-            match fut {
-                Ok(fut) => fut.await,
-                Err(err) => Err(err),
+    cached_clean_method(fields, class_name, name, true, move |lua, full, class| {
+        lua.create_async_function(move |lua, mut args: MultiValue| {
+            let fut = method_receiver::<mlua::UserDataRefMut<T>>(&lua, &full, &class, &mut args)
+                .and_then(|this| parse_args::<A>(&lua, &full, args).map(|p| method(lua.clone(), this, p)));
+            async move {
+                let res = match fut {
+                    Ok(fut) => fut.await.and_then(|r| r.into_lua_multi(&lua)),
+                    Err(err) => Err(err),
+                };
+                settle_to_lua_pair(&lua, res, false)
             }
-            .map_err(|err| clean_method_error(&lua, err))
-        }
+        })
     });
 }
 
@@ -854,53 +883,198 @@ pub fn register_userdata<T: UserData + 'static>(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mlua::ObjectLike;
 
-    struct Probe;
+    struct Probe(u32);
     impl mlua::UserData for Probe {
-        fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        fn register(methods: &mut mlua::UserDataRegistry<Self>) {
             sync_method(methods, "mare.Probe", "check", |_, _, s: String| Ok(s));
             sync_method(methods, "mare.Probe", "fail", |_, _, ()| -> mlua::Result<()> {
                 Err(mlua::Error::runtime("mare.Probe:fail: nope"))
             });
+            sync_method(methods, "mare.Probe", "coded", |_, _, ()| -> mlua::Result<()> {
+                Err(mlua::Error::external(crate::errors::Coded { code: "cancelled", message: "cancelled".into() }))
+            });
+            sync_method(methods, "mare.Probe", "invoke", |_, _, f: Function| f.call::<MultiValue>(()));
+            sync_method_mut(methods, "mare.Probe", "bump", |_, this, n: u32| {
+                this.0 += n;
+                Ok(this.0)
+            });
+            sync_method_mut(methods, "mare.Probe", "fail_mut", |_, _, ()| -> mlua::Result<()> {
+                Err(mlua::Error::runtime("mare.Probe:fail_mut: nope"))
+            });
+            sync_method_mut(methods, "mare.Probe", "invoke_mut", |_, _, f: Function| f.call::<MultiValue>(()));
             async_method(methods, "mare.Probe", "later", |_, _, s: String| async move { Ok(s) });
+            async_method(methods, "mare.Probe", "later_fail", |_, _, ()| async move {
+                Err::<(), _>(mlua::Error::runtime("mare.Probe:later_fail: nope"))
+            });
+            async_method(methods, "mare.Probe", "later_coded", |_, _, ()| async move {
+                Err::<(), _>(mlua::Error::external(crate::errors::Coded {
+                    code: "cancelled",
+                    message: "cancelled".into(),
+                }))
+            });
+            async_method_mut(methods, "mare.Probe", "later_bump", |_, mut this, n: u32| async move {
+                this.0 += n;
+                Ok(this.0)
+            });
+            async_method_mut(methods, "mare.Probe", "later_fail_mut", |_, _, ()| async move {
+                Err::<(), _>(mlua::Error::runtime("mare.Probe:later_fail_mut: nope"))
+            });
         }
     }
 
-    /// #855: errors from `UserData` methods read like the ones from functions, without the mlua
-    /// stack traceback.
+    /// #855: errors from `UserData` methods read like the ones from functions: plain errors arrive
+    /// as exact single-line Lua strings (no trailing newlines, no stack traceback), while `Coded`,
+    /// `mare.Error`, and borrow errors pass through intact.
     #[tokio::test]
     async fn userdata_method_errors_carry_no_stack_traceback() {
         let lua = Lua::new();
-        lua.globals().set("P", Probe).unwrap();
-        let errs: Vec<String> = lua
+        let ud = lua.create_userdata(Probe(0)).unwrap();
+        lua.globals().set("P", ud.clone()).unwrap();
+        let mare_err = crate::lua_error::error_value(&lua, "invalid_arguments", "bad widget", Value::Nil).unwrap();
+        lua.globals().set("MARE_ERR", mare_err).unwrap();
+
+        let (types, errs): (Vec<String>, Vec<String>) = lua
             .load(
                 r#"
-                local out = {}
+                local types, out = {}, {}
                 for _, f in ipairs({
                     function() return P:check() end,
                     function() return P:fail() end,
-                    function() return P:later({}) end,
                     function() return P.check(nil, "x") end,
+                    function() return P:bump("bad") end,
+                    function() return P:fail_mut() end,
+                    function() return P.bump(nil, 1) end,
+                    function() return P:later({}) end,
+                    function() return P:later_fail() end,
                     function() return P.later(nil, "x") end,
+                    function() return P:later_bump("bad") end,
+                    function() return P:later_fail_mut() end,
+                    function() return P.later_bump(nil, 1) end,
                 }) do
                     local ok, e = pcall(f)
                     assert(not ok)
+                    types[#types + 1] = type(e)
                     out[#out + 1] = tostring(e)
                 end
-                return out
+                return types, out
                 "#,
             )
             .call_async(())
             .await
             .unwrap();
-        for e in &errs {
-            assert!(!e.contains("stack traceback") && !e.contains("runtime error"), "{e}");
+        for (i, ty) in types.iter().enumerate() {
+            assert_eq!(ty, "string", "case {i} expected Lua string error, got {ty}: {:?}", errs[i]);
         }
-        assert!(errs[0].trim_end().starts_with("mare.Probe:check: bad argument"), "{}", errs[0]);
-        assert_eq!(errs[1].trim_end(), "mare.Probe:fail: nope");
-        assert!(errs[2].trim_end().starts_with("mare.Probe:later: bad argument"), "{}", errs[2]);
-        assert_eq!(errs[3].trim_end(), "mare.Probe:check: bad self (expected mare.Probe, got nil; call it with `:`)");
-        assert!(errs[4].trim_end().starts_with("mare.Probe:later: bad self"), "{}", errs[4]);
+        for e in &errs {
+            assert!(!e.contains('\n') && !e.contains("stack traceback") && !e.contains("runtime error"), "{e:?}");
+        }
+        assert_eq!(errs[0], "mare.Probe:check: bad argument (expected string, got nil)");
+        assert_eq!(errs[1], "mare.Probe:fail: nope");
+        assert_eq!(errs[2], "mare.Probe:check: bad self (expected mare.Probe, got nil; call it with `:`)");
+        assert_eq!(
+            errs[3],
+            "mare.Probe:bump: bad argument (expected integer, got string (expected number or string coercible to number))"
+        );
+        assert_eq!(errs[4], "mare.Probe:fail_mut: nope");
+        assert_eq!(errs[5], "mare.Probe:bump: bad self (expected mare.Probe, got nil; call it with `:`)");
+        assert_eq!(errs[6], "mare.Probe:later: bad argument (expected string, got table)");
+        assert_eq!(errs[7], "mare.Probe:later_fail: nope");
+        assert_eq!(errs[8], "mare.Probe:later: bad self (expected mare.Probe, got nil; call it with `:`)");
+        assert_eq!(
+            errs[9],
+            "mare.Probe:later_bump: bad argument (expected integer, got string (expected number or string coercible to number))"
+        );
+        assert_eq!(errs[10], "mare.Probe:later_fail_mut: nope");
+        assert_eq!(errs[11], "mare.Probe:later_bump: bad self (expected mare.Probe, got nil; call it with `:`)");
+
+        // Direct Rust `ud.call_method(...)` matches `sync_fn`'s `RuntimeError` (no `\n>\n` corruption).
+        let direct_err = ud.call_method::<()>("fail", ()).unwrap_err();
+        let direct_text = direct_err.to_string();
+        assert!(matches!(direct_err, mlua::Error::RuntimeError(_)), "expected RuntimeError, got {direct_err:?}");
+        assert!(!direct_text.contains("\n>\n"), "corrupted direct call_method error: {direct_text:?}");
+        assert_eq!(direct_text.lines().next(), Some("runtime error: mare.Probe:fail: nope"));
+
+        // `Coded` external errors remain downcastable (matching `mare-host` subagent wait callers).
+        let sync_coded = lua.load("return P:coded()").eval::<Value>().unwrap_err();
+        assert!(
+            sync_coded.chain().any(|c| c.downcast_ref::<crate::errors::Coded>().is_some_and(|e| e.code == "cancelled")),
+            "sync Coded metadata lost: {sync_coded:?}"
+        );
+        let async_coded = lua.load("return P:later_coded()").eval_async::<Value>().await.unwrap_err();
+        assert!(
+            async_coded
+                .chain()
+                .any(|c| c.downcast_ref::<crate::errors::Coded>().is_some_and(|e| e.code == "cancelled")),
+            "async Coded metadata lost: {async_coded:?}"
+        );
+
+        // Structured `mare.Error` tables survive across method boundaries intact.
+        let (err_type, err_code, err_msg): (String, String, String) = lua
+            .load(
+                r#"
+                local ok, e = pcall(function()
+                    return P:invoke(function() error(MARE_ERR, 0) end)
+                end)
+                assert(not ok)
+                return type(e), e.code, e.message
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(err_type, "table");
+        assert_eq!(err_code, "invalid_arguments");
+        assert_eq!(err_msg, "bad widget");
+
+        // Reentrant borrow conflicts report UserDataBorrowError / UserDataBorrowMutError cleanly
+        // rather than misreporting `bad self`.
+        let (mut_borrow_ty, mut_borrow_err, imm_borrow_ty, imm_borrow_err): (String, String, String, String) = lua
+            .load(
+                r#"
+                local m_ty, m_err = P:invoke(function()
+                    local ok, e = pcall(function() return P:bump(1) end)
+                    assert(not ok)
+                    return type(e), tostring(e)
+                end)
+                local i_ty, i_err = P:invoke_mut(function()
+                    local ok, e = pcall(function() return P:check("x") end)
+                    assert(not ok)
+                    return type(e), tostring(e)
+                end)
+                return m_ty, m_err, i_ty, i_err
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(mut_borrow_ty, "string");
+        assert_eq!(mut_borrow_err, "error mutably borrowing userdata");
+        assert_eq!(imm_borrow_ty, "string");
+        assert_eq!(imm_borrow_err, "error borrowing userdata");
+
+        // Happy paths (including repeated calls hitting the VM cache and mutable methods).
+        let (a, b, c): (u32, u32, String) =
+            lua.load(r#"return P:bump(2), P:later_bump(3), P:later("ok")"#).eval_async().await.unwrap();
+        assert_eq!((a, b, c), (2, 5, "ok".into()));
+
+        // Two distinct Rust UserData types sharing the same Lua class/method name must not collide
+        // in the per-VM method cache (mirrors `mare.Receiver` / `mare.LuaSandbox`).
+        struct SharedA(&'static str);
+        impl mlua::UserData for SharedA {
+            fn register(m: &mut mlua::UserDataRegistry<Self>) {
+                sync_method(m, "mare.SharedTest", "tag", |_, this, ()| Ok(this.0));
+            }
+        }
+        struct SharedB(&'static str);
+        impl mlua::UserData for SharedB {
+            fn register(m: &mut mlua::UserDataRegistry<Self>) {
+                sync_method(m, "mare.SharedTest", "tag", |_, this, ()| Ok(this.0));
+            }
+        }
+        lua.globals().set("SA", SharedA("alpha")).unwrap();
+        lua.globals().set("SB", SharedB("beta")).unwrap();
+        let (ta, tb): (String, String) = lua.load("return SA:tag(), SB:tag()").eval().unwrap();
+        assert_eq!((ta, tb), ("alpha".into(), "beta".into()));
     }
 
     #[test]
