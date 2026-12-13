@@ -177,7 +177,47 @@ fn plain_dir(path: &Path) -> std::io::Result<()> {
     mare_shared::private::check(path).map_err(std::io::Error::other)?;
     Ok(())
 }
+#[cfg(test)]
+type BlockingHook = Box<dyn FnOnce() + Send>;
+#[cfg(test)]
+type ScopedHookSlot = std::sync::Mutex<Vec<(PathBuf, BlockingHook)>>;
+#[cfg(test)]
+static BLOCKING_IO_HOOK: ScopedHookSlot = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+static PENDING_DROP_HOOK: ScopedHookSlot = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+struct HookGuard {
+    slot: &'static ScopedHookSlot,
+    root: PathBuf,
+}
+#[cfg(test)]
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).retain(|(root, _)| root != &self.root);
+    }
+}
+
+#[cfg(test)]
+fn install_test_hook(slot: &'static ScopedHookSlot, root: PathBuf, hook: BlockingHook) -> HookGuard {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).push((root.clone(), hook));
+    HookGuard { slot, root }
+}
+
+#[cfg(test)]
+fn fire_test_hook(slot: &ScopedHookSlot, matches: impl Fn(&Path) -> bool) {
+    let hook = {
+        let mut hooks = slot.lock().unwrap_or_else(|e| e.into_inner());
+        hooks.iter().position(|(root, _)| matches(root)).map(|idx| hooks.swap_remove(idx).1)
+    };
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 fn validate(base: &Path, path: &Path) -> mlua::Result<()> {
+    #[cfg(test)]
+    fire_test_hook(&BLOCKING_IO_HOOK, |root| root == base);
     let parent = path.parent().ok_or_else(|| rt_err("invalid spill path"))?;
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     let owner = parent.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -233,6 +273,8 @@ fn save(base: &Path, owner: &str, text: &[u8]) -> mlua::Result<PathBuf> {
     save_with_name(base, owner, text, None)
 }
 fn save_with_name(base: &Path, owner: &str, text: &[u8], suggested_name: Option<&str>) -> mlua::Result<PathBuf> {
+    #[cfg(test)]
+    fire_test_hook(&BLOCKING_IO_HOOK, |root| root == base);
     if owner.is_empty() {
         return Err(rt_err("spill requires a session id"));
     }
@@ -339,6 +381,8 @@ struct PendingFile(Option<PathBuf>);
 impl Drop for PendingFile {
     fn drop(&mut self) {
         if let Some(path) = self.0.take() {
+            #[cfg(test)]
+            fire_test_hook(&PENDING_DROP_HOOK, |root| path.starts_with(root));
             let _ = fs::remove_file(path);
         }
     }
@@ -431,6 +475,12 @@ pub(super) fn parse_save_opts(opts: Option<&Table>) -> mlua::Result<SaveOpts> {
     Ok(SaveOpts { suggested_name, source })
 }
 
+struct LeasedPendingFile {
+    // Field drop order is significant: clean up the unadvertised file before releasing the store lease.
+    pending: PendingFile,
+    _lease: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+
 async fn save_value(
     lua: &Lua,
     store: &local::Store,
@@ -438,7 +488,7 @@ async fn save_value(
     bytes: Vec<u8>,
     opts: SaveOpts,
 ) -> mlua::Result<(bool, mlua::Value)> {
-    let _lease = store.lease().await?;
+    let lease = store.lease().await?;
     let scope = current_scope(lua, &None)?;
     if scope.cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
         return Err(rt_err("spill owner was canceled"));
@@ -459,9 +509,8 @@ async fn save_value(
     let key = owner_key(&owner);
     let suggested_name = opts.suggested_name.clone();
     let mut pending = tokio::task::spawn_blocking(move || {
-        save_with_name(&base, &owner, &bytes, suggested_name.as_deref())
-            .map(|path| PendingFile(Some(path)))
-            .map_err(|e| e.to_string())
+        let path = save_with_name(&base, &owner, &bytes, suggested_name.as_deref()).map_err(|e| e.to_string())?;
+        Ok::<_, String>(LeasedPendingFile { pending: PendingFile(Some(path)), _lease: lease })
     })
     .await
     .map_err(rt_err)?
@@ -469,7 +518,7 @@ async fn save_value(
     if scope.cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
         return Err(rt_err("spill owner was canceled"));
     }
-    let path = pending.0.as_ref().ok_or_else(|| rt_err("spill write did not produce a file"))?;
+    let path = pending.pending.0.as_ref().ok_or_else(|| rt_err("spill write did not produce a file"))?;
     let path_str = path.to_string_lossy();
     let result = lua.create_table()?;
     result.set("path", path_str.as_ref())?;
@@ -496,7 +545,7 @@ async fn save_value(
         }
         result.set("source", s)?;
     }
-    pending.0.take();
+    pending.pending.0.take();
     Ok((true, mlua::Value::Table(result)))
 }
 fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_dispose: bool) -> mlua::Result<Table> {
@@ -558,7 +607,7 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                 Ok(owner) => owner,
                 Err((code, msg)) => return coded_result(&lua, code, &msg),
             };
-            let _lease = store.lease().await?;
+            let lease = store.lease().await?;
             let base = store.config.root.clone();
             let path = match path_for_spill_id(&base, &owner, &spill_id) {
                 Ok(p) => p,
@@ -568,6 +617,7 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                 return coded_result(&lua, "denied", &e.to_string());
             }
             let paged = tokio::task::spawn_blocking(move || {
+                let _lease = lease;
                 validate(&base, &path).map_err(unknown_spill_err)?;
                 page(&path, offset, limit, cursor)
             })
@@ -610,7 +660,7 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                     Ok(owner) => owner,
                     Err((code, msg)) => return coded_result(&lua, code, &msg),
                 };
-                let _lease = store.lease().await?;
+                let lease = store.lease().await?;
                 let base = store.config.root.clone();
                 let path = match path_for_spill_id(&base, &owner, &spill_id) {
                     Ok(p) => p,
@@ -620,6 +670,7 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                     return coded_result(&lua, "denied", &e.to_string());
                 }
                 let removed = tokio::task::spawn_blocking(move || {
+                    let _lease = lease;
                     validate(&base, &path).map_err(unknown_spill_err)?;
                     fs::remove_file(path).map_err(unknown_spill_err)
                 })
@@ -802,5 +853,113 @@ mod tests {
         let spill_id = format!("{}:{stem}", owner_key("sess"));
         assert_eq!(path_for_spill_id(&base, "sess", &spill_id).unwrap(), a);
         assert_eq!(path_for_spill_id(&base, "other", &spill_id).unwrap_err().0, "spill.unknown_spill");
+    }
+
+    fn blocking_gate() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, BlockingHook) {
+        let (enter_tx, enter_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let hook: BlockingHook = Box::new(move || {
+            let _ = enter_tx.send(());
+            let _ = release_rx.recv();
+        });
+        (enter_rx, release_tx, hook)
+    }
+
+    async fn wait_signal(rx: std::sync::mpsc::Receiver<()>) {
+        tokio::task::spawn_blocking(move || rx.recv().unwrap()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dispose_waits_for_canceled_save_and_pending_file_cleanup() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let config = local::Config::resolve(Some(Path::new("results")), tmp.path(), Some(0)).unwrap();
+                let root = config.root.clone();
+                let store = local::Store::new(config);
+                let lua = Lua::new();
+                let api = store_api(&lua, store.clone(), "mare.LocalSpill", true).unwrap();
+                let save_fn: mlua::Function = api.get("save").unwrap();
+
+                let (save_entered, save_release, save_hook) = blocking_gate();
+                let (drop_entered, drop_release, drop_hook) = blocking_gate();
+                let _save_guard = install_test_hook(&BLOCKING_IO_HOOK, root.clone(), save_hook);
+                let _drop_guard = install_test_hook(&PENDING_DROP_HOOK, root.clone(), drop_hook);
+
+                let save_task = tokio::task::spawn_local(async move {
+                    save_fn.call_async::<mlua::Value>(("owner-cancel", "payload")).await
+                });
+                wait_signal(save_entered).await;
+                save_task.abort();
+                assert!(save_task.await.unwrap_err().is_cancelled());
+
+                let closing = store.clone();
+                let dispose = tokio::spawn(async move { closing.dispose().await.map_err(|e| e.to_string()) });
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                assert!(
+                    !dispose.is_finished(),
+                    "dispose() must wait while canceled save spawn_blocking I/O is still running"
+                );
+
+                save_release.send(()).unwrap();
+                wait_signal(drop_entered).await;
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                assert!(
+                    !dispose.is_finished(),
+                    "dispose() must wait until canceled save's PendingFile cleanup completes"
+                );
+
+                drop_release.send(()).unwrap();
+                dispose.await.unwrap().unwrap();
+
+                let owner_dir = root.join(owner_key("owner-cancel"));
+                let remaining: Vec<_> = fs::read_dir(&owner_dir).unwrap().map(|e| e.unwrap().path()).collect();
+                assert!(remaining.is_empty(), "canceled save leaked unadvertised files: {remaining:?}");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn dispose_waits_for_canceled_read_read_bytes_and_delete() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for op in ["read", "read_bytes", "delete"] {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let config = local::Config::resolve(Some(Path::new("results")), tmp.path(), Some(0)).unwrap();
+                    let root = config.root.clone();
+                    let store = local::Store::new(config);
+                    let lua = Lua::new();
+                    let api = store_api(&lua, store.clone(), "mare.LocalSpill", true).unwrap();
+                    let save_fn: mlua::Function = api.get("save").unwrap();
+                    let saved: Table = save_fn.call_async(("owner-op", "hello world")).await.unwrap();
+                    let spill_id: String = saved.get("spill_id").unwrap();
+
+                    let (entered, release, hook) = blocking_gate();
+                    let _hook_guard = install_test_hook(&BLOCKING_IO_HOOK, root, hook);
+
+                    let op_fn: mlua::Function = api.get(op).unwrap();
+                    let opts = lua.create_table().unwrap();
+                    opts.set("session_id", "owner-op").unwrap();
+                    let op_task =
+                        tokio::task::spawn_local(
+                            async move { op_fn.call_async::<mlua::Value>((spill_id, opts)).await },
+                        );
+                    wait_signal(entered).await;
+                    op_task.abort();
+                    assert!(op_task.await.unwrap_err().is_cancelled());
+
+                    let closing = store.clone();
+                    let dispose = tokio::spawn(async move { closing.dispose().await.map_err(|e| e.to_string()) });
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    assert!(
+                        !dispose.is_finished(),
+                        "dispose() must wait while canceled `{op}` spawn_blocking I/O is still running"
+                    );
+
+                    release.send(()).unwrap();
+                    dispose.await.unwrap().unwrap();
+                }
+            })
+            .await;
     }
 }

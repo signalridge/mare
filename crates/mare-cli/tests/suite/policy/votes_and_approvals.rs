@@ -611,3 +611,73 @@ async fn policy_block_vote_is_rejected_and_deny_omits_block_alias() {
     })
     .await
 }
+
+/// Cross-repo enabler (`mare-plugins#152`): `tool/before` voters receive the call's live cancel
+/// token as their 3rd argument and observe cancellation when the active turn is aborted.
+#[tokio::test]
+async fn tool_before_voter_receives_live_cancel_token_and_observes_turn_abort() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("note.txt"), "hello\n").unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "note.txt" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            ENTERED_BEFORE = false
+            GOT_CANCEL_TOKEN = false
+            OBSERVED_CANCEL = false
+            CANCEL_IS_ENVELOPE = false
+            C.cordis:get("policy"):voter("tool/before", function(call, _info, cancel)
+                if call.name ~= "read" then return nil end
+                ENTERED_BEFORE = true
+                if type(cancel) == "table" and getmetatable(cancel) == "mare.EventEnvelope" then
+                    CANCEL_IS_ENVELOPE = true
+                end
+                local ok_fn = cancel ~= nil
+                    and type(cancel) == "userdata"
+                    and type(cancel.is_cancelled) == "function"
+                    and type(cancel.wait) == "function"
+                if not ok_fn then
+                    GOT_CANCEL_TOKEN = false
+                    return { decision = "deny", reason = "missing live cancel token" }
+                end
+                GOT_CANCEL_TOKEN = true
+                cancel:wait()
+                OBSERVED_CANCEL = cancel:is_cancelled() == true
+                return { decision = "deny", reason = "cancelled in tool/before" }
+            end, { timeout_ms = 0 })
+            "#,
+        )
+        .await;
+
+        let h_run = h.clone();
+        let prompt_task = tokio::task::spawn_local(async move { h_run.prompt("go", json!({})).await });
+        wait_until(5, "tool/before voter entered", || async {
+            h.lua().globals().get::<bool>("ENTERED_BEFORE").unwrap_or(false)
+        })
+        .await;
+
+        let got_token: bool = h.lua().globals().get("GOT_CANCEL_TOKEN").unwrap();
+        let is_env: bool = h.lua().globals().get("CANCEL_IS_ENVELOPE").unwrap();
+        if got_token {
+            exec(&h, r#"C.cordis:get("agent"):cancel()"#).await;
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), prompt_task)
+            .await
+            .expect("prompt task must finish after abort");
+
+        let observed_cancel: bool = h.lua().globals().get("OBSERVED_CANCEL").unwrap();
+        assert!(
+            got_token && !is_env,
+            "tool/before voter must receive a live cancel token userdata as arg 3 (got_token={got_token}, is_envelope={is_env})"
+        );
+        assert!(observed_cancel, "tool/before voter's cancel token must fire when the turn is aborted");
+        h.shutdown().await;
+    })
+    .await
+}

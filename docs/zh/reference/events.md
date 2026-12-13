@@ -784,6 +784,28 @@ Active session created, resumed, or forked.
 }
 ```
 
+### `session/navigated`
+
+Active session leaf moved via tree navigation or undo.
+
+| 模式 | 投递 | 可忽略 | 保留快照 | 出错时 |
+|---|---|---|---|---|
+| `emit` | `required` | 否 | 否 | `continue` |
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `leaf_entry_id` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+**示例**
+
+```json
+{
+  "leaf_entry_id": "e-1",
+  "session_id": "s-1"
+}
+```
+
 ## tasks
 
 ### `tasks/changed`

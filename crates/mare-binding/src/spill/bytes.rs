@@ -78,7 +78,7 @@ pub(super) fn install(lua: &Lua, api: &Table, store: std::sync::Arc<local::Store
                     Ok(owner) => owner,
                     Err((code, msg)) => return coded_result(&lua, code, &msg),
                 };
-                let _lease = store.lease().await?;
+                let lease = store.lease().await?;
                 let base = store.config.root.clone();
                 let path = match path_for_spill_id(&base, &owner, &spill_id) {
                     Ok(p) => p,
@@ -88,6 +88,7 @@ pub(super) fn install(lua: &Lua, api: &Table, store: std::sync::Arc<local::Store
                     return coded_result(&lua, "denied", &e.to_string());
                 }
                 let paged = tokio::task::spawn_blocking(move || {
+                    let _lease = lease;
                     validate(&base, &path).map_err(unknown_spill_err)?;
                     page_bytes(&path, cursor, limit)
                 })

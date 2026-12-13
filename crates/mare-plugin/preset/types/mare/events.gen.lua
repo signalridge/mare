@@ -855,6 +855,12 @@
 ---@class (exact) mare.event.session__named
 ---@field name string
 
+--- Active session leaf moved via tree navigation or undo.
+--- `session/navigated` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
+---@class (exact) mare.event.session__navigated
+---@field leaf_entry_id? string
+---@field session_id string
+
 --- A fresh empty session was initialized.
 --- `session/new` (`mode = emit`, `delivery = required`, `scope = session`, `ignorable = false`, `retain = false`, `on_error = continue`)
 ---@class (exact) mare.event.session__new
@@ -1534,6 +1540,7 @@ local Ctx = {}
 ---@overload fun(self: mare.Ctx, name: "session/deleted", listener: (fun(data: mare.event.session__deleted, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/loaded", listener: (fun(data: mare.event.session__loaded, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/named", listener: (fun(data: mare.event.session__named, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
+---@overload fun(self: mare.Ctx, name: "session/navigated", listener: (fun(data: mare.event.session__navigated, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/new", listener: (fun(data: mare.event.session__new, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/recorded", listener: (fun(data: mare.event.session__recorded, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()
 ---@overload fun(self: mare.Ctx, name: "session/retry", listener: (fun(data: mare.event.session__retry, ev: mare.EventEnvelope): any), options?: boolean|mare.OnOptions): fun()

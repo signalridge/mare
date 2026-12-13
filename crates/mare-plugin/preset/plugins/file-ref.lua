@@ -217,7 +217,7 @@ return {
 						name = "read",
 						arguments = { path = target },
 						cwd = mare.cwd,
-					}, { side_effect = "read", read_only = true, unconfined = false })
+					}, { side_effect = "read", read_only = true, unconfined = false }, nil)
 				)
 			end)
 			if not okp or type(verdict) ~= "table" then

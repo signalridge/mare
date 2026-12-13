@@ -288,6 +288,18 @@ return {
 				expose = "lua",
 				data = object({ name = string }, { "name" }),
 			},
+			["navigated"] = {
+				doc = "Active session leaf moved via tree navigation or undo.",
+				mode = "emit",
+				expose = "both",
+				delivery = "required",
+				ignorable = false,
+				data = object({
+					session_id = string,
+					leaf_entry_id = string,
+				}, { "session_id" }),
+				example = { session_id = "s-1", leaf_entry_id = "e-1" },
+			},
 			["recorded"] = {
 				doc = "A custom session record was committed.",
 				mode = "emit",

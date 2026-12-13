@@ -210,9 +210,7 @@ async fn rpc_policy_hooks_require_the_callbacks_capability_and_fail_closed_if_wi
                 mare_shared::lua::json_to_lua(lua, &json!({"id":"c1","name":"bash","arguments":{"command":"true"}}))
                     .unwrap();
             let info = mare_shared::lua::json_to_lua(lua, &json!({"side_effect":"write"})).unwrap();
-            let verdict = mare_shared::lua::json_to_lua(lua, &json!({"reason":"must be refused"})).unwrap();
-            let vote =
-                host.kernel.policy("tool/before", MultiValue::from_vec(vec![call, info, verdict])).await.unwrap();
+            let vote = host.kernel.policy("tool/before", MultiValue::from_vec(vec![call, info])).await.unwrap();
             assert_eq!(vote.get::<String>("decision").unwrap(), "deny", "{vote:?}");
             assert!(vote.get::<String>("reason").unwrap().contains("callback.call"), "{vote:?}");
 

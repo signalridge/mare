@@ -464,7 +464,7 @@ return function(D, projection)
 				before_info.cwd = snap.cwd
 				before_info.route = route_desc and table.copy(route_desc) or nil
 				before_info.route_snapshot = route_snapshot
-				local verdict = D.policy:decide("tool/before", table.pack(frozen, before_info))
+				local verdict = D.policy:decide("tool/before", table.pack(frozen, before_info, opts.cancel))
 				if not metadata_current(def, info) or not frame_current() then
 					return {
 						content = "Tool call blocked: tool metadata changed during policy evaluation",

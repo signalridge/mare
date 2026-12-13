@@ -82,6 +82,12 @@ return function(D)
 					shell_cwd = S.shell_cwd,
 				})
 			end)
+			attempt(function()
+				ctx.bus:emit("session/navigated", {
+					session_id = S.id,
+					leaf_entry_id = leaf_id,
+				})
+			end)
 			return msgs
 		end)
 	end

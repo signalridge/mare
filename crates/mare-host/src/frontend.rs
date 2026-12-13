@@ -565,7 +565,8 @@ async fn check_permissions_read(
     info.set("unconfined", false).map_err(lua_err)?;
 
     let verdict = mare_kernel::as_host(
-        host.kernel.policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)])),
+        host.kernel
+            .policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info), Value::Nil])),
     )
     .await
     .map_err(|e| PolicyImageError::InvalidArguments(format!("image path attachment denied: {e}")))?;

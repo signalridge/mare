@@ -564,6 +564,44 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                 );
             }
 
+            // 2b. `tool/before` projects its 2 JSON args and omits the 3rd `cancel` Token userdata.
+            let mut before_fut = tokio::task::spawn_local({
+                let lua = lua.clone();
+                async move {
+                    lua.load(
+                        r#"return proj_test_ctx:get("policy"):decide("tool/before", { { id = "c0", name = "bash" }, {}, proj_test_token })"#,
+                    )
+                    .eval_async::<Table>()
+                    .await
+                    .unwrap()
+                }
+            });
+            let before_vote = loop {
+                tokio::select! {
+                    res = &mut before_fut => {
+                        let vote = res.unwrap();
+                        panic!(
+                            "tool/before with 3rd cancel Token arg returned before RPC callback.call: decision={:?} reason={:?}",
+                            vote.get::<Option<String>>("decision"),
+                            vote.get::<Option<String>>("reason")
+                        );
+                    }
+                    msg = rpc_read(&mut cr) => {
+                        if msg["method"] == "callback.call" {
+                            assert_eq!(msg["params"]["arguments"]["event"], "tool/before");
+                            assert_eq!(msg["params"]["arguments"]["args"].as_array().unwrap().len(), 2, "{msg}");
+                            rpc_send(
+                                &mut cw,
+                                json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":{"decision":"allow"}}}),
+                            )
+                            .await;
+                            break before_fut.await.unwrap();
+                        }
+                    }
+                }
+            };
+            assert_eq!(before_vote.get::<String>("decision").unwrap(), "allow");
+
             // 3. `tool/approval` projects its 3 JSON args and omits the 4th `cancel` Token userdata.
             let approval_fut = tokio::task::spawn_local({
                 let lua = lua.clone();
