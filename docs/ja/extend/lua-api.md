@@ -617,7 +617,7 @@
 
 | | |
 |---|---|
-| `ctx.terminal:close(opts)` | Stop and close an owned PTY session cleanly. |
+| `ctx.terminal:close(opts)` | Stop and close an owned PTY session cleanly (on Unix sends SIGTERM, waits `grace_ms`, then escalates to SIGKILL; on Windows sends Ctrl+C first before terminating the job). |
 | `ctx.terminal:create(opts)` | Create an owner-bound PTY session; automatically closed when the caller context or RPC connection ends. Active terminals hold the session's policy lease (`PTY_POLICY_BUSY`), so `permissions.set` fails with `permissions.sandbox_failed` until all active PTYs exit or are closed. |
 | `ctx.terminal:list()` | List PTY sessions owned by the caller connection or plugin. |
 | `ctx.terminal:read(opts)` | Read incremental `output_offset` or VT-paged output from an owned PTY, capped at `max_bytes` bytes. |

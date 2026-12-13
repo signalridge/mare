@@ -233,15 +233,16 @@ return {
 
 		local function close_session(bucket, session, grace_ms)
 			local was_running = session.status == "running"
+			local stop_opts = { grace_ms = grace_ms, interrupt = (mare.os == "windows") }
 			if was_running then
 				session.cancelled = true
-				local res = session.pty:stop({ grace_ms = grace_ms })
+				local res = session.pty:stop(stop_opts)
 				if res.stop_unconfirmed then
 					session.cancelled = false -- close-guard-ok: rolls back cancelled only when stop_unconfirmed
 					lib.fail("terminal.stop_unconfirmed", "terminal process group did not confirm termination")
 				end
 			else
-				pcall(session.pty.stop, session.pty, { grace_ms = grace_ms })
+				pcall(session.pty.stop, session.pty, stop_opts)
 			end
 			bucket.sessions[session.id] = nil
 			if session.name and bucket.by_name[session.name] == session.id then

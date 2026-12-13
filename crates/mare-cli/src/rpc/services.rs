@@ -19,6 +19,10 @@ fn failure(kind: &str, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::coded(kind, message)
 }
 
+fn is_valid_rpc_identifier(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn require_method_capabilities(host: &Host, service: &str, method: &str) -> Result<(), proto::RpcError> {
     if let Some(missing) = host.kernel.method_missing_capability(service, method) {
         return Err(failure(
@@ -197,6 +201,12 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
         access::authorize(conn, &perm_host, access::Op::ContractMeta { service, method, access: spec.access_name() });
     access::audit_remote_service(conn, &perm_host, service, method, spec.access_name(), decision);
     decision.into_service_error(service, method)?;
+    if let Some(ref key) = spec.remote_identifier_key
+        && let Some(val) = arguments.get(key).and_then(J::as_str)
+        && !is_valid_rpc_identifier(val)
+    {
+        return Err(invalid(&format!("{key} must be 1..64 characters matching ^[A-Za-z0-9_-]+$")));
+    }
     if spec.supports_registration_scope() {
         let _reg_permit = conn.reg_gate.acquire().await.map_err(|_| failure("internal", "registration gate closed"))?;
         let obj_mut = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
@@ -600,11 +610,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                             && part_obj.get("data").and_then(J::as_str).is_none_or(str::is_empty)
                             && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
                         {
-                            if !access::authorize(conn, &rt.host, access::Op::ImagePath).is_allowed() {
-                                return Err(invalid(
-                                    "peer connections cannot attach image paths; pass inline base64 `data` instead",
-                                ));
-                            }
+                            super::dispatch::check_image_path_access(conn, &rt.host)?;
                             let encoded = super::dispatch::read_policy_image(conn, &rt.host, &path).await?;
                             part_obj.insert("mime".into(), J::String(encoded.mime.to_string()));
                             part_obj.insert("data".into(), J::String(encoded.data));

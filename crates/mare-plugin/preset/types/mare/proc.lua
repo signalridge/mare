@@ -485,10 +485,10 @@ function Pty:page(opts) end
 ---@param opts? {protected_pgid?: integer} additional group protected against SIGKILL, checked at delivery
 ---@return integer pgid signalled
 function Pty:signal(signal, opts) end
---- Stop the whole owned tree cleanly (Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL), wait for root and tree disappearance. Idempotent, bounded.
+--- Stop the whole owned tree cleanly (Ctrl+C when `interrupt` is true [default] -> SIGTERM -> grace_ms -> SIGKILL), wait for root and tree disappearance. Idempotent, bounded.
 --- The policy-change fence remains held until the owned tree is confirmed gone.
 ---@async
----@param opts? {grace_ms?: integer}
+---@param opts? {grace_ms?: integer, interrupt?: boolean}
 ---@return {stopped: boolean, stop_unconfirmed: boolean}
 function Pty:stop(opts) end
 ---@param cols integer

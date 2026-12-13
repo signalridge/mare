@@ -5,7 +5,7 @@
 ---@class mare.TerminalService
 local M = {}
 
---- Stop and close an owned PTY session cleanly.
+--- Stop and close an owned PTY session cleanly (on Unix sends SIGTERM, waits `grace_ms`, then escalates to SIGKILL; on Windows sends Ctrl+C first before terminating the job).
 ---@param opts {grace_ms?: integer, terminal_id: string}
 ---@return mare.TerminalSessionSnapshot
 function M:close(opts) end

@@ -47,6 +47,7 @@ return {
 				poisoned = "allow",
 				registration = true,
 				replace_key = "name",
+				remote_identifier_key = "name",
 				params = object({
 					name = { type = "string", minLength = 1, maxLength = 64 },
 					description = { type = "string", minLength = 1 },

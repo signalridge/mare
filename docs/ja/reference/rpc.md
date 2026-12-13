@@ -2118,7 +2118,7 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). |
+| `grace_ms` | `integer` |  | Optional SIGTERM grace period in milliseconds (0..30000, default 3000). For sandboxed terminals, the sandbox wrapper/job tears down immediately on stop without granting the confined child a separate SIGTERM window. |
 | `terminal_id` | `string` | はい | Owned terminal identifier returned by `terminal.create`. |
 | `session_id` | `string` | はい |  |
 | `expected_epoch` | `string` |  |  |

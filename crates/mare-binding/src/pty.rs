@@ -492,12 +492,16 @@ impl UserData for Pty {
             crate::exec_lifetime::check_mutation(lua, "pty kill")?;
             this.kill()
         });
-        // stop{grace_ms?} -> {stopped, stop_unconfirmed}: SIGTERM the tree, wait grace_ms
-        // (default 3000), SIGKILL / end the job, then wait (bounded) for the exit and for the rest
-        // of the group. Unconfirmed: don't reuse this terminal.
+        // stop{grace_ms?, interrupt?} -> {stopped, stop_unconfirmed}: optionally write Ctrl+C
+        // (`interrupt`, default true), then SIGTERM the tree, wait grace_ms (default 3000),
+        // SIGKILL / end the job, then wait (bounded) for the exit and for the rest of the group.
+        // Unconfirmed: don't reuse this terminal.
         reg::async_method(m, "mare.Pty", "stop", |lua, this, opts: Option<Table>| async move {
             crate::exec_lifetime::check_mutation(&lua, "pty stop")?;
-            let grace_ms = opts.map(|o| o.get::<Option<u64>>("grace_ms")).transpose()?.flatten();
+            let (grace_ms, interrupt) = match opts {
+                Some(o) => (o.get::<Option<u64>>("grace_ms")?, o.get::<Option<bool>>("interrupt")?.unwrap_or(true)),
+                None => (None, true),
+            };
             if grace_ms.is_some_and(|ms| ms > 30_000) {
                 return Err(rt_err("PTY_STOP_LIMIT: grace_ms exceeds 30000"));
             }
@@ -515,10 +519,14 @@ impl UserData for Pty {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             }
-            // the interrupt character first, as a user's Ctrl+C would (on Windows the only
-            // interrupt a ConPTY child understands), then the hard stop
-            let _ = this.write(b"\x03");
-            let mut done = until(std::time::Duration::from_millis(500).min(grace), || exited(&this)).await;
+            let mut done = if interrupt {
+                // the interrupt character first, as a user's Ctrl+C would (on Windows the only
+                // interrupt a ConPTY child understands), then the hard stop
+                let _ = this.write(b"\x03");
+                until(std::time::Duration::from_millis(500).min(grace), || exited(&this)).await
+            } else {
+                exited(&this)
+            };
             if !done {
                 super::trees::signal_tree_identity(this.tree_id.as_ref(), platform::Signal::Term);
                 done = until(grace, || exited(&this)).await;

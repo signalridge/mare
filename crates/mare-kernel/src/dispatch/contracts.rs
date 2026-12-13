@@ -132,6 +132,8 @@ pub struct MethodSpec {
     pub host_anchor: bool,
     /// Parameter key on a `Scope::Host` registration that supersedes prior registrations of the same method when `replace = true`.
     pub replace_key: Option<String>,
+    /// Optional parameter key validated as an RPC-safe identifier (`^[A-Za-z0-9_-]{1,64}$`) at the RPC edge.
+    pub remote_identifier_key: Option<String>,
     /// Automatic release trigger for registrations held by a client connection.
     pub release_on: ReleaseOn,
     /// Remote session-scoped method whose optional `viewport` argument updates the caller's shell viewport.
@@ -566,6 +568,7 @@ fn parse_method_json_owned(
                 | "host_local"
                 | "host_anchor"
                 | "replace_key"
+                | "remote_identifier_key"
                 | "release_on"
                 | "updates_viewport"
                 | "require_explicit_scope"
@@ -660,17 +663,21 @@ fn parse_method_json_owned(
     let baseline = bool_attr(service, method, &table, "baseline")?;
     let host_local = bool_attr(service, method, &table, "host_local")?;
     let host_anchor = bool_attr(service, method, &table, "host_anchor")?;
-    let replace_key = match table.remove("replace_key") {
-        None | Some(Json::Null) => None,
-        Some(Json::String(s)) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Err(error(service, format!("`{method}`: `replace_key` cannot be empty")));
+    let parse_opt_key = |table: &mut serde_json::Map<String, Json>, field: &str| -> mlua::Result<Option<String>> {
+        match table.remove(field) {
+            None | Some(Json::Null) => Ok(None),
+            Some(Json::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Err(error(service, format!("`{method}`: `{field}` cannot be empty")));
+                }
+                Ok(Some(if trimmed.len() == s.len() { s } else { trimmed.to_owned() }))
             }
-            Some(if trimmed.len() == s.len() { s } else { trimmed.to_owned() })
+            _ => Err(error(service, format!("`{method}`: `{field}` must be a string"))),
         }
-        _ => return Err(error(service, format!("`{method}`: `replace_key` must be a string"))),
     };
+    let replace_key = parse_opt_key(&mut table, "replace_key")?;
+    let remote_identifier_key = parse_opt_key(&mut table, "remote_identifier_key")?;
     let release_on_declared = table.get("release_on").is_some_and(|v| !v.is_null());
     let release_on = keyword_json(
         service,
@@ -736,6 +743,9 @@ fn parse_method_json_owned(
             service,
             format!("`{method}`: `replace_key` requires remote registration with `scope = \"host\"`"),
         ));
+    }
+    if remote_identifier_key.is_some() && !remote_flag {
+        return Err(error(service, format!("`{method}`: `remote_identifier_key` requires `expose = \"both\"`")));
     }
     if release_on_declared && !registration {
         return Err(error(service, format!("`{method}`: `release_on` requires `registration = true`")));
@@ -981,6 +991,7 @@ fn parse_method_json_owned(
         host_local,
         host_anchor,
         replace_key,
+        remote_identifier_key,
         release_on,
         updates_viewport,
         require_explicit_scope,

@@ -178,6 +178,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 - `terminal.create`: `buffer_bytes` は最小 `1024`（最大 `4194304`）です。任意の `name` の一意性は同じ所有者の**稼働中**のターミナル間でのみ強制されるため、閉じた (`terminal.close`) ターミナルの名前はすぐに再利用できます。
 - `terminal.read`: `offset` と `count` は、`emulate = true` かつ `output_offset` が省略された場合にのみ VT 行ページングに使われ、それ以外では無視されます（`output_offset` 指定時は生ストリームのバイト単位スライスになります）。
+- `terminal.close`: Unix ではターミナルのプロセスツリーに `SIGTERM` を送り、最大 `grace_ms`（既定 `3000`）ミリ秒待機してから、終了しなければ `SIGKILL` にエスカレートします（先に Ctrl+C `\x03` を送ることはありません）。サンドボックス化されたターミナル（Linux の `bwrap` や Windows のブリッジ ConPTY ランナー）では、停止時にサンドボックスラッパー／ジョブが即座に終了するため、制限された子プロセスに個別の `SIGTERM` 猶予期間は与えられません。
 
 ## mare からのコールバック
 

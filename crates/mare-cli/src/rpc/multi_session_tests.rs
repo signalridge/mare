@@ -9885,3 +9885,191 @@ async fn rpc_session_navigated_event_delivers_on_undo_and_set_leaf() {
         })
         .await;
 }
+
+/// `#826`: `tools.register` must enforce `^[A-Za-z0-9_-]{1,64}$` at the RPC edge for every
+/// scope (`"all"`, `"session"`, omitted) even when all sessions have been closed (`session.close`).
+#[tokio::test]
+async fn tools_register_validates_tool_name_at_rpc_edge_without_live_session() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _hg, _dir, _g, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+
+            // Close the only open session so `targets` is empty for `scope = "all"` / omitted.
+            rpc_send(
+                &mut cw,
+                json!({ "jsonrpc": "2.0", "id": 2, "method": "session.close", "params": { "session_id": s1 } }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await["error"].is_null());
+
+            // 1. Invalid names must be rejected with -32602 `invalid_arguments` for all scopes even with 0 live sessions.
+            for (req_id, scope_params) in
+                [(3, json!({ "scope": "all" })), (4, json!({})), (5, json!({ "scope": "session" }))]
+            {
+                let mut params = json!({
+                    "name": "bad name!",
+                    "description": "invalid tool name",
+                    "parameters": { "type": "object", "properties": {} },
+                    "callbacks": ["execute"]
+                });
+                if let (Some(dst), Some(src)) = (params.as_object_mut(), scope_params.as_object()) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                rpc_send(
+                    &mut cw,
+                    json!({ "jsonrpc": "2.0", "id": req_id, "method": "tools.register", "params": params }),
+                )
+                .await;
+                let resp = read_reply(&mut cr, req_id).await;
+                assert_eq!(resp["error"]["code"], codes::INVALID_PARAMS, "expected -32602 for {scope_params}: {resp}");
+                assert_eq!(resp["error"]["data"]["code"], "invalid_arguments", "{resp}");
+            }
+
+            // 2. Valid tool name with `scope: "all"` still succeeds when 0 sessions are open and injects into a new session.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools.register",
+                    "params": {
+                        "scope": "all",
+                        "name": "valid_tool-1",
+                        "description": "valid global tool",
+                        "parameters": { "type": "object", "properties": {} },
+                        "callbacks": ["execute"]
+                    }
+                }),
+            )
+            .await;
+            let ok_reg = read_reply(&mut cr, 6).await;
+            assert!(ok_reg["error"].is_null(), "valid tool name must succeed with 0 sessions: {ok_reg}");
+            assert!(ok_reg["result"]["registration_id"].is_string(), "{ok_reg}");
+
+            // 3. Re-open a session and confirm `"session"` scope also rejects invalid name with -32602.
+            rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": 7, "method": "session.create", "params": {} })).await;
+            let s2 = read_reply(&mut cr, 7).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "tools.register",
+                    "params": {
+                        "scope": "session",
+                        "session_id": s2,
+                        "name": "bad/slash",
+                        "description": "invalid session tool name",
+                        "parameters": { "type": "object", "properties": {} },
+                        "callbacks": ["execute"]
+                    }
+                }),
+            )
+            .await;
+            let sess_err = read_reply(&mut cr, 8).await;
+            assert_eq!(sess_err["error"]["code"], codes::INVALID_PARAMS, "{sess_err}");
+            assert_eq!(sess_err["error"]["data"]["code"], "invalid_arguments", "{sess_err}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+/// `#913`: Closing an older session after `session.create` shifted the active anchor must keep
+/// inherited runtime defaults intact when the older session never reloaded, while reloading either
+/// the original anchor before close or the active anchor clears them back to `init.lua`.
+#[tokio::test]
+async fn options_set_runtime_defaults_survive_old_anchor_close_and_clear_on_reload() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', plugins = { permissions = { enabled = false }, approvals = { policy = 'ask' } } })\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({}),
+                load_init: true,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await["error"].is_null());
+
+            // 1. Set runtime defaults on s1, then create s2 (which becomes the active anchor).
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "options.set",
+                    "params": { "session_id": s1, "values": { "model": "faux/echo2", "plugins.approvals.policy": "never" } }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await["error"].is_null());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"session.create","params":{}})).await;
+            let s2 = read_reply(&mut cr, 3).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            // 2. Close older s1 (which never reloaded); active anchor s2 must retain defaults for s3.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.close","params":{"session_id":s1}})).await;
+            assert!(read_reply(&mut cr, 4).await["error"].is_null());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
+            let s3 = read_reply(&mut cr, 5).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"options.get","params":{"session_id":s3,"keys":["model","plugins.approvals.policy"]}}),
+            )
+            .await;
+            let g3 = read_reply(&mut cr, 6).await["result"].clone();
+            assert_eq!(g3["model"], "faux/echo2", "closing old anchor s1 must not wipe active anchor s2 defaults: {g3}");
+            assert_eq!(g3["plugins.approvals.policy"], "never", "{g3}");
+
+            // 3. Reloading active anchor s3 clears runtime defaults back to init.lua even if s3 is then closed.
+            rpc.manager.session(&s3).unwrap().host.reload_config().await.unwrap();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"session.close","params":{"session_id":s3}})).await;
+            assert!(read_reply(&mut cr, 7).await["error"].is_null());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":8,"method":"session.create","params":{}})).await;
+            let s4 = read_reply(&mut cr, 8).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"options.get","params":{"session_id":s4,"keys":["model","plugins.approvals.policy"]}}),
+            )
+            .await;
+            let g4 = read_reply(&mut cr, 9).await["result"].clone();
+            assert_eq!(g4["model"], "faux/echo", "reload on s3 before close must clear defaults: {g4}");
+            assert_eq!(g4["plugins.approvals.policy"], "ask", "{g4}");
+            let _ = s2;
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(10), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

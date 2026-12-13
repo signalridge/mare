@@ -1249,3 +1249,101 @@ fn lua_terminal_read_slice_stream_stays_bounded_by_max_bytes() {
         host.shutdown().await;
     }));
 }
+
+#[test]
+fn rpc_terminal_close_unix_sends_sigterm_without_ctrl_c_and_respects_grace_ms() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, "[]").unwrap();
+
+    let mut cmd = mare_cmd();
+    cmd.args(["--rpc", "--no-session", "--model", "faux/echo", "--clean"])
+        .current_dir(work.path())
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .stderr(Stdio::null());
+
+    let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+    let init = rpc.call_raw("initialize", json!({"protocol_version": "3.0"}), |_| J::Null);
+    let session_id = init["result"]["session"]["session_id"].as_str().unwrap().to_string();
+
+    // 1. A process trapping SIGINT and SIGTERM separately must receive SIGTERM (and NOT Ctrl+C / \x03).
+    let flag = work.path().join("got_int");
+    let open = rpc.call_raw(
+        "terminal.create",
+        json!({
+            "session_id": session_id,
+            "cmd": "sh",
+            "emulate": false,
+            "args": [
+                "-c",
+                format!(
+                    "trap 'touch {}' INT; trap 'printf TERM_DONE\\\\n; exit 0' TERM; printf 'READY\\n'; while :; do sleep 0.05; done",
+                    flag.display()
+                )
+            ]
+        }),
+        |_| J::Null,
+    );
+    let tid = open["result"]["terminal_id"].as_str().unwrap().to_string();
+    let mut ready = String::new();
+    let mut cursor = 0u64;
+    while !ready.contains("READY") {
+        let r = rpc.call_raw(
+            "terminal.read",
+            json!({ "session_id": session_id, "terminal_id": tid, "output_offset": cursor, "wait_ms": 5000 }),
+            |_| J::Null,
+        );
+        ready.push_str(r["result"]["text"].as_str().unwrap_or(""));
+        cursor = r["result"]["next_output_offset"].as_u64().unwrap();
+    }
+
+    let closed = rpc.call_raw(
+        "terminal.close",
+        json!({ "session_id": session_id, "terminal_id": tid, "grace_ms": 2000 }),
+        |_| J::Null,
+    );
+    assert_eq!(closed["result"]["status"], "cancelled", "{closed}");
+    assert_eq!(closed["result"]["exit_code"], 0, "expected graceful SIGTERM exit_code=0: {closed}");
+    assert!(!flag.exists(), "terminal.close on Unix must not send Ctrl+C (\\x03 / SIGINT) before SIGTERM");
+
+    // 2. A process ignoring SIGTERM is SIGKILLed promptly after `grace_ms` without an extra 500ms Ctrl+C wait.
+    let open2 = rpc.call_raw(
+        "terminal.create",
+        json!({
+            "session_id": session_id,
+            "cmd": "sh",
+            "emulate": false,
+            "args": ["-c", "trap '' TERM; printf 'READY2\\n'; while :; do sleep 0.05; done"]
+        }),
+        |_| J::Null,
+    );
+    let tid2 = open2["result"]["terminal_id"].as_str().unwrap().to_string();
+    let mut ready2 = String::new();
+    let mut c2 = 0u64;
+    while !ready2.contains("READY2") {
+        let r = rpc.call_raw(
+            "terminal.read",
+            json!({ "session_id": session_id, "terminal_id": tid2, "output_offset": c2, "wait_ms": 5000 }),
+            |_| J::Null,
+        );
+        ready2.push_str(r["result"]["text"].as_str().unwrap_or(""));
+        c2 = r["result"]["next_output_offset"].as_u64().unwrap();
+    }
+    let t0 = std::time::Instant::now();
+    let closed2 = rpc.call_raw(
+        "terminal.close",
+        json!({ "session_id": session_id, "terminal_id": tid2, "grace_ms": 150 }),
+        |_| J::Null,
+    );
+    let elapsed = t0.elapsed();
+    assert_eq!(closed2["result"]["status"], "cancelled", "{closed2}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(450),
+        "grace_ms=150 must not pay an extra Ctrl+C wait before SIGTERM->SIGKILL (elapsed={elapsed:?})"
+    );
+
+    let _ = rpc.call_raw("shutdown", json!({}), |_| J::Null);
+    rpc.wait_exit();
+}

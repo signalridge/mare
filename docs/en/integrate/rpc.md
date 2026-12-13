@@ -178,6 +178,7 @@ Recoverable tool output is stored per session through `spill.save {session_id, c
 
 - `terminal.create`: `buffer_bytes` must be at least `1024` (maximum `4194304`). Optional `name` uniqueness is enforced only across **live** terminals owned by the caller — once a terminal is closed (`terminal.close`), its name can be reused immediately.
 - `terminal.read`: `offset` and `count` only page VT screen/scrollback lines when `emulate = true` and `output_offset` is omitted; otherwise `offset` and `count` are ignored (`output_offset` slices raw stream bytes instead).
+- `terminal.close`: On Unix, sends `SIGTERM` to the terminal process tree, waits up to `grace_ms` (default `3000`), and escalates to `SIGKILL` if still alive (without sending Ctrl+C `\x03` first). For sandboxed terminals (`bwrap` on Linux or the bridged ConPTY runner on Windows), the sandbox wrapper/job tears down immediately on stop rather than granting the confined child process a separate `SIGTERM` grace window.
 
 ## Callbacks from mare
 
