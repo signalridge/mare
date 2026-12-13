@@ -1977,6 +1977,33 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `registration_id` | `string` | 是 |  |
 
+#### `subagent.resume`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `prompt` | `string` | 是 |  |
+| `subagent_id` | `string` | 是 |  |
+| `session_id` | `string` | 是 |  |
+| `expected_epoch` | `string` |  |  |
+
+结果:
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `{ code: string, data?: any, message: string }` |  |  |
+| `error_kind` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | 是 |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | 是 |  |
+| `subagent_id` | `string` | 是 | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
+| `type` | `string` |  |  |
+
 #### `subagent.start`
 
 | 字段 | 类型 | 必填 | 说明 |

@@ -26,6 +26,7 @@ You are a coding agent running in mare.
 - job_kill: Stop a background job
 - web_fetch: Fetch the content of a specific HTTP(S) URL
 - subagent: Delegate a task to an independent subagent
+- subagent_resume: Continue a completed subagent with a follow-up prompt
 - subagent_wait: Wait for a subagent to finish
 - subagent_steer: Send steering input to a running subagent
 - subagent_cancel: Cancel a running subagent

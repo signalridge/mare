@@ -228,6 +228,11 @@ fn volatile_strings() -> &'static [(regex::Regex, &'static str)] {
             // ("summarized: entries <id> … <id>"); any other 16-hex value (a checksum in a message
             // or a tool argument) is compared as is
             (r"(summarized: entries )[0-9a-f]{16}( … )[0-9a-f]{16}", "${1}<ID16>${2}<ID16>"),
+            ("\n- subagent_resume: Continue a completed subagent with a follow-up prompt", ""),
+            (
+                r"Use subagent_wait, subagent_steer, subagent_resume, subagent_cancel, and subagent_list to inspect, control, or continue subagents\.",
+                "Use subagent_wait, subagent_steer, subagent_cancel, and subagent_list to inspect or control running subagents.",
+            ),
         ]
         .into_iter()
         .map(|(p, r)| (regex::Regex::new(p).unwrap(), r))
@@ -250,6 +255,12 @@ fn is_responses_subagent_reminder_item(item: &Value) -> bool {
                 .and_then(Value::as_str)
                 .is_some_and(is_subagent_model_reminder)
         })
+}
+
+fn is_subagent_resume_tool(tool: &Value) -> bool {
+    let Some(obj) = tool.as_object() else { return false };
+    obj.get("name").and_then(Value::as_str) == Some("subagent_resume")
+        || obj.get("function").and_then(|f| f.get("name")).and_then(Value::as_str) == Some("subagent_resume")
 }
 
 fn strip_subagent_effort_enum(tool: &mut Value) {
@@ -331,6 +342,7 @@ const CLOSED_SCHEMA_BUILTINS: &[&str] = &[
     "job_write",
     "job_kill",
     "subagent",
+    "subagent_resume",
     "subagent_wait",
     "subagent_steer",
     "subagent_cancel",
@@ -401,8 +413,16 @@ fn normalize_at(v: &Value, top: bool) -> Value {
                     (true, "tools", Some(arr)) => {
                         let tools: Vec<Value> = arr
                             .iter()
+                            .filter(|item| !is_subagent_resume_tool(item))
                             .map(|item| {
                                 let mut n = normalize_at(item, false);
+                                if let Some(decls) = n
+                                    .as_object_mut()
+                                    .and_then(|o| o.get_mut("functionDeclarations"))
+                                    .and_then(Value::as_array_mut)
+                                {
+                                    decls.retain(|d| d.get("name").and_then(Value::as_str) != Some("subagent_resume"));
+                                }
                                 strip_subagent_effort_enum(&mut n);
                                 strip_web_fetch_pagination_props(&mut n);
                                 strip_builtin_additional_properties(&mut n);

@@ -609,7 +609,9 @@ async fn run_child_host(
     let _ = transcript_task.await;
     let final_status = capture_child_status(&host);
     let retained_messages = capture_child_messages(&host);
+    let (last_model, last_effort) = capture_child_model(&host);
     args.registry.set_final_snapshot(&progress_id, retained_messages, final_status.clone());
+    args.registry.update_resume_model(&progress_id, last_model, last_effort);
     let persist_error = host
         .service_table(mare_shared::AGENT_SERVICE_NAME)
         .and_then(|svc| svc.get::<Function>("persist_error").ok()?.call::<Option<String>>(svc.clone()).ok().flatten());
@@ -662,6 +664,24 @@ fn capture_child_messages(host: &Host) -> Option<Vec<serde_json::Value>> {
     let val: mlua::Value = list_fn.call(svc).ok()?;
     let json = mare_shared::lua::lua_to_json(host.lua(), val).ok()?;
     json.get("data").and_then(|v| v.as_array()).cloned()
+}
+
+fn capture_child_model(host: &Host) -> (Option<String>, Option<String>) {
+    let Some(svc) = host.service_table(mare_shared::LLM_SERVICE_NAME) else {
+        return (None, None);
+    };
+    let model = svc
+        .get::<Function>("current")
+        .ok()
+        .and_then(|f| f.call::<Option<Table>>(svc.clone()).ok().flatten())
+        .and_then(|t| t.get::<Option<String>>("ref").ok().flatten())
+        .filter(|s| !s.is_empty());
+    let effort = svc
+        .get::<Function>("effort")
+        .ok()
+        .and_then(|f| f.call::<Option<String>>(svc).ok().flatten())
+        .filter(|s| !s.is_empty());
+    (model, effort)
 }
 
 async fn attach_child_transcript(
@@ -889,6 +909,8 @@ mod tests {
                 retained_messages: None,
                 final_status: None,
                 collected: false,
+                resume_spec: None,
+                resuming: false,
             },
         );
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
@@ -966,6 +988,8 @@ mod tests {
                 retained_messages: None,
                 final_status: None,
                 collected: false,
+                resume_spec: None,
+                resuming: false,
             },
         );
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
@@ -1140,6 +1164,8 @@ mod tests {
                                 retained_messages: None,
                                 final_status: None,
                                 collected: false,
+                                resume_spec: None,
+                                resuming: false,
                             },
                         );
                         let config = serde_json::json!({

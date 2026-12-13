@@ -2512,8 +2512,19 @@ fn subagent_contract_is_full_and_lists_every_provider_method() {
     let contract = contracts.get("subagent").expect("subagent contract exists");
     assert!(contract.owner.is_none(), "subagent contract must be a service contract");
 
-    let expected =
-        ["start", "register_type", "list_types", "drain", "list", "get", "get_transcript", "wait", "steer", "cancel"];
+    let expected = [
+        "start",
+        "resume",
+        "register_type",
+        "list_types",
+        "drain",
+        "list",
+        "get",
+        "get_transcript",
+        "wait",
+        "steer",
+        "cancel",
+    ];
     assert_eq!(contract.methods.len(), expected.len(), "unexpected method count: {:?}", contract.methods.keys());
     for name in expected {
         let method = contract.methods.get(name).unwrap_or_else(|| panic!("missing method `{name}`"));
@@ -4032,6 +4043,372 @@ async fn subagent_steer_finished_is_error_and_start_rejects_bad_inputs_synchrono
         assert!(rejections_ok);
         let count_after: usize = eval(&h, "return #C.cordis:get('subagent'):list().data").await;
         assert_eq!(count_after, count_before, "rejected start calls must not leave child records");
+
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Issue #1054:
+/// - `subagent_resume` (and `subagent:resume`) continues a completed subagent with a follow-up prompt,
+///   preserving its `subagent_id`, `name`, prior messages in LLM requests, and single child transcript
+///   file (both in-memory and after reloading the parent session into a fresh host).
+/// - Sequential 3rd turn and `wait = false` completion notice both work cleanly.
+#[tokio::test]
+async fn subagent_resume_continues_completed_child_preserving_context_and_reopening_transcript() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let seen_requests_path = env.home.path().join("child-requests.jsonl");
+        std::fs::write(
+            plugins_dir.join("child-req-spy.lua"),
+            format!(
+                r#"return {{
+  name = "child-req-spy",
+  inject = {{ "llm" }},
+  apply = function(ctx)
+    ctx.llm:register_provider({{
+      provider = "spy",
+      no_key = true,
+      models = {{{{ model_id = "echo", name = "SpyEcho", reasoning = false, context_window = 128000, max_output = 4096 }}}},
+      stream = function(req)
+        if mare.mode == "child" then
+          local prev = mare.fs.read({:?}) or ""
+          mare.fs.write({:?}, prev .. mare.json.encode(req.messages or {{}}) .. "\n")
+        end
+        local last = ""
+        for i = #(req.messages or {{}}), 1, -1 do
+          local m = req.messages[i]
+          if m.role == "user" and not m.context_disclosure and not m.notification and type(m.content) == "table" then
+            for _, b in ipairs(m.content) do
+              if b.type == "text" and b.text then last = b.text; break end
+            end
+            if last ~= "" then break end
+          end
+        end
+        local reply = "unknown"
+        if last:find("ALPHA", 1, true) then reply = "TURN1-SECRET-ALPHA"
+        elseif last:find("BETA", 1, true) then reply = "TURN2-FOLLOWUP-BETA"
+        elseif last:find("GAMMA", 1, true) then reply = "TURN3-BG-GAMMA"
+        elseif last:find("DELTA", 1, true) then reply = "TURN4-CROSS-DELTA"
+        end
+        return {{ role = "assistant", stop_reason = "stop", content = {{{{ type = "text", text = reply }}}} }}
+      end,
+    }})
+  end,
+}}"#,
+                seen_requests_path.to_string_lossy(),
+                seen_requests_path.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let parent_script = json!([
+            { "tool_calls": [{ "name": "subagent_resume", "arguments": { "id": "resumable-worker", "prompt": "follow up with BETA", "wait": true } }] },
+            { "text": "parent saw turn 2" },
+            { "tool_calls": [{ "name": "subagent_resume", "arguments": { "id": "resumable-worker", "prompt": "follow up in background GAMMA", "wait": false } }] },
+            { "text": "parent launched turn 3" }
+        ]);
+
+        let mut b = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(parent_script)
+            .config(json!({ "agents": { "max_depth": 1 } }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+
+        let (parent_path, child_id): (String, String) = eval(
+            &h,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            local started = svc:start({
+                prompt = "initial task ALPHA",
+                name = "resumable-worker",
+                model = "spy/echo",
+            })
+            local w1 = svc:wait(started.subagent_id, { timeout_ms = 10000 })
+            assert(w1.status == "completed" and w1.text == "TURN1-SECRET-ALPHA", mare.json.encode(w1))
+            return S:info().path, started.subagent_id
+            "#,
+        )
+        .await;
+
+        // Turn 2 via model-callable `subagent_resume` with `wait = true`.
+        let p2 = h.prompt("continue worker turn 2", json!({})).await.unwrap();
+        assert_eq!(p2["text"], "parent saw turn 2", "{p2}");
+
+        let (turn2_result_text, turn2_result_sid, snap_msgs_json): (String, String, String) = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local snap = svc:get_transcript("resumable-worker")
+            local res_text, res_sid = "", ""
+            for _, m in ipairs(A:list_messages().data) do
+                if m.role == "tool_result" and m.tool_name == "subagent_resume" then
+                    res_text = type(m.content) == "string" and m.content or mare.json.encode(m.content)
+                    res_sid = m.details and m.details.subagent_id or ""
+                end
+            end
+            return res_text, res_sid, mare.json.encode(snap.messages or {})
+            "#,
+        )
+        .await;
+        assert_eq!(turn2_result_sid, child_id, "resumed subagent must keep the same subagent_id");
+        assert!(turn2_result_text.contains("TURN2-FOLLOWUP-BETA"), "{turn2_result_text}");
+        assert!(
+            snap_msgs_json.contains("TURN1-SECRET-ALPHA") && snap_msgs_json.contains("TURN2-FOLLOWUP-BETA"),
+            "transcript snapshot must preserve both turns: {snap_msgs_json}"
+        );
+
+        // Turn 3 via model-callable `subagent_resume` with `wait = false` (background + notice).
+        let p3 = h.prompt("continue worker turn 3 in background", json!({})).await.unwrap();
+        assert_eq!(p3["text"], "parent launched turn 3", "{p3}");
+
+        let (w3_status, w3_text, notice_seen): (String, String, bool) = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local w3 = svc:wait("resumable-worker", { timeout_ms = 10000 })
+            local deadline = mare.task.now() + 5000
+            local saw = false
+            while mare.task.now() < deadline do
+                for _, m in ipairs(A:list_messages().data) do
+                    local s = mare.json.encode(m)
+                    if s:find("TURN3-BG-GAMMA", 1, true) then
+                        saw = true
+                        break
+                    end
+                end
+                if saw then break end
+                mare.task.sleep(20)
+            end
+            return w3.status, w3.text or "", saw
+            "#,
+        )
+        .await;
+        assert_eq!(w3_status, "completed");
+        assert_eq!(w3_text, "TURN3-BG-GAMMA");
+        assert!(notice_seen, "background subagent_resume must deliver completion notice");
+
+        // Verify the LLM spy recorded Turn 1 + Turn 2 + Turn 3 with full prior context.
+        let req_lines: Vec<Value> = std::fs::read_to_string(&seen_requests_path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(req_lines.len(), 3, "expected 3 child LLM requests: {req_lines:?}");
+        let req2 = req_lines[1].to_string();
+        assert!(req2.contains("initial task ALPHA") && req2.contains("TURN1-SECRET-ALPHA") && req2.contains("follow up with BETA"), "{req2}");
+        let req3 = req_lines[2].to_string();
+        assert!(req3.contains("TURN1-SECRET-ALPHA") && req3.contains("TURN2-FOLLOWUP-BETA") && req3.contains("follow up in background GAMMA"), "{req3}");
+
+        // Verify single child transcript file on disk has all 6 messages + valid parent_entry_id chain + closed ok=true.
+        let children_count: usize = eval(&h, "return #S:children()").await;
+        assert_eq!(children_count, 1, "resuming must reuse the single existing child transcript file");
+        let entries_json: String = eval(
+            &h,
+            "local entries = mare.store.read(S:children()[1].path); return mare.json.encode(entries)",
+        )
+        .await;
+        let entries: Vec<Value> = serde_json::from_str(&entries_json).unwrap();
+        let msg_entries: Vec<&Value> = entries.iter().filter(|e| e["type"] == "message").collect();
+        let non_disclosure_msgs: Vec<&&Value> = msg_entries
+            .iter()
+            .filter(|e| e["message"]["context_disclosure"].is_null() && e["message"]["notification"].is_null())
+            .collect();
+        assert_eq!(non_disclosure_msgs.len(), 6, "expected 6 user/assistant messages across 3 turns: {entries_json}");
+        for pair in msg_entries.windows(2) {
+            assert_eq!(pair[1]["parent_entry_id"], pair[0]["entry_id"], "broken parent_entry_id chain");
+        }
+        let last_state = entries.iter().rfind(|e| e["type"] == "state").unwrap();
+        assert_eq!(last_state["state"], "closed");
+        assert_eq!(last_state["ok"], true);
+        h.shutdown().await;
+        drop(h);
+
+        // Cross-process resume: load the saved parent session in a brand-new host and resume the completed child from disk!
+        let mut b2 = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "parent unused" }]))
+            .config(json!({ "agents": { "max_depth": 1 } }));
+        b2.opts.project_trusted = true;
+        let h2 = b2.build().await;
+        expose(&h2);
+        global(&h2, "SAVED_PARENT", parent_path);
+        global(&h2, "CHILD_ID", child_id.clone());
+
+        let (cross_status, cross_text, cross_msgs_json): (String, String, String) = eval(
+            &h2,
+            r#"
+            S:load({ path = SAVED_PARENT })
+            local svc = C.cordis:get("subagent")
+            local resumed = svc:resume(CHILD_ID, "follow up after restart DELTA")
+            assert(resumed.subagent_id == CHILD_ID, "cross-process resume must keep subagent_id")
+            local done = svc:wait(CHILD_ID, { timeout_ms = 10000 })
+            local snap = svc:get_transcript(CHILD_ID)
+            return done.status, done.text or "", mare.json.encode(snap.messages or {})
+            "#,
+        )
+        .await;
+        assert_eq!(cross_status, "completed");
+        assert_eq!(cross_text, "TURN4-CROSS-DELTA");
+        assert!(
+            cross_msgs_json.contains("TURN1-SECRET-ALPHA")
+                && cross_msgs_json.contains("TURN2-FOLLOWUP-BETA")
+                && cross_msgs_json.contains("TURN3-BG-GAMMA")
+                && cross_msgs_json.contains("TURN4-CROSS-DELTA"),
+            "expected all 4 turns in cross-process resume transcript: {cross_msgs_json}"
+        );
+        let req_lines_after: Vec<Value> = std::fs::read_to_string(&seen_requests_path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(req_lines_after.len(), 4);
+        let req4 = req_lines_after[3].to_string();
+        assert!(req4.contains("TURN3-BG-GAMMA") && req4.contains("follow up after restart DELTA"), "{req4}");
+        h2.shutdown().await;
+    })
+    .await;
+}
+
+/// Issue #1054:
+/// - `subagent_resume` / `subagent:resume` cleanly rejects missing IDs, still-running subagents,
+///   failed subagents, cancelled subagents, interrupted (`lost`) subagents, empty prompts, and
+///   subagents owned by another parent session.
+#[tokio::test]
+async fn subagent_resume_rejects_missing_still_running_failed_cancelled_and_other_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [
+                { "name": "subagent_resume", "arguments": { "id": "missing-id", "prompt": "hi" } },
+                { "name": "subagent_resume", "arguments": { "id": "running-worker", "prompt": "hi" } },
+                { "name": "subagent_resume", "arguments": { "id": "failed-worker", "prompt": "hi" } },
+                { "name": "subagent_resume", "arguments": { "id": "cancelled-worker", "prompt": "hi" } }
+            ] },
+            { "text": "checked rejections" }
+        ]);
+        let h = env.host().builtins(SUBAGENT_BUILTINS).faux(script).config(json!({ "agents": { "max_depth": 1 } })).build().await;
+        expose(&h);
+
+        let (running_id, failed_id, cancelled_id): (String, String, String) = eval(
+            &h,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            local r = svc:start({
+                prompt = "stay running",
+                name = "running-worker",
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"slow","delay_ms":60000}]' } } }
+            })
+            local f = svc:start({
+                prompt = "fail now",
+                name = "failed-worker",
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"error":"boom"}]' } } }
+            })
+            assert(svc:wait(f.subagent_id, { timeout_ms = 10000 }).status == "failed")
+            local c = svc:start({
+                prompt = "cancel me",
+                name = "cancelled-worker",
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"slow","delay_ms":60000}]' } } }
+            })
+            svc:cancel(c.subagent_id)
+            assert(svc:wait(c.subagent_id, { timeout_ms = 10000 }).status == "cancelled")
+
+            -- Service-level checks
+            local cases = {
+                { id = "missing-id", prompt = "hi", code = "subagent.unknown_subagent" },
+                { id = r.subagent_id, prompt = "hi", code = "subagent.resume_rejected" },
+                { id = f.subagent_id, prompt = "hi", code = "subagent.resume_rejected" },
+                { id = c.subagent_id, prompt = "hi", code = "subagent.resume_rejected" },
+                { id = r.subagent_id, prompt = "   ", code = "invalid_arguments" },
+            }
+            for i, tc in ipairs(cases) do
+                local ok, err = pcall(svc.resume, svc, tc.id, tc.prompt)
+                assert(not ok, "service case " .. i .. " unexpectedly succeeded")
+                assert(type(err) == "table" and err.code == tc.code,
+                    "service case " .. i .. " expected " .. tc.code .. ", got " .. tostring(err and err.code) .. " " .. tostring(err))
+            end
+            return r.subagent_id, f.subagent_id, c.subagent_id
+            "#,
+        )
+        .await;
+
+        let p = h.prompt("run tool rejections", json!({})).await.unwrap();
+        assert_eq!(p["text"], "checked rejections", "{p}");
+
+        let tool_results_json: String = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            svc:cancel("running-worker")
+            svc:wait("running-worker", { timeout_ms = 10000 })
+            local out = {}
+            for _, m in ipairs(A:list_messages().data) do
+                if m.role == "tool_result" and m.tool_name == "subagent_resume" then
+                    out[#out + 1] = { is_error = m.is_error == true, content = m.content }
+                end
+            end
+            return mare.json.encode(out)
+            "#,
+        )
+        .await;
+        let tool_results: Vec<Value> = serde_json::from_str(&tool_results_json).unwrap();
+        assert_eq!(tool_results.len(), 4, "{tool_results_json}");
+        for res in &tool_results {
+            assert_eq!(res["is_error"], true, "expected tool error: {res}");
+        }
+
+        // Cross-session ownership check: switching to a new session hides previous session's completed subagent.
+        let (done_id, other_session_err): (String, String) = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local d = svc:start({
+                prompt = "done in session 1",
+                name = "session1-done",
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"ok"}]' } } }
+            })
+            assert(svc:wait(d.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            S:create()
+            local ok, err = pcall(svc.resume, svc, d.subagent_id, "cross session?")
+            assert(not ok, "cross-session resume must fail")
+            return d.subagent_id, tostring(err and err.code or err)
+            "#,
+        )
+        .await;
+        assert_eq!(other_session_err, "subagent.unknown_subagent", "done_id={done_id}, r={running_id}, f={failed_id}, c={cancelled_id}");
+
+        // Interrupted (`lost`) subagent check on resumed parent session.
+        let lost_path = env.write_session("lost-sub.jsonl", &[]);
+        let lost_err: String = eval(
+            &h,
+            &format!(
+                r#"
+                S:load({{ path = {:?} }})
+                S:add_record("subagent", {{ event = "start", subagent_id = "lost-child-1", name = "lost-w", label = "lost-w", started_at_ms = 1 }})
+                S:load({{ path = {:?} }})
+                local svc = C.cordis:get("subagent")
+                local ok, err = pcall(svc.resume, svc, "lost-child-1", "try resume lost")
+                assert(not ok, "resuming interrupted subagent must fail")
+                return tostring(err and err.code or err)
+                "#,
+                lost_path.to_string_lossy(),
+                lost_path.to_string_lossy()
+            ),
+        )
+        .await;
+        assert_eq!(lost_err, "subagent.resume_rejected");
 
         h.shutdown().await;
     })

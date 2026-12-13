@@ -2035,3 +2035,278 @@ async fn explicit_sensitive_override_and_narrowed_child_keep_reminders_under_ful
     })
     .await
 }
+
+/// Issue #1054:
+/// Reopening/continuing a completed subagent via `subagent:resume` re-evaluates the parent's
+/// current permission preset, sandbox policy, and trust state:
+/// - Unpinned `general` started under `full-access` -> parent narrows to `read-only` -> resumed
+///   child is clamped to `read-only` and cannot write.
+/// - Unpinned `general` started under `read-only` -> parent widens to `full-access` -> resumed
+///   child inherits `full-access` and writes without prompting.
+/// - Explicit `explore` / `permission = "read-only"` remains pinned to `read-only` even when
+///   resumed under a `full-access` parent.
+#[tokio::test]
+async fn resuming_completed_subagent_reevaluates_parent_permissions_sandbox_and_trust() {
+    local(async {
+        let env = TestEnv::new().await;
+        let tests_dir = env.cwd.join("resumed-perms");
+        std::fs::create_dir_all(&tests_dir).unwrap();
+        install_perm_probe_plugin(&env, false);
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("perm-resume-provider.lua"),
+            format!(
+                r#"return {{
+  name = "perm-resume-provider",
+  inject = {{ "llm" }},
+  apply = function(ctx)
+    local dir = {:?}
+    ctx.llm:register_provider({{
+      provider = "presume",
+      no_key = true,
+      models = {{{{ model_id = "m", name = "PResume", reasoning = false, context_window = 128000, max_output = 4096 }}}},
+      stream = function(req)
+        local msgs = req.messages or {{}}
+        local tail = msgs[#msgs]
+        if tail and tail.role == "tool_result" then
+          return {{ role = "assistant", stop_reason = "stop", content = {{{{ type = "text", text = "done" }}}} }}
+        end
+        local last = ""
+        for i = #msgs, 1, -1 do
+          local m = msgs[i]
+          if m.role == "user" and not m.context_disclosure and not m.notification and type(m.content) == "table" then
+            for _, b in ipairs(m.content) do
+              if b.type == "text" and b.text then last = b.text; break end
+            end
+            if last ~= "" then break end
+          end
+        end
+        local file
+        if last:find("turn 1 write", 1, true) then file = dir .. "/turn1.txt"
+        elseif last:find("turn 2 write", 1, true) then file = dir .. "/turn2-denied.txt"
+        elseif last:find("turn 3 write", 1, true) then file = dir .. "/turn3-allowed.txt"
+        elseif last:find("pinned read-only turn 2", 1, true) then file = dir .. "/pinned-nope.txt"
+        end
+        if file then
+          return {{
+            role = "assistant",
+            stop_reason = "tool_use",
+            content = {{{{ type = "tool_call", id = "w-" .. tostring(#msgs), name = "write", arguments = {{ path = file, content = "ok" }} }}}},
+          }}
+        end
+        return {{ role = "assistant", stop_reason = "stop", content = {{{{ type = "text", text = "pinned-t1" }}}} }}
+      end,
+    }})
+  end,
+}}"#,
+                tests_dir.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "unused" }]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }))
+            .args(json!({ "no_session": true }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "P", h.service_table("permissions").unwrap());
+
+        let (asked_turn2, asked_turn3, asked_pinned): (usize, usize, usize) = eval(
+            &h,
+            r#"
+            local asked = 0
+            C.cordis:get("policy"):voter("tool/approval", function()
+                asked = asked + 1
+                return { decision = "deny", reason = "denied by parent policy" }
+            end)
+            local svc = C.cordis:get("subagent")
+
+            -- 1. Start unpinned general under full-access: Turn 1 writes freely.
+            local g = svc:start({
+                type = "general",
+                prompt = "turn 1 write",
+                model = "presume/m",
+            })
+            assert(svc:wait(g.subagent_id, { timeout_ms = 10000 }).status == "completed")
+
+            -- 2. Narrow parent to read-only, then resume: Turn 2 write must be blocked/asked and denied.
+            assert(P:set("read-only"))
+            local before_t2 = asked
+            svc:resume(g.subagent_id, "turn 2 write after narrowing")
+            assert(svc:wait(g.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            local asked_turn2 = asked - before_t2
+
+            -- 3. Widen parent back to full-access, then resume: Turn 3 write must succeed with 0 asks.
+            assert(P:set("full-access"))
+            local before_t3 = asked
+            svc:resume(g.subagent_id, "turn 3 write after widening")
+            assert(svc:wait(g.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            local asked_turn3 = asked - before_t3
+
+            -- 4. Explicit read-only child started under read-only remains pinned when resumed under full-access.
+            assert(P:set("read-only"))
+            local ro = mare.subagent.start({
+                prompt = "pinned read-only turn 1",
+                permission = "read-only",
+                permission_ceiling = "read-only",
+                model = "presume/m",
+            })
+            local ro_id = ro:subagent_id()
+            assert(svc:wait(ro_id, { timeout_ms = 10000 }).status == "completed")
+            assert(P:set("full-access"))
+            local before_pinned = asked
+            svc:resume(ro_id, "pinned read-only turn 2 write attempt")
+            assert(svc:wait(ro_id, { timeout_ms = 10000 }).status == "completed")
+            local asked_pinned = asked - before_pinned
+
+            return asked_turn2, asked_turn3, asked_pinned
+            "#,
+        )
+        .await;
+
+        assert_eq!(std::fs::read_to_string(tests_dir.join("turn1.txt")).unwrap(), "ok");
+        assert!(!tests_dir.join("turn2-denied.txt").exists(), "narrowed resumed child must not write");
+        assert!(asked_turn2 >= 1, "narrowed resumed child write must require parent approval");
+        assert_eq!(asked_turn3, 0, "widened resumed general child must not prompt under full-access");
+        assert_eq!(std::fs::read_to_string(tests_dir.join("turn3-allowed.txt")).unwrap(), "ok");
+        assert!(!tests_dir.join("pinned-nope.txt").exists(), "pinned read-only resumed child must not write");
+        assert!(asked_pinned >= 1, "pinned read-only resumed child must remain read-only under full-access parent");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Issue #1054:
+/// When a subagent completed under a trusted project is later resumed after trust is revoked
+/// (`project_trusted = false`), reopening it re-evaluates workspace trust so it cannot write.
+#[tokio::test]
+async fn resuming_completed_subagent_reevaluates_trust_revocation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let tests_dir = env.cwd.join("resumed-trust");
+        std::fs::create_dir_all(&tests_dir).unwrap();
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("trust-resume-provider.lua"),
+            format!(
+                r#"return {{
+  name = "trust-resume-provider",
+  inject = {{ "llm" }},
+  apply = function(ctx)
+    local dir = {:?}
+    ctx.llm:register_provider({{
+      provider = "tresume",
+      no_key = true,
+      models = {{{{ model_id = "m", name = "TResume", reasoning = false, context_window = 128000, max_output = 4096 }}}},
+      stream = function(req)
+        local msgs = req.messages or {{}}
+        local tail = msgs[#msgs]
+        if tail and tail.role == "tool_result" then
+          return {{ role = "assistant", stop_reason = "stop", content = {{{{ type = "text", text = "done" }}}} }}
+        end
+        local last = ""
+        for i = #msgs, 1, -1 do
+          local m = msgs[i]
+          if m.role == "user" and not m.context_disclosure and not m.notification and type(m.content) == "table" then
+            for _, b in ipairs(m.content) do
+              if b.type == "text" and b.text then last = b.text; break end
+            end
+            if last ~= "" then break end
+          end
+        end
+        local file = last:find("turn 1", 1, true) and (dir .. "/t1.txt") or (dir .. "/t2-untrusted.txt")
+        return {{
+          role = "assistant",
+          stop_reason = "tool_use",
+          content = {{{{ type = "tool_call", id = "tw-" .. tostring(#msgs), name = "write", arguments = {{ path = file, content = "ok" }} }}}},
+        }}
+      end,
+    }})
+  end,
+}}"#,
+                tests_dir.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mut b1 = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "unused" }]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }));
+        b1.opts.project_trusted = true;
+        let h1 = b1.build().await;
+        expose(&h1);
+        let (parent_path, child_id): (String, String) = eval(
+            &h1,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            local c = svc:start({ type = "general", prompt = "turn 1", model = "tresume/m" })
+            assert(svc:wait(c.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            local deadline = mare.task.now() + 5000
+            local saw_end = false
+            while mare.task.now() < deadline do
+                for _, r in ipairs(S:list_records("subagent").data or {}) do
+                    local d = type(r.data) == "table" and r.data or r
+                    if d.subagent_id == c.subagent_id and d.event == "end" then
+                        saw_end = true
+                        break
+                    end
+                end
+                if saw_end then break end
+                mare.task.sleep(10)
+            end
+            assert(saw_end, "subagent end record must persist before shutdown")
+            return S:info().path, c.subagent_id
+            "#,
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(tests_dir.join("t1.txt")).unwrap(), "ok");
+        h1.shutdown().await;
+        drop(h1);
+
+        // Reload in an untrusted host: resumed child must re-evaluate trust as untrusted
+        // even when config sets `preset = "full-access"`.
+        let mut b2 = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "unused" }]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }));
+        b2.opts.project_trusted = false;
+        let h2 = b2.build().await;
+        expose(&h2);
+        global(&h2, "SAVED_PARENT", parent_path);
+        global(&h2, "CHILD_ID", child_id);
+        let (asked, status): (usize, String) = eval(
+            &h2,
+            r#"
+            local asked = 0
+            C.cordis:get("policy"):voter("tool/approval", function()
+                asked = asked + 1
+                return { decision = "deny", reason = "untrusted workspace" }
+            end)
+            S:load({ path = SAVED_PARENT })
+            local svc = C.cordis:get("subagent")
+            svc:resume(CHILD_ID, "turn 2 untrusted")
+            local res = svc:wait(CHILD_ID, { timeout_ms = 10000 })
+            return asked, res.status
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed");
+        assert!(asked >= 1, "resumed child under untrusted workspace must gate write via approval");
+        assert!(!tests_dir.join("t2-untrusted.txt").exists(), "untrusted resumed child must not write");
+        h2.shutdown().await;
+    })
+    .await
+}

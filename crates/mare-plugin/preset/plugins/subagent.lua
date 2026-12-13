@@ -838,6 +838,8 @@ return {
 					code == "subagent.duplicate_name"
 					or code == "subagent.limit_reached"
 					or code == "subagent.tree_closed"
+					or code == "subagent.unknown_subagent"
+					or code == "subagent.resume_rejected"
 					or code == "invalid_arguments"
 					or code == "stale_session"
 					or code == "cancelled"
@@ -1187,6 +1189,209 @@ return {
 			return handle_or_err
 		end
 
+		local function resolve_disk_resume_target(id_or_name)
+			local session = svc.session
+			if not (session and session.children and session.info) then
+				return nil
+			end
+			local sinfo = session:info()
+			local cur_sid = sinfo and sinfo.session_id or nil
+			if type(cur_sid) ~= "string" or cur_sid == "" then
+				return nil
+			end
+			local target_id = id_or_name
+			local rec_name, rec_type, ended_status
+			if session.list_records then
+				local records = lib.all_records(session, "subagent")
+				if type(records) == "table" then
+					local by_name = {}
+					local meta_by_id = {}
+					local ended = {}
+					for _, r in ipairs(records) do
+						local sid = type(r) == "table" and r.subagent_id or nil
+						if type(sid) == "string" and sid ~= "" then
+							if r.event == "start" then
+								meta_by_id[sid] = r
+								ended[sid] = nil
+								if type(r.name) == "string" and r.name ~= "" then
+									by_name[r.name] = sid
+								end
+							elseif r.event == "end" then
+								ended[sid] = r.status
+							end
+						end
+					end
+					if by_name[id_or_name] then
+						target_id = by_name[id_or_name]
+					end
+					local m = meta_by_id[target_id]
+					if m then
+						rec_name = m.name
+						rec_type = m.type
+					end
+					ended_status = ended[target_id]
+				end
+			end
+			if ended_status ~= nil and ended_status ~= "completed" then
+				lib.fail(
+					"subagent.resume_rejected",
+					("cannot resume subagent with status '%s': %s"):format(tostring(ended_status), target_id)
+				)
+			end
+			local ok_children, children = pcall(session.children, session)
+			if not ok_children or type(children) ~= "table" then
+				return nil
+			end
+			local by_id_match, by_label_match, label_ambiguous = nil, nil, false
+			for _, entry in ipairs(children) do
+				if type(entry) == "table" and type(entry.path) == "string" then
+					local ok_hdr, hdr = pcall(mare.store.read_header, entry.path)
+					if
+						ok_hdr
+						and type(hdr) == "table"
+						and hdr.parent_session_id == cur_sid
+						and type(hdr.session_id) == "string"
+					then
+						local hdr_type = type(hdr.meta) == "table" and hdr.meta.type or nil
+						if hdr.session_id == target_id then
+							by_id_match = {
+								path = entry.path,
+								session_id = hdr.session_id,
+								name = rec_name,
+								agent_type = rec_type or hdr_type,
+							}
+							break
+						elseif hdr.label == id_or_name then
+							if by_label_match then
+								label_ambiguous = true
+							else
+								by_label_match = {
+									path = entry.path,
+									session_id = hdr.session_id,
+									name = rec_name,
+									agent_type = rec_type or hdr_type,
+								}
+							end
+						end
+					end
+				end
+			end
+			if by_id_match then
+				return by_id_match
+			end
+			if by_label_match and not label_ambiguous then
+				return by_label_match
+			end
+			return nil
+		end
+
+		---@param id_or_name string
+		---@param prompt string
+		---@param tool_context? mare.ToolContext
+		local function resume_impl(id_or_name, prompt, tool_context)
+			if type(id_or_name) ~= "string" or id_or_name:match("^%s*$") then
+				lib.fail("invalid_arguments", "subagent id must not be empty")
+			end
+			if type(prompt) ~= "string" or prompt:match("^%s*$") then
+				lib.fail("invalid_arguments", "subagent prompt must not be empty")
+			end
+			local lost_info = find_lost(id_or_name)
+			if lost_info then
+				lib.fail("subagent.resume_rejected", "cannot resume interrupted subagent: " .. lost_info.subagent_id)
+			end
+			local parent_type, cli_reason = cli_type()
+			if cli_reason then
+				lib.fail(cli_error and "invalid_arguments" or "subagent.unknown_type", cli_reason)
+			end
+
+			---@type mare.SubagentResumeOptions
+			local resume_opts = { prompt = prompt }
+			local existing = mare.subagent.get(id_or_name)
+			local target_type = existing and existing.type or nil
+			if not existing then
+				local disk = resolve_disk_resume_target(id_or_name)
+				if disk then
+					resume_opts.transcript_path = disk.path
+					resume_opts.subagent_id = disk.session_id
+					resume_opts.name = disk.name
+					target_type = disk.agent_type
+				end
+			end
+
+			local def = nil
+			if type(target_type) == "string" and target_type ~= "" then
+				discovery.ensure_discovered()
+				def = types.get(target_type)
+				if types.is_read_only(target_type) then
+					resume_opts.permission = "read-only"
+					resume_opts.permission_ceiling = "read-only"
+					resume_opts.config = {
+						plugins = {
+							permissions = { enabled = true, preset = "read-only" },
+						},
+					}
+				end
+			end
+
+			local declared = tool_context and tool_context.declared_tools or nil
+			if
+				declared ~= nil
+				or (parent_type and (parent_type.tools ~= nil or #(parent_type.disallowed_tools or {}) > 0))
+				or (def and (def.tools ~= nil or #(def.disallowed_tools or {}) > 0))
+			then
+				local cli_tools = type(mare.config.tools_enabled) == "table" and mare.config.tools_enabled or nil
+				local denied = {}
+				---@type string[]
+				local denied_list = mare.json.array()
+				for _, name in ipairs((def and def.disallowed_tools) or {}) do
+					if not denied[name] then
+						denied[name] = true
+						denied_list[#denied_list + 1] = name
+					end
+				end
+				for _, name in ipairs((parent_type and parent_type.disallowed_tools) or {}) do
+					if not denied[name] then
+						denied[name] = true
+						denied_list[#denied_list + 1] = name
+					end
+				end
+				if #denied_list > 0 then
+					resume_opts.tool_ceiling_denied = denied_list
+				end
+				local candidate_pool = declared
+				if candidate_pool == nil then
+					candidate_pool = (def and def.tools) or (parent_type and parent_type.tools) or cli_tools
+				end
+				if candidate_pool ~= nil then
+					---@type string[]
+					local allow = mare.json.array()
+					for _, name in ipairs(candidate_pool) do
+						if
+							not denied[name]
+							and (not parent_type or parent_type.tools == nil or table.find(parent_type.tools, name))
+							and (not def or def.tools == nil or table.find(def.tools, name))
+							and (cli_tools == nil or table.find(cli_tools, name))
+						then
+							allow[#allow + 1] = name
+						end
+					end
+					resume_opts.tools = allow
+				end
+			end
+
+			local execution = mare.exec.current()
+			local cancel = tool_context and tool_context.cancel or (execution and execution.cancel)
+			local run_cancel = tool_context and (tool_context --[[@as table]]).run_cancel
+			if (cancel and cancel:is_cancelled()) or (run_cancel and run_cancel:is_cancelled()) then
+				lib.fail("cancelled", "subagent preparation was cancelled")
+			end
+			local ok, handle_or_err = pcall(mare.subagent.resume, id_or_name, resume_opts)
+			if not ok then
+				fail_start(handle_or_err)
+			end
+			return handle_or_err
+		end
+
 		local function completed_tool_content(res)
 			local text = res.text or ""
 			if res.truncated == true then
@@ -1429,6 +1634,14 @@ return {
 				end
 				return {}
 			end,
+			resume = function(_, _, subagent_id, prompt)
+				local handle = resume_impl(subagent_id, prompt)
+				---@cast handle mare.SubagentHandle
+				local info = handle:info()
+				ended_recorded[info.subagent_id] = nil
+				attach_background_watcher(info.subagent_id, info.name, info.label, info.type, info.started_at_ms, false)
+				return info
+			end,
 			cancel = function(_, _, subagent_id)
 				local ok, err = pcall(mare.subagent.cancel, subagent_id)
 				if not ok and find_lost(subagent_id) then
@@ -1500,12 +1713,81 @@ return {
 			end, { prepend = true })
 		end)
 
+		---@param wait_cancel mare.Token|nil
+		local function finish_tool_subagent(handle, name, label, wait, wait_cancel, verb)
+			local session_id = handle:subagent_id()
+			local info = mare.subagent.get(session_id)
+			local owner = capture_owner()
+			local agent_type = info and info.type or nil
+			local started_at_ms = info and info.started_at_ms or now_ms()
+			ended_recorded[session_id] = nil
+			begin_subagent_record(session_id, name, label, agent_type, started_at_ms, owner)
+			local function attach_tool_watcher()
+				attach_background_watcher(session_id, name, label, agent_type, started_at_ms, true, owner, true)
+			end
+			if wait == true then
+				local wok, res = pcall(mare.subagent.wait, session_id, { cancel = wait_cancel })
+				if not wok then
+					mare.log("debug", ("subagent(wait) failed for %s: %s"):format(tostring(session_id), tostring(res)))
+					attach_tool_watcher()
+					return { content = lib.clean_error(res), is_error = true }
+				end
+				if type(res) == "table" and not res.subagent_id then
+					res.subagent_id = session_id
+				end
+				if res.cancelled or res.timed_out then
+					-- Subagent continues running in the background: persist start record and
+					-- attach completion watcher so resume recovery, completion notice, and
+					-- registry collection all stay intact.
+					attach_tool_watcher()
+					return {
+						content = ("Subagent %s is still running (wait interrupted)."):format(session_id),
+						details = res,
+					}
+				end
+				finish_subagent_record(session_id, name, label, agent_type, started_at_ms, res, nil, owner)
+				if res.status ~= "completed" then
+					local err_text = lib.clean_error(res.error)
+					return {
+						content = err_text ~= "" and err_text
+							or ("subagent " .. session_id .. " " .. tostring(res.status)),
+						is_error = true,
+						details = res,
+					}
+				end
+				return {
+					content = completed_tool_content(res),
+					details = {
+						subagent_id = session_id,
+						name = info and info.name or nil,
+						status = res.status,
+						usage = res.usage,
+						truncated = res.truncated,
+						stop_reason = res.stop_reason,
+					},
+				}
+			end
+			attach_tool_watcher()
+			return {
+				content = ("%s subagent %s%s (status: running)."):format(
+					verb,
+					session_id,
+					name and (" (" .. name .. ")") or ""
+				),
+				details = {
+					subagent_id = session_id,
+					name = name,
+					status = "running",
+				},
+			}
+		end
+
 		ctx.tools:register("subagent", {
 			snippet = "Delegate a task to an independent subagent",
 			description = "Start an independently managed subagent with its own context and return its id. "
 				.. "By default it runs in the background and delivers a completion notice when finished; "
 				.. "set wait = true to block until it finishes. Use subagent_wait, subagent_steer, "
-				.. "subagent_cancel, and subagent_list to inspect or control running subagents. "
+				.. "subagent_resume, subagent_cancel, and subagent_list to inspect, control, or continue subagents. "
 				.. "Delegate only when an independent context or parallel branch genuinely helps; handle "
 				.. "small, direct lookups yourself. Give the child concrete context and goals without "
 				.. "steering it toward an unverified conclusion, summarize its results for the user, and "
@@ -1597,74 +1879,68 @@ return {
 					mare.log("debug", ("subagent tool start failed: %s"):format(tostring(handle_or_err)))
 					return { content = "failed to start subagent: " .. lib.clean_error(handle_or_err), is_error = true }
 				end
-				local handle = handle_or_err
-				local session_id = handle:subagent_id()
-				local info = mare.subagent.get(session_id)
-				local owner = capture_owner()
-				local label = a.description or a.name
-				local agent_type = info and info.type or a.type
-				local started_at_ms = info and info.started_at_ms or now_ms()
-				begin_subagent_record(session_id, a.name, label, agent_type, started_at_ms, owner)
-				local function attach_tool_watcher()
-					attach_background_watcher(session_id, a.name, label, agent_type, started_at_ms, true, owner, true)
-				end
-				if a.wait == true then
-					local wok, res = pcall(mare.subagent.wait, session_id, { cancel = t.cancel })
-					if not wok then
-						mare.log(
-							"debug",
-							("subagent(wait) failed for %s: %s"):format(tostring(session_id), tostring(res))
-						)
-						attach_tool_watcher()
-						return { content = lib.clean_error(res), is_error = true }
-					end
-					if type(res) == "table" and not res.subagent_id then
-						res.subagent_id = session_id
-					end
-					if res.cancelled or res.timed_out then
-						-- Subagent continues running in the background: persist start record and
-						-- attach completion watcher so resume recovery, completion notice, and
-						-- registry collection all stay intact.
-						attach_tool_watcher()
-						return {
-							content = ("Subagent %s is still running (wait interrupted)."):format(session_id),
-							details = res,
-						}
-					end
-					finish_subagent_record(session_id, a.name, label, agent_type, started_at_ms, res, nil, owner)
-					if res.status ~= "completed" then
-						local err_text = lib.clean_error(res.error)
-						return {
-							content = err_text ~= "" and err_text
-								or ("subagent " .. session_id .. " " .. tostring(res.status)),
-							is_error = true,
-							details = res,
-						}
-					end
-					return {
-						content = completed_tool_content(res),
-						details = {
-							subagent_id = session_id,
-							name = info and info.name or nil,
-							status = res.status,
-							usage = res.usage,
-							truncated = res.truncated,
-							stop_reason = res.stop_reason,
-						},
-					}
-				end
-				attach_tool_watcher()
-				return {
-					content = ("Started subagent %s%s (status: running)."):format(
-						session_id,
-						a.name and (" (" .. a.name .. ")") or ""
-					),
-					details = {
-						subagent_id = session_id,
-						name = a.name,
-						status = "running",
+				return finish_tool_subagent(
+					handle_or_err,
+					a.name,
+					a.description or a.name,
+					a.wait,
+					t and t.cancel or nil,
+					"Started"
+				)
+			end,
+		})
+
+		ctx.tools:register("subagent_resume", {
+			snippet = "Continue a completed subagent with a follow-up prompt",
+			description = "Continue an existing completed subagent by id or name with a follow-up prompt, "
+				.. "preserving its prior conversation context. By default it runs in the background and delivers "
+				.. "a completion notice when finished; set wait = true to block until it finishes.",
+			parameters = {
+				type = "object",
+				additionalProperties = false,
+				properties = {
+					id = { type = "string", description = "Subagent id or unique name" },
+					prompt = { type = "string", description = "Follow-up instructions for the subagent" },
+					wait = {
+						type = "boolean",
+						description = "Wait for completion before returning (default false)",
 					},
-				}
+				},
+				required = { "id", "prompt" },
+			},
+			summary = function(a)
+				return ("SubagentResume(%s)"):format(mare.text.trunc_width(tostring(a.id or "?"), 40))
+			end,
+			transcript = {
+				defer_until_result = true,
+				suppress_result = function(_, res, extra)
+					local details = type(res) == "table" and type(res.details) == "table" and res.details or nil
+					local sid = details and details.subagent_id or nil
+					if type(sid) ~= "string" or sid == "" then
+						return false
+					end
+					if type(extra) == "table" and extra.mode == "replay" then
+						local recs = type(extra.subagent_records) == "table" and extra.subagent_records or nil
+						return recs ~= nil and recs[sid] == true
+					end
+					return true
+				end,
+			},
+			execute = function(a, t)
+				local ok, handle_or_err = pcall(resume_impl, a.id, a.prompt, t)
+				if not ok then
+					mare.log("debug", ("subagent_resume tool failed: %s"):format(tostring(handle_or_err)))
+					return { content = "failed to resume subagent: " .. lib.clean_error(handle_or_err), is_error = true }
+				end
+				local info = handle_or_err:info()
+				return finish_tool_subagent(
+					handle_or_err,
+					info and info.name or nil,
+					info and (info.label or info.name) or a.id,
+					a.wait,
+					t and t.cancel or nil,
+					"Resumed"
+				)
 			end,
 		})
 

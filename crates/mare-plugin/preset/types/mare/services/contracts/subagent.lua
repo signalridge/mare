@@ -77,6 +77,7 @@ return {
 			limit_reached = { doc = "active subagent concurrency or depth limit reached" },
 			tree_closed = { doc = "parent subagent admission tree is closed or draining" },
 			steer_rejected = { doc = "steering input was rejected (queue full or subagent already finished)" },
+			resume_rejected = { doc = "resume was rejected (subagent is still running or did not complete cleanly)" },
 		},
 		methods = {
 			start = {
@@ -199,6 +200,16 @@ return {
 				order = { "subagent_id", "text" },
 				result = object({}),
 				errors = { "unknown_subagent", "steer_rejected" },
+			},
+			resume = {
+				doc = "Continue a completed subagent with a follow-up prompt as a new turn.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				params = object({ subagent_id = nonempty, prompt = nonempty }, { "subagent_id", "prompt" }),
+				order = { "subagent_id", "prompt" },
+				result = subagent_info,
+				errors = { "unknown_subagent", "resume_rejected", "limit_reached", "tree_closed" },
 			},
 			cancel = {
 				doc = "Request cancellation of a subagent and its descendants.",

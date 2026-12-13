@@ -1977,6 +1977,33 @@ Absent or deleted namespaces report `exists: false` and `null` value with tombst
 |---|---|---|---|
 | `registration_id` | `string` | はい |  |
 
+#### `subagent.resume`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `prompt` | `string` | はい |  |
+| `subagent_id` | `string` | はい |  |
+| `session_id` | `string` | はい |  |
+| `expected_epoch` | `string` |  |  |
+
+結果:
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `ended_at_ms` | `integer` |  |  |
+| `error` | `{ code: string, data?: any, message: string }` |  |  |
+| `error_kind` | `string` |  |  |
+| `label` | `string` |  |  |
+| `name` | `string` |  |  |
+| `parent_session_id` | `string` |  |  |
+| `run_id` | `string` |  |  |
+| `seq` | `integer` |  |  |
+| `started_at_ms` | `integer` | はい |  |
+| `status` | `"running" \| "completed" \| "failed" \| "cancelled" \| "interrupted"` | はい |  |
+| `subagent_id` | `string` | はい | Unique identifier (child session id) of the subagent. |
+| `task` | `string` |  |  |
+| `type` | `string` |  |  |
+
 #### `subagent.start`
 
 | フィールド | 型 | 必須 | 説明 |
