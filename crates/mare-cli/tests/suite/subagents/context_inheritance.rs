@@ -2595,6 +2595,12 @@ end }
         |_| json!(null),
     );
     assert_eq!(unknown_sub["error"]["data"]["code"], "invalid_arguments", "{unknown_sub}");
+    let unknown_explore_sub = rpc.call_raw(
+        "subagent.start",
+        json!({ "session_id": sid, "type": "explore", "prompt": "hi", "cwd": sub, "model": "custom/model" }),
+        |_| json!(null),
+    );
+    assert_eq!(unknown_explore_sub["error"]["data"]["code"], "invalid_arguments", "{unknown_explore_sub}");
 
     let started = rpc.call_raw(
         "subagent.start",

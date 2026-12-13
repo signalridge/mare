@@ -169,9 +169,10 @@ return function(D)
 			local text = type(e) == "table" and type(e.message) == "string" and e.message or tostring(e)
 			err = prefix and (prefix .. tostring(e)) or text
 		end
-		if fork and fork.id ~= nil and mare.mode ~= "child" and check_id(fork.id) then
+		local bad_fork_id = fork and fork.id ~= nil and mare.mode ~= "child" and check_id(fork.id) or nil
+		if bad_fork_id then
 			-- the copy gets this id: refuse it before anything is opened, as for a new session
-			err, err_code = check_id(fork.id), "usage"
+			err, err_code = bad_fork_id, "usage"
 		elseif disabled and (args.continue or args.resume ~= nil) then
 			-- nothing is opened
 			err = "--no-session: sessions are neither resumed nor written (drop -c / --resume or --no-session)"
