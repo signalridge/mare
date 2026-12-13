@@ -881,6 +881,28 @@ fn prompt_with_stdin(prompt: &str, stdin: &str) -> String {
     out
 }
 
+/// Check an invocation effort (`--effort` / `MARE_EFFORT`) against the model-aware parameter
+/// resolution. Returns `(message, is_cli)` when the effort is unknown.
+pub(crate) async fn invocation_effort_error(host: &Host) -> Option<(String, bool)> {
+    host.config().get("effort").and_then(serde_json::Value::as_str)?;
+    let llm = host.service_table("llm")?;
+    let (Some(err), layer) = host
+        .lua()
+        .load(
+            "local L = ...; local R = L:resolve_params()\n\
+             local src = mare.config_sources and mare.config_sources().effort\n\
+             return R and R.error, src and src.layer",
+        )
+        .set_name("@core/effort_check")
+        .call_async::<(Option<String>, Option<String>)>(llm)
+        .await
+        .ok()?
+    else {
+        return None;
+    };
+    err.starts_with("unknown effort").then(|| (err, layer.as_deref() == Some("cli")))
+}
+
 /// Configuration warnings (unknown `mare.o.*` names, type errors, bad `MARE_*` values) go to
 /// stderr in non-TUI modes; `--strict-config` turns them into a usage error (exit code 2) in all
 /// modes including TUI.
@@ -903,21 +925,8 @@ pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::re
     }
     // an invocation effort may name any level a model defines, so it is checked by the model-aware
     // parameter resolution rather than against a fixed list; an unknown `--effort` is a usage error
-    if host.config().get("effort").and_then(serde_json::Value::as_str).is_some()
-        && let Some(llm) = host.service_table("llm")
-        && let Ok((Some(err), layer)) = host
-            .lua()
-            .load(
-                "local L = ...; local m = L:current(); local R = m and L:resolve_params(m)\n\
-                 local src = mare.config_sources and mare.config_sources().effort\n\
-                 return R and R.error, src and src.layer",
-            )
-            .set_name("@core/effort_check")
-            .call_async::<(Option<String>, Option<String>)>(llm)
-            .await
-        && err.starts_with("unknown effort")
-    {
-        if layer.as_deref() == Some("cli") {
+    if let Some((err, is_cli)) = invocation_effort_error(host).await {
+        if is_cli {
             return Err(err);
         }
         warnings.push(err);

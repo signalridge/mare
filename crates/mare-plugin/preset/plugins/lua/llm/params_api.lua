@@ -25,9 +25,6 @@ return function(D)
 	--- session < request) after the unsupported-option policy. opts: request = {param = value}
 	function llm.resolve_params(self, caller, model, opts)
 		model = model or self:current(caller)
-		if not model then
-			return { params = {}, sources = {}, wanted = {}, notes = {} }
-		end
 		return P.select(model, opts)
 	end
 

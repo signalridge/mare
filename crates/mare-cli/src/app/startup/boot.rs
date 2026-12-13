@@ -116,7 +116,12 @@ pub(in crate::app) async fn boot_host(
         }
     }
 
-    if strict_config && let Some(message) = crate::strict_startup_error(&host).await {
+    let startup_err = if strict_config {
+        crate::strict_startup_error(&host).await
+    } else {
+        crate::invocation_effort_error(&host).await.and_then(|(msg, is_cli)| is_cli.then_some(msg))
+    };
+    if let Some(message) = startup_err {
         if let Some(input) = boot_input.as_mut() {
             input.renderer.erase();
         }

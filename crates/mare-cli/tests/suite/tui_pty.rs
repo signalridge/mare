@@ -552,6 +552,61 @@ fn strict_config_refuses_tui_startup_with_exit_code_2() {
     );
 }
 
+/// Invalid `--effort` is a CLI usage error in both full PTY TUI and `TERM=dumb` plain TUI even
+/// without `--strict-config`, and must not emit unrelated non-strict config warnings to stderr.
+#[test]
+fn invalid_cli_effort_refuses_tui_and_plain_startup_without_strict_config() {
+    // 1. Full PTY TUI without `--strict-config`: exits 2 on invalid `--effort bogus` without
+    //    entering the main UI or printing unrelated non-strict config warnings.
+    let mut p_tui = MareCmd::new()
+        .faux(json!([]))
+        .init_tail("mare.o.scrol_lines = 5\n")
+        .args(["--effort", "bogus"])
+        .no_term_probe()
+        .pty(100, 30);
+    let tui_code = p_tui.wait_exit_code(15);
+    let tui_out = p_tui.text();
+    assert_eq!(tui_code, Some(2), "TUI invalid --effort must exit 2; output: {tui_out:?}");
+    assert!(tui_out.contains("unknown effort \"bogus\""), "TUI must report invalid effort: {tui_out:?}");
+    assert!(!tui_out.contains("Ask mare anything"), "main UI must not start on invalid --effort: {tui_out:?}");
+    assert!(
+        !tui_out.contains("scrol_lines"),
+        "non-strict config warnings must not be emitted to TUI stderr: {tui_out:?}"
+    );
+
+    // 2. Plain mode (`TERM=dumb`) without `--strict-config`: exits 2 on invalid `--effort bogus`.
+    let mut p_dumb = MareCmd::new()
+        .faux(json!([]))
+        .init_tail("mare.o.scrol_lines = 5\n")
+        .args(["--effort", "bogus"])
+        .env("TERM", "dumb")
+        .no_term_probe()
+        .pty(100, 30);
+    let dumb_code = p_dumb.wait_exit_code(15);
+    let dumb_out = p_dumb.text();
+    assert_eq!(dumb_code, Some(2), "TERM=dumb invalid --effort must exit 2; output: {dumb_out:?}");
+    assert!(dumb_out.contains("unknown effort \"bogus\""), "TERM=dumb must report invalid effort: {dumb_out:?}");
+    assert!(
+        !dumb_out.contains("scrol_lines"),
+        "non-strict config warnings must not be emitted in plain mode: {dumb_out:?}"
+    );
+
+    // 3. Plain mode (`TERM=dumb`) with no model configured (`L:current() == nil`) also exits 2.
+    let mut p_dumb_nil =
+        MareCmd::new().no_init().args(["--effort", "bogus"]).env("TERM", "dumb").no_term_probe().pty(100, 30);
+    let dumb_nil_code = p_dumb_nil.wait_exit_code(15);
+    let dumb_nil_out = p_dumb_nil.text();
+    assert_eq!(
+        dumb_nil_code,
+        Some(2),
+        "TERM=dumb invalid --effort with nil current model must exit 2; output: {dumb_nil_out:?}"
+    );
+    assert!(
+        dumb_nil_out.contains("unknown effort \"bogus\""),
+        "TERM=dumb with nil current model must report invalid effort: {dumb_nil_out:?}"
+    );
+}
+
 /// `--profile-startup --strict-config` must still enforce strict configuration checks and exit
 /// with code 2 even when a missing package triggers the first-frame install path.
 #[test]
