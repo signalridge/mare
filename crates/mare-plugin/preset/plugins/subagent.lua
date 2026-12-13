@@ -98,6 +98,16 @@ return {
 		local unload_cancel = mare.task.token()
 		local kernel = ctx.kernel
 		local attach_background_watcher
+		local watcher_gen = {}
+		local watcher_cancels = {}
+		local function cancel_all_watchers()
+			if unload_cancel then
+				unload_cancel:cancel()
+			end
+			for _, tok in pairs(watcher_cancels) do
+				tok:cancel()
+			end
+		end
 		local carried_watchers = mare.g[WATCHERS_CARRY]
 		mare.g[WATCHERS_CARRY] = nil
 		ctx:on("kernel/before-reload", function(ev)
@@ -106,9 +116,7 @@ return {
 					if pname == "subagent" then
 						unloading_for_reload = true
 						unloading_gen = kernel and kernel.reload_generation and kernel:reload_generation() or 0
-						if unload_cancel then
-							unload_cancel:cancel()
-						end
+						cancel_all_watchers()
 						return
 					end
 				end
@@ -117,9 +125,7 @@ return {
 		if ctx.effect then
 			ctx:effect(function()
 				return function()
-					if unload_cancel then
-						unload_cancel:cancel()
-					end
+					cancel_all_watchers()
 					if unloading_for_reload and next(active_watchers) ~= nil then
 						mare.g[WATCHERS_CARRY] = {
 							generation = unloading_gen,
@@ -157,6 +163,17 @@ return {
 		end
 		local ended_recorded = {}
 		local rendered_end_entries = {}
+		local function supersede_watcher(session_id)
+			watcher_gen[session_id] = (watcher_gen[session_id] or 0) + 1
+			local prev_cancel = watcher_cancels[session_id]
+			watcher_cancels[session_id] = nil
+			if prev_cancel then
+				prev_cancel:cancel()
+			end
+			notices[session_id] = nil
+			active_watchers[session_id] = nil
+			ended_recorded[session_id] = nil
+		end
 		local function sum_usage_tokens(u)
 			if type(u) ~= "table" then
 				return 0
@@ -482,6 +499,7 @@ return {
 						order[#order + 1] = id
 					end
 					started[id] = r
+					ended[id] = nil
 				elseif type(id) == "string" and r.event == "end" then
 					ended[id] = r
 				end
@@ -1200,13 +1218,10 @@ return {
 				return nil
 			end
 			local target_id = id_or_name
-			local rec_name, rec_type, ended_status
+			local by_name, meta_by_id, ended = {}, {}, {}
 			if session.list_records then
 				local records = lib.all_records(session, "subagent")
 				if type(records) == "table" then
-					local by_name = {}
-					local meta_by_id = {}
-					local ended = {}
 					for _, r in ipairs(records) do
 						local sid = type(r) == "table" and r.subagent_id or nil
 						if type(sid) == "string" and sid ~= "" then
@@ -1224,14 +1239,9 @@ return {
 					if by_name[id_or_name] then
 						target_id = by_name[id_or_name]
 					end
-					local m = meta_by_id[target_id]
-					if m then
-						rec_name = m.name
-						rec_type = m.type
-					end
-					ended_status = ended[target_id]
 				end
 			end
+			local ended_status = ended[target_id]
 			if ended_status ~= nil and ended_status ~= "completed" then
 				lib.fail(
 					"subagent.resume_rejected",
@@ -1253,12 +1263,13 @@ return {
 						and type(hdr.session_id) == "string"
 					then
 						local hdr_type = type(hdr.meta) == "table" and hdr.meta.type or nil
+						local m = meta_by_id[hdr.session_id]
 						if hdr.session_id == target_id then
 							by_id_match = {
 								path = entry.path,
 								session_id = hdr.session_id,
-								name = rec_name,
-								agent_type = rec_type or hdr_type,
+								name = m and m.name or nil,
+								agent_type = (m and m.type) or hdr_type,
 							}
 							break
 						elseif hdr.label == id_or_name then
@@ -1268,8 +1279,8 @@ return {
 								by_label_match = {
 									path = entry.path,
 									session_id = hdr.session_id,
-									name = rec_name,
-									agent_type = rec_type or hdr_type,
+									name = m and m.name or nil,
+									agent_type = (m and m.type) or hdr_type,
 								}
 							end
 						end
@@ -1280,6 +1291,16 @@ return {
 				return by_id_match
 			end
 			if by_label_match and not label_ambiguous then
+				local label_ended = ended[by_label_match.session_id]
+				if label_ended ~= nil and label_ended ~= "completed" then
+					lib.fail(
+						"subagent.resume_rejected",
+						("cannot resume subagent with status '%s': %s"):format(
+							tostring(label_ended),
+							by_label_match.session_id
+						)
+					)
+				end
 				return by_label_match
 			end
 			return nil
@@ -1453,6 +1474,10 @@ return {
 			if not already_started then
 				begin_subagent_record(session_id, name, label, agent_type, started_at_ms, owner)
 			end
+			local my_gen = (watcher_gen[session_id] or 0) + 1
+			watcher_gen[session_id] = my_gen
+			local watch_cancel = mare.task.token()
+			watcher_cancels[session_id] = watch_cancel
 			active_watchers[session_id] = {
 				name = name,
 				label = label,
@@ -1466,16 +1491,21 @@ return {
 			local spawned, spawn_err = pcall(ctx.spawn, ctx, function()
 				local completion <close> = setmetatable({}, {
 					__close = function()
-						notices[session_id] = nil
-						if not unloading_for_reload then
-							active_watchers[session_id] = nil
+						if watcher_gen[session_id] == my_gen then
+							notices[session_id] = nil
+							watcher_cancels[session_id] = nil
+							if not unloading_for_reload then
+								active_watchers[session_id] = nil
+							end
 						end
 						notice_tx:send(true)
 					end,
 				})
-				local wok, res =
-					pcall(mare.subagent.wait, session_id, unload_cancel and { cancel = unload_cancel } or nil)
-				if unloading_for_reload then
+				if unload_cancel and unload_cancel:is_cancelled() then
+					return
+				end
+				local wok, res = pcall(mare.subagent.wait, session_id, { cancel = watch_cancel })
+				if unloading_for_reload or watcher_gen[session_id] ~= my_gen then
 					return
 				end
 				active_watchers[session_id] = nil
@@ -1500,8 +1530,11 @@ return {
 				end
 			end)
 			if not spawned then
-				notices[session_id] = nil
-				active_watchers[session_id] = nil
+				if watcher_gen[session_id] == my_gen then
+					notices[session_id] = nil
+					watcher_cancels[session_id] = nil
+					active_watchers[session_id] = nil
+				end
 				mare.log("warn", "subagent completion notice could not start: " .. tostring(spawn_err))
 			end
 		end
@@ -1638,7 +1671,7 @@ return {
 				local handle = resume_impl(subagent_id, prompt)
 				---@cast handle mare.SubagentHandle
 				local info = handle:info()
-				ended_recorded[info.subagent_id] = nil
+				supersede_watcher(info.subagent_id)
 				attach_background_watcher(info.subagent_id, info.name, info.label, info.type, info.started_at_ms, false)
 				return info
 			end,
@@ -1720,7 +1753,7 @@ return {
 			local owner = capture_owner()
 			local agent_type = info and info.type or nil
 			local started_at_ms = info and info.started_at_ms or now_ms()
-			ended_recorded[session_id] = nil
+			supersede_watcher(session_id)
 			begin_subagent_record(session_id, name, label, agent_type, started_at_ms, owner)
 			local function attach_tool_watcher()
 				attach_background_watcher(session_id, name, label, agent_type, started_at_ms, true, owner, true)

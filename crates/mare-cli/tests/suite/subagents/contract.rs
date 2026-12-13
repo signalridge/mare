@@ -4414,3 +4414,123 @@ async fn subagent_resume_rejects_missing_still_running_failed_cancelled_and_othe
     })
     .await;
 }
+
+/// Issue #1054 (watcher/ended_recorded race):
+/// Rapid `svc:wait` -> immediate `subagent_resume` (`wait = false`) must supersede Turn 1's
+/// still-settling background watcher so Turn 2 attaches its own watcher, records both `"start"`
+/// and `"end"` events, and delivers its completion notice.
+#[tokio::test]
+async fn subagent_resume_after_immediate_wait_emits_turn2_records_and_notice() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("rapid-resume-provider.lua"),
+            r#"return {
+  name = "rapid-resume-provider",
+  inject = { "llm" },
+  apply = function(ctx)
+    ctx.llm:register_provider({
+      provider = "rapid",
+      no_key = true,
+      models = { { model_id = "m", name = "Rapid", reasoning = false, context_window = 128000, max_output = 4096 } },
+      stream = function(req)
+        local last = ""
+        for i = #(req.messages or {}), 1, -1 do
+          local m = req.messages[i]
+          if m.role == "user" and not m.context_disclosure and not m.notification and type(m.content) == "table" then
+            for _, b in ipairs(m.content) do
+              if b.type == "text" and b.text then last = b.text; break end
+            end
+            if last ~= "" then break end
+          end
+        end
+        local reply = last:find("turn2", 1, true) and "TURN2-NOTICE-OK" or "TURN1-FAST"
+        return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = reply } } }
+      end,
+    })
+  end,
+}"#,
+        )
+        .unwrap();
+
+        let parent_script = json!([
+            { "tool_calls": [{ "name": "subagent_resume", "arguments": { "id": "rapid-worker", "prompt": "follow up turn2", "wait": false } }] },
+            { "text": "resumed turn2" }
+        ]);
+        let h = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(parent_script)
+            .config(json!({ "agents": { "max_depth": 1 } }))
+            .build()
+            .await;
+        expose(&h);
+
+        let child_id: String = eval(
+            &h,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            local c = svc:start({ prompt = "turn1", name = "rapid-worker", model = "rapid/m" })
+            assert(svc:wait(c.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            return c.subagent_id
+            "#,
+        )
+        .await;
+
+        let p2 = h.prompt("resume immediately", json!({})).await.unwrap();
+        assert_eq!(p2["text"], "resumed turn2", "{p2}");
+
+        global(&h, "RAPID_ID", child_id);
+        let (saw_notice, events_json): (bool, String) = eval(
+            &h,
+            r#"
+            local svc = C.cordis:get("subagent")
+            local w2 = svc:wait(RAPID_ID, { timeout_ms = 10000 })
+            assert(w2.status == "completed" and w2.text == "TURN2-NOTICE-OK", mare.json.encode(w2))
+            local deadline = mare.task.now() + 5000
+            local saw_notice, events = false, {}
+            while mare.task.now() < deadline do
+                for _, m in ipairs(A:list_messages().data) do
+                    if mare.json.encode(m):find("TURN2-NOTICE-OK", 1, true) then
+                        saw_notice = true
+                        break
+                    end
+                end
+                events = {}
+                for _, r in ipairs(S:list_records("subagent").data or {}) do
+                    local d = type(r.data) == "table" and r.data or r
+                    if d.subagent_id == RAPID_ID then
+                        events[#events + 1] = d.event .. ":" .. tostring(d.status or "")
+                    end
+                end
+                if saw_notice and #events >= 3 and events[#events] == "end:completed" then
+                    local starts, ends = 0, 0
+                    for _, ev in ipairs(events) do
+                        if ev == "start:" then starts = starts + 1 end
+                        if ev == "end:completed" then ends = ends + 1 end
+                    end
+                    if starts >= 2 and ends >= 2 then
+                        break
+                    end
+                end
+                mare.task.sleep(20)
+            end
+            return saw_notice, mare.json.encode(events)
+            "#,
+        )
+        .await;
+
+        let events: Vec<String> = serde_json::from_str(&events_json).unwrap();
+        assert!(saw_notice, "Turn 2 background completion notice must arrive");
+        assert_eq!(events.last().map(String::as_str), Some("end:completed"), "{events:?}");
+        let start_count = events.iter().filter(|e| e.as_str() == "start:").count();
+        let end_count = events.iter().filter(|e| e.as_str() == "end:completed").count();
+        assert!(start_count >= 2 && end_count >= 2, "expected Turn 1 + Turn 2 start/end records: {events:?}");
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -1801,6 +1801,7 @@ fn contract_vocabulary_and_shape_invariants() {
     // Domain-specific remote verbs accepted for their owning service.
     const DOMAIN_REMOTE_VERBS: &[(&str, &[&str])] = &[
         ("session", &["fork", "rewind", "snapshot", "trace", "trace_item", "add_record"]),
+        ("subagent", &["resume"]),
         ("ui", &["claim_draft", "settle_draft"]),
     ];
     // Session lifecycle status enum accepted alongside work statuses.

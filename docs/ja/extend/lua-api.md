@@ -582,6 +582,7 @@
 | `ctx.subagent:list(opts)` | List subagents started in this host (optionally paginated by cursor and limit). |
 | `ctx.subagent:list_types()` | List current subagent type definitions in bytewise name order. |
 | `ctx.subagent:register_type(definition, opts)` | Register a session-owned subagent type. Names use ASCII letters, digits, underscore, hyphen or dot; tool lists are dense, nonempty-string arrays without duplicates. |
+| `ctx.subagent:resume(subagent_id, prompt)` | Continue a completed subagent with a follow-up prompt as a new turn. |
 | `ctx.subagent:start(opts)` | Start an isolated child subagent and return its subagent info. |
 | `ctx.subagent:steer(subagent_id, text)` | Deliver steering input to a running subagent. |
 | `ctx.subagent:wait(subagent_id, opts)` | Wait for a subagent to finish (non-consuming; timeout or cancellation does not cancel the child). |
