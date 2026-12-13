@@ -563,6 +563,71 @@ mare.setup {
     .await
 }
 
+/// Regression for #1042: disabling/unloading a plugin must clear its warnings from
+/// `mare.config_warnings()` / `config.describe`, while reloading `tools` must preserve
+/// active `--exclude-tools` warnings.
+#[tokio::test]
+async fn disabling_plugin_clears_warnings_and_reloading_tools_preserves_warning() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+mare.setup {
+    model = "faux/echo",
+    plugins = {
+        compact = { stages = { "bogus_stage" } },
+    },
+}
+"#,
+        )
+        .unwrap();
+
+        let h =
+            env.host().user_config(true).config(json!({ "tools_excluded": ["BogusTool"] })).no_session().build().await;
+
+        let before_lua: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        let before_desc = mare_host::config::options::redacted_warnings(&h.kernel).await.unwrap();
+        assert!(before_lua.iter().any(|w| w.contains("bogus_stage")), "{before_lua:?}");
+        assert!(before_lua.iter().any(|w| w.contains("BogusTool")), "{before_lua:?}");
+        assert!(before_desc.iter().any(|w| w.contains("bogus_stage")), "{before_desc:?}");
+        assert!(before_desc.iter().any(|w| w.contains("BogusTool")), "{before_desc:?}");
+
+        // Disable `compact` and change a `tools` option (forcing `tools` to reload on `/reload config`).
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            r#"
+mare.setup {
+    model = "faux/echo",
+    plugins = {
+        compact = { enabled = false, stages = { "bogus_stage" } },
+        tools = { env = { include = { "FOO" } } },
+    },
+}
+"#,
+        )
+        .unwrap();
+        h.reload_config().await.unwrap();
+
+        let after_lua: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        let after_desc = mare_host::config::options::redacted_warnings(&h.kernel).await.unwrap();
+        for (label, warns) in [("mare.config_warnings()", &after_lua), ("config.describe", &after_desc)] {
+            assert!(
+                !warns.iter().any(|w| w.contains("bogus_stage")),
+                "{label} must clear stale compact warning after disabling compact: {warns:?}"
+            );
+            assert!(
+                warns.iter().any(|w| w.contains("BogusTool")),
+                "{label} must preserve tools warning after reloading tools: {warns:?}"
+            );
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 async fn config_eval_exposes_no_config_staging_fields_and_preserves_keys_components_reload() {
     local(async {

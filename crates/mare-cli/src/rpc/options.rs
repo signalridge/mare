@@ -177,23 +177,32 @@ fn merge_runtime_default_option(lua: &mlua::Lua, options: &mut serde_json::Map<S
                 }
                 return;
             }
+            let prefix = format!("{key}.");
+            if value.is_null() {
+                options.retain(|existing, _| !existing.starts_with(&prefix));
+                options.remove(key);
+            } else if value.is_object() {
+                fold_existing_subkeys(options, key);
+                match options.get_mut(key) {
+                    Some(existing) if existing.is_object() => merge_json_value(existing, value),
+                    _ => {
+                        options.insert(key.to_owned(), value.clone());
+                    }
+                }
+            } else {
+                options.retain(|existing, _| !existing.starts_with(&prefix));
+                options.insert(key.to_owned(), value.clone());
+            }
+            return;
         }
     }
 
+    // Core and plugin-manager options whole-replace on `mare.o[k] = v` (`C[name] = sanitized`).
     let prefix = format!("{key}.");
+    options.retain(|existing, _| !existing.starts_with(&prefix));
     if value.is_null() {
-        options.retain(|existing, _| !existing.starts_with(&prefix));
         options.remove(key);
-    } else if value.is_object() {
-        fold_existing_subkeys(options, key);
-        match options.get_mut(key) {
-            Some(existing) if existing.is_object() => merge_json_value(existing, value),
-            _ => {
-                options.insert(key.to_owned(), value.clone());
-            }
-        }
     } else {
-        options.retain(|existing, _| !existing.starts_with(&prefix));
         options.insert(key.to_owned(), value.clone());
     }
 }
@@ -252,9 +261,9 @@ pub(super) async fn options_set(
             sync_entries(&committed);
             Err(refuse(proto::ErrorCode::InvalidArguments, message))
         }
-        Err(SetError::ReloadFailed { message, data }) => {
+        Err(SetError::ReloadFailed { message, data, committed }) => {
             if data.committed {
-                sync_entries(&values);
+                sync_entries(&committed);
             }
             let wire = proto::RpcError::coded("options.reload_failed", message);
             Err(match serde_json::to_value(&*data) {

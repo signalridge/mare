@@ -367,13 +367,21 @@ function state.config_run(job)
 			end
 			s.remember_base(o.path, o.old_c.present, o.old_c.value, old_sources)
 			s.sources[o.path] = { layer = s.layer_runtime, where = job.at }
-			for _, al in ipairs(o.changes) do
-				I().clear_sources(al.path)
-				local v = get_in(o.new_c.value, al.keys)
-				if v ~= nil then
-					I().record_leaves(al.path, v, s.layer_runtime, job.at)
+			local seen_src = {}
+			local function mark_runtime_leaves(list)
+				for _, al in ipairs(list) do
+					if not seen_src[al.path] then
+						seen_src[al.path] = true
+						I().clear_sources(al.path)
+						local v = get_in(o.new_c.value, al.keys)
+						if v ~= nil then
+							I().record_leaves(al.path, v, s.layer_runtime, job.at)
+						end
+					end
 				end
 			end
+			mark_runtime_leaves(o.committed_changes)
+			mark_runtime_leaves(o.changes)
 		end
 		if o.new_c.present then
 			s.plugin_kernel_sync(o.p, o.k, o.new_c.value)
@@ -416,10 +424,14 @@ function state.config_run(job)
 		if #not_applied > 0 then
 			msg = msg .. "; did not apply: " .. table.concat(not_applied, ", ")
 		end
+		local applied = {}
+		for _, o in ipairs(applied_ops) do
+			applied[#applied + 1] = o.path
+		end
 		return {
 			ok = false,
 			msg = msg,
-			info = { committed = #applied_ops > 0 or nil, not_applied = not_applied },
+			info = { committed = #applied_ops > 0 or nil, applied = applied, not_applied = not_applied },
 			notices = notices,
 			reload = reload,
 			reconcile = reconcile,

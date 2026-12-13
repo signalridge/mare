@@ -758,11 +758,6 @@ pub fn deepcopy_fn(lua: &Lua) -> mlua::Result<Function> {
     state(lua)?.raw_get("deepcopy")
 }
 
-/// Run the transactional `plugins.*` config write helper (used by `options.set`), if installed.
-pub fn opt_config_write_fn(lua: &Lua) -> mlua::Result<Option<Function>> {
-    state(lua)?.raw_get::<Option<Function>>("config_write")
-}
-
 /// Run the transactional `plugins.*` config write helper returning `(ok, msg, info)` without raising.
 pub fn opt_config_write_detailed_fn(lua: &Lua) -> mlua::Result<Option<Function>> {
     state(lua)?.raw_get::<Option<Function>>("config_write_detailed")

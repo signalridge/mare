@@ -445,6 +445,13 @@ return {
 				end
 			end)
 		end
+		ctx:effect(function()
+			return function()
+				if mare.config_set_warnings then
+					mare.config_set_warnings("compact", nil)
+				end
+			end
+		end, "compact config warnings")
 		ctx:on("app/ready", function()
 			mare.g[APP_READY_KEY] = true
 			validate_stages()

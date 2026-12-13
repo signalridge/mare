@@ -806,6 +806,9 @@ return function(ctx, cfg, defaults)
 				mare.ui.theme_style(name, style)
 			end
 			mare.ui.syntax_theme(nil)
+			if mare.config_set_warnings then
+				mare.config_set_warnings("theme", nil)
+			end
 		end
 	end, "theme styles")
 	-- a mare.Service: `caller` in a method is the calling plugin's ctx

@@ -85,7 +85,9 @@ pub enum SetError<E> {
     /// `committed` carries any subset of the batch that already committed before the failure.
     InvalidArguments { message: String, committed: Map<String, J> },
     /// Post-commit plugin reload failure (committed options are retained).
-    ReloadFailed { message: String, data: Box<ReloadFailedData> },
+    /// `committed` carries the subset of keys that actually committed before reload failed
+    /// (excluding any keys refused by `option/apply` in a mixed batch).
+    ReloadFailed { message: String, data: Box<ReloadFailedData>, committed: Map<String, J> },
     /// Unexpected internal error.
     Internal(anyhow::Error),
     /// Error returned by the backing service operation (e.g. `llm.set_model` / `llm.set_effort`).
@@ -416,14 +418,7 @@ where
         let config_write_fn = if plugin_writes.is_empty() {
             None
         } else {
-            let detailed =
-                mare_shared::lua::core::config::opt_config_write_detailed_fn(lua).map_err(|e| internal(e.into()))?;
-            let fallback = if detailed.is_none() {
-                mare_shared::lua::core::config::opt_config_write_fn(lua).map_err(|e| internal(e.into()))?
-            } else {
-                None
-            };
-            match detailed.or(fallback) {
+            match mare_shared::lua::core::config::opt_config_write_detailed_fn(lua).map_err(|e| internal(e.into()))? {
                 Some(f) => Some(f),
                 None => {
                     return Err(invalid("option update unavailable during config reload; retry afterwards".into()));
@@ -450,20 +445,9 @@ where
                     return C.plugins
                 end
                 if op == "plugin_writes" then
-                    local call_ok, ok, err, info = pcall(config_write_fn, k, v)
-                    if not call_ok then
-                        if type(ok) == "table" and ok.code == "options.reload_failed" then
-                            return false, tostring(ok.message or "plugin reload failed"), ok.data
-                        end
-                        return false, tostring(ok), nil
-                    end
-                    if ok == false or ok == nil then
-                        if type(info) == "table" and info.kind == "reload_failed" then
-                            return false, tostring(err or "plugin reload failed"), info
-                        end
-                        if err ~= nil then
-                            return false, tostring(err), info
-                        end
+                    local ok, err, info = config_write_fn(k, v)
+                    if not ok then
+                        return false, tostring(err or "config write failed"), info
                     end
                     return true, nil, nil
                 end
@@ -577,6 +561,14 @@ where
                     if let Value::Table(ref tbl) = err_data
                         && tbl.get::<Option<String>>("kind").ok().flatten().as_deref() == Some("reload_failed")
                     {
+                        extend_committed_plugin_writes(
+                            values,
+                            &generic,
+                            &manager_writes,
+                            Some(tbl),
+                            true,
+                            &mut committed,
+                        );
                         let mut plugins: Vec<String> = tbl
                             .get::<Option<Vec<String>>>("plugins")
                             .map_err(|e| internal(e.into()))?
@@ -595,25 +587,17 @@ where
                         return Err(SetError::ReloadFailed {
                             message,
                             data: Box::new(ReloadFailedData { kind: "reload_failed", committed: true, plugins }),
+                            committed: std::mem::take(&mut committed),
                         });
                     }
-                    if let Value::Table(ref tbl) = err_data
-                        && tbl.get::<Option<bool>>("committed").ok().flatten() == Some(true)
-                    {
-                        let not_applied: Vec<String> =
-                            tbl.get::<Option<Vec<String>>>("not_applied").ok().flatten().unwrap_or_default();
-                        for (k, v) in values {
-                            if matches!(k.as_str(), "model" | "effort")
-                                || generic.contains_key(k)
-                                || k.strip_prefix("plugins.").is_some_and(|r| manager_writes.contains_key(r))
-                            {
-                                continue;
-                            }
-                            if let Some(applied_val) = prune_not_applied(k, v, &not_applied) {
-                                committed.insert(k.clone(), applied_val);
-                            }
-                        }
-                    }
+                    extend_committed_plugin_writes(
+                        values,
+                        &generic,
+                        &manager_writes,
+                        err_data.as_table(),
+                        false,
+                        &mut committed,
+                    );
                     let safe_err = err.unwrap_or_else(|| "config write failed".into());
                     let msg = super::txn::sanitize_config_error(
                         lua,
@@ -783,7 +767,7 @@ pub(crate) fn install_service(kernel: &Kernel) -> Result<()> {
                     Err(SetError::InvalidArguments { message, .. }) => {
                         Ok((false, Value::String(lua.create_string(message)?), Value::Nil, Value::Nil))
                     }
-                    Err(SetError::ReloadFailed { message, data }) => {
+                    Err(SetError::ReloadFailed { message, data, .. }) => {
                         let data_json =
                             serde_json::to_value(&*data).map_err(|e| mlua::Error::runtime(e.to_string()))?;
                         let data_lua = json_to_lua(&lua, &data_json)?;
@@ -861,6 +845,57 @@ fn remove_dotted_path(val: &mut J, segments: &[&str]) {
         remove_dotted_path(child, rest);
         if child.as_object().is_some_and(Map::is_empty) {
             obj.remove(*first);
+        }
+    }
+}
+
+fn plugin_option_root(key: &str) -> Option<String> {
+    let rest = key.strip_prefix("plugins.")?;
+    let mut parts = rest.split('.');
+    let (Some(plugin), Some(opt)) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    Some(format!("plugins.{plugin}.{opt}"))
+}
+
+fn extend_committed_plugin_writes(
+    values: &Map<String, J>,
+    generic: &Map<String, J>,
+    manager_writes: &BTreeMap<String, J>,
+    info: Option<&Table>,
+    is_reload_failed: bool,
+    committed: &mut Map<String, J>,
+) {
+    let applied_ops: Option<Vec<String>> =
+        info.and_then(|tbl| tbl.get::<Option<Vec<String>>>("applied").ok().flatten());
+    let not_applied: Vec<String> =
+        info.and_then(|tbl| tbl.get::<Option<Vec<String>>>("not_applied").ok().flatten()).unwrap_or_default();
+    if let Some(applied) = applied_ops {
+        if applied.is_empty() {
+            return;
+        }
+        for (k, v) in values {
+            if matches!(k.as_str(), "model" | "effort")
+                || generic.contains_key(k)
+                || k.strip_prefix("plugins.").is_some_and(|r| manager_writes.contains_key(r))
+            {
+                continue;
+            }
+            if plugin_option_root(k).is_some_and(|root| applied.iter().any(|ap| ap == &root))
+                && let Some(applied_val) = prune_not_applied(k, v, &not_applied)
+            {
+                committed.insert(k.clone(), applied_val);
+            }
+        }
+    } else if is_reload_failed {
+        for (k, v) in values {
+            if matches!(k.as_str(), "model" | "effort")
+                || generic.contains_key(k)
+                || k.strip_prefix("plugins.").is_some_and(|r| manager_writes.contains_key(r))
+            {
+                continue;
+            }
+            committed.insert(k.clone(), v.clone());
         }
     }
 }

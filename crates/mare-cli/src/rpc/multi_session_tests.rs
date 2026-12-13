@@ -4888,6 +4888,339 @@ async fn options_set_map_writes_preserve_sibling_keys_on_session_create() {
         .await;
 }
 
+/// Regression for #1036: core object options (e.g. `terminal`) whole-replace on `mare.o[k] = v`
+/// rather than key-merging, so `runtime_defaults` must also whole-replace them and never replay
+/// stale fields from an earlier write on `session.create`.
+#[tokio::test]
+async fn options_set_core_object_options_whole_replace_in_runtime_defaults() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', plugins = { permissions = { enabled = false } } })\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: true,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), true);
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // 1. Set terminal with both color and non-default ambiwidth.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": { "terminal": { "color": "256", "ambiwidth": "double" } }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_none());
+
+            // 2. Replace terminal with only `{ color: "truecolor" }` -> anchor whole-replaces ambiwidth back to default.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": { "terminal": { "color": "truecolor" } }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":4,"method":"options.get","params":{"session_id":s1,"keys":["terminal"]}}),
+            )
+            .await;
+            let anchor_term = read_reply(&mut cr, 4).await["result"]["terminal"].clone();
+            assert_eq!(anchor_term["color"], "truecolor", "{anchor_term}");
+            assert_eq!(anchor_term["ambiwidth"], "single", "anchor must whole-replace core object: {anchor_term}");
+
+            // 3. New session must match anchor and NOT replay stale `ambiwidth: "double"`.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
+            let s2 = read_reply(&mut cr, 5).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"options.get","params":{"session_id":s2,"keys":["terminal"]}}),
+            )
+            .await;
+            let s2_term = read_reply(&mut cr, 6).await["result"]["terminal"].clone();
+            assert_eq!(s2_term["color"], "truecolor", "{s2_term}");
+            assert_eq!(
+                s2_term["ambiwidth"], "single",
+                "session.create must not replay stale core object key `ambiwidth=double`: {s2_term}"
+            );
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
+/// Regression for #1036:
+/// 1. Nested-object partial commit (`{ a = "ok", b = "nope", c = "after" }`) replays only `a`.
+/// 2. An op with `#applied_leaves == 0` (`{ a = "init" [unchanged], b = "nope" [refused] }`) alongside
+///    an earlier applied op must NOT be recorded in `runtime_defaults`.
+/// 3. Mixed batch where a cold plugin commits & fails reload (`ReloadFailed`) while a later live op
+///    is refused by `option/apply` must NOT sync the refused key into `runtime_defaults`.
+#[tokio::test]
+async fn options_set_reload_failed_and_nested_object_partial_commits_exclude_refused_keys() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+            std::fs::write(
+                home.path().join("config/plugins/coldboom.lua"),
+                r#"
+return {
+    name = "coldboom",
+    config_schema = {
+        mode = { type = "string", default = "ok", desc = "cold option that fails reload on boom" },
+    },
+    apply = function(_ctx, cfg)
+        if cfg.mode == "boom" then
+            error("coldboom apply failed")
+        end
+    end,
+}
+"#,
+            )
+            .unwrap();
+            std::fs::write(
+                home.path().join("config/plugins/rejector.lua"),
+                r#"
+return {
+    name = "rejector",
+    config_schema = {
+        a_good = { type = "string", default = "init", apply = "live", desc = "accepted" },
+        m_bad = { type = "string", default = "init", apply = "live", desc = "refused on nope" },
+        obj = {
+            type = "object",
+            apply = "live",
+            desc = "nested object",
+            fields = {
+                a = { type = "string", default = "init", desc = "a" },
+                b = { type = "string", default = "init", desc = "b" },
+                c = { type = "string", default = "init", desc = "c" },
+            },
+        },
+        obj2 = {
+            type = "object",
+            apply = "live",
+            desc = "second nested object",
+            fields = {
+                a = { type = "string", default = "init", desc = "a" },
+                b = { type = "string", default = "init", desc = "b" },
+            },
+        },
+    },
+    apply = function(ctx)
+        ctx:on("option/apply", function(ev)
+            if (ev.name == "plugins.rejector.m_bad"
+                or ev.name == "plugins.rejector.obj.b"
+                or ev.name == "plugins.rejector.obj2.b")
+                and ev.value == "nope"
+            then
+                error("rejector refused " .. ev.name)
+            end
+        end)
+    end,
+}
+"#,
+            )
+            .unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', plugins = { permissions = { enabled = false } } })\n",
+            )
+            .unwrap();
+
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": false } } }),
+                load_init: true,
+                project_trusted: false,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), true);
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0"}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await.get("error").is_none());
+
+            // 1. Nested-object partial commit: `a` applies, `b` refused, `c` unapplied.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": {
+                            "plugins.rejector.obj": { "a": "ok", "b": "nope", "c": "after" }
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await.get("error").is_some());
+
+            // 2. Op with `#applied_leaves == 0` (`obj2.a` unchanged `"init"`, `obj2.b` refused `"nope"`)
+            //    after an earlier applied op (`a_good = "v2"`): `obj2` must NOT enter `runtime_defaults`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": {
+                            "plugins.rejector.a_good": "v2",
+                            "plugins.rejector.obj2": { "a": "init", "b": "nope" }
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_some());
+            assert!(
+                !rpc.runtime_defaults.borrow().options.contains_key("plugins.rejector.obj2"),
+                "op with 0 applied leaves must not be recorded in runtime_defaults: {:?}",
+                rpc.runtime_defaults.borrow().options
+            );
+
+            // 3. Mixed batch: `coldboom.mode = "boom"` commits & fails reload while `rejector.m_bad = "nope"`
+            //    is refused by `option/apply`. Returns `options.reload_failed`, and `runtime_defaults`
+            //    must include `coldboom.mode` while excluding refused `rejector.m_bad`.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "options.set",
+                    "params": {
+                        "session_id": s1,
+                        "values": {
+                            "plugins.coldboom.mode": "boom",
+                            "plugins.rejector.m_bad": "nope"
+                        }
+                    }
+                }),
+            )
+            .await;
+            let r4 = read_reply(&mut cr, 4).await;
+            assert_eq!(
+                r4["error"]["data"]["code"], "options.reload_failed",
+                "expected options.reload_failed on mixed batch: {r4}"
+            );
+            {
+                let opts_map = &rpc.runtime_defaults.borrow().options;
+                assert_eq!(opts_map.get("plugins.coldboom.mode"), Some(&json!("boom")), "{opts_map:?}");
+                assert!(
+                    !opts_map.contains_key("plugins.rejector.m_bad"),
+                    "refused key must NOT be synced on mixed ReloadFailed: {opts_map:?}"
+                );
+            }
+
+            // 4. Verify replay on `session.create`.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
+            let s2 = read_reply(&mut cr, 5).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "options.get",
+                    "params": {
+                        "session_id": s2,
+                        "keys": [
+                            "plugins.rejector.a_good",
+                            "plugins.rejector.m_bad",
+                            "plugins.rejector.obj",
+                            "plugins.rejector.obj.a",
+                            "plugins.rejector.obj.b",
+                            "plugins.rejector.obj.c",
+                            "plugins.rejector.obj2"
+                        ]
+                    }
+                }),
+            )
+            .await;
+            let g2 = read_reply(&mut cr, 6).await["result"].clone();
+            assert_eq!(g2["plugins.rejector.a_good"], "v2", "{g2}");
+            assert_eq!(g2["plugins.rejector.m_bad"], "init", "refused key must NOT replay: {g2}");
+            assert_eq!(
+                g2["plugins.rejector.obj"],
+                json!({ "a": "ok" }),
+                "nested partial commit must replay only applied leaf `a`: {g2}"
+            );
+            assert_eq!(g2["plugins.rejector.obj.a"], "ok", "{g2}");
+            assert_eq!(g2["plugins.rejector.obj.b"], "init", "{g2}");
+            assert_eq!(g2["plugins.rejector.obj.c"], "init", "{g2}");
+            assert_eq!(g2["plugins.rejector.obj2"], json!({ "a": "init", "b": "init" }), "{g2}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn user_session_override_still_gets_one_runtime_per_create() {
     tokio::task::LocalSet::new()

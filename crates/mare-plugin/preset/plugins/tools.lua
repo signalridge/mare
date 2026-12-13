@@ -316,12 +316,28 @@ return {
 		ctx:on("query/changed", function()
 			tools.invalidate(tools, ctx)
 		end)
+		local APP_READY_KEY = "tools.app_ready"
+		ctx:effect(function()
+			return function()
+				if mare.config_set_warnings then
+					mare.config_set_warnings("tools", nil)
+				end
+			end
+		end, "tools config warnings")
 		ctx:on("app/ready", function()
+			mare.g[APP_READY_KEY] = true
+			D.registry.validate_configured_tools()
+		end)
+		ctx:on("reload/completed", function()
+			mare.g[APP_READY_KEY] = true
 			D.registry.validate_configured_tools()
 		end)
 
 		-- a mare.Service: methods receive the traced caller ctx
 		lib.service(ctx, "tools", tools)
 		require("tools.prompt")(D)
+		if mare.g[APP_READY_KEY] then
+			D.registry.validate_configured_tools()
+		end
 	end,
 }
