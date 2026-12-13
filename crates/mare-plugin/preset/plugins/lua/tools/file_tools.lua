@@ -215,7 +215,7 @@ return function(D)
 				}
 			end
 			local offset = math.tointeger(a.offset) or 1
-			local limit = math.tointeger(a.limit) or MAX_LINES
+			local limit = math.min(math.tointeger(a.limit) or MAX_LINES, MAX_LINES)
 			local window_end = (limit - 1 > math.maxinteger - offset) and math.maxinteger or (offset + (limit - 1))
 			local not_text = {
 				content = ("Cannot read %s: invalid UTF-8 text. read shows UTF-8 text files only; convert it (e.g. iconv) or inspect it with a tool that knows its encoding."):format(

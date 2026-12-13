@@ -282,7 +282,7 @@ fn seek_sequence_impl<S: AsRef<str>>(lines: &[S], pattern: &[String], start: usi
         return None;
     }
     let last = lines.len() - pattern.len();
-    let search_start = if eof { last } else { start };
+    let search_start = if eof { last.max(start) } else { start };
     type Eq = dyn Fn(&str, &str) -> bool;
     let passes: [&Eq; 4] =
         [&|a, b| a == b, &|a, b| a.trim_end() == b.trim_end(), &|a, b| a.trim() == b.trim(), &normalise_eq];
@@ -1203,5 +1203,57 @@ mod tests {
         );
         let ch_link = compute_changes(&p_del_link, d).unwrap();
         assert_eq!(ch_link[1].new.as_deref(), Some("ONE\ntwo\n"));
+    }
+
+    #[test]
+    fn eof_hunk_rejects_overlap_with_earlier_hunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::write(d.join("overlap.txt"), "a\nb\nc\nd\n").unwrap();
+
+        // Direct seek_sequence boundary: when `start > lines.len() - pattern.len()`, EOF search
+        // must not rewind before `start`.
+        let lines = vec!["a".to_string(), "b".to_string(), "c".to_string(), "d".to_string()];
+        assert_eq!(seek_sequence(&lines, &["c".into(), "d".into()], 3, true), None);
+
+        // First hunk matches lines 0..=2 (advancing cursor to 3); overlapping EOF hunk tries to
+        // match lines 2..=3 (`c`, `d`) and must be rejected instead of silently discarding edits.
+        let overlapping = wrap(concat!(
+            "*** Update File: overlap.txt\n",
+            "@@\n",
+            " a\n",
+            "-b\n",
+            "+B\n",
+            " c\n",
+            "@@\n",
+            " c\n",
+            "-d\n",
+            "+D\n",
+            "*** End of File",
+        ));
+        let err = compute_changes(&overlapping, d).unwrap_err().to_string();
+        assert!(err.contains("failed to find expected lines"), "{err}");
+    }
+
+    #[test]
+    fn eof_hunk_succeeds_after_non_overlapping_earlier_hunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::write(d.join("valid.txt"), "a\nb\nc\nd\n").unwrap();
+
+        let non_overlapping = wrap(concat!(
+            "*** Update File: valid.txt\n",
+            "@@\n",
+            "-a\n",
+            "+A\n",
+            " b\n",
+            "@@\n",
+            " c\n",
+            "-d\n",
+            "+D\n",
+            "*** End of File",
+        ));
+        let ch = compute_changes(&non_overlapping, d).unwrap();
+        assert_eq!(ch[0].new.as_deref(), Some("A\nb\nc\nD\n"));
     }
 }

@@ -72,6 +72,7 @@ return {
 				mode = "policy",
 				expose = "lua",
 				authority_service = "permissions",
+				projection = { cancel_arg = 3 },
 				result = before_result,
 			},
 			["approval"] = {

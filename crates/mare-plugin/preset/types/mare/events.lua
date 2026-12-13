@@ -22,6 +22,7 @@
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/started {session_id, path, resumed},
 -- session/new {session_id, path}, session/loaded, session/changed {session_id, path?, reason =
 --   "resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
+-- session/navigated {session_id, leaf_entry_id?} (leaf moved via tree navigation or undo; leaf_entry_id omitted at root),
 -- session/closed {session_id, cwd, path?, reason} (once per retired root session after flush/close),
 -- turn/started {turn_id, trigger, input_item_ids?, text?, source?},
 -- step/started {turn_id, step_id, turn, model?, attempt?} (before context/transform and request/build),
@@ -41,7 +42,7 @@
 -- agent/turn-stopping (bail {message, turn, turn_id, cancel}: return a string or {message, source?}
 --   to keep the loop going — when `source` is set, the continuation carries `source` and `notification = true`;
 --   `cancel` is the run's token, `turn_id` the run's id as in step/started),
--- tool/before (policy: (call, {side_effect, idempotent, unconfined, permission_request, command_tool, command?}) — vote deny/ask/allow;
+-- tool/before (policy: (call, {side_effect, idempotent, unconfined, permission_request, command_tool, command?}, cancel?) — vote deny/ask/allow;
 --   an allow/ask vote may carry `sandbox` = the per-call policy), tool/approval (policy, same
 ---   args + verdict: tri-state allow / deny / ask (abstain); all policy constraints survive review.
 ---   tool/approval-host is the separate human RPC answerer. Protected arguments require a

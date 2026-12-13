@@ -540,3 +540,34 @@ async fn ls_rejects_non_positive_limit_and_read_reports_past_eof_offset() {
     })
     .await;
 }
+
+/// #1038: explicit `limit` on `read` must be clamped to configured `plugins.tools.max_lines`.
+#[tokio::test]
+async fn read_clamps_explicit_limit_to_configured_max_lines() {
+    local(async {
+        let env = TestEnv::new().await;
+        let body = (1..=12).map(|i| format!("line-{i:02}")).collect::<Vec<_>>().join("\n") + "\n";
+        std::fs::write(env.cwd.join("many.txt"), body).unwrap();
+        let h = env.host().no_session().config(json!({ "plugins": { "tools": { "max_lines": 5 } } })).build().await;
+        expose(&h);
+
+        let r = call(&h, "read", json!({ "path": "many.txt", "offset": 1, "limit": 10 })).await;
+        assert!(r["is_error"] != true, "read failed: {r}");
+        let content = text(&r);
+        assert_eq!(r["details"]["lines"], 5, "explicit limit > max_lines must cap at 5 lines: {r}");
+        assert!(content.contains("line-05"), "expected line 5 in capped output: {content}");
+        assert!(!content.contains("line-06"), "line 6 must not appear when max_lines=5: {content}");
+        assert!(
+            content.contains("[lines 1-5 of 12; continue with offset=6]"),
+            "expected continuation hint after clamped page: {content}"
+        );
+
+        let smaller = call(&h, "read", json!({ "path": "many.txt", "offset": 1, "limit": 3 })).await;
+        assert!(smaller["is_error"] != true, "smaller limit read failed: {smaller}");
+        assert_eq!(smaller["details"]["lines"], 3, "explicit limit <= max_lines must remain respected: {smaller}");
+        assert!(text(&smaller).contains("[lines 1-3 of 12; continue with offset=4]"), "{smaller}");
+
+        h.shutdown().await;
+    })
+    .await;
+}

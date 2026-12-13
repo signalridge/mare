@@ -9183,3 +9183,100 @@ async fn options_set_disables_and_reenables_contract_providing_plugin_cleanly() 
         })
         .await;
 }
+
+/// Cross-repo enabler (`mare-web#123`): moving the session leaf (`/undo` or `session:set_leaf`)
+/// emits lightweight public `session/navigated` events over RPC with `{ session_id, leaf_entry_id? }`.
+#[tokio::test]
+async fn rpc_session_navigated_event_delivers_on_undo_and_set_leaf() {
+    use mlua::ObjectLike;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (_home, _home_guard, _dir, _guard, rpc, mut cr, mut cw, task, s1) = setup_manager_rpc().await;
+
+            // `events.list` must advertise `session/navigated` as a required, non-ignorable,
+            // non-retained public event.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"events.list","params":{}})).await;
+            let listed = read_reply(&mut cr, 2).await;
+            assert!(listed.get("error").is_none(), "{listed}");
+            let nav_spec = listed["result"]["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|ev| ev["name"] == "session/navigated")
+                .cloned()
+                .expect("events.list must include session/navigated");
+            assert_eq!(nav_spec["delivery"], "required", "{nav_spec}");
+            assert_eq!(nav_spec["ignorable"], false, "{nav_spec}");
+            assert_eq!(nav_spec["retain"], false, "{nav_spec}");
+
+            // Subscribe to the session's default public event stream (no private opt-in).
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"events.subscribe","params":{"scope":"session","session_id":s1}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 3).await.get("error").is_none());
+
+            // Run two turns so `/undo` first lands on turn 1's leaf entry, then rewinds to root (`nil`).
+            assert!(prompt_and_wait(&mut cr, &mut cw, 4, &s1, json!("first prompt")).await.get("error").is_none());
+            let rt = rpc.manager.session(&s1).unwrap();
+            let leaf_after_first = {
+                let svc = rt.host.service_table("session").unwrap();
+                let info: mlua::Table = svc.call_async_method("info", ()).await.unwrap();
+                info.get::<String>("leaf_entry_id").unwrap()
+            };
+            assert!(prompt_and_wait(&mut cr, &mut cw, 5, &s1, json!("second prompt")).await.get("error").is_none());
+            let leaf_after_second = {
+                let svc = rt.host.service_table("session").unwrap();
+                let info: mlua::Table = svc.call_async_method("info", ()).await.unwrap();
+                info.get::<String>("leaf_entry_id").unwrap()
+            };
+            assert_ne!(leaf_after_first, leaf_after_second);
+
+            // 1. `/undo` over RPC rewinds to turn 1's leaf and delivers `session/navigated`.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"commands.run","params":{"session_id":s1,"line":"/undo"}}),
+            )
+            .await;
+            let undo1 = read_reply(&mut cr, 6).await;
+            assert!(undo1.get("error").is_none(), "{undo1}");
+            let nav1 = tokio::time::timeout(Duration::from_secs(3), read_event(&mut cr, "session/navigated"))
+                .await
+                .expect("expected session/navigated after first /undo");
+            assert_eq!(nav1["params"]["session_id"], s1, "{nav1}");
+            assert_eq!(nav1["params"]["data"]["session_id"], s1, "{nav1}");
+            assert_eq!(nav1["params"]["data"]["leaf_entry_id"], leaf_after_first, "{nav1}");
+
+            // 2. Second `/undo` rewinds past turn 1 to the root (`leaf_entry_id` omitted).
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":7,"method":"commands.run","params":{"session_id":s1,"line":"/undo"}}),
+            )
+            .await;
+            let undo2 = read_reply(&mut cr, 7).await;
+            assert!(undo2.get("error").is_none(), "{undo2}");
+            let nav2 = tokio::time::timeout(Duration::from_secs(3), read_event(&mut cr, "session/navigated"))
+                .await
+                .expect("expected session/navigated after root /undo");
+            assert_eq!(nav2["params"]["data"]["session_id"], s1, "{nav2}");
+            assert!(
+                nav2["params"]["data"].get("leaf_entry_id").is_none(),
+                "root navigation must omit leaf_entry_id: {nav2}"
+            );
+
+            // 3. Direct `session:set_leaf(leaf_after_second)` delivers `session/navigated` with that leaf.
+            let svc = rt.host.service_table("session").unwrap();
+            let _: mlua::Value = svc.call_async_method("set_leaf", leaf_after_second.clone()).await.unwrap();
+            let nav3 = tokio::time::timeout(Duration::from_secs(3), read_event(&mut cr, "session/navigated"))
+                .await
+                .expect("expected session/navigated after session:set_leaf");
+            assert_eq!(nav3["params"]["data"]["session_id"], s1, "{nav3}");
+            assert_eq!(nav3["params"]["data"]["leaf_entry_id"], leaf_after_second, "{nav3}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}
