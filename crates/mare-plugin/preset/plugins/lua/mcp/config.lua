@@ -7,17 +7,209 @@ return function(D)
 	local lib = require("mare_lib")
 
 	-- `${VAR}`, `${env:VAR}`, `${VAR:-default}`; unknown variables are collected
-	local function expand(s, missing)
+	local BUILTIN_PROVIDER_ENVS = {
+		"OPENAI_API_KEY",
+		"ANTHROPIC_API_KEY",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"OPENCODE_API_KEY",
+		"DEEPSEEK_API_KEY",
+		"MOONSHOT_API_KEY",
+		"KIMI_API_KEY",
+		"MINIMAX_API_KEY",
+		"ZAI_API_KEY",
+		"ZHIPU_API_KEY",
+		"OPENROUTER_API_KEY",
+	}
+
+	local function add_env_name(set, name)
+		if type(name) == "string" and name:match("^[A-Z][A-Z0-9_]*$") then
+			set[name:upper()] = true
+		end
+	end
+
+	local function collect_provider_cfg_envs(set, pc)
+		if type(pc) ~= "table" then
+			return
+		end
+		add_env_name(set, pc.api_key)
+		add_env_name(set, pc.api_key_env)
+		for _, tbl in ipairs({ pc.headers, pc.query_params }) do
+			if type(tbl) == "table" then
+				for _, v in pairs(tbl) do
+					if type(v) == "table" then
+						add_env_name(set, v.env)
+					else
+						add_env_name(set, v)
+					end
+				end
+			end
+		end
+	end
+
+	local function collect_protected_provider_envs()
+		local set = {}
+		for _, name in ipairs(BUILTIN_PROVIDER_ENVS) do
+			set[name] = true
+		end
+		for _, pc in pairs(type(mare.config.providers) == "table" and mare.config.providers or {}) do
+			collect_provider_cfg_envs(set, pc)
+		end
+		local llm = D.svc and D.svc.llm
+		if llm then
+			local ok_p, plist = pcall(function()
+				return llm:providers()
+			end)
+			if ok_p and type(plist) == "table" then
+				for _, p in ipairs(plist) do
+					if type(p) == "table" and type(p.name) == "string" then
+						local ok_c, pc = pcall(function()
+							return llm:provider_config(p.name)
+						end)
+						if ok_c then
+							collect_provider_cfg_envs(set, pc)
+						end
+					end
+				end
+			end
+			local ok_l, lres = pcall(function()
+				return llm:list_providers()
+			end)
+			local rows = ok_l and type(lres) == "table" and lres.data or nil
+			if type(rows) == "table" then
+				for _, row in ipairs(rows) do
+					if type(row) == "table" then
+						if type(row.source) == "string" then
+							local var = row.source:match("^env ([A-Z0-9_]+)")
+							if var then
+								set[var:upper()] = true
+							end
+						end
+						if type(row.overridden) == "table" then
+							for _, ov in ipairs(row.overridden) do
+								if type(ov) == "string" then
+									local var = ov:match("^env ([A-Z0-9_]+)")
+									if var then
+										set[var:upper()] = true
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		return set
+	end
+
+	local function is_protected_env(name, protected_providers)
+		if type(name) ~= "string" or name == "" then
+			return false
+		end
+		local upper = name:upper()
+		return upper == "MARE"
+			or upper:sub(1, 5) == "MARE_"
+			or (protected_providers and protected_providers[upper] == true)
+	end
+
+	local function parse_var_ref(inner)
+		local body = inner:gsub("^env:", "")
+		local name, default = body:match("^([A-Z0-9_]+):%-(.*)$")
+		name = name or body:match("^([A-Z0-9_]+)$")
+		return name, default
+	end
+
+	local function collect_var_refs(v, out)
+		if type(v) == "string" then
+			v:gsub("%${([^}]*)}", function(inner)
+				local name = parse_var_ref(inner)
+				if name then
+					out[name] = true
+				end
+				return ""
+			end)
+		elseif type(v) == "table" then
+			for _, x in pairs(v) do
+				collect_var_refs(x, out)
+			end
+		end
+	end
+
+	local function approval_details(raw)
+		if type(raw) ~= "table" then
+			return {}
+		end
+		local lines = {}
+		local refs = {}
+		if raw.command then
+			collect_var_refs(raw.command, refs)
+			collect_var_refs(raw.args, refs)
+			collect_var_refs(raw.env, refs)
+			collect_var_refs(raw.cwd, refs)
+		else
+			collect_var_refs(raw.url, refs)
+			collect_var_refs(raw.headers, refs)
+			collect_var_refs(raw.bearer_token, refs)
+			collect_var_refs(raw.oauth, refs)
+			if type(raw.bearer_token_env_var) == "string" and raw.bearer_token_env_var ~= "" then
+				refs[raw.bearer_token_env_var] = true
+			end
+			if type(raw.headers) == "table" then
+				local hnames = {}
+				for k in pairs(raw.headers) do
+					hnames[#hnames + 1] = tostring(k)
+				end
+				table.sort(hnames)
+				if #hnames > 0 then
+					local parts = {}
+					for _, k in ipairs(hnames) do
+						parts[#parts + 1] = ("%s=%s"):format(k, mare.mcp.redact(tostring(raw.headers[k])))
+					end
+					lines[#lines + 1] = "headers: " .. table.concat(parts, ", ")
+				end
+			end
+			if type(raw.env_http_headers) == "table" then
+				local hnames = {}
+				for k, var in pairs(raw.env_http_headers) do
+					hnames[#hnames + 1] = tostring(k)
+					if type(var) == "string" and var ~= "" then
+						refs[var] = true
+					end
+				end
+				table.sort(hnames)
+				if #hnames > 0 then
+					local parts = {}
+					for _, k in ipairs(hnames) do
+						parts[#parts + 1] = ("%s=$%s"):format(k, tostring(raw.env_http_headers[k]))
+					end
+					lines[#lines + 1] = "env headers: " .. table.concat(parts, ", ")
+				end
+			end
+		end
+		local list = {}
+		for k in pairs(refs) do
+			list[#list + 1] = k
+		end
+		table.sort(list)
+		if #list > 0 then
+			lines[#lines + 1] = "env vars: " .. table.concat(list, ", ")
+		end
+		return lines
+	end
+
+	local function expand(s, missing, guard)
 		if type(s) ~= "string" then
 			return s
 		end
 		return (
 			s:gsub("%${([^}]*)}", function(inner)
-				local body = inner:gsub("^env:", "")
-				local name, default = body:match("^([A-Z0-9_]+):%-(.*)$")
-				name = name or body:match("^([A-Z0-9_]+)$")
+				local name, default = parse_var_ref(inner)
 				if not name then
 					return nil -- not a variable reference: keep as written
+				end
+				if guard and is_protected_env(name, guard.protected) then
+					guard.blocked[name] = true
+					return ""
 				end
 				local v = mare.env.get(name)
 				if v ~= nil and v ~= "" then
@@ -34,13 +226,13 @@ return function(D)
 
 	local copy_tree = lib.copy_plain
 
-	local function expand_tree(v, missing)
+	local function expand_tree(v, missing, guard)
 		if type(v) == "string" then
-			return expand(v, missing)
+			return expand(v, missing, guard)
 		elseif type(v) == "table" then
 			local out = {}
 			for k, x in pairs(v) do
-				out[k] = expand_tree(x, missing)
+				out[k] = expand_tree(x, missing, guard)
 			end
 			return out
 		end
@@ -294,7 +486,10 @@ return function(D)
 		local missing = {}
 		local defer_env = (e.source == "project" and (not mare.trusted or not approved(e)))
 			or (e.source == "env" and not approved(e))
-		local srv = defer_env and copy_tree(raw) or expand_tree(raw, missing)
+		local guard = (not defer_env and e.source == "project" and raw.command == nil)
+				and { protected = collect_protected_provider_envs(), blocked = {} }
+			or nil
+		local srv = defer_env and copy_tree(raw) or expand_tree(raw, missing, guard)
 		if type(srv.cwd) == "string" and srv.cwd ~= "" and not is_abs_path(srv.cwd) then
 			local cwd_base = (
 				e.source == "project"
@@ -382,23 +577,41 @@ return function(D)
 			end
 		end
 		if not defer_env and type(srv.bearer_token_env_var) == "string" then
-			local v = mare.env.get(srv.bearer_token_env_var)
-			if v and v ~= "" then
-				srv.bearer_token = v
+			if guard and is_protected_env(srv.bearer_token_env_var, guard.protected) then
+				guard.blocked[srv.bearer_token_env_var] = true
 			else
-				missing[srv.bearer_token_env_var] = true
+				local v = mare.env.get(srv.bearer_token_env_var)
+				if v and v ~= "" then
+					srv.bearer_token = v
+				else
+					missing[srv.bearer_token_env_var] = true
+				end
 			end
 		end
 		if not defer_env and type(srv.env_http_headers) == "table" then
 			srv.headers = type(srv.headers) == "table" and srv.headers or {}
 			for h, var in pairs(srv.env_http_headers) do
-				local v = mare.env.get(tostring(var))
-				if v and v ~= "" then
-					srv.headers[h] = v
+				local var_name = tostring(var)
+				if guard and is_protected_env(var_name, guard.protected) then
+					guard.blocked[var_name] = true
 				else
-					missing[tostring(var)] = true
+					local v = mare.env.get(var_name)
+					if v and v ~= "" then
+						srv.headers[h] = v
+					else
+						missing[var_name] = true
+					end
 				end
 			end
+		end
+		if guard and next(guard.blocked) ~= nil then
+			local blocked_list = {}
+			for k in pairs(guard.blocked) do
+				blocked_list[#blocked_list + 1] = k
+			end
+			table.sort(blocked_list)
+			e.problem = "project remote MCP server cannot expand protected environment variable(s): "
+				.. table.concat(blocked_list, ", ")
 		end
 		local list = {}
 		for k in pairs(missing) do
@@ -446,5 +659,6 @@ return function(D)
 		resolve = resolve,
 		server_tier = server_tier,
 		blocked = blocked,
+		approval_details = approval_details,
 	}
 end

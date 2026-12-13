@@ -278,6 +278,45 @@ fn strip_subagent_effort_enum(tool: &mut Value) {
     }
 }
 
+fn strip_web_fetch_pagination_props(tool: &mut Value) {
+    fn strip_in_schema(schema: &mut Value) {
+        if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            props.remove("start_char");
+            props.remove("max_chars");
+        }
+    }
+    let Some(obj) = tool.as_object_mut() else { return };
+    if let Some(decls) = obj.get_mut("functionDeclarations").and_then(Value::as_array_mut) {
+        for decl in decls {
+            let Some(dobj) = decl.as_object_mut() else { continue };
+            if dobj.get("name").and_then(Value::as_str) != Some("web_fetch") {
+                continue;
+            }
+            for schema_key in ["parameters", "parametersJsonSchema"] {
+                if let Some(schema) = dobj.get_mut(schema_key) {
+                    strip_in_schema(schema);
+                }
+            }
+        }
+        return;
+    }
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("function").and_then(|f| f.get("name")).and_then(Value::as_str));
+    if name != Some("web_fetch") {
+        return;
+    }
+    for schema_key in ["parameters", "input_schema"] {
+        if let Some(schema) = obj.get_mut(schema_key) {
+            strip_in_schema(schema);
+        }
+    }
+    if let Some(schema) = obj.get_mut("function").and_then(|f| f.get_mut("parameters")) {
+        strip_in_schema(schema);
+    }
+}
+
 const CLOSED_SCHEMA_BUILTINS: &[&str] = &[
     "read",
     "write",
@@ -365,6 +404,7 @@ fn normalize_at(v: &Value, top: bool) -> Value {
                             .map(|item| {
                                 let mut n = normalize_at(item, false);
                                 strip_subagent_effort_enum(&mut n);
+                                strip_web_fetch_pagination_props(&mut n);
                                 strip_builtin_additional_properties(&mut n);
                                 n
                             })

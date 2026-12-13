@@ -196,6 +196,16 @@ local function classify_transport_error(err, cancel)
 		or lower:find("cross-origin redirect", 1, true)
 		or lower:find("bad redirect location", 1, true)
 	then
+		local target = raw:match("cross%-origin redirect blocked:%s*(https?://%S+)")
+		if target then
+			local safe = mare.text.redact(target):gsub("\r?\n.*$", "")
+			if #safe > MAX_URL_LENGTH then
+				safe = safe:sub(1, MAX_URL_LENGTH) .. "…"
+			end
+			return "WEB_REDIRECT_BLOCKED: cross-origin redirect blocked: "
+				.. safe
+				.. " (call web_fetch with that URL to follow it)"
+		end
 		return "WEB_REDIRECT_BLOCKED: " .. detail
 	end
 	for _, entry in ipairs(FAILURE_CLASSES) do
@@ -272,6 +282,7 @@ return function(request, call, config)
 			redirect = cfg.redirect or "same-origin",
 			max_redirects = cfg.max_redirects or 5,
 			block_private = true,
+			allow_private_hosts = cfg.allow_private_hosts,
 			cancel = call.cancel,
 		})
 		if not req_ok then

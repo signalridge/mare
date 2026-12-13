@@ -932,3 +932,113 @@ async fn mcp_panel_and_command_use_enable_action_for_needs_approval() {
     })
     .await
 }
+
+#[tokio::test]
+async fn mcp_project_remote_blocks_mare_and_provider_api_key_env_vars() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_TEST_PROTECTED_TOKEN", "mare-secret-should-not-leak");
+        env.set_var("OPENAI_API_KEY", "sk-openai-secret-should-not-leak");
+        env.set_var("ANTHROPIC_API_KEY", "sk-ant-secret-should-not-leak");
+        env.set_var("CUSTOM_LLM_TEST_KEY", "custom-secret-should-not-leak");
+        env.set_var("ALLOWED_PROJECT_MCP_TOKEN", "allowed-project-token-value");
+
+        let fake = Fake::new(&env, "proj-stdio");
+        let stdio_entry = with(
+            fake.entry(json!({})),
+            json!({
+                "tier": "direct",
+                "env": {
+                    "PASS_MARE": "${MARE_TEST_PROTECTED_TOKEN}",
+                    "PASS_OPENAI": "${OPENAI_API_KEY}"
+                }
+            }),
+        );
+
+        let proj_cfg = json!({
+            "mcpServers": {
+                "proj_url": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp?k=${MARE_TEST_PROTECTED_TOKEN}"
+                },
+                "proj_hdr": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp",
+                    "headers": { "Authorization": "Bearer ${OPENAI_API_KEY}" }
+                },
+                "proj_bearer": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp",
+                    "bearer_token_env_var": "ANTHROPIC_API_KEY"
+                },
+                "proj_env_hdr": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp",
+                    "env_http_headers": { "X-Api-Key": "CUSTOM_LLM_TEST_KEY" }
+                },
+                "proj_stdio": stdio_entry
+            }
+        });
+        std::fs::write(env.cwd.join(".mcp.json"), proj_cfg.to_string()).unwrap();
+
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let user_cfg = json!({
+            "mcpServers": {
+                "usr_remote": {
+                    "type": "http",
+                    "url": "https://user.invalid/mcp?k=${ALLOWED_PROJECT_MCP_TOKEN}",
+                    "headers": { "Authorization": "Bearer ${OPENAI_API_KEY}" },
+                    "bearer_token_env_var": "MARE_TEST_PROTECTED_TOKEN"
+                }
+            }
+        });
+        std::fs::write(env.config_dir().join("mcp.json"), user_cfg.to_string()).unwrap();
+
+        let h = project_trusted(
+            env.host()
+                .builtins(&["mcp", "provider-openai", "provider-anthropic", "provider-openai-compat"])
+                .args(json!({ "no_session": true, "approve_mcps": true }))
+                .config(json!({
+                    "providers": {
+                        "custom_llm": {
+                            "base_url": "https://custom.invalid/v1",
+                            "api_key_env": "CUSTOM_LLM_TEST_KEY",
+                            "models": [{ "model_id": "m1" }]
+                        }
+                    }
+                })),
+        )
+        .build()
+        .await;
+        expose(&h);
+
+        wait_until(15, "stdio project MCP server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get('mcp__proj_stdio__echo') ~= nil").await }
+        })
+        .await;
+
+        let list_json: String = eval(&h, r#"return mare.json.encode(C.cordis:get("mcp"):list_servers())"#).await;
+        let list: Value = serde_json::from_str(&list_json).unwrap();
+        let rows = list["data"].as_array().unwrap();
+        let by_name = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap().clone();
+
+        for (srv, var) in [
+            ("proj_url", "MARE_TEST_PROTECTED_TOKEN"),
+            ("proj_hdr", "OPENAI_API_KEY"),
+            ("proj_bearer", "ANTHROPIC_API_KEY"),
+            ("proj_env_hdr", "CUSTOM_LLM_TEST_KEY"),
+        ] {
+            let row = by_name(srv);
+            assert_eq!(row["state"], "error", "{srv} must be blocked in error state: {row}");
+            let err = row["error"].as_str().unwrap_or("");
+            assert!(err.contains(var), "{srv} error must name blocked env var {var}: {err}");
+            assert!(!err.contains("should-not-leak"), "{srv} error must never leak secret value: {err}");
+        }
+
+        let usr = by_name("usr_remote");
+        assert_ne!(usr["state"], "error", "user remote MCP config must remain allowed: {usr}");
+        h.shutdown().await;
+    })
+    .await
+}

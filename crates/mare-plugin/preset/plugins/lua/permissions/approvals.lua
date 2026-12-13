@@ -149,12 +149,6 @@ return function(D)
 		return true
 	end
 
-	local function invalidate_context()
-		local context = D.svc.context
-		if context then
-			context:invalidate()
-		end
-	end
 	-- Audit after both Lua and host scope stores committed without yielding.
 	ctx:on("tool/authorized", function(ev)
 		local key = pending_key(ev.call)
@@ -168,7 +162,6 @@ return function(D)
 		local granted, scope = v.committed_permissions, v.committed_scope
 		v.committed_permissions = nil
 		record("grant", { tool = ev.call.name, permissions = granted, scope = scope })
-		invalidate_context()
 	end)
 
 	-- approvals for "this turn" end with the turn
@@ -187,7 +180,6 @@ return function(D)
 		end
 		D.bump_policy_revision()
 		P.approved.turn = {}
-		invalidate_context()
 	end)
 	local function reset_pending()
 		for k in pairs(pending) do
@@ -304,9 +296,6 @@ return function(D)
 				P.approved.session = inc_union(P.approved.session, granted)
 			elseif scope == "turn" then
 				P.approved.turn = inc_union(P.approved.turn, granted)
-			end
-			if scope then
-				invalidate_context()
 			end
 		end
 		-- "always allow": a remembered rule goes into

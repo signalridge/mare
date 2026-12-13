@@ -397,22 +397,35 @@ pub(super) async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx
     let tok = opt_token(&Some(opts.clone()));
     let deadline = p.timeout.map(|timeout| tokio::time::Instant::now() + timeout);
     let recording = crate::http_record::snapshot(p.method.as_str(), &url, &p.headers, p.body.as_deref());
-    let (resp, shim_guard) = match &authz {
+    let send_res = match &authz {
         Some(a) => match &a.policy.network {
-            crate::ossandbox::Network::Proxy(np) => {
-                send_authorized(&lua, Some(a), np, &p, &url, &tok, deadline).await?
-            }
+            crate::ossandbox::Network::Proxy(np) => send_authorized(&lua, Some(a), np, &p, &url, &tok, deadline).await,
             crate::ossandbox::Network::Open if p.block_private => {
-                let np = crate::netauth::NetPolicy::block_private_open(crate::netauth::fake_ip_mode_from_lua(&lua));
-                send_authorized(&lua, Some(a), &np, &p, &url, &tok, deadline).await?
+                let np = crate::netauth::NetPolicy::block_private_open_with(
+                    crate::netauth::fake_ip_mode_from_lua(&lua),
+                    &p.allow_private_hosts,
+                )
+                .map_err(rt_err)?;
+                send_authorized(&lua, Some(a), &np, &p, &url, &tok, deadline).await
             }
-            crate::ossandbox::Network::Open => send_open(&lua, &p, &url, &tok).await?,
+            crate::ossandbox::Network::Open => send_open(&lua, &p, &url, &tok).await,
         },
         None if p.block_private => {
-            let np = crate::netauth::NetPolicy::block_private_open(crate::netauth::fake_ip_mode_from_lua(&lua));
-            send_authorized(&lua, None, &np, &p, &url, &tok, deadline).await?
+            let np = crate::netauth::NetPolicy::block_private_open_with(
+                crate::netauth::fake_ip_mode_from_lua(&lua),
+                &p.allow_private_hosts,
+            )
+            .map_err(rt_err)?;
+            send_authorized(&lua, None, &np, &p, &url, &tok, deadline).await
         }
-        None => send_open(&lua, &p, &url, &tok).await?,
+        None => send_open(&lua, &p, &url, &tok).await,
+    };
+    let (resp, shim_guard) = match send_res {
+        Ok(pair) => pair,
+        Err(err) => {
+            crate::http_record::record_error(recording, &err.to_string());
+            return Err(err);
+        }
     };
     let mut final_url = resp.url().clone();
     strip_userinfo(&mut final_url);

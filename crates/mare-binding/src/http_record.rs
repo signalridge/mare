@@ -33,12 +33,17 @@ use serde_json::{Value, json};
 type ByteStream = Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>;
 
 const REQUEST_HEADERS: &[&str] = &["content-type", "accept", "anthropic-version", "anthropic-beta", "openai-beta"];
-/// The cassette path, when recording is on.
+/// The cassette path, when fixture recording is on (debug/test builds only).
 fn target() -> Option<std::path::PathBuf> {
     if !cfg!(any(debug_assertions, test)) {
         return None;
     }
     std::env::var_os("MARE_RECORD_CASSETTE").filter(|v| !v.is_empty()).map(Into::into)
+}
+
+/// The wire-log directory, when opt-in diagnostics are enabled (works in release builds too).
+fn wire_log_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("MARE_WIRE_LOG").filter(|v| !v.is_empty()).map(Into::into)
 }
 
 /// What was sent, captured before the response arrives.
@@ -49,37 +54,79 @@ pub(crate) struct RequestSnapshot {
     body: Option<Vec<u8>>,
 }
 
-/// A snapshot of the request when recording is on.
-pub(crate) fn snapshot(
-    method: &str,
-    url: &str,
-    headers: &[(String, String)],
-    body: Option<&[u8]>,
-) -> Option<RequestSnapshot> {
-    target()?;
-    Some(RequestSnapshot {
-        method: method.to_string(),
-        url: url.to_string(),
-        headers: headers.to_vec(),
-        body: body.map(<[u8]>::to_vec),
+/// Captured request plus active recording/wire-log targets and start timestamp.
+pub(crate) struct Capture {
+    req: RequestSnapshot,
+    started: Instant,
+    cassette: Option<std::path::PathBuf>,
+    wire_log: Option<std::path::PathBuf>,
+}
+
+/// A snapshot of the request when recording or wire logging is on.
+pub(crate) fn snapshot(method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>) -> Option<Capture> {
+    let cassette = target();
+    let wire_log = wire_log_dir();
+    if cassette.is_none() && wire_log.is_none() {
+        return None;
+    }
+    Some(Capture {
+        req: RequestSnapshot {
+            method: method.to_string(),
+            url: url.to_string(),
+            headers: headers.to_vec(),
+            body: body.map(<[u8]>::to_vec),
+        },
+        started: Instant::now(),
+        cassette,
+        wire_log,
     })
+}
+
+/// Record a pre-header transport/authorization error to `MARE_WIRE_LOG` (no-op for cassettes).
+pub(crate) fn record_error(cap: Option<Capture>, err: &str) {
+    let Some(cap) = cap else { return };
+    let Some(dir) = &cap.wire_log else { return };
+    let elapsed_ms = cap.started.elapsed().as_millis() as u64;
+    let entry = json!({
+        "timestamp": jiff::Timestamp::now().to_string(),
+        "ttfb_ms": elapsed_ms,
+        "total_ms": elapsed_ms,
+        "request": redact_request(&cap.req),
+        "error": mare_shared::redact::redact_str(err),
+    });
+    if let Err(e) = append_wire_log(dir, entry) {
+        eprintln!("mare: wire log {} not written: {e}", dir.display());
+    }
 }
 
 /// `inner` with every piece passed through and recorded; the interaction is written when the
 /// stream ends, fails, or is dropped (a caller that stops reading: `truncate`).
-pub(crate) fn tee(req: RequestSnapshot, status: u16, headers: &[(String, String)], inner: ByteStream) -> ByteStream {
+pub(crate) fn tee(cap: Capture, status: u16, headers: &[(String, String)], inner: ByteStream) -> ByteStream {
     let content_type = headers.iter().find(|(k, _)| k == "content-type").map(|(_, v)| v.clone());
-    Box::pin(Tee { inner, req: Some(req), status, content_type, start: Instant::now(), chunks: Vec::new(), end: None })
+    let ttfb_ms = cap.started.elapsed().as_millis() as u64;
+    Box::pin(Tee {
+        inner,
+        cap: Some(cap),
+        status,
+        content_type,
+        ttfb_ms,
+        start: Instant::now(),
+        chunks: Vec::new(),
+        end: None,
+        stream_error: None,
+    })
 }
 
 struct Tee {
     inner: ByteStream,
-    req: Option<RequestSnapshot>,
+    cap: Option<Capture>,
     status: u16,
     content_type: Option<String>,
+    ttfb_ms: u64,
     start: Instant,
     chunks: Vec<(u64, Bytes)>,
     end: Option<&'static str>,
+    stream_error: Option<String>,
 }
 
 impl Stream for Tee {
@@ -93,8 +140,9 @@ impl Stream for Tee {
                 let b = b.clone();
                 self.chunks.push((t, b));
             }
-            Poll::Ready(Some(Err(_))) => {
+            Poll::Ready(Some(Err(e))) => {
                 self.end = Some("reset");
+                self.stream_error = Some(mare_shared::redact::redact_str(&e.to_string()));
                 self.finish();
             }
             Poll::Ready(None) => {
@@ -109,7 +157,7 @@ impl Stream for Tee {
 
 impl Drop for Tee {
     fn drop(&mut self) {
-        if self.req.is_some() {
+        if self.cap.is_some() {
             self.end = Some("truncate");
             self.finish();
         }
@@ -118,24 +166,38 @@ impl Drop for Tee {
 
 impl Tee {
     fn finish(&mut self) {
-        let Some(req) = self.req.take() else { return };
-        let Some(path) = target() else { return };
-        let phase = std::env::var("MARE_RECORD_PHASE").ok().filter(|p| !p.is_empty());
-        let written = interaction(&req, self.status, self.content_type.as_deref(), &self.chunks, self.end)
-            .and_then(|it| append(&path, it, phase));
-        if let Err(e) = written {
-            eprintln!("mare: cassette {} not written: {e}", path.display());
+        let Some(cap) = self.cap.take() else { return };
+        let built = interaction(&cap.req, self.status, self.content_type.as_deref(), &self.chunks, self.end);
+        if let Some(path) = &cap.cassette {
+            let phase = std::env::var("MARE_RECORD_PHASE").ok().filter(|p| !p.is_empty());
+            let written = built.as_ref().map_err(Clone::clone).and_then(|it| append(path, it.clone(), phase));
+            if let Err(e) = written {
+                eprintln!("mare: cassette {} not written: {e}", path.display());
+            }
+        }
+        if let Some(dir) = &cap.wire_log {
+            let total_ms = self.ttfb_ms + self.start.elapsed().as_millis() as u64;
+            let written = built.and_then(|mut it| {
+                if let Some(obj) = it.as_object_mut() {
+                    obj.insert("timestamp".into(), Value::String(jiff::Timestamp::now().to_string()));
+                    obj.insert("ttfb_ms".into(), json!(self.ttfb_ms));
+                    obj.insert("total_ms".into(), json!(total_ms));
+                    obj.insert("chunk_count".into(), json!(self.chunks.len()));
+                    obj.insert("end".into(), Value::String(self.end.unwrap_or("close").to_string()));
+                    if let Some(err) = &self.stream_error {
+                        obj.insert("error".into(), Value::String(err.clone()));
+                    }
+                }
+                append_wire_log(dir, it)
+            });
+            if let Err(e) = written {
+                eprintln!("mare: wire log {} not written: {e}", dir.display());
+            }
         }
     }
 }
 
-fn interaction(
-    req: &RequestSnapshot,
-    status: u16,
-    content_type: Option<&str>,
-    chunks: &[(u64, Bytes)],
-    end: Option<&str>,
-) -> Result<Value, String> {
+fn redact_request(req: &RequestSnapshot) -> Value {
     let mut headers = serde_json::Map::new();
     for (k, v) in &req.headers {
         let k = k.to_ascii_lowercase();
@@ -145,6 +207,17 @@ fn interaction(
     }
     let request_content_type = headers.get("content-type").and_then(Value::as_str);
     let body = req.body.as_deref().map(|b| redact_body(b, request_content_type).0).unwrap_or_default();
+    json!({ "method": req.method, "url": redact_url(&req.url), "headers": headers, "body": body })
+}
+
+fn interaction(
+    req: &RequestSnapshot,
+    status: u16,
+    content_type: Option<&str>,
+    chunks: &[(u64, Bytes)],
+    end: Option<&str>,
+) -> Result<Value, String> {
+    let request = redact_request(req);
     let all: Vec<u8> = chunks.iter().flat_map(|(_, b)| b.iter().copied()).collect();
     let mut response = json!({ "status": status, "headers": {} });
     if let Some(ct) = content_type {
@@ -196,7 +269,7 @@ fn interaction(
     }
     Ok(json!({
         "transport": "http",
-        "request": { "method": req.method, "url": redact_url(&req.url), "headers": headers, "body": body },
+        "request": request,
         "response": response,
     }))
 }
@@ -550,6 +623,37 @@ fn append(path: &std::path::Path, interaction: Value, phase: Option<String>) -> 
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+static WIRE_WRITE: Mutex<()> = Mutex::new(());
+
+fn append_wire_log(dir: &std::path::Path, entry: Value) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut hits = vec![];
+    decoded_secrets(&entry, 0, &mut hits);
+    let line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
+    hits.extend(find_secrets(&line));
+    hits.sort();
+    hits.dedup();
+    if !hits.is_empty() {
+        return Err(format!("refused: wire log entry would contain a secret ({})", hits.join(", ")));
+    }
+    let _w = WIRE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    mare_shared::private::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let dir_meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err("wire log target is not a private directory".into());
+    }
+    let path = dir.join(format!("wire-{}.jsonl", std::process::id()));
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err("wire log file is a symlink or non-regular file".into());
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true).append(true);
+    let mut file = mare_shared::private::open(&mut open, &path).map_err(|e| e.to_string())?;
+    writeln!(file, "{line}").map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

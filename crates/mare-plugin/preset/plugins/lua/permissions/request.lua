@@ -303,5 +303,12 @@ return function(D)
 			end,
 		})
 	end)
-	return { normalize = normalize, clean = clean, vote = vote, resolve = resolve, stores = stores }
+	return {
+		normalize = normalize,
+		clean = clean,
+		vote = vote,
+		resolve = resolve,
+		stores = stores,
+		valid_store = valid_store,
+	}
 end

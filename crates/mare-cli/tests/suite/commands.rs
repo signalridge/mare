@@ -3378,6 +3378,7 @@ async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
             -- #859: /mcp missing server prints usage; /export omits (os error N)
             CM:run("/mcp login")
             CM:run("/mcp reconnect")
+            CM:run("/mcp enable")
             CM:run("/export /dev/null/wave3e_out.md")
             mare.task.sleep(100)
 
@@ -3480,6 +3481,7 @@ async fn wave3e_slash_commands_clean_errors_feedback_and_doctor_web_backends() {
         assert!(joined_notices.contains("Approval policy: ask"), "{joined_notices}");
         assert!(joined_notices.contains("usage: /mcp login <server>"), "{joined_notices}");
         assert!(joined_notices.contains("usage: /mcp reconnect <server>"), "{joined_notices}");
+        assert!(joined_notices.contains("usage: /mcp enable <server>"), "{joined_notices}");
         assert!(
             joined_notices.contains("Reload failed:")
                 && joined_notices.contains("nosuchplugin")

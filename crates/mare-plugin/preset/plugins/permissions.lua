@@ -253,9 +253,6 @@ return {
 			P.streak = { key = nil, n = 0 }
 			if force_bump or had then
 				bump_policy_revision()
-				if had and svc.context then
-					svc.context:invalidate()
-				end
 			end
 		end
 

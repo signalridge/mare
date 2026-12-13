@@ -470,6 +470,123 @@ async fn child_cannot_remove_inherited_review_by_disabling_provider() {
 }
 
 #[tokio::test]
+async fn transient_turn_and_session_grants_preserve_static_system_prompt_and_announce_in_history() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside = tempfile::tempdir().unwrap();
+        let outside_dir = dunce::canonicalize(outside.path()).unwrap();
+        let outside_str = outside_dir.to_string_lossy().to_string();
+        let h = env
+            .host()
+            .config(json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "auto" },
+                    "approvals": { "policy": "ask" }
+                }
+            }))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "OUTSIDE", outside_str.clone());
+        exec(
+            &h,
+            r#"
+            CAPTURED = {}
+            STEP = 0
+            local P = C.cordis:get("policy")
+            P:voter("tool/approval", function(info)
+                return { decision = "allow", scope = NEXT_SCOPE }
+            end)
+            L:register_provider({
+                provider = "cap",
+                is_configured = function() return true end,
+                models = {{ model_id = "m", context_window = 100000, max_output = 1024 }},
+                stream = function(req)
+                    STEP = STEP + 1
+                    CAPTURED[STEP] = {
+                        system = req.system,
+                        messages = mare.json.encode(req.messages),
+                    }
+                    if STEP == 1 then
+                        NEXT_SCOPE = "turn"
+                        return {
+                            role = "assistant",
+                            stop_reason = "tool_use",
+                            content = {{
+                                type = "tool_call",
+                                id = "call_turn_1",
+                                name = "request_permissions",
+                                arguments = {
+                                    additional_permissions = { write = { OUTSIDE } },
+                                    justification = "write outside for this turn",
+                                    scope = "turn",
+                                },
+                            }},
+                        }
+                    elseif STEP == 2 then
+                        return { role = "assistant", stop_reason = "stop", content = {{ type = "text", text = "turn1-done" }} }
+                    elseif STEP == 3 then
+                        NEXT_SCOPE = "session"
+                        return {
+                            role = "assistant",
+                            stop_reason = "tool_use",
+                            content = {{
+                                type = "tool_call",
+                                id = "call_sess_1",
+                                name = "request_permissions",
+                                arguments = {
+                                    additional_permissions = { write = { OUTSIDE } },
+                                    justification = "write outside for session",
+                                    scope = "session",
+                                },
+                            }},
+                        }
+                    else
+                        return { role = "assistant", stop_reason = "stop", content = {{ type = "text", text = "done" }} }
+                    end
+                end,
+            })
+            L:set_model("cap/m", { save = false })
+        "#,
+        )
+        .await;
+
+        let r1 = h.prompt("turn 1", json!({})).await.unwrap();
+        assert_eq!(r1["text"], "turn1-done", "{r1}");
+        let r2 = h.prompt("turn 2", json!({})).await.unwrap();
+        assert_eq!(r2["text"], "done", "{r2}");
+
+        let captured_json: String = eval(&h, "return mare.json.encode(CAPTURED)").await;
+        let captured: Vec<Value> = serde_json::from_str(&captured_json).unwrap();
+        assert_eq!(captured.len(), 4, "expected 4 provider steps: {captured_json}");
+
+        let sys1 = captured[0]["system"].as_str().unwrap();
+        let sys2 = captured[1]["system"].as_str().unwrap();
+        let sys3 = captured[2]["system"].as_str().unwrap();
+        let sys4 = captured[3]["system"].as_str().unwrap();
+
+        assert_eq!(sys1, sys2, "turn grant must NOT mutate static system prompt");
+        assert_eq!(sys1, sys3, "expiring turn grant must NOT mutate static system prompt");
+        assert_eq!(sys1, sys4, "session grant must NOT mutate static system prompt");
+        assert!(
+            !sys2.contains(&outside_str) && !sys4.contains(&outside_str),
+            "transient grants must not be embedded in static system prompt"
+        );
+
+        let msgs2 = captured[1]["messages"].as_str().unwrap();
+        let msgs3 = captured[2]["messages"].as_str().unwrap();
+        let msgs4 = captured[3]["messages"].as_str().unwrap();
+        assert!(msgs2.contains(&outside_str), "step 2 history must announce transient turn grant: {msgs2}");
+        assert!(msgs3.contains("expired"), "turn 2 history must announce turn grant expiration: {msgs3}");
+        assert!(msgs4.contains(&outside_str), "step 4 history must announce transient session grant: {msgs4}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn nested_policy_categories_are_all_required_and_invalid_arrays_deny() {
     local(async {
         let env = TestEnv::new().await;

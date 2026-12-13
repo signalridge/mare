@@ -262,13 +262,42 @@ pub struct NetPolicy {
     deny: Vec<String>,
     default_allow: bool,
     allow_local: bool,
+    allow_private_hosts: Vec<String>,
     pub fake_ip: FakeIpMode,
 }
 
 impl NetPolicy {
     /// Open network with private/local IP blocking enforced (`web_fetch` SSRF guard).
     pub fn block_private_open(fake_ip: FakeIpMode) -> Self {
-        Self { allow: Vec::new(), deny: Vec::new(), default_allow: true, allow_local: false, fake_ip }
+        Self {
+            allow: Vec::new(),
+            deny: Vec::new(),
+            default_allow: true,
+            allow_local: false,
+            allow_private_hosts: Vec::new(),
+            fake_ip,
+        }
+    }
+
+    /// Open network with private/local IP blocking enforced, except for validated host patterns in
+    /// `allow_private_hosts`.
+    pub fn block_private_open_with(fake_ip: FakeIpMode, allow_private_hosts: &[String]) -> Result<Self, String> {
+        let mut validated = Vec::with_capacity(allow_private_hosts.len());
+        for entry in allow_private_hosts {
+            validated.push(validate(entry)?);
+        }
+        Ok(Self {
+            allow: Vec::new(),
+            deny: Vec::new(),
+            default_allow: true,
+            allow_local: false,
+            allow_private_hosts: validated,
+            fake_ip,
+        })
+    }
+
+    fn allows_local_for(&self, normalized_host: &str) -> bool {
+        self.allow_local || self.allow_private_hosts.iter().any(|p| matches(p, normalized_host))
     }
 }
 
@@ -438,7 +467,20 @@ impl NetPolicy {
         } else {
             FakeIpMode::Auto
         };
-        Self { allow, deny, default_allow, allow_local: self.allow_local && o.allow_local, fake_ip }
+        let allow_private_hosts = self
+            .allow_private_hosts
+            .iter()
+            .filter(|p| o.allow_local || o.allow_private_hosts.iter().any(|q| covers(q, p)))
+            .cloned()
+            .collect();
+        Self {
+            allow,
+            deny,
+            default_allow,
+            allow_local: self.allow_local && o.allow_local,
+            allow_private_hosts,
+            fake_ip,
+        }
     }
 
     pub fn is_deny_all(&self) -> bool {
@@ -475,6 +517,7 @@ impl NetPolicy {
             deny: list("deny")?,
             default_allow,
             allow_local: t.get::<Option<bool>>("allow_local").map_err(|e| e.to_string())?.unwrap_or(false),
+            allow_private_hosts: list("allow_private_hosts")?,
             fake_ip: FakeIpMode::default(),
         })
     }
@@ -494,13 +537,14 @@ impl NetPolicy {
         if self.deny.iter().any(|p| matches(p, &h)) {
             return Err(format!("{h} is in the network deny list"));
         }
+        let host_allows_local = self.allows_local_for(&h);
         if let Some(ip) = numeric_host_address(&h)
             && is_non_public(ip)
-            && !self.allow_local
+            && !host_allows_local
         {
             return Err(format!("{h} is a local/private address (set allow_local = true)"));
         }
-        if is_localhost_name(&h) && !self.allow_local {
+        if is_localhost_name(&h) && !host_allows_local {
             return Err("localhost is blocked (set allow_local = true)".into());
         }
         if self.default_allow || self.allow.iter().any(|p| matches(p, &h)) {
@@ -513,7 +557,8 @@ impl NetPolicy {
     /// Refused only because the allow list doesn't cover it (approvable).
     fn not_listed(&self, host: &str) -> bool {
         let h = normalize_host(host);
-        let local = is_localhost_name(&h) || numeric_host_address(&h).is_some_and(is_non_public);
+        let local = (is_localhost_name(&h) || numeric_host_address(&h).is_some_and(is_non_public))
+            && !self.allow_private_hosts.iter().any(|p| matches(p, &h));
         !self.default_allow
             && !local
             && !self.deny.iter().any(|p| matches(p, &h))
@@ -574,7 +619,7 @@ impl NetPolicy {
                 };
             }
         }
-        if !self.allow_local && addrs.iter().any(|a| is_non_public(a.ip())) {
+        if !self.allows_local_for(&h) && addrs.iter().any(|a| is_non_public(a.ip())) {
             return Err(format!("{h} resolves to a local/private address (set allow_local = true)"));
         }
         Ok(AuthTarget::Pinned(addrs))
@@ -594,6 +639,7 @@ mod tests {
             deny: vec![validate("bad.example.com").unwrap()],
             default_allow: false,
             allow_local: local,
+            allow_private_hosts: Vec::new(),
             fake_ip: FakeIpMode::Auto,
         }
     }
@@ -693,6 +739,7 @@ mod v6_tests {
             deny: vec![],
             default_allow: false,
             allow_local: false,
+            allow_private_hosts: Vec::new(),
             fake_ip: FakeIpMode::Auto,
         };
         // 1. fake-ip hostname allowed & pinned

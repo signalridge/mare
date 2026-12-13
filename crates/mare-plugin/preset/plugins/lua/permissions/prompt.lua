@@ -16,24 +16,6 @@ return function(D)
 			if not p then
 				return nil
 			end
-			local base, extra = p, D.request.stores()
-			if not D.escalation.inc_empty(extra) then
-				---@type mare.SandboxPolicy
-				local spec = D.escalation.apply_inc(base, extra)
-				if base.restrict_read then
-					spec.reads_pinned = true
-					spec.readable = D.copy(base.readable or {})
-					if not base.reads_pinned then
-						for _, path in ipairs(base.roots or {}) do
-							table.insert(spec.readable, path)
-						end
-					end
-					for _, path in ipairs(extra.read or {}) do
-						table.insert(spec.readable, path)
-					end
-				end
-				p = mare.proc.sandbox.policy(spec)
-			end
 			-- what the current preset already allows, item by item:
 			-- the model must not request what it already has (e.g. network under auto)
 			local lines = {}
@@ -90,7 +72,7 @@ return function(D)
 			end
 			-- deny first, then request
 			lines[#lines + 1] =
-				"Approved additional rights are included above and expire at their returned turn/session scope."
+				"Approved additional rights are announced in conversation history and expire at their returned turn/session scope."
 			lines[#lines + 1] = "Commands run inside this sandbox. Never request what is already allowed above "
 				.. "(for example network access when it is open). "
 				.. (restricted_reads and "Read restrictions above remain in force. Writing inside the writable directories never needs extra permission. " or "Reading files, and writing inside the writable directories, never need extra permission: just run the command. ")
@@ -104,4 +86,57 @@ return function(D)
 			return table.concat(lines, "\n")
 		end,
 	})
+
+	-- Announce transient turn/session capability grants in conversation history rather than
+	-- mutating the static `sandbox` system prompt section, keeping prompt caches warm.
+	-- Defer registering the step participant until the first turn or grant so startup keeps
+	-- the cold `agent.step` submodule unloaded.
+	ctx:inject({ "agent" }, function(sub)
+		if not sub.agent.step_participant then
+			return
+		end
+		local registered = false
+		local function ensure_participant()
+			if registered then
+				return
+			end
+			registered = true
+			sub.agent:step_participant("permissions.grants", function(previous)
+				local turn_inc = D.request.valid_store(P.approved.turn)
+				local sess_inc = D.request.valid_store(P.approved.session)
+				local turn_text = D.escalation.inc_empty(turn_inc) and "" or D.escalation.inc_text(turn_inc)
+				local session_text = D.escalation.inc_empty(sess_inc) and "" or D.escalation.inc_text(sess_inc)
+				if previous == nil and turn_text == "" and session_text == "" then
+					return nil
+				end
+				if previous ~= nil and previous.turn == turn_text and previous.session == session_text then
+					return nil
+				end
+				local parts = {}
+				if turn_text ~= "" then
+					parts[#parts + 1] = "turn: " .. turn_text
+				end
+				if session_text ~= "" then
+					parts[#parts + 1] = "session: " .. session_text
+				end
+				local notice = #parts > 0
+						and ("<system-reminder>Active transient permission grants (beyond baseline sandbox): " .. table.concat(
+							parts,
+							"; "
+						) .. ".</system-reminder>")
+					or "<system-reminder>Transient permission grants expired; only the baseline sandbox applies.</system-reminder>"
+				return {
+					state = { turn = turn_text, session = session_text },
+					disclosures = {
+						{
+							source = "permissions.grants",
+							text = notice,
+						},
+					},
+				}
+			end, { output = "transaction", failure_policy = "defer" })
+		end
+		sub:on("turn/started", ensure_participant)
+		sub:on("tool/authorized", ensure_participant)
+	end)
 end
