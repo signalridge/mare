@@ -15,6 +15,7 @@ Defined in `types/mare/events.gen.lua`, `types/mare/services/ctx.lua`.
 | `ctx:after(ms, fn)` | Run `fn` once after `ms`; cancelled when the plugin is disposed. Errors are shown in the UI. |
 | `ctx:every(ms, fn)` | Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the UI (the timer keeps going). |
 | `ctx:spawn(fn, ...)` | Run `fn(...)` as a task of this plugin, cancelled when the plugin is disposed. |
+| `ctx:on_ready(fn)` | Run `fn` once startup `app/ready` completes, or immediately if `mare.app.ready()` is already true (e.g. after a plugin reload). Returns a disposer function. |
 | `ctx:spawn_detached(fn, ...)` | Like `ctx:spawn`, but inside a tool `exec_ctx` detaches only per-invocation `cancel` and `run_cancel` tokens while retaining plugin-unload abort, frozen sandbox policy, and owner attribution; raises on `lifetime`-scoped execution contexts. |
 | `ctx:get(name)` | The service `name` as this context reads it, or nil when it is not up (Cordis `get`: for an optional service the definition does not inject). |
 
@@ -879,6 +880,14 @@ Defined in `types/mare.lua`.
 | | |
 |---|---|
 | `mare.activity.capture(provider)` | Synchronously invoke a provider and return its isolated JSON value; raises on yield, cycles, non-JSON values or resource limits. Used by activity registries, public to any plugin. |
+
+## mare.app
+
+Defined in `types/mare/app.lua`.
+
+| | |
+|---|---|
+| `mare.app.ready()` | Whether startup `app/ready` has completed on this host. |
 
 ## mare.approvals
 

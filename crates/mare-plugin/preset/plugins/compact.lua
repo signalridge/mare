@@ -176,7 +176,6 @@ return {
 		end
 
 		-- Cold submodules load on first real use, keeping `compact:apply` free of heavy requires.
-		local APP_READY_KEY = "compact.app_ready"
 		local BUILTIN_STAGES = { prune = true, offload = true, remote = true, ["local"] = true }
 		local has_stage_fn
 		local last_stage_warnings_key = nil
@@ -221,7 +220,7 @@ return {
 					S,
 					get_metrics(),
 					function()
-						if mare.g[APP_READY_KEY] then
+						if mare.app.ready() then
 							validate_stages()
 						end
 					end
@@ -494,16 +493,6 @@ return {
 				end
 			end
 		end, "compact config warnings")
-		ctx:on("app/ready", function()
-			mare.g[APP_READY_KEY] = true
-			validate_stages()
-			schedule_model_budget_check()
-		end)
-		ctx:on("reload/completed", function()
-			mare.g[APP_READY_KEY] = true
-			validate_stages()
-			schedule_model_budget_check()
-		end)
 		ctx:on("kernel/doctor", function(checks)
 			local warnings = validate_stages()
 			if #warnings > 0 and type(checks) == "table" then
@@ -514,10 +503,6 @@ return {
 				}
 			end
 		end)
-		if mare.g[APP_READY_KEY] then
-			validate_stages()
-			schedule_model_budget_check()
-		end
 
 		compact.register_stage = function(self, caller, name, fn, opts)
 			return get_service().register_stage(self, caller, name, fn, opts)
@@ -549,5 +534,11 @@ return {
 			return get_hooks().prepare_request(req, history)
 		end
 		mare_lib.service(ctx, "compact", compact)
+		local function on_ready_or_reloaded()
+			validate_stages()
+			schedule_model_budget_check()
+		end
+		ctx:on_ready(on_ready_or_reloaded)
+		ctx:on("reload/completed", on_ready_or_reloaded)
 	end,
 }

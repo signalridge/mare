@@ -2153,9 +2153,9 @@ async fn throwing_request_build_and_stream_close_step_and_item_events() {
     .await;
 }
 
-/// Reloading plugins while a turn is active must refuse during an in-flight model request (holding
-/// `request_lease`) and cancel cleanly when reloading mid-tool execution, closing active step/item
-/// events and allowing subsequent turns on the reloaded agent.
+/// Reloading plugins while a turn is active must refuse during both an in-flight model request and
+/// active tool execution (holding `request_lease`), and once cancelled (`A:cancel()`) or idle,
+/// reloading `agent` cleans up cleanly and allows subsequent turns on the reloaded agent.
 #[tokio::test]
 async fn reload_during_active_turn_cancels_cleanly_and_allows_subsequent_turn() {
     local(async {
@@ -2212,13 +2212,15 @@ async fn reload_during_active_turn_cancels_cleanly_and_allows_subsequent_turn() 
         .await;
         assert_eq!(phase_a_status, "completed");
 
-        // Phase B: during tool execution (after request_lease is released), reloading `agent`
-        // cancels the in-flight tool and turn cleanly, closes step/item events, and leaves the
-        // reloaded agent ready for a fresh prompt.
+        // Phase B: during active tool execution, `request_lease` remains held so reloading `agent`
+        // is refused without aborting the running tool. Once cancelled via `A:cancel()`, the
+        // tool/step/turn unwind cleanly and reloading `agent` allows subsequent prompts.
         let entered_tool: bool = eval(
             &h,
             r#"
             local enter_tx, enter_rx = mare.task.channel()
+            local rel_tx, rel_rx = mare.task.channel()
+            mare._tool_release = rel_tx
             mare._reload_probe = {
                 tool_cancelled = false,
                 tool_finished = false,
@@ -2249,12 +2251,15 @@ async fn reload_during_active_turn_cancels_cleanly_and_allows_subsequent_turn() 
             end)
             local tools = C.cordis:get("tools")
             tools:register("slow_reload_probe", {
-                description = "blocks until cancelled",
+                description = "blocks until cancelled or released",
                 parameters = { type = "object", properties = {} },
                 side_effect = "read",
                 execute = function(_args, ctx)
                     enter_tx:send(true)
                     for _ = 1, 200 do
+                        if rel_rx:try_recv() then
+                            break
+                        end
                         if ctx.cancel and ctx.cancel:is_cancelled() then
                             mare._reload_probe.tool_cancelled = true
                             break
@@ -2272,6 +2277,17 @@ async fn reload_during_active_turn_cancels_cleanly_and_allows_subsequent_turn() 
         .await;
         assert!(entered_tool, "expected slow_reload_probe tool to enter");
 
+        let mid_tool_reload = h.kernel.reload(Some("agent")).await;
+        assert!(
+            mid_tool_reload.is_err(),
+            "reloading agent while active tool execution holds the lease must be refused: {mid_tool_reload:?}"
+        );
+        let cancelled_after_refusal: bool =
+            eval(&h, "return mare._reload_probe.tool_cancelled == true or mare._reload_probe.tool_finished == true")
+                .await;
+        assert!(!cancelled_after_refusal, "refused reload must not cancel or finish active tool");
+
+        exec(&h, "A:cancel()").await;
         h.kernel.reload(Some("agent")).await.unwrap();
 
         let (probe_json, next_status, next_text): (String, String, String) = eval(
@@ -2292,12 +2308,12 @@ async fn reload_during_active_turn_cancels_cleanly_and_allows_subsequent_turn() 
         )
         .await;
         let probe: serde_json::Value = serde_json::from_str(&probe_json).unwrap();
-        assert_eq!(probe["tool_cancelled"], true, "in-flight tool must observe cancellation on reload: {probe}");
+        assert_eq!(probe["tool_cancelled"], true, "in-flight tool must observe cancellation on A:cancel: {probe}");
         assert_eq!(probe["tool_finished"], true, "in-flight tool must unwind cleanly: {probe}");
         assert!(probe["turn_completed"].is_object(), "cancelled turn must emit turn/completed: {probe}");
         assert_eq!(probe["turn_completed"]["status"], "cancelled", "{probe}");
         assert_eq!(probe["turn_completed"]["termination_reason"], "interrupted", "{probe}");
-        assert_eq!(probe["turn_completed"]["cancellation_cause"], "disposed", "{probe}");
+        assert_eq!(probe["turn_completed"]["cancellation_cause"], "user", "{probe}");
         assert_eq!(
             probe["step_started"], probe["step_completed"],
             "active step/started must be closed by step/completed on mid-turn reload: {probe}"

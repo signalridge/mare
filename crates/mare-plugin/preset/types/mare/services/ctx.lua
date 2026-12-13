@@ -64,6 +64,11 @@ function Ctx:every(ms, fn) end
 ---@param fn async fun(...)
 ---@return mare.Task
 function Ctx:spawn(fn, ...) end
+--- Run `fn` once startup `app/ready` completes, or immediately if `mare.app.ready()` is already
+--- true (e.g. after a plugin reload). Returns a disposer function.
+---@param fn fun()
+---@return fun() dispose
+function Ctx:on_ready(fn) end
 --- Like `ctx:spawn`, but inside a tool `exec_ctx` detaches only per-invocation `cancel` and
 --- `run_cancel` tokens while retaining plugin-unload abort, frozen sandbox policy, and owner
 --- attribution; raises on `lifetime`-scoped execution contexts.

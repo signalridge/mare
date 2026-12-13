@@ -551,11 +551,18 @@ async fn a_reload_during_a_turn_keeps_the_turn_cancellable_and_completes() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
+    let cleanup_entered = home.path().join("slow-cleanup-entered");
     std::fs::write(
         plugins.join("slow-cleanup.lua"),
-        r#"return { name = "slow-cleanup", apply = function(ctx)
-  ctx:effect(function() return function() mare.task.sleep(3000) end end)
-end }"#,
+        format!(
+            r#"return {{ name = "slow-cleanup", apply = function(ctx)
+  ctx:effect(function() return function()
+    mare.fs.write({:?}, "entered")
+    mare.task.sleep(3000)
+  end end)
+end }}"#,
+            cleanup_entered.to_string_lossy()
+        ),
     )
     .unwrap();
     let script = home.path().join("faux.json");
@@ -578,16 +585,28 @@ end }"#,
     rpc.call("events.subscribe", json!({ "scope": "all", "include": ["item/started"] }));
     let started = rpc.call("agent.prompt", json!({ "session_id": sid, "input": "run a long tool" }));
     assert_eq!(started["status"], "started", "{started}");
-    // the turn is in its long bash tool (it no longer holds the request lease) before /reload; the
-    // timings are measured from t0 after this
+    let turn_id = started["turn_id"].as_str().unwrap().to_string();
     loop {
         let ev = rpc.wait_event("item/started");
         if ev["data"]["item"]["type"] == "tool_call" {
             break;
         }
     }
-    let t0 = std::time::Instant::now();
+    // While the bash tool is executing, `/reload` is refused up front via command availability.
+    let busy_reload = rpc.call_raw("commands.run", json!({ "line": "/reload" }), |_| json!(null));
+    assert_eq!(busy_reload["error"]["data"]["code"], "commands.command_unavailable", "{busy_reload}");
+    // Cancel the running tool turn so `/reload` can run, then verify reload-exempt RPC methods
+    // stay unblocked while `slow-cleanup` holds the reload barrier.
+    rpc.call("agent.cancel", json!({ "session_id": sid }));
+    let cancelled = rpc.call("agent.wait", json!({ "session_id": sid, "turn_id": turn_id }));
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
     rpc.call("commands.run", json!({ "line": "/reload" }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !cleanup_entered.exists() {
+        assert!(std::time::Instant::now() < deadline, "slow-cleanup did not enter during /reload");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let t0 = std::time::Instant::now();
     rpc.call("agent.cancel", json!({ "session_id": sid }));
     let abort_ms = t0.elapsed().as_millis();
     rpc.call("agent.get", json!({ "session_id": sid }));

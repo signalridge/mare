@@ -173,8 +173,8 @@ return function(D)
 		local lease_state = { used_first = false }
 		local pending_turn_end = nil
 		while not S.run_error do
-			-- A request owns the reload gate from assembly through streaming. Closing the Lua
-			-- scope (including cancellation/error) releases it; tool execution happens later.
+			-- A step owns the reload gate across assembly, streaming, tool execution, and turn-end
+			-- checks. Closing the Lua scope (including cancellation/error) releases it.
 			local lease = acquire_turn_lease(S, first_lease, lease_state)
 			if not lease then
 				break
@@ -304,7 +304,7 @@ return function(D)
 			local sink, flush, is_message_started, get_id, reset_id =
 				request.create_stream_sink(req.model, reservation.id)
 			active_reset_id = reset_id
-			local msg, rid = request.execute_request(S, req, request_lease, sink, flush, reset_id, decl_holder)
+			local msg, rid = request.execute_request(S, req, sink, flush, reset_id, decl_holder)
 			local started = is_message_started()
 			if request.try_recover_response(S, msg, started, get_id(), reset_id) == "retry" then
 				emit_step_completed({

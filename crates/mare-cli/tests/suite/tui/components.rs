@@ -1971,8 +1971,8 @@ async fn reload_while_model_request_active_shows_clean_notice_without_traceback(
         };
         for (cmd, expected) in [
             ("/reload", "/reload isn't available while a turn is running (Esc stops it)"),
-            ("/reload config", "/reload config isn't available while a turn is running (Esc stops it)"),
-            ("/reload agent", "/reload agent isn't available while a turn is running (Esc stops it)"),
+            ("/reload config", "/reload isn't available while a turn is running (Esc stops it)"),
+            ("/reload agent", "/reload isn't available while a turn is running (Esc stops it)"),
         ] {
             t.vt.dismiss_notices();
             t.submit(cmd).await;
@@ -2021,7 +2021,7 @@ async fn reload_while_model_request_active_shows_clean_notice_without_traceback(
         let overlay = t.screen();
         assert!(!overlay.contains("stack traceback"), "unclipped notification contained traceback:\n{overlay}");
         assert!(!overlay.contains("runtime error:"), "unclipped notification contained runtime error:\n{overlay}");
-        assert!(flat_text(&overlay).contains("/reload agent isn't available while a turn is running"));
+        assert!(flat_text(&overlay).contains("/reload isn't available while a turn is running"));
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("notifications closed", |s| !s.contains("Notifications")).await;
 
@@ -2542,8 +2542,8 @@ async fn reload_during_active_tool_turn_refuses_cleanly_without_aborting_tool() 
         };
         for (cmd, expected) in [
             ("/reload", "/reload isn't available while a turn is running (Esc stops it)"),
-            ("/reload config", "/reload config isn't available while a turn is running (Esc stops it)"),
-            ("/reload agent", "/reload agent isn't available while a turn is running (Esc stops it)"),
+            ("/reload config", "/reload isn't available while a turn is running (Esc stops it)"),
+            ("/reload agent", "/reload isn't available while a turn is running (Esc stops it)"),
         ] {
             t.vt.dismiss_notices();
             t.submit(cmd).await;

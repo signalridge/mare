@@ -1306,3 +1306,116 @@ fn rpc_anchor_cli_trust_does_not_suppress_untrusted_label_in_other_directory() {
         "other directory AGENTS.md must carry untrusted label even when anchor used --trust: {system}"
     );
 }
+
+/// Issue #819 & #1016: Over RPC both without `ui` capability and with `ui.attach(responder = true)`,
+/// `/reload` (including `/reload config` and `/reload agent`) must be refused via command
+/// availability while a tool turn is busy, without aborting the running tool.
+#[test]
+fn rpc_reload_during_busy_tool_turn_refused_with_and_without_ui_capability() {
+    for with_ui in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let gate_file = home.path().join("tool-gate.txt");
+        let entered_file = home.path().join("tool-entered.txt");
+        let plugins_dir = home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("slow-rpc-tool.lua"),
+            format!(
+                r#"return {{
+    name = "slow-rpc-tool",
+    inject = {{ "tools" }},
+    apply = function(ctx)
+        ctx.tools:register("slow_rpc_hold", {{
+            description = "Waits for gate file without cancelling",
+            parameters = {{ type = "object", properties = {{}} }},
+            execute = function(_args, tctx)
+                mare.fs.write({entered:?}, "entered")
+                while not mare.fs.exists({gate:?}) do
+                    if tctx.cancel and tctx.cancel:is_cancelled() then
+                        return {{ content = "cancelled", is_error = true }}
+                    end
+                    mare.task.sleep(10)
+                end
+                return {{ content = "tool-released-ok" }}
+            end,
+        }})
+    end,
+}}"#,
+                entered = entered_file.to_string_lossy(),
+                gate = gate_file.to_string_lossy(),
+            ),
+        )
+        .unwrap();
+
+        let faux = home.path().join("faux.json");
+        std::fs::write(
+            &faux,
+            serde_json::to_string(&json!([
+                { "tool_calls": [{ "name": "slow_rpc_hold", "arguments": {} }] },
+                { "text": "rpc-tool-turn-done" }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut cmd = mare_cmd();
+        cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &faux)
+            .current_dir(home.path())
+            .stderr(Stdio::null());
+        let mut rpc = RpcClient::spawn_cmd(&mut cmd);
+        let init =
+            rpc.call_raw("initialize", json!({ "protocol_version": "3.0", "capabilities": {} }), |_| json!(null));
+        assert!(init.get("error").is_none(), "with_ui={with_ui}: {init}");
+        let sid = init["result"]["session"]["session_id"].as_str().unwrap().to_string();
+
+        if with_ui {
+            let attach = rpc.call_raw("ui.attach", json!({ "session_id": sid, "responder": true }), |_| json!(null));
+            assert!(attach.get("error").is_none(), "ui.attach failed: {attach}");
+        }
+
+        let prompted =
+            rpc.call_raw("agent.prompt", json!({ "session_id": sid, "input": "run slow_rpc_hold" }), |_| json!(null));
+        assert!(prompted.get("error").is_none(), "with_ui={with_ui}: {prompted}");
+        let turn_id = prompted["result"]["turn_id"].as_str().unwrap().to_string();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !entered_file.exists() {
+            assert!(std::time::Instant::now() < deadline, "with_ui={with_ui}: tool never entered");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let listed_busy = rpc.call_raw("commands.list", json!({ "available": true }), |_| json!(null));
+        assert!(listed_busy.get("error").is_none(), "{listed_busy}");
+        let busy_names: Vec<&str> =
+            listed_busy["result"]["data"].as_array().unwrap().iter().filter_map(|d| d["name"].as_str()).collect();
+        assert!(
+            !busy_names.contains(&"reload"),
+            "with_ui={with_ui}: commands.list(available=true) must exclude reload while busy: {busy_names:?}"
+        );
+
+        for line in ["/reload", "/reload config", "/reload agent"] {
+            let res = rpc.call_raw("commands.run", json!({ "session_id": sid, "line": line }), |_| json!(null));
+            assert_eq!(res["error"]["data"]["code"], "commands.command_unavailable", "with_ui={with_ui} {line}: {res}");
+            let msg = res["error"]["message"].as_str().unwrap_or("");
+            assert!(
+                msg.contains("/reload isn't available while a turn is running"),
+                "with_ui={with_ui} {line} unexpected message: {res}"
+            );
+        }
+
+        std::fs::write(&gate_file, "release").unwrap();
+        let waited = rpc.call_raw("agent.wait", json!({ "session_id": sid, "turn_id": turn_id }), |_| json!(null));
+        assert!(waited.get("error").is_none(), "with_ui={with_ui}: {waited}");
+        assert_eq!(waited["result"]["status"], "completed", "with_ui={with_ui}: {waited}");
+        assert_eq!(waited["result"]["text"], "rpc-tool-turn-done", "with_ui={with_ui}: {waited}");
+
+        let idle_reload =
+            rpc.call_raw("commands.run", json!({ "session_id": sid, "line": "/reload" }), |_| json!(null));
+        assert!(idle_reload.get("error").is_none(), "with_ui={with_ui} idle /reload failed: {idle_reload}");
+
+        let _ = rpc.call_raw("shutdown", json!({}), |_| json!(null));
+        rpc.wait_exit();
+    }
+}
