@@ -4380,7 +4380,14 @@ async fn subagent_resume_rejects_missing_still_running_failed_cancelled_and_othe
                 config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"ok"}]' } } }
             })
             assert(svc:wait(d.subagent_id, { timeout_ms = 10000 }).status == "completed")
-            S:create()
+            local deadline = mare.task.now() + 5000
+            while true do
+                local ok_create, create_err = pcall(S.create, S)
+                if ok_create then break end
+                local msg = tostring(create_err)
+                assert(msg:find("busy", 1, true) and mare.task.now() < deadline, msg)
+                mare.task.sleep(20)
+            end
             local ok, err = pcall(svc.resume, svc, d.subagent_id, "cross session?")
             assert(not ok, "cross-session resume must fail")
             return d.subagent_id, tostring(err and err.code or err)
