@@ -225,6 +225,17 @@ fn cli_session_startup_boundaries_session_id_fork_continue_all_and_relative_resu
     let dup_err = String::from_utf8_lossy(&dup.stderr);
     assert!(dup_err.contains("already exists"), "{dup_err}");
 
+    // 1b. The same holds for the copy `--fork-session` makes: no second session with that id.
+    let before = s.list(&s.work, &[]);
+    let dup_fork = s.run(
+        &s.work,
+        &["--resume", &two, "--fork-session", "--session-id", &one, "-p", "--model", "faux/echo", "--yolo", "hi"],
+    );
+    assert_eq!(dup_fork.status.code(), Some(2), "fork onto an existing --session-id must fail as usage");
+    let dup_fork_err = String::from_utf8_lossy(&dup_fork.stderr);
+    assert!(dup_fork_err.contains("already exists"), "{dup_fork_err}");
+    assert_eq!(ids(&s.list(&s.work, &[])), ids(&before), "no forked copy may be written");
+
     // 2. `--fork-session` without `-c` or `-r` fails loudly.
     let bad_fork = s.run(&s.work, &["--fork-session", "-p", "--model", "faux/echo", "--yolo", "hi"]);
     assert!(!bad_fork.status.success(), "--fork-session alone must fail");
