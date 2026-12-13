@@ -1660,6 +1660,9 @@ mod tests {
                         end,
                         slow_callbacks = function() return {{}} end,
                         callback_timings = __real_callback_timings,
+                        localset_busy = function()
+                            return {{ busy_ms = 42.5, uptime_ms = 1000.0, busy_pct = 4.25, max_poll_ms = 15.0, poll_count = 7 }}
+                        end,
                     }},
                     crypto = {{ sha256 = function(s) return s end }},
                     json = {{ encode = function() return "{{}}" end }},
@@ -1718,6 +1721,11 @@ mod tests {
         let pos_b = rendered.find("[p_slow_one] ev/b").unwrap();
         assert!(pos_a < pos_b, "expected higher total_ms row first:\n{rendered}");
         assert!(!rendered.contains("p_discarded"), "row limit must be applied to real timings:\n{rendered}");
+        assert!(
+            rendered.contains("localset busy: 42.5ms / 1.0s (4.2% · polls=7 · max=15.0ms)")
+                || rendered.contains("localset busy: 42.5ms / 1.0s (4.3% · polls=7 · max=15.0ms)"),
+            "{rendered}"
+        );
     }
 
     #[test]

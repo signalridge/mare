@@ -1,9 +1,9 @@
 //! Host-level HTTP/WebSocket listener.
 //!
-//! Runs on the `HostManager` / `RpcRuntime` LocalSet, independent of any single session Lua VM,
-//! reuses `mare_binding::http_serve::host_transport` auth/Host/Origin/cookie/rate-limit/accept
-//! primitives, serves dynamic `webserver` routes and `web = { dir }` static assets, and bridges
-//! WebSocket connections into `rpc::serve::serve_with_io`.
+//! Accept, TLS handshake, HTTP/1 framing, auth, and `/healthz` / `/readyz` probes run on
+//! `tokio::spawn` `Send` worker tasks, while host-affine operations (`WebRegistry` routes/assets,
+//! `mare_binding::blocking::spawn`, and `rpc::serve::serve_with_io`) are dispatched via bounded
+//! channels onto the `HostManager` / `RpcRuntime` `LocalSet`.
 
 mod tls;
 mod ws_rpc;
@@ -15,7 +15,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -34,7 +34,7 @@ use mare_host::{AssetResolve, WebListenerInfo, WebRouteRequest};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
 
@@ -188,20 +188,26 @@ fn scan_live_listener_records() -> Result<Vec<(PathBuf, WebListenerRecord)>, Str
 pub(crate) struct HostWebServer {
     pub addr: SocketAddr,
     pub tls: bool,
+    ready: Arc<AtomicBool>,
     shutdown: CancellationToken,
     task: Option<tokio::task::JoinHandle<()>>,
+    local_task: Option<tokio::task::JoinHandle<()>>,
     rpc: Rc<RpcRuntime>,
     listener_record: Option<(PathBuf, u64)>,
 }
 
 impl HostWebServer {
     pub(crate) async fn shutdown(&mut self) {
+        self.ready.store(false, Ordering::Release);
         self.shutdown.cancel();
         self.rpc.manager.web().set_listener(WebListenerInfo::default());
         if let Some((path, instance_id)) = self.listener_record.take() {
             remove_listener_record(&path, instance_id);
         }
         if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+        if let Some(task) = self.local_task.take() {
             let _ = task.await;
         }
     }
@@ -336,15 +342,81 @@ impl WebConfig {
     }
 }
 
+pub(super) enum LocalWebCmd {
+    ServeWs {
+        inbound_rx: mpsc::Receiver<crate::rpc::serve::Line>,
+        out_tx: mpsc::Sender<crate::rpc::OutLine>,
+        writer: tokio::task::JoinHandle<std::io::Result<()>>,
+        close_code_hint: Arc<std::sync::atomic::AtomicU16>,
+        shutdown: CancellationToken,
+        permit: Arc<OwnedSemaphorePermit>,
+    },
+    HttpRequest {
+        req: Box<hyper::Request<Incoming>>,
+        query: Vec<(String, String)>,
+        header_read_timeout: Duration,
+        reply: oneshot::Sender<hyper::Response<ServeBody>>,
+    },
+}
+
+fn spawn_local_web_dispatcher(
+    rpc: Rc<RpcRuntime>,
+    mut rx: mpsc::Receiver<LocalWebCmd>,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    mare_shared::txn_scope::spawn_local(async move {
+        loop {
+            let cmd = tokio::select! {
+                _ = shutdown.cancelled() => break,
+                cmd = rx.recv() => match cmd {
+                    Some(cmd) => cmd,
+                    None => break,
+                }
+            };
+            match cmd {
+                LocalWebCmd::ServeWs { inbound_rx, out_tx, writer, close_code_hint, shutdown, permit } => {
+                    let rpc = rpc.clone();
+                    mare_shared::txn_scope::spawn_local(async move {
+                        let _permit = permit;
+                        let reader = ws_rpc::channel_reader(inbound_rx);
+                        let stop = shutdown.cancelled_owned();
+                        crate::rpc::serve::serve_with_io(
+                            rpc,
+                            reader,
+                            out_tx,
+                            writer,
+                            Some(close_code_hint),
+                            crate::rpc::Principal::Owner,
+                            false,
+                            true,
+                            None,
+                            stop,
+                        )
+                        .await;
+                    });
+                }
+                LocalWebCmd::HttpRequest { req, query, header_read_timeout, reply } => {
+                    let rpc = rpc.clone();
+                    mare_shared::txn_scope::spawn_local(async move {
+                        let resp = handle_local_http_request(&rpc, *req, query, header_read_timeout).await;
+                        let _ = reply.send(resp);
+                    });
+                }
+            }
+        }
+    })
+}
+
 #[derive(Clone)]
 struct ServerCtx {
-    rpc: Rc<RpcRuntime>,
+    owner_tx: mpsc::Sender<LocalWebCmd>,
     auth: Arc<AuthState>,
     trusted_hosts: Arc<Vec<(String, Option<u16>)>>,
     allowed_origins: Arc<Vec<String>>,
     has_tls: bool,
     header_read_timeout: Duration,
     ws_opts: ws_rpc::WsTransportOptions,
+    ready: Arc<AtomicBool>,
     shutdown: CancellationToken,
 }
 
@@ -644,20 +716,24 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
     }
 
     let shutdown = CancellationToken::new();
+    let ready = Arc::new(AtomicBool::new(true));
+    let (owner_tx, local_rx) = mpsc::channel(cfg.max_connections.max(64));
+    let local_task = spawn_local_web_dispatcher(rpc.clone(), local_rx, shutdown.clone());
     let ctx = ServerCtx {
-        rpc: rpc.clone(),
+        owner_tx,
         auth,
         trusted_hosts: Arc::new(cfg.trusted_hosts),
         allowed_origins: Arc::new(cfg.allowed_origins),
         has_tls,
         header_read_timeout: cfg.header_read_timeout,
         ws_opts: cfg.ws_opts,
+        ready: ready.clone(),
         shutdown: shutdown.clone(),
     };
     let conn_sem = Arc::new(Semaphore::new(cfg.max_connections));
     let shutdown_loop = shutdown.clone();
     let header_timeout = cfg.header_read_timeout;
-    let task = mare_shared::txn_scope::spawn_local(async move {
+    let task = tokio::spawn(async move {
         let mut accept_backoff = Duration::ZERO;
         loop {
             let Some(permit) = acquire_permit(&conn_sem, &shutdown_loop).await else {
@@ -683,7 +759,7 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
             let permit = Arc::new(permit);
             let ctx_conn = ctx.clone();
             let tls_conn = tls_acceptor.clone();
-            mare_shared::txn_scope::spawn_local(async move {
+            tokio::spawn(async move {
                 if let Some(acceptor) = tls_conn {
                     let tls_res = tokio::select! {
                         _ = ctx_conn.shutdown.cancelled() => return,
@@ -703,7 +779,16 @@ async fn start_host_webserver_with_config(rpc: &Rc<RpcRuntime>, mut cfg: WebConf
         }
     });
 
-    Ok(HostWebServer { addr: local_addr, tls: has_tls, shutdown, task: Some(task), rpc: rpc.clone(), listener_record })
+    Ok(HostWebServer {
+        addr: local_addr,
+        tls: has_tls,
+        ready,
+        shutdown,
+        task: Some(task),
+        local_task: Some(local_task),
+        rpc: rpc.clone(),
+        listener_record,
+    })
 }
 
 async fn serve_http_conn<S>(
@@ -758,8 +843,11 @@ pub(crate) async fn serve_test_http_with_transport<S>(
     auth.set_secure_cookie(has_tls);
     let mut trusted = Vec::new();
     append_bound_host_trust(&mut trusted, &bind_addr.ip().to_string(), bind_addr, is_loopback_bind, has_tls);
+    let shutdown = CancellationToken::new();
+    let (owner_tx, local_rx) = mpsc::channel(16);
+    let local_task = spawn_local_web_dispatcher(rpc, local_rx, shutdown.clone());
     let ctx = ServerCtx {
-        rpc,
+        owner_tx,
         auth: Arc::new(auth),
         trusted_hosts: Arc::new(trusted),
         allowed_origins: Arc::new(Vec::new()),
@@ -770,11 +858,14 @@ pub(crate) async fn serve_test_http_with_transport<S>(
             ping_interval: Duration::from_secs(15),
             pong_timeout: Duration::from_secs(10),
         },
-        shutdown: CancellationToken::new(),
+        ready: Arc::new(AtomicBool::new(true)),
+        shutdown: shutdown.clone(),
     };
     let sem = Arc::new(Semaphore::new(8));
     let permit = sem.acquire_owned().await.unwrap();
     serve_http_conn(stream, peer_addr, ctx, Duration::from_secs(5), Arc::new(permit)).await;
+    shutdown.cancel();
+    let _ = local_task.await;
 }
 
 type BoxHttpResponse = Box<hyper::Response<ServeBody>>;
@@ -1014,16 +1105,15 @@ fn asset_response(
     head_only_req: bool,
     is_get_or_head: bool,
     req_path: &str,
-    ctx: &ServerCtx,
+    rpc: &Rc<RpcRuntime>,
 ) -> hyper::Response<ServeBody> {
     match resolved {
         AssetResolve::NotMatched => {
             if is_get_or_head {
-                if req_path == "/" && ctx.rpc.manager.web().has_ui_path_mount() {
+                if req_path == "/" && rpc.manager.web().has_ui_path_mount() {
                     return redirect_to_path_response("/ui/", head_only_req);
                 }
-                if !ctx.rpc.manager.web().has_ui_mount() && (req_path == "/" || req_path == "/ui" || req_path == "/ui/")
-                {
+                if !rpc.manager.web().has_ui_mount() && (req_path == "/" || req_path == "/ui" || req_path == "/ui/") {
                     return recovery_html_response(head_only_req);
                 }
             }
@@ -1129,12 +1219,12 @@ fn take_asset_read_hook() -> Option<Box<dyn FnOnce() + Send>> {
 }
 
 async fn resolve_static_asset(
-    ctx: &ServerCtx,
+    rpc: &Rc<RpcRuntime>,
     method: &str,
     path: &str,
     req_headers: &HeaderMap,
 ) -> (AssetResolve, Option<bool>) {
-    match ctx.rpc.manager.web().prepare_asset_lookup(method, path) {
+    match rpc.manager.web().prepare_asset_lookup(method, path) {
         Err(early) => (*early, None),
         Ok(prepared) => {
             let gzip_cached = prepared.gzip_cached();
@@ -1151,7 +1241,7 @@ async fn resolve_static_asset(
             let accept_gzip = method.eq_ignore_ascii_case("GET") && accepts_gzip_encoding(req_headers);
             #[cfg(test)]
             let hook = take_asset_read_hook();
-            if let Some(host) = ctx.rpc.anchor_host()
+            if let Some(host) = rpc.anchor_host()
                 && let Ok(handle) = mare_binding::blocking::spawn(host.lua(), move || {
                     #[cfg(test)]
                     if let Some(hook) = hook {
@@ -1167,7 +1257,7 @@ async fn resolve_static_asset(
             {
                 match handle.await {
                     Ok(res)
-                        if ctx.rpc.manager.web().asset_still_active(
+                        if rpc.manager.web().asset_still_active(
                             path,
                             &expected_asset_id,
                             &expected_asset_epoch,
@@ -1185,6 +1275,60 @@ async fn resolve_static_asset(
             }
         }
     }
+}
+
+async fn handle_local_http_request(
+    rpc: &Rc<RpcRuntime>,
+    req: hyper::Request<Incoming>,
+    query: Vec<(String, String)>,
+    header_read_timeout: Duration,
+) -> hyper::Response<ServeBody> {
+    let path = req.uri().path().to_string();
+    let method = req.method().as_str().to_string();
+    let is_reserved_mare = path == mare_shared::web_panel::MARE_RESERVED_NAMESPACE
+        || path.starts_with(&format!("{}/", mare_shared::web_panel::MARE_RESERVED_NAMESPACE));
+    if !is_reserved_mare && let Some(handler) = rpc.manager.web().match_route(&method, &path) {
+        let headers_map = collect_headers_map(req.headers());
+        let query_map: BTreeMap<String, String> = query.into_iter().collect();
+        let total_timeout = header_read_timeout.saturating_mul(4);
+        let body = match read_limited_body(req.into_body(), DEFAULT_MAX_BODY_BYTES, header_read_timeout, total_timeout)
+            .await
+        {
+            Ok(b) => b,
+            Err(resp) => return *resp,
+        };
+        let route_req = WebRouteRequest { method, path, query: query_map, headers: headers_map, body };
+        return match handler(route_req).await {
+            Ok(res) => {
+                let status = StatusCode::from_u16(res.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                let mut builder = hyper::Response::builder().status(status);
+                for (k, v) in res.headers {
+                    if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v)) {
+                        builder = builder.header(name, val);
+                    }
+                }
+                builder
+                    .body(full_body(res.body))
+                    .unwrap_or_else(|_| plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "invalid response"))
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "registered webserver route handler failed");
+                plain_status_response(StatusCode::BAD_GATEWAY, "route handler failed")
+            }
+        };
+    }
+
+    let head_only_req = req.method() == Method::HEAD;
+    let is_get_or_head = head_only_req || req.method() == Method::GET;
+    if is_get_or_head
+        && (path == "/ui" || path == "/ui/")
+        && !rpc.manager.web().has_ui_path_mount()
+        && rpc.manager.web().has_root_mount()
+    {
+        return redirect_to_path_response("/", head_only_req);
+    }
+    let (resolved, gzip_cached) = resolve_static_asset(rpc, &method, &path, req.headers()).await;
+    asset_response(resolved, gzip_cached, req.headers(), head_only_req, is_get_or_head, &path, rpc)
 }
 
 async fn handle_http_request(
@@ -1206,13 +1350,21 @@ async fn handle_http_request(
     }
 
     if (*req.method() == Method::GET || *req.method() == Method::HEAD) && (path == "/readyz" || path == "/healthz") {
-        let body = if *req.method() == Method::HEAD { empty_body() } else { full_body(r#"{"status":"ready"}"#) };
+        let is_ready = ctx.ready.load(Ordering::Acquire);
+        let status = if is_ready { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+        let body = if *req.method() == Method::HEAD {
+            empty_body()
+        } else if is_ready {
+            full_body(r#"{"status":"ready"}"#)
+        } else {
+            full_body(r#"{"status":"shutting_down"}"#)
+        };
         return Ok(hyper::Response::builder()
-            .status(StatusCode::OK)
+            .status(status)
             .header(http::header::CONTENT_TYPE, "application/json")
             .header(http::header::CACHE_CONTROL, "no-store")
             .body(body)
-            .unwrap_or_else(|_| plain_status_response(StatusCode::OK, "ready")));
+            .unwrap_or_else(|_| plain_status_response(status, if is_ready { "ready" } else { "shutting down" })));
     }
 
     let query = parse_query_pairs(req.uri().query());
@@ -1235,7 +1387,7 @@ async fn handle_http_request(
         let origin = req.headers().get(http::header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
         let on_upgrade = hyper::upgrade::on(&mut req);
         ws_rpc::spawn_ws_rpc(
-            ctx.rpc.clone(),
+            ctx.owner_tx.clone(),
             on_upgrade,
             ctx.ws_opts.clone(),
             peer_addr,
@@ -1248,52 +1400,31 @@ async fn handle_http_request(
         return Ok(upgrade_resp.map(|()| empty_body()));
     }
 
-    let method = req.method().as_str().to_string();
-    let is_reserved_mare = path == mare_shared::web_panel::MARE_RESERVED_NAMESPACE
-        || path.starts_with(&format!("{}/", mare_shared::web_panel::MARE_RESERVED_NAMESPACE));
-    if !is_reserved_mare && let Some(handler) = ctx.rpc.manager.web().match_route(&method, &path) {
-        let headers_map = collect_headers_map(req.headers());
-        let query_map: BTreeMap<String, String> = query.into_iter().collect();
-        let total_timeout = ctx.header_read_timeout.saturating_mul(4);
-        let body =
-            match read_limited_body(req.into_body(), DEFAULT_MAX_BODY_BYTES, ctx.header_read_timeout, total_timeout)
-                .await
-            {
-                Ok(b) => b,
-                Err(resp) => return Ok(*resp),
-            };
-        let route_req = WebRouteRequest { method, path, query: query_map, headers: headers_map, body };
-        return match handler(route_req).await {
-            Ok(res) => {
-                let status = StatusCode::from_u16(res.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                let mut builder = hyper::Response::builder().status(status);
-                for (k, v) in res.headers {
-                    if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v)) {
-                        builder = builder.header(name, val);
-                    }
-                }
-                Ok(builder
-                    .body(full_body(res.body))
-                    .unwrap_or_else(|_| plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "invalid response")))
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "registered webserver route handler failed");
-                Ok(plain_status_response(StatusCode::BAD_GATEWAY, "route handler failed"))
-            }
-        };
+    let head_only_req = *req.method() == Method::HEAD;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    let cmd = LocalWebCmd::HttpRequest {
+        req: Box::new(req),
+        query,
+        header_read_timeout: ctx.header_read_timeout,
+        reply: reply_tx,
+    };
+    let sent = tokio::select! {
+        _ = ctx.shutdown.cancelled() => false,
+        res = ctx.owner_tx.send(cmd) => res.is_ok(),
+    };
+    if !sent {
+        return Ok(no_store_error_response(StatusCode::SERVICE_UNAVAILABLE, "server shutting down", head_only_req));
     }
-
-    let head_only_req = req.method() == Method::HEAD;
-    let is_get_or_head = head_only_req || req.method() == Method::GET;
-    if is_get_or_head
-        && (path == "/ui" || path == "/ui/")
-        && !ctx.rpc.manager.web().has_ui_path_mount()
-        && ctx.rpc.manager.web().has_root_mount()
-    {
-        return Ok(redirect_to_path_response("/", head_only_req));
-    }
-    let (resolved, gzip_cached) = resolve_static_asset(&ctx, &method, &path, req.headers()).await;
-    Ok(asset_response(resolved, gzip_cached, req.headers(), head_only_req, is_get_or_head, &path, &ctx))
+    let resp = tokio::select! {
+        _ = ctx.shutdown.cancelled() => {
+            no_store_error_response(StatusCode::SERVICE_UNAVAILABLE, "server shutting down", head_only_req)
+        }
+        res = reply_rx => match res {
+            Ok(resp) => resp,
+            Err(_) => no_store_error_response(StatusCode::SERVICE_UNAVAILABLE, "server shutting down", head_only_req),
+        }
+    };
+    Ok(resp)
 }
 
 #[cfg(test)]

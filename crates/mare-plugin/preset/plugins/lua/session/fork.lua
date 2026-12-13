@@ -607,9 +607,7 @@ return function(D)
 		-- Drain running subagents only after source validation succeeds so rejected forks leave
 		-- background subagents intact.
 		D.store.drain_subagents()
-		if S.file and S.file:matches_path(S.path) then
-			S.file:flush()
-		end
+		flush_current_writer()
 		local revision = D.store.revision()
 		reuse_memory_images(source)
 		if type(mare.args) == "table" and mare.args.fork_images ~= nil then

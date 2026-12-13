@@ -1692,6 +1692,51 @@ async fn fs_rename_works_in_async_and_sync_c_call_boundaries() {
     assert_eq!(std::fs::read_to_string(&dst_sync).unwrap(), "hello-sync");
 }
 
+#[test]
+fn fs_rename_works_inside_localset_block_on_multi_thread_runtime() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&rt, async {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let src_async = root.join("localset-async-src.txt");
+        let dst_async = root.join("localset-async-dst.txt");
+        let src_sync = root.join("localset-sync-src.txt");
+        let dst_sync = root.join("localset-sync-dst.txt");
+        std::fs::write(&src_async, "localset-async").unwrap();
+        std::fs::write(&src_sync, "localset-sync").unwrap();
+
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::exec_ctx::install(&lua, &mare).unwrap();
+        crate::fs::install(&lua, &mare, root.clone()).unwrap();
+        let sync_call = mare_shared::lua::reg::test_sync_fn(&lua, |_, f: mlua::Function| f.call::<()>(())).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.globals().set("SYNC_CALL", sync_call).unwrap();
+        lua.globals().set("SRC_ASYNC", src_async.to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("DST_ASYNC", dst_async.to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("SRC_SYNC", src_sync.to_string_lossy().into_owned()).unwrap();
+        lua.globals().set("DST_SYNC", dst_sync.to_string_lossy().into_owned()).unwrap();
+
+        lua.load(
+            r#"
+            mare.fs.rename(SRC_ASYNC, DST_ASYNC)
+            SYNC_CALL(function()
+                mare.fs.rename(SRC_SYNC, DST_SYNC)
+            end)
+        "#,
+        )
+        .eval_async::<()>()
+        .await
+        .unwrap();
+
+        assert!(!src_async.exists() && dst_async.exists());
+        assert_eq!(std::fs::read_to_string(&dst_async).unwrap(), "localset-async");
+        assert!(!src_sync.exists() && dst_sync.exists());
+        assert_eq!(std::fs::read_to_string(&dst_sync).unwrap(), "localset-sync");
+    });
+}
+
 #[tokio::test]
 async fn read_window_preserves_utf8_preview_when_first_line_exceeds_output_budget() {
     let dir = tempfile::tempdir().unwrap();

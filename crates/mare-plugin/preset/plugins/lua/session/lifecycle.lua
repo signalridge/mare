@@ -594,7 +594,7 @@ return function(D)
 			D.store.drain_subagents()
 		end
 		if S.file and S.file:matches_path(S.path) then
-			S.file:flush()
+			load_helpers.session_io_fn(S.file, S.file.flush_async, S.file.flush)(S.file)
 		end
 		if
 			reuse

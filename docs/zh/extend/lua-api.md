@@ -1236,6 +1236,7 @@
 | `mare.profile.report()` | The startup timeline and plugin load times. |
 | `mare.profile.slow_callbacks()` | Callbacks over `slow_callback_record_ms`, newest last (128 kept). |
 | `mare.profile.callback_timings(limit)` | Callback time per plugin and event, largest first. |
+| `mare.profile.localset_busy()` | Cumulative CPU busy-time telemetry for the main LocalSet thread. |
 
 ## mare.projection
 

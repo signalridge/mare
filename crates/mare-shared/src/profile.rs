@@ -1,7 +1,7 @@
 //! Startup / plugin timing.
 
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -312,6 +312,65 @@ pub fn callback_timings(limit: usize) -> Vec<CallbackTiming> {
     table.rows(limit)
 }
 
+/// Cumulative CPU busy-time telemetry for the main `LocalSet` executor thread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalSetBusyStats {
+    pub busy_ms: f64,
+    pub uptime_ms: f64,
+    pub busy_pct: f64,
+    pub max_poll_ms: f64,
+    pub poll_count: u64,
+}
+
+static LOCALSET_BUSY_NS: AtomicU64 = AtomicU64::new(0);
+static LOCALSET_MAX_POLL_NS: AtomicU64 = AtomicU64::new(0);
+static LOCALSET_POLL_COUNT: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    static LOCALSET_BUSY_EXCLUDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Exclude the current OS thread (e.g. isolated `mare-agent` threads) from main `LocalSet`
+/// busy-time accounting.
+pub fn set_localset_busy_excluded(excluded: bool) {
+    LOCALSET_BUSY_EXCLUDED.with(|c| c.set(excluded));
+}
+
+/// Whether the current OS thread is excluded from main `LocalSet` busy-time accounting.
+pub fn localset_busy_excluded() -> bool {
+    LOCALSET_BUSY_EXCLUDED.with(std::cell::Cell::get)
+}
+
+/// Record one non-overlapping poll duration on the main `LocalSet` thread.
+pub fn record_localset_busy(elapsed: Duration) {
+    if localset_busy_excluded() {
+        return;
+    }
+    let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+    LOCALSET_BUSY_NS.fetch_add(ns, Ordering::Relaxed);
+    LOCALSET_MAX_POLL_NS.fetch_max(ns, Ordering::Relaxed);
+    LOCALSET_POLL_COUNT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Return cumulative `LocalSet` busy-time telemetry relative to process uptime.
+pub fn localset_busy_stats() -> LocalSetBusyStats {
+    let busy_ns = LOCALSET_BUSY_NS.load(Ordering::Relaxed);
+    let max_poll_ns = LOCALSET_MAX_POLL_NS.load(Ordering::Relaxed);
+    let poll_count = LOCALSET_POLL_COUNT.load(Ordering::Relaxed);
+    let uptime_ms = since_start().as_secs_f64() * 1000.0;
+    let busy_ms = busy_ns as f64 / 1_000_000.0;
+    let max_poll_ms = max_poll_ns as f64 / 1_000_000.0;
+    let busy_pct = if uptime_ms > 0.0 { (busy_ms * 100.0 / uptime_ms).min(100.0) } else { 0.0 };
+    LocalSetBusyStats { busy_ms, uptime_ms, busy_pct, max_poll_ms, poll_count }
+}
+
+#[cfg(test)]
+pub fn reset_localset_busy_for_test() {
+    LOCALSET_BUSY_NS.store(0, Ordering::Relaxed);
+    LOCALSET_MAX_POLL_NS.store(0, Ordering::Relaxed);
+    LOCALSET_POLL_COUNT.store(0, Ordering::Relaxed);
+}
+
 #[cfg(test)]
 mod tests {
     static GLOBAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -534,5 +593,29 @@ mod tests {
         }
         assert!(saw_ck && saw_mk, "expected ck/ and mk/ sample lines in render:\n{rendered}");
         super::clear_lua_samples();
+    }
+
+    #[test]
+    fn localset_busy_tracks_non_excluded_threads_only() {
+        let _lock = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        super::start();
+        super::reset_localset_busy_for_test();
+
+        super::record_localset_busy(std::time::Duration::from_millis(12));
+        super::record_localset_busy(std::time::Duration::from_millis(28));
+
+        let excluded = std::thread::spawn(|| {
+            super::set_localset_busy_excluded(true);
+            super::record_localset_busy(std::time::Duration::from_millis(900));
+        });
+        excluded.join().unwrap();
+
+        let stats = super::localset_busy_stats();
+        assert_eq!(stats.poll_count, 2);
+        assert!((stats.busy_ms - 40.0).abs() < 0.1, "{stats:?}");
+        assert!((stats.max_poll_ms - 28.0).abs() < 0.1, "{stats:?}");
+        assert!(stats.uptime_ms > 0.0 && stats.busy_pct >= 0.0 && stats.busy_pct <= 100.0, "{stats:?}");
+
+        super::reset_localset_busy_for_test();
     }
 }

@@ -106,6 +106,20 @@ return {
 						)
 							:hl("MareHint"),
 					})
+					local busy = mare.profile.localset_busy and mare.profile.localset_busy() or nil
+					if busy and (busy.poll_count or 0) > 0 then
+						lines[#lines + 1] = ui.Line({
+							ui.Span(
+								("localset busy: %.1fms / %.1fs (%.1f%% · polls=%d · max=%.1fms)"):format(
+									busy.busy_ms or 0,
+									(busy.uptime_ms or 0) / 1000,
+									busy.busy_pct or 0,
+									busy.poll_count or 0,
+									busy.max_poll_ms or 0
+								)
+							):hl("MareHint"),
+						})
+					end
 					if #yielded_plugins > 0 then
 						lines[#lines + 1] = ui.Gap()
 						lines[#lines + 1] = ui.Line({

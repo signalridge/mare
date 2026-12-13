@@ -25,3 +25,7 @@ function mare.profile.slow_callbacks() end
 ---@param limit? integer
 ---@return {plugin: string, event: string, count: integer, total_ms: number, max_ms: number}[]
 function mare.profile.callback_timings(limit) end
+
+--- Cumulative CPU busy-time telemetry for the main LocalSet thread.
+---@return {busy_ms: number, uptime_ms: number, busy_pct: number, max_poll_ms: number, poll_count: integer}
+function mare.profile.localset_busy() end

@@ -2617,21 +2617,19 @@ impl Conn {
 
     fn active_projectors(&self) -> Vec<mare_shared::wire_projection::WireProjector> {
         let mut out = Vec::new();
-        let mut seen: Vec<*const Host> = Vec::new();
+        let mut seen: Option<std::collections::HashSet<usize>> = None;
         let mut push_host = |host: &Arc<Host>| {
-            let ptr = Arc::as_ptr(host);
-            if seen.contains(&ptr) {
+            let Some(proj) = mare_shared::wire_projection::active_projector(host.lua()) else {
                 return;
-            }
-            seen.push(ptr);
-            if let Some(proj) = mare_shared::wire_projection::active_projector(host.lua()) {
+            };
+            let ptr = Arc::as_ptr(host) as usize;
+            let seen_set = seen.get_or_insert_with(std::collections::HashSet::new);
+            if seen_set.insert(ptr) {
                 out.push(proj);
             }
         };
         push_host(&self.host);
-        for rt in self.rpc.active_sessions() {
-            push_host(&rt.host);
-        }
+        self.rpc.manager.for_each_session(|rt| push_host(&rt.host));
         if let Some(anchor) = self.rpc.anchor_host() {
             push_host(&anchor);
         }
@@ -2681,7 +2679,7 @@ impl Conn {
         }
         let projectors = self.active_projectors();
         let projected_params;
-        let params = if projectors.len() > 1 || (!projectors.is_empty() && self.rpc.active_sessions().len() > 1) {
+        let params = if projectors.len() > 1 || (!projectors.is_empty() && self.rpc.manager.len() > 1) {
             if let Ok(mut val) = serde_json::from_str::<J>(params_json) {
                 for proj in &projectors {
                     proj.project_json(&mut val);
