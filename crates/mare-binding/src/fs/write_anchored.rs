@@ -717,7 +717,7 @@ fn win_rename_in_dir(src_path: &Path, dst_path: &Path, replace_if_exists: bool) 
         std::ptr::write(
             info_ptr,
             FILE_RENAME_INFO {
-                Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: replace_if_exists },
+                Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: u8::from(replace_if_exists) },
                 RootDirectory: std::ptr::null_mut(),
                 FileNameLength: byte_len,
                 FileName: [0],
