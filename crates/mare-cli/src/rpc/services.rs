@@ -647,7 +647,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                 } else {
                     None
                 };
-                let invalidate_viewport = if spec_has_viewport(&spec) {
+                let invalidate_viewport = if spec.updates_viewport {
                     object
                         .get("viewport")
                         .cloned()
@@ -748,15 +748,6 @@ fn spec_has_optional_source(spec: &mare_kernel::contracts::MethodSpec) -> bool {
         .and_then(J::as_array)
         .is_some_and(|req| req.iter().any(|v| v.as_str() == Some("source")));
     is_string && !is_required
-}
-
-/// Whether `spec` declares an object `viewport` parameter carrying UI viewport dimensions.
-fn spec_has_viewport(spec: &mare_kernel::contracts::MethodSpec) -> bool {
-    let Some(vp) = spec.params.get("properties").and_then(|p| p.get("viewport")) else {
-        return false;
-    };
-    vp.get("type").is_some_and(|t| t == "object")
-        && vp.get("properties").is_some_and(|props| props.get("width").is_some() && props.get("height").is_some())
 }
 
 /// Bind a session-scoped call to `host`'s active session via [`Host::bind_session_call`].
@@ -1657,13 +1648,20 @@ mod tests {
     }
 
     #[test]
-    fn viewport_detection_covers_ui_invalidate() {
+    fn viewport_update_flag_exclusively_covers_ui_invalidate() {
         let lua = mlua::Lua::new();
         let val: Value = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
         let contracts = mare_kernel::contracts::parse_contracts(&lua, val).unwrap();
-        assert!(spec_has_viewport(&contracts["ui"].methods["invalidate"]));
-        assert!(!spec_has_viewport(&contracts["ui"].methods["invalidate_presentations"]));
-        assert!(!spec_has_viewport(&contracts["session"].methods["get"]));
+        let mut matched: Vec<(String, String)> = Vec::new();
+        for (svc_name, contract) in &contracts {
+            for (method_name, spec) in &contract.methods {
+                if spec.updates_viewport {
+                    matched.push((svc_name.clone(), method_name.clone()));
+                }
+            }
+        }
+        assert_eq!(matched, vec![("ui".to_owned(), "invalidate".to_owned())]);
+        assert!(!contracts["ui"].methods["render_markdown"].updates_viewport);
     }
 
     #[test]

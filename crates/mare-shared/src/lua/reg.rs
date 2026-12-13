@@ -556,7 +556,8 @@ fn cached_clean_method<T, UDF, Build>(
     // Registering field getters switches mlua's `__index` from a plain method table (where missing
     // keys yield `nil`) to `__mlua_index` (which errors with "attempt to get an unknown field"
     // unless an `__index` fallback is present). Install a `nil` fallback so probing optional
-    // methods/fields (e.g. `if ud.release then ...`) keeps standard Lua semantics.
+    // methods/fields (e.g. `if ud.release then ...`) keeps standard Lua semantics. Any custom
+    // `MetaMethod::Index` on a UserData type must be registered after `reg::*_method` calls.
     fields.add_meta_function(mlua::MetaMethod::Index, |_, (_ud, _key): (Value, Value)| Ok(Value::Nil));
 }
 
