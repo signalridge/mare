@@ -725,11 +725,8 @@ return function(D)
 			lib.fail("persist_failed", "snapshot file close failed: " .. tostring(cok and clerr or cerr))
 		end
 		pcall(mare.store.index_append, { session_id = snapshot.id, path = snapshot.path, cwd = snapshot.cwd })
-		local spill_svc = ctx:get("spill")
-		if spill_svc and spill_svc.share then
-			pcall(spill_svc.share, spill_svc, source.id, snapshot.id)
-		elseif mare.spill and mare.spill.share then
-			pcall(mare.spill.share, source.id, snapshot.id)
+		if D.share_spill then
+			D.share_spill(source.id, snapshot.id)
 		end
 		lease.committed_id = nil
 		lease.committed_path = nil

@@ -470,6 +470,11 @@ function M.run_finish_switch(D, ctx, S, critical_call, changed, lease, opts)
 			end
 		end, true)
 		attempt(function()
+			if made_fork and D.share_spill then
+				D.share_spill(S.parent_session_id, S.id)
+			end
+		end)
+		attempt(function()
 			changed(made_fork and "fork" or "resume", opts.from_reload == true)
 		end)
 		attempt(function()

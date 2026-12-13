@@ -173,8 +173,11 @@ async fn subagent_view_scroll_ephemeral_and_saved_finished_children() {
         let script_saved = json!([{ "text": "saved-final-text" }]);
         let script_long = json!([
             { "tool_calls": [{ "name": "bash", "arguments": {
+                "command": "for i in $(seq 1 45); do printf 'CHILD_SCROLL_LINE_%02d\\n' \"$i\"; done"
+            } }] },
+            { "tool_calls": [{ "name": "bash", "arguments": {
                 "command": format!(
-                    "for i in $(seq 1 45); do printf 'CHILD_SCROLL_LINE_%02d\\n' \"$i\"; done; while [ ! -f '{}' ]; do sleep 0.02; done; echo BASH_TAIL_OK",
+                    "echo GATE_READY; while [ ! -f '{}' ]; do sleep 0.02; done; echo BASH_TAIL_OK",
                     gate_scroll.display()
                 )
             } }] },
@@ -240,12 +243,15 @@ async fn subagent_view_scroll_ephemeral_and_saved_finished_children() {
         t.key(KeyCode::Escape, Modifiers::NONE);
         t.until("back on parent", |s| s.contains("parent-order-check")).await;
 
-        // Open live long child, wait for bash output, scroll up away from bottom, release gate.
+        // Open live long child, wait for first bash + live gated bash, scroll up away from bottom, release gate.
         exec(&t.vt.host, r#"assert(C.cordis:get("tasks"):open_subagent(IDS_BY_NAME["long-w"]))"#).await;
-        t.until("long child bash lines visible", |s| s.contains("CHILD_SCROLL_LINE_45")).await;
+        t.until("long child bash gate ready", |s| s.contains("GATE_READY")).await;
         t.key(KeyCode::PageUp, Modifiers::NONE);
         t.key(KeyCode::PageUp, Modifiers::NONE);
-        t.until("scrolled up shows earlier lines", |s| !s.contains("CHILD_SCROLL_LINE_45")).await;
+        t.until("scrolled up shows earlier lines", |s| {
+            !s.contains("GATE_READY") && !s.contains("CHILD_SCROLL_LINE_45")
+        })
+        .await;
 
         std::fs::write(&gate_scroll, "go").unwrap();
         t.until("child reaches completed while user stays scrolled up", |s| {

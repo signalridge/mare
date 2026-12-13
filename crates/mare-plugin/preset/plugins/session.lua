@@ -138,6 +138,17 @@ return {
 				D.after_loaded()
 			end
 		end
+		function D.share_spill(source_id, fork_id)
+			if type(source_id) ~= "string" or source_id == "" or type(fork_id) ~= "string" or fork_id == "" then
+				return
+			end
+			local spill_svc = ctx:get("spill")
+			if spill_svc and spill_svc.share then
+				pcall(spill_svc.share, spill_svc, source_id, fork_id)
+			elseif mare.spill and mare.spill.share then
+				pcall(mare.spill.share, source_id, fork_id)
+			end
+		end
 		function D.check_expected_epoch(expected_epoch, target_sid)
 			if expected_epoch == nil then
 				return

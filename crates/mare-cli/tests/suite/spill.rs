@@ -541,11 +541,17 @@ fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
 
     let fork = client.call("session.fork", json!({ "session_id": original["session_id"] }));
     assert_ne!(fork["session_id"], original["session_id"]);
-    client.call_err(
+    let fork_page = client.call(
         "spill.read",
         json!({ "session_id": fork["session_id"], "spill_id": saved["spill_id"], "encoding": "base64" }),
     );
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.decode(fork_page["data_base64"].as_str().unwrap()).unwrap(),
+        data
+    );
+    let fork_saved = client.call("spill.save", json!({ "session_id": fork["session_id"], "content": "fork only\n" }));
     client.call("session.load", json!({ "path": original["path"] }));
+    client.call_err("spill.read", json!({ "session_id": original["session_id"], "spill_id": fork_saved["spill_id"] }));
     let page = client.call(
         "spill.read",
         json!({ "session_id": original["session_id"], "spill_id": saved["spill_id"], "encoding": "base64" }),
@@ -881,14 +887,21 @@ fn spill_contract_renames_output_enforces_session_scope_and_base64_limits() {
 
     let fork = client.call("session.fork", json!({ "session_id": sid }));
     assert_ne!(fork["session_id"], original["session_id"]);
-    let fork_read = client.call_err(
+    let fork_read = client.call(
         "spill.read",
         json!({ "session_id": fork["session_id"], "spill_id": bin_saved["spill_id"], "encoding": "base64" }),
     );
-    assert_eq!(fork_read["data"]["code"], json!("spill.unknown_spill"), "{fork_read}");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD.decode(fork_read["data_base64"].as_str().unwrap()).unwrap(),
+        payload
+    );
+    let fork_only = client.call("spill.save", json!({ "session_id": fork["session_id"], "content": "child only" }));
     client.call_err("spill.read", json!({ "spill_id": bin_saved["spill_id"], "session_id": "foreign" }));
     client.call("session.load", json!({ "path": original["path"] }));
     client.call_err("spill.read", json!({ "spill_id": bin_saved["spill_id"], "session_id": fork["session_id"] }));
+    let parent_fork_err =
+        client.call_err("spill.read", json!({ "session_id": sid, "spill_id": fork_only["spill_id"] }));
+    assert_eq!(parent_fork_err["data"]["code"], json!("spill.unknown_spill"), "{parent_fork_err}");
     let resumed_page = client
         .call("spill.read", json!({ "session_id": sid, "spill_id": bin_saved["spill_id"], "encoding": "base64" }));
     assert_eq!(
