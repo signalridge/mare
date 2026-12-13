@@ -3795,8 +3795,11 @@ return {
         .unwrap();
 
         let h = env.host().user_config(false).faux(json!([])).no_session().build().await;
-        let initial_warns: Option<Vec<String>> = eval(&h, "return mare.g['compact.config_warnings']").await;
-        assert!(initial_warns.is_none(), "active owner plugin stage must clear warnings: {initial_warns:?}");
+        let initial_warns: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        assert!(
+            !initial_warns.iter().any(|w| w.contains("owner_stage")),
+            "active owner plugin stage must clear warnings: {initial_warns:?}"
+        );
 
         // Disabling the owner plugin and reloading config auto-unloads its Cordis fiber, which must
         // clean up the stage registration via caller:effect and surface the missing-stage warning.
@@ -3806,7 +3809,7 @@ return {
         )
         .unwrap();
         h.reload_config().await.unwrap();
-        let after_warns: Vec<String> = eval(&h, "return mare.g['compact.config_warnings'] or {}").await;
+        let after_warns: Vec<String> = eval(&h, "return mare.config_warnings()").await;
         assert!(
             after_warns.iter().any(|w| w.contains("owner_stage")),
             "expected unknown owner_stage warning after Cordis owner auto-unload: {after_warns:?}"

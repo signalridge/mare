@@ -380,6 +380,10 @@ function mare.config_describe(keys, opts) end
 --- Config warnings (unknown names, wrong types) with file:line.
 ---@return string[]
 function mare.config_warnings() end
+--- Replace or clear a plugin's config warnings under `source` (included in `mare.config_warnings()`).
+---@param source string
+---@param warnings? string[]
+function mare.config_set_warnings(source, warnings) end
 --- Re-run init.lua and reload plugins whose options changed (`/reload config`).
 --- `pending`: plugins left waiting for a service nobody provides (not failures; they start when it appears).
 --- Raises a structured `mare.Error` (`{ code, message }`) with `code = "busy"` when a reload or

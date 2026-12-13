@@ -252,7 +252,7 @@ fn build_trust_body(
 
 /// After the first frame: `trust/resolve` plugins and the configured default settle the trust
 /// decision ([`Host::settle_trust`]); when nothing does and the default is to ask, the overlay.
-pub(in crate::app) async fn settle_and_ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
+pub(crate) async fn settle_and_ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
     if host.settle_trust().await? {
         ask_trust(host).await?;
     }

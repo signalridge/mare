@@ -61,9 +61,10 @@ pub async fn apply_runtime_defaults(
         .await
         {
             let msg = match err {
-                SetError::InvalidArguments(m) => m,
+                SetError::InvalidArguments { message, .. } => message,
                 SetError::ReloadFailed { message, .. } => message,
-                SetError::Internal(e) | SetError::Service(e) => e.to_string(),
+                SetError::Internal(e) => e.to_string(),
+                SetError::Service { error, .. } => error.to_string(),
             };
             tracing::warn!("applying runtime default option `{k}` to new session `{session_id}` failed: {msg}");
         }
@@ -81,13 +82,17 @@ pub struct ReloadFailedData {
 /// Errors produced by [`set_with_service_caller`].
 pub enum SetError<E> {
     /// Validation or owner refusal (already redacted for safe external reporting).
-    InvalidArguments(String),
+    /// `committed` carries any subset of the batch that already committed before the failure.
+    InvalidArguments { message: String, committed: Map<String, J> },
     /// Post-commit plugin reload failure (committed options are retained).
-    ReloadFailed { message: String, data: Box<ReloadFailedData> },
+    /// `committed` carries the subset of keys that actually committed before reload failed
+    /// (excluding any keys refused by `option/apply` in a mixed batch).
+    ReloadFailed { message: String, data: Box<ReloadFailedData>, committed: Map<String, J> },
     /// Unexpected internal error.
     Internal(anyhow::Error),
     /// Error returned by the backing service operation (e.g. `llm.set_model` / `llm.set_effort`).
-    Service(E),
+    /// `committed` carries any earlier service-backed key (e.g. `model`) that already committed.
+    Service { error: E, committed: Map<String, J> },
 }
 
 /// Partitioned writes committed by [`set_with_service_caller`], returned so callers such as RPC
@@ -258,14 +263,15 @@ where
     let lua = kernel.lua();
     let internal = |e: anyhow::Error| SetError::Internal(e);
     let candidate_lua = json_to_lua_with_null(lua, &J::Object(values.clone())).map_err(|e| internal(e.into()))?;
-    let invalid = |m: String| {
-        SetError::InvalidArguments(super::txn::sanitize_config_error(
+    let invalid = |m: String| SetError::InvalidArguments {
+        message: super::txn::sanitize_config_error(
             lua,
             kernel,
             None,
             Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
             &m,
-        ))
+        ),
+        committed: Map::new(),
     };
 
     if values.contains_key("approval_constraints") {
@@ -412,7 +418,7 @@ where
         let config_write_fn = if plugin_writes.is_empty() {
             None
         } else {
-            match mare_shared::lua::core::config::opt_config_write_fn(lua).map_err(|e| internal(e.into()))? {
+            match mare_shared::lua::core::config::opt_config_write_detailed_fn(lua).map_err(|e| internal(e.into()))? {
                 Some(f) => Some(f),
                 None => {
                     return Err(invalid("option update unavailable during config reload; retry afterwards".into()));
@@ -439,12 +445,9 @@ where
                     return C.plugins
                 end
                 if op == "plugin_writes" then
-                    local ok, err = pcall(config_write_fn, k, v)
+                    local ok, err, info = config_write_fn(k, v)
                     if not ok then
-                        if type(err) == "table" and err.code == "options.reload_failed" then
-                            return false, tostring(err.message or "plugin reload failed"), err.data
-                        end
-                        return false, tostring(err), nil
+                        return false, tostring(err or "config write failed"), info
                     end
                     return true, nil, nil
                 end
@@ -482,32 +485,35 @@ where
         }
 
         let mut pending_announcements: Vec<(String, Table, u64)> = Vec::new();
+        let mut committed: Map<String, J> = Map::new();
         let result: std::result::Result<(), SetError<E>> = async {
-            if let Some(v) = values.get("model")
-                && let Err(svc_err) = service_set(LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD, v.clone()).await
-            {
-                let safe_reason = super::txn::sanitize_config_error(
-                    lua,
-                    kernel,
-                    None,
-                    Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
-                    &format_service_error(&svc_err),
-                );
-                tracing::warn!("options.set `model` failed: {safe_reason}");
-                return Err(SetError::Service(svc_err));
+            if let Some(v) = values.get("model") {
+                if let Err(svc_err) = service_set(LLM_SERVICE_NAME, LLM_SET_MODEL_METHOD, v.clone()).await {
+                    let safe_reason = super::txn::sanitize_config_error(
+                        lua,
+                        kernel,
+                        None,
+                        Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
+                        &format_service_error(&svc_err),
+                    );
+                    tracing::warn!("options.set `model` failed: {safe_reason}");
+                    return Err(SetError::Service { error: svc_err, committed: std::mem::take(&mut committed) });
+                }
+                committed.insert("model".into(), v.clone());
             }
-            if let Some(v) = values.get("effort")
-                && let Err(svc_err) = service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, v.clone()).await
-            {
-                let safe_reason = super::txn::sanitize_config_error(
-                    lua,
-                    kernel,
-                    None,
-                    Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
-                    &format_service_error(&svc_err),
-                );
-                tracing::warn!("options.set `effort` failed: {safe_reason}");
-                return Err(SetError::Service(svc_err));
+            if let Some(v) = values.get("effort") {
+                if let Err(svc_err) = service_set(LLM_SERVICE_NAME, LLM_SET_EFFORT_METHOD, v.clone()).await {
+                    let safe_reason = super::txn::sanitize_config_error(
+                        lua,
+                        kernel,
+                        None,
+                        Some(super::txn::SensitiveCandidate::Options(&candidate_lua)),
+                        &format_service_error(&svc_err),
+                    );
+                    tracing::warn!("options.set `effort` failed: {safe_reason}");
+                    return Err(SetError::Service { error: svc_err, committed: std::mem::take(&mut committed) });
+                }
+                committed.insert("effort".into(), v.clone());
             }
             for (k, v) in &generic {
                 let (notices, write_seq) = run_sync_collecting_announcements(
@@ -518,6 +524,7 @@ where
                     json_to_lua_with_null(lua, v).map_err(|e| internal(e.into()))?,
                 )
                 .map_err(|e| internal(e.into()))?;
+                committed.insert(k.clone(), v.clone());
                 pending_announcements.extend(notices.into_iter().map(|(nk, payload)| (nk, payload, write_seq)));
             }
             if !manager_writes.is_empty() {
@@ -530,6 +537,7 @@ where
                         json_to_lua_with_null(lua, v).map_err(|e| internal(e.into()))?,
                     )
                     .map_err(|e| internal(e.into()))?;
+                    committed.insert(format!("plugins.{k}"), v.clone());
                     let plugins_seq: u64 = raw.call(("write_seq", "plugins")).map_err(|e| internal(e.into()))?;
                     pending_announcements.extend(notices.into_iter().map(|(nk, payload)| (nk, payload, plugins_seq)));
                 }
@@ -550,9 +558,17 @@ where
                 let (ok, err, err_data): (bool, Option<String>, Value) =
                     raw.call_async(("plugin_writes", batch, marks)).await.map_err(|e| internal(e.into()))?;
                 if !ok {
-                    if let Value::Table(tbl) = err_data
+                    if let Value::Table(ref tbl) = err_data
                         && tbl.get::<Option<String>>("kind").ok().flatten().as_deref() == Some("reload_failed")
                     {
+                        extend_committed_plugin_writes(
+                            values,
+                            &generic,
+                            &manager_writes,
+                            Some(tbl),
+                            true,
+                            &mut committed,
+                        );
                         let mut plugins: Vec<String> = tbl
                             .get::<Option<Vec<String>>>("plugins")
                             .map_err(|e| internal(e.into()))?
@@ -571,8 +587,17 @@ where
                         return Err(SetError::ReloadFailed {
                             message,
                             data: Box::new(ReloadFailedData { kind: "reload_failed", committed: true, plugins }),
+                            committed: std::mem::take(&mut committed),
                         });
                     }
+                    extend_committed_plugin_writes(
+                        values,
+                        &generic,
+                        &manager_writes,
+                        err_data.as_table(),
+                        false,
+                        &mut committed,
+                    );
                     let safe_err = err.unwrap_or_else(|| "config write failed".into());
                     let msg = super::txn::sanitize_config_error(
                         lua,
@@ -582,7 +607,7 @@ where
                         &safe_err,
                     );
                     tracing::warn!("options.set apply failed: {msg}");
-                    return Err(SetError::InvalidArguments(msg));
+                    return Err(SetError::InvalidArguments { message: msg, committed: std::mem::take(&mut committed) });
                 }
             }
             Ok(())
@@ -739,10 +764,10 @@ pub(crate) fn install_service(kernel: &Kernel) -> Result<()> {
                 .await;
                 match res {
                     Ok(_) => Ok((true, Value::Nil, Value::Nil, Value::Nil)),
-                    Err(SetError::InvalidArguments(msg)) => {
-                        Ok((false, Value::String(lua.create_string(msg)?), Value::Nil, Value::Nil))
+                    Err(SetError::InvalidArguments { message, .. }) => {
+                        Ok((false, Value::String(lua.create_string(message)?), Value::Nil, Value::Nil))
                     }
-                    Err(SetError::ReloadFailed { message, data }) => {
+                    Err(SetError::ReloadFailed { message, data, .. }) => {
                         let data_json =
                             serde_json::to_value(&*data).map_err(|e| mlua::Error::runtime(e.to_string()))?;
                         let data_lua = json_to_lua(&lua, &data_json)?;
@@ -757,8 +782,8 @@ pub(crate) fn install_service(kernel: &Kernel) -> Result<()> {
                         let msg = mare_shared::redact::redact_str(&format!("{err:#}"));
                         Ok((false, Value::String(lua.create_string(msg)?), Value::Nil, Value::Nil))
                     }
-                    Err(SetError::Service(err)) => {
-                        let msg = mare_shared::redact::redact_str(&err.to_string());
+                    Err(SetError::Service { error, .. }) => {
+                        let msg = mare_shared::redact::redact_str(&error.to_string());
                         Ok((false, Value::String(lua.create_string(msg)?), Value::Nil, Value::Nil))
                     }
                 }
@@ -803,6 +828,94 @@ fn merge_leaves(into: &mut Map<String, J>, key: &str, value: J) {
             into.insert(key.to_string(), value);
         }
     }
+}
+
+fn remove_dotted_path(val: &mut J, segments: &[&str]) {
+    let Some((first, rest)) = segments.split_first() else {
+        return;
+    };
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
+    if rest.is_empty() {
+        obj.remove(*first);
+        return;
+    }
+    if let Some(child) = obj.get_mut(*first) {
+        remove_dotted_path(child, rest);
+        if child.as_object().is_some_and(Map::is_empty) {
+            obj.remove(*first);
+        }
+    }
+}
+
+fn plugin_option_root(key: &str) -> Option<String> {
+    let rest = key.strip_prefix("plugins.")?;
+    let mut parts = rest.split('.');
+    let (Some(plugin), Some(opt)) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    Some(format!("plugins.{plugin}.{opt}"))
+}
+
+fn extend_committed_plugin_writes(
+    values: &Map<String, J>,
+    generic: &Map<String, J>,
+    manager_writes: &BTreeMap<String, J>,
+    info: Option<&Table>,
+    is_reload_failed: bool,
+    committed: &mut Map<String, J>,
+) {
+    let applied_ops: Option<Vec<String>> =
+        info.and_then(|tbl| tbl.get::<Option<Vec<String>>>("applied").ok().flatten());
+    let not_applied: Vec<String> =
+        info.and_then(|tbl| tbl.get::<Option<Vec<String>>>("not_applied").ok().flatten()).unwrap_or_default();
+    if let Some(applied) = applied_ops {
+        if applied.is_empty() {
+            return;
+        }
+        for (k, v) in values {
+            if matches!(k.as_str(), "model" | "effort")
+                || generic.contains_key(k)
+                || k.strip_prefix("plugins.").is_some_and(|r| manager_writes.contains_key(r))
+            {
+                continue;
+            }
+            if plugin_option_root(k).is_some_and(|root| applied.iter().any(|ap| ap == &root))
+                && let Some(applied_val) = prune_not_applied(k, v, &not_applied)
+            {
+                committed.insert(k.clone(), applied_val);
+            }
+        }
+    } else if is_reload_failed {
+        for (k, v) in values {
+            if matches!(k.as_str(), "model" | "effort")
+                || generic.contains_key(k)
+                || k.strip_prefix("plugins.").is_some_and(|r| manager_writes.contains_key(r))
+            {
+                continue;
+            }
+            committed.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn prune_not_applied(key: &str, value: &J, not_applied: &[String]) -> Option<J> {
+    if not_applied.iter().any(|na| na == key || key.strip_prefix(na.as_str()).is_some_and(|rest| rest.starts_with('.')))
+    {
+        return None;
+    }
+    let child_prefix = format!("{key}.");
+    let subpaths: Vec<&str> = not_applied.iter().filter_map(|na| na.strip_prefix(&child_prefix)).collect();
+    if subpaths.is_empty() {
+        return Some(value.clone());
+    }
+    let mut pruned = value.clone();
+    for sub in subpaths {
+        let segs: Vec<&str> = sub.split('.').collect();
+        remove_dotted_path(&mut pruned, &segs);
+    }
+    if pruned.as_object().is_some_and(Map::is_empty) { None } else { Some(pruned) }
 }
 
 #[cfg(test)]
@@ -888,8 +1001,9 @@ mod tests {
                             }
                         );
                     }
-                    SetError::InvalidArguments(m) => panic!("unexpected InvalidArguments: {m}"),
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
+                    SetError::InvalidArguments { message, .. } => panic!("unexpected InvalidArguments: {message}"),
+                    SetError::Internal(e) => panic!("unexpected error: {e:#}"),
+                    SetError::Service { error, .. } => panic!("unexpected error: {error:#}"),
                 }
 
                 // Without rollback: `model` was called once, `border` stays `thick`, and `coldplug.mode` stays `boom`.
@@ -978,7 +1092,7 @@ mod tests {
                 .await
                 .err()
                 .expect("service refusal must return Err");
-                assert!(matches!(svc_err, SetError::Service(_)));
+                assert!(matches!(svc_err, SetError::Service { .. }));
                 assert_eq!(calls.get(), 2, "must not call service again to roll back");
                 assert_eq!(host.lua().load("return mare.o.border").eval::<String>().unwrap(), "rounded");
 
@@ -1008,15 +1122,19 @@ mod tests {
                 .err()
                 .expect("owner refusal must return Err");
                 match owner_err {
-                    SetError::InvalidArguments(msg) => {
+                    SetError::InvalidArguments { message: msg, committed } => {
                         assert!(!msg.contains(secret), "{msg}");
                         assert!(msg.contains("coldplug owner refused"), "{msg}");
                         assert!(msg.contains("did not apply: plugins.coldplug.live_flag"), "{msg}");
+                        assert_eq!(committed.get("model"), Some(&json!("faux/echo2")));
+                        assert_eq!(committed.get("border"), Some(&json!("thick")));
+                        assert!(!committed.contains_key("plugins.coldplug.live_flag"));
                     }
                     SetError::ReloadFailed { message, .. } => {
                         panic!("expected InvalidArguments, got ReloadFailed: {message}")
                     }
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
+                    SetError::Internal(e) => panic!("unexpected error: {e:#}"),
+                    SetError::Service { error, .. } => panic!("unexpected error: {error:#}"),
                 }
                 assert_eq!(calls2.get(), 1, "model must not be rolled back");
                 assert_eq!(host.lua().load("return mare.o.border").eval::<String>().unwrap(), "thick");
@@ -1233,9 +1351,10 @@ mod tests {
                 .err()
                 .expect("invalid batch must fail");
                 match err {
-                    SetError::InvalidArguments(_) => {}
+                    SetError::InvalidArguments { .. } => {}
                     SetError::ReloadFailed { message, .. } => panic!("unexpected ReloadFailed: {message}"),
-                    SetError::Internal(e) | SetError::Service(e) => panic!("unexpected error: {e:#}"),
+                    SetError::Internal(e) => panic!("unexpected error: {e:#}"),
+                    SetError::Service { error, .. } => panic!("unexpected error: {error:#}"),
                 }
 
                 // Let any queued option/changed announcements flush.
@@ -1494,7 +1613,7 @@ mod tests {
                             )
                             .await
                             {
-                                Err(SetError::InvalidArguments(msg)) => Err(anyhow::anyhow!(msg)),
+                                Err(SetError::InvalidArguments { message: msg, .. }) => Err(anyhow::anyhow!(msg)),
                                 _ => Ok(()),
                             }
                         }
@@ -1505,10 +1624,10 @@ mod tests {
                 .err()
                 .expect("same-task re-entrant options.set must refuse");
                 match nested_err {
-                    SetError::InvalidArguments(msg) => {
+                    SetError::InvalidArguments { message: msg, .. } => {
                         assert!(msg.contains("nested options.set is not permitted"), "{msg}");
                     }
-                    SetError::Service(e) => {
+                    SetError::Service { error: e, .. } => {
                         let msg = e.to_string();
                         assert!(msg.contains("nested options.set is not permitted"), "{msg}");
                     }
@@ -1777,9 +1896,10 @@ mod tests {
                 .await
                 {
                     Ok(_) => {}
-                    Err(SetError::InvalidArguments(msg)) => panic!("outer mixed batch failed: {msg}"),
+                    Err(SetError::InvalidArguments { message: msg, .. }) => panic!("outer mixed batch failed: {msg}"),
                     Err(SetError::ReloadFailed { message, .. }) => panic!("unexpected ReloadFailed: {message}"),
-                    Err(SetError::Internal(e) | SetError::Service(e)) => panic!("unexpected error: {e:#}"),
+                    Err(SetError::Internal(e)) => panic!("unexpected error: {e:#}"),
+                    Err(SetError::Service { error, .. }) => panic!("unexpected error: {error:#}"),
                 }
 
                 let (ok1, err1, ok2, err2): (bool, String, bool, String) = host

@@ -726,7 +726,8 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, pending: Rc<RefCell<Pe
                 Some(prev) => format!("{prev}; {}", failed_messages.join("; ")),
                 None => failed_messages.join("; "),
             };
-            let _ = reply.send(reload_failure(&lua, &combined, &failed_plugins));
+            let prev_info = values.get(2).and_then(Value::as_table);
+            let _ = reply.send(reload_failure(&lua, &combined, &failed_plugins, prev_info));
         } else {
             let _ = reply.send(values);
         }
@@ -896,7 +897,7 @@ fn failure(lua: &mlua::Lua, msg: &str) -> Vec<Value> {
     vec![Value::Nil, lua.create_string(msg).map(Value::String).unwrap_or(Value::Nil)]
 }
 
-fn reload_failure(lua: &mlua::Lua, msg: &str, plugins: &[String]) -> Vec<Value> {
+fn reload_failure(lua: &mlua::Lua, msg: &str, plugins: &[String], prev_info: Option<&mlua::Table>) -> Vec<Value> {
     let msg_val = lua.create_string(msg).map(Value::String).unwrap_or(Value::Nil);
     let info = lua
         .create_table()
@@ -908,6 +909,15 @@ fn reload_failure(lua: &mlua::Lua, msg: &str, plugins: &[String]) -> Vec<Value> 
                 plugins_tbl.raw_set(idx + 1, name.as_str())?;
             }
             t.set("plugins", plugins_tbl)?;
+            if let Some(prev) = prev_info {
+                for key in ["applied", "not_applied"] {
+                    if let Ok(val) = prev.raw_get::<Value>(key)
+                        && !val.is_nil()
+                    {
+                        t.set(key, val)?;
+                    }
+                }
+            }
             Ok(Value::Table(t))
         })
         .unwrap_or(Value::Nil);
@@ -1083,13 +1093,21 @@ mod tests {
         assert_eq!(reload_outcome.reconcile, vec!["coldplug"]);
         assert_eq!(reload_outcome.touched, vec!["statusline"]);
 
-        let rel_fail = reload_failure(&lua, "plugin statusline reload failed: boom", &["statusline".into()]);
+        let rel_fail = reload_failure(&lua, "plugin statusline reload failed: boom", &["statusline".into()], None);
         assert!(rel_fail[0].is_nil());
         assert_eq!(rel_fail[1].as_string().unwrap().to_str().unwrap(), "plugin statusline reload failed: boom");
         let info = rel_fail[2].as_table().unwrap();
         assert_eq!(info.get::<String>("kind").unwrap(), "reload_failed");
         assert!(info.get::<bool>("committed").unwrap());
         assert_eq!(info.get::<Vec<String>>("plugins").unwrap(), vec!["statusline"]);
+
+        let prev = lua.create_table().unwrap();
+        prev.set("applied", lua.create_sequence_from(["plugins.statusline.a"]).unwrap()).unwrap();
+        prev.set("not_applied", lua.create_sequence_from(["plugins.other.b"]).unwrap()).unwrap();
+        let rel_fail_partial = reload_failure(&lua, "partial; boom", &["statusline".into()], Some(&prev));
+        let partial_info = rel_fail_partial[2].as_table().unwrap();
+        assert_eq!(partial_info.get::<Vec<String>>("applied").unwrap(), vec!["plugins.statusline.a"]);
+        assert_eq!(partial_info.get::<Vec<String>>("not_applied").unwrap(), vec!["plugins.other.b"]);
     }
 
     #[test]

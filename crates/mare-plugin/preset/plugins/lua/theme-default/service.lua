@@ -84,7 +84,9 @@ return function(ctx, cfg, defaults)
 	local ui_ready_seen = false
 	local loading_theme_file = false
 	-- Clear stale warnings from previous reload generations within this plugin load.
-	mare.g["theme.config_warnings"] = {}
+	if mare.config_set_warnings then
+		mare.config_set_warnings("theme", nil)
+	end
 	local function flush_ui_notices()
 		if not (mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify) then
 			return
@@ -100,7 +102,9 @@ return function(ctx, cfg, defaults)
 		end
 		seen_theme_warnings[msg] = true
 		theme_config_warnings[#theme_config_warnings + 1] = msg
-		mare.g["theme.config_warnings"] = theme_config_warnings
+		if mare.config_set_warnings then
+			mare.config_set_warnings("theme", theme_config_warnings)
+		end
 		ctx.logger:warn(msg)
 		if notify ~= false then
 			if ui_ready_seen and mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
@@ -802,6 +806,9 @@ return function(ctx, cfg, defaults)
 				mare.ui.theme_style(name, style)
 			end
 			mare.ui.syntax_theme(nil)
+			if mare.config_set_warnings then
+				mare.config_set_warnings("theme", nil)
+			end
 		end
 	end, "theme styles")
 	-- a mare.Service: `caller` in a method is the calling plugin's ctx

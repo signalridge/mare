@@ -905,10 +905,8 @@ return function(D)
 		end
 		check_list(mare.config.tools_enabled, "--tools", false)
 		check_list(mare.config.tools_excluded, "--exclude-tools", true)
-		if #warnings > 0 then
-			mare.g["tools.config_warnings"] = warnings
-		else
-			mare.g["tools.config_warnings"] = nil
+		if mare.config_set_warnings then
+			mare.config_set_warnings("tools", #warnings > 0 and warnings or nil)
 		end
 		return warnings
 	end

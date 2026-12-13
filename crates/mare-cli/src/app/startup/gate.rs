@@ -20,6 +20,7 @@ pub(in crate::app) async fn complete_startup(
     host: Arc<Host>,
     tx: mpsc::UnboundedSender<AppMsg>,
     yield_after_ready: bool,
+    strict_config: bool,
 ) {
     host.restore_startup_gc();
     if let Err(error) = settle_and_ask_trust(&host).await {
@@ -27,6 +28,10 @@ pub(in crate::app) async fn complete_startup(
         return;
     }
     host.emit_json("app/ready", serde_json::json!({})).await;
+    if strict_config && let Some(message) = crate::strict_startup_error(&host).await {
+        let _ = tx.send(AppMsg::StartupStrictError(message));
+        return;
+    }
     if let Some(error) = crate::headless::resume_error(&host).await {
         let _ = tx.send(AppMsg::StartupFailed(error, StartupFailure::Resume));
         return;

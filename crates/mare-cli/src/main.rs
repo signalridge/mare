@@ -912,17 +912,7 @@ pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::re
     {
         let _ = list_fn.call_async::<mlua::Value>(theme).await;
     }
-    let mut warnings = mare_config::env_warnings();
-    warnings.extend(mare_shared::lua::core::config::warnings_from_lua(host.lua()));
-    if let Ok(mare) = host.lua().globals().get::<mlua::Table>("mare")
-        && let Ok(g) = mare.get::<mlua::Table>("g")
-    {
-        for key in ["tools.config_warnings", "theme.config_warnings", "compact.config_warnings"] {
-            if let Ok(Some(plugin_warns)) = g.get::<Option<Vec<String>>>(key) {
-                warnings.extend(plugin_warns);
-            }
-        }
-    }
+    let mut warnings = mare_shared::lua::core::config::warnings_from_lua(host.lua());
     // an invocation effort may name any level a model defines, so it is checked by the model-aware
     // parameter resolution rather than against a fixed list; an unknown `--effort` is a usage error
     if let Some((err, is_cli)) = invocation_effort_error(host).await {
