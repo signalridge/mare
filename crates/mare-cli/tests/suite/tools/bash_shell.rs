@@ -2374,3 +2374,147 @@ async fn bash_details_output_is_bounded_even_when_fitting_read_buffer() {
     })
     .await;
 }
+
+/// Regression for #1010: live `bash` `tool_output` deltas must not start with a stray leading
+/// newline, must not split lines by withholding 32 trailing END-marker bytes, and must not emit
+/// empty deltas while idle.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_live_tool_output_deltas_stream_lines_cleanly_without_stray_newline_or_empty_deltas() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {
+                    "tool_calls": [{
+                        "id": "tc-stream-1010",
+                        "name": "bash",
+                        "arguments": { "command": "for i in 1 2 3 4 5 6; do echo line-$i; sleep 0.25; done" }
+                    }]
+                },
+                { "text": "done" }
+            ]))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            DELTAS = {}
+            C.cordis:on("item/delta", function(ev)
+                if type(ev) == "table" and ev.kind == "tool_output" then
+                    DELTAS[#DELTAS + 1] = {
+                        delta = tostring(ev.delta or ""),
+                        offset = tonumber(ev.offset or -1),
+                        output = type(ev.partial) == "table" and ev.partial.output or nil,
+                    }
+                end
+            end)
+            "#,
+        )
+        .await;
+        let reply = h.prompt("stream bash lines", json!({})).await.unwrap();
+        assert_eq!(reply["text"], "done");
+        let deltas_json: String = eval(&h, "return mare.json.encode(DELTAS)").await;
+        let deltas: Vec<serde_json::Value> = serde_json::from_str(&deltas_json).unwrap();
+        assert!(
+            deltas.len() >= 3,
+            "expected progressive live tool_output deltas across 6 sleeping lines, got: {deltas:?}"
+        );
+        let mut combined = String::new();
+        for d in &deltas {
+            let chunk = d["delta"].as_str().unwrap_or("");
+            assert!(!chunk.is_empty(), "empty tool_output delta emitted: {d:?}");
+            assert!(!chunk.starts_with('\n'), "stray leading newline in delta: {d:?}");
+            combined.push_str(chunk);
+        }
+        assert_eq!(
+            combined, "line-1\nline-2\nline-3\nline-4\nline-5\nline-6\n",
+            "live tool_output deltas must stream all 6 lines completely: {deltas:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression for #1049: `persist_bash_spill` must finalize large valid UTF-8 bash spills via Rust
+/// without loading the whole file into Lua VM (`mare.fs.read`), and must preserve the raw
+/// `spill/bash-*.log` fallback on non-UTF-8 or oversized fallback reads.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_spill_finalization_avoids_unbounded_lua_read_and_preserves_raw_fallback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["spill"]).build().await;
+        expose(&h);
+
+        // 1. Oversized valid UTF-8 bash output (~10 MiB) must finalize into `spill-results/`
+        //    without failing or calling `mare.fs.read` on the spill file.
+        let (finalized_path, read_called): (String, bool) = eval(
+            &h,
+            r#"
+            local raw_read = mare.fs.read
+            local spill_read_called = false
+            mare.fs.read = function(p, opts)
+                if type(p) == "string" and p:find("/spill/bash%-") then
+                    spill_read_called = true
+                end
+                return raw_read(p, opts)
+            end
+            local res = T:execute({
+                id = "bash-1049-big",
+                name = "bash",
+                arguments = {
+                    command = "python3 -c 'print(\"x\" * (10 * 1024 * 1024))' 2>/dev/null || head -c 10485760 /dev/zero | tr '\\0' 'x'",
+                },
+            }, { on_state = function() return true end })
+            mare.fs.read = raw_read
+            assert(res.is_error ~= true, tostring(res.content))
+            local p = tostring(res.content or ""):match("%[full output[^:]*: ([^%]]+)%]")
+            assert(p, "expected [full output: ...] path in content: " .. tostring(res.content))
+            return p, spill_read_called
+            "#,
+        )
+        .await;
+        assert!(!read_called, "persist_bash_spill must not read full bash spill into Lua VM");
+        assert!(
+            std::path::Path::new(&finalized_path).starts_with(env.home.path().join("state/spill-results")),
+            "expected finalized path in state/spill-results, got {finalized_path}"
+        );
+        assert!(std::path::Path::new(&finalized_path).exists());
+
+        // 2. Non-UTF-8 `spill/bash-*.log` passed through `bash_output.bash_result` must preserve
+        //    the raw path fallback on disk rather than deleting or failing.
+        let raw_non_utf8_path: String = eval(
+            &h,
+            r#"
+            local p = mare.paths.state .. "/spill/bash-1049-nonutf8.log"
+            mare.proc.spill_write("bash", p, string.rep("\255\254", 40000), false)
+            local D = {
+                cfg = { max_lines = 5, max_bytes = 1024, max_line_chars = 500 },
+                svc = { session = C.cordis:get("session"), spill = C.cordis:get("spill") },
+                pipeline = { coded_failure = function(e) return { content = tostring(e), is_error = true } end },
+            }
+            local bo = require("tools.bash_output")(D)
+            local res = bo.bash_result({ command = "cat bin" }, { out = "x", dropped = 80000, code = 0 }, p)
+            local got = tostring(res.output_trailer or ""):match("%[full output[^:]*: ([^%]]+)%]")
+            assert(got, "expected raw fallback path in trailer: " .. tostring(res.output_trailer))
+            return got
+            "#,
+        )
+        .await;
+        assert!(
+            std::path::Path::new(&raw_non_utf8_path).starts_with(env.home.path().join("state/spill")),
+            "expected raw spill path fallback for non-UTF-8 output, got {raw_non_utf8_path}"
+        );
+        assert!(
+            std::path::Path::new(&raw_non_utf8_path).exists(),
+            "raw non-UTF-8 spill file must remain on disk: {raw_non_utf8_path}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}

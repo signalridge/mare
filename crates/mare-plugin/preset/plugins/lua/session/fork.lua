@@ -635,6 +635,14 @@ return function(D)
 			end, true)
 			attempt(index_update)
 			attempt(function()
+				local spill_svc = ctx:get("spill")
+				if spill_svc and spill_svc.share then
+					pcall(spill_svc.share, spill_svc, source.id, snapshot.id)
+				elseif mare.spill and mare.spill.share then
+					pcall(mare.spill.share, source.id, snapshot.id)
+				end
+			end)
+			attempt(function()
 				ctx.bus:emit("agent/messages-replaced", { messages = msgs })
 			end)
 			attempt(function()

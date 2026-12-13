@@ -24,6 +24,14 @@ return {
 				local_store.dispose()
 			end
 		end, "spill local store")
+		ctx:on("session/deleted", function(ev)
+			if type(ev) == "table" and type(ev.session_id) == "string" and ev.session_id ~= "" then
+				pcall(local_store.release_session, ev.session_id)
+				if mare.spill and mare.spill.release_session then
+					pcall(mare.spill.release_session, ev.session_id)
+				end
+			end
+		end)
 		local function unpack_spill_id(spill_id)
 			if type(spill_id) ~= "string" or #spill_id > 65536 or spill_id:sub(1, #PREFIX) ~= PREFIX then
 				lib.fail("invalid_arguments", "invalid spill locator")
@@ -209,6 +217,9 @@ return {
 		function service.save_owned(_, _, owner, content, opts)
 			return save_for("save", owner, content, opts)
 		end
+		function service.save_file(_, _, owner, src_path, opts)
+			return save_for("save_file", owner, src_path, opts)
+		end
 		function service.save_bytes(_, _, owner, content, opts)
 			return save_for("save_bytes", owner, content, opts)
 		end
@@ -220,6 +231,15 @@ return {
 		end
 		function service.delete_owned(_, _, owner, spill_id)
 			return delete_for(owner, spill_id)
+		end
+		function service.share(_, _, source_id, fork_id)
+			local_store.share(source_id, fork_id)
+			if mare.spill and mare.spill.share then
+				mare.spill.share(source_id, fork_id)
+			end
+		end
+		function service.inherits(_, _, child_id, ancestor_id)
+			return local_store.inherits(child_id, ancestor_id)
 		end
 
 		-- a mare.Service: `caller` in a method is the calling plugin's ctx

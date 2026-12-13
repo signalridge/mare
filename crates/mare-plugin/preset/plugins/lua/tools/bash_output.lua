@@ -40,12 +40,9 @@ return function(D)
 			mare.crypto.random_hex(3)
 		)
 	end
+	local MAX_FALLBACK_READ_BYTES = 8 * 1024 * 1024
 	local function persist_bash_spill(path)
 		if type(path) ~= "string" or path == "" then
-			return path
-		end
-		local ok_r, body = pcall(mare.fs.read, path)
-		if not ok_r or type(body) ~= "string" then
 			return path
 		end
 		local session_svc = D.svc and D.svc.session
@@ -55,10 +52,20 @@ return function(D)
 			or "host"
 		local spill_svc = D.svc and D.svc.spill
 		local ok, saved
-		if spill_svc then
-			ok, saved = pcall(spill_svc.save_owned, spill_svc, owner, body, { suggested_name = "bash.txt" })
+		if spill_svc and spill_svc.save_file then
+			ok, saved = pcall(spill_svc.save_file, spill_svc, owner, path, { suggested_name = "bash.txt" })
+		elseif mare.spill and mare.spill.save_file then
+			ok, saved = pcall(mare.spill.save_file, owner, path, { suggested_name = "bash.txt" })
 		else
-			ok, saved = pcall(mare.spill.save, owner, body, { suggested_name = "bash.txt" })
+			local ok_r, body = pcall(mare.fs.read, path, { max_bytes = MAX_FALLBACK_READ_BYTES })
+			if not ok_r or type(body) ~= "string" then
+				return path
+			end
+			if spill_svc then
+				ok, saved = pcall(spill_svc.save_owned, spill_svc, owner, body, { suggested_name = "bash.txt" })
+			else
+				ok, saved = pcall(mare.spill.save, owner, body, { suggested_name = "bash.txt" })
+			end
 		end
 		if ok and type(saved) == "table" and type(saved.path) == "string" and saved.path ~= "" then
 			remove_spill(path)

@@ -1290,3 +1290,129 @@ async fn custom_spill_root_still_sweeps_aged_bash_spills_while_new_local_stays_i
     })
     .await;
 }
+
+/// Regression for #1048: forked child (and grandchild) sessions inherit read access to ancestor
+/// `spill:v1:` locators and spill-backed `ui:artifact_image`s without byte-copying, unrelated
+/// sessions still fail with `spill.unknown_spill`, and deleting a spill while a surviving fork
+/// exists preserves the file until the last surviving owner releases it.
+#[tokio::test]
+async fn forked_session_inherits_spill_locators_and_images_while_respecting_surviving_forks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["spill"]).faux(serde_json::json!([{ "text": "seeded" }])).build().await;
+        expose(&h);
+        h.prompt("seed session", serde_json::json!({})).await.unwrap();
+        exec(
+            &h,
+            r#"
+            SP = C.cordis:get("spill")
+            UI = C.cordis:get("ui")
+            PARENT_SID = S:info().session_id
+            BYTES = "\0\255\137PNG inherited image bytes"
+            DIGEST = mare.crypto.sha256(BYTES)
+
+            TEXT_REF = SP:save({ content = "inherited parent spill text\n" })
+            IMG_REF = SP:save_bytes(PARENT_SID, BYTES)
+            SHARED_REF = SP:save({ content = "shared across fork deletion\n" })
+
+            -- Fork parent -> child -> grandchild.
+            S:fork({ session_id = PARENT_SID })
+            CHILD_SID = S:info().session_id
+            assert(CHILD_SID ~= PARENT_SID, "fork must create a new session_id")
+
+            -- Child creates its own spill that parent/siblings must not read.
+            CHILD_ONLY_REF = SP:save({ content = "child only secret\n" })
+
+            S:fork({ session_id = CHILD_SID })
+            GRANDCHILD_SID = S:info().session_id
+            assert(GRANDCHILD_SID ~= CHILD_SID)
+
+            -- Inherited text spill read succeeds in grandchild.
+            local gr = SP:read(TEXT_REF.spill_id)
+            assert(gr.content == "inherited parent spill text\n", "grandchild read failed: " .. tostring(gr.content))
+
+            -- Inherited spill-backed artifact_image succeeds in grandchild.
+            GRANDCHILD_IMG = UI:artifact_image({
+                session_id = PARENT_SID,
+                spill_id = IMG_REF.spill_id,
+                sha256 = DIGEST,
+                width = 4,
+                height = 2,
+            }).resource
+            "#,
+        )
+        .await;
+
+        let value: mlua::Table = h.lua().globals().get("GRANDCHILD_IMG").unwrap();
+        let reference = mare_shared::image_resource::Reference::new(
+            value.get("resolver_id").unwrap(),
+            value.get("key").unwrap(),
+            4,
+            2,
+        )
+        .unwrap();
+        let loaded = tokio::task::spawn_blocking(move || reference.load()).await.unwrap().unwrap();
+        assert_eq!(&loaded[..], b"\0\xff\x89PNG inherited image bytes");
+
+        // Verify isolation for an unrelated third session + parent cannot read child's spill +
+        // deletion respects surviving forks.
+        let (third_read_code, third_img_ok, parent_child_code, child_after_parent_del, after_both_del_code): (
+            String,
+            bool,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            S:create()
+            local third_sid = S:info().session_id
+            assert(third_sid ~= PARENT_SID and third_sid ~= CHILD_SID and third_sid ~= GRANDCHILD_SID)
+
+            local t_ok, t_err = pcall(SP.read, SP, TEXT_REF.spill_id)
+            assert(not t_ok, "unrelated third session must not read parent spill")
+            local third_read_code = type(t_err) == "table" and tostring(t_err.code) or tostring(t_err)
+
+            local third_img_ok = pcall(function()
+                UI:artifact_image({
+                    session_id = PARENT_SID,
+                    spill_id = IMG_REF.spill_id,
+                    sha256 = DIGEST,
+                    width = 4,
+                    height = 2,
+                })
+            end)
+
+            local pc_ok, pc_err = pcall(SP.read_owned, SP, PARENT_SID, CHILD_ONLY_REF.spill_id)
+            assert(not pc_ok, "parent must not read child-only spill")
+            local parent_child_code = type(pc_err) == "table" and tostring(pc_err.code) or tostring(pc_err)
+
+            -- Parent deletes SHARED_REF while child and grandchild still exist: parent loses access,
+            -- but child still reads it cleanly.
+            assert(SP:delete_owned(PARENT_SID, SHARED_REF.spill_id))
+            local p_after_ok, p_after_err = pcall(SP.read_owned, SP, PARENT_SID, SHARED_REF.spill_id)
+            assert(not p_after_ok and p_after_err.code == "spill.unknown_spill", tostring(p_after_err))
+
+            local c_after = SP:read_owned(CHILD_SID, SHARED_REF.spill_id)
+            assert(c_after.content == "shared across fork deletion\n")
+
+            -- Once child and grandchild both release it, no owner remains and reads fail.
+            assert(SP:delete_owned(CHILD_SID, SHARED_REF.spill_id))
+            assert(SP:delete_owned(GRANDCHILD_SID, SHARED_REF.spill_id))
+            local g_after_ok, g_after_err = pcall(SP.read_owned, SP, GRANDCHILD_SID, SHARED_REF.spill_id)
+            assert(not g_after_ok)
+            local after_both_del_code = type(g_after_err) == "table" and tostring(g_after_err.code) or tostring(g_after_err)
+
+            return third_read_code, third_img_ok, parent_child_code, c_after.content, after_both_del_code
+            "#,
+        )
+        .await;
+        assert_eq!(third_read_code, "spill.unknown_spill");
+        assert!(!third_img_ok, "unrelated session must reject parent artifact_image");
+        assert_eq!(parent_child_code, "spill.unknown_spill");
+        assert_eq!(child_after_parent_del, "shared across fork deletion\n");
+        assert_eq!(after_both_del_code, "spill.unknown_spill");
+        h.shutdown().await;
+    })
+    .await;
+}

@@ -1821,6 +1821,9 @@ async fn multi_runtime_delete_refuses_busy_turn_and_blocks_late_write_resurrecti
             mare.g["session.multi_runtime"] = false
             BUSY_ENTERED_TX, BUSY_ENTERED_RX = mare.task.channel()
             BUSY_RELEASE_TX, BUSY_RELEASE_RX = mare.task.channel()
+            local agent_svc = C.cordis:get("agent")
+            ORIG_CANCEL = agent_svc.cancel
+            agent_svc.cancel = function() return { removed = mare.json.array() } end
             C.cordis:get("tools"):register("slow_block", {
                 description = "blocks turn for busy delete test",
                 parameters = { type = "object", properties = {} },
@@ -1855,7 +1858,7 @@ async fn multi_runtime_delete_refuses_busy_turn_and_blocks_late_write_resurrecti
         assert!(std::path::Path::new(&session_path).exists(), "busy /delete must NOT delete the session file on disk");
 
         // Let the cancelled/in-flight turn finish cleanly before testing late-write resurrection.
-        exec(&h, "BUSY_RELEASE_TX:send(true)").await;
+        exec(&h, "C.cordis:get('agent').cancel = ORIG_CANCEL; BUSY_RELEASE_TX:send(true)").await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), turn_task).await.unwrap();
         wait_until(5, "turn becomes idle", || {
             let h = h.clone();
@@ -2789,6 +2792,100 @@ async fn busy_archive_refuses_and_busy_delete_new_confirm_before_interrupting() 
 
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), turn_task).await;
         h.shutdown().await;
+    })
+    .await;
+}
+
+/// Regression for #1007: `/new` and `/delete` must wait at least `tools.cancel_grace_ms`
+/// when cancelling a busy turn (e.g. a bash `sleep 30 & wait` that ignores SIGINT and stops
+/// cleanly on SIGTERM after ~1 s) instead of failing prematurely at 1 s.
+#[cfg(unix)]
+#[tokio::test]
+async fn new_and_delete_wait_for_tools_cancel_grace_ms() {
+    local(async {
+        for action in ["/new", "/delete"] {
+            let env = TestEnv::new().await;
+            let h = env
+                .host()
+                .builtins(&["changes"])
+                .faux(json!([
+                    { "text": "saved initial turn" },
+                    { "tool_calls": [{ "id": "tc-wait", "name": "bash", "arguments": { "command": "trap '' INT; sleep 30 & wait" } }] },
+                    { "text": "after tool" }
+                ]))
+                .build()
+                .await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "CM", h.service_table("commands").unwrap());
+
+            h.prompt("persist session", json!({})).await.unwrap();
+            let (old_id, old_path): (String, String) = eval(&h, "return S:info().session_id, S:info().path").await;
+
+            exec(
+                &h,
+                r#"
+                BASH_STARTED_TX, BASH_STARTED_RX = mare.task.channel()
+                CONFIRM_ANSWER = true
+                mare.ui.confirm = function() return CONFIRM_ANSWER end
+                C.cordis:on("item/started", function(ev)
+                    if type(ev) == "table" and type(ev.item) == "table" and ev.item.type == "tool_call" then
+                        BASH_STARTED_TX:send(true)
+                    end
+                end)
+                "#,
+            )
+            .await;
+
+            let prompt_host = h.clone();
+            let turn_task = tokio::task::spawn_local(async move {
+                let _ = prompt_host.prompt("run bash wait", json!({})).await;
+            });
+            let started: bool = eval(
+                &h,
+                "return mare.task.timeout(5000, function() return BASH_STARTED_RX:recv() end) == true",
+            )
+            .await;
+            assert!(started, "bash tool call must start for {action}");
+            // Give bash a moment to install `trap '' INT` and enter `wait`.
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+            global(&h, "ACTION", action.to_string());
+            exec(&h, r#"N = {}; CM:run(ACTION)"#).await;
+
+            global(&h, "OLD_ID", old_id.clone());
+            if action == "/new" {
+                wait_until(8, "confirmed /new completes after cancelled bash stops", || {
+                    let h = h.clone();
+                    let old_id = old_id.clone();
+                    async move {
+                        let sid: String = eval(&h, "return S:info().session_id").await;
+                        let n = notices(&h).await;
+                        sid != old_id || n.contains("did not stop in time")
+                    }
+                })
+                .await;
+                let n = notices(&h).await;
+                assert!(!n.contains("did not stop in time"), "/new failed prematurely: {n}");
+                assert_ne!(eval::<String>(&h, "return S:info().session_id").await, old_id);
+            } else {
+                wait_until(8, "confirmed /delete completes after cancelled bash stops", || {
+                    let h = h.clone();
+                    async move {
+                        let n = notices(&h).await;
+                        n.contains("Deleted session") || n.contains("did not stop in time")
+                    }
+                })
+                .await;
+                let n = notices(&h).await;
+                assert!(!n.contains("did not stop in time"), "/delete failed prematurely: {n}");
+                assert!(n.contains("Deleted session"), "expected Deleted session notice: {n}");
+                assert!(!std::path::Path::new(&old_path).exists(), "/delete must remove session file");
+            }
+
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), turn_task).await;
+            h.shutdown().await;
+        }
     })
     .await;
 }

@@ -439,7 +439,7 @@ pub(crate) fn checkout(o: &PkgOptions, dir: &Path, rev: &str, submodules: bool) 
         bail!("invalid revision {rev:?}");
     }
     crate::repo::hash::invalidate_checkout(dir);
-    o.git(Some(dir), &["checkout", "--quiet", "--detach", "--end-of-options", rev, "--"])?;
+    o.git(Some(dir), &["checkout", "--quiet", "--detach", rev, "--"])?;
     if submodules && dir.join(".gitmodules").exists() {
         o.git(Some(dir), &["submodule", "update", "--init", "--recursive", "--quiet"])?;
     }

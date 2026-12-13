@@ -51,10 +51,13 @@ return function(D, service)
 		local session = ctx:get("session")
 		assert(session, "output image session unavailable")
 		local owner = session:info()
-		assert(
-			owner.session_id == artifact.session_id and not session:switching(),
-			"output image belongs to another session"
-		)
+		assert(not session:switching(), "output image belongs to another session")
+		if owner.session_id ~= artifact.session_id then
+			local spill = ctx:get("spill")
+			local inherited = (spill and spill.inherits and spill:inherits(owner.session_id, artifact.session_id))
+				or (mare.spill and mare.spill.inherits and mare.spill.inherits(owner.session_id, artifact.session_id))
+			assert(inherited, "output image belongs to another session")
+		end
 		opts = opts or {}
 		local key = mare.json.encode({
 			session_id = owner.session_id,
