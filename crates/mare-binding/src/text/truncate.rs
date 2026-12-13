@@ -464,7 +464,16 @@ mod tests {
         )
         .unwrap();
 
-        let (fg_out, bg1_text, bg1_dropped, bg2_text, bg2_dropped, bg2_done): (String, String, i64, String, i64, bool) =
+        let (fg_out, bg1_text, bg1_dropped, bg2_text, bg2_dropped, bg3_text, bg3_dropped, bg3_done): (
+            String,
+            String,
+            i64,
+            String,
+            i64,
+            String,
+            i64,
+            bool,
+        ) =
             lua.load(format!(
                 r###"
                 package.loaded["mare_lib"] = {{
@@ -477,12 +486,15 @@ mod tests {
                 local START = "__MARE_BASH_START_" .. nonce .. "__"
                 local END = "__MARE_BASH_END_" .. nonce .. ":"
                 -- Chunk 1 (foreground): ends mid-char on the leading byte 0xE4 of "中" when promoted to background.
-                -- Chunk 2 (background): finishes "中", then adds "a中" + padding so `#win - (#END - 1)` lands on 0xE4 of the 2nd "中".
-                -- Chunk 3 (background): emits trailing Chinese + END marker.
+                -- Chunk 2 (background): finishes "中", then adds "a" and ends mid-char on leading byte 0xE4 of 2nd "中".
+                -- Chunk 3 (background): finishes 2nd "中" + padding + partial END marker prefix to hold in carry.
+                -- Chunk 4 (background): flushes partial END prefix + trailing Chinese + full END marker.
                 local pad = string.rep("x", #END - 3)
+                local end_prefix = string.sub(END, 1, 12)
                 local reads = {{
                     START .. "\n开始\228",
-                    "\184\173a中" .. pad,
+                    "\184\173a\228",
+                    "\184\173" .. pad .. end_prefix,
                     "结尾" .. END .. "0:/tmp\n",
                 }}
                 local read_idx = 0
@@ -568,6 +580,8 @@ mod tests {
                 assert(utf8.len(r1.text) ~= nil, "first background read must not split multi-byte UTF-8 char")
                 local r2 = tracked_handle:read({{ max_bytes = 50 * 1024 }})
                 assert(utf8.len(r2.text) ~= nil, "second background read must be valid UTF-8")
+                local r3 = tracked_handle:read({{ max_bytes = 50 * 1024 }})
+                assert(utf8.len(r3.text) ~= nil, "third background read must be valid UTF-8")
                 -- Also verify non-consuming read_at aligns mid-character start offsets forward
                 -- (q.tail starts with "中a中...结尾": 中=0..3, a=3, 中=4..7).
                 local ra0 = tracked_handle:read_at(0, {{ max_bytes = 4 }})
@@ -583,19 +597,26 @@ mod tests {
                 local ra_eof = tracked_handle:read_at(total - 2, {{ max_bytes = 10 }})
                 assert(utf8.len(ra_eof.text) ~= nil and ra_eof.text == "" and ra_eof.next == total and ra_eof.dropped == 0,
                     "read_at inside final char must align to EOF: " .. tostring(ra_eof.text) .. " next=" .. tostring(ra_eof.next))
-                return fg.out, r1.text, r1.dropped, r2.text, r2.dropped, r2.done
+                return fg.out, r1.text, r1.dropped, r2.text, r2.dropped, r3.text, r3.dropped, r3.done
                 "###
             ))
             .eval()
             .unwrap();
 
         let pad = "x".repeat(30); // END = "__MARE_BASH_END_1234567890abcdef:" (33 bytes) -> #END - 3 = 30
+        let end_prefix = "__MARE_BASH_";
         assert_eq!(fg_out, "开始", "so_far(true) must hold trailing incomplete 0xE4 in carry");
-        assert_eq!(bg1_text, "中a", "scanner must align END-marker carry cut before 2nd '中'");
+        assert_eq!(bg1_text, "中a", "scanner must hold trailing incomplete 0xE4 of 2nd '中' in carry");
         assert_eq!(bg1_dropped, 0);
-        assert_eq!(bg2_text, format!("中{pad}结尾"), "2nd read must deliver complete '中' + tail");
+        assert_eq!(
+            bg2_text,
+            format!("中{pad}"),
+            "2nd read must deliver complete 2nd '中' + pad while holding partial END prefix"
+        );
         assert_eq!(bg2_dropped, 0);
-        assert!(bg2_done);
+        assert_eq!(bg3_text, format!("{end_prefix}结尾"));
+        assert_eq!(bg3_dropped, 0);
+        assert!(bg3_done);
     }
 
     #[test]

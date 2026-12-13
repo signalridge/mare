@@ -102,10 +102,13 @@ return function(D)
 					tail = string.sub(tail, start)
 				end
 				local now = mare.task.clock()
-				if t.update and tail ~= "" and tail ~= last_tail and now - last > UPDATE_INTERVAL_MS then
-					last = now
-					last_tail = tail
-					t.update({ output = tail })
+				if t.update and now - last > UPDATE_INTERVAL_MS then
+					local live = mare.text.utf8_trim_tail(tail)
+					if live ~= "" and live ~= last_tail then
+						last = now
+						last_tail = live
+						t.update({ output = live })
+					end
 				end
 			end,
 		})

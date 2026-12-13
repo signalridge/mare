@@ -178,6 +178,9 @@ local function new_scanner(s, h, START, END)
 				local keep = end_prefix_overlap(win)
 				local emit_end = s.utf8_align_end(win, #win - keep)
 				if emit_end > 0 then
+					emit_end = #mare.text.utf8_trim_tail(string.sub(win, 1, emit_end))
+				end
+				if emit_end > 0 then
 					sc.sink(string.sub(win, 1, emit_end))
 				end
 				sc.carry = string.sub(win, emit_end + 1)
@@ -197,10 +200,7 @@ local function new_scanner(s, h, START, END)
 			local keep = keep_carry and end_prefix_overlap(sc.carry) or 0
 			local emit_end = #sc.carry - keep
 			if keep_carry and emit_end > 0 then
-				emit_end = s.utf8_align_end(sc.carry, emit_end)
-				if keep == 0 then
-					emit_end = #mare.text.utf8_trim_tail(string.sub(sc.carry, 1, emit_end))
-				end
+				emit_end = #mare.text.utf8_trim_tail(string.sub(sc.carry, 1, s.utf8_align_end(sc.carry, emit_end)))
 			end
 			if emit_end > 0 then
 				acc:push(string.sub(sc.carry, 1, emit_end))
