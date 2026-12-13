@@ -50,7 +50,12 @@ pub async fn run(
     let host = Host::with_ui(opts, ui.clone()).await?;
     host.restore_startup_gc();
     crate::write_startuptime(startuptime.as_deref());
-    if strict_config && let Some(msg) = crate::strict_startup_error(&host).await {
+    let startup_err = if strict_config {
+        crate::strict_startup_error(&host).await
+    } else {
+        crate::invocation_effort_error(&host).await.and_then(|(msg, is_cli)| is_cli.then_some(msg))
+    };
+    if let Some(msg) = startup_err {
         crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
         host.shutdown().await;
         crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);

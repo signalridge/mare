@@ -1006,6 +1006,186 @@ async fn invocation_effort_overrides_per_model_values_in_cli_then_environment_or
     .await
 }
 
+/// An invocation effort names any level a model defines, not only the built-in ones: `MARE_EFFORT`
+/// with a model-defined level reaches the request and is no configuration warning.
+#[tokio::test]
+async fn invocation_effort_accepts_a_model_defined_level() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        env.set_var("MARE_EFFORT", "deep");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.params { match = \"openai/gpt-6.1-terra\", define = { effort = { only = { \"low\", \"medium\", \"high\", \"deep\" }, options = { { value = \"deep\" } } } } }\n",
+        )
+        .unwrap();
+        let h =
+            env.host().user_config(false).config(json!({ "model": "openai/gpt-6.1-terra" })).no_session().build().await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (effort, error, warnings): (String, String, String) = eval(
+            &h,
+            r#"local R = LLM:resolve_params(LLM:resolve("openai/gpt-6.1-terra"))
+               return tostring(R.params.effort), tostring(R.error), table.concat(mare.config_warnings(), "\n")"#,
+        )
+        .await;
+        assert_eq!(effort, "deep", "error: {error}; warnings: {warnings}");
+        assert!(!warnings.contains("effort"), "{warnings}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// `--strict-config` refuses an invocation effort no model defines and accepts a model-defined one.
+#[test]
+fn strict_config_checks_the_invocation_effort_against_model_levels() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        "mare.params { match = \"faux/echo\", define = { effort = { only = { \"low\", \"deep\" }, options = { { value = \"deep\" } } } } }\n",
+    )
+    .unwrap();
+    let run = |effort: &str| {
+        mare_cmd()
+            .args(["-p", "--strict-config", "--model", "faux/echo", "--no-session", "hi"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_EFFORT", effort)
+            .current_dir(home.path())
+            .stdin(std::process::Stdio::null())
+            .run_output()
+    };
+    let bogus = run("bogus");
+    assert_eq!(bogus.status.code(), Some(2), "{}", String::from_utf8_lossy(&bogus.stderr));
+    assert!(String::from_utf8_lossy(&bogus.stderr).contains("unknown effort \"bogus\""));
+    let deep = run("deep");
+    assert!(deep.status.success(), "{}", String::from_utf8_lossy(&deep.stderr));
+}
+
+/// Invalid `--effort` / `MARE_EFFORT` is rejected on non-reasoning models and when `L:current()`
+/// is nil, while known efforts (including built-ins, aliases, `"ultra"`, and rule options/aliases)
+/// remain `unsupported` notes rather than errors on non-reasoning models.
+#[tokio::test]
+async fn invocation_effort_checks_non_reasoning_models_and_missing_current_model() {
+    let home = tempfile::tempdir().unwrap();
+    let run_cli = |args: &[&str], env_effort: Option<&str>| {
+        let mut cmd = mare_cmd();
+        cmd.args(args).env("MARE_HOME", home.path()).current_dir(home.path()).stdin(std::process::Stdio::null());
+        if let Some(effort) = env_effort {
+            cmd.env("MARE_EFFORT", effort);
+        }
+        cmd.run_output()
+    };
+
+    // 1. Invalid `--effort bogus` on a non-reasoning model (`openai/gpt-4o`) exits 2.
+    let cli_non_reasoning =
+        run_cli(&["-p", "--model", "openai/gpt-4o", "--effort", "bogus", "--no-session", "hi"], None);
+    assert_eq!(
+        cli_non_reasoning.status.code(),
+        Some(2),
+        "stderr={}",
+        String::from_utf8_lossy(&cli_non_reasoning.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&cli_non_reasoning.stderr).contains("unknown effort \"bogus\""),
+        "stderr={}",
+        String::from_utf8_lossy(&cli_non_reasoning.stderr)
+    );
+
+    // 2. `MARE_EFFORT=bogus` with `--strict-config` on a non-reasoning model exits 2.
+    let env_strict_non_reasoning =
+        run_cli(&["-p", "--strict-config", "--model", "openai/gpt-4o", "--no-session", "hi"], Some("bogus"));
+    assert_eq!(
+        env_strict_non_reasoning.status.code(),
+        Some(2),
+        "stderr={}",
+        String::from_utf8_lossy(&env_strict_non_reasoning.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&env_strict_non_reasoning.stderr).contains("unknown effort \"bogus\""),
+        "stderr={}",
+        String::from_utf8_lossy(&env_strict_non_reasoning.stderr)
+    );
+
+    // 3. Invalid `--effort bogus` when `L:current() == nil` (unknown model) still exits 2.
+    let cli_nil_current =
+        run_cli(&["-p", "--model", "nonexistent/model", "--effort", "bogus", "--no-session", "hi"], None);
+    assert_eq!(cli_nil_current.status.code(), Some(2), "stderr={}", String::from_utf8_lossy(&cli_nil_current.stderr));
+    assert!(
+        String::from_utf8_lossy(&cli_nil_current.stderr).contains("unknown effort \"bogus\""),
+        "stderr={}",
+        String::from_utf8_lossy(&cli_nil_current.stderr)
+    );
+
+    // 4. Valid `--effort high` on a non-reasoning model (`faux/echo2`) is allowed.
+    let cli_valid_non_reasoning =
+        run_cli(&["-p", "--strict-config", "--model", "faux/echo2", "--effort", "high", "--no-session", "hi"], None);
+    assert!(
+        cli_valid_non_reasoning.status.success(),
+        "valid effort on non-reasoning model must be allowed: stderr={}",
+        String::from_utf8_lossy(&cli_valid_non_reasoning.stderr)
+    );
+
+    // 5. In-process `resolve_params`: known efforts/aliases/rule aliases on `openai/gpt-4o` stay
+    //    `unsupported` notes, while bogus fails on both `openai/gpt-4o` and `L:current() == nil`.
+    local(async {
+        for (effort, expect_err) in [
+            ("high", false),
+            ("light", false),
+            ("ultra", false),
+            ("deep", false),
+            ("fast", false),
+            ("bogus", true),
+        ] {
+            let mut env = TestEnv::new().await;
+            env.set_var("MARE_EFFORT", effort);
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                "mare.params { match = \"faux/echo\", define = { effort = { options = { { value = \"deep\" } }, aliases = { fast = \"low\" } } } }\n",
+            )
+            .unwrap();
+            let h = env.host().user_config(false).config(json!({ "model": "openai/gpt-4o" })).no_session().build().await;
+            global(&h, "LLM", h.service_table("llm").unwrap());
+            let (err, note_kind, note_from): (Option<String>, Option<String>, Option<String>) = eval(
+                &h,
+                r#"local R = LLM:resolve_params()
+                   local n = R.notes[1]
+                   return R.error, n and n.kind, n and n.from"#,
+            )
+            .await;
+            if expect_err {
+                assert!(
+                    err.as_deref().is_some_and(|e| e.contains("unknown effort \"bogus\"")),
+                    "expected unknown effort error for {effort}, got err={err:?} note={note_kind:?}"
+                );
+                assert!(note_kind.is_none(), "unknown effort must not emit unsupported note: {note_kind:?}");
+            } else {
+                assert!(err.is_none(), "known effort {effort} must not error on non-reasoning model: {err:?}");
+                assert_eq!(note_kind.as_deref(), Some("unsupported"), "effort={effort}");
+                assert_eq!(note_from.as_deref(), Some(effort));
+            }
+            h.shutdown().await;
+        }
+
+        // `L:current() == nil`: bogus returns an error, known effort returns no error and no note.
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_EFFORT", "bogus");
+        let h = env.host().user_config(false).config(json!({ "model": "nonexistent/model" })).no_session().build().await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (has_cur, err): (bool, Option<String>) =
+            eval(&h, "return LLM:current() ~= nil, LLM:resolve_params().error").await;
+        assert!(!has_cur, "precondition: current model must be nil");
+        assert!(
+            err.as_deref().is_some_and(|e| e.contains("unknown effort \"bogus\"")),
+            "expected unknown effort when current() == nil, got {err:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn old_global_effort_state_does_not_override_the_model_default() {
     local(async {

@@ -91,28 +91,14 @@ pub fn env_overrides() -> Vec<(String, Value)> {
         .collect()
 }
 
-/// Validate a `MARE_LOG` directive string, rejecting syntax errors and unrecognized bare words
-/// that `EnvFilter` would otherwise treat as target names instead of log levels.
+/// Validate a `MARE_LOG` directive string: it is valid whenever `EnvFilter` accepts it (a bare word
+/// such as `tokio` is a target name and enables every level for it).
 pub fn validate_mare_log(val: &str) -> Result<(), String> {
     let trimmed = val.trim();
     if trimmed.is_empty() {
         return Ok(());
     }
-    tracing_subscriber::EnvFilter::try_new(trimmed).map_err(|e| e.to_string())?;
-    for part in trimmed.split(',') {
-        let dir = part.trim();
-        if dir.is_empty() || dir.contains('=') || dir.contains('[') {
-            continue;
-        }
-        let lower = dir.to_ascii_lowercase();
-        let is_level = matches!(lower.as_str(), "trace" | "debug" | "info" | "warn" | "error" | "off");
-        if !is_level && !lower.starts_with("mare") {
-            return Err(format!(
-                "unrecognized directive {dir:?} (expected trace|debug|info|warn|error|off or target=level)"
-            ));
-        }
-    }
-    Ok(())
+    tracing_subscriber::EnvFilter::try_new(trimmed).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Syntax and documented-value problems in `MARE_<OPTION>` and standalone `MARE_*` environment
@@ -178,8 +164,7 @@ pub fn env_warnings() -> Vec<String> {
     if let Ok(v) = std::env::var("MARE_LOG")
         && let Err(e) = validate_mare_log(&v)
     {
-        let fallback = if tracing_subscriber::EnvFilter::try_new(v.trim()).is_err() { " (using info)" } else { "" };
-        warnings.push(mare_shared::redact::redact_str(&format!("MARE_LOG: {e}{fallback}")));
+        warnings.push(mare_shared::redact::redact_str(&format!("MARE_LOG: {e} (using info)")));
     }
 
     warnings
@@ -410,7 +395,7 @@ mod tests {
             std::env::set_var("MARE_WIDTH_METHOD", "bogus");
             std::env::set_var("MARE_OFFLINE", "maybe");
             std::env::set_var("MARE_SANDBOX_BACKEND", "bogus");
-            std::env::set_var("MARE_LOG", "bogus");
+            std::env::set_var("MARE_LOG", "mare_host[invalid");
         }
         let warns = env_warnings();
         for var in ["MARE_COLOR", "MARE_WIDTH_METHOD", "MARE_OFFLINE", "MARE_SANDBOX_BACKEND", "MARE_LOG"] {
@@ -430,13 +415,13 @@ mod tests {
             assert!(!clean.iter().any(|w| w.contains(var)), "unexpected warning for valid {var}: {clean:?}");
         }
 
-        // Bare EnvFilter target still logs at that target rather than falling back to `info`;
-        // only true EnvFilter syntax errors report `(using info)`.
+        // A bare word is an `EnvFilter` target (every level for it), so it is accepted as is;
+        // only `EnvFilter` syntax errors warn and fall back to `info`.
         unsafe {
             std::env::set_var("MARE_LOG", "tokio");
         }
         let bare = env_warnings();
-        assert!(bare.iter().any(|w| w.contains("MARE_LOG") && !w.contains("(using info)")), "{bare:?}");
+        assert!(!bare.iter().any(|w| w.contains("MARE_LOG")), "{bare:?}");
 
         unsafe {
             std::env::set_var("MARE_LOG", "mare_host[invalid");

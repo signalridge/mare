@@ -295,10 +295,6 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
             if matches!(mode, Mode::Print | Mode::Json) {
                 return Ok(crate::headless::usage_error(mode == Mode::Json, &msg));
             }
-            if cli.effort.as_deref().is_some_and(|eff| !is_valid_effort_name(eff)) {
-                eprintln!("mare: {msg}");
-                return Ok(2);
-            }
             return Err(e);
         }
     };
@@ -343,13 +339,6 @@ fn resolve_mode(cli: &Cli) -> Mode {
     }
 }
 
-pub(crate) fn is_valid_effort_name(s: &str) -> bool {
-    matches!(
-        s,
-        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "none" | "light" | "extra_high" | "ultra"
-    )
-}
-
 pub(crate) fn write_startuptime(path: Option<&Path>) {
     let Some(path) = path else {
         return;
@@ -389,9 +378,6 @@ pub(crate) fn build_cli_config_and_trust(
         cfg.value["model"] = serde_json::Value::String(m.clone());
     }
     if let Some(e) = &cli.effort {
-        if !is_valid_effort_name(e) {
-            anyhow::bail!("invalid effort {e:?}; expected one of: off, minimal, low, medium, high, xhigh, max");
-        }
         cfg.value["effort"] = serde_json::Value::String(e.clone());
     }
     if let Some(t) = &cli.tools {
@@ -895,6 +881,28 @@ fn prompt_with_stdin(prompt: &str, stdin: &str) -> String {
     out
 }
 
+/// Check an invocation effort (`--effort` / `MARE_EFFORT`) against the model-aware parameter
+/// resolution. Returns `(message, is_cli)` when the effort is unknown.
+pub(crate) async fn invocation_effort_error(host: &Host) -> Option<(String, bool)> {
+    host.config().get("effort").and_then(serde_json::Value::as_str)?;
+    let llm = host.service_table("llm")?;
+    let (Some(err), layer) = host
+        .lua()
+        .load(
+            "local L = ...; local R = L:resolve_params()\n\
+             local src = mare.config_sources and mare.config_sources().effort\n\
+             return R and R.error, src and src.layer",
+        )
+        .set_name("@core/effort_check")
+        .call_async::<(Option<String>, Option<String>)>(llm)
+        .await
+        .ok()?
+    else {
+        return None;
+    };
+    err.starts_with("unknown effort").then(|| (err, layer.as_deref() == Some("cli")))
+}
+
 /// Configuration warnings (unknown `mare.o.*` names, type errors, bad `MARE_*` values) go to
 /// stderr in non-TUI modes; `--strict-config` turns them into a usage error (exit code 2) in all
 /// modes including TUI.
@@ -915,11 +923,13 @@ pub(crate) async fn report_config_warnings(host: &Host, strict: bool) -> std::re
             }
         }
     }
-    if let Some(effort) = host.config().get("effort").and_then(serde_json::Value::as_str)
-        && !is_valid_effort_name(effort)
-    {
-        warnings
-            .push(format!("unknown effort `{effort}`; expected one of: off, minimal, low, medium, high, xhigh, max"));
+    // an invocation effort may name any level a model defines, so it is checked by the model-aware
+    // parameter resolution rather than against a fixed list; an unknown `--effort` is a usage error
+    if let Some((err, is_cli)) = invocation_effort_error(host).await {
+        if is_cli {
+            return Err(err);
+        }
+        warnings.push(err);
     }
     if warnings.is_empty() {
         return Ok(());

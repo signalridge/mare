@@ -641,13 +641,37 @@ return function(D)
 		return type(t) == "table" and t or {}
 	end
 
+	local function known_effort(v)
+		if type(v) ~= "string" then
+			return false
+		end
+		if D.EFFORT_INDEX[v] ~= nil or EFFORT_ALIASES[v] ~= nil or v == "ultra" or P.known_option("effort", v) then
+			return true
+		end
+		local function has_alias(r)
+			local d = r.define and r.define.effort
+			return type(d) == "table" and type(d.aliases) == "table" and d.aliases[v] ~= nil
+		end
+		for _, r in ipairs(plugin_rules) do
+			if has_alias(r) then
+				return true
+			end
+		end
+		for _, r in ipairs(from_config()) do
+			if has_alias(r) then
+				return true
+			end
+		end
+		return false
+	end
+
 	--- select(model, opts) -> {params, sources, wanted, notes, error, defs, route}: each
 	--- parameter's value by layer, then the unsupported-option policy. opts: request = {p = v},
 	--- only = {p = true}, route
 	function P.select(model, opts)
 		opts = opts or {}
-		local route = opts.route or route_of(model)
-		local defs = P.defs(model, route)
+		local route = model and (opts.route or route_of(model)) or nil
+		local defs = model and P.defs(model, route) or {}
 		local R = { params = {}, sources = {}, wanted = {}, notes = {}, defs = defs, route = route, model = model }
 		local mem
 		-- a sub-agent's selections (`mare.subagent.start{ params = }`, with what its parent handed
@@ -723,7 +747,7 @@ return function(D)
 				elseif not offers(d, v) then
 					if
 						name == "effort"
-						and (type(v) ~= "string" or (option_rank(d, v) == nil and not P.known_option("effort", v)))
+						and (type(v) ~= "string" or (option_rank(d, v) == nil and not known_effort(v)))
 					then
 						R.error = ("unknown effort %q; expected one of: off, minimal, low, medium, high, xhigh, max"):format(
 							tostring(v)
@@ -765,12 +789,19 @@ return function(D)
 				(source == "cli" or (type(source) == "string" and source:find("^env ")))
 				and mare.config.effort ~= nil
 			then
-				R.notes[#R.notes + 1] = {
-					param = "effort",
-					from = mare.config.effort,
-					to = nil,
-					kind = "unsupported",
-				}
+				local v = mare.config.effort
+				if not known_effort(v) then
+					R.error = ("unknown effort %q; expected one of: off, minimal, low, medium, high, xhigh, max"):format(
+						tostring(v)
+					)
+				elseif model then
+					R.notes[#R.notes + 1] = {
+						param = "effort",
+						from = v,
+						to = nil,
+						kind = "unsupported",
+					}
+				end
 			end
 		end
 		return R

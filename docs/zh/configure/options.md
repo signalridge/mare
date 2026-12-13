@@ -14,7 +14,7 @@
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
 | `copy` | table |  | /copy: { always_full = true } skips the code-block picker and copies the whole response |
 | `editor` | string |  | editor for Ctrl+G (default $VISUAL / $EDITOR) |
-| `effort` | enum |  | **仅限单次调用.** invocation-only model effort override |
+| `effort` | string |  | **仅限单次调用.** invocation-only model effort override |
 | `fallback_models` | list |  | up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota |
 | `favorite_models` | table |  | models (provider/id or alias) the model-cycle key steps through; without it, the recently used models |
 | `flavor` | string | `"auto"` | theme flavor: auto (OSC 11 background query)\|dark\|light\|installed name |
@@ -61,7 +61,7 @@
 
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `max_image_wire_bytes` | integer | `20971520` | Maximum estimated inline image bytes before offloading older images. |
+| `max_image_wire_bytes` | integer | `20971520` | Maximum estimated inline image bytes before offloading older images; 0 turns off this size check. |
 | `max_overflow_compactions` | integer | `3` | Consecutive context overflow, compact, retry rounds. |
 | `max_parallel` | integer | `10` | Concurrency-safe tool calls of one turn run in parallel, at most this many at once. |
 | `max_turns` | integer | `200` | Most model turns in one run. |
