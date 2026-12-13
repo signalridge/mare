@@ -47,6 +47,13 @@ describe("permissions M1 regressions", function()
 				"command builtin exec rm -rf victim",
 				"chroot / rm -rf victim",
 				"busybox rm -rf victim",
+				"strace -f -o /tmp/t rm -rf victim",
+				"ltrace -o /tmp/l rm -rf victim",
+				"nsenter -t 1 -m rm -rf victim",
+				"unshare -r rm -rf victim",
+				"taskset -c 0 rm -rf victim",
+				"taskset 0x1 rm -rf victim",
+				"rlwrap -H /tmp/h rm -rf victim",
 			}) do
 				expect.eq(
 					mare.text.dangerous(cmd, { shell = "bash" }),
@@ -481,7 +488,7 @@ describe("permissions M1 regressions", function()
 	it(
 		"exposes shell_parse unwrap metadata (command_index, command_name, wrapped, unwrap_uncertain) and refuses wrapper rules (#810)",
 		function()
-			-- Verify curated 20 wrappers + eval + sh -c behavior via public mare.text.shell_parse API.
+			-- Verify curated wrappers + eval + sh -c behavior via public mare.text.shell_parse API.
 			local direct = mare.text.shell_parse("git status", { shell = "bash" })
 			expect.truthy(direct.analyzable)
 			expect.eq(direct.segments[1].command_index, 1)

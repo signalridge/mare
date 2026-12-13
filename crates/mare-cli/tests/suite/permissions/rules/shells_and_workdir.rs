@@ -786,6 +786,13 @@ async fn expanded_wrappers_gnu_abbreviations_and_powershell_unicode_dashes_enfor
                 "builtin command rm -rf victim",
                 "rm --rec --forc victim",
                 "env -S 'rm\\_-rf\\_victim'",
+                "strace -e trace=file rm -rf victim",
+                "ltrace -o /tmp/l rm -rf victim",
+                "nsenter -t 1 -m rm -rf victim",
+                "unshare -r rm -rf victim",
+                "taskset -c 0 rm -rf victim",
+                "taskset 0x1 rm -rf victim",
+                "rlwrap -H /tmp/h rm -rf victim",
             }) do
                 out[#out + 1] = cmd .. " => " .. tostring(VOTE(BASH(cmd, "all", "x")).decision)
             end
