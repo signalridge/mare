@@ -506,7 +506,7 @@ async fn transient_turn_and_session_grants_preserve_static_system_prompt_and_ann
                     STEP = STEP + 1
                     CAPTURED[STEP] = {
                         system = req.system,
-                        messages = mare.json.encode(req.messages),
+                        messages = req.messages,
                     }
                     if STEP == 1 then
                         NEXT_SCOPE = "turn"
@@ -569,14 +569,42 @@ async fn transient_turn_and_session_grants_preserve_static_system_prompt_and_ann
         assert_eq!(sys1, sys2, "turn grant must NOT mutate static system prompt");
         assert_eq!(sys1, sys3, "expiring turn grant must NOT mutate static system prompt");
         assert_eq!(sys1, sys4, "session grant must NOT mutate static system prompt");
+        let outside_slash = outside_str.replace('\\', "/");
         assert!(
-            !sys2.contains(&outside_str) && !sys4.contains(&outside_str),
+            !sys2.contains(&outside_str)
+                && !sys2.contains(&outside_slash)
+                && !sys4.contains(&outside_str)
+                && !sys4.contains(&outside_slash),
             "transient grants must not be embedded in static system prompt"
         );
 
-        let msgs2 = captured[1]["messages"].as_str().unwrap();
-        let msgs3 = captured[2]["messages"].as_str().unwrap();
-        let msgs4 = captured[3]["messages"].as_str().unwrap();
+        fn collect_strings(v: &Value, out: &mut String) {
+            match v {
+                Value::String(s) => {
+                    out.push_str(s);
+                    out.push('\n');
+                }
+                Value::Array(arr) => {
+                    for item in arr {
+                        collect_strings(item, out);
+                    }
+                }
+                Value::Object(map) => {
+                    for val in map.values() {
+                        collect_strings(val, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let message_text = |idx: usize| -> String {
+            let mut out = String::new();
+            collect_strings(&captured[idx]["messages"], &mut out);
+            out
+        };
+        let msgs2 = message_text(1);
+        let msgs3 = message_text(2);
+        let msgs4 = message_text(3);
         assert!(msgs2.contains(&outside_str), "step 2 history must announce transient turn grant: {msgs2}");
         assert!(msgs3.contains("expired"), "turn 2 history must announce turn grant expiration: {msgs3}");
         assert!(msgs4.contains(&outside_str), "step 4 history must announce transient session grant: {msgs4}");
