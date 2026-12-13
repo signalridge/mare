@@ -24,7 +24,7 @@ return function(D)
 	-- session and not persisted.
 	-- Extension points: tools:observe / tools:observation, `read_before_edit = false`.
 	---------------------------------------------------------------------------
-	local observed = {} -- file identity or resolved path -> {kind = "present", size, mtime, hash} | {kind = "absent"}
+	local observed = {} -- resolved path -> {kind = "present", size, mtime, hash} | {kind = "absent"}
 	ctx:on("session/changed", function()
 		observed = {}
 	end)
@@ -71,18 +71,25 @@ return function(D)
 		end
 		return ci and real:lower() or real, ci
 	end
+	-- an observation belongs to the resolved path (the target of a symlink): an atomic replace
+	-- keeps the record, and a hard link is a different path that must be read on its own
 	local function obs_key(path)
 		local abs = mare.fs.resolve(path)
-		local id = mare.fs.identity(abs)
-		if id then
-			return "id:" .. tostring(id)
+		local ok, rp = pcall(mare.fs.resolve_path, abs)
+		if ok and type(rp) == "table" and type(rp.physical) == "string" then
+			local key = rp.physical
+			if mare.os == "windows" then
+				key = key:gsub("\\", "/")
+			end
+			if rp.case_insensitive == true then
+				key = key:lower()
+			end
+			return key
 		end
-		return "path:" .. (path_key(abs, abs))
+		return (path_key(abs, abs))
 	end
 	local function record(path, obs)
-		local abs = mare.fs.resolve(path)
-		observed[obs_key(abs)] = obs
-		observed["path:" .. (path_key(abs, abs))] = obs
+		observed[obs_key(path)] = obs
 	end
 
 	--- observe(path, data?) — record that the agent has seen `path` now (data = its content
@@ -93,8 +100,7 @@ return function(D)
 	end
 	--- observation(path) -> the recorded version or nil
 	function tools.observation(_, _, path)
-		local abs = mare.fs.resolve(path)
-		return observed[obs_key(abs)] or observed["path:" .. (path_key(abs, abs))]
+		return observed[obs_key(path)]
 	end
 
 	local short_path = rel
@@ -141,8 +147,7 @@ return function(D)
 				)
 		end
 		if cfg.read_before_edit then
-			local abs = mare.fs.resolve(path)
-			local prior = observed[obs_key(abs)] or observed["path:" .. (path_key(abs, abs))]
+			local prior = observed[obs_key(path)]
 			if verb == "edit" or cur then
 				if not prior then
 					return nil,

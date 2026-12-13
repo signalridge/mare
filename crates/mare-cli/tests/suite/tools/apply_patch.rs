@@ -593,9 +593,14 @@ async fn apply_patch_tool_preserves_equivalent_and_case_only_moves_and_native_is
             let refused = call(&h, "apply_patch", json!({ "input": unread_patch })).await;
             assert_eq!(refused["is_error"], true, "unread destination file must be refused: {refused}");
             assert!(text(&refused).contains("not_observed"), "{refused}");
-            // `hl_b.txt` is a hard link to the read file `hl_a.txt`, so it shares file identity.
+            // `hl_b.txt` is a hard link to the read file `hl_a.txt`, but a different path: it is
+            // observed on its own.
             let hl_patch =
                 "*** Begin Patch\n*** Update File: hl_a.txt\n*** Move to: hl_b.txt\n@@\n-alpha\n+ALPHA\n*** End Patch";
+            let refused = call(&h, "apply_patch", json!({ "input": hl_patch })).await;
+            assert_eq!(refused["is_error"], true, "unread hard-link destination must be refused: {refused}");
+            assert!(text(&refused).contains("not_observed"), "{refused}");
+            call(&h, "read", json!({ "path": "hl_b.txt" })).await;
             let hl_r = call(&h, "apply_patch", json!({ "input": hl_patch })).await;
             assert!(hl_r["is_error"] != true, "{hl_r}");
             assert!(!env.cwd.join("hl_a.txt").exists(), "distinct hardlink source must be unlinked");
@@ -697,11 +702,11 @@ async fn apply_patch_success_header_is_not_duplicated() {
     .await
 }
 
-/// Regression for #983: hard links and symlinks sharing a file identity share both read
-/// observations (`obs_key`) and live buffered edits across hunks instead of silently losing the
-/// earlier hunk's changes.
+/// Regression for #983: hard links and symlinks sharing a file identity share live buffered
+/// edits across hunks instead of silently losing the earlier hunk's changes. Each hard-link name
+/// is read on its own (#967); a symlink shares its target's observation.
 #[tokio::test]
-async fn apply_patch_hardlinks_and_symlinks_share_observation_and_live_edits() {
+async fn apply_patch_hardlinks_and_symlinks_share_live_edits() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join("h1.txt"), "one\ntwo\n").unwrap();
@@ -712,8 +717,8 @@ async fn apply_patch_hardlinks_and_symlinks_share_observation_and_live_edits() {
             std::os::unix::fs::symlink("target.txt", env.cwd.join("link.txt")).unwrap();
         }
         let h = host(&env).await;
-        // Read only one hard link; the sibling link shares file identity and must also be observed.
         call(&h, "read", json!({ "path": "h1.txt" })).await;
+        call(&h, "read", json!({ "path": "h2.txt" })).await;
         let hardlink_patch = "*** Begin Patch\n*** Update File: h1.txt\n@@\n-one\n+ONE\n*** Update File: h2.txt\n@@\n-two\n+TWO\n*** End Patch";
         let r = call(&h, "apply_patch", json!({ "input": hardlink_patch })).await;
         assert!(r["is_error"] != true, "hard-link multi-hunk patch failed: {r}");

@@ -344,6 +344,21 @@ fn managed_bash_spill_file(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with("bash-") && name.ends_with(".log") && name.len() > "bash-.log".len())
 }
 
+/// A bash spill is named `bash-<pid>-s<start>-...log` (or `bash-<pid>-...log` without a start
+/// time) by the process that streams into it; it stays while that process is still running, however
+/// long the command has been silent.
+fn bash_spill_owner_alive(path: &Path) -> bool {
+    let Some(rest) = path.file_name().and_then(|p| p.to_str()).and_then(|name| name.strip_prefix("bash-")) else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let Some(pid) = parts.next().and_then(|p| p.parse::<u32>().ok()).filter(|&pid| pid > 0) else {
+        return false;
+    };
+    let start = parts.next().and_then(|p| p.strip_prefix('s')).and_then(|s| s.parse::<u64>().ok());
+    crate::peers::alive_with_start_time(pid, start)
+}
+
 fn remove_expired_private_file(
     path: &Path,
     cutoff: SystemTime,
@@ -383,7 +398,7 @@ fn sweep_bash_spills(dir: &Path, cutoff: SystemTime, scope: &Scope, report: &mut
         }
         for file in fs::read_dir(dir)? {
             let path = file?.path();
-            if !managed_bash_spill_file(&path) {
+            if !managed_bash_spill_file(&path) || bash_spill_owner_alive(&path) {
                 continue;
             }
             match remove_expired_private_file(&path, cutoff, scope, &mut || trusted_root(dir)) {
