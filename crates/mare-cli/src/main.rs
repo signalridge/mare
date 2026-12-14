@@ -718,6 +718,9 @@ async fn run_mode(
                     _ = crate::signals::terminate() => {}
                     _ = sigint.recv() => {}
                 }
+                if let Some(srv) = web_server.as_ref() {
+                    srv.mark_shutting_down();
+                }
                 let _ = rpc.manager.shutdown_all_report().await;
                 0
             };

@@ -197,6 +197,10 @@ pub(crate) struct HostWebServer {
 }
 
 impl HostWebServer {
+    pub(crate) fn mark_shutting_down(&self) {
+        self.ready.store(false, Ordering::Release);
+    }
+
     pub(crate) async fn shutdown(&mut self) {
         self.ready.store(false, Ordering::Release);
         self.shutdown.cancel();
@@ -215,6 +219,8 @@ impl HostWebServer {
 
 impl Drop for HostWebServer {
     fn drop(&mut self) {
+        self.ready.store(false, Ordering::Release);
+        self.shutdown.cancel();
         if let Some((path, instance_id)) = self.listener_record.take() {
             remove_listener_record(&path, instance_id);
         }
@@ -395,11 +401,17 @@ fn spawn_local_web_dispatcher(
                         .await;
                     });
                 }
-                LocalWebCmd::HttpRequest { req, query, header_read_timeout, reply } => {
+                LocalWebCmd::HttpRequest { req, query, header_read_timeout, mut reply } => {
                     let rpc = rpc.clone();
                     mare_shared::txn_scope::spawn_local(async move {
-                        let resp = handle_local_http_request(&rpc, *req, query, header_read_timeout).await;
-                        let _ = reply.send(resp);
+                        tokio::select! {
+                            _ = reply.closed() => {
+                                tracing::debug!("http client disconnected before local route handler completed");
+                            }
+                            resp = handle_local_http_request(&rpc, *req, query, header_read_timeout) => {
+                                let _ = reply.send(resp);
+                            }
+                        }
                     });
                 }
             }
@@ -1349,7 +1361,17 @@ async fn handle_http_request(
         return Ok(resp);
     }
 
-    if (*req.method() == Method::GET || *req.method() == Method::HEAD) && (path == "/readyz" || path == "/healthz") {
+    if (*req.method() == Method::GET || *req.method() == Method::HEAD) && path == "/healthz" {
+        let body = if *req.method() == Method::HEAD { empty_body() } else { full_body(r#"{"status":"alive"}"#) };
+        return Ok(hyper::Response::builder()
+            .status(StatusCode::OK)
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .header(http::header::CACHE_CONTROL, "no-store")
+            .body(body)
+            .unwrap_or_else(|_| plain_status_response(StatusCode::OK, "alive")));
+    }
+
+    if (*req.method() == Method::GET || *req.method() == Method::HEAD) && path == "/readyz" {
         let is_ready = ctx.ready.load(Ordering::Acquire);
         let status = if is_ready { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
         let body = if *req.method() == Method::HEAD {

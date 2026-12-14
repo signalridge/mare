@@ -5655,3 +5655,506 @@ async fn transport_ping_and_healthz_survive_3s_lua_localset_stall() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn serve_with_io_does_not_execute_buffered_requests_after_writer_terminates() {
+    struct CountingReader {
+        inner: super::ChannelMessageReader,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl super::RpcMessageReader for CountingReader {
+        async fn next_message(&mut self, max: usize) -> super::Line {
+            let line = self.inner.next_message(max).await;
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            line
+        }
+    }
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let opts = HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
+
+            for trial in 0..20 {
+                let (inbound_tx, inbound_rx) = tokio::sync::mpsc::channel(8);
+                inbound_tx
+                    .send(super::Line::Text(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": trial,
+                            "method": "initialize",
+                            "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} }
+                        })
+                        .to_string(),
+                    ))
+                    .await
+                    .unwrap();
+                let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let reader =
+                    CountingReader { inner: super::ChannelMessageReader::new(inbound_rx), reads: reads.clone() };
+                let (out_tx, out_rx) = tokio::sync::mpsc::channel(8);
+                drop(out_rx);
+                let writer = tokio::spawn(async { Ok(()) });
+                // Ensure the writer JoinHandle is already Poll::Ready before serve_with_io enters select!.
+                while !writer.is_finished() {
+                    tokio::task::yield_now().await;
+                }
+                super::serve_with_io(
+                    rpc.clone(),
+                    reader,
+                    out_tx,
+                    writer,
+                    None,
+                    Principal::Owner,
+                    false,
+                    true,
+                    None,
+                    std::future::pending(),
+                )
+                .await;
+                assert_eq!(
+                    reads.load(std::sync::atomic::Ordering::Acquire),
+                    0,
+                    "trial {trial}: serve_with_io consumed buffered request after writer already terminated"
+                );
+            }
+
+            let _ = rpc.manager.shutdown_all().await;
+            drop(guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn host_webserver_drop_cancels_listener_and_tasks() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let opts = HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": {
+                        "enabled": true,
+                        "host": "127.0.0.1",
+                        "port": 0,
+                        "token": "test-drop-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
+            let cfg = rt.host.config();
+            let srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let addr = srv.addr;
+
+            // Keep an idle HTTP keep-alive connection open, then drop `srv` without calling shutdown().
+            let mut keepalive = TcpStream::connect(addr).await.unwrap();
+            keepalive
+                .write_all(
+                    format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: keep-alive\r\n\r\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut head = vec![0u8; 512];
+            let n = tokio::time::timeout(Duration::from_secs(2), keepalive.read(&mut head)).await.unwrap().unwrap();
+            let head_str = String::from_utf8_lossy(&head[..n]);
+            assert!(head_str.starts_with("HTTP/1.1 200"), "{head_str}");
+
+            drop(srv);
+
+            let mut eof_buf = [0u8; 16];
+            let eof_n = tokio::time::timeout(Duration::from_secs(2), keepalive.read(&mut eof_buf))
+                .await
+                .expect("HostWebServer::drop must cancel keep-alive connection and tasks")
+                .unwrap();
+            assert_eq!(eof_n, 0, "expected EOF on keep-alive connection after HostWebServer::drop");
+
+            let _ = rpc.manager.shutdown_all().await;
+            drop(guard);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_client_disconnect_cancels_local_route_handler() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let plugins_dir = dir.path().join(".mare").join("plugins");
+            std::fs::create_dir_all(&plugins_dir).unwrap();
+            let token = "test-cancel-route-0123456789abcdef";
+            let entered_label = format!("route_cancel:entered:{}", std::process::id());
+            let completed_label = format!("route_cancel:completed:{}", std::process::id());
+            let closed_label = format!("route_cancel:closed:{}", std::process::id());
+            std::fs::write(
+                plugins_dir.join("slow_route.lua"),
+                format!(
+                    r#"return {{
+    name = "slow_route",
+    inject = {{ "webserver" }},
+    apply = function(ctx)
+        ctx.webserver:register_route("/slow-disconnect", {{
+            method = "GET",
+            handle = function()
+                local _cleanup <close> = setmetatable({{}}, {{
+                    __close = function()
+                        mare.profile.mark("{closed_label}")
+                    end,
+                }})
+                mare.profile.mark("{entered_label}")
+                mare.task.sleep(5000)
+                mare.profile.mark("{completed_label}")
+                return {{ status = 200, body = "finished" }}
+            end,
+        }})
+    end,
+}}"#
+                ),
+            )
+            .unwrap();
+
+            let opts = HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": {
+                        "enabled": true,
+                        "host": "127.0.0.1",
+                        "port": 0,
+                        "token": token,
+                        "accept_partial": ["fs_host_protect"]
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
+            let cfg = rt.host.config();
+            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let addr = srv.addr;
+
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            client
+                .write_all(
+                    format!(
+                        "GET /slow-disconnect HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !mare_shared::profile::entries().iter().any(|e| e.label == entered_label) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("slow route did not enter within 3s");
+
+            // Abruptly disconnect client -> hyper cancels handle_http_request -> reply.closed() cancels Lua route.
+            drop(client);
+
+            tokio::time::timeout(Duration::from_millis(500), async {
+                while !mare_shared::profile::entries().iter().any(|e| e.label == closed_label) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("route handler was not cancelled on HTTP client disconnect within 500ms");
+
+            assert!(
+                !mare_shared::profile::entries().iter().any(|e| e.label == completed_label),
+                "cancelled route handler must not run past mare.task.sleep(5000)"
+            );
+
+            srv.shutdown().await;
+            let _ = rpc.manager.shutdown_all().await;
+            drop(guard);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_inbound_saturation_returns_32001_and_preserves_connection_and_lifecycle() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let plugins_dir = dir.path().join(".mare").join("plugins");
+            std::fs::create_dir_all(&plugins_dir).unwrap();
+            let token = "test-ws-overload-token-0123456789";
+            let entered_label = format!("ws_overload_stall:entered:{}", std::process::id());
+            std::fs::write(
+                plugins_dir.join("ws_overload_stall.lua"),
+                format!(
+                    r#"return {{
+    name = "ws_overload_stall",
+    inject = {{ "webserver" }},
+    apply = function(ctx)
+        ctx.webserver:register_route("/stall-for-ws-overload", {{
+            method = "GET",
+            handle = function()
+                mare.profile.mark("{entered_label}")
+                local t0 = mare.task.now()
+                while (mare.task.now() - t0) < 400 do
+                end
+                return {{ status = 200, body = "resumed" }}
+            end,
+        }})
+    end,
+}}"#
+                ),
+            )
+            .unwrap();
+
+            let opts = HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": {
+                        "enabled": true,
+                        "host": "127.0.0.1",
+                        "port": 0,
+                        "token": token,
+                        "accept_partial": ["fs_host_protect"]
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: false,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
+            let cfg = rt.host.config();
+            let mut srv = crate::web::start_host_webserver_with_overrides(
+                &rpc,
+                &cfg,
+                None,
+                crate::web::WebTransportOverrides {
+                    ws_ping_interval: Some(Duration::from_millis(80)),
+                    ws_pong_timeout: Some(Duration::from_millis(500)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let addr = srv.addr;
+
+            let ws_url = format!("ws://{addr}/rpc?token={token}");
+            let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+            ws.send(Message::Text(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "protocol_version": mare_protocol::PROTOCOL_VERSION, "capabilities": {} }
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+            let _ = ws_next_text_matching(&mut ws, "\"id\":1").await;
+
+            // Trigger 400ms LocalSet stall via HTTP so inbound_tx fills up on the worker pool.
+            let stall_http = tokio::spawn(async move {
+                let resp = raw_http_with_timeout(
+                    addr,
+                    &format!(
+                        "GET /stall-for-ws-overload HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                    ),
+                    Duration::from_secs(5),
+                )
+                .await;
+                assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("resumed"), "{resp}");
+            });
+
+            let flood_ws = tokio::spawn(async move {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while !mare_shared::profile::entries().iter().any(|e| e.label == entered_label) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("LocalSet stall did not start");
+
+                // Flood 72 status.get requests while the LocalSet is stalled (channel capacity = 64).
+                for id in 100..172 {
+                    ws.send(Message::Text(
+                        json!({ "jsonrpc": "2.0", "id": id, "method": "status.get", "params": {} })
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+
+                let mut overloaded_ids = Vec::new();
+                let mut ok_ids = Vec::new();
+                let mut pings = 0usize;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while overloaded_ids.len() + ok_ids.len() < 72 {
+                    let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    assert!(
+                        !rem.is_zero(),
+                        "timed out waiting for 72 replies: ok={} overloaded={}",
+                        ok_ids.len(),
+                        overloaded_ids.len()
+                    );
+                    match tokio::time::timeout(rem, ws.next()).await.unwrap() {
+                        Some(Ok(Message::Text(t))) => {
+                            let v: J = serde_json::from_str(&t).unwrap();
+                            if let Some(id) = v["id"].as_i64()
+                                && (100..172).contains(&id)
+                            {
+                                if v["error"]["code"] == -32001 {
+                                    assert_eq!(v["error"]["message"], "Server overloaded; retry later.", "{v}");
+                                    overloaded_ids.push(id);
+                                } else if v["error"].is_null() {
+                                    ok_ids.push(id);
+                                } else {
+                                    panic!("unexpected RPC error for id {id}: {v}");
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Ping(p))) => {
+                            pings += 1;
+                            ws.send(Message::Pong(p)).await.unwrap();
+                        }
+                        Some(Ok(Message::Pong(_))) => {}
+                        other => panic!("unexpected WS frame during saturation test: {other:?}"),
+                    }
+                }
+                assert!(
+                    !overloaded_ids.is_empty(),
+                    "expected at least some -32001 overload rejections when flooding 72 requests into 64-slot queue"
+                );
+                assert_eq!(ok_ids.len(), 64, "expected all 64 queued requests to drain and succeed; got {ok_ids:?}");
+                assert!(pings >= 1, "expected WS pings to keep working during saturation");
+
+                // Connection must still respond cleanly to shutdown (Close 1000).
+                ws
+            });
+
+            stall_http.await.unwrap();
+            let mut ws = flood_ws.await.unwrap();
+            srv.shutdown().await;
+            let close_outcome = tokio::time::timeout(Duration::from_secs(2), read_ws_close(&mut ws, true))
+                .await
+                .expect("WS shutdown close timed out");
+            assert_eq!(close_outcome, WsCloseOutcome::Closed(Some(1000)));
+            let _ = rpc.manager.shutdown_all().await;
+            drop(guard);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn mark_shutting_down_makes_readyz_503_while_healthz_stays_200() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let opts = HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Rpc,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": { "permissions": { "enabled": false } },
+                    "webserver": {
+                        "enabled": true,
+                        "host": "127.0.0.1",
+                        "port": 0,
+                        "token": "test-readyz-token-0123456789abcdef",
+                        "accept_partial": ["fs_host_protect"]
+                    }
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({ "no_session": true }),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(rt.session_id.clone()), false);
+            let cfg = rt.host.config();
+            let mut srv = start_host_webserver(&rpc, &cfg, None).await.unwrap();
+            let addr = srv.addr;
+
+            let ready_before =
+                raw_http(addr, &format!("GET /readyz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")).await;
+            assert!(
+                ready_before.starts_with("HTTP/1.1 200") && ready_before.contains(r#"{"status":"ready"}"#),
+                "expected 200 ready before shutdown: {ready_before}"
+            );
+            let health_before =
+                raw_http(addr, &format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")).await;
+            assert!(
+                health_before.starts_with("HTTP/1.1 200") && health_before.contains(r#"{"status":"alive"}"#),
+                "expected 200 alive before shutdown: {health_before}"
+            );
+
+            srv.mark_shutting_down();
+
+            let ready_during =
+                raw_http(addr, &format!("GET /readyz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")).await;
+            assert!(
+                ready_during.starts_with("HTTP/1.1 503") && ready_during.contains(r#"{"status":"shutting_down"}"#),
+                "expected 503 shutting_down after mark_shutting_down: {ready_during}"
+            );
+            let head_ready_during =
+                raw_http(addr, &format!("HEAD /readyz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")).await;
+            assert!(
+                head_ready_during.starts_with("HTTP/1.1 503"),
+                "expected HEAD /readyz 503 after mark_shutting_down: {head_ready_during}"
+            );
+            let health_during =
+                raw_http(addr, &format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")).await;
+            assert!(
+                health_during.starts_with("HTTP/1.1 200") && health_during.contains(r#"{"status":"alive"}"#),
+                "expected /healthz to remain 200 alive during shutdown: {health_during}"
+            );
+
+            srv.shutdown().await;
+            let _ = rpc.manager.shutdown_all().await;
+            drop(guard);
+        })
+        .await;
+}
