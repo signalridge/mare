@@ -622,6 +622,7 @@ impl Host {
             waits,
             orchestrator: std::cell::RefCell::new(None),
             startup_gc: std::cell::RefCell::new(if opts.mode == Mode::Tui { startup_gc.take() } else { None }),
+            app_ready_started: std::cell::Cell::new(false),
             app_ready_done,
             ui_ready_emitted: std::cell::Cell::new(false),
         });
@@ -681,9 +682,13 @@ impl Host {
 
     /// Emit deferred `app/ready` once caller-side UI/capability bridges are installed.
     pub async fn emit_app_ready(&self) {
+        if self.app_ready_started.replace(true) {
+            return;
+        }
         self.kernel.emit("app/ready", MultiValue::new()).await;
         clear_fork_images_arg(self.lua());
         self.app_ready_done.set(true);
+        self.kernel.drain_on_ready().await;
     }
 
     /// Emit `ui/ready` once after `app/ready` has completed and an interactive UI responder is

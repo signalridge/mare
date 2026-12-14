@@ -226,26 +226,29 @@ impl ResumeGuard {
         steer: mpsc::Sender<SteerMessage>,
         transcript_cmd: Option<mpsc::UnboundedSender<ChildTranscriptCmd>>,
         resume_spec: ResumeSpec,
-    ) {
-        let Some(id) = self.id.take() else { return };
+    ) -> Option<AgentEntry> {
+        let id = self.id.take()?;
         let mut inner = self.registry.inner.lock().unwrap();
-        if let Some(entry) = inner.entries.get_mut(&id) {
-            entry.info = info;
-            entry.result_rx = result_rx;
-            entry.cancel = cancel;
-            entry.cancel_scope = cancel_scope;
-            entry.inherits_parent_preset = inherits_parent_preset;
-            entry.steer = steer;
-            entry.transcript_cmd = transcript_cmd;
-            entry.retained_messages = None;
-            entry.final_status = None;
-            entry.collected = false;
-            entry.resume_spec = Some(resume_spec);
-            entry.resuming = false;
-        }
+        let entry = inner.entries.get_mut(&id)?;
+        let mut prior = entry.clone();
+        prior.resuming = false;
+        entry.info = info;
+        entry.result_rx = result_rx;
+        entry.cancel = cancel;
+        entry.cancel_scope = cancel_scope;
+        entry.inherits_parent_preset = inherits_parent_preset;
+        entry.steer = steer;
+        entry.transcript_cmd = transcript_cmd;
+        entry.retained_messages = None;
+        entry.final_status = None;
+        entry.collected = false;
+        entry.resume_spec = Some(resume_spec);
+        entry.resuming = false;
+        Some(prior)
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct AgentEntry {
     pub info: AgentInfo,
     pub parent_session_epoch: Option<String>,
@@ -540,6 +543,26 @@ impl AgentRegistry {
             entry.transcript_cmd = None;
         }
         Self::prune_locked(&mut inner);
+    }
+
+    pub(crate) fn restore_entry(&self, mut entry: AgentEntry) {
+        let id = entry.info.subagent_id.clone();
+        entry.resuming = false;
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(name) = entry.info.name.as_ref().filter(|n| !n.is_empty()) {
+            inner.lookup_names.insert(id.clone(), name.clone());
+        }
+        if !inner.entries.contains_key(&id) {
+            inner.order.push(id.clone());
+        }
+        inner.entries.insert(id, entry);
+    }
+
+    pub(crate) fn remove_entry(&self, session_id: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.entries.remove(session_id);
+        inner.lookup_names.remove(session_id);
+        inner.order.retain(|id| id != session_id);
     }
 
     fn resolve_id_locked<'a>(&self, inner: &'a RegistryInner, session_id_or_name: &str) -> Option<&'a str> {

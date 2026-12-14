@@ -1698,6 +1698,86 @@ async fn tui_browse_double_esc_skills_and_model_key_isolate_command_errors() {
     .await
 }
 
+/// mare-plugins#168: `run_local` must not emit a duplicate warning `ui.notify` when a rejected
+/// command already emitted the exact same warning message during `run()`, while still emitting
+/// the warning when the command did NOT already notify (or notified with a different message).
+#[tokio::test]
+async fn run_local_deduplicates_identical_warning_notify_on_rejected_command() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut b = env.host().faux(json!([])).no_session();
+        b.opts.mode = mare_shared::ui::Mode::Tui;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, r#"mare.ui.connected = function() return true end"#).await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+        exec(
+            &h,
+            r#"
+            N = {}
+            mare.ui.notify = function(t, lvl) N[#N + 1] = (lvl or "info") .. ":" .. tostring(t) end
+            local picked
+            mare.ui.select = function(opts)
+              for i, item in ipairs(opts.items or {}) do
+                if item.label == picked then return i end
+              end
+              return nil
+            end
+            _G.set_pick = function(l) picked = l end
+
+            CM:register("pre-notified", {
+              run = function()
+                ui.notify("already warned", "warning")
+                return { status = "rejected", reason = "already warned" }
+              end,
+            })
+            CM:register("unnotified", {
+              run = function()
+                return { status = "rejected", reason = "only returned" }
+              end,
+            })
+            CM:register("other-warn", {
+              run = function()
+                ui.notify("side note", "warning")
+                return { status = "rejected", reason = "rejection reason" }
+              end,
+            })
+            "#,
+        )
+        .await;
+
+        // 1. Pre-notified plugin rejection: warning must appear once, not twice.
+        exec(&h, r#"N = {}; set_pick("/pre-notified"); C.cordis:get("commands"):run("/commands")"#).await;
+        let n1 = notices(&h).await;
+        assert_eq!(n1, "warning:already warned", "duplicate warning must be deduplicated, got: {n1}");
+
+        // 2. Un-notified plugin rejection: run_local must still emit the warning once.
+        exec(&h, r#"N = {}; set_pick("/unnotified"); C.cordis:get("commands"):run("/commands")"#).await;
+        let n2 = notices(&h).await;
+        assert_eq!(n2, "warning:only returned", "unnotified rejection must still warn: {n2}");
+
+        // 3. Different warning inside run() + different rejection reason: both must appear.
+        exec(&h, r#"N = {}; set_pick("/other-warn"); C.cordis:get("commands"):run("/commands")"#).await;
+        let n3 = notices(&h).await;
+        assert_eq!(
+            n3, "warning:side note\nwarning:rejection reason",
+            "distinct warning and rejection reason must both appear: {n3}"
+        );
+
+        // 4. Core built-in rejection (/resume in --no-session): must still warn once.
+        exec(&h, r#"N = {}; set_pick("/resume"); C.cordis:get("commands"):run("/commands")"#).await;
+        let n4 = notices(&h).await;
+        assert_eq!(
+            n4, "warning:/resume isn't available without a saved session (--no-session)",
+            "core built-in rejection must still warn once: {n4}"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Alias argument completion (`/effort <Tab>`) and unavailable completion hints (`(after this
 /// turn)` / `(unavailable here)` with `MareDim`); plus in-process `/q` and `/status` exemption
 /// when `exec_gate` is poisoned; plus `/doctor` warning redaction & quiet non-UI RPC mode.

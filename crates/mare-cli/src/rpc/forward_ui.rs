@@ -1242,11 +1242,6 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                 let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                     return Ok((Value::Nil, Some("unavailable".to_string())));
                 };
-                if ui_unavailable(&conn, &host)
-                    && !can_park_ui(&conn, conn.cap_revision.get(), Arc::as_ptr(&host) as usize)
-                {
-                    return Ok((Value::Nil, Some("unavailable".to_string())));
-                }
                 let mut questions = vec![];
                 if let Some(list) = t.get::<Option<Table>>("questions")? {
                     for qv in list.sequence_values::<Value>() {
@@ -1327,11 +1322,6 @@ pub(super) fn forward_ui_on(conn: &Rc<Conn>, session_id: &str, host: &Arc<Host>,
                     let (Some(conn), Some(host)) = (w.upgrade(), wh.upgrade()) else {
                         return Ok((Value::Nil, Some("unavailable".to_string())));
                     };
-                    if ui_unavailable(&conn, &host)
-                        && !can_park_ui(&conn, conn.cap_revision.get(), Arc::as_ptr(&host) as usize)
-                    {
-                        return Ok((Value::Nil, Some("unavailable".to_string())));
-                    }
                     let (prompt, default, cancel) = match prompt_or_tbl {
                         Value::Table(t) => {
                             let p = t

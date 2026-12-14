@@ -219,7 +219,7 @@ fn open_sessions_index() -> Option<mare_store::index::Index> {
     mare_store::index::Index::open(&dir).ok()
 }
 
-fn resolve_ancestor_keys(base: &Path, owner: &str, ownership: &OwnershipState) -> HashSet<String> {
+fn resolve_ancestor_keys(owner: &str, ownership: &OwnershipState) -> HashSet<String> {
     let me = owner_key(owner);
     let mut ancestors = HashSet::new();
     let mut visited = HashSet::from([me.clone()]);
@@ -259,11 +259,10 @@ fn resolve_ancestor_keys(base: &Path, owner: &str, ownership: &OwnershipState) -
             }
         }
     }
-    let _ = base;
     ancestors
 }
 
-fn has_surviving_other_owners(target_key: &str, spill_id: &str, exclude_key: &str, ownership: &OwnershipState) -> bool {
+fn build_children_map(ownership: &OwnershipState) -> HashMap<String, Vec<String>> {
     let mut children: HashMap<String, Vec<String>> = HashMap::new();
     for (child_k, parent_k) in &ownership.parents {
         children.entry(parent_k.clone()).or_default().push(child_k.clone());
@@ -282,6 +281,16 @@ fn has_surviving_other_owners(target_key: &str, spill_id: &str, exclude_key: &st
             }
         }
     }
+    children
+}
+
+fn has_surviving_other_owners_with_children(
+    target_key: &str,
+    spill_id: &str,
+    exclude_key: &str,
+    ownership: &OwnershipState,
+    children: &HashMap<String, Vec<String>>,
+) -> bool {
     let revoked = ownership.revoked.get(spill_id);
     let mut seen = HashSet::from([target_key.to_owned()]);
     let mut queue = VecDeque::from([target_key.to_owned()]);
@@ -300,6 +309,11 @@ fn has_surviving_other_owners(target_key: &str, spill_id: &str, exclude_key: &st
     false
 }
 
+fn has_surviving_other_owners(target_key: &str, spill_id: &str, exclude_key: &str, ownership: &OwnershipState) -> bool {
+    let children = build_children_map(ownership);
+    has_surviving_other_owners_with_children(target_key, spill_id, exclude_key, ownership, &children)
+}
+
 pub(super) fn resolve_read_path(base: &Path, owner: &str, spill_id: &str) -> Result<PathBuf, (&'static str, String)> {
     let (target_key, _stem, path) = parse_spill_id(base, spill_id)?;
     let me = owner_key(owner);
@@ -307,7 +321,7 @@ pub(super) fn resolve_read_path(base: &Path, owner: &str, spill_id: &str) -> Res
     if ownership.revoked.get(spill_id).is_some_and(|s| s.contains(&me)) {
         return Err(("spill.unknown_spill", "spill object not found".into()));
     }
-    if target_key == me || resolve_ancestor_keys(base, owner, &ownership).contains(&target_key) {
+    if target_key == me || resolve_ancestor_keys(owner, &ownership).contains(&target_key) {
         return Ok(path);
     }
     Err(("spill.unknown_spill", "spill object does not belong to this session".into()))
@@ -347,13 +361,22 @@ fn release_session_ownership(base: &Path, session_id: &str) -> mlua::Result<()> 
     let mut ownership = OwnershipState::load_if_exists(base);
     let me = owner_key(session_id);
     ownership.deleted_sessions.insert(me.clone());
+    let children = build_children_map(&ownership);
     let candidate_ids: Vec<String> = ownership.revoked.keys().cloned().collect();
     for spill_id in candidate_ids {
-        if let Ok((target_key, _stem, path)) = parse_spill_id(base, &spill_id)
-            && !has_surviving_other_owners(&target_key, &spill_id, &me, &ownership)
-        {
-            let _ = fs::remove_file(&path);
-            ownership.revoked.remove(&spill_id);
+        match parse_spill_id(base, &spill_id) {
+            Ok((target_key, _stem, path)) => {
+                if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                    ownership.revoked.remove(&spill_id);
+                } else if !has_surviving_other_owners_with_children(&target_key, &spill_id, &me, &ownership, &children)
+                {
+                    let _ = fs::remove_file(&path);
+                    ownership.revoked.remove(&spill_id);
+                }
+            }
+            Err(_) => {
+                ownership.revoked.remove(&spill_id);
+            }
         }
     }
     ownership.save(base)
@@ -368,7 +391,7 @@ fn delete_spill_for_owner(base: &Path, owner: &str, spill_id: &str) -> Result<()
     if ownership.revoked.get(spill_id).is_some_and(|s| s.contains(&me)) {
         return Err(("spill.unknown_spill", "spill object not found".into()));
     }
-    if target_key != me && !resolve_ancestor_keys(base, owner, &ownership).contains(&target_key) {
+    if target_key != me && !resolve_ancestor_keys(owner, &ownership).contains(&target_key) {
         return Err(("spill.unknown_spill", "spill object does not belong to this session".into()));
     }
     validate(base, &path).map_err(unknown_spill_err)?;
@@ -1173,7 +1196,7 @@ fn store_api(lua: &Lua, store: std::sync::Arc<local::Store>, prefix: &str, with_
                 }
                 let base = inherits_store.config.root.clone();
                 let ownership = OwnershipState::load_if_exists(&base);
-                Ok(resolve_ancestor_keys(&base, &child_id, &ownership).contains(&owner_key(&ancestor_id)))
+                Ok(resolve_ancestor_keys(&child_id, &ownership).contains(&owner_key(&ancestor_id)))
             },
         )?,
     )?;
@@ -1513,5 +1536,45 @@ mod tests {
 
         release_session_ownership(&base, "grandchild-s").unwrap();
         assert!(!path.exists(), "physical spill file must be removed once last surviving owner is released");
+    }
+
+    #[test]
+    fn release_session_ownership_prunes_missing_and_invalid_revoked_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("spill-results");
+
+        // Spill 1: owned by root-a, shared with child-a, deleted by root-a, then swept from disk
+        // while child-a is still alive.
+        let p_swept = save(&base, "root-a", b"swept\n").unwrap();
+        let spill_swept = format!("{}:{}", owner_key("root-a"), p_swept.file_stem().unwrap().to_str().unwrap());
+        share_ownership(&base, "root-a", "child-a").unwrap();
+        delete_spill_for_owner(&base, "root-a", &spill_swept).unwrap();
+        fs::remove_file(&p_swept).unwrap();
+
+        // Spill 2: owned by root-b, shared with child-b, deleted by root-b, then child-b releases.
+        let p_live = save(&base, "root-b", b"live\n").unwrap();
+        let spill_live = format!("{}:{}", owner_key("root-b"), p_live.file_stem().unwrap().to_str().unwrap());
+        share_ownership(&base, "root-b", "child-b").unwrap();
+        delete_spill_for_owner(&base, "root-b", &spill_live).unwrap();
+
+        // Inject a malformed revoked key directly into .ownership.json.
+        {
+            let _guard = lock_ownership(&base).unwrap();
+            let mut st = OwnershipState::load_if_exists(&base);
+            st.revoked.entry("bad-key".into()).or_default().insert(owner_key("root-a"));
+            st.save(&base).unwrap();
+        }
+
+        // Releasing child-b (unrelated to child-a) must remove p_live AND prune both the
+        // swept spill_swept (even though child-a is not deleted!) and the malformed key.
+        release_session_ownership(&base, "child-b").unwrap();
+        assert!(!p_live.exists(), "live spill owned only by released child-b must be removed");
+
+        let reloaded = OwnershipState::load_if_exists(&base);
+        assert!(
+            reloaded.revoked.is_empty(),
+            "missing/invalid/released revoked spill entries must be pruned, found: {:?}",
+            reloaded.revoked.keys().collect::<Vec<_>>()
+        );
     }
 }

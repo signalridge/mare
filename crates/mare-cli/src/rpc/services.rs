@@ -610,7 +610,6 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
                             && part_obj.get("data").and_then(J::as_str).is_none_or(str::is_empty)
                             && let Some(path) = part_obj.get("path").and_then(J::as_str).map(str::to_owned)
                         {
-                            super::dispatch::check_image_path_access(conn, &rt.host)?;
                             let encoded = super::dispatch::read_policy_image(conn, &rt.host, &path).await?;
                             part_obj.insert("mime".into(), J::String(encoded.mime.to_string()));
                             part_obj.insert("data".into(), J::String(encoded.data));

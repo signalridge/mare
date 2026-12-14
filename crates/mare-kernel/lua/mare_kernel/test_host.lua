@@ -86,10 +86,14 @@ return function(outer, test_prims, helpers, opts)
 		end
 	end
 	local ready = false
+	local drain_on_ready
 	root:on("app/ready", function()
 		ready = true
+		if drain_on_ready then
+			drain_on_ready()
+		end
 	end, { global = true })
-	calls.install_on_ready(root, cordis, function()
+	drain_on_ready = calls.install_on_ready(root, cordis, function()
 		return ready
 	end)
 

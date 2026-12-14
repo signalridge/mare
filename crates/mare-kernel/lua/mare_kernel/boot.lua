@@ -190,7 +190,7 @@ return function(prims)
 			end
 		end
 	end
-	calls.install_on_ready(root, cordis, function()
+	booted.drain_on_ready = calls.install_on_ready(root, cordis, function()
 		return type(mare) == "table"
 			and type(mare.app) == "table"
 			and type(mare.app.ready) == "function"

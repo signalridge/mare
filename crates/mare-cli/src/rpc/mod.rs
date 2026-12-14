@@ -417,6 +417,13 @@ impl RpcRuntime {
                 let mut defaults = rpc.runtime_defaults.borrow_mut();
                 if defaults.anchor_session_id.as_deref() == Some(old_sid) {
                     defaults.anchor_session_id = Some(new_sid.to_owned());
+                    defaults.anchor_host = Some(Arc::downgrade(&new_rt.host));
+                }
+                if let Some((sw_sid, sw_host, _)) = defaults.switched_anchor.as_mut()
+                    && sw_sid == old_sid
+                {
+                    *sw_sid = new_sid.to_owned();
+                    *sw_host = Arc::downgrade(&new_rt.host);
                 }
             }
             rpc.cancel_parked_waits_for_session(old_sid);
@@ -565,19 +572,17 @@ impl RpcRuntime {
                 .is_some_and(|h| defaults.anchor_reload_epoch.is_some_and(|epoch| epoch != h.reload_epoch()));
             if host_reloaded {
                 *defaults = RuntimeDefaults::default();
-            } else if let Ok(anchor_rt) = self.manager.session(sid) {
-                if defaults.anchor_reload_epoch.is_some_and(|epoch| epoch != anchor_rt.host.reload_epoch()) {
+            } else if self.manager.session(sid).is_err() {
+                if let Some((sw_sid, sw_host, sw_epoch)) = defaults.switched_anchor.clone()
+                    && self.manager.session(&sw_sid).is_ok()
+                {
+                    defaults.anchor_session_id = Some(sw_sid);
+                    defaults.anchor_host = Some(sw_host);
+                    defaults.anchor_reload_epoch = Some(sw_epoch);
+                    defaults.switched_anchor = None;
+                } else {
                     *defaults = RuntimeDefaults::default();
                 }
-            } else if let Some((sw_sid, sw_host, sw_epoch)) = defaults.switched_anchor.clone()
-                && self.manager.session(&sw_sid).is_ok()
-            {
-                defaults.anchor_session_id = Some(sw_sid);
-                defaults.anchor_host = Some(sw_host);
-                defaults.anchor_reload_epoch = Some(sw_epoch);
-                defaults.switched_anchor = None;
-            } else {
-                *defaults = RuntimeDefaults::default();
             }
         }
         defaults.clone()

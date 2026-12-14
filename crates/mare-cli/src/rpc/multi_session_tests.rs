@@ -10073,3 +10073,113 @@ async fn options_set_runtime_defaults_survive_old_anchor_close_and_clear_on_relo
         })
         .await;
 }
+
+/// Issue #1064: When S1 sets `runtime_defaults`, S2 becomes the switched anchor, S2 is rekeyed
+/// in-place via `/new` (`transition({mode="new"})`), and S1 is then closed, `runtime_defaults`
+/// must survive instead of being wiped by stale `switched_anchor` session ID.
+#[tokio::test]
+async fn options_set_runtime_defaults_survive_switched_anchor_rekey_and_old_anchor_close() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let home = tempfile::tempdir().unwrap();
+            let _home_guard = EnvGuard::set("MARE_HOME", home.path());
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("config")).unwrap();
+            std::fs::write(
+                home.path().join("config/init.lua"),
+                "mare.setup({ model = 'faux/echo', plugins = { permissions = { enabled = false }, approvals = { policy = 'ask' } } })\n",
+            )
+            .unwrap();
+            let opts = mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({}),
+                load_init: true,
+                project_trusted: true,
+                args: json!({}),
+                no_user_plugins: true,
+            };
+            let manager = mare_host::HostManager::new();
+            let rt = manager.create_session(opts.clone()).await.unwrap();
+            let s1 = rt.session_id.clone();
+            let rpc = RpcRuntime::new(manager, opts, rt.host.clone(), Some(s1.clone()), false);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let task = tokio::task::spawn_local(serve_manager(rpc.clone(), sr, sw, true, None, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":"3.0","capabilities":{}}}),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 1).await["error"].is_null());
+
+            // 1. S1 sets defaults, then S2 is created (becoming `switched_anchor`).
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "options.set",
+                    "params": { "session_id": s1, "values": { "model": "faux/echo2", "plugins.approvals.policy": "never" } }
+                }),
+            )
+            .await;
+            assert!(read_reply(&mut cr, 2).await["error"].is_null());
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"session.create","params":{}})).await;
+            let s2 = read_reply(&mut cr, 3).await["result"]["session_id"].as_str().unwrap().to_string();
+
+            // 2. S2 is rekeyed in-place via `/new` (`session:transition({mode="new"})`).
+            let rt2 = rpc.manager.session(&s2).unwrap();
+            let svc2 = rt2.host.service_table("session").unwrap();
+            rt2.host.lua().globals().set("REKEY_SVC", svc2).unwrap();
+            rt2.host
+                .lua()
+                .load(r#"return REKEY_SVC:transition({mode="new"}, {owner=REKEY_SVC:identity()})"#)
+                .call_async::<mlua::Table>(())
+                .await
+                .unwrap();
+            let s2_rekeyed = rpc
+                .manager
+                .active_ids()
+                .into_iter()
+                .find(|sid| sid != &s1 && sid != &s2)
+                .expect("S2 must be rekeyed to a new session id");
+
+            // 3. Close S1; S2's rekeyed session must keep defaults alive for S3.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"session.close","params":{"session_id":s1}})).await;
+            assert!(read_reply(&mut cr, 4).await["error"].is_null());
+
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{}})).await;
+            let s3 = read_reply(&mut cr, 5).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":6,"method":"options.get","params":{"session_id":s3,"keys":["model","plugins.approvals.policy"]}}),
+            )
+            .await;
+            let g3 = read_reply(&mut cr, 6).await["result"].clone();
+            assert_eq!(g3["model"], "faux/echo2", "defaults must survive S2 rekey + S1 close: {g3}");
+            assert_eq!(g3["plugins.approvals.policy"], "never", "{g3}");
+
+            // 4. Reloading config on the rekeyed anchor clears defaults as expected.
+            rpc.manager.session(&s2_rekeyed).unwrap().host.reload_config().await.unwrap();
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{}})).await;
+            let s4 = read_reply(&mut cr, 7).await["result"]["session_id"].as_str().unwrap().to_string();
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":8,"method":"options.get","params":{"session_id":s4,"keys":["model","plugins.approvals.policy"]}}),
+            )
+            .await;
+            let g4 = read_reply(&mut cr, 8).await["result"].clone();
+            assert_eq!(g4["model"], "faux/echo", "reload on rekeyed anchor must clear defaults: {g4}");
+            assert_eq!(g4["plugins.approvals.policy"], "ask", "{g4}");
+
+            drop((cw, cr));
+            tokio::time::timeout(Duration::from_secs(10), task).await.unwrap().unwrap();
+            let _ = rpc.manager.shutdown_all().await;
+        })
+        .await;
+}

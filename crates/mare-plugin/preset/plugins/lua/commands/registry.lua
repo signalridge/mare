@@ -85,6 +85,9 @@ function M.create(ctx)
 	local cordis = require("cordis")
 	local mare_lib = require("mare_lib")
 	local await_by_co = setmetatable({}, { __mode = "k" })
+	local warnings_by_co = setmetatable({}, { __mode = "k" })
+	local notify_hook_depth = 0
+	local notify_orig
 
 	local function with_command_await(flag, fn)
 		local co = coroutine.running()
@@ -99,6 +102,54 @@ function M.create(ctx)
 			end,
 		})
 		return fn()
+	end
+
+	local function with_warning_capture(enabled, fn)
+		if not enabled then
+			return nil, fn()
+		end
+		local co = coroutine.running()
+		local seen = {}
+		local prev_seen = co and warnings_by_co[co] or nil
+		if co then
+			warnings_by_co[co] = seen
+		end
+		local hooked = false
+		if type(ui) == "table" and mare_lib.callable(ui.notify) then
+			if notify_hook_depth == 0 then
+				local orig = ui.notify
+				notify_orig = orig
+				ui.notify = function(text, level, ...)
+					if level == "warning" then
+						local cur = coroutine.running()
+						local bucket = cur and warnings_by_co[cur]
+						if bucket then
+							bucket[tostring(text)] = true
+						end
+					end
+					return orig(text, level, ...)
+				end
+			end
+			notify_hook_depth = notify_hook_depth + 1
+			hooked = true
+		end
+		local _restore <close> = setmetatable({}, {
+			__close = function()
+				if co then
+					warnings_by_co[co] = prev_seen
+				end
+				if hooked then
+					notify_hook_depth = notify_hook_depth - 1
+					if notify_hook_depth == 0 then
+						if type(ui) == "table" and notify_orig ~= nil then
+							ui.notify = notify_orig
+						end
+						notify_orig = nil
+					end
+				end
+			end,
+		})
+		return seen, fn()
 	end
 
 	-- name -> stack of definitions; disposing an override restores the previous command
@@ -335,8 +386,10 @@ function M.create(ctx)
 			error({ code = "commands.command_unavailable", message = why }, 0)
 		end
 		local await_async = not return_outcome and coroutine.isyieldable()
-		local ok, res, extra = with_command_await(await_async, function()
-			return pcall(target.run, args, input)
+		local seen_warnings, ok, res, extra = with_warning_capture(return_outcome == true, function()
+			return with_command_await(await_async, function()
+				return pcall(target.run, args, input)
+			end)
 		end)
 		if return_outcome then
 			if not ok then
@@ -346,7 +399,10 @@ function M.create(ctx)
 			end
 			local norm = avail.normalize_result(res, extra)
 			if type(res) == "table" and norm.ok == false and type(norm.message) == "string" and norm.message ~= "" then
-				ui.notify(avail.format_error(norm.message), "warning")
+				local formatted = avail.format_error(norm.message)
+				if not (seen_warnings and (seen_warnings[formatted] or seen_warnings[norm.message])) then
+					ui.notify(formatted, "warning")
+				end
 			end
 			return true, norm
 		end
