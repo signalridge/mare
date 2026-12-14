@@ -234,7 +234,8 @@ return function(ctx, cfg, web, has_selected)
 						value = web:search(args.queries, { cancel = cancel_fn })
 					else
 						local now = mare.task.clock()
-						local cached = cache_get(args.url, now)
+						local cached = (args.start_char ~= nil and args.start_char > 0) and cache_get(args.url, now)
+							or nil
 						if cached then
 							value = lib.copy_deep(cached.value)
 						else

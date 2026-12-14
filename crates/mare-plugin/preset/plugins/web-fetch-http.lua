@@ -48,7 +48,7 @@ return {
 		},
 	},
 	apply = function(ctx, cfg)
-		local sources = type(mare.config_sources) == "function" and mare.config_sources() or nil
+		local sources = mare.config_sources()
 		if type(sources) == "table" then
 			local prefix = "plugins.web-fetch-http.allow_private_hosts"
 			for k, src in pairs(sources) do

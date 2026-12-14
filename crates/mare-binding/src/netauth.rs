@@ -467,12 +467,20 @@ impl NetPolicy {
         } else {
             FakeIpMode::Auto
         };
-        let allow_private_hosts = self
-            .allow_private_hosts
-            .iter()
-            .filter(|p| o.allow_local || o.allow_private_hosts.iter().any(|q| covers(q, p)))
-            .cloned()
-            .collect();
+        let private_side = |a: &Self, b: &Self| -> Vec<String> {
+            if b.allow_local {
+                return a.allow_private_hosts.clone();
+            }
+            a.allow_private_hosts
+                .iter()
+                .filter(|p| b.allow_private_hosts.iter().any(|q| covers(q, p)))
+                .cloned()
+                .collect()
+        };
+        let mut allow_private_hosts = private_side(self, o);
+        allow_private_hosts.extend(private_side(o, self));
+        allow_private_hosts.sort();
+        allow_private_hosts.dedup();
         Self {
             allow,
             deny,
@@ -676,6 +684,40 @@ mod tests {
         // allow_local opts in
         assert_eq!(pol(&["rebind.test"], true).authorize("rebind.test", 80, None).await.unwrap().len(), 1);
         set_resolver_override(None);
+    }
+
+    #[test]
+    fn intersect_allow_private_hosts_is_symmetric() {
+        let with_private = |allow_local: bool, allow_private_hosts: &[&str]| NetPolicy {
+            allow: vec![],
+            deny: vec![],
+            default_allow: true,
+            allow_local,
+            allow_private_hosts: allow_private_hosts.iter().map(|p| validate(p).unwrap()).collect(),
+            fake_ip: FakeIpMode::Off,
+        };
+
+        // Asymmetric pattern containment: ["**.corp"] ∩ ["a.corp"] -> ["a.corp"]
+        let broad = with_private(false, &["**.corp"]);
+        let narrow = with_private(false, &["a.corp"]);
+        assert_eq!(broad.intersect(&narrow).allow_private_hosts, vec!["a.corp"]);
+        assert_eq!(narrow.intersect(&broad).allow_private_hosts, vec!["a.corp"]);
+
+        // Wildcard + dedup symmetry: ["*.corp", "a.corp"] ∩ ["**.corp"] -> ["*.corp", "a.corp"]
+        let left = with_private(false, &["*.corp", "a.corp"]);
+        assert_eq!(left.intersect(&broad).allow_private_hosts, vec!["*.corp", "a.corp"]);
+        assert_eq!(broad.intersect(&left).allow_private_hosts, vec!["*.corp", "a.corp"]);
+
+        // self.allow_local = true preserves o.allow_private_hosts
+        let all_local = with_private(true, &[]);
+        let res_lr = all_local.intersect(&narrow);
+        assert!(!res_lr.allow_local);
+        assert_eq!(res_lr.allow_private_hosts, vec!["a.corp"]);
+
+        // o.allow_local = true preserves self.allow_private_hosts
+        let res_rl = narrow.intersect(&all_local);
+        assert!(!res_rl.allow_local);
+        assert_eq!(res_rl.allow_private_hosts, vec!["a.corp"]);
     }
 }
 

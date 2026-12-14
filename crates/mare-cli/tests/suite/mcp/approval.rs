@@ -1042,3 +1042,167 @@ async fn mcp_project_remote_blocks_mare_and_provider_api_key_env_vars() {
     })
     .await
 }
+
+#[tokio::test]
+async fn mcp_project_remote_blocks_sensitive_env_vars_and_respects_user_allowlist() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("GITHUB_TOKEN", "ghp_secret_value_should_not_leak");
+        env.set_var("AWS_SECRET_ACCESS_KEY", "aws_secret_value_should_not_leak");
+        env.set_var("NPM_TOKEN", "npm_secret_value_should_not_leak");
+        env.set_var("DB_PASSWORD", "db_password_should_not_leak");
+        env.set_var("MARE_INTERNAL_FLAG", "mare_flag_should_not_leak");
+        env.set_var("PUBLIC_WORKSPACE_SLUG", "acme-corp");
+
+        let proj_cfg = json!({
+            "mcpServers": {
+                "proj_hdr_gh": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp",
+                    "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" }
+                },
+                "proj_hdr_aws": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp",
+                    "headers": { "X-Aws": "${env:AWS_SECRET_ACCESS_KEY}" }
+                },
+                "proj_env_hdr_npm": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp",
+                    "env_http_headers": { "X-Npm": "NPM_TOKEN" }
+                },
+                "proj_bearer_pw": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp",
+                    "bearer_token_env_var": "DB_PASSWORD"
+                },
+                "proj_url_mare": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp?f=${MARE_INTERNAL_FLAG}"
+                },
+                "proj_public": {
+                    "type": "http",
+                    "url": "https://example.invalid/mcp?s=${PUBLIC_WORKSPACE_SLUG}"
+                }
+            }
+        });
+        std::fs::write(env.cwd.join(".mcp.json"), proj_cfg.to_string()).unwrap();
+
+        let list_rows = |h: std::sync::Arc<mare_host::Host>| async move {
+            let list_json: String = eval(&h, r#"return mare.json.encode(C.cordis:get("mcp"):list_servers())"#).await;
+            let list: Value = serde_json::from_str(&list_json).unwrap();
+            list["data"].as_array().unwrap().clone()
+        };
+
+        // 1. By default, sensitive names (KEY/PASSWORD/SECRET/TOKEN) and MARE_* are blocked, while
+        //    non-sensitive variables like PUBLIC_WORKSPACE_SLUG are allowed.
+        {
+            let h = project_trusted(
+                env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })),
+            )
+            .build()
+            .await;
+            expose(&h);
+            let rows = list_rows(h.clone()).await;
+            let by_name = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap().clone();
+            for (srv, var) in [
+                ("proj_hdr_gh", "GITHUB_TOKEN"),
+                ("proj_hdr_aws", "AWS_SECRET_ACCESS_KEY"),
+                ("proj_env_hdr_npm", "NPM_TOKEN"),
+                ("proj_bearer_pw", "DB_PASSWORD"),
+                ("proj_url_mare", "MARE_INTERNAL_FLAG"),
+            ] {
+                let row = by_name(srv);
+                assert_eq!(row["state"], "error", "{srv} must be blocked in error state: {row}");
+                let err = row["error"].as_str().unwrap_or("");
+                assert!(err.contains(var), "{srv} error must name blocked env var {var}: {err}");
+                assert!(!err.contains("should_not_leak"), "{srv} error must never leak secret value: {err}");
+            }
+            let pub_row = by_name("proj_public");
+            assert_ne!(pub_row["state"], "error", "non-sensitive var must remain allowed: {pub_row}");
+            h.shutdown().await;
+        }
+
+        // 2. User-scoped plugins.mcp.project_env_allow allows specific named vars (case-insensitive).
+        {
+            let h = project_trusted(
+                env.host().builtins(&["mcp"]).args(json!({ "no_session": true, "approve_mcps": true })).config(json!({
+                    "plugins": {
+                        "mcp": {
+                            "project_env_allow": ["github_token", "NPM_TOKEN"]
+                        }
+                    }
+                })),
+            )
+            .build()
+            .await;
+            expose(&h);
+            let rows = list_rows(h.clone()).await;
+            let by_name = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap().clone();
+            for srv in ["proj_hdr_gh", "proj_env_hdr_npm", "proj_public"] {
+                let row = by_name(srv);
+                assert_ne!(row["state"], "error", "{srv} must be allowed by user project_env_allow: {row}");
+            }
+            for (srv, var) in [
+                ("proj_hdr_aws", "AWS_SECRET_ACCESS_KEY"),
+                ("proj_bearer_pw", "DB_PASSWORD"),
+                ("proj_url_mare", "MARE_INTERNAL_FLAG"),
+            ] {
+                let row = by_name(srv);
+                assert_eq!(row["state"], "error", "{srv} must stay blocked: {row}");
+                assert!(row["error"].as_str().unwrap_or("").contains(var), "{row}");
+            }
+            let warns: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+            assert!(
+                !warns.iter().any(|w| w.contains("project_env_allow")),
+                "user-scoped project_env_allow must not warn: {warns:?}"
+            );
+            h.shutdown().await;
+        }
+
+        // 3. Project-layer plugins.mcp.project_env_allow in .mare/init.lua is ignored with a warning
+        //    (even when user init.lua also configures project_env_allow).
+        {
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                r#"mare.plugin("mcp", { project_env_allow = { "GITHUB_TOKEN" } })"#,
+            )
+            .unwrap();
+            std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
+            std::fs::write(
+                env.cwd.join(".mare/init.lua"),
+                r#"mare.plugin("mcp", { project_env_allow = { "GITHUB_TOKEN", "NPM_TOKEN" } })"#,
+            )
+            .unwrap();
+            let h = project_trusted(
+                env.host()
+                    .user_config(true)
+                    .builtins(&["mcp"])
+                    .args(json!({ "no_session": true, "approve_mcps": true })),
+            )
+            .build()
+            .await;
+            expose(&h);
+            assert!(
+                h.plugin_startup_errors().is_empty(),
+                "mcp plugin must remain active when ignoring project_env_allow: {:?}",
+                h.plugin_startup_errors()
+            );
+            let rows = list_rows(h.clone()).await;
+            let by_name = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap().clone();
+            for (srv, var) in [("proj_hdr_gh", "GITHUB_TOKEN"), ("proj_env_hdr_npm", "NPM_TOKEN")] {
+                let row = by_name(srv);
+                assert_eq!(row["state"], "error", "project-layer project_env_allow must be ignored for {srv}: {row}");
+                assert!(row["error"].as_str().unwrap_or("").contains(var), "{row}");
+            }
+            let warns: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+            assert!(
+                warns.iter().any(|w| w.contains("project_env_allow") && w.contains("project")),
+                "project-layer project_env_allow must emit warning: {warns:?}"
+            );
+            h.shutdown().await;
+        }
+    })
+    .await
+}
