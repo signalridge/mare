@@ -133,17 +133,7 @@ impl ChildEndOutcome {
     }
 }
 
-fn emit_child_end(
-    registry: &AgentRegistry,
-    bindings: Option<&super::ChildBindings>,
-    lifecycle: Option<&mpsc::UnboundedSender<ChildEvent>>,
-    meta: ChildEndMeta,
-    outcome: ChildEndOutcome,
-) {
-    registry.mark_finished(&meta.session_id, outcome.status, outcome.error.clone(), outcome.error_kind.clone());
-    if let Some(bindings) = bindings {
-        bindings.mark_finished(&meta.session_id, registry);
-    }
+fn send_child_end(lifecycle: Option<&mpsc::UnboundedSender<ChildEvent>>, meta: ChildEndMeta, outcome: ChildEndOutcome) {
     if let Some(tx) = lifecycle {
         let _ = tx.send(ChildEvent::End(Box::new(crate::approvals::child_events::ChildEnd {
             subagent_id: meta.session_id,
@@ -165,6 +155,20 @@ fn emit_child_end(
             final_status: outcome.final_status,
         })));
     }
+}
+
+fn emit_child_end(
+    registry: &AgentRegistry,
+    bindings: Option<&super::ChildBindings>,
+    lifecycle: Option<&mpsc::UnboundedSender<ChildEvent>>,
+    meta: ChildEndMeta,
+    outcome: ChildEndOutcome,
+) {
+    registry.mark_finished(&meta.session_id, outcome.status.clone(), outcome.error.clone(), outcome.error_kind.clone());
+    if let Some(bindings) = bindings {
+        bindings.mark_finished(&meta.session_id, registry);
+    }
+    send_child_end(lifecycle, meta, outcome);
 }
 
 /// Drop guard guaranteeing `registry.mark_finished`, transcript closure, and `ChildEvent::End`
@@ -212,23 +216,79 @@ impl Drop for ChildEndGuard {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_NEXT_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn fail_next_spawn_for_test() {
+    FAIL_NEXT_SPAWN.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+fn take_test_spawn_failure() -> bool {
+    FAIL_NEXT_SPAWN.with(|flag| flag.replace(false))
+}
+
+enum SpawnFailurePolicy {
+    FailEntry,
+    RestoreResumed(Option<Box<crate::agent_registry::AgentEntry>>),
+}
+
 pub(super) fn spawn_child_thread(args: ChildRuntimeArgs) -> mlua::Result<()> {
+    spawn_child_thread_with(args, SpawnFailurePolicy::FailEntry)
+}
+
+pub(super) fn spawn_child_thread_for_resume(
+    args: ChildRuntimeArgs,
+    prior_entry: Option<crate::agent_registry::AgentEntry>,
+) -> mlua::Result<()> {
+    spawn_child_thread_with(args, SpawnFailurePolicy::RestoreResumed(prior_entry.map(Box::new)))
+}
+
+fn spawn_child_thread_with(args: ChildRuntimeArgs, failure_policy: SpawnFailurePolicy) -> mlua::Result<()> {
     let on_spawn_error = args.lifecycle.clone();
     let failed_registry = args.registry.clone();
     let failed_bindings = args.bindings.clone();
     let failed_meta = args.meta.clone();
     let failed_transcript = args.transcript.clone();
-    std::thread::Builder::new().name("mare-agent".into()).spawn(move || run_child_thread(args)).map_err(|e| {
-        if let Some(transcript) = failed_transcript {
-            let _ = transcript.close(false);
+    #[cfg(test)]
+    let spawn_res = if take_test_spawn_failure() {
+        Err(std::io::Error::other("injected thread spawn failure"))
+    } else {
+        std::thread::Builder::new().name("mare-agent".into()).spawn(move || run_child_thread(args))
+    };
+    #[cfg(not(test))]
+    let spawn_res = std::thread::Builder::new().name("mare-agent".into()).spawn(move || run_child_thread(args));
+    spawn_res.map_err(|e| {
+        match failure_policy {
+            SpawnFailurePolicy::FailEntry => {
+                if let Some(transcript) = failed_transcript {
+                    let _ = transcript.close(false);
+                }
+                emit_child_end(
+                    &failed_registry,
+                    failed_bindings.as_ref(),
+                    on_spawn_error.as_ref(),
+                    failed_meta,
+                    ChildEndOutcome::failed(e.to_string()),
+                );
+            }
+            SpawnFailurePolicy::RestoreResumed(prior_entry) => {
+                if let Some(transcript) = failed_transcript {
+                    let _ = transcript.close(true);
+                }
+                match prior_entry {
+                    Some(entry) => failed_registry.restore_entry(*entry),
+                    None => failed_registry.remove_entry(&failed_meta.session_id),
+                }
+                if let Some(bindings) = failed_bindings.as_ref() {
+                    bindings.mark_finished(&failed_meta.session_id, &failed_registry);
+                }
+                send_child_end(on_spawn_error.as_ref(), failed_meta, ChildEndOutcome::failed(e.to_string()));
+            }
         }
-        emit_child_end(
-            &failed_registry,
-            failed_bindings.as_ref(),
-            on_spawn_error.as_ref(),
-            failed_meta,
-            ChildEndOutcome::failed(e.to_string()),
-        );
         rt_err(e)
     })?;
     Ok(())

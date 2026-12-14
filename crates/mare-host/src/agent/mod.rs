@@ -23,7 +23,10 @@ use approvals::origin_of;
 use inheritance::{
     apply_inheritance, inherits_parent_preset, parent_permission_sync, validate_and_resolve_history_model,
 };
-use runtime::{ChildEndMeta, ChildRuntimeArgs, current_session_scope, parent_session_identity, spawn_child_thread};
+use runtime::{
+    ChildEndMeta, ChildRuntimeArgs, current_session_scope, parent_session_identity, spawn_child_thread,
+    spawn_child_thread_for_resume,
+};
 
 pub use crate::approvals::child_events::{ChildApproval, ChildEvent, ChildEventsRx};
 
@@ -2225,7 +2228,7 @@ async fn resume_prepared(
     };
     let next_resume_spec =
         ResumeSpec { raw_spec: updated_resume_raw, cwd: cwd.clone(), transcript_path, last_model, last_effort };
-    if let Some(guard) = in_mem_guard {
+    let prior_entry = if let Some(guard) = in_mem_guard {
         guard.commit(
             entry_info.clone(),
             res_rx.clone(),
@@ -2235,7 +2238,7 @@ async fn resume_prepared(
             steer_tx.clone(),
             Some(transcript_cmd_tx),
             next_resume_spec,
-        );
+        )
     } else if let Some(name_reservation) = disk_name_res {
         registry.insert(
             name_reservation,
@@ -2256,47 +2259,53 @@ async fn resume_prepared(
                 resuming: false,
             },
         );
-    }
+        None
+    } else {
+        None
+    };
 
-    spawn_child_thread(ChildRuntimeArgs {
-        prompt,
-        cwd,
-        trust,
-        spec,
-        config,
-        history_model,
-        history_effort,
-        parent_policy,
-        carried,
-        scope: scope.clone(),
-        reservation,
-        parent_net_approver,
-        parent_snapshot: Some(parent_snapshot),
-        inherited_projection,
-        transcript,
-        origin,
-        shares_rules,
-        inherits_parent_preset: inherits_preset,
-        cancel: cancel.clone(),
-        ev_tx,
-        steer_rx,
-        transcript_cmd_rx,
-        res_tx,
-        lifecycle,
-        registry,
-        bindings: child_bindings,
-        meta: ChildEndMeta {
-            child_id,
-            session_id: session_id.clone(),
-            agent_id,
-            agent_type,
-            name: public_name,
-            label,
-            run_id,
-            seq,
-            parent_session: parent_identity,
+    spawn_child_thread_for_resume(
+        ChildRuntimeArgs {
+            prompt,
+            cwd,
+            trust,
+            spec,
+            config,
+            history_model,
+            history_effort,
+            parent_policy,
+            carried,
+            scope: scope.clone(),
+            reservation,
+            parent_net_approver,
+            parent_snapshot: Some(parent_snapshot),
+            inherited_projection,
+            transcript,
+            origin,
+            shares_rules,
+            inherits_parent_preset: inherits_preset,
+            cancel: cancel.clone(),
+            ev_tx,
+            steer_rx,
+            transcript_cmd_rx,
+            res_tx,
+            lifecycle,
+            registry,
+            bindings: child_bindings,
+            meta: ChildEndMeta {
+                child_id,
+                session_id: session_id.clone(),
+                agent_id,
+                agent_type,
+                name: public_name,
+                label,
+                run_id,
+                seq,
+                parent_session: parent_identity,
+            },
         },
-    })?;
+        prior_entry,
+    )?;
     Ok((
         AgentHandle {
             id: session_id,
@@ -3684,5 +3693,175 @@ mod tests {
         assert_eq!(seed_messages[0]["role"], "assistant");
         assert_eq!(seed_messages[0]["content"][0]["type"], "text");
         assert_eq!(seed_messages[0]["content"][0]["text"], "[R_ROLE] ok");
+    }
+
+    /// Issue #1061: If spawning the OS thread fails during InMemory or Disk resume, the child's
+    /// prior Completed status (and transcript `ok = true`) must be restored so it remains
+    /// resumable rather than permanently marked Failed/unresumable.
+    #[tokio::test]
+    async fn resume_preserves_resumability_when_spawn_child_thread_fails() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let children_root = crate::test_utils::TempDir::new("mare-resume-spawn-fail");
+                let script = serde_json::json!([
+                    { "text": "turn-1-ok" },
+                    { "text": "turn-2-ok" },
+                    { "text": "disk-turn-2-ok" }
+                ]);
+                let host = Host::new(crate::HostOptions {
+                    cwd: std::env::temp_dir(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "onboarding": { "plugins": false },
+                            "provider-faux": { "script_json": script.to_string() }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua().clone();
+                let children_dir_str = children_root.path().to_str().unwrap().to_owned();
+                let session_svc = host.service_table(crate::frontend::SESSION_SERVICE).unwrap();
+                let info_fn = mare_shared::lua::reg::test_sync_fn(&lua, move |lua, _svc: Table| {
+                    let t = lua.create_table()?;
+                    t.set("session_id", "parent-resume-test")?;
+                    t.set("children_dir", children_dir_str.as_str())?;
+                    t.set("ephemeral", false)?;
+                    t.set("readonly", false)?;
+                    Ok(Some(t))
+                })
+                .unwrap();
+                let prepare_fn =
+                    mare_shared::lua::reg::test_async_fn(&lua, |_, _svc: Table| async { Ok((true, Value::Nil)) })
+                        .unwrap();
+                session_svc.set("info", info_fn).unwrap();
+                session_svc.set("prepare_children", prepare_fn).unwrap();
+
+                // 1. Start and complete a recorded subagent.
+                let (handle, info) = start_prepared(
+                    &lua,
+                    serde_json::json!({ "prompt": "turn 1", "name": "inmem-worker" }),
+                    None,
+                    StartCallerSnapshot::default(),
+                )
+                .await
+                .map_err(|e| e.message())
+                .unwrap();
+                let sid = info.subagent_id.clone();
+                let ud = lua.create_userdata(handle).unwrap();
+                let _: Value = lua.load("local h = ... return h:wait()").call_async(ud).await.unwrap();
+                let reg = registry(&lua).unwrap();
+                assert_eq!(reg.get(&sid).unwrap().status, AgentStatus::Completed);
+
+                // Locate transcript path on disk (under `children_dir/agents/<run_id>/...`).
+                fn find_jsonl(dir: &std::path::Path) -> Option<PathBuf> {
+                    for entry in std::fs::read_dir(dir).ok()? {
+                        let p = entry.ok()?.path();
+                        if p.is_dir() {
+                            if let Some(found) = find_jsonl(&p) {
+                                return Some(found);
+                            }
+                        } else if p.extension().is_some_and(|e| e == "jsonl") {
+                            return Some(p);
+                        }
+                    }
+                    None
+                }
+                let transcript_path =
+                    find_jsonl(&children_root.path().join("agents")).expect("recorded child transcript must exist");
+
+                // 2. Inject thread spawn failure during InMemory resume.
+                runtime::fail_next_spawn_for_test();
+                let err = resume_prepared(
+                    &lua,
+                    &sid,
+                    serde_json::json!({ "prompt": "turn 2" }),
+                    StartCallerSnapshot::default(),
+                )
+                .await;
+                assert!(err.is_err(), "injected spawn failure must error");
+
+                let after_inmem_fail = reg.get(&sid).expect("InMemory entry must remain in registry");
+                assert_eq!(
+                    after_inmem_fail.status,
+                    AgentStatus::Completed,
+                    "InMemory resume spawn failure must restore Completed status instead of marking Failed"
+                );
+                let reopened = crate::child_transcript::Transcript::reopen_async(
+                    transcript_path.clone(),
+                    sid.clone(),
+                    Some("parent-resume-test".into()),
+                )
+                .await
+                .expect("transcript must remain cleanly closed with ok=true after resume spawn failure");
+                reopened.transcript.close_async(true).await.unwrap();
+
+                // Retrying InMemory resume must succeed.
+                let (handle2, _) = resume_prepared(
+                    &lua,
+                    &sid,
+                    serde_json::json!({ "prompt": "turn 2 retry" }),
+                    StartCallerSnapshot::default(),
+                )
+                .await
+                .map_err(|e| e.message())
+                .expect("InMemory resume retry must succeed after spawn failure recovery");
+                let ud2 = lua.create_userdata(handle2).unwrap();
+                let _: Value = lua.load("local h = ... return h:wait()").call_async(ud2).await.unwrap();
+                assert_eq!(reg.get(&sid).unwrap().status, AgentStatus::Completed);
+
+                // 3. Inject thread spawn failure during Disk resume (fresh registry without in-memory entry).
+                reg.remove_entry(&sid);
+                runtime::fail_next_spawn_for_test();
+                let disk_err = resume_prepared(
+                    &lua,
+                    &sid,
+                    serde_json::json!({
+                        "prompt": "disk turn 2",
+                        "transcript_path": transcript_path.to_str().unwrap(),
+                        "name": "disk-worker"
+                    }),
+                    StartCallerSnapshot::default(),
+                )
+                .await;
+                assert!(disk_err.is_err(), "injected spawn failure on Disk resume must error");
+                assert!(reg.get(&sid).is_none(), "failed Disk resume must not leave a Failed entry blocking retry");
+                let reopened_disk = crate::child_transcript::Transcript::reopen_async(
+                    transcript_path.clone(),
+                    sid.clone(),
+                    Some("parent-resume-test".into()),
+                )
+                .await
+                .expect("transcript must remain ok=true after Disk resume spawn failure");
+                reopened_disk.transcript.close_async(true).await.unwrap();
+
+                // Retrying Disk resume with the same name must succeed.
+                let (handle3, _) = resume_prepared(
+                    &lua,
+                    &sid,
+                    serde_json::json!({
+                        "prompt": "disk turn 2 retry",
+                        "transcript_path": transcript_path.to_str().unwrap(),
+                        "name": "disk-worker"
+                    }),
+                    StartCallerSnapshot::default(),
+                )
+                .await
+                .map_err(|e| e.message())
+                .expect("Disk resume retry with same name must succeed after spawn failure recovery");
+                let ud3 = lua.create_userdata(handle3).unwrap();
+                let _: Value = lua.load("local h = ... return h:wait()").call_async(ud3).await.unwrap();
+
+                host.shutdown().await;
+            })
+            .await;
     }
 }

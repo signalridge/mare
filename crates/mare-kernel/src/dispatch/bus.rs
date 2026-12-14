@@ -264,4 +264,13 @@ impl Kernel {
         let failed = self.report_failures(event, failure);
         Ok((if result.is_nil() { value } else { result }, failed))
     }
+
+    /// Run any `ctx:on_ready` callbacks that were queued while `app/ready` was in flight.
+    pub async fn drain_on_ready(&self) {
+        let Ok(booted) = self.cordis_boot() else { return };
+        let Ok(drain) = booted.get::<Function>("drain_on_ready") else { return };
+        if let Err(e) = mare_shared::lua::call_async::<()>(self.lua(), &drain, ()).await {
+            self.report("app/ready", mare_shared::KERNEL_SERVICE_NAME, &e);
+        }
+    }
 }

@@ -1020,3 +1020,124 @@ async fn app_ready_is_level_triggered_and_ctx_on_ready_runs_after_reload() {
     })
     .await;
 }
+
+/// Issue #1063:
+/// (a) A `ctx:on_ready` callback registered during `app/ready` emit still runs;
+/// (b) A `ctx:on_ready` callback that errors post-ready logs/records a handler problem without
+///     aborting plugin reload `apply()`.
+#[tokio::test]
+async fn ctx_on_ready_runs_nested_during_emit_and_isolates_post_ready_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugins_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("nested-ready.lua"),
+            r#"return {
+  name = "nested-ready",
+  apply = function(ctx)
+    local st = mare.shared("ready_1063_test")
+    ctx:on_ready(function()
+      st.outer_ran = (st.outer_ran or 0) + 1
+      ctx:on_ready(function()
+        st.nested_from_on_ready = (st.nested_from_on_ready or 0) + 1
+      end)
+    end)
+    ctx:on("app/ready", function()
+      ctx:on_ready(function()
+        st.nested_from_event = (st.nested_from_event or 0) + 1
+      end)
+    end)
+  end,
+}"#,
+        )
+        .unwrap();
+
+        let h = mare_host::Host::new_deferred(env.host().user_plugins().no_session().opts).await.unwrap();
+        h.emit_app_ready().await;
+
+        let (outer, from_on_ready, from_event): (i64, i64, i64) = eval(
+            &h,
+            r#"
+            local st = mare.shared("ready_1063_test")
+            return st.outer_ran or 0, st.nested_from_on_ready or 0, st.nested_from_event or 0
+            "#,
+        )
+        .await;
+        assert_eq!(outer, 1, "outer ctx:on_ready must run during emit_app_ready");
+        assert_eq!(from_on_ready, 1, "ctx:on_ready registered inside ctx:on_ready during emit_app_ready must run");
+        assert_eq!(from_event, 1, "ctx:on_ready registered inside app/ready listener during emit_app_ready must run");
+
+        exec(
+            &h,
+            r#"
+            local st = mare.shared("ready_1063_test")
+            st.kernel_errors = {}
+            st.sub_ctx = nil
+            "#,
+        )
+        .await;
+        std::fs::write(
+            plugins_dir.join("post-ready-error.lua"),
+            r#"return {
+  name = "post-ready-error",
+  apply = function(ctx)
+    local st = mare.shared("ready_1063_test")
+    ctx:on_ready(function()
+      error("post-ready boom")
+    end)
+    st.post_ready_apply_continued = (st.post_ready_apply_continued or 0) + 1
+  end,
+}"#,
+        )
+        .unwrap();
+        let mut tap = h.kernel.open_cursor(std::sync::Arc::new(|name| (name == "kernel/error").then_some(true)));
+        h.kernel.taps_changed();
+        h.reload_all().await.expect("post-ready ctx:on_ready error must not abort reload_all()");
+
+        let continued_after_full: i64 = eval(
+            &h,
+            r#"
+            local st = mare.shared("ready_1063_test")
+            return st.post_ready_apply_continued or 0
+            "#,
+        )
+        .await;
+        assert_eq!(continued_after_full, 1, "apply() must finish after ctx:on_ready callback errors post-ready");
+
+        // Drain tap events to verify `kernel/error` was emitted during reload_all().
+        let mut saw_kernel_error = false;
+        while let Ok(Some(rec)) = tap.try_recv() {
+            if let mare_kernel::CursorRecord::Event { event, .. } = rec
+                && event.name == "kernel/error"
+                && event.payload.to_string().contains("post-ready boom")
+            {
+                saw_kernel_error = true;
+            }
+        }
+        assert!(saw_kernel_error, "post-ready ctx:on_ready error must emit kernel/error");
+
+        // Single-plugin reload must also succeed without aborting apply(), and record in problems().
+        h.kernel
+            .reload(Some("post-ready-error"))
+            .await
+            .expect("post-ready ctx:on_ready error must not abort single-plugin reload");
+        let continued_after_single: i64 = eval(
+            &h,
+            r#"
+            local st = mare.shared("ready_1063_test")
+            return st.post_ready_apply_continued or 0
+            "#,
+        )
+        .await;
+        assert_eq!(continued_after_single, 2, "single-plugin reload apply() must finish too");
+        let problems = h.kernel.problems();
+        assert!(
+            problems.iter().any(|p| p.contains("post-ready boom")),
+            "post-ready ctx:on_ready error must be recorded in kernel problems, got: {problems:?}"
+        );
+
+        h.shutdown().await;
+    })
+    .await;
+}
