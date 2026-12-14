@@ -904,3 +904,65 @@ async fn web_fetch_pagination_cache_cross_origin_redirect_url_and_allow_private_
     })
     .await
 }
+
+#[tokio::test]
+async fn web_fetch_fresh_calls_refetch_live_while_pagination_uses_cache() {
+    local(async {
+        let server = MockServer::start().await;
+        let port = host_port(&server.base);
+        server.route(
+            "/live",
+            vec![
+                resp_with(200, "text/plain; charset=utf-8", "first-version"),
+                resp_with(200, "text/plain; charset=utf-8", "second-version-0123456789abcdefghij"),
+                resp_with(200, "text/plain; charset=utf-8", "third-version"),
+            ],
+        );
+        let url = format!("http://127.0.0.1:{port}/live");
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url } }] },
+            { "text": "t1" },
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url, "max_chars": 14 } }] },
+            { "text": "t2" },
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url, "start_char": 14, "max_chars": 20 } }] },
+            { "text": "t3" },
+            { "tool_calls": [{ "name": "web_fetch", "arguments": { "url": url, "start_char": 0 } }] },
+            { "text": "t4" }
+        ]);
+        let mut b =
+            env.host().builtins(&["web", "web-fetch-http"]).faux(script).args(json!({ "no_session": true })).config(
+                json!({
+                    "plugins": {
+                        "permissions": { "enabled": true, "preset": "auto" },
+                        "approvals": { "policy": "never" },
+                        "web-fetch-http": { "allow_private_hosts": ["127.0.0.1"] }
+                    }
+                }),
+            );
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+
+        let r1 = h.prompt("fresh 1", json!({})).await.unwrap().to_string();
+        assert!(r1.contains("first-version"), "first fresh fetch must return first-version: {r1}");
+        assert_eq!(server.count("/live"), 1);
+
+        let r2 = h.prompt("fresh 2", json!({})).await.unwrap().to_string();
+        assert!(r2.contains("second-version"), "second fresh fetch (start_char omitted) must refetch live: {r2}");
+        assert_eq!(server.count("/live"), 2);
+
+        let r3 = h.prompt("page 2", json!({})).await.unwrap().to_string();
+        assert!(
+            r3.contains("-0123456789abcdefghi") && !r3.contains("second-version"),
+            "pagination continuation (start_char > 0) must read refreshed cache: {r3}"
+        );
+        assert_eq!(server.count("/live"), 2, "pagination continuation must hit cache without re-fetching");
+
+        let r4 = h.prompt("fresh start_char 0", json!({})).await.unwrap().to_string();
+        assert!(r4.contains("third-version"), "start_char=0 must refetch live: {r4}");
+        assert_eq!(server.count("/live"), 3);
+
+        h.shutdown().await;
+    })
+    .await
+}

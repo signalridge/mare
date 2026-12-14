@@ -224,6 +224,7 @@ Built-in plugin options declared via `config_schema`, set with `mare.plugin("<na
 |---|---|---|---|
 | `call_timeout_ms` | integer | `120000` | One tools/call (progress notifications reset it). |
 | `files` | boolean | `true` | Read mcp.json / .mcp.json / .mare/mcp.json / $MARE_MCP_CONFIG. |
+| `project_env_allow` | list | `{}` | User-scoped environment variable names allowed in project remote MCP configs. |
 | `servers` | map | `{}` | MCP servers by name. |
 | `startup_timeout_ms` | integer | `60000` | Initialize plus the first listings (at most 300000). |
 | `text_limit` | integer | `20480` | Longer text results are cut in the middle. |

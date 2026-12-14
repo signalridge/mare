@@ -153,6 +153,7 @@
 ---@field enabled? boolean Enable or disable this plugin.
 ---@field call_timeout_ms? integer One tools/call (progress notifications reset it).
 ---@field files? boolean Read mcp.json / .mcp.json / .mare/mcp.json / $MARE_MCP_CONFIG.
+---@field project_env_allow? string[] User-scoped environment variable names allowed in project remote MCP configs.
 ---@field servers? table<string, any> MCP servers by name.
 ---@field startup_timeout_ms? integer Initialize plus the first listings (at most 300000).
 ---@field text_limit? integer Longer text results are cut in the middle.

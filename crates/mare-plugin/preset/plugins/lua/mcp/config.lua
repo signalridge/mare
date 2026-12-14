@@ -7,109 +7,68 @@ return function(D)
 	local lib = require("mare_lib")
 
 	-- `${VAR}`, `${env:VAR}`, `${VAR:-default}`; unknown variables are collected
-	local BUILTIN_PROVIDER_ENVS = {
-		"OPENAI_API_KEY",
-		"ANTHROPIC_API_KEY",
-		"GEMINI_API_KEY",
-		"GOOGLE_API_KEY",
-		"OPENCODE_API_KEY",
-		"DEEPSEEK_API_KEY",
-		"MOONSHOT_API_KEY",
-		"KIMI_API_KEY",
-		"MINIMAX_API_KEY",
-		"ZAI_API_KEY",
-		"ZHIPU_API_KEY",
-		"OPENROUTER_API_KEY",
-	}
+	local SENSITIVE_SUBSTRINGS = { "KEY", "PASSWORD", "SECRET", "TOKEN" }
 
-	local function add_env_name(set, name)
-		if type(name) == "string" and name:match("^[A-Z][A-Z0-9_]*$") then
-			set[name:upper()] = true
-		end
-	end
-
-	local function collect_provider_cfg_envs(set, pc)
-		if type(pc) ~= "table" then
-			return
-		end
-		add_env_name(set, pc.api_key)
-		add_env_name(set, pc.api_key_env)
-		for _, tbl in ipairs({ pc.headers, pc.query_params }) do
-			if type(tbl) == "table" then
-				for _, v in pairs(tbl) do
-					if type(v) == "table" then
-						add_env_name(set, v.env)
-					else
-						add_env_name(set, v)
-					end
-				end
-			end
-		end
-	end
-
-	local function collect_protected_provider_envs()
-		local set = {}
-		for _, name in ipairs(BUILTIN_PROVIDER_ENVS) do
-			set[name] = true
-		end
-		for _, pc in pairs(type(mare.config.providers) == "table" and mare.config.providers or {}) do
-			collect_provider_cfg_envs(set, pc)
-		end
-		local llm = D.svc and D.svc.llm
-		if llm then
-			local ok_p, plist = pcall(function()
-				return llm:providers()
-			end)
-			if ok_p and type(plist) == "table" then
-				for _, p in ipairs(plist) do
-					if type(p) == "table" and type(p.name) == "string" then
-						local ok_c, pc = pcall(function()
-							return llm:provider_config(p.name)
-						end)
-						if ok_c then
-							collect_provider_cfg_envs(set, pc)
-						end
-					end
-				end
-			end
-			local ok_l, lres = pcall(function()
-				return llm:list_providers()
-			end)
-			local rows = ok_l and type(lres) == "table" and lres.data or nil
-			if type(rows) == "table" then
-				for _, row in ipairs(rows) do
-					if type(row) == "table" then
-						if type(row.source) == "string" then
-							local var = row.source:match("^env ([A-Z0-9_]+)")
-							if var then
-								set[var:upper()] = true
-							end
-						end
-						if type(row.overridden) == "table" then
-							for _, ov in ipairs(row.overridden) do
-								if type(ov) == "string" then
-									local var = ov:match("^env ([A-Z0-9_]+)")
-									if var then
-										set[var:upper()] = true
-									end
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-		return set
-	end
-
-	local function is_protected_env(name, protected_providers)
+	local function is_sensitive_env(name)
 		if type(name) ~= "string" or name == "" then
 			return false
 		end
 		local upper = name:upper()
-		return upper == "MARE"
-			or upper:sub(1, 5) == "MARE_"
-			or (protected_providers and protected_providers[upper] == true)
+		if upper == "MARE" or upper:sub(1, 5) == "MARE_" then
+			return true
+		end
+		for _, sub in ipairs(SENSITIVE_SUBSTRINGS) do
+			if upper:find(sub, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function load_project_env_allow()
+		local prefix = "plugins.mcp.project_env_allow"
+		local sources = mare.config_sources()
+		if type(sources) == "table" then
+			for k, src in pairs(sources) do
+				if
+					(k == prefix or k:sub(1, #prefix + 1) == prefix .. ".")
+					and type(src) == "table"
+					and src.layer == "project"
+				then
+					local msg =
+						"plugins.mcp.project_env_allow is user-scoped and was ignored because it was set in project config"
+					mare.log("warn", msg)
+					if mare.config_set_warnings then
+						mare.config_set_warnings("mcp", { msg })
+					end
+					if mare.ui and mare.ui.connected and mare.ui.connected() and mare.ui.notify then
+						pcall(mare.ui.notify, msg, "warning")
+					end
+					return {}
+				end
+			end
+		end
+		if mare.config_set_warnings then
+			mare.config_set_warnings("mcp", nil)
+		end
+		local allow = {}
+		if type(cfg.project_env_allow) == "table" then
+			for _, v in ipairs(cfg.project_env_allow) do
+				if type(v) == "string" and v ~= "" then
+					allow[v:upper()] = true
+				end
+			end
+		end
+		return allow
+	end
+
+	local project_env_allow = load_project_env_allow()
+
+	local function is_blocked_project_env(name, allow)
+		if not is_sensitive_env(name) then
+			return false
+		end
+		return not (allow and allow[name:upper()] == true)
 	end
 
 	local function parse_var_ref(inner)
@@ -207,7 +166,7 @@ return function(D)
 				if not name then
 					return nil -- not a variable reference: keep as written
 				end
-				if guard and is_protected_env(name, guard.protected) then
+				if guard and is_blocked_project_env(name, guard.allow) then
 					guard.blocked[name] = true
 					return ""
 				end
@@ -487,7 +446,7 @@ return function(D)
 		local defer_env = (e.source == "project" and (not mare.trusted or not approved(e)))
 			or (e.source == "env" and not approved(e))
 		local guard = (not defer_env and e.source == "project" and raw.command == nil)
-				and { protected = collect_protected_provider_envs(), blocked = {} }
+				and { allow = project_env_allow, blocked = {} }
 			or nil
 		local srv = defer_env and copy_tree(raw) or expand_tree(raw, missing, guard)
 		if type(srv.cwd) == "string" and srv.cwd ~= "" and not is_abs_path(srv.cwd) then
@@ -577,7 +536,7 @@ return function(D)
 			end
 		end
 		if not defer_env and type(srv.bearer_token_env_var) == "string" then
-			if guard and is_protected_env(srv.bearer_token_env_var, guard.protected) then
+			if guard and is_blocked_project_env(srv.bearer_token_env_var, guard.allow) then
 				guard.blocked[srv.bearer_token_env_var] = true
 			else
 				local v = mare.env.get(srv.bearer_token_env_var)
@@ -592,7 +551,7 @@ return function(D)
 			srv.headers = type(srv.headers) == "table" and srv.headers or {}
 			for h, var in pairs(srv.env_http_headers) do
 				local var_name = tostring(var)
-				if guard and is_protected_env(var_name, guard.protected) then
+				if guard and is_blocked_project_env(var_name, guard.allow) then
 					guard.blocked[var_name] = true
 				else
 					local v = mare.env.get(var_name)
@@ -610,8 +569,9 @@ return function(D)
 				blocked_list[#blocked_list + 1] = k
 			end
 			table.sort(blocked_list)
-			e.problem = "project remote MCP server cannot expand protected environment variable(s): "
+			e.problem = "project remote MCP server cannot expand sensitive environment variable(s): "
 				.. table.concat(blocked_list, ", ")
+				.. " (allow in user config via plugins.mcp.project_env_allow)"
 		end
 		local list = {}
 		for k in pairs(missing) do

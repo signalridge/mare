@@ -236,6 +236,12 @@ return {
 			default = true,
 			desc = "Read mcp.json / .mcp.json / .mare/mcp.json / $MARE_MCP_CONFIG.",
 		},
+		project_env_allow = {
+			type = "list",
+			items = { type = "string" },
+			default = {},
+			desc = "User-scoped environment variable names allowed in project remote MCP configs.",
+		},
 	},
 	apply = function(ctx, cfg)
 		-- the optional services, read on each call
@@ -380,7 +386,12 @@ return {
 			end
 		end
 		ctx:effect(function()
-			return flush_cache
+			return function()
+				flush_cache()
+				if mare.config_set_warnings then
+					mare.config_set_warnings("mcp", nil)
+				end
+			end
 		end, "cleanup")
 		ctx:on("request/build", function(_, ev)
 			flush_cache()
