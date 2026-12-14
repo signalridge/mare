@@ -145,7 +145,7 @@ agent-client-protocol = { version = "5.0", features = ["stdio"] }
 tokio-util = "0.7"
 url = "2.5"
 percent-encoding = "2.3"
-walkdir = "2.5"
+walkdir = "3.1"
 jsonc-parser = { version = "0.34", features = ["serde"] }
 icy_sixel = "0.7"
 # HTTP/1.x request-head parsing for the sandbox proxy (already built via hyper)
