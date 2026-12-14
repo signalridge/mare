@@ -3,6 +3,14 @@
 Shown once after an update (`mare.o.news = false` turns it off). Newest first; one section per
 version, `## <version>`.
 
+## 1.1.1
+
+- Isolate managed Web/RPC transport onto multi-threaded Tokio with per-request WebSocket overload rejection (`-32001`), clean shutdown `/readyz` ordering, disconnected HTTP route cancellation, and removal of the `remote_admin` tier.
+- Resumable completed subagents with follow-up prompts, plus spawned-thread-failure resumability preservation, unified `mare.app.ready()` / `ctx:on_ready` lifecycle callbacks, and busy-turn `/reload` gating.
+- Calibrated auto-compaction thresholds and file/stage tracking, hardlink/symlink-safe `apply_patch`, unified streaming file reads, and session-scoped bash output spills.
+- Security & network hardening: `is_sensitive_env` filtering and `plugins.mcp.project_env_allow` for project remote MCP configs, pagination-only `web_fetch` caching, symmetric `NetPolicy::intersect`, and schema-bound validation.
+- Broad TUI, keymap, paste, modal, slash-command, config-transaction, and strict-config fixes across Linux, macOS, and Windows, along with updated Rust and GitHub Actions dependencies.
+
 ## 1.1.0
 
 - Interactive subagent & workflow dock below the editor, live subagent sessions, and subagent symlink/ceiling hardening.
