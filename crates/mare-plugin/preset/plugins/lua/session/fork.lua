@@ -500,16 +500,7 @@ return function(D)
 
 	local function flush_current_writer()
 		if S.file and S.file:matches_path(S.path) then
-			local async_flush = S.file.flush_async
-			if
-				require("session.load_helpers").is_userdata(S.file)
-				and type(async_flush) == "function"
-				and coroutine.isyieldable()
-			then
-				async_flush(S.file)
-			else
-				S.file:flush()
-			end
+			require("session.load_helpers").session_io_fn(S.file, S.file.flush_async, S.file.flush)(S.file)
 		end
 	end
 

@@ -325,6 +325,24 @@ pub(crate) async fn serve_with_io<R>(
             break;
         }
         let line = tokio::select! {
+            biased;
+            _ = conn.overflow_notify.notified() => {
+                conn.output_lost.set(true);
+                break;
+            },
+            _ = &mut writer => {
+                writer_finished = true;
+                conn.output_lost.set(true);
+                break;
+            },
+            _ = &mut term => {
+                signaled = true;
+                if owns_process_lifecycle {
+                    crate::signals::begin_forceable_shutdown(0);
+                }
+                break;
+            }
+            _ = conn.shutdown_notify.notified() => break,
             r = reader.next_message(max_line) => match r {
                 Line::Text(l) => l,
                 Line::InvalidUtf8 => {
@@ -353,23 +371,6 @@ pub(crate) async fn serve_with_io<R>(
                     break;
                 }
             },
-            _ = conn.overflow_notify.notified() => {
-                conn.output_lost.set(true);
-                break;
-            },
-            _ = &mut writer => {
-                writer_finished = true;
-                conn.output_lost.set(true);
-                break;
-            },
-            _ = &mut term => {
-                signaled = true;
-                if owns_process_lifecycle {
-                    crate::signals::begin_forceable_shutdown(0);
-                }
-                break;
-            }
-            _ = conn.shutdown_notify.notified() => break,
         };
         if line.trim().is_empty() {
             continue;

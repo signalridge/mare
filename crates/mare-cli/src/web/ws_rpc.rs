@@ -28,6 +28,7 @@ use crate::rpc::{OUT_QUEUE, OutLine};
 
 const WS_CLOSE_OVERLOADED: u16 = 1013;
 const WS_CLOSE_AUTH_REVOKED: u16 = 4001;
+const WS_RPC_OVERLOADED_CODE: i64 = -32001;
 pub(crate) const OVERLOAD_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const WS_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(400);
 const WS_SHUTDOWN_FIN_RESERVE: Duration = Duration::from_millis(50);
@@ -113,6 +114,47 @@ async fn shutdown_ws_stream<S>(
 
 fn is_token_revoked(auth: &AuthState, initial_token: Option<&str>) -> bool {
     initial_token.is_some_and(|expected| auth.current_token().as_deref() != Some(expected))
+}
+
+#[derive(serde::Deserialize)]
+struct OverloadRequestProbe {
+    #[serde(default)]
+    id: Option<serde_json::Value>,
+    #[serde(default)]
+    method: Option<serde_json::Value>,
+}
+
+fn overload_reply_for_full_inbound(line: Line) -> Option<String> {
+    let Line::Text(raw) = line else {
+        tracing::warn!(target: "mare::web_audit", "ws inbound queue full; dropping oversized frame");
+        return None;
+    };
+    let Ok(probe) = serde_json::from_str::<OverloadRequestProbe>(&raw) else {
+        tracing::warn!(target: "mare::web_audit", "ws inbound queue full; dropping invalid JSON frame");
+        return None;
+    };
+    let Some(id_val) = probe.id else {
+        tracing::warn!(target: "mare::web_audit", "ws inbound queue full; dropping notification frame");
+        return None;
+    };
+    if !probe.method.as_ref().is_some_and(serde_json::Value::is_string) {
+        tracing::warn!(target: "mare::web_audit", "ws inbound queue full; dropping non-request frame");
+        return None;
+    }
+    let Ok(req_id) = serde_json::from_value::<mare_protocol::RequestId>(id_val) else {
+        tracing::warn!(target: "mare::web_audit", "ws inbound queue full; dropping frame with invalid request id");
+        return None;
+    };
+    serde_json::to_string(&serde_json::json!({
+        "jsonrpc": mare_protocol::JSONRPC,
+        "id": req_id,
+        "error": {
+            "code": WS_RPC_OVERLOADED_CODE,
+            "message": "Server overloaded; retry later.",
+            "data": { "code": "overloaded" },
+        },
+    }))
+    .ok()
 }
 
 enum WsSendOutcome {
@@ -225,7 +267,6 @@ where
         ping_tick.tick().await;
         let mut waiting_pong = false;
         let mut drain_close = false;
-        let mut pending_in: Option<Line> = None;
         let pong_deadline = tokio::time::sleep(IDLE_PONG_SENTINEL);
         tokio::pin!(pong_deadline);
 
@@ -245,14 +286,6 @@ where
                         break;
                     }
                 }
-                res = inbound_tx.reserve(), if pending_in.is_some() => match res {
-                    Ok(permit) => {
-                        if let Some(line) = pending_in.take() {
-                            permit.send(line);
-                        }
-                    }
-                    Err(_) => break,
-                },
                 maybe_out = out_rx.recv() => match maybe_out {
                     Some(line) => {
                         if is_token_revoked(&auth, initial_token.as_deref()) {
@@ -288,17 +321,17 @@ where
                             drain_close = close_after_token_rotation(&mut sink, &close_code_hint, &inbound_tx).await;
                             break;
                         }
-                        if pending_in.is_some() {
-                            close_code_hint.store(WS_CLOSE_OVERLOADED, Ordering::Release);
-                            drain_close = send_close_best_effort(&mut sink, CloseCode::Again, "overloaded").await;
-                            let _ = inbound_tx.try_send(Line::Eof);
-                            break;
-                        }
                         let line = if txt.len() > MAX_LINE { Line::TooLong } else { Line::Text(txt.to_string()) };
                         match inbound_tx.try_send(line) {
                             Ok(()) => {}
                             Err(mpsc::error::TrySendError::Full(line)) => {
-                                pending_in = Some(line);
+                                if let Some(reply_json) = overload_reply_for_full_inbound(line)
+                                    && let Some(sent) =
+                                        ws_send_or_close(&mut sink, Message::Text(reply_json.into()), &shutdown, &inbound_tx).await
+                                {
+                                    drain_close = sent;
+                                    break;
+                                }
                             }
                             Err(mpsc::error::TrySendError::Closed(_)) => break,
                         }
@@ -505,9 +538,14 @@ mod tests {
                 pong_timeout: Duration::from_millis(250),
             });
 
-            // Saturate the 64-slot bounded inbound channel + 1 pending slot without draining `inbound_rx`.
-            for i in 0..65 {
-                client_ws.send(Message::Text(format!(r#"{{"id":{i}}}"#).into())).await.unwrap();
+            // Saturate the 64-slot bounded inbound channel without draining `inbound_rx`.
+            for i in 0..64 {
+                client_ws
+                    .send(Message::Text(
+                        format!(r#"{{"jsonrpc":"2.0","id":{i},"method":"status.get","params":{{}}}}"#).into(),
+                    ))
+                    .await
+                    .unwrap();
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
             (client_ws, inbound_rx, out_tx, shutdown, pump)
@@ -571,24 +609,97 @@ mod tests {
         assert_eq!(rot_code, Some(4001));
         let _ = tokio::time::timeout(Duration::from_secs(1), pump2).await.unwrap();
 
-        // 3) Sending a 66th message while all 64+1 slots remain undrained triggers bounded Close(1013).
+        // 3) Overflowing requests while inbound_rx is saturated receive per-request JSON-RPC -32001
+        // without closing the WS connection; notifications/invalid JSON are dropped; queued frames drain.
         let auth3 = Arc::new(AuthState::new(TokenSource::Static("tok-b-0123456789abcdef".into())).unwrap());
-        let (mut client_ws3, _inbound_rx3, _out_tx3, _shutdown3, pump3) = setup_saturated_pump(auth3, None).await;
-        client_ws3.send(Message::Text(r#"{"id":65}"#.into())).await.unwrap();
-        let overload_code = tokio::time::timeout(Duration::from_millis(500), async {
+        let (mut client_ws3, mut inbound_rx3, out_tx3, shutdown3, pump3) = setup_saturated_pump(auth3, None).await;
+        client_ws3
+            .send(Message::Text(r#"{"jsonrpc":"2.0","id":65,"method":"status.get","params":{}}"#.into()))
+            .await
+            .unwrap();
+        client_ws3
+            .send(Message::Text(r#"{"jsonrpc":"2.0","id":"req-66","method":"status.get","params":{}}"#.into()))
+            .await
+            .unwrap();
+        client_ws3
+            .send(Message::Text(r#"{"jsonrpc":"2.0","method":"callback.update","params":{}}"#.into()))
+            .await
+            .unwrap();
+        client_ws3.send(Message::Text("{not-json".into())).await.unwrap();
+
+        async fn recv_text(ws: &mut WebSocketStream<tokio::io::DuplexStream>) -> serde_json::Value {
+            tokio::time::timeout(Duration::from_millis(500), async {
+                loop {
+                    match ws.next().await {
+                        Some(Ok(Message::Text(t))) => break serde_json::from_str(&t).unwrap(),
+                        Some(Ok(Message::Ping(p))) => {
+                            let _ = ws.send(Message::Pong(p)).await;
+                        }
+                        other => panic!("expected JSON-RPC text frame while overloaded, got {other:?}"),
+                    }
+                }
+            })
+            .await
+            .expect("timed out waiting for WS text frame")
+        }
+
+        let err1 = recv_text(&mut client_ws3).await;
+        assert_eq!(err1["id"], 65, "{err1}");
+        assert_eq!(err1["error"]["code"], -32001, "{err1}");
+        assert_eq!(err1["error"]["message"], "Server overloaded; retry later.", "{err1}");
+
+        let err2 = recv_text(&mut client_ws3).await;
+        assert_eq!(err2["id"], "req-66", "{err2}");
+        assert_eq!(err2["error"]["code"], -32001, "{err2}");
+        assert_eq!(err2["error"]["message"], "Server overloaded; retry later.", "{err2}");
+
+        // Keepalive ping/pong still works over the preserved WS connection.
+        client_ws3.send(Message::Ping(b"keepalive".to_vec().into())).await.unwrap();
+        tokio::time::timeout(Duration::from_millis(500), async {
             loop {
                 match client_ws3.next().await {
-                    Some(Ok(Message::Close(cf))) => break cf.map(|c| u16::from(c.code)),
+                    Some(Ok(Message::Pong(p))) if p.as_ref() == b"keepalive" => break,
                     Some(Ok(Message::Ping(p))) => {
                         let _ = client_ws3.send(Message::Pong(p)).await;
                     }
-                    other => panic!("expected Close(1013) on inbound overload, got {other:?}"),
+                    other => panic!("expected Pong while overloaded, got {other:?}"),
                 }
             }
         })
         .await
-        .expect("inbound overload close timed out");
-        assert_eq!(overload_code, Some(1013));
+        .expect("timed out waiting for Pong on preserved WS connection");
+        let _ = &out_tx3;
+
+        // Drain all 64 earlier queued requests and verify a fresh 67th request is accepted.
+        for expected_id in 0..64 {
+            match inbound_rx3.try_recv() {
+                Ok(Line::Text(txt)) => {
+                    let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+                    assert_eq!(v["id"], expected_id);
+                }
+                Ok(_) => panic!("expected Line::Text for queued request {expected_id}"),
+                Err(e) => panic!("expected queued request {expected_id}, got {e}"),
+            }
+        }
+        assert!(inbound_rx3.try_recv().is_err(), "expected exactly 64 queued requests");
+
+        client_ws3
+            .send(Message::Text(r#"{"jsonrpc":"2.0","id":67,"method":"status.get","params":{}}"#.into()))
+            .await
+            .unwrap();
+        let accepted = tokio::time::timeout(Duration::from_millis(500), inbound_rx3.recv())
+            .await
+            .expect("67th request after drain timed out")
+            .expect("inbound channel closed");
+        match accepted {
+            Line::Text(txt) => {
+                let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+                assert_eq!(v["id"], 67, "{v}");
+            }
+            _ => panic!("expected Line::Text for 67th request"),
+        }
+
+        shutdown3.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(1), pump3).await.unwrap();
     }
 }
