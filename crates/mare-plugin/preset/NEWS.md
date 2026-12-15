@@ -3,6 +3,11 @@
 Shown once after an update (`mare.o.news = false` turns it off). Newest first; one section per
 version, `## <version>`.
 
+## 1.1.3
+
+- Reject stale `edit`/`write` commits via `expected_hash` SHA-256 verification before replacement or truncation (`#1089`), and preserve structured `ReplaceError` error codes across the Rust-to-Lua edit boundary (`#1092`).
+- Prevent stale concurrent same-scope `refresh_models` requests from overwriting newer catalog entries (`#1090`), align `budget.summary` input capacity with `context_window_measured` and `per.ratio` precedence (`#1091`), retain cumulative Google `usageMetadata` fields across sparse frames (`#1093`), avoid 10k-node `encode_strict` failures on large tool sets in `request_tokens` (`#1094`), expose `context_window_measured` in `mare.Model` / RPC `ModelInfo` (`#1095`), and deduplicate reload settled predicates (`#1096`).
+
 ## 1.1.2
 
 - Fix auto-compaction skipping after out-of-order parallel tool results (`mare_lib.repair_tool_order` canonicalization) and optimize `mare_lib.equal_values` for long histories.
