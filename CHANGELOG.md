@@ -2,6 +2,13 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.1.3](https://github.com/signalridge/mare/compare/v1.1.2...v1.1.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* resolve Codex-vs-Dim architecture & correctness findings ([#1089](https://github.com/signalridge/mare/issues/1089)-[#1096](https://github.com/signalridge/mare/issues/1096)) ([#1097](https://github.com/signalridge/mare/issues/1097)) ([f21be17](https://github.com/signalridge/mare/commit/f21be1711b26806260fcba7b6ae00a777d2992ea))
+
 ## [1.1.2](https://github.com/signalridge/mare/compare/v1.1.1...v1.1.2) (2026-12-15)
 
 
