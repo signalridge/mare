@@ -1,7 +1,7 @@
 ---@meta _
 -- LuaLS definitions: files, file index, file locks and the snapshot journal (entry: types/mare.lua)
 
----@alias mare.FsErrorKind "denied"|"too_large"|"not_found"|"already_exists"|"not_text"|"io_failed"
+---@alias mare.FsErrorKind "denied"|"too_large"|"not_found"|"already_exists"|"not_text"|"stale"|"io_failed"
 
 ---@class mare.FsReadWindow
 ---@field lines string[]
@@ -68,7 +68,7 @@ function mare.fs.read_window(p, opts) end
 --- `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory.
 --- `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`:
 --- fail if the path exists (with atomic: hard-linked into place, never clobbers).
----@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, sync_boundary?: string, root?: string, policies?: any[], cwd?: string, capture_snapshot?: boolean}
+---@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, expected_hash?: string, sync_boundary?: string, root?: string, policies?: any[], cwd?: string, capture_snapshot?: boolean}
 ---@return boolean|nil ok, string|nil err, mare.FsErrorKind|nil kind
 function mare.fs.write(p, data, opts) end
 --- Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet.

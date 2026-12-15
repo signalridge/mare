@@ -9,6 +9,7 @@
 ---@field available? boolean
 ---@field cache_retention? "none"|"short"|"long"
 ---@field context_window? integer
+---@field context_window_measured? boolean
 ---@field cost? {cache_read?: number, cache_write?: number, input?: number, output?: number}
 ---@field default_effort? string
 ---@field edit_tool? "apply_patch"|"replace"

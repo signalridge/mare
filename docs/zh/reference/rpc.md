@@ -726,6 +726,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `available` | `boolean` | 是 |  |
 | `context_window` | `integer` |  |  |
+| `context_window_measured` | `boolean` |  |  |
 | `cost` | `{ cache_read?: number, cache_write?: number, input?: number, output?: number }` |  |  |
 | `default_effort` | `string` |  |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |
@@ -854,6 +855,7 @@ Return redacted config metadata, provenance, and redacted warnings.
 |---|---|---|---|
 | `available` | `boolean` | 是 |  |
 | `context_window` | `integer` |  |  |
+| `context_window_measured` | `boolean` |  |  |
 | `cost` | `{ cache_read?: number, cache_write?: number, input?: number, output?: number }` |  |  |
 | `default_effort` | `string` |  |  |
 | `edit_tool` | `"apply_patch" \| "replace"` |  |  |

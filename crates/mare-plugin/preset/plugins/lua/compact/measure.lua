@@ -172,12 +172,23 @@ function M.create(ctx, cfg, S)
 				error("compaction: request messages must be an array", 0)
 			end
 		end
-		mare.json.encode_strict(req.tools or {})
+		local tools = req.tools
+		if tools ~= nil then
+			assert(type(tools) == "table", "compaction: request tools must be an array")
+			local tool_count = #tools
+			for k in pairs(tools) do
+				if math.type(k) ~= "integer" or k < 1 or k > tool_count then
+					error("compaction: request tools must be an array", 0)
+				end
+			end
+			for _, tool in ipairs(tools) do
+				mare.json.encode_strict(tool)
+			end
+		end
 		if req.output_schema ~= nil then
 			mare.json.encode_strict(req.output_schema)
 		end
-		local breakdown =
-			{ system = tokens(req.system or ""), tools = #(req.tools or {}) > 0 and tokens(req.tools) or 0 }
+		local breakdown = { system = tokens(req.system or ""), tools = (tools and #tools > 0) and tokens(tools) or 0 }
 		local total = breakdown.system + breakdown.tools
 		if req.output_schema ~= nil then
 			total = total + tokens(req.output_schema)

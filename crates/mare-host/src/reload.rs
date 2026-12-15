@@ -22,6 +22,33 @@ impl Drop for ReloadActivity<'_> {
     }
 }
 
+fn is_plugin_disabled(cfg: &serde_json::Value, name: &str) -> bool {
+    cfg.get(mare_shared::PLUGINS_KEY).and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|v| v.as_bool())
+        == Some(false)
+}
+
+fn is_plugin_settled_base(name: &str, report: &mare_kernel::ReloadReport, has_failure: bool) -> bool {
+    !has_failure && !report.failed_plugins.iter().any(|p| p == name) && !report.restored.iter().any(|r| r == name)
+}
+
+struct SettledContext<'a> {
+    report: &'a mare_kernel::ReloadReport,
+    has_failure: bool,
+    has_definition: bool,
+    extra_settled: bool,
+    disabled_inactive: bool,
+}
+
+fn is_plugin_settled(name: &str, ctx: &SettledContext<'_>) -> bool {
+    is_plugin_settled_base(name, ctx.report, ctx.has_failure)
+        && !ctx.report.kept.iter().any(|k| k == name)
+        && (ctx.report.applied.iter().any(|a| a == name)
+            || ctx.report.started.iter().any(|s| s == name)
+            || ctx.extra_settled
+            || !ctx.has_definition
+            || ctx.disabled_inactive)
+}
+
 impl Host {
     /// `/reload config`: re-run init.lua (+ trusted project config), diff against the current
     /// effective config, reload only plugins whose opts changed and notify changed core options.
@@ -95,13 +122,6 @@ impl Host {
         }
         // just started cleanly on the new config: nothing to reload
         self.reload_pending.borrow_mut().retain(|n| !started.contains(n));
-        let is_disabled = |cfg: &serde_json::Value, name: &str| {
-            cfg.get(mare_shared::PLUGINS_KEY)
-                .and_then(|p| p.get(name))
-                .and_then(|p| p.get("enabled"))
-                .and_then(|v| v.as_bool())
-                == Some(false)
-        };
         {
             let mut pending_reloads = self.pending_option_reloads.borrow_mut();
             let pf = self.plugin_failures.borrow();
@@ -136,23 +156,20 @@ impl Host {
                     }
                     let mut pending_reloads = self.pending_option_reloads.borrow_mut();
                     let pf = self.plugin_failures.borrow();
-                    let is_settled_base = |name: &str| {
-                        let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == name);
-                        !failed_prep.contains(name)
-                            && !has_def_failure
-                            && !report.failed_plugins.iter().any(|p| p == name)
-                            && !report.restored.iter().any(|r| r == name)
+                    let has_failure = |name: &str| {
+                        failed_prep.contains(name) || slot_failed.contains(name) || pf.iter().any(|f| f.plugin == name)
                     };
                     let is_settled = |name: &str| {
-                        let has_def_failure = slot_failed.contains(name) || pf.iter().any(|f| f.plugin == name);
-                        is_settled_base(name)
-                            && !report.kept.iter().any(|k| k == name)
-                            && (report.applied.iter().any(|a| a == name)
-                                || report.started.iter().any(|s| s == name)
-                                || started.contains(name)
-                                || slot_replaced_ok.contains(name)
-                                || (!definitions.iter().any(|d| d == name) && !has_def_failure)
-                                || (is_disabled(&new, name) && !self.kernel.plugin_active(name)))
+                        is_plugin_settled(
+                            name,
+                            &SettledContext {
+                                report: &report,
+                                has_failure: has_failure(name),
+                                has_definition: definitions.iter().any(|d| d == name),
+                                extra_settled: started.contains(name) || slot_replaced_ok.contains(name),
+                                disabled_inactive: is_plugin_disabled(&new, name) && !self.kernel.plugin_active(name),
+                            },
+                        )
                     };
                     for name in &opt_pending {
                         if is_settled(name) {
@@ -169,7 +186,7 @@ impl Host {
                         .filter(|name| {
                             is_settled(name)
                                 || (!opt_pending.contains(name)
-                                    && is_settled_base(name)
+                                    && is_plugin_settled_base(name, &report, has_failure(name))
                                     && report.kept.iter().any(|k| k == name))
                         })
                         .collect();
@@ -331,7 +348,6 @@ impl Host {
         let opt_pending = self.pending_option_reloads.borrow().snapshot_pending();
         let report = self.kernel.reload_report_in_host_transaction(None).await?;
         failures.extend(plugin_failures::package_hook_failures(&self.kernel, &config, "init", &init_problems));
-        let reloaded = report.applied;
         // finished: plugins that didn't start count like startup failures, the rest
         // kept or re-enabled their previous definition.
         self.reload_pending.borrow_mut().clear();
@@ -344,23 +360,17 @@ impl Host {
         {
             let mut pending_reloads = self.pending_option_reloads.borrow_mut();
             let defs = self.kernel.def_names();
-            let is_disabled = |name: &str| {
-                config
-                    .get(mare_shared::PLUGINS_KEY)
-                    .and_then(|p| p.get(name))
-                    .and_then(|p| p.get("enabled"))
-                    .and_then(|v| v.as_bool())
-                    == Some(false)
-            };
             for name in &opt_pending {
-                let settled = !failures.iter().any(|f| f.plugin == *name)
-                    && !report.failed_plugins.iter().any(|p| p == name)
-                    && !report.restored.iter().any(|r| r == name)
-                    && !report.kept.iter().any(|k| k == name)
-                    && (reloaded.iter().any(|a| a == name)
-                        || report.started.iter().any(|s| s == name)
-                        || !defs.contains(name)
-                        || (is_disabled(name) && !self.kernel.plugin_active(name)));
+                let settled = is_plugin_settled(
+                    name,
+                    &SettledContext {
+                        report: &report,
+                        has_failure: failures.iter().any(|f| f.plugin == *name),
+                        has_definition: defs.contains(name),
+                        extra_settled: false,
+                        disabled_inactive: is_plugin_disabled(&config, name) && !self.kernel.plugin_active(name),
+                    },
+                );
                 if settled {
                     pending_reloads.mark_succeeded(name);
                 } else {
@@ -368,6 +378,7 @@ impl Host {
                 }
             }
         }
+        let reloaded = report.applied;
         notices.extend(plugin_failures::reload_notices(&self.kernel, &report.failures));
         // waiting for a service nobody provides: shown, not a failure
         notices.extend(report.pending.iter().cloned());
@@ -1057,5 +1068,118 @@ mod tests {
                 }
             })
             .await;
+    }
+
+    #[test]
+    fn settled_predicate_handles_failed_kept_restored_disabled_and_started_cases() {
+        let base_report = || mare_kernel::ReloadReport {
+            applied: vec![],
+            started: vec![],
+            failures: vec![],
+            failed_plugins: vec![],
+            restored: vec![],
+            kept: vec![],
+            pending: vec![],
+        };
+
+        // Failed: failed_plugins or external has_failure prevents settling even if started/applied.
+        let mut r_failed = base_report();
+        r_failed.failed_plugins.push("p".into());
+        r_failed.started.push("p".into());
+        assert!(!is_plugin_settled(
+            "p",
+            &SettledContext {
+                report: &r_failed,
+                has_failure: false,
+                has_definition: true,
+                extra_settled: false,
+                disabled_inactive: false,
+            }
+        ));
+        assert!(!is_plugin_settled(
+            "p",
+            &SettledContext {
+                report: &base_report(),
+                has_failure: true,
+                has_definition: false,
+                extra_settled: true,
+                disabled_inactive: true,
+            }
+        ));
+
+        // Kept: report.kept prevents settling even when applied, though is_plugin_settled_base stays true.
+        let mut r_kept = base_report();
+        r_kept.kept.push("p".into());
+        r_kept.applied.push("p".into());
+        assert!(is_plugin_settled_base("p", &r_kept, false));
+        assert!(!is_plugin_settled(
+            "p",
+            &SettledContext {
+                report: &r_kept,
+                has_failure: false,
+                has_definition: true,
+                extra_settled: false,
+                disabled_inactive: false,
+            }
+        ));
+
+        // Restored: blocks both base and settled even if Kernel also put it in applied.
+        let mut r_restored = base_report();
+        r_restored.restored.push("p".into());
+        r_restored.applied.push("p".into());
+        assert!(!is_plugin_settled_base("p", &r_restored, false));
+        assert!(!is_plugin_settled(
+            "p",
+            &SettledContext {
+                report: &r_restored,
+                has_failure: false,
+                has_definition: true,
+                extra_settled: false,
+                disabled_inactive: false,
+            }
+        ));
+
+        // Disabled: settles when disabled and inactive, does not settle if still active without apply.
+        let r_empty = base_report();
+        assert!(is_plugin_settled(
+            "p",
+            &SettledContext {
+                report: &r_empty,
+                has_failure: false,
+                has_definition: true,
+                extra_settled: false,
+                disabled_inactive: true,
+            }
+        ));
+        assert!(!is_plugin_settled(
+            "p",
+            &SettledContext {
+                report: &r_empty,
+                has_failure: false,
+                has_definition: true,
+                extra_settled: false,
+                disabled_inactive: false,
+            }
+        ));
+
+        // Started: settles when report.started contains the plugin without failures.
+        let mut r_started = base_report();
+        r_started.started.push("p".into());
+        assert!(is_plugin_settled(
+            "p",
+            &SettledContext {
+                report: &r_started,
+                has_failure: false,
+                has_definition: true,
+                extra_settled: false,
+                disabled_inactive: false,
+            }
+        ));
+
+        // Disabled config helper checks plugins.<name>.enabled == false.
+        let cfg = serde_json::json!({ "plugins": { "off": { "enabled": false }, "on": { "enabled": true } } });
+        assert!(is_plugin_disabled(&cfg, "off"));
+        assert!(!is_plugin_disabled(&cfg, "on"));
+        assert!(!is_plugin_disabled(&cfg, "missing"));
     }
 }

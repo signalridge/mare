@@ -2314,6 +2314,9 @@
         "context_window": {
           "type": "integer"
         },
+        "context_window_measured": {
+          "type": "boolean"
+        },
         "cost": {
           "additionalProperties": false,
           "properties": {
@@ -2513,6 +2516,9 @@
               },
               "context_window": {
                 "type": "integer"
+              },
+              "context_window_measured": {
+                "type": "boolean"
               },
               "cost": {
                 "additionalProperties": false,
@@ -3121,6 +3127,9 @@
         },
         "context_window": {
           "type": "integer"
+        },
+        "context_window_measured": {
+          "type": "boolean"
         },
         "cost": {
           "additionalProperties": false,

@@ -1034,3 +1034,134 @@ fn concurrent_edits_across_two_processes_with_different_mare_homes() {
         "process A's edit must not be silently overwritten by process B under a different MARE_HOME"
     );
 }
+
+#[tokio::test]
+async fn edit_preserves_distinct_error_codes_for_all_replace_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.cwd.join("codes.txt");
+        std::fs::write(&path, "  alpha\nbeta\nalpha\n    let x = 1;\n    let y = 2;\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "codes.txt" })).await;
+
+        let empty_old = call(&h, "edit", json!({ "path": "codes.txt", "old_string": "", "new_string": "x" })).await;
+        assert_eq!(empty_old["is_error"], true, "{empty_old}");
+        assert_eq!(empty_old["error_code"], "edit_empty_old", "{empty_old}");
+
+        let no_change =
+            call(&h, "edit", json!({ "path": "codes.txt", "old_string": "beta", "new_string": "beta" })).await;
+        assert_eq!(no_change["is_error"], true, "{no_change}");
+        assert_eq!(no_change["error_code"], "edit_no_change", "{no_change}");
+
+        let not_found = call(&h, "edit", json!({ "path": "codes.txt", "old_string": "zzz", "new_string": "x" })).await;
+        assert_eq!(not_found["is_error"], true, "{not_found}");
+        assert_eq!(not_found["error_code"], "edit_not_found", "{not_found}");
+
+        let ws_only = call(
+            &h,
+            "edit",
+            json!({ "path": "codes.txt", "old_string": "let x = 1;\n\tlet y = 2;", "new_string": "x" }),
+        )
+        .await;
+        assert_eq!(ws_only["is_error"], true, "{ws_only}");
+        assert_eq!(ws_only["error_code"], "edit_whitespace_only", "{ws_only}");
+
+        let ambig = call(&h, "edit", json!({ "path": "codes.txt", "old_string": "alpha", "new_string": "x" })).await;
+        assert_eq!(ambig["is_error"], true, "{ambig}");
+        assert_eq!(ambig["error_code"], "ambiguous_edit", "{ambig}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn edit_commit_rejects_external_modification_between_guard_and_write() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f = env.cwd.join("race.txt");
+        std::fs::write(&f, "hello\n").unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "race.txt" })).await;
+
+        // Mutate the file right after `guard()` / `mare.text.replace()` and before `mare.fs.write()`.
+        let res_json: String = eval(
+            &h,
+            r#"
+            local orig_replace = mare.text.replace
+            local target = mare.fs.resolve("race.txt")
+            mare.text.replace = function(s, old, new, all)
+                local out, err, code = orig_replace(s, old, new, all)
+                local f = assert(io.open(target, "wb"))
+                f:write("external change\n")
+                f:close()
+                return out, err, code
+            end
+            local ok, r = pcall(function()
+                return T:execute({ id = "race-1", name = "edit",
+                    arguments = { path = "race.txt", old_string = "hello", new_string = "world" } }, {})
+            end)
+            mare.text.replace = orig_replace
+            assert(ok, tostring(r))
+            return mare.json.encode(r)
+            "#,
+        )
+        .await;
+        let r: serde_json::Value = serde_json::from_str(&res_json).unwrap();
+        assert_eq!(r["is_error"], true, "{r}");
+        assert_eq!(r["error_code"], "fs_guard", "{r}");
+        assert!(text(&r).contains("stale"), "{r}");
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "external change\n",
+            "stale commit must not overwrite external modification"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn edit_commit_hardlink_rejects_external_modification_between_guard_and_write() {
+    local(async {
+        let env = TestEnv::new().await;
+        let f1 = env.cwd.join("hl1.txt");
+        let f2 = env.cwd.join("hl2.txt");
+        std::fs::write(&f1, "hello\n").unwrap();
+        std::fs::hard_link(&f1, &f2).unwrap();
+        let h = host(&env).await;
+        call(&h, "read", json!({ "path": "hl1.txt" })).await;
+
+        let res_json: String = eval(
+            &h,
+            r#"
+            local orig_replace = mare.text.replace
+            local target = mare.fs.resolve("hl2.txt")
+            mare.text.replace = function(s, old, new, all)
+                local out, err, code = orig_replace(s, old, new, all)
+                local f = assert(io.open(target, "wb"))
+                f:write("external hardlink change\n")
+                f:close()
+                return out, err, code
+            end
+            local ok, r = pcall(function()
+                return T:execute({ id = "race-hl", name = "edit",
+                    arguments = { path = "hl1.txt", old_string = "hello", new_string = "world" } }, {})
+            end)
+            mare.text.replace = orig_replace
+            assert(ok, tostring(r))
+            return mare.json.encode(r)
+            "#,
+        )
+        .await;
+        let r: serde_json::Value = serde_json::from_str(&res_json).unwrap();
+        assert_eq!(r["is_error"], true, "{r}");
+        assert_eq!(r["error_code"], "fs_guard", "{r}");
+        assert!(text(&r).contains("stale"), "{r}");
+        assert_eq!(std::fs::read_to_string(&f1).unwrap(), "external hardlink change\n");
+        assert_eq!(std::fs::read_to_string(&f2).unwrap(), "external hardlink change\n");
+        h.shutdown().await;
+    })
+    .await
+}

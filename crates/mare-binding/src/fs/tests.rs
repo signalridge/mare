@@ -1801,3 +1801,90 @@ fn read_window_preserves_body_cr_before_crlf_across_64kib_chunk_boundary() {
         assert_eq!(size, content.len() as u64, "case {idx}");
     }
 }
+
+#[tokio::test]
+async fn fs_write_expected_hash_rejects_external_modification_as_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dunce::canonicalize(dir.path()).unwrap();
+    let target = ws.join("target.txt");
+    std::fs::write(&target, "v1\n").unwrap();
+    let v1_hash = crate::hash::sha256_hex(b"v1\n");
+
+    let lua = mlua::Lua::new();
+    let mare = lua.create_table().unwrap();
+    crate::exec_ctx::install(&lua, &mare).unwrap();
+    super::install(&lua, &mare, ws.clone()).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+
+    // Matching hash succeeds (atomic = true).
+    let (ok1, err1, kind1): (Option<bool>, Option<String>, Option<String>) = lua
+        .load(format!(
+            r#"return mare.fs.write("target.txt", "v2\n", {{ atomic = true, expected_hash = "{v1_hash}" }})"#
+        ))
+        .eval_async()
+        .await
+        .unwrap();
+    assert_eq!((ok1, err1, kind1), (Some(true), None, None));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "v2\n");
+
+    // Stale hash fails with kind = "stale" and leaves disk untouched (atomic = true and atomic = false).
+    for atomic in [true, false] {
+        let (ok, err, kind): (Option<bool>, Option<String>, Option<String>) = lua
+            .load(format!(
+                r#"return mare.fs.write("target.txt", "overwrite\n", {{ atomic = {atomic}, expected_hash = "{v1_hash}" }})"#
+            ))
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(ok, None, "atomic={atomic} stale write must fail: {err:?}");
+        assert_eq!(kind.as_deref(), Some("stale"), "atomic={atomic} err={err:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "v2\n");
+    }
+
+    // Deleted target fails with kind = "stale" rather than recreating the file.
+    let v2_hash = crate::hash::sha256_hex(b"v2\n");
+    std::fs::remove_file(&target).unwrap();
+    let (ok_del, err_del, kind_del): (Option<bool>, Option<String>, Option<String>) = lua
+        .load(format!(
+            r#"return mare.fs.write("target.txt", "recreated\n", {{ atomic = true, expected_hash = "{v2_hash}" }})"#
+        ))
+        .eval_async()
+        .await
+        .unwrap();
+    assert_eq!(ok_del, None);
+    assert_eq!(kind_del.as_deref(), Some("stale"), "err={err_del:?}");
+    assert!(!target.exists(), "stale write must not recreate deleted target");
+}
+
+#[test]
+fn controlled_write_expected_hash_rejects_mid_write_modification_before_truncation() {
+    use super::write::{WriteSeamPoint, set_write_seam};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let policy = workspace_write_policy(&ws);
+
+    for atomic in [true, false] {
+        let leaf = ws.join(format!("controlled_{atomic}.txt"));
+        std::fs::write(&leaf, b"v1\n").unwrap();
+        let v1_hash = crate::hash::sha256_hex(b"v1\n");
+
+        let leaf_mut = leaf.clone();
+        set_write_seam(WriteSeamPoint::AfterPostOpenCheckBeforeWrite, move || std::fs::write(&leaf_mut, b"external\n"));
+
+        let err = super::write::write_file_typed(
+            &leaf,
+            b"stale_overwrite\n",
+            WriteOptions { atomic, expected_hash: Some(&v1_hash), policy: Some(&policy), ..Default::default() },
+            &None,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, super::error::FsErrorKind::Stale, "atomic={atomic}: {err:?}");
+        assert_eq!(
+            std::fs::read(&leaf).unwrap(),
+            b"external\n",
+            "atomic={atomic}: external content must survive untouched"
+        );
+    }
+}

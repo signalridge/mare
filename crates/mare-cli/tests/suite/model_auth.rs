@@ -537,7 +537,7 @@ fn get_model_by_ref_over_real_rpc() {
                 provider = "probe", no_key = true,
                 models = {
                     { model_id = "ready-model", context_window = 64000, max_output = 4096 },
-                    { model_id = "selected-model", context_window = 128000, max_output = 4096 },
+                    { model_id = "selected-model", context_window = 128000, max_output = 4096, context_window_measured = true },
                     { model_id = "secret-model", hidden = true, reasoning = true },
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
@@ -566,6 +566,7 @@ fn get_model_by_ref_over_real_rpc() {
     };
     let ready = get(&mut rpc, json!({ "session_id": session, "ref": "probe/ready-model" }));
     assert_eq!(ready["model_id"], "ready-model", "{ready}");
+    assert!(ready.get("context_window_measured").is_none(), "{ready}");
     let param = |d: &Value, id: &str| {
         d["parameters"].as_array().unwrap().iter().find(|p| p["parameter_id"] == id).unwrap().clone()
     };
@@ -606,7 +607,9 @@ fn get_model_by_ref_over_real_rpc() {
     );
     assert!(selected["error"].is_null(), "{selected}");
     assert_eq!(selected["result"]["ref"], "probe/selected-model", "{selected}");
+    assert_eq!(selected["result"]["context_window_measured"], true, "{selected}");
     assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/selected-model");
+    assert_eq!(get(&mut rpc, json!({ "session_id": session }))["context_window_measured"], true);
 
     let shutdown = rpc.call_raw("shutdown", json!({}), |_| json!(null));
     assert!(shutdown["error"].is_null(), "{shutdown}");

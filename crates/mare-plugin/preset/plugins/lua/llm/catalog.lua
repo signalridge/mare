@@ -133,6 +133,8 @@ return function(D)
 	local MAX_CACHED_SCOPES = 4
 	local static_models = {}
 	local refresh_gen = {}
+	local refresh_seq = {}
+	local published_seq = {}
 	local active_scopes = {}
 	local pending_catalog = {}
 	local scheduled_catalog = {}
@@ -1148,6 +1150,8 @@ return function(D)
 		if not has_catalog(p) then
 			return 0
 		end
+		local seq = (refresh_seq[name] or 0) + 1
+		refresh_seq[name] = seq
 		local scope = catalog_scope(p)
 		local gen = refresh_gen[name] or 0
 		local deadline = opts and tonumber(opts.timeout_ms) and (mare.task.now() + tonumber(opts.timeout_ms)) or nil
@@ -1196,6 +1200,10 @@ return function(D)
 			end
 		end
 		return with_catalog_lock(name, function()
+			local by_scope = published_seq[name]
+			if by_scope and (by_scope[scope] or 0) >= seq then
+				return 0
+			end
 			if not same_refresh_state(name, p, gen, scope) then
 				return 0
 			end
@@ -1203,6 +1211,9 @@ return function(D)
 			if not same_refresh_state(name, p, gen, scope) then
 				return 0
 			end
+			by_scope = published_seq[name] or {}
+			published_seq[name] = by_scope
+			by_scope[scope] = seq
 			pending_catalog[name] = nil
 			active_scopes[name] = scope
 			local static_md_changed = p._builtin_seeds ~= false

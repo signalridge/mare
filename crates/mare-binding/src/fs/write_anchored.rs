@@ -65,10 +65,7 @@ fn write_dir_fd_beneath(
     dir: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::OsStr,
     data: &[u8],
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    mode: Option<u32>,
+    spec: WriteSpec<'_>,
 ) -> Option<std::io::Result<()>> {
     use std::ffi::CString;
     use std::io::Write;
@@ -76,6 +73,7 @@ fn write_dir_fd_beneath(
     use std::os::unix::ffi::OsStrExt;
     let cs = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
 
+    let WriteSpec { append, atomic, create_new, mode, expected_hash } = spec;
     let perm = mode.unwrap_or(0o666);
     let run = || -> std::io::Result<()> {
         let name_p = Path::new(name);
@@ -126,6 +124,22 @@ fn write_dir_fd_beneath(
             drop(f);
             let (tc, nc) = (cs(tmp_p)?, cs(name_p)?);
             let res = res.and_then(|()| {
+                if let Some(expected) = expected_hash {
+                    let target_fd = match open_beneath_fd(
+                        dir.as_raw_fd(),
+                        name_p,
+                        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                        0,
+                    ) {
+                        Ok(fd) => fd,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            return Err(stale_missing_err().into_io_error());
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    verify_file_sha256(&mut std::fs::File::from(target_fd), expected)
+                        .map_err(FsFailure::into_io_error)?;
+                }
                 let rc = if create_new {
                     unsafe { libc::linkat(dir.as_raw_fd(), tc.as_ptr(), dir.as_raw_fd(), nc.as_ptr(), 0) }
                 } else {
@@ -137,6 +151,23 @@ fn write_dir_fd_beneath(
                 unsafe { libc::unlinkat(dir.as_raw_fd(), tc.as_ptr(), 0) };
             }
             return res;
+        }
+        if let Some(expected) = expected_hash {
+            let fd =
+                match open_beneath_fd(dir.as_raw_fd(), name_p, libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC, 0) {
+                    Ok(fd) => fd,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(stale_missing_err().into_io_error());
+                    }
+                    Err(e) => return Err(e),
+                };
+            return write_in_place_verified(std::fs::File::from(fd), data, expected, |f| {
+                if let Some(m) = mode {
+                    unsafe { libc::fchmod(f.as_raw_fd(), m as libc::mode_t) };
+                }
+                Ok(())
+            })
+            .map_err(FsFailure::into_io_error);
         }
         let mut flags = libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC;
         flags |= if create_new {
@@ -164,10 +195,7 @@ fn write_beneath_fd(
     root_fd: std::os::fd::BorrowedFd<'_>,
     rel: &Path,
     data: &[u8],
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    mode: Option<u32>,
+    spec: WriteSpec<'_>,
 ) -> Option<std::io::Result<()>> {
     use std::ffi::CString;
     use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -176,7 +204,7 @@ fn write_beneath_fd(
 
     let name = rel.file_name()?.to_owned();
     let parent = rel.parent().unwrap_or(Path::new(""));
-    let dir_mode: libc::mode_t = if mode.is_some_and(|m| m & 0o077 == 0) { 0o700 } else { 0o777 };
+    let dir_mode: libc::mode_t = if spec.mode.is_some_and(|m| m & 0o077 == 0) { 0o700 } else { 0o777 };
     // the parent directory, beneath the root, creating missing components one by one
     let dir = {
         let mut held: Option<OwnedFd> = None;
@@ -214,7 +242,7 @@ fn write_beneath_fd(
             Err(e) => return Some(Err(e)),
         }
     };
-    write_dir_fd_beneath(dir.as_fd(), &name, data, append, atomic, create_new, mode)
+    write_dir_fd_beneath(dir.as_fd(), &name, data, spec)
 }
 
 #[cfg(unix)]
@@ -414,10 +442,7 @@ fn write_dir_fd_nofollow(
     dir: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::OsStr,
     data: &[u8],
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    mode: Option<u32>,
+    spec: WriteSpec<'_>,
 ) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::io::Write;
@@ -425,6 +450,7 @@ fn write_dir_fd_nofollow(
     use std::os::unix::ffi::OsStrExt;
     let cs = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
 
+    let WriteSpec { append, atomic, create_new, mode, expected_hash } = spec;
     let dir_fd = dir.as_raw_fd();
     let perm = mode.unwrap_or(0o666);
     let name_p = Path::new(name);
@@ -460,6 +486,16 @@ fn write_dir_fd_nofollow(
         drop(f);
         let tc = cs(tmp_p)?;
         let res = res.and_then(|()| {
+            if let Some(expected) = expected_hash {
+                let target_fd = match openat_nofollow(dir_fd, name_p, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+                    Ok(fd) => fd,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(stale_missing_err().into_io_error());
+                    }
+                    Err(e) => return Err(e),
+                };
+                verify_file_sha256(&mut std::fs::File::from(target_fd), expected).map_err(FsFailure::into_io_error)?;
+            }
             let rc = if create_new {
                 unsafe { libc::linkat(dir_fd, tc.as_ptr(), dir_fd, nc.as_ptr(), 0) }
             } else {
@@ -471,6 +507,20 @@ fn write_dir_fd_nofollow(
             unsafe { libc::unlinkat(dir_fd, tc.as_ptr(), 0) };
         }
         return res;
+    }
+    if let Some(expected) = expected_hash {
+        let fd = match openat_nofollow(dir_fd, name_p, libc::O_RDWR | libc::O_NONBLOCK, 0) {
+            Ok(fd) => fd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(stale_missing_err().into_io_error()),
+            Err(e) => return Err(e),
+        };
+        return write_in_place_verified(std::fs::File::from(fd), data, expected, |f| {
+            if let Some(m) = mode {
+                unsafe { libc::fchmod(f.as_raw_fd(), m as libc::mode_t) };
+            }
+            Ok(())
+        })
+        .map_err(FsFailure::into_io_error);
     }
     let mut flags = libc::O_WRONLY | libc::O_CREAT;
     flags |= if create_new {
@@ -493,16 +543,13 @@ pub(super) fn write_dir_fd(
     dir: std::os::fd::BorrowedFd<'_>,
     name: &std::ffi::OsStr,
     data: &[u8],
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    mode: Option<u32>,
+    spec: WriteSpec<'_>,
 ) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
-    if let Some(res) = write_dir_fd_beneath(dir, name, data, append, atomic, create_new, mode) {
+    if let Some(res) = write_dir_fd_beneath(dir, name, data, spec) {
         return res;
     }
-    write_dir_fd_nofollow(dir, name, data, append, atomic, create_new, mode)
+    write_dir_fd_nofollow(dir, name, data, spec)
 }
 
 #[cfg(unix)]
@@ -510,10 +557,7 @@ fn write_anchored_nofollow(
     root_fd: std::os::fd::BorrowedFd<'_>,
     rel: &Path,
     data: &[u8],
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    mode: Option<u32>,
+    spec: WriteSpec<'_>,
 ) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -525,7 +569,7 @@ fn write_anchored_nofollow(
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name"))?
         .to_owned();
     let parent = rel.parent().unwrap_or(Path::new(""));
-    let dir_mode: u32 = if mode.is_some_and(|m| m & 0o077 == 0) { 0o700 } else { 0o777 };
+    let dir_mode: u32 = if spec.mode.is_some_and(|m| m & 0o077 == 0) { 0o700 } else { 0o777 };
     let mut held: Option<OwnedFd> = None;
     for comp in parent.components() {
         let cur_fd = held.as_ref().map_or(root_fd.as_raw_fd(), |f| f.as_raw_fd());
@@ -547,18 +591,10 @@ fn write_anchored_nofollow(
         held = Some(next);
     }
     let dir = held.as_ref().map_or(root_fd, |f| f.as_fd());
-    write_dir_fd_nofollow(dir, &name, data, append, atomic, create_new, mode)
+    write_dir_fd_nofollow(dir, &name, data, spec)
 }
 
-pub(super) fn write_anchored(
-    root: &Path,
-    path: &Path,
-    data: &[u8],
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    mode: Option<u32>,
-) -> FsResult<()> {
+pub(super) fn write_anchored(root: &Path, path: &Path, data: &[u8], spec: WriteSpec<'_>) -> FsResult<()> {
     use std::path::Component;
     let norm_root = normalize_lexical(root);
     let norm_path = normalize_lexical(path);
@@ -571,7 +607,7 @@ pub(super) fn write_anchored(
     {
         return Err(FsFailure::io_failed(format!("invalid anchored write relative path: {}", rel.display())));
     }
-    let private = mode.is_some_and(|m| m & 0o077 == 0);
+    let private = spec.mode.is_some_and(|m| m & 0o077 == 0);
     if !norm_root.exists() {
         if private {
             mare_shared::private::create_dir_all(&norm_root)?;
@@ -588,18 +624,18 @@ pub(super) fn write_anchored(
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&norm_root)?;
         #[cfg(target_os = "linux")]
-        if let Some(res) = write_beneath_fd(root_file.as_fd(), rel, data, append, atomic, create_new, mode) {
+        if let Some(res) = write_beneath_fd(root_file.as_fd(), rel, data, spec) {
             return res.map_err(FsFailure::from);
         }
-        write_anchored_nofollow(root_file.as_fd(), rel, data, append, atomic, create_new, mode).map_err(FsFailure::from)
+        write_anchored_nofollow(root_file.as_fd(), rel, data, spec).map_err(FsFailure::from)
     }
     #[cfg(windows)]
     {
-        write_anchored_windows(&norm_root, rel, data, append, atomic, create_new, mode, private)
+        write_anchored_windows(&norm_root, rel, data, spec, private)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (data, append, atomic, create_new, mode, private);
+        let _ = (data, spec, private);
         Err(FsFailure::io_failed("anchored root writes are unsupported"))
     }
 }
@@ -736,20 +772,17 @@ fn win_rename_in_dir(src_path: &Path, dst_path: &Path, replace_if_exists: bool) 
 }
 
 #[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn write_anchored_windows(
     norm_root: &Path,
     rel: &Path,
     data: &[u8],
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    _mode: Option<u32>,
+    spec: WriteSpec<'_>,
     private: bool,
 ) -> FsResult<()> {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let WriteSpec { append, atomic, create_new, mode: _mode, expected_hash } = spec;
     let (pinned, dir_path, name) = open_win_parent_dir_from_root(norm_root, rel, true, private, None)?;
     let target = dir_path.join(&name);
     let existing_meta = match std::fs::symlink_metadata(&target) {
@@ -784,6 +817,24 @@ pub(super) fn write_anchored_windows(
             let _ = std::fs::remove_file(&tmp_path);
             return Err(FsFailure::from(e));
         }
+        if let Some(expected) = expected_hash {
+            let mut existing =
+                match std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&target) {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        return Err(stale_missing_err());
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        return Err(FsFailure::from(e));
+                    }
+                };
+            if let Err(e) = verify_file_sha256(&mut existing, expected) {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+        }
         let res = win_rename_in_dir(&tmp_path, &target, !create_new).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp_path);
         });
@@ -801,6 +852,24 @@ pub(super) fn write_anchored_windows(
             .open(&target)?
             .write_all(data)
             .map_err(FsFailure::from);
+    }
+    if let Some(expected) = expected_hash {
+        let f = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&target)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(stale_missing_err()),
+            Err(e) => return Err(FsFailure::from(e)),
+        };
+        return write_in_place_verified(f, data, expected, |_| {
+            if private {
+                mare_shared::private::restrict(&target)?;
+            }
+            Ok(())
+        });
     }
     if private && existing_meta.is_some() {
         mare_shared::private::restrict(&target)?;

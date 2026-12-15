@@ -1154,3 +1154,57 @@ async fn google_non_sse_array_with_null_elements_classifies_as_malformed_respons
     })
     .await
 }
+
+#[tokio::test]
+async fn google_stream_retains_prompt_and_cache_usage_across_sparse_final_usage_metadata() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = [
+            json!({
+                "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Hello" }] } }],
+                "usageMetadata": {
+                    "promptTokenCount": 1000,
+                    "toolUsePromptTokenCount": 200,
+                    "cachedContentTokenCount": 400,
+                    "candidatesTokenCount": 10
+                }
+            }),
+            json!({
+                "candidates": [{ "content": { "role": "model", "parts": [{ "text": " world" }] }, "finishReason": "STOP" }],
+                "usageMetadata": {
+                    "candidatesTokenCount": 50,
+                    "thoughtsTokenCount": 25
+                }
+            }),
+            json!({
+                "candidates": [{ "content": { "role": "model", "parts": [{ "text": "!" }] }, "finishReason": "STOP" }],
+                "usageMetadata": {
+                    "cachedContentTokenCount": 0,
+                    "candidatesTokenCount": 55
+                }
+            }),
+        ];
+        // First response: sparse final frame omitting prompt/cache/toolUsePrompt.
+        let body1 = format!("data: {}\n\ndata: {}\n\n", sse[0], sse[1]);
+        // Second response: includes explicit 0 override on cachedContentTokenCount, while retaining prompt & thoughts.
+        let body2 = format!("data: {}\n\ndata: {}\n\ndata: {}\n\n", sse[0], sse[1], sse[2]);
+        server.route("/google", vec![Resp::sse(body1), Resp::sse(body2)]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 0 } } })).await;
+
+        let msg1 = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(msg1["usage"]["input"], 800, "1000+200 - 400 = 800: {msg1}");
+        assert_eq!(msg1["usage"]["cache_read"], 400, "{msg1}");
+        assert_eq!(msg1["usage"]["output"], 75, "50 + 25 = 75: {msg1}");
+        assert_eq!(msg1["usage"]["reasoning"], 25, "{msg1}");
+
+        let msg2 = stream(&h, "google/gemini-2.5-pro").await;
+        assert_eq!(msg2["usage"]["input"], 1200, "explicit cached=0 must recompute 1000+200 - 0 = 1200: {msg2}");
+        assert_eq!(msg2["usage"]["cache_read"], 0, "explicit cached=0 must override retained 400: {msg2}");
+        assert_eq!(msg2["usage"]["output"], 80, "55 + 25 = 80: {msg2}");
+        assert_eq!(msg2["usage"]["reasoning"], 25, "{msg2}");
+
+        h.shutdown().await;
+    })
+    .await
+}

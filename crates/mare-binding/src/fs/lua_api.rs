@@ -754,6 +754,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 let create_new = bool_opt(opts.as_ref(), "create_new");
                 let capture_snapshot = bool_opt(opts.as_ref(), "capture_snapshot");
                 let mode = opt::<u32>(opts.as_ref(), "mode");
+                let expected_hash = opt::<String>(opts.as_ref(), "expected_hash");
                 let sync_boundary = opt::<String>(opts.as_ref(), "sync_boundary").map(|b| b.map(|p| resolve(&c, &p)));
                 let boundary_denied = sync_boundary
                     .as_ref()
@@ -778,6 +779,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     let (append, atomic, create_new) = (append?, atomic?, create_new?);
                     capture_snapshot?;
                     let mode = mode?;
+                    let expected_hash = expected_hash?;
                     let sync_boundary = sync_boundary?;
                     boundary_denied?;
                     let explicit_root = explicit_root?;
@@ -810,6 +812,7 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                                 atomic,
                                 create_new,
                                 mode,
+                                expected_hash: expected_hash.as_deref(),
                                 sync_boundary: sync_boundary.as_deref(),
                                 anchored_root: anchored_root.as_deref(),
                                 policy: active_policy.as_ref(),

@@ -23,6 +23,19 @@ pub enum ReplaceError {
     NoChange,
 }
 
+impl ReplaceError {
+    /// Machine-readable error code identifying the failure variant.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::EmptyOld => "empty_old",
+            Self::NotFound => "not_found",
+            Self::WhitespaceOnly(_) => "whitespace_only",
+            Self::Ambiguous { .. } => "ambiguous",
+            Self::NoChange => "no_change",
+        }
+    }
+}
+
 use crate::norm_char;
 
 /// Strip trailing CR/whitespace on one line, normalize characters into `out`, and return
@@ -635,5 +648,14 @@ mod tests {
         // so exact `find_all` misses and `find_fuzzy_ranges` handles pure-ASCII O(1) mapping.
         let padded = "aa;aa;aa;aa;   \n";
         assert_eq!(replace(padded, "aa;\t", "B;", true).unwrap(), "B;B;B;B;   \n");
+    }
+
+    #[test]
+    fn replace_error_code_distinguishes_all_variants() {
+        assert_eq!(replace("abc", "", "x", false).unwrap_err().code(), "empty_old");
+        assert_eq!(replace("abc", "zzz", "x", false).unwrap_err().code(), "not_found");
+        assert_eq!(replace("a \nb", "a\nb\n", "X\n", false).unwrap_err().code(), "whitespace_only");
+        assert_eq!(replace("x\nx\n", "x", "y", false).unwrap_err().code(), "ambiguous");
+        assert_eq!(replace("abc", "abc", "abc", false).unwrap_err().code(), "no_change");
     }
 }

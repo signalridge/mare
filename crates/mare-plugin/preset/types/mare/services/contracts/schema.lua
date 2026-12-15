@@ -140,6 +140,7 @@ local model = object({
 	provider = string,
 	name = string,
 	context_window = integer,
+	context_window_measured = boolean,
 	max_output = integer,
 	reasoning = boolean,
 	tool_update = { type = "string", enum = { "addition_only" } },

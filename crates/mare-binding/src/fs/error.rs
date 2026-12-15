@@ -11,6 +11,7 @@ pub enum FsErrorKind {
     NotFound,
     AlreadyExists,
     NotText,
+    Stale,
     IoFailed,
 }
 
@@ -22,6 +23,7 @@ impl FsErrorKind {
             Self::NotFound => "not_found",
             Self::AlreadyExists => "already_exists",
             Self::NotText => "not_text",
+            Self::Stale => "stale",
             Self::IoFailed => "io_failed",
         }
     }
@@ -51,6 +53,10 @@ impl FsFailure {
 
     pub fn not_text(message: impl Into<String>) -> Self {
         Self::new(FsErrorKind::NotText, message)
+    }
+
+    pub fn stale(message: impl Into<String>) -> Self {
+        Self::new(FsErrorKind::Stale, message)
     }
 
     pub fn io_failed(message: impl Into<String>) -> Self {
@@ -115,7 +121,7 @@ impl FsFailure {
             FsErrorKind::NotFound => io::ErrorKind::NotFound,
             FsErrorKind::AlreadyExists => io::ErrorKind::AlreadyExists,
             FsErrorKind::NotText => io::ErrorKind::InvalidData,
-            FsErrorKind::TooLarge | FsErrorKind::IoFailed => io::ErrorKind::Other,
+            FsErrorKind::Stale | FsErrorKind::TooLarge | FsErrorKind::IoFailed => io::ErrorKind::Other,
         };
         io::Error::new(io_kind, self)
     }

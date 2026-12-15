@@ -221,7 +221,8 @@ function mare.tools.disable(names) end
 ---@field provider string
 ---@field id string
 ---@field name? string
----@field context_window? integer measured input limit
+---@field context_window? integer total context window in tokens (input + output unless `context_window_measured = true`)
+---@field context_window_measured? boolean true when `context_window` is a measured input limit rather than total input + output
 ---@field max_output? integer
 ---@field reasoning? boolean
 ---@field efforts? string[]
