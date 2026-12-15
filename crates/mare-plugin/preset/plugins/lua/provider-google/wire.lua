@@ -685,6 +685,7 @@ end
 function M.new_parser(sink, on_error)
 	local stream = require("mare_lib")
 	local P = { content = {}, usage = nil, finish = nil, ids = {}, active_tool = nil }
+	local raw_usage = {}
 	local current_record_id = nil
 	local parser_call_seq = 0
 	local signature_only_blocks = 0
@@ -932,15 +933,27 @@ function M.new_parser(sink, on_error)
 			end
 		end
 		local u = d.usageMetadata
-		if u then
-			local cached = u.cachedContentTokenCount or 0
-			local input_total = (u.promptTokenCount or 0) + (u.toolUsePromptTokenCount or 0)
+		if type(u) == "table" then
+			for _, field in ipairs({
+				"promptTokenCount",
+				"toolUsePromptTokenCount",
+				"cachedContentTokenCount",
+				"candidatesTokenCount",
+				"thoughtsTokenCount",
+			}) do
+				local v = tonumber(u[field])
+				if v ~= nil then
+					raw_usage[field] = v
+				end
+			end
+			local cached = raw_usage.cachedContentTokenCount or 0
+			local input_total = (raw_usage.promptTokenCount or 0) + (raw_usage.toolUsePromptTokenCount or 0)
 			P.usage = {
 				input = math.max(0, input_total - cached),
-				output = (u.candidatesTokenCount or 0) + (u.thoughtsTokenCount or 0),
+				output = (raw_usage.candidatesTokenCount or 0) + (raw_usage.thoughtsTokenCount or 0),
 				cache_read = cached,
 				cache_write = 0,
-				reasoning = tonumber(u.thoughtsTokenCount),
+				reasoning = raw_usage.thoughtsTokenCount,
 			}
 		end
 	end

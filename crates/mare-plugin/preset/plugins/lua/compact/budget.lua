@@ -65,6 +65,13 @@ function M.validate_config(cfg)
 	return true
 end
 
+local function input_capacity(window, model, output_reserve)
+	if model and model.context_window_measured == true then
+		return window, 0
+	end
+	return window - output_reserve, output_reserve
+end
+
 --- Compute `{ limit, window, reserved, message, pressure, headroom }` for `model` and optional
 --- `request_max_tokens`, or `nil, error_message` when the configuration or model budget is invalid.
 --- When `headroom_explicit` is `false` and the model has no per-model `headroom_tokens` override,
@@ -91,12 +98,11 @@ function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 	if not reserved then
 		return nil, "compaction: invalid " .. tostring(name) .. " max_output/max_tokens"
 	end
-	if model and model.context_window_measured == true then
-		reserved = 0
-	elseif request_max_tokens == nil and model and model.max_output_default == true then
+	if request_max_tokens == nil and model and model.max_output_default == true then
 		reserved = math.min(reserved, 16384)
 	end
-	local message = window - reserved
+	local message
+	message, reserved = input_capacity(window, model, reserved)
 	if message <= 0 then
 		return nil,
 			("compaction: %s reserves %d output tokens of its %d-token window, leaving no message budget; "):format(
@@ -120,10 +126,14 @@ function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 			) .. "leaving no pressure budget; lower compact.headroom_tokens (or the model's), or its max_output"
 	end
 	local limit
-	if per.tokens or cfg.threshold_tokens then
-		limit = per.tokens or cfg.threshold_tokens
+	if per.tokens then
+		limit = per.tokens
+	elseif per.ratio then
+		limit = math.floor(math.min(window * per.ratio, pressure))
+	elseif cfg.threshold_tokens then
+		limit = cfg.threshold_tokens
 	else
-		limit = math.floor(math.min(window * (per.ratio or cfg.threshold_ratio), pressure))
+		limit = math.floor(math.min(window * cfg.threshold_ratio, pressure))
 	end
 	return {
 		limit = math.min(limit, pressure),
@@ -140,9 +150,10 @@ function M.summary(cfg, model, model_budget)
 		return nil
 	end
 	local out_cap = math.min(cfg.summary_max_tokens or model_budget.headroom, model.max_output or model_budget.headroom)
+	local input_budget = input_capacity(model_budget.window, model, out_cap)
 	return {
 		out_cap = out_cap,
-		input_budget = model_budget.window - out_cap,
+		input_budget = input_budget,
 	}
 end
 

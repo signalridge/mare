@@ -185,7 +185,11 @@ pub(super) fn register_edit_ops(lua: &Lua, t: &Table, cwd: PathBuf) -> mlua::Res
                 .map_err(rt_err)?;
             match r {
                 Ok(v) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(&v)?)])),
-                Err(e) => nil_err(&lua, e),
+                Err(e) => Ok(MultiValue::from_vec(vec![
+                    Value::Nil,
+                    Value::String(lua.create_string(e.to_string())?),
+                    Value::String(lua.create_string(e.code())?),
+                ])),
             }
         },
     )?;
@@ -299,5 +303,37 @@ mod tests {
         let err_s = String::from_lua(it.next().unwrap(), &lua).unwrap();
         assert!(err_s.contains("expected lines") || err_s.contains("Failed"), "{err_s}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "stale\n");
+    }
+
+    #[tokio::test]
+    async fn replace_preserves_machine_error_codes_for_all_variants() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        crate::text::install(&lua, &mare, std::env::temp_dir()).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        let codes: Vec<Option<String>> = lua
+            .load(
+                r#"
+                local function err_code(s, old, new, all)
+                    local v, msg, code = mare.text.replace(s, old, new, all)
+                    assert(v == nil and type(msg) == "string", "expected failure")
+                    return code
+                end
+                return {
+                    err_code("abc", "", "x"),
+                    err_code("abc", "zzz", "x"),
+                    err_code("a \nb", "a\nb\n", "X\n"),
+                    err_code("x\nx\n", "x", "y"),
+                    err_code("abc", "abc", "abc"),
+                }
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(
+            codes.iter().map(|c| c.as_deref()).collect::<Vec<_>>(),
+            vec![Some("empty_old"), Some("not_found"), Some("whitespace_only"), Some("ambiguous"), Some("no_change")]
+        );
     }
 }

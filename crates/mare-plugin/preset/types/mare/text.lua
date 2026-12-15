@@ -180,7 +180,7 @@ function mare.text.closest(word, candidates) end
 ---@param old string
 ---@param new string
 ---@param all? boolean
----@return string|nil, string|nil
+---@return string|nil, string|nil, ("empty_old"|"not_found"|"whitespace_only"|"ambiguous"|"no_change")|nil
 function mare.text.replace(content, old, new, all) end
 --- Parse patch paths without opening any of the named files. With `opts.resolve = true`,
 --- relative paths are resolved literally against cwd (matching `apply_patch`).

@@ -291,6 +291,8 @@ pub struct WriteOptions<'a> {
     pub atomic: bool,
     pub create_new: bool,
     pub mode: Option<u32>,
+    /// Expected SHA-256 hex digest of the existing target before replacement/truncation.
+    pub expected_hash: Option<&'a str>,
     pub sync_boundary: Option<&'a Path>,
     /// Trusted explicit root directory (e.g. quarantine) when not inside a tool sandbox.
     /// Writes are anchored to an open directory handle for this root, refusing any
@@ -303,6 +305,57 @@ pub struct WriteOptions<'a> {
     pub policy: Option<&'a crate::ossandbox::Policy>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct WriteSpec<'a> {
+    pub(super) append: bool,
+    pub(super) atomic: bool,
+    pub(super) create_new: bool,
+    pub(super) mode: Option<u32>,
+    pub(super) expected_hash: Option<&'a str>,
+}
+
+pub(super) fn verify_file_sha256(file: &mut std::fs::File, expected_hash: &str) -> FsResult<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let meta = file.metadata()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(FsFailure::stale("the file changed before commit (stale)"));
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = hex::encode(hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected_hash) {
+        return Err(FsFailure::stale("the file changed before commit (stale)"));
+    }
+    Ok(())
+}
+
+pub(super) fn write_in_place_verified(
+    mut f: std::fs::File,
+    data: &[u8],
+    expected_hash: &str,
+    on_matched: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> FsResult<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    verify_file_sha256(&mut f, expected_hash)?;
+    on_matched(&f)?;
+    f.set_len(0)?;
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(data)?;
+    Ok(())
+}
+
+pub(super) fn stale_missing_err() -> FsFailure {
+    FsFailure::stale("the file was removed before commit (stale)")
+}
+
 pub(super) fn deny_write(path: &Path, policy: &crate::ossandbox::Policy) -> FsFailure {
     FsFailure::denied(format!("sandbox: write {} denied {}", path.display(), policy.denied_marker()))
 }
@@ -312,7 +365,12 @@ pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: 
 }
 
 pub(super) fn write_file_typed(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: &Beneath) -> FsResult<()> {
-    let WriteOptions { append, atomic, create_new, mode, sync_boundary, anchored_root, policy } = options;
+    let WriteOptions { append, atomic, create_new, mode, expected_hash, sync_boundary, anchored_root, policy } =
+        options;
+    if expected_hash.is_some() && (create_new || append) {
+        return Err(FsFailure::io_failed("expected_hash cannot be combined with create_new or append"));
+    }
+    let spec = WriteSpec { append, atomic, create_new, mode, expected_hash };
     if let Some(root) = anchored_root {
         let sync_plan = if atomic && !append {
             let norm_root = normalize_lexical(root);
@@ -334,7 +392,7 @@ pub(super) fn write_file_typed(path: &Path, data: &[u8], options: WriteOptions<'
         } else {
             None
         };
-        write_anchored(root, path, data, append, atomic, create_new, mode)?;
+        write_anchored(root, path, data, spec)?;
         if let Some((norm_root, norm_path, boundary)) = sync_plan {
             let physical = crate::ossandbox::resolve(&norm_path)?;
             let physical_root = crate::ossandbox::resolve(&norm_root)?;
@@ -379,8 +437,7 @@ pub(super) fn write_file_typed(path: &Path, data: &[u8], options: WriteOptions<'
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf(),
     };
-    let final_target =
-        write_file_inner(path, data, append, atomic, create_new, mode, effective_beneath.as_ref(), policy)?;
+    let final_target = write_file_inner(path, data, spec, effective_beneath.as_ref(), policy)?;
     if atomic && !append {
         sync_parent_dirs(&final_target, &boundary, effective_beneath.as_ref())?;
     }
@@ -392,6 +449,7 @@ fn write_atomic_unanchored(
     data: &[u8],
     create_new: bool,
     mode: Option<u32>,
+    expected_hash: Option<&str>,
     private: bool,
 ) -> FsResult<()> {
     use std::io::Write;
@@ -461,6 +519,23 @@ fn write_atomic_unanchored(
         let _ = std::fs::remove_file(&tmp);
         return r.map_err(FsFailure::from);
     }
+    if let Some(expected) = expected_hash {
+        let mut existing = match mare_shared::paths::open_regular_nonblocking(path, &path.display().to_string()) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(stale_missing_err());
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(FsFailure::from(e));
+            }
+        };
+        if let Err(e) = verify_file_sha256(&mut existing, expected) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
     mare_shared::paths::rename_retry(&tmp, path)
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
@@ -468,18 +543,15 @@ fn write_atomic_unanchored(
         .map_err(FsFailure::from)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn write_file_inner(
     path: &Path,
     data: &[u8],
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    mode: Option<u32>,
+    spec: WriteSpec<'_>,
     beneath: &Beneath,
     policy: Option<&crate::ossandbox::Policy>,
 ) -> FsResult<PathBuf> {
     use std::io::Write;
+    let WriteSpec { append, atomic, create_new, mode, expected_hash } = spec;
     // test-only fault injection (debug builds only; release ignores it):
     // MARE_TEST_FS_FAULT=write-then-eio:<file name> writes half of the data to the target, then
     // fails with EIO — a write that errored after changing the file (apply_patch's `unknown`)
@@ -524,13 +596,13 @@ fn write_file_inner(
             }
             #[cfg(test)]
             fire_write_seam(WriteSeamPoint::AfterPostOpenCheckBeforeWrite)?;
-            write_dir_fd(dir_fd.as_fd(), &name, data, append, atomic, create_new, mode)?;
+            write_dir_fd(dir_fd.as_fd(), &name, data, spec)?;
             return Ok(final_target);
         }
         #[cfg(windows)]
         {
             let private = mode.is_some_and(|m| m & 0o077 == 0);
-            write_anchored_windows(&root, &rel, data, append, atomic, create_new, mode, private)?;
+            write_anchored_windows(&root, &rel, data, spec, private)?;
             return Ok(physical);
         }
     }
@@ -551,7 +623,7 @@ fn write_file_inner(
         }
     }
     if atomic && !append {
-        write_atomic_unanchored(path, data, create_new, mode, private)?;
+        write_atomic_unanchored(path, data, create_new, mode, expected_hash, private)?;
         return Ok(physical);
     }
     if create_new {
@@ -563,6 +635,40 @@ fn write_file_inner(
         let mut oo = std::fs::OpenOptions::new();
         oo.write(true).create_new(true);
         oo.open(path)?.write_all(data)?;
+        return Ok(physical);
+    }
+    if let Some(expected) = expected_hash {
+        let mut oo = std::fs::OpenOptions::new();
+        oo.read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            oo.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            oo.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let f = match oo.open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(stale_missing_err()),
+            Err(e) => return Err(FsFailure::from(e)),
+        };
+        write_in_place_verified(f, data, expected, |file| {
+            #[cfg(unix)]
+            if let Some(m) = mode {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(m))?;
+            }
+            #[cfg(windows)]
+            if private {
+                mare_shared::private::restrict(path)?;
+            }
+            let _ = file;
+            Ok(())
+        })?;
         return Ok(physical);
     }
     #[cfg(unix)]

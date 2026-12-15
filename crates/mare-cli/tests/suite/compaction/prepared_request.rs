@@ -1690,3 +1690,103 @@ async fn measured_codex_window_and_default_max_output_avoid_double_deduction() {
     })
     .await
 }
+
+#[tokio::test]
+async fn summary_budget_measured_window_and_per_model_ratio_precedence() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
+        expose(&h);
+        let (measured_input_budget, measured_out_cap, unmeasured_input_budget, per_ratio_limit): (i64, i64, i64, i64) =
+            eval(
+                &h,
+                r#"
+            local budget = require("compact.budget")
+            local cfg = {
+                threshold_ratio = 0.8,
+                threshold_tokens = 150000,
+                headroom_tokens = 32768,
+                summary_max_tokens = 16000,
+                model_thresholds = {
+                    ["openai/per-ratio"] = { ratio = 0.5 },
+                },
+            }
+            local measured_model = {
+                ref = "openai/measured",
+                context_window = 272000,
+                context_window_measured = true,
+                max_output = 128000,
+            }
+            local mb = assert(budget.compute(cfg, measured_model, nil, true))
+            local ms = assert(budget.summary(cfg, measured_model, mb))
+
+            local unmeasured_model = {
+                ref = "openai/unmeasured",
+                context_window = 200000,
+                max_output = 32000,
+            }
+            local ub = assert(budget.compute(cfg, unmeasured_model, nil, true))
+            local us = assert(budget.summary(cfg, unmeasured_model, ub))
+
+            local ratio_model = {
+                ref = "openai/per-ratio",
+                context_window = 200000,
+                max_output = 20000,
+            }
+            local rb = assert(budget.compute(cfg, ratio_model, nil, true))
+            return ms.input_budget, ms.out_cap, us.input_budget, rb.limit
+            "#,
+            )
+            .await;
+        assert_eq!(measured_out_cap, 16000);
+        assert_eq!(
+            measured_input_budget, 272000,
+            "context_window_measured == true must not double-subtract summary out_cap from input_budget"
+        );
+        assert_eq!(unmeasured_input_budget, 200000 - 16000);
+        assert_eq!(
+            per_ratio_limit, 100000,
+            "per-model ratio (0.5 * 200k = 100k) must take precedence over global threshold_tokens (150k)"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn request_tokens_handles_over_100_multi_property_tools_above_strict_json_node_cap() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
+        expose(&h);
+        let (ok_req, err_or_tools_tok, expected_tools_tok): (bool, String, i64) = eval(
+            &h,
+            r#"
+            local tools = {}
+            for i = 1, 120 do
+                local props = {}
+                for p = 1, 30 do
+                    props["field_" .. p] = { type = "string", description = "param " .. p }
+                end
+                tools[i] = {
+                    name = "tool_" .. i,
+                    description = "multi-property tool " .. i,
+                    parameters = { type = "object", properties = props, required = { "field_1" } },
+                }
+            end
+            local cm = require("compact.measure").create(C.cordis, {}, { svc = {} })
+            local ok_req, total_or_err, breakdown = pcall(cm.request_tokens, {
+                system = "sys",
+                tools = tools,
+                messages = mare.json.array(),
+            })
+            return ok_req, ok_req and tostring(breakdown.tools) or tostring(total_or_err), mare.text.tokens(tools)
+            "#,
+        )
+        .await;
+        assert!(ok_req, "request_tokens failed on 120 multi-property tools: {err_or_tools_tok}");
+        assert_eq!(err_or_tools_tok.parse::<i64>().unwrap(), expected_tools_tok);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -1194,3 +1194,102 @@ return (before ~= nil and before.listed == true), mare.json.encode(rc), rm
     })
     .await
 }
+
+#[tokio::test]
+async fn concurrent_same_scope_refresh_models_never_overwrites_newer_publish() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/anthropic/v1/models",
+            vec![
+                Resp::status(200, r#"{"data":[{"id":"claude-older-a","display_name":"Older A"}]}"#),
+                Resp::status(200, r#"{"data":[{"id":"claude-newer-b","display_name":"Newer B"}]}"#),
+                Resp::status(200, r#"{"data":[{"id":"claude-older-c","display_name":"Older C"}]}"#),
+                Resp::status(500, r#"{"error":{"message":"boom"}}"#),
+            ],
+        );
+        server.route("/models.dev.json", vec![Resp::status(200, r#"{}"#)]);
+        env.set_var("ANTHROPIC_API_KEY", "sk-ant-concurrent");
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0, "models_dev_url": format!("{}/models.dev.json", server.base) },
+                    "provider-anthropic": { "base_url": format!("{}/anthropic", server.base) }
+                }
+            }),
+        )
+        .await;
+
+        let (has_b, has_a, disk_has_b, disk_has_a, has_c_after_failed_d): (bool, bool, bool, bool, bool) = eval(
+            &h,
+            r#"
+local orig_http = mare.http.request
+local req_n = 0
+local gate_a_tx, gate_a_rx = mare.task.channel()
+local a_started_tx, a_started_rx = mare.task.channel()
+
+mare.http.request = function(req)
+  if type(req) == "table" and type(req.url) == "string" and req.url:find("/anthropic/v1/models", 1, true) then
+    req_n = req_n + 1
+    local resp = orig_http(req)
+    if req_n == 1 or req_n == 3 then
+      a_started_tx:send(true)
+      gate_a_rx:recv()
+    end
+    return resp
+  end
+  return orig_http(req)
+end
+
+-- Case 1: A starts before B, B finishes and publishes first, A finishes last and must NOT overwrite B.
+local ta = mare.task.spawn(function()
+  return LLM:refresh_models("anthropic", { force = true, _models_dev = false })
+end)
+a_started_rx:recv()
+local tb = mare.task.spawn(function()
+  return LLM:refresh_models("anthropic", { force = true, _models_dev = false })
+end)
+tb:wait()
+gate_a_tx:send(true)
+ta:wait()
+
+local mb = LLM:resolve("anthropic/claude-newer-b")
+local ma = LLM:resolve("anthropic/claude-older-a")
+local disk1 = mare.fs.read(mare.paths.state .. "/models-cache/anthropic.json") or ""
+
+-- Case 2: C starts before D, D fails (HTTP 500), C is not superseded and CAN still publish.
+local tc = mare.task.spawn(function()
+  return LLM:refresh_models("anthropic", { force = true, _models_dev = false })
+end)
+a_started_rx:recv()
+local td = mare.task.spawn(function()
+  return pcall(function() return LLM:refresh_models("anthropic", { force = true, _models_dev = false }) end)
+end)
+td:wait()
+gate_a_tx:send(true)
+tc:wait()
+mare.http.request = orig_http
+
+local mc = LLM:resolve("anthropic/claude-older-c")
+return (mb ~= nil and mb.listed == true),
+  (ma ~= nil and ma.listed == true),
+  disk1:find("claude-newer-b", 1, true) ~= nil,
+  disk1:find("claude-older-a", 1, true) ~= nil,
+  (mc ~= nil and mc.listed == true)
+"#,
+        )
+        .await;
+
+        assert!(has_b, "newer B must remain in memory");
+        assert!(!has_a, "stale A must NOT overwrite newer B in memory");
+        assert!(disk_has_b, "newer B must remain in disk cache");
+        assert!(!disk_has_a, "stale A must NOT overwrite newer B in disk cache");
+        assert!(has_c_after_failed_d, "earlier C must still publish when newer D fails");
+        h.shutdown().await;
+    })
+    .await
+}

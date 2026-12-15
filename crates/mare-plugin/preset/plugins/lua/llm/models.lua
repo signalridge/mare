@@ -1357,6 +1357,7 @@ return function(D)
 			provider = tostring(m.provider),
 			name = text(m.name),
 			context_window = whole(m.context_window),
+			context_window_measured = flag(m.context_window_measured),
 			max_output = whole(m.max_output),
 			reasoning = m.reasoning == true,
 			tool_update = m.tool_update == "addition_only" and "addition_only" or nil,

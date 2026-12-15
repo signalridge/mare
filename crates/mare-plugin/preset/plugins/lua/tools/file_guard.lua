@@ -182,11 +182,17 @@ return function(D)
 		-- name a new file and leave the other links with the old content
 		local st = cur.version and mare.fs.stat(target)
 		local linked = st and (st.nlink or 1) > 1
-		local ok, err, kind = mare.fs.write(
-			target,
-			content,
-			{ atomic = not linked, create_new = cur.version == nil, mode = opts and opts.mode or nil }
-		)
+		local expected_hash = (tool == "edit" or tool == "write")
+				and type(cur.version) == "table"
+				and type(cur.version.hash) == "string"
+				and cur.version.hash
+			or nil
+		local ok, err, kind = mare.fs.write(target, content, {
+			atomic = not linked,
+			create_new = cur.version == nil,
+			mode = opts and opts.mode or nil,
+			expected_hash = expected_hash,
+		})
 		if not ok then
 			if not cur.version then
 				local kind_err = non_regular_target_error(path, tool)
@@ -200,6 +206,12 @@ return function(D)
 							short_path(path)
 						)
 				end
+			elseif kind == "stale" then
+				return nil,
+					("%s %s: the file changed since you read it — read it again before editing (stale)"):format(
+						tool,
+						short_path(path)
+					)
 			end
 			return nil, ("%s %s: %s"):format(tool, short_path(path), tostring(err))
 		end

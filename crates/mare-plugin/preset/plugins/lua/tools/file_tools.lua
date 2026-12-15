@@ -440,23 +440,20 @@ return function(D)
 					return { content = gerr, is_error = true, error_code = result_codes().FS_GUARD }
 				end
 				local old = cur.data
-				local new, e = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
+				local new, e, ecode = mare.text.replace(old, a.old_string or "", a.new_string or "", a.replace_all)
 				if not new then
-					local msg = tostring(e)
 					local codes = result_codes()
-					return {
-						content = msg,
-						is_error = true,
-						-- distinguish "several matches" from "not found"
-						error_code = string.find(msg, "^ambiguous_edit") and codes.AMBIGUOUS_EDIT
-							or codes.EDIT_NOT_FOUND,
+					local replace_codes = {
+						ambiguous = codes.AMBIGUOUS_EDIT,
+						not_found = codes.EDIT_NOT_FOUND,
+						whitespace_only = codes.EDIT_WHITESPACE_ONLY,
+						empty_old = codes.EDIT_EMPTY_OLD,
+						no_change = codes.EDIT_NO_CHANGE,
 					}
-				end
-				-- an edit that leaves the bytes unchanged is a mistake, not a success
-				if new == old then
 					return {
-						content = ("edit %s: the replacement leaves the file unchanged"):format(rel(path)),
+						content = tostring(e),
 						is_error = true,
+						error_code = replace_codes[ecode] or codes.EDIT_NOT_FOUND,
 					}
 				end
 				local ok, werr = commit(path, new, cur, "edit")
