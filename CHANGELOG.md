@@ -2,6 +2,13 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.1.2](https://github.com/signalridge/mare/compare/v1.1.1...v1.1.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* resolve compaction, activity capture, subagent details, and TUI bottom margin ([#1086](https://github.com/signalridge/mare/issues/1086)) ([6b168fe](https://github.com/signalridge/mare/commit/6b168fe8af2a0f917381b29e2f6473be07db71c3))
+
 ## [1.1.1](https://github.com/signalridge/mare/compare/v1.1.0...v1.1.1) (2026-12-14)
 
 
