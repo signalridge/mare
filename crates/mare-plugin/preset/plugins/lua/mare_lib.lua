@@ -139,6 +139,7 @@ end
 
 local MIN_CONTEXT_WINDOW = 2048
 M.MIN_CONTEXT_WINDOW = MIN_CONTEXT_WINDOW
+M.DEFAULT_CONTEXT_WINDOW = 1000000
 
 function M.valid_window(n)
 	n = tonumber(n)
@@ -814,22 +815,35 @@ end
 
 --- Compare JSON-shaped values without expanding an entire history on the Lua stack.
 function M.equal_values(left, right)
-	local pending, seen = { { left, right } }, {}
-	while #pending > 0 do
-		local pair = table.remove(pending)
-		local a, b = pair[1], pair[2]
+	if left == right then
+		return true
+	end
+	local pa, pb, n = { left }, { right }, 1
+	local seen = {}
+	while n > 0 do
+		local a, b = pa[n], pb[n]
+		pa[n], pb[n] = nil, nil
+		n = n - 1
 		if a ~= b then
 			if type(a) ~= "table" or type(b) ~= "table" or mare.json.is_array(a) ~= mare.json.is_array(b) then
 				return false
 			end
-			seen[a] = seen[a] or {}
-			if not seen[a][b] then
-				seen[a][b] = true
+			local sa = seen[a]
+			if not sa then
+				sa = {}
+				seen[a] = sa
+			end
+			if not sa[b] then
+				sa[b] = true
 				for k, v in pairs(a) do
-					if b[k] == nil then
+					local bv = b[k]
+					if bv == nil then
 						return false
 					end
-					pending[#pending + 1] = { v, b[k] }
+					if v ~= bv then
+						n = n + 1
+						pa[n], pb[n] = v, bv
+					end
 				end
 				for k in pairs(b) do
 					if a[k] == nil then

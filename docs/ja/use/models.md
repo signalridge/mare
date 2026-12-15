@@ -136,7 +136,7 @@ mare.setup {
 }
 ```
 
-よく使うフィールドは、`name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input` (`{ "text", "image" }` のようなリスト)、`cost` (`input`、`output`、`cache_read`。100 万トークンあたり) です。それ以外で情報のないモデルには、設定するまで 128,000 トークンのコンテキストウィンドウと 16,384 の最大出力が割り当てられます。コンテキストウィンドウは重要です。[自動コンパクション](sessions.md) はこれを基準に発動します。
+よく使うフィールドは、`name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input` (`{ "text", "image" }` のようなリスト)、`cost` (`input`、`output`、`cache_read`。100 万トークンあたり) です。それ以外で情報のないモデルには、設定するまで 1,000,000 トークンのコンテキストウィンドウと 16,384 の最大出力が割り当てられます。コンテキストウィンドウは重要です。[自動コンパクション](sessions.md) はこれを基準に発動します。
 
 ## カスタムプロバイダーを追加する
 

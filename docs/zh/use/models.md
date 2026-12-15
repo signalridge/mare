@@ -136,7 +136,7 @@ mare.setup {
 }
 ```
 
-常用字段有 `name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input`（列表，例如 `{ "text", "image" }`）和 `cost`（`input`、`output`、`cache_read`，每百万 token）。其他方面未知的模型，在你设置之前，上下文窗口为 128,000 个 token，最大输出为 16,384。上下文窗口很重要：[自动压缩](sessions.md)由它触发。
+常用字段有 `name`、`context_window`、`max_output`、`reasoning`、`efforts`、`input`（列表，例如 `{ "text", "image" }`）和 `cost`（`input`、`output`、`cache_read`，每百万 token）。其他方面未知的模型，在你设置之前，上下文窗口为 1,000,000 个 token，最大输出为 16,384。上下文窗口很重要：[自动压缩](sessions.md)由它触发。
 
 ## 添加自定义 provider
 

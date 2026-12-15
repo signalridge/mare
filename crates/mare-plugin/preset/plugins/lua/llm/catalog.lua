@@ -4,6 +4,7 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local providers, models, overrides, llm = D.providers, D.models, D.overrides, D.llm
 	local lib = require("mare_lib")
+	local DEFAULT_CONTEXT_WINDOW = lib.DEFAULT_CONTEXT_WINDOW
 
 	local model_sources = {}
 	local SOURCE_FIELDS = {
@@ -101,6 +102,9 @@ return function(D)
 			end
 			if o.max_output ~= nil then
 				m.max_output_default = nil
+			end
+			if o.context_window ~= nil and o.context_window_measured == nil then
+				m.context_window_measured = nil
 			end
 		end
 		if m.tool_update == false then
@@ -864,7 +868,7 @@ return function(D)
 					listed = true,
 					listed_index = idx,
 					hidden = type(entry.hidden) == "boolean" and entry.hidden or nil,
-					context_window = listed_ctx or p.default_context or 128000,
+					context_window = listed_ctx or p.default_context or DEFAULT_CONTEXT_WINDOW,
 					context_window_measured = listed_ctx ~= nil and entry.context_window_measured == true or nil,
 					max_output = tonumber(entry.max_output) or p.default_max_output or 16384,
 					max_output_default = tonumber(entry.max_output) == nil or nil,
@@ -1336,7 +1340,7 @@ return function(D)
 			src.name = "default"
 		end
 		if m.context_window == nil then
-			m.context_window = (p and p.default_context) or 128000
+			m.context_window = (p and p.default_context) or DEFAULT_CONTEXT_WINDOW
 			src.context_window = "default"
 		end
 		if m.max_output == nil then
@@ -1592,7 +1596,7 @@ return function(D)
 			src.name = "default"
 		end
 		if m.context_window == nil then
-			m.context_window = p.default_context or 128000
+			m.context_window = p.default_context or DEFAULT_CONTEXT_WINDOW
 			src.context_window = "default"
 		end
 		if m.max_output == nil then

@@ -77,7 +77,7 @@ function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 	end
 	local window = model and model.context_window
 	if window == nil then
-		window = 128000
+		window = mare_lib.DEFAULT_CONTEXT_WINDOW
 	end
 	local name = model and (model.ref or model.id) or "the model"
 	local per = model and cfg.model_thresholds and cfg.model_thresholds[model.ref or ""] or {}

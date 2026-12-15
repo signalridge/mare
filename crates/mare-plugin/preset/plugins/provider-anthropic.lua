@@ -276,7 +276,7 @@ return {
 				no_key = entry.no_key or nil,
 				login = auth.login,
 				login_label = auth.login_label,
-				default_context = 200000,
+				default_context = 1000000,
 				default_max_output = cfg.default_max_output,
 				default_reasoning = entry.reasoning ~= false,
 				tool_id_policy = { max = 64 },
@@ -455,7 +455,7 @@ return {
 			end,
 			login_label = "API key (console.anthropic.com)",
 			default_model = "claude-sonnet-5-5",
-			default_context = 200000,
+			default_context = 1000000,
 			default_max_output = 32000,
 			default_reasoning = true,
 			-- Anthropic: ^[a-zA-Z0-9_-]+$, at most 64 characters

@@ -2161,7 +2161,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             v["relay_unknown"]["name"], "org/shared-unknown-model-20260801",
             "unknown model must keep its listed id as name, not borrow another provider's name: {v}"
         );
-        assert_eq!(v["relay_unknown"]["ctx"], 128_000);
+        assert_eq!(v["relay_unknown"]["ctx"], 1_000_000);
         assert_eq!(v["relay_unknown"]["out"], 16_384);
         assert!(v["relay_unknown"]["reasoning"].is_null(), "unknown model must not borrow reasoning: {v}");
         assert_eq!(v["relay_unknown"]["images"], false);
@@ -2173,7 +2173,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             v["relay_gemini"]["name"], "gemini-flash-latest",
             "a gateway model keeps its listed id as name: {v}"
         );
-        assert_eq!(v["relay_gemini"]["ctx"], 128_000);
+        assert_eq!(v["relay_gemini"]["ctx"], 1_000_000);
         assert_eq!(v["relay_gemini"]["out"], 16_384);
         assert_ne!(
             v["relay_gemini"]["out"], 943_718,
@@ -2284,7 +2284,7 @@ async fn models_dev_reasoning_options_normalised_lookup_hidden_signals_and_missi
             3,
             "expected 3 models.dev fetches total (initial + missing-provider 500 + forced recovery; immediate retry blocked by backoff)"
         );
-        assert_eq!(late_v["fail_ctx"], 128_000, "on 500 failure, model falls back to default context");
+        assert_eq!(late_v["fail_ctx"], 1_000_000, "on 500 failure, model falls back to default context");
         assert_eq!(late_v["ok_name"], "Late Provider Model");
         assert_eq!(late_v["ok_ctx"], 300_000);
         assert_eq!(late_v["ok_efforts"], json!(["low", "medium", "high"]));

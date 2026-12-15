@@ -793,7 +793,7 @@ function M.provider_from_config(id, pc, opts, wire_spec)
 		model_routes = pc.model_routes or opts.model_routes,
 		models_dev_routes = pick(pc.models_dev_routes, opts.models_dev_routes),
 		default_model = pc.default_model or opts.default_model,
-		default_context = pc.default_context or opts.default_context or 128000,
+		default_context = pc.default_context or opts.default_context or require("mare_lib").DEFAULT_CONTEXT_WINDOW,
 		default_max_output = pc.default_max_output or opts.default_max_output or 16384,
 		default_reasoning = default_reasoning,
 		tool_update = pick(pc.tool_update, opts.tool_update),
