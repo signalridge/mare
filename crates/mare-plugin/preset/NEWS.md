@@ -3,6 +3,12 @@
 Shown once after an update (`mare.o.news = false` turns it off). Newest first; one section per
 version, `## <version>`.
 
+## 1.1.2
+
+- Fix auto-compaction skipping after out-of-order parallel tool results (`mare_lib.repair_tool_order` canonicalization) and optimize `mare_lib.equal_values` for long histories.
+- Avoid double-deducting `default_max_output` on measured ChatGPT `/codex/models` context windows (while clearing measured flags on user `context_window` overrides), cap synthesized fallback reserves at `16384`, and raise unknown/provider fallback default context windows to `1,000,000`.
+- Raise `mare.activity.capture` and kernel remote hook node limits to `1,000,000` for long sessions, strip child `messages` from `subagent` / `subagent_wait` tool details, and add a 1-row bottom breathing margin on TUI terminals (`>= 25` rows).
+
 ## 1.1.1
 
 - Isolate managed Web/RPC transport onto multi-threaded Tokio with per-request WebSocket overload rejection (`-32001`), clean shutdown `/readyz` ordering, disconnected HTTP route cancellation, and removal of the `remote_admin` tier.
