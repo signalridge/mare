@@ -1954,3 +1954,91 @@ async fn subagent_tool_resolves_relative_cwd_and_rejects_invalid_cwd() {
     })
     .await;
 }
+
+/// #1085: `subagent_wait` and non-completed `subagent` tool results must return compact `details`
+/// without embedding the child's full `messages` array.
+#[tokio::test]
+async fn subagent_wait_details_strip_child_messages() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("item.txt"), "payload\n").unwrap();
+        let script = json!([
+            {
+                "tool_calls": [{
+                    "name": "subagent",
+                    "arguments": { "prompt": "read item", "name": "worker-1085", "wait": false }
+                }]
+            },
+            {
+                "tool_calls": [{
+                    "name": "subagent_wait",
+                    "arguments": { "id": "worker-1085" }
+                }]
+            },
+            { "text": "parent-done" }
+        ]);
+        let h = env
+            .host()
+            .builtins(&["ui", "tools", "subagent", "agents", "session"])
+            .faux(script)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            WAIT_DETAILS = nil
+            ORIG_START_1085 = mare.subagent.start
+            mare.subagent.start = function(opts)
+                opts.config = {
+                    plugins = {
+                        ["provider-faux"] = {
+                            script_json = '[{"tool_calls":[{"name":"read","arguments":{"path":"item.txt"}}]},{"text":"CHILD-ANSWER"}]'
+                        }
+                    }
+                }
+                return ORIG_START_1085(opts)
+            end
+            C.cordis:on("item/completed", function(ev)
+                local m = ev and ev.item and ev.item.message
+                if m and m.tool_name == "subagent_wait" then
+                    WAIT_DETAILS = m.details
+                end
+            end)
+            "#,
+        )
+        .await;
+        let res = h.prompt("spawn and wait", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let (has_id, status, has_messages): (bool, String, bool) = eval(
+            &h,
+            "return WAIT_DETAILS ~= nil and type(WAIT_DETAILS.subagent_id) == 'string', tostring(WAIT_DETAILS and WAIT_DETAILS.status or ''), (WAIT_DETAILS and WAIT_DETAILS.messages) ~= nil",
+        )
+        .await;
+        assert!(has_id, "subagent_wait must keep compact subagent_id metadata");
+        assert_eq!(status, "completed");
+        assert!(!has_messages, "subagent_wait tool_result details must never embed child messages");
+
+        // Also check non-completed wait path via direct tool execution with a failed child.
+        let non_completed_has_msgs: bool = eval(
+            &h,
+            r#"
+            local fail_child = ORIG_START_1085({
+                prompt = "fail child",
+                name = "fail-1085",
+                no_session = true,
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"error":"boom","kind":"invalid_request","retryable":false}]' } } }
+            })
+            local fail_res = T:execute({ id = "sw-fail", name = "subagent_wait", arguments = { id = "fail-1085" } }, {})
+            assert(fail_res.is_error == true)
+            assert(type(fail_res.details) == "table" and fail_res.details.subagent_id == fail_child:subagent_id())
+            return fail_res.details.messages ~= nil
+            "#,
+        )
+        .await;
+        assert!(!non_completed_has_msgs, "non-completed subagent_wait must not leak messages in details");
+        h.shutdown().await;
+    })
+    .await;
+}

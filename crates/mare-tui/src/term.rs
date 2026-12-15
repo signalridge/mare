@@ -394,8 +394,13 @@ impl Renderer {
             .map(|t| t.saturating_sub(1 + self.gap))
             .or(self.visible_history_rows)
             .unwrap_or_else(|| old_height.saturating_sub(self.prev.len()));
+        let trailing_blank = self.prev_lines.iter().rev().take_while(|l| l.spans.is_empty() && l.raw.is_none()).count();
+        let non_empty_live = self.prev.len().saturating_sub(trailing_blank);
+        let blank_below = old_height.saturating_sub(old_above + self.gap + non_empty_live);
         let new_height = height.max(1);
-        let adjusted_above = old_above.saturating_sub(old_height.saturating_sub(new_height)).min(new_height);
+        let shrink = old_height.saturating_sub(new_height);
+        let scrolled = shrink.saturating_sub(blank_below);
+        let adjusted_above = old_above.saturating_sub(scrolled).min(new_height);
         self.height = new_height;
         self.visible_history_rows = Some(adjusted_above);
         self.top = None;

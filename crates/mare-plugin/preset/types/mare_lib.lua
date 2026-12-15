@@ -44,6 +44,9 @@ function M.session_identity(session) end
 ---@type integer
 M.MIN_CONTEXT_WINDOW = 2048
 
+---@type integer
+M.DEFAULT_CONTEXT_WINDOW = 1000000
+
 ---@param n any
 ---@return number|nil
 function M.valid_window(n) end

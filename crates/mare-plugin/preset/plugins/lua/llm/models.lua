@@ -112,7 +112,7 @@ return function(D)
 					name = o.name or id,
 					provider = prov,
 					ref = ref,
-					context_window = 128000,
+					context_window = lib.DEFAULT_CONTEXT_WINDOW,
 					max_output = 16384,
 					max_output_default = true,
 				}
@@ -580,7 +580,7 @@ return function(D)
 				name = id,
 				provider = prov,
 				ref = ref,
-				context_window = 128000,
+				context_window = lib.DEFAULT_CONTEXT_WINDOW,
 				max_output = 16384,
 				unavailable = why,
 			})
@@ -599,7 +599,7 @@ return function(D)
 				name = id,
 				provider = prov,
 				ref = ref,
-				context_window = p.default_context or 128000,
+				context_window = p.default_context or lib.DEFAULT_CONTEXT_WINDOW,
 				max_output = p.default_max_output or 16384,
 				max_output_default = true,
 				reasoning = p.default_reasoning,

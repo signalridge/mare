@@ -213,7 +213,9 @@ impl App {
         if self.interrupted.is_some() && !self.stopping() {
             self.interrupted = None;
         }
-        let max_h = self.height.saturating_sub(1).max(4);
+        const BOTTOM_BREATHING_MIN_HEIGHT: usize = 25;
+        let bottom_pad = usize::from(self.height >= BOTTOM_BREATHING_MIN_HEIGHT);
+        let max_h = self.height.saturating_sub(1 + bottom_pad).max(4);
         let order = self.layout.order.clone();
         let mut completion_list_h = 0usize;
         let mut regions: Vec<RegionLines> = Vec::with_capacity(order.len());
@@ -529,12 +531,18 @@ impl App {
             mare_tui::image::strip_clipped_raw_images(&mut live);
             cursor = cursor.map(|(r, c)| (r.saturating_sub(cut), c));
         }
+        if bottom_pad > 0 && !live.is_empty() {
+            live.push(Line::empty());
+        }
         // select mode: keep what's drawn (the text to copy) and where it sits on screen; the
         // selection shows in reverse video (frozen on the drag snapshot while a drag is active)
         let drawn = self.select.sel.map(|sel| {
             let drawn = live.clone();
-            if let Some((snap, _, _)) =
-                self.select.drag_snapshot.as_ref().filter(|(lines, _, snap_w)| *snap_w == w && lines.len() <= max_h)
+            if let Some((snap, _, _)) = self
+                .select
+                .drag_snapshot
+                .as_ref()
+                .filter(|(lines, _, snap_w)| *snap_w == w && lines.len() <= max_h + bottom_pad)
             {
                 live = snap.clone();
             }

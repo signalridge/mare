@@ -751,7 +751,7 @@ async fn models_dev_enriches_without_routing_honors_false_and_maps_interleaved()
             "models_dev = false must not take metadata from another provider for shared model ids: {nm}"
         );
         assert_eq!(
-            nm["shared_ctx"], 128_000,
+            nm["shared_ctx"], 1_000_000,
             "models_dev = false must use the provider default context window, never another provider's: {nm}"
         );
         assert_eq!(

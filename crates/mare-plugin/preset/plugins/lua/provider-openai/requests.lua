@@ -1201,7 +1201,7 @@ return function(D)
 			end, api_key, false)(for_fetch)
 		end,
 		default_model = "gpt-6-luna",
-		default_context = 400000,
+		default_context = 1000000,
 		default_max_output = 128000,
 		-- Responses call ids: [A-Za-z0-9_-], at most 64 characters
 		tool_id_policy = { max = 64 },

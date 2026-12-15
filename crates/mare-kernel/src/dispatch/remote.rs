@@ -125,7 +125,11 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
             let kernel = Kernel::from_weak(&k).ok_or_else(|| mlua::Error::runtime("kernel is gone"))?;
             let projected = crate::project_event_args_on(&kernel, &event, args)
                 .map_err(|e| mlua::Error::runtime(format!("`{event}` remote hook: argument conversion failed: {e}")))?;
-            let lua_args = mare_shared::lua::json_to_lua_lossless(lua, &Json::Array(projected.json_args.clone()))?;
+            let lua_args = mare_shared::lua::json_to_lua_lossless_bounded(
+                lua,
+                &Json::Array(projected.json_args.clone()),
+                mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
+            )?;
             let token = lua.create_userdata(ProjectedToken(projected))?;
             Ok((lua_args, token))
         })?,
@@ -134,7 +138,8 @@ pub(crate) fn rpc_prim(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua:
         "restore",
         mare_shared::lua::reg::internal_sync_fn(lua, |lua, (token, value): (mlua::AnyUserData, Value)| {
             let token = token.borrow::<ProjectedToken>()?;
-            let json = mare_shared::lua::strict_lua_to_json(lua, value)?;
+            let json =
+                mare_shared::lua::strict_lua_to_json_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)?;
             crate::restore_event_result(lua, &token.0, &json)
         })?,
     )?;

@@ -1,7 +1,9 @@
 //! Synchronous JSON-only state provider boundary for extensible activity queries.
 use std::cell::Cell;
 
-use mare_shared::lua::{copy_json_metadata, json_to_lua_lossless, strict_lua_to_json};
+use mare_shared::lua::{
+    HISTORY_LOSSLESS_MAX_NODES, copy_json_metadata, json_to_lua_lossless_bounded, strict_lua_to_json_bounded,
+};
 use mlua::{Function, Lua, Table, Value};
 
 thread_local! {
@@ -39,8 +41,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         if value.is_nil() {
             return Ok(Value::Nil);
         }
-        let json = strict_lua_to_json(lua, value.clone())?;
-        let cloned = json_to_lua_lossless(lua, &json)?;
+        let json = strict_lua_to_json_bounded(lua, value.clone(), HISTORY_LOSSLESS_MAX_NODES)?;
+        let cloned = json_to_lua_lossless_bounded(lua, &json, HISTORY_LOSSLESS_MAX_NODES)?;
         copy_json_metadata(lua, &value, &cloned)?;
         Ok(cloned)
     })?;
@@ -85,11 +87,12 @@ mod tests {
         crate::codec::install(&lua, &mare).unwrap();
         install(&lua, &mare).unwrap();
         lua.globals().set("mare", mare).unwrap();
-        let schema = json_to_lua_lossless(
+        let schema = json_to_lua_lossless_bounded(
             &lua,
             &serde_json::json!({
                 "type":"object","x-mare-order":["z","a"],"properties":{"z":{"type":"string"},"a":{"const":{"x-mare-order":["user-data"]}}},"required":["z"]
             }),
+            HISTORY_LOSSLESS_MAX_NODES,
         )
         .unwrap();
         mare_shared::lua::mark_tool_schema(&lua, &schema).unwrap();
@@ -136,5 +139,34 @@ mod tests {
         .exec()
         .unwrap();
         assert!(!in_sync_capture());
+    }
+
+    #[test]
+    fn capture_handles_large_history_above_default_json_node_limit() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        install(&lua, &mare).unwrap();
+        crate::codec::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+        lua.load(
+            r#"
+            local messages = {}
+            for i = 1, 2500 do
+                messages[i] = {
+                    role = "assistant",
+                    content = {
+                        { type = "text", text = "entry " .. i },
+                        { type = "tool_call", id = "c" .. i, name = "read", arguments = { path = "f" .. i } },
+                    },
+                }
+            end
+            local captured = mare.activity.capture(function() return messages end)
+            assert(#captured == 2500)
+            captured[1].content[1].text = "mutated"
+            assert(messages[1].content[1].text == "entry 1")
+        "#,
+        )
+        .exec()
+        .unwrap();
     }
 }
