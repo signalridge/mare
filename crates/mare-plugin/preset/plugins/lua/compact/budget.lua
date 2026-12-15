@@ -85,9 +85,16 @@ function M.compute(cfg, model, request_max_tokens, headroom_explicit)
 	local explicit_headroom = per.headroom_tokens ~= nil or headroom_explicit ~= false
 	local reserved = mare_lib.output_limit(request_max_tokens, model and model.max_output)
 	local _, window_error = M.number(window, tostring(name) .. " context_window", 1, nil, true)
-	local reserved_error = not reserved and ("compaction: invalid " .. tostring(name) .. " max_output/max_tokens")
-	if window_error or reserved_error then
-		return nil, window_error or reserved_error
+	if window_error then
+		return nil, window_error
+	end
+	if not reserved then
+		return nil, "compaction: invalid " .. tostring(name) .. " max_output/max_tokens"
+	end
+	if model and model.context_window_measured == true then
+		reserved = 0
+	elseif request_max_tokens == nil and model and model.max_output_default == true then
+		reserved = math.min(reserved, 16384)
 	end
 	local message = window - reserved
 	if message <= 0 then

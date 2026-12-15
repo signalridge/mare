@@ -154,13 +154,15 @@ function M.entry(m)
 	elseif m.supports_search_tool == false then
 		tool_update = false
 	end
+	local context_window = tonumber(m.context_window)
 	return {
 		id = id,
 		name = (type(m.display_name) == "string" and m.display_name ~= "" and m.display_name)
 			or (type(m.name) == "string" and m.name ~= "" and m.name)
 			or nil,
 		hidden = (m.visibility == "hide" and true) or (m.visibility == "list" and false) or nil,
-		context_window = tonumber(m.context_window),
+		context_window = context_window,
+		context_window_measured = context_window ~= nil or nil,
 		max_output = tonumber(m.max_output),
 		reasoning = reasoning,
 		reasoning_summary = reasoning_summary,

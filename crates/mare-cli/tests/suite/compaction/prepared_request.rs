@@ -1557,3 +1557,136 @@ async fn shrinking_overhead_or_unloading_tools_invalidates_stale_provider_usage(
     })
     .await
 }
+
+/// #1081: Out-of-order parallel `tool_result` completion in stored agent history must still
+/// match the `repair_tool_order`-canonicalized `baseline_history` in `compact:prepare_request` and
+/// run automatic compaction instead of skipping with a mapping warning.
+#[tokio::test]
+async fn out_of_order_parallel_tool_results_still_auto_compact() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let cfg = json!({
+            "plugins": {
+                "compact": {
+                    "threshold_tokens": base + 2500,
+                    "keep_recent_tokens": 1,
+                    "recent_user_tokens": 0,
+                    "stages": ["local"]
+                }
+            }
+        });
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r###"
+            COMPACTED, SKIP_NOTICES, SENT_ORDER, COMPACT_EVENTS = 0, 0, "", {}
+            C.cordis:on("compact/completed", function(ev)
+                COMPACT_EVENTS[#COMPACT_EVENTS + 1] = mare.json.encode(ev)
+                if ev.reason == "auto" and ev.status == "completed" then COMPACTED = COMPACTED + 1 end
+            end)
+            C.cordis:on("host/notice", function(ev)
+                if type(ev) == "table" and tostring(ev.text or ""):find("cannot be mapped uniquely", 1, true) then
+                    SKIP_NOTICES = SKIP_NOTICES + 1
+                end
+            end)
+            local pad = string.rep("out of order parallel tool result content ", 80)
+            A:set_messages({
+                { role = "user", content = { { type = "text", text = "old prompt 1 " .. string.rep("words ", 1200) } } },
+                { role = "assistant", content = { { type = "text", text = "ack 1" } } },
+                { role = "user", content = { { type = "text", text = "old prompt 2 " .. string.rep("words ", 1200) } } },
+                { role = "assistant", content = { { type = "text", text = "ack 2" } } },
+                { role = "user", content = { { type = "text", text = "old prompt 3" } } },
+                {
+                    role = "assistant",
+                    content = {
+                        { type = "tool_call", id = "call_1", name = "echo", arguments = { x = 1 } },
+                        { type = "tool_call", id = "call_2", name = "echo", arguments = { x = 2 } },
+                    },
+                },
+                -- Stored in reverse completion order (call_2 finished before call_1).
+                { role = "tool_result", tool_call_id = "call_2", tool_name = "echo", content = { { type = "text", text = "second:" .. pad } } },
+                { role = "tool_result", tool_call_id = "call_1", tool_name = "echo", content = { { type = "text", text = "first:" .. pad } } },
+                { role = "assistant", content = { { type = "text", text = "previous turn done" } } },
+            })
+            L:provider("faux").stream = function(req, sink)
+                if req.purpose == "compact" then
+                    return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "## Summary\nPARALLEL-COMPACTED" } } }
+                end
+                SENT_ORDER = mare.json.encode(req.messages)
+                sink({ type = "text_delta", delta = "done" })
+                return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "done" } } }
+            end
+            "###,
+        )
+        .await;
+        let res = h.prompt("CURRENT", json!({})).await.unwrap();
+        let (compacted, skips, sent, events): (i64, i64, String, String) =
+            eval(&h, "return COMPACTED, SKIP_NOTICES, SENT_ORDER, table.concat(COMPACT_EVENTS, ';')").await;
+        assert!(res["error"].is_null(), "{res}");
+        assert_eq!(skips, 0, "out-of-order parallel tool_results must not trigger mapping skip notice");
+        assert_eq!(compacted, 1, "auto-compaction must run once (events={events})");
+        assert!(sent.contains("PARALLEL-COMPACTED") && sent.contains("CURRENT"), "compacted history must reach provider: {sent}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// #1082: Codex measured/input context windows (e.g. `/codex/models` 272k) must not deduct
+/// `default_max_output = 128k`, and fallback `max_output_default` reserve must stay bounded.
+#[tokio::test]
+async fn measured_codex_window_and_default_max_output_avoid_double_deduction() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().builtins(&["compact", "usage"]).faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (codex_limit, codex_reserved, codex_mapped_measured, fallback_reserved, explicit_thresh): (
+            i64,
+            i64,
+            bool,
+            i64,
+            i64,
+        ) = eval(
+            &h,
+            r#"
+            local budget = require("compact.budget")
+            local codex = require("provider-openai.codex_models")
+            local mapped = codex.entry({ slug = "gpt-6.3-astra", context_window = 272000 })
+            local cfg = { threshold_ratio = 0.8, headroom_tokens = 32768, model_thresholds = {} }
+            local cb = assert(budget.compute(cfg, {
+                ref = "openai/gpt-6.3-astra",
+                context_window = mapped.context_window,
+                context_window_measured = mapped.context_window_measured,
+                max_output = 128000,
+                max_output_default = true,
+            }, nil, true))
+            local fb = assert(budget.compute(cfg, {
+                ref = "openai/custom-default",
+                context_window = 200000,
+                max_output = 128000,
+                max_output_default = true,
+            }, nil, true))
+            local explicit_cfg = { threshold_ratio = 0.8, threshold_tokens = 230000, headroom_tokens = 32768, model_thresholds = {} }
+            local exp_b = assert(budget.compute(explicit_cfg, {
+                ref = "openai/gpt-6.3-astra",
+                context_window = 272000,
+                context_window_measured = true,
+                max_output = 128000,
+                max_output_default = true,
+            }, nil, true))
+            return cb.limit, cb.reserved, mapped.context_window_measured == true, fb.reserved, exp_b.limit
+            "#,
+        )
+        .await;
+        assert!(codex_mapped_measured, "codex_models.entry must mark context_window_measured");
+        assert_eq!(codex_reserved, 0, "measured input window must not reserve default_max_output");
+        assert_eq!(codex_limit, 217600, "272k measured window must trigger at 80% (~217.6k)");
+        assert_eq!(fallback_reserved, 16384, "synthesized fallback max_output_default must cap reserve at 16384");
+        assert_eq!(explicit_thresh, 230000, "explicit threshold_tokens=230000 must not be clamped to 115k");
+        h.shutdown().await;
+    })
+    .await
+}

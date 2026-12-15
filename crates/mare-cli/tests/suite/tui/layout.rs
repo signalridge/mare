@@ -1139,3 +1139,49 @@ async fn short_screen_modal_overlapping_editor_leaves_no_orphan_border_rows() {
     })
     .await;
 }
+
+/// #1083: When vertical room permits (`live.len() < max_h`), keep a 1-row blank bottom margin
+/// below the status/footer row; when vertical room is tight, drop the blank margin before
+/// clipping chrome.
+#[tokio::test]
+async fn bottom_breathing_space_leaves_blank_last_row_when_room_permits_and_drops_when_tight() {
+    local(async {
+        let reply = (1..=30).map(|i| format!("SCROLL_ROW_{i}")).collect::<Vec<_>>().join("\n\n");
+        let mut t = Term::new(json!([{ "text": reply }]), 80, 26).await;
+        exec(
+            &t.vt.host,
+            r#"
+            mare.ui.set_status("st_pad", "left", mare.ui.Line("BOTTOM_STATUS_MARK"), 0, true)
+            "#,
+        )
+        .await;
+        t.until("status rendered", |s| s.contains("BOTTOM_STATUS_MARK")).await;
+        // Emit enough scrollback lines to fill the 26-row terminal so the live area sits at the bottom.
+        t.submit("fill scrollback").await;
+        t.until("scrollback filled and prompt idle", |s| {
+            s.contains("SCROLL_ROW_30") && s.contains("Ask mare") && s.contains("BOTTOM_STATUS_MARK")
+        })
+        .await;
+
+        let physical_rows: Vec<String> = t.parser.screen().rows(0, 80).collect();
+        assert_eq!(physical_rows.len(), 26, "{physical_rows:?}");
+        assert!(
+            physical_rows[24].contains("BOTTOM_STATUS_MARK"),
+            "status bar should sit on row 24 (1 row above bottom):\n{}",
+            physical_rows.join("\n")
+        );
+        assert!(
+            physical_rows[25].trim().is_empty(),
+            "bottom-most physical row 25 must remain blank breathing space:\n{}",
+            physical_rows.join("\n")
+        );
+
+        // Compact 24-row and tight 6-row terminals drop the bottom pad to preserve full chrome capacity.
+        t.vt.resize(80, 24);
+        t.until("compact 24-row resize settled", |s| s.contains("BOTTOM_STATUS_MARK") && s.contains("❯")).await;
+        t.vt.resize(80, 6);
+        t.until("tight resize settled", |s| s.contains("BOTTOM_STATUS_MARK") && s.contains("❯")).await;
+        assert!(t.screen().contains("BOTTOM_STATUS_MARK"));
+    })
+    .await;
+}

@@ -1422,6 +1422,25 @@ return {
 			return text
 		end
 
+		local function compact_wait_details(res, fallback_id, fallback_name)
+			if type(res) ~= "table" then
+				return nil
+			end
+			return {
+				subagent_id = res.subagent_id or fallback_id,
+				name = res.name or fallback_name,
+				status = res.status,
+				final_status = res.final_status,
+				usage = res.usage,
+				truncated = res.truncated,
+				stop_reason = res.stop_reason,
+				timed_out = res.timed_out,
+				cancelled = res.cancelled,
+				error = res.error,
+				error_kind = res.error_kind,
+			}
+		end
+
 		local function notify_completion(id, label, res, err)
 			if not svc.agent then
 				return
@@ -1775,7 +1794,7 @@ return {
 					attach_tool_watcher()
 					return {
 						content = ("Subagent %s is still running (wait interrupted)."):format(session_id),
-						details = res,
+						details = compact_wait_details(res, session_id, info and info.name or nil),
 					}
 				end
 				finish_subagent_record(session_id, name, label, agent_type, started_at_ms, res, nil, owner)
@@ -1785,19 +1804,12 @@ return {
 						content = err_text ~= "" and err_text
 							or ("subagent " .. session_id .. " " .. tostring(res.status)),
 						is_error = true,
-						details = res,
+						details = compact_wait_details(res, session_id, info and info.name or nil),
 					}
 				end
 				return {
 					content = completed_tool_content(res),
-					details = {
-						subagent_id = session_id,
-						name = info and info.name or nil,
-						status = res.status,
-						usage = res.usage,
-						truncated = res.truncated,
-						stop_reason = res.stop_reason,
-					},
+					details = compact_wait_details(res, session_id, info and info.name or nil),
 				}
 			end
 			attach_tool_watcher()
@@ -2026,7 +2038,7 @@ return {
 					return {
 						content = ("Subagent %s is still %s (wait cancelled)."):format(res.subagent_id, res.status),
 						cancelled = true,
-						details = res,
+						details = compact_wait_details(res),
 					}
 				end
 				if res.timed_out then
@@ -2034,7 +2046,7 @@ return {
 					return {
 						content = ("Subagent %s is still %s (timed out)."):format(res.subagent_id, res.status),
 						wait_progress = active or nil,
-						details = res,
+						details = compact_wait_details(res),
 					}
 				end
 				if res.status ~= "completed" then
@@ -2043,10 +2055,10 @@ return {
 						content = err_text ~= "" and err_text
 							or ("Subagent %s %s."):format(res.subagent_id, res.status),
 						is_error = true,
-						details = res,
+						details = compact_wait_details(res),
 					}
 				end
-				return { content = completed_tool_content(res), details = res }
+				return { content = completed_tool_content(res), details = compact_wait_details(res) }
 			end,
 		})
 

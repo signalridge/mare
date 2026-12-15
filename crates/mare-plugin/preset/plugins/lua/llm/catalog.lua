@@ -653,6 +653,9 @@ return function(D)
 		if not (base.context_window_measured == true and base.context_window ~= nil) and server_ctx then
 			m.context_window = server_ctx
 			src.context_window = "server"
+			if l.context_window_measured == true then
+				m.context_window_measured = true
+			end
 		end
 		if tonumber(l.max_output) then
 			m.max_output = tonumber(l.max_output)
@@ -862,6 +865,7 @@ return function(D)
 					listed_index = idx,
 					hidden = type(entry.hidden) == "boolean" and entry.hidden or nil,
 					context_window = listed_ctx or p.default_context or 128000,
+					context_window_measured = listed_ctx ~= nil and entry.context_window_measured == true or nil,
 					max_output = tonumber(entry.max_output) or p.default_max_output or 16384,
 					max_output_default = tonumber(entry.max_output) == nil or nil,
 					reasoning = entry.reasoning,

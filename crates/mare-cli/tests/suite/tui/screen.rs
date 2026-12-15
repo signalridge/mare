@@ -181,7 +181,7 @@ async fn wide_characters_and_emoji_take_two_columns() {
 async fn markdown_answers_render_with_the_styled_elements() {
     local(async {
         let md = "# Title\n\nSome `code` here.\n\n- one\n  - nested\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> quoted";
-        let mut t = Term::new(json!([{ "text": md }]), 60, 30).await;
+        let mut t = Term::new(json!([{ "text": md }]), 60, 31).await;
         t.submit("md").await;
         t.idle().await;
         let screen = t.screen();
@@ -2028,10 +2028,13 @@ async fn streaming_markdown_table_shrink_keeps_status_line_on_bottom_row_801() {
 
         let status_on_bottom_row = |screen: &vt100::Screen| -> bool {
             let h = screen.size().0.get();
-            let last: String =
-                (0..screen.size().1.get()).filter_map(|c| screen.cell(h - 1, c)).map(|cell| cell.contents()).collect();
-            let trimmed = last.trim();
-            !trimmed.is_empty() && (trimmed.contains("Echo") || trimmed.contains("tokens") || trimmed.contains('%'))
+            let w = screen.size().1.get();
+            let status_row: String = (0..w).filter_map(|c| screen.cell(h - 2, c)).map(|cell| cell.contents()).collect();
+            let pad_row: String = (0..w).filter_map(|c| screen.cell(h - 1, c)).map(|cell| cell.contents()).collect();
+            let trimmed = status_row.trim();
+            pad_row.trim().is_empty()
+                && !trimmed.is_empty()
+                && (trimmed.contains("Echo") || trimmed.contains("tokens") || trimmed.contains('%'))
         };
 
         let mut saw_full_screen = false;

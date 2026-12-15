@@ -155,8 +155,9 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				and mare.task.clock() >= (S.retry_at or 0)
 			then
 				local lib = require("mare_lib")
+				local repair_tool_order = require("mare_lib.repair_tool_order")
 				local current = ctx.agent:messages()
-				local same = lib.equal_messages(current, history)
+				local same = lib.equal_messages(repair_tool_order(current), history)
 				local start = same and lib.find_history(msgs, history) or nil
 				if not start then
 					ctx.bus:emit("host/notice", {
@@ -183,15 +184,16 @@ local function make_prepare_request(ctx, cfg, S, metrics, run_compact)
 				local version = S.version
 				local called, res = pcall(run_compact, nil, { reason = "auto", cancel = req.cancel })
 				local after = ctx.agent:messages()
+				local after_canonical = repair_tool_order(after)
 				local changed = S.version ~= version
 					or (
 						called
 						and type(res) == "table"
 						and res.status == "compacted"
-						and not lib.equal_messages(after, history)
+						and not lib.equal_messages(after_canonical, history)
 					)
 				if changed then
-					msgs = lib.replace_history(msgs, start, #history, after)
+					msgs = lib.replace_history(msgs, start, #history, after_canonical)
 				end
 				local res_kind = not called and type(res) == "table" and type(res.data) == "table" and res.data.kind
 					or nil

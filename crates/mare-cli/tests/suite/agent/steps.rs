@@ -1095,3 +1095,53 @@ async fn step_participants_isolate_state_mutations_and_see_between_stage_edits()
     })
     .await
 }
+
+/// #1084: `agent/step` reserve must handle sessions whose `A:messages()` exceeds the 10k default JSON
+/// node limit when required step participants are registered.
+#[tokio::test]
+async fn required_step_participant_handles_history_above_10k_json_nodes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "large-history-ok" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            local large = {}
+            for i = 1, 1000 do
+                large[#large + 1] = {
+                    role = "assistant",
+                    content = {
+                        {
+                            type = "tool_call",
+                            id = "tc_" .. i,
+                            name = "read",
+                            arguments = { path = "f", a = i, b = i, c = i, d = i },
+                        },
+                    },
+                }
+                large[#large + 1] = {
+                    role = "tool_result",
+                    tool_call_id = "tc_" .. i,
+                    tool_name = "read",
+                    content = { { type = "text", text = "ok" } },
+                }
+            end
+            A:set_messages(large)
+            PARTICIPANT_SAW = 0
+            REG_RELEASE = A:step_participant("p.large", function(prev, step)
+                PARTICIPANT_SAW = #step.messages
+                return { count = (prev and prev.count or 0) + 1 }
+            end, { failure_policy = "required" })
+            "#,
+        )
+        .await;
+        let res = h.prompt("turn after huge history", json!({})).await.unwrap();
+        let saw: i64 = eval(&h, "REG_RELEASE(); return PARTICIPANT_SAW").await;
+        assert!(res["error"].is_null(), "turn must succeed past M.reserve: {res}");
+        assert_eq!(res["text"], "large-history-ok");
+        assert!(saw > 2000, "required participant must receive full captured history: saw={saw}");
+        h.shutdown().await;
+    })
+    .await
+}

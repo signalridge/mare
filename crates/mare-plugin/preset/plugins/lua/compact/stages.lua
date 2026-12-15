@@ -31,7 +31,7 @@ return function(D)
 	end
 	local function unchanged()
 		if S.prepared then
-			local current = ctx.agent:messages()
+			local current = require("mare_lib.repair_tool_order")(ctx.agent:messages())
 			local expected = S.prepared.history
 			if not require("mare_lib").equal_messages(current, expected) then
 				return false
