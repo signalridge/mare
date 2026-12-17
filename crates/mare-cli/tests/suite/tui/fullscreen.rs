@@ -295,6 +295,7 @@ async fn fullscreen_resize_keeps_short_line_block_pinned_without_jumping() {
         for _ in 0..6 {
             t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
         }
+        t.vt.dismiss_notices();
         t.step().await;
         assert!(t.vt.fullscreen_scrolled_up());
         let top_before = t.screen().lines().next().unwrap_or("").trim().to_string();
