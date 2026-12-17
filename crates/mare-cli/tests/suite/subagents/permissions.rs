@@ -1514,6 +1514,83 @@ async fn nested_pinned_read_only_grandchild_through_general_child_prompts_full_r
     .await
 }
 
+fn install_echo_tool_result_provider(env: &TestEnv) {
+    let plugins_dir = env.config_dir().join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("echo-tool-result-provider.lua"),
+        r#"return {
+  name = "echo-tool-result-provider",
+  inject = { "llm" },
+  apply = function(ctx)
+    ctx.llm:register_provider({
+      provider = "echotr",
+      no_key = true,
+      models = {{ model_id = "m", name = "EchoTR", reasoning = false, context_window = 128000, max_output = 4096 }},
+      stream = function(req)
+        local msgs = req.messages or {}
+        local tail = msgs[#msgs]
+        if tail and tail.role == "tool_result" then
+          local out = {}
+          for _, m in ipairs(msgs) do
+            if m.role == "tool_result" then
+              local txt = ""
+              if type(m.content) == "table" then
+                for _, part in ipairs(m.content) do
+                  if type(part) == "table" and part.text then txt = txt .. tostring(part.text) end
+                end
+              else
+                txt = tostring(m.content or "")
+              end
+              out[#out + 1] = { is_error = m.is_error == true, text = txt }
+            end
+          end
+          return { role = "assistant", stop_reason = "stop", content = {{ type = "text", text = mare.json.encode(out) }} }
+        end
+        local last = ""
+        for i = #msgs, 1, -1 do
+          local m = msgs[i]
+          if m.role == "user" and not m.context_disclosure and not m.notification and type(m.content) == "table" then
+            for _, b in ipairs(m.content) do
+              if b.type == "text" and b.text then last = b.text; break end
+            end
+            if last ~= "" then break end
+          end
+        end
+        local path = last:match("READ:(%S+)")
+        if path then
+          return {
+            role = "assistant",
+            stop_reason = "tool_use",
+            content = {{ type = "tool_call", id = "r-" .. tostring(#msgs), name = "read", arguments = { path = path } }},
+          }
+        end
+        local esc_path = last:match("ESCALATE:(%S+)")
+        if esc_path then
+          return {
+            role = "assistant",
+            stop_reason = "tool_use",
+            content = {{
+              type = "tool_call",
+              id = "e-" .. tostring(#msgs),
+              name = "bash",
+              arguments = {
+                command = "printf blocked > " .. esc_path,
+                sandbox_permissions = "all",
+                justification = "attempt write under explore",
+              },
+            }},
+          }
+        end
+        return { role = "assistant", stop_reason = "stop", content = {{ type = "text", text = "noop" }} }
+      end,
+    })
+  end,
+}"#,
+    )
+    .unwrap();
+}
+
 /// Built-in read-only subagents (`explore`) run non-interactively (`approval_policy = "never"`):
 /// under a `full-access` parent, `ls ~/.ssh` / `read .env` succeed without credential-path
 /// reminders and write/`sandbox_permissions` escalations are denied deterministically with zero
@@ -1630,63 +1707,7 @@ async fn explore_subagent_under_full_access_parent_skips_sensitive_reminders_but
 
         // 2. Under `auto` parent: credential-path reminders stay active and are denied
         //    deterministically without popping up parent approval modals.
-        let plugins_dir = env.config_dir().join("plugins");
-        std::fs::create_dir_all(&plugins_dir).unwrap();
-        std::fs::write(
-            plugins_dir.join("echo-tool-result-provider.lua"),
-            r#"return {
-  name = "echo-tool-result-provider",
-  inject = { "llm" },
-  apply = function(ctx)
-    ctx.llm:register_provider({
-      provider = "echotr",
-      no_key = true,
-      models = {{ model_id = "m", name = "EchoTR", reasoning = false, context_window = 128000, max_output = 4096 }},
-      stream = function(req)
-        local msgs = req.messages or {}
-        local tail = msgs[#msgs]
-        if tail and tail.role == "tool_result" then
-          local out = {}
-          for _, m in ipairs(msgs) do
-            if m.role == "tool_result" then
-              local txt = ""
-              if type(m.content) == "table" then
-                for _, part in ipairs(m.content) do
-                  if type(part) == "table" and part.text then txt = txt .. tostring(part.text) end
-                end
-              else
-                txt = tostring(m.content or "")
-              end
-              out[#out + 1] = { is_error = m.is_error == true, text = txt }
-            end
-          end
-          return { role = "assistant", stop_reason = "stop", content = {{ type = "text", text = mare.json.encode(out) }} }
-        end
-        local last = ""
-        for i = #msgs, 1, -1 do
-          local m = msgs[i]
-          if m.role == "user" and not m.context_disclosure and not m.notification and type(m.content) == "table" then
-            for _, b in ipairs(m.content) do
-              if b.type == "text" and b.text then last = b.text; break end
-            end
-            if last ~= "" then break end
-          end
-        end
-        local path = last:match("READ:(%S+)")
-        if path then
-          return {
-            role = "assistant",
-            stop_reason = "tool_use",
-            content = {{ type = "tool_call", id = "r-" .. tostring(#msgs), name = "read", arguments = { path = path } }},
-          }
-        end
-        return { role = "assistant", stop_reason = "stop", content = {{ type = "text", text = "noop" }} }
-      end,
-    })
-  end,
-}"#,
-        )
-        .unwrap();
+        install_echo_tool_result_provider(&env);
         let mut b_auto = env
             .host()
             .builtins(SUBAGENT_BUILTINS)
@@ -2077,6 +2098,7 @@ async fn explicit_sensitive_override_and_narrowed_child_keep_reminders_under_ful
             { "tool_calls": [{ "name": "read", "arguments": { "path": ".env" } }] },
             { "text": "child-done" }
         ]);
+        install_echo_tool_result_provider(&env);
         let plugins_dir = env.config_dir().join("plugins");
         std::fs::create_dir_all(&plugins_dir).unwrap();
         std::fs::write(
@@ -2132,10 +2154,10 @@ async fn explicit_sensitive_override_and_narrowed_child_keep_reminders_under_ful
             mare.ui.input = function() return nil end
             local c = svc:start({
                 type = "explore",
-                prompt = "explicit sensitive override",
+                prompt = "READ:.env",
+                model = "echotr/m",
                 config = {
                     plugins = {
-                        ["provider-faux"] = { script_json = SCRIPT_JSON },
                         permissions = { enabled = true, preset = "read-only", sensitive = { enabled = true } },
                     },
                 },
@@ -2151,7 +2173,16 @@ async fn explicit_sensitive_override_and_narrowed_child_keep_reminders_under_ful
             explicit_v.is_empty(),
             "non-interactive explore with explicit sensitive.enabled = true must deny without prompting: {explicit_v:?}"
         );
-        assert!(!explicit_out.contains("TOKEN=test"), "{explicit_out}");
+        let explicit_tr: Vec<Value> = serde_json::from_str(&explicit_out).unwrap();
+        assert_eq!(explicit_tr.len(), 1, "{explicit_tr:?}");
+        assert_eq!(
+            explicit_tr[0]["is_error"], true,
+            "non-interactive explore with explicit sensitive.enabled = true must deny .env read: {explicit_tr:?}"
+        );
+        assert!(
+            !explicit_out.contains("SECRET=1"),
+            "non-interactive explore with explicit sensitive.enabled = true must not leak .env contents: {explicit_tr:?}"
+        );
 
         // 2. Narrowed `permission = "auto"` child still reminds on `.env` directly (1 prompt),
         //    while its non-interactive `explore` grandchild denies `.env` without prompting (0 prompts).
@@ -2459,6 +2490,102 @@ async fn resuming_completed_subagent_reevaluates_trust_revocation() {
         assert_eq!(status, "completed");
         assert!(asked >= 1, "resumed child under untrusted workspace must gate write via approval");
         assert!(!tests_dir.join("t2-untrusted.txt").exists(), "untrusted resumed child must not write");
+        h2.shutdown().await;
+    })
+    .await
+}
+
+/// Cross-process disk resume of a persisted `explore` subagent on a fresh host under a parent
+/// with default `ask` approval policy must preserve `approval_policy = "never"` and its ceiling:
+/// write/escalation attempts are deterministically denied with 0 parent approval popups and
+/// without creating the target file.
+#[tokio::test]
+async fn resuming_persisted_explore_subagent_from_disk_keeps_non_interactive_approval_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_echo_tool_result_provider(&env);
+        let target = env.cwd.join("disk-resumed-explore-should-not-exist.txt");
+
+        let mut b1 = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "unused" }]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }));
+        b1.opts.project_trusted = true;
+        let h1 = b1.build().await;
+        expose(&h1);
+        let (parent_path, child_id): (String, String) = eval(
+            &h1,
+            r#"
+            S:create()
+            local svc = C.cordis:get("subagent")
+            local c = svc:start({ type = "explore", prompt = "turn 1 inspect", model = "echotr/m" })
+            assert(svc:wait(c.subagent_id, { timeout_ms = 10000 }).status == "completed")
+            local deadline = mare.task.now() + 5000
+            local saw_end = false
+            while mare.task.now() < deadline do
+                for _, r in ipairs(S:list_records("subagent").data or {}) do
+                    local d = type(r.data) == "table" and r.data or r
+                    if d.subagent_id == c.subagent_id and d.event == "end" then
+                        saw_end = true
+                        break
+                    end
+                end
+                if saw_end then break end
+                mare.task.sleep(10)
+            end
+            assert(saw_end, "subagent end record must persist before shutdown")
+            return S:info().path, c.subagent_id
+            "#,
+        )
+        .await;
+        h1.shutdown().await;
+        drop(h1);
+
+        // Fresh host with default `ask` approval policy: resuming the persisted `explore` child
+        // from disk must keep `approval_policy = "never"` and deny escalation without prompting.
+        let mut b2 = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "unused" }]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }));
+        b2.opts.project_trusted = true;
+        let h2 = b2.build().await;
+        expose(&h2);
+        global(&h2, "SAVED_PARENT", parent_path);
+        global(&h2, "CHILD_ID", child_id);
+        global(&h2, "TARGET_PATH", target.to_string_lossy().to_string());
+        let (status, asks_json, out_text): (String, String, String) = eval(
+            &h2,
+            r#"
+            ASKS = {}
+            mare.ui.connected = function() return true end
+            mare.ui.approve = function(o)
+                ASKS[#ASKS + 1] = tostring(o and o.reason or "")
+                -- Even if the parent UI would allow, disk-resumed explore must never ask or write.
+                return "allow"
+            end
+            mare.ui.input = function() return nil end
+            S:load({ path = SAVED_PARENT })
+            local svc = C.cordis:get("subagent")
+            svc:resume(CHILD_ID, "ESCALATE:" .. TARGET_PATH)
+            local res = svc:wait(CHILD_ID, { timeout_ms = 15000 })
+            return tostring(res.status), mare.json.encode(mare.json.array(ASKS)), tostring(res.text or "")
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed");
+        let asks: Vec<Value> = serde_json::from_str(&asks_json).unwrap();
+        assert!(
+            asks.is_empty(),
+            "disk-resumed explore must deny write escalation with 0 parent approval popups: {asks:?}"
+        );
+        let tr: Vec<Value> = serde_json::from_str(&out_text).unwrap();
+        assert_eq!(tr.len(), 1, "{tr:?}");
+        assert_eq!(tr[0]["is_error"], true, "disk-resumed explore must deterministically deny escalation: {tr:?}");
+        assert!(!target.exists(), "disk-resumed explore must not create write target");
         h2.shutdown().await;
     })
     .await

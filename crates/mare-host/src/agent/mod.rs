@@ -1745,6 +1745,31 @@ fn narrow_resume_spec_from_opts(raw_spec: &mut serde_json::Value, opts: &serde_j
     if opts.get("permission_ceiling").and_then(serde_json::Value::as_str) == Some("read-only") {
         spec_obj.insert("permission_ceiling".into(), serde_json::json!("read-only"));
     }
+    if let Some(opts_ceilings) = opts.get("approval_policy_ceilings").and_then(serde_json::Value::as_array) {
+        let mut ceilings: Vec<serde_json::Value> =
+            spec_obj.get("approval_policy_ceilings").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+        for item in opts_ceilings {
+            if !ceilings.contains(item) {
+                ceilings.push(item.clone());
+            }
+        }
+        spec_obj.insert("approval_policy_ceilings".into(), serde_json::Value::Array(ceilings));
+    }
+    if let Some(opts_policy) = opts.get("approval_policy").and_then(serde_json::Value::as_str) {
+        let existing = spec_obj.get("approval_policy").and_then(serde_json::Value::as_str);
+        if opts_policy == "never"
+            || (opts_policy == "untrusted"
+                && (spec_obj.get("approval_policy").is_none_or(serde_json::Value::is_null) || existing == Some("ask")))
+        {
+            spec_obj.insert("approval_policy".into(), serde_json::json!(opts_policy));
+        }
+    }
+    if let Some(narrowed) = inheritance::narrow_child_approval_policy(
+        spec_obj.get("approval_policy").filter(|v| !v.is_null()).cloned(),
+        spec_obj.get("approval_policy_ceilings"),
+    ) {
+        spec_obj.insert("approval_policy".into(), narrowed);
+    }
     if let Some(perm_cfg) = opts.pointer("/config/plugins/permissions")
         && opts.get("permission").and_then(serde_json::Value::as_str) == Some("read-only")
     {
@@ -3863,5 +3888,44 @@ mod tests {
                 host.shutdown().await;
             })
             .await;
+    }
+
+    #[test]
+    fn narrow_resume_spec_from_opts_preserves_and_narrows_approval_policy_and_ceilings() {
+        let mut disk_raw = serde_json::json!({ "type": "explore", "agent_type": "explore" });
+        narrow_resume_spec_from_opts(
+            &mut disk_raw,
+            &serde_json::json!({
+                "approval_policy": "never",
+                "approval_policy_ceilings": ["never"],
+            }),
+        );
+        assert_eq!(disk_raw["approval_policy"], "never");
+        assert_eq!(disk_raw["approval_policy_ceilings"], serde_json::json!(["never"]));
+
+        let mut stricter_raw = serde_json::json!({
+            "approval_policy": "never",
+            "approval_policy_ceilings": ["never"],
+        });
+        narrow_resume_spec_from_opts(
+            &mut stricter_raw,
+            &serde_json::json!({
+                "approval_policy": "ask",
+                "approval_policy_ceilings": ["untrusted", "never"],
+            }),
+        );
+        assert_eq!(stricter_raw["approval_policy"], "never");
+        assert_eq!(stricter_raw["approval_policy_ceilings"], serde_json::json!(["never", "untrusted"]));
+
+        let mut ask_raw = serde_json::json!({ "approval_policy": "ask" });
+        narrow_resume_spec_from_opts(
+            &mut ask_raw,
+            &serde_json::json!({
+                "approval_policy": "untrusted",
+                "approval_policy_ceilings": ["untrusted"],
+            }),
+        );
+        assert_eq!(ask_raw["approval_policy"], "untrusted");
+        assert_eq!(ask_raw["approval_policy_ceilings"], serde_json::json!(["untrusted"]));
     }
 }
