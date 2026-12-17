@@ -1,6 +1,6 @@
 //! Fullscreen alternate-screen viewport with a pinned bottom composer/dock.
 
-use super::render::{NoticeLayout, NoticeTarget, OverlayBounds, overlay_popup};
+use super::render::{NoticeTarget, OverlayBounds, overlay_popup};
 use super::selection::highlight_selection;
 use crate::app::*;
 use mare_shared::layout::{RegionLines, StackRegion, clip_regions};
@@ -49,6 +49,8 @@ pub(in crate::app) struct FullscreenState {
     pub(in crate::app) frame: Vec<String>,
     pub(in crate::app) frame_width: usize,
     pub(in crate::app) cursor: Option<(u16, u16)>,
+    /// Emit `ui/reflow` after the next fullscreen rewrap following a resize.
+    pub(in crate::app) pending_reflow_emit: bool,
 }
 
 impl FullscreenState {
@@ -67,6 +69,7 @@ impl FullscreenState {
             frame: Vec::new(),
             frame_width: 0,
             cursor: None,
+            pending_reflow_emit: false,
         }
     }
 
@@ -105,6 +108,7 @@ impl FullscreenState {
             *row_in_block = (*row_in_block * old_w) / new_width;
         }
         self.cache = None;
+        self.pending_reflow_emit = true;
         self.invalidate_frame();
     }
 
@@ -471,6 +475,11 @@ impl App {
             fs.jump_pill_rect = pill_rect;
         }
 
+        let emit_reflow = self.fullscreen.as_mut().is_some_and(|fs| std::mem::take(&mut fs.pending_reflow_emit));
+        if emit_reflow {
+            self.emit("ui/reflow", serde_json::json!({ "rows": total, "preserved": true }));
+        }
+
         // 5. Append pinned bottom dock and shift dock row coordinates by `viewport_h`.
         screen.extend(dock);
         working_row = working_row.map(|r| r + viewport_h);
@@ -491,7 +500,6 @@ impl App {
         {
             screen[sr] = self.status_line(w, theme, frame, false);
         }
-        let mut pop_top = None;
         let mut popup_anchor = editor_top;
         if !boxed.is_empty() {
             let below_working = working_row.filter(|&wr| wr < editor_top).map(|wr| screen.len().saturating_sub(wr));
@@ -505,18 +513,15 @@ impl App {
             if popup_anchor < boxed.len() && popup_anchor == editor_top && editor_end <= limit {
                 popup_anchor = editor_end;
             }
-            pop_top = Some(popup_anchor.saturating_sub(boxed.len()).min(limit.saturating_sub(boxed.len())));
         }
 
-        let notice_layout = NoticeTarget::Live(NoticeLayout {
-            stream_end: viewport_h,
-            pop_top,
-            working_row,
-            above_editor_top,
-            completion_top,
-            editor_top,
-            max_h: screen_h,
-        });
+        let dock_top = working_row
+            .unwrap_or(usize::MAX)
+            .min(above_editor_top.unwrap_or(usize::MAX))
+            .min(completion_top.unwrap_or(usize::MAX))
+            .min(editor_top);
+        let safe_bottom = if pill_rect.is_some() { dock_top.saturating_sub(1) } else { dock_top };
+        let notice_layout = NoticeTarget::Transcript { safe_top: 0, safe_bottom };
         self.flush_component_notices();
         let notice_pad = self.overlay_notices(&mut screen, notice_layout, w, theme, set, &mut cursor);
         if notice_pad > 0 && screen.len() > screen_h {
@@ -591,9 +596,6 @@ impl App {
             }
             let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\x1b[{};1H\x1b[0m\x1b[2K", i + 1));
             out.push_str(row);
-        }
-        if full {
-            out.insert_str(0, "\x1b[H\x1b[0m\x1b[2J");
         }
         fs.frame = next_frame;
         fs.frame_width = self.width;

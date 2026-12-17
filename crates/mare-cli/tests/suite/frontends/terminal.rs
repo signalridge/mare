@@ -74,6 +74,7 @@ fn theme_pty_preview_cancel_and_persistence() {
     let mut p = MareCmd::new()
         .home_dir(home.path())
         .arg("--no-session")
+        .arg("--no-alt-screen")
         .faux(script.clone())
         .plugin("theme-probe", THEME_PROBE_LUA)
         .env("COLORTERM", "truecolor")
@@ -235,7 +236,7 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
         for answer in [true, false] {
             let mut proc_opt = None;
             for attempt in 0..KITTY_TRIES {
-                let mut p = spawn_tty(&[], answer, &[], None);
+                let mut p = spawn_tty(&["--no-alt-screen"], answer, &[], None);
                 p.wait_raw("input box", |b| contains(b, INPUT_BOX));
                 if !answer {
                     proc_opt = Some(p);
@@ -337,6 +338,7 @@ fn terminal_kitty_idle_and_hostile_output_under_a_pty() {
         let mut p = MareCmd::new()
             .arg("--model")
             .arg("faux/echo")
+            .arg("--no-alt-screen")
             .setup("logo = true")
             .init_tail(
                 "mare.on(\"ui/commit-before\", function(e, next) e.lines[#e.lines + 1] = \"HOOKED-LINE\"; return next(e) end)\n\

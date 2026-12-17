@@ -1462,12 +1462,12 @@ mod suspend_pty_tests {
         }
     }
 
-    fn wait_raw_frame(child: &mut Child, master: &mut File, slave: &File) {
+    fn wait_raw_frame(child: &mut Child, master: &mut File, slave: &File) -> Vec<u8> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut output = Vec::new();
         loop {
             if tty_flags(slave) == 0 && String::from_utf8_lossy(&output).contains('╰') {
-                return;
+                return output;
             }
             assert!(Instant::now() < deadline, "no raw TUI frame: {}", String::from_utf8_lossy(&output));
             assert!(
@@ -1569,22 +1569,26 @@ end)
 
         // SAFETY: the pid is our stopped child.
         assert_eq!(unsafe { libc::kill(child.0.id() as libc::pid_t, libc::SIGCONT) }, 0);
-        wait_raw_frame(&mut child.0, &mut master, &slave);
+        let mut post_resume = wait_raw_frame(&mut child.0, &mut master, &slave);
 
-        // After resuming at 60x30, `ui/resize` must fire and reflow must rebuild the scrollback (re-emitting ENDMARK).
+        // After resuming at 60x30, `ui/resize` must fire and reflow/redraw must re-emit ENDMARK.
         let deadline = Instant::now() + Duration::from_secs(4);
-        let mut post_resume = Vec::new();
         let mut saw_resize_log = false;
-        let mut saw_reflow = false;
+        let mut saw_reflow = String::from_utf8_lossy(&post_resume).contains("ENDMARK");
         while !(saw_resize_log && saw_reflow) {
             if let Ok(log) = std::fs::read_to_string(&resize_log)
                 && log.lines().any(|line| line == "60x30")
             {
                 saw_resize_log = true;
             }
-            read_pty(&mut master, &mut post_resume);
-            if String::from_utf8_lossy(&post_resume).contains("ENDMARK") {
-                saw_reflow = true;
+            if !saw_reflow {
+                read_pty(&mut master, &mut post_resume);
+                if String::from_utf8_lossy(&post_resume).contains("ENDMARK") {
+                    saw_reflow = true;
+                }
+            }
+            if saw_resize_log && saw_reflow {
+                break;
             }
             if Instant::now() >= deadline {
                 panic!(
@@ -1592,6 +1596,7 @@ end)
                     std::fs::read_to_string(&resize_log).unwrap_or_default()
                 );
             }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
