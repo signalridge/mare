@@ -83,6 +83,10 @@ fn init_app(
     app.renderer.height = h as usize;
     app.margin = margin;
     app.width = app.layout_width(w) as usize;
+    if app.is_fullscreen() {
+        mare_tui::modes::set_alt_screen(true);
+        mare_tui::modes::set_mouse(true);
+    }
     mare_shared::profile::mark("app state");
     // one short line per startup failure; the tracebacks are in /plugins
     for (p, level) in host.startup_notices() {
@@ -533,10 +537,12 @@ async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
     if app.transcript.is_open() {
         app.close_transcript();
     }
-    // final: commit everything still live so the scrollback is complete
+    // final: commit everything still live so inline scrollback is complete
     let commit = finalize_shutdown_scrollback(app);
-    app.renderer.erase();
-    app.renderer.draw(&commit, &[], None);
+    if !app.is_fullscreen() {
+        app.renderer.erase();
+        app.renderer.draw(&commit, &[], None);
+    }
     let _ = host.abort().await;
     let hint = resume_hint(host).await;
     drop(guard);
@@ -901,6 +907,9 @@ pub(crate) async fn step_loop(
         // a picture finished preprocessing: the next frame draws it in its reserved rows
         _ = mare_tui::image::ready() => {
             app.transcript.invalidate_cache();
+            if let Some(fs) = app.fullscreen.as_mut() {
+                fs.invalidate_cache();
+            }
             if mare_tui::image::take_replay_pending() {app.reflow.invalidated(loop_now());}
             state.dirty = true;
         }
@@ -1024,7 +1033,9 @@ pub async fn run(
     drop(state.askpass);
     drop(state.events.take());
     if let Some(message) = app.startup_strict_error.take() {
-        app.renderer.erase();
+        if !app.is_fullscreen() {
+            app.renderer.erase();
+        }
         drop(guard);
         let _ = finish_boot_exit(2, Some(host)).await;
         eprintln!("mare: {message}");

@@ -463,7 +463,7 @@ impl App {
         }
         self.pending_prefix = None;
         self.transcript.frame.clear();
-        if !self.transcript.is_open() && !mare_tui::modes::handed_off() {
+        if !self.transcript.is_open() && !self.is_fullscreen() && !mare_tui::modes::handed_off() {
             self.erase_live_area(app_now());
         }
         mare_tui::modes::set_alt_screen(true);
@@ -729,10 +729,11 @@ impl App {
             }
             self.pending_prefix = None;
             self.transcript.frame.clear();
-            if !was_open && !mare_tui::modes::handed_off() {
+            if !was_open && !self.is_fullscreen() && !mare_tui::modes::handed_off() {
                 self.renderer.erase();
             }
             mare_tui::modes::set_alt_screen(true);
+            mare_tui::modes::set_wheel_mouse(true);
             let body_page = self.transcript_body_page_height();
             let n = self.transcript_lines().len();
             let max_top = n.saturating_sub(body_page);
@@ -818,11 +819,16 @@ impl App {
         if had_cursor && !mare_tui::modes::handed_off() {
             mare_tui::out::write(b"\x1b[?25l".to_vec());
         }
-        mare_tui::modes::set_wheel_mouse(false);
-        mare_tui::modes::set_alt_screen(false);
-        self.invalidate_live_area(app_now());
-        self.invalidate_cpr();
-        self.sync_position_known();
+        if let Some(fs) = self.fullscreen.as_mut() {
+            fs.invalidate_frame();
+            mare_tui::modes::set_mouse(true);
+        } else {
+            mare_tui::modes::set_wheel_mouse(false);
+            mare_tui::modes::set_alt_screen(false);
+            self.invalidate_live_area(app_now());
+            self.invalidate_cpr();
+            self.sync_position_known();
+        }
         if let Some(mut modal) = self.suspended_approval.take().map(|b| *b) {
             if let Modal::Select { drawn, .. } = &mut modal {
                 *drawn = false;

@@ -636,7 +636,7 @@ async fn hotkeys_shows_capability_condition_at_narrow_width() {
         for width in [70u16, 80] {
             let mut t = Term::new(json!([]), width, 40).await;
             t.submit("/hotkeys").await;
-            t.until("the key list", |s| s.contains("Input editor")).await;
+            t.until("the key list", |s| s.contains("Key bindings") && s.contains("Alt+Enter")).await;
             let s = t.screen();
             let line =
                 s.lines().find(|line| line.contains("Alt+Enter")).unwrap_or_else(|| panic!("width {width}: {s}"));

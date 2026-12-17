@@ -630,7 +630,7 @@ async fn ctrl_s_runs_shell_and_alt_enter_adds_an_idle_newline() {
         t.key(KeyCode::Enter, Modifiers::ALT);
         assert_eq!(t.vt.editor_text(), "/hotkeys\n");
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("the /hotkeys overlay", |s| s.contains("Input editor")).await;
+        t.until("the /hotkeys overlay", |s| s.contains("Key bindings")).await;
         assert_eq!(t.vt.turns_ended(), 0, "nothing went to the model");
         global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
         // `shell-mode.lua` renders `!cmd` output to the TUI before `agent:append` finishes

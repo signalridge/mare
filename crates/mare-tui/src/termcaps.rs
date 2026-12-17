@@ -232,6 +232,29 @@ fn db_supports_bce_ech(db: &terminfo::Database) -> bool {
     bce && ech
 }
 
+/// Whether the terminal supports fullscreen alternate-screen TUI mode cleanly in `auto` mode.
+/// Excludes `TERM=dumb` and Warp (whose block UI intercepts mouse and the alternate screen).
+pub fn supports_alt_screen(var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let orig_var = var;
+    let var = |k: &str| orig_var(k).filter(|v| !v.is_empty());
+    if var("TERM").as_deref() == Some("dumb") {
+        return false;
+    }
+    if var("TERM_PROGRAM").as_deref() == Some("WarpTerminal") {
+        return false;
+    }
+    true
+}
+
+/// Resolve `terminal.alternate_screen` (`"auto" | "always" | "never"`) against the environment.
+pub fn resolve_alt_screen(mode: &str, var: &dyn Fn(&str) -> Option<String>) -> bool {
+    match mode {
+        "always" => true,
+        "never" => false,
+        _ => supports_alt_screen(var),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +403,18 @@ mod tests {
         assert!(!supports_bce_ech_with_db(&env(&[]), lookup));
         assert!(!supports_bce_ech(&env(&[("TERM", "unknown-custom-term")])));
         assert!(!supports_bce_ech(&env(&[])));
+    }
+
+    #[test]
+    fn resolve_alt_screen_respects_policy_and_excludes_warp_and_dumb_in_auto() {
+        let normal = env(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "ghostty")]);
+        let warp = env(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "WarpTerminal")]);
+        let dumb = env(&[("TERM", "dumb")]);
+        assert!(resolve_alt_screen("auto", &normal));
+        assert!(!resolve_alt_screen("auto", &warp));
+        assert!(!resolve_alt_screen("auto", &dumb));
+        assert!(resolve_alt_screen("always", &warp));
+        assert!(resolve_alt_screen("always", &dumb));
+        assert!(!resolve_alt_screen("never", &normal));
     }
 }

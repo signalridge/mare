@@ -75,6 +75,9 @@ impl App {
                     if self.show_reasoning != value {
                         self.show_reasoning = value;
                         self.transcript.invalidate_cache();
+                        if let Some(fs) = self.fullscreen.as_mut() {
+                            fs.invalidate_cache();
+                        }
                         self.refresh_held_commits();
                         self.reflow.force_invalidated(app_now());
                     }
@@ -83,6 +86,9 @@ impl App {
                     if self.expand_all != value {
                         self.expand_all = value;
                         self.transcript.invalidate_cache();
+                        if let Some(fs) = self.fullscreen.as_mut() {
+                            fs.invalidate_cache();
+                        }
                         self.refresh_held_commits();
                         self.reflow.force_invalidated(app_now());
                     }
@@ -127,7 +133,12 @@ impl App {
                 };
                 self.push_notice_with_id((text, level, app_now()), id);
             }
-            UiCmd::ThemeChanged => self.reflow.invalidated(app_now()),
+            UiCmd::ThemeChanged => {
+                if let Some(fs) = self.fullscreen.as_mut() {
+                    fs.invalidate_cache();
+                }
+                self.reflow.invalidated(app_now());
+            }
             UiCmd::Redraw => {}
             UiCmd::ColorMode(mode) => {
                 self.renderer.color = mode;
@@ -141,6 +152,9 @@ impl App {
                     }
                 }
                 mare_shared::style::theme_changed();
+                if let Some(fs) = self.fullscreen.as_mut() {
+                    fs.invalidate_cache();
+                }
                 self.reflow.invalidated(app_now());
             }
             UiCmd::Exit => self.request_quit(),
@@ -225,6 +239,9 @@ impl App {
                     }
                     if index < self.committed || replaces_partial {
                         self.transcript.invalidate_cache();
+                        if let Some(fs) = self.fullscreen.as_mut() {
+                            fs.invalidate_cache();
+                        }
                         if visible_change || replaces_partial {
                             // Visible committed changes schedule a content reflow; hidden expanded
                             // updates (e.g. inline output eviction while collapsed) need no redraw.
@@ -281,9 +298,14 @@ impl App {
                 if self.transcript.is_open() {
                     self.transcript.frame.clear();
                     self.transcript.invalidate_cache();
+                    if let Some(fs) = self.fullscreen.as_mut() {
+                        fs.clear();
+                    }
                     self.reflow.invalidated(app_now());
                 } else if mare_tui::modes::handed_off() {
                     self.deferred_clear = true;
+                } else if let Some(fs) = self.fullscreen.as_mut() {
+                    fs.clear();
                 } else {
                     self.renderer.clear_screen();
                 }

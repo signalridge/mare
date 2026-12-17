@@ -46,6 +46,10 @@ impl Vt {
         let taps = host.kernel.open_cursor(Arc::new(|_| Some(true)));
         let (app_tx, app_rx) = mpsc::unbounded_channel();
         let mut app = Box::new(App::new(host.clone(), ui.clone(), app_tx, w, h));
+        if app.is_fullscreen() {
+            mare_tui::modes::set_alt_screen(true);
+            mare_tui::modes::set_mouse(true);
+        }
         app.renderer.anchor(0);
         // keys arrive here at machine speed but are typed keys, never a paste (pastes go
         // through `paste`): the unbracketed-paste heuristic (on by default on Windows) would
@@ -569,6 +573,21 @@ impl Vt {
         self.app.select.active()
     }
 
+    /// Whether the app is running in fullscreen alternate-screen mode.
+    pub fn is_fullscreen(&self) -> bool {
+        self.app.is_fullscreen()
+    }
+
+    /// Whether the fullscreen transcript viewport is currently scrolled above the bottom.
+    pub fn fullscreen_scrolled_up(&self) -> bool {
+        self.app.fullscreen_is_scrolled_up()
+    }
+
+    /// Screen `(row, col)` inside the fullscreen jump-to-bottom pill when visible.
+    pub fn fullscreen_jump_pill_pos(&self) -> Option<(u16, u16)> {
+        self.app.fullscreen.as_ref().and_then(|fs| fs.jump_pill_rect).map(|(r, c0, _)| (r as u16, c0 as u16))
+    }
+
     /// Run a keymap action as its key would.
     pub fn action(&mut self, a: &str) {
         self.app.run_action(a);
@@ -620,6 +639,10 @@ impl Drop for Vt {
     fn drop(&mut self) {
         if let Some(startup) = self.startup.take() {
             startup.abort();
+        }
+        if self.app.is_fullscreen() {
+            mare_tui::modes::set_mouse(false);
+            mare_tui::modes::set_alt_screen(false);
         }
         let _ = mare_tui::out::capture(false);
     }

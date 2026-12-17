@@ -372,7 +372,7 @@ impl App {
 
     /// Route modal core actions (`select.*`, `confirm.*`, `help.*`, `info.*`).
     /// Returns `None` for any unknown op or other action name so view/Lua actions can handle it.
-    pub(super) fn modal_action(&mut self, action: &str) -> Option<bool> {
+    pub(in crate::app) fn modal_action(&mut self, action: &str) -> Option<bool> {
         if let Some(op) = action.strip_prefix("select.") {
             return self.run_select_action(op);
         }

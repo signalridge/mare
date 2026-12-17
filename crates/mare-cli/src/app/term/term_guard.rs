@@ -6,7 +6,7 @@ use crate::app::*;
 /// TUI with a full redraw once the shell continues us in the foreground (SIGCONT).
 /// If the controlling terminal is lost while stopped, quit cleanly instead of re-entering.
 pub(in crate::app) fn suspend(app: &mut App, guard: &TermGuard) {
-    if !app.transcript.is_open() {
+    if !app.transcript.is_open() && !app.is_fullscreen() {
         app.erase_live_area(app_now());
     }
     app.ui.focus_known.store(false, std::sync::atomic::Ordering::Relaxed);

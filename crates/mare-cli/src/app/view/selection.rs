@@ -156,6 +156,11 @@ impl SelectMode {
         false
     }
 
+    /// Whether the active selection spans more than a single cell (actual drag, not a click).
+    pub(in crate::app) fn is_multi_cell(&self) -> bool {
+        self.sel.and_then(|s| s.range()).is_some_and(|(a, b)| a != b)
+    }
+
     /// The selected text, when something is selected.
     fn text(&self, width: usize) -> Option<String> {
         let (a, b) = self.sel.and_then(|s| s.range())?;
@@ -170,16 +175,36 @@ impl SelectMode {
 impl App {
     pub(in crate::app) fn leave_select_mode(&mut self) {
         self.select.leave();
-        mare_tui::modes::set_mouse(false);
+        if !self.is_fullscreen() {
+            mare_tui::modes::set_mouse(false);
+        }
     }
 
-    /// A mouse event: while the transcript overlay is open (and uncovered by a modal), route
-    /// wheel events through its scroll actions; in select mode, press anchors, drag extends, and
-    /// release copies the selection and leaves select mode.
+    /// A mouse event: route wheel scrolling to open modals, the transcript overlay, or the
+    /// fullscreen transcript viewport; handle jump-to-bottom pill clicks and drag-to-copy.
     pub(in crate::app) fn handle_mouse(&mut self, m: tty::MouseEvent) {
+        use tty::{MouseButton, MouseEventKind};
         if self.modal.is_some() {
             if self.select.active() {
                 self.leave_select_mode();
+            }
+            let action = match (self.modal.as_ref().expect("modal checked"), m.kind) {
+                (Modal::Select { kind, .. }, MouseEventKind::ScrollUp) if kind == "confirm" => {
+                    Some("confirm.scroll_up")
+                }
+                (Modal::Select { kind, .. }, MouseEventKind::ScrollDown) if kind == "confirm" => {
+                    Some("confirm.scroll_down")
+                }
+                (Modal::Select { .. }, MouseEventKind::ScrollUp) => Some("select.up"),
+                (Modal::Select { .. }, MouseEventKind::ScrollDown) => Some("select.down"),
+                (Modal::Help { .. }, MouseEventKind::ScrollUp) => Some("help.up"),
+                (Modal::Help { .. }, MouseEventKind::ScrollDown) => Some("help.down"),
+                (Modal::Info { .. }, MouseEventKind::ScrollUp) => Some("info.up"),
+                (Modal::Info { .. }, MouseEventKind::ScrollDown) => Some("info.down"),
+                _ => None,
+            };
+            if let Some(action) = action {
+                let _ = self.modal_action(action);
             }
             return;
         }
@@ -188,12 +213,53 @@ impl App {
                 self.leave_select_mode();
             }
             let action = match m.kind {
-                tty::MouseEventKind::ScrollUp => Some("view.up"),
-                tty::MouseEventKind::ScrollDown => Some("view.down"),
+                MouseEventKind::ScrollUp => Some("view.up"),
+                MouseEventKind::ScrollDown => Some("view.down"),
                 _ => None,
             };
             if let Some(action) = action {
                 let _ = self.view_action(action);
+            }
+            return;
+        }
+        if self.is_fullscreen() {
+            match m.kind {
+                MouseEventKind::ScrollUp => {
+                    if self.select.active() {
+                        self.leave_select_mode();
+                    }
+                    self.fullscreen_scroll_by(-3);
+                }
+                MouseEventKind::ScrollDown => {
+                    if self.select.active() {
+                        self.leave_select_mode();
+                    }
+                    self.fullscreen_scroll_by(3);
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if self.fullscreen.as_ref().is_some_and(|fs| fs.hit_jump_pill(m.row, m.column)) {
+                        if self.select.active() {
+                            self.leave_select_mode();
+                        }
+                        self.fullscreen_scroll_bottom();
+                        return;
+                    }
+                    if !self.select.active() {
+                        self.select.enter();
+                    }
+                    let _ = self.select.on_mouse(m);
+                }
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    let _ = self.select.on_mouse(m);
+                }
+                MouseEventKind::Up(MouseButton::Left) if self.select.on_mouse(m) => {
+                    if self.select.is_multi_cell() {
+                        self.copy_selection();
+                    } else {
+                        self.leave_select_mode();
+                    }
+                }
+                _ => {}
             }
             return;
         }

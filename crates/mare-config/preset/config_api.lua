@@ -378,6 +378,7 @@ mare.options = mare.options
 			type = "table",
 			luals_type = "mare.TerminalOpts",
 			default = {
+				alternate_screen = "auto",
 				ambiwidth = "single",
 				clipboard = "auto",
 				color = "auto",
@@ -390,6 +391,12 @@ mare.options = mare.options
 				},
 			},
 			fields = {
+				alternate_screen = {
+					type = "enum",
+					choices = { "auto", "always", "never" },
+					default = "auto",
+					desc = 'alternate-screen fullscreen TUI with pinned bottom composer: "auto" (fullscreen on capable terminals, inline on Warp/unsupported) | "always" | "never" (inline scrollback)',
+				},
 				ambiwidth = {
 					type = "enum",
 					choices = { "single", "double" },

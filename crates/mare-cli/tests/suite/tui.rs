@@ -22,6 +22,7 @@ mod agents;
 mod components;
 mod dialogs;
 mod editor_api;
+mod fullscreen;
 mod images;
 mod input;
 mod interaction_hints;
@@ -210,6 +211,11 @@ impl Term {
         Self::in_env(env, script, config, args, w, h).await
     }
 
+    /// Build a fullscreen alternate-screen TUI (`terminal.alternate_screen = "always"`).
+    pub(in crate::suite) async fn fullscreen(script: Value, w: u16, h: u16) -> Self {
+        Self::with(script, json!({ "terminal": { "alternate_screen": "always" } }), w, h).await
+    }
+
     /// Build a TUI without `provider-faux` or onboarding configured (no active model).
     #[cfg(unix)]
     pub(in crate::suite) async fn without_model(config: Value, w: u16, h: u16) -> Self {
@@ -220,6 +226,7 @@ impl Term {
             .config(json!({
                 "model": "",
                 "logo": false,
+                "terminal": { "alternate_screen": "never" },
                 "plugins": {
                     "permissions": { "enabled": true },
                     "provider-faux": { "enabled": false }
@@ -280,7 +287,11 @@ impl Term {
         }
         let mut b = b
             .faux(script)
-            .config(json!({ "logo": false, "plugins": { "permissions": { "enabled": true }, "onboarding": { "plugins": false } } }))
+            .config(json!({
+                "logo": false,
+                "terminal": { "alternate_screen": "never" },
+                "plugins": { "permissions": { "enabled": true }, "onboarding": { "plugins": false } }
+            }))
             .config(config)
             .args(args);
         b.opts.mode = Mode::Tui;

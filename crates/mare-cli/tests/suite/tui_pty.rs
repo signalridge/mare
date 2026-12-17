@@ -425,7 +425,8 @@ fn ctrl_l_during_transcript_overlay_redraws_overlay_without_corrupting_main_scro
     }
     body.push_str("BOTTOM-ANSWER-LINE");
     let init_tail = "mare.keymap.set('global', '<C-l>', 'redraw')\n";
-    let mut p = start_pty(json!([{ "text": body }]), false, "", init_tail, &[]);
+    let mut p =
+        start_pty(json!([{ "text": body }]), false, "terminal = { alternate_screen = \"never\" }", init_tail, &[]);
     p.wait_text("the input box", |s| s.contains(INPUT_BOX));
     p.prompt("show history", "multi-line answer", |s| screen(s).contains("BOTTOM-ANSWER-LINE"));
 
@@ -860,7 +861,7 @@ fn startup_probe_buffered_bracketed_paste_is_not_submitted_line_by_line() {
 #[cfg(unix)]
 #[test]
 fn late_terminal_probe_replies_after_timeout_are_applied_in_band() {
-    let mut p = MareCmd::new().faux(json!([])).pty(100, 30);
+    let mut p = MareCmd::new().faux(json!([])).args(["--no-alt-screen"]).pty(100, 30);
     p.wait_text("startup probe query", |s| s.contains("\x1b[c"));
     // Let the 250ms startup probe time out so the main loop's tty::Events reader is active.
     p.wait_text("main UI ready after probe timeout", |s| s.contains("Ask mare anything"));
@@ -2348,6 +2349,7 @@ fn issue219_229_250_287_pty_tui_enhancements() {
     let replied_flag = Arc::clone(&replied);
     let mut p = MareCmd::new()
         .faux(json!([]))
+        .args(["--no-alt-screen"])
         .respond(move |snapshot| {
             if replied_flag.load(Ordering::Acquire) {
                 return None;
@@ -2436,7 +2438,13 @@ fn issue219_229_250_287_pty_tui_enhancements() {
 #[cfg(unix)]
 #[test]
 fn pty_resize_reflow_combines_history_and_live_area_in_single_sync_update() {
-    let mut p = start_pty(json!([{ "text": "PTY_HISTORY_MARKER" }]), false, "", "", &[]);
+    let mut p = start_pty(
+        json!([{ "text": "PTY_HISTORY_MARKER" }]),
+        false,
+        "terminal = { alternate_screen = \"never\" }",
+        "",
+        &[],
+    );
     p.wait_text("startup UI", |s| s.contains(INPUT_BOX));
     p.prompt("hello", "committed history", |s| s.contains("PTY_HISTORY_MARKER"));
     p.send(b"LIVE_PTY_DRAFT");
@@ -3189,7 +3197,7 @@ fn pty_approval_allows_transcript_inspection_and_returns_to_pending_approval() {
     let mut p = start_pty(
         script,
         false,
-        "reduce_motion = true, plugins = { permissions = { enabled = true, preset = \"read-only\" } }",
+        "reduce_motion = true, terminal = { alternate_screen = \"never\" }, plugins = { permissions = { enabled = true, preset = \"read-only\" } }",
         "",
         &[],
     );
@@ -3424,4 +3432,40 @@ fn completion_notification_emits_osc_without_focus_reports_and_suppresses_when_f
 
     p.send(b"\x04");
     assert!(p.wait_exit(15));
+}
+
+/// Real-binary PTY verification for #1103: default startup (`terminal.alternate_screen = "auto"`)
+/// enters the alternate screen and enables SGR mouse reporting, restores both cleanly on exit,
+/// and `--no-alt-screen` stays on the primary screen.
+#[cfg(unix)]
+#[test]
+fn fullscreen_default_enters_and_restores_alt_screen_and_no_alt_screen_opts_out() {
+    let mut p = start_pty(json!([]), false, "", "", &[]);
+    p.wait_text("fullscreen startup composer", |s| s.contains(INPUT_BOX));
+    let startup = p.text();
+    assert!(startup.contains("\x1b[?1049h"), "default TUI should enter alternate screen: {:?}", tail(&startup, 400));
+    assert!(
+        startup.contains("\x1b[?1002h\x1b[?1006h"),
+        "default fullscreen TUI should enable SGR drag/wheel mouse: {:?}",
+        tail(&startup, 400)
+    );
+    p.send(b"\x04");
+    assert!(p.wait_exit(15));
+    let restore = tail(&p.text(), 800);
+    assert!(restore.contains("\x1b[?1049l"), "exit must leave alternate screen: {restore:?}");
+    assert!(
+        restore.contains("\x1b[?1006l") && restore.contains("\x1b[?1002l"),
+        "exit must disable SGR mouse reporting: {restore:?}"
+    );
+
+    let mut inline = MareCmd::new().faux(json!([])).args(["--no-alt-screen"]).no_term_probe().pty(100, 24);
+    inline.wait_text("inline startup composer", |s| s.contains(INPUT_BOX));
+    let inline_out = inline.text();
+    assert!(
+        !inline_out.contains("\x1b[?1049h"),
+        "--no-alt-screen must stay on the primary screen: {:?}",
+        tail(&inline_out, 400)
+    );
+    inline.send(b"\x04");
+    assert!(inline.wait_exit(15));
 }

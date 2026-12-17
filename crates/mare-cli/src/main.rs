@@ -423,6 +423,9 @@ pub(crate) fn build_cli_config_and_trust(
     if let Some(ap) = &cli.approval_policy {
         cfg.set_dotted("plugins.approvals.policy", serde_json::Value::String(ap.clone()));
     }
+    if cli.no_alt_screen {
+        cfg.set_dotted("terminal.alternate_screen", serde_json::Value::String("never".into()));
+    }
     Ok((cfg, trust, trusted, no_plugins))
 }
 
@@ -543,6 +546,9 @@ pub(crate) fn build_host_options(
     }
     if cli.approval_policy.is_some() {
         cli_flag_paths.push("plugins.approvals.policy");
+    }
+    if cli.no_alt_screen {
+        cli_flag_paths.push("terminal.alternate_screen");
     }
     if !cli_flag_paths.is_empty() {
         args["cli_flag_paths"] = serde_json::json!(cli_flag_paths);

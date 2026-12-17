@@ -19,6 +19,15 @@ impl App {
         let draft_generation = editor.draft_generation_handle();
         ui.install_editor_bridge(Arc::new(editor.clone()));
         let term_color = host.kernel.config().pointer("/terminal/color").and_then(|v| v.as_str()).map(str::to_string);
+        let alt_screen_mode = host
+            .kernel
+            .config()
+            .pointer("/terminal/alternate_screen")
+            .and_then(|v| v.as_str())
+            .unwrap_or("auto")
+            .to_string();
+        let fullscreen = mare_tui::termcaps::resolve_alt_screen(&alt_screen_mode, &|k| std::env::var(k).ok())
+            .then(FullscreenState::new);
         let mut renderer = Renderer::new(w as usize);
         renderer.color =
             mare_shared::style::ColorMode::resolve(term_color.as_deref(), &|k| std::env::var(k).ok(), None);
@@ -82,6 +91,7 @@ impl App {
             cpr_cursor_row: 0,
             cpr_position_epoch: 0,
             transcript: TranscriptView::default(),
+            fullscreen,
             editor_prompt: "❯ ".into(),
             editor_placeholder: None,
             editor_busy_placeholder: None,
