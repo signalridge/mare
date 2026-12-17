@@ -402,7 +402,18 @@ pub(super) fn inherit_approval_gates(lua: &Lua, spec: &mut serde_json::Value) ->
     {
         let policy: Function = approvals.get("inheritance")?;
         let inherited: Value = policy.call(approvals.clone())?;
-        spec["approval_policy_ceilings"] = lua_to_json(lua, inherited)?;
+        let mut ceilings = match lua_to_json(lua, inherited)? {
+            serde_json::Value::Array(items) => items,
+            _ => Vec::new(),
+        };
+        if let Some(existing) = spec.get("approval_policy_ceilings").and_then(serde_json::Value::as_array) {
+            for item in existing {
+                if !ceilings.contains(item) {
+                    ceilings.push(item.clone());
+                }
+            }
+        }
+        spec["approval_policy_ceilings"] = serde_json::Value::Array(ceilings);
         let required: Function = approvals.get("review_required")?;
         spec["approval_review_required"] = required.call::<bool>(approvals.clone())?.into();
         let requirements: Function = approvals.get("delegation_services")?;
@@ -546,6 +557,12 @@ mod tests {
         let narrowed =
             narrow_child_approval_policy(Some(serde_json::json!("ask")), Some(&serde_json::json!(["untrusted"])));
         assert_eq!(narrowed, Some(serde_json::json!("untrusted")));
+
+        let narrowed_never = narrow_child_approval_policy(
+            Some(serde_json::json!("ask")),
+            Some(&serde_json::json!(["untrusted", "never"])),
+        );
+        assert_eq!(narrowed_never, Some(serde_json::json!("never")));
 
         let lua = Lua::new();
         let bad_schema = validate_and_resolve_history_model(

@@ -1231,7 +1231,7 @@ async fn cli_agent_type_remains_active_after_reloading_the_same_session() {
         let request: Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!(
             request["system"],
-            "Inspect the repository without modifying it. Return the relevant evidence and file locations."
+            "Inspect the repository without modifying it. You run in a non-interactive read-only sandbox (no file writes, temp directories, or network; operations requiring approval are denied automatically). Do not retry denied write or escalation calls—report the limitation and return the relevant evidence and file locations."
         );
         let names: Vec<_> = request["tools"].as_array().unwrap().iter().filter_map(|d| d["name"].as_str()).collect();
         assert_eq!(names, vec!["read", "bash", "ls"]);

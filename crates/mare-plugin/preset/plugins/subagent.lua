@@ -981,6 +981,13 @@ return {
 			if types.is_read_only(type_name) then
 				resolved.permission = "read-only"
 				resolved.permission_ceiling = "read-only"
+				resolved.approval_policy = "never"
+				resolved.approval_policy_ceilings = type(resolved.approval_policy_ceilings) == "table"
+						and resolved.approval_policy_ceilings
+					or {}
+				if not table.find(resolved.approval_policy_ceilings, "never") then
+					resolved.approval_policy_ceilings[#resolved.approval_policy_ceilings + 1] = "never"
+				end
 				resolved.config = type(resolved.config) == "table" and resolved.config or {}
 				resolved.config.plugins = type(resolved.config.plugins) == "table" and resolved.config.plugins or {}
 				resolved.config.plugins.permissions = type(resolved.config.plugins.permissions) == "table"

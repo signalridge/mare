@@ -228,8 +228,8 @@ return function(ctx, lib)
 			def = {
 				name = "explore",
 				description = "Inspect code and report findings.",
-				when_to_use = "Locate files, trace behavior, or investigate without changing files.",
-				system = "Inspect the repository without modifying it. Return the relevant evidence and file locations.",
+				when_to_use = "Locate files, trace behavior, or inspect code in a non-interactive read-only sandbox (no writes, temp dirs, or network; use general for tests or CLIs that write files).",
+				system = "Inspect the repository without modifying it. You run in a non-interactive read-only sandbox (no file writes, temp directories, or network; operations requiring approval are denied automatically). Do not retry denied write or escalation calls—report the limitation and return the relevant evidence and file locations.",
 				tools = mare.json.array({ "read", "ls", "bash" }),
 				disallowed_tools = empty(),
 			},
@@ -247,8 +247,8 @@ return function(ctx, lib)
 			def = {
 				name = "plan",
 				description = "Design an implementation without changing files.",
-				when_to_use = "Develop a concrete implementation plan and identify risks.",
-				system = "Do not change files. Return an actionable plan grounded in the inspected code.",
+				when_to_use = "Develop a concrete implementation plan and identify risks in a non-interactive read-only sandbox (no writes, temp dirs, or network).",
+				system = "Do not change files. You run in a non-interactive read-only sandbox (no file writes, temp directories, or network; operations requiring approval are denied automatically). Do not retry denied write or escalation calls—report the limitation and return an actionable plan grounded in the inspected code.",
 				tools = mare.json.array({ "read", "ls", "bash" }),
 				disallowed_tools = empty(),
 			},
