@@ -202,8 +202,10 @@ async fn fullscreen_resize_and_clear_keep_layout_consistent() {
 
         // `/clear` resets the viewport back to follow-bottom.
         t.submit("/clear").await;
-        t.until("clear empties old transcript", |s| !s.contains("delta-line-01")).await;
-        assert!(!t.vt.fullscreen_scrolled_up(), "/clear should reset scroll to follow-bottom");
+        t.until_vt("/clear resets scroll to follow-bottom", |t| {
+            !t.vt.fullscreen_scrolled_up() && !t.screen().contains("delta-line-01")
+        })
+        .await;
     })
     .await;
 }
