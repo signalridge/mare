@@ -119,10 +119,15 @@ async fn fullscreen_esc_returns_to_bottom_and_ctrl_t_stays_in_alt_screen() {
         assert!(!t.vt.fullscreen_scrolled_up());
         assert!(!t.vt.has_modal(), "Esc while scrolled up should not open a modal");
 
-        // Opening and closing Ctrl+T transcript overlay must stay in alt-screen and restore composer.
+        // Opening and closing Ctrl+T transcript overlay must stay in alt-screen, hide the cursor
+        // on the read-only view, and restore the composer and cursor on close.
         t.key(KeyCode::Char('t'), Modifiers::CONTROL);
         t.until("transcript overlay opens", |s| s.contains("Transcript")).await;
         assert!(t.parser.screen().alternate_screen());
+        assert!(
+            t.parser.screen().hide_cursor(),
+            "read-only Ctrl+T transcript overlay must hide the fullscreen composer cursor"
+        );
 
         t.key(KeyCode::Char('q'), Modifiers::NONE);
         t.until("fullscreen composer restored after Ctrl+T close", |s| {
@@ -130,6 +135,7 @@ async fn fullscreen_esc_returns_to_bottom_and_ctrl_t_stays_in_alt_screen() {
         })
         .await;
         assert!(t.parser.screen().alternate_screen(), "closing Ctrl+T in fullscreen must keep alt-screen active");
+        assert!(!t.parser.screen().hide_cursor(), "closing Ctrl+T should restore the composer cursor");
     })
     .await;
 }
@@ -206,6 +212,118 @@ async fn fullscreen_resize_and_clear_keep_layout_consistent() {
             !t.vt.fullscreen_scrolled_up() && !t.screen().contains("delta-line-01")
         })
         .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_resize_cancels_active_drag_selection() {
+    local(async {
+        let reply = long_reply("drag", 30);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.submit("start").await;
+        t.idle().await;
+        t.until("drag tail visible", |s| s.contains("drag-line-30")).await;
+
+        // Start a multi-cell drag selection.
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), 2, 2);
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), 16, 2);
+        t.step().await;
+        assert!(t.vt.selecting(), "drag should keep selection active before resize");
+
+        // Resizing mid-drag cancels the selection cleanly while keeping fullscreen mouse active.
+        t.resize(56, 16).await;
+        t.step().await;
+        assert!(!t.vt.selecting(), "resize during active drag must cancel selection");
+
+        // Releasing the mouse button afterwards must not copy stale snapshot text.
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), 16, 2);
+        t.step().await;
+        assert!(!t.vt.selecting(), "release after resize-cancelled drag must leave selection inactive");
+        assert!(
+            !t.screen().contains("Copied") && !t.screen().contains("clipboard"),
+            "release after resize-cancelled drag must not copy stale text:\n{}",
+            t.screen()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_scroll_views_external_output_without_snapping_past() {
+    local(async {
+        let reply = long_reply("extblk", 30);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.vt.push_fullscreen_external_lines(&["EXT_STDOUT_FIRST_01", "EXT_STDOUT_FIRST_02", "EXT_STDOUT_FIRST_03"]);
+        t.submit("after external output").await;
+        t.idle().await;
+        t.until("extblk tail visible", |s| s.contains("extblk-line-30")).await;
+
+        // Ctrl+Home should land on row 0 and display the external lines before the first block.
+        t.key(KeyCode::Home, Modifiers::CONTROL);
+        t.step().await;
+        let at_top = t.screen();
+        assert!(
+            at_top.contains("EXT_STDOUT_FIRST_01") && at_top.contains("EXT_STDOUT_FIRST_02"),
+            "Ctrl+Home must not snap past leading external output lines:\n{at_top}"
+        );
+
+        // Scrolling down and back up via mouse wheel must also reach and hold row 0.
+        t.vt.mouse(MouseEventKind::ScrollDown, 10, 4);
+        t.step().await;
+        t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
+        t.step().await;
+        let back_at_top = t.screen();
+        assert!(
+            back_at_top.contains("EXT_STDOUT_FIRST_01"),
+            "ScrollUp must not snap past leading external output lines:\n{back_at_top}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_resize_keeps_short_line_block_pinned_without_jumping() {
+    local(async {
+        let reply = long_reply("short", 40);
+        let mut t = Term::fullscreen(json!([{ "text": reply }]), 80, 16).await;
+        t.submit("list").await;
+        t.idle().await;
+        t.until("short tail visible", |s| s.contains("short-line-40")).await;
+
+        // Scroll up to mid-block (so row_in_block > 0) and record the exact top visible line.
+        for _ in 0..6 {
+            t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
+        }
+        t.step().await;
+        assert!(t.vt.fullscreen_scrolled_up());
+        let top_before = t.screen().lines().next().unwrap_or("").trim().to_string();
+        assert!(
+            top_before.contains("short-line-") && !top_before.contains("short-line-01"),
+            "expected mid-block short line at viewport top, got: {top_before:?}\n{}",
+            t.screen()
+        );
+
+        // Narrowing twice without causing any short line to rewrap must keep the exact same line
+        // pinned at the top of the viewport and must not falsely trigger "New output".
+        t.resize(60, 16).await;
+        t.step().await;
+        let after_first = t.screen();
+        let top_after_first = after_first.lines().next().unwrap_or("").trim().to_string();
+        assert_eq!(
+            top_before, top_after_first,
+            "narrowing terminal must not jump a pinned short-line block:\n{after_first}"
+        );
+        assert!(!after_first.contains("New output"), "width shrink must not falsely show New output:\n{after_first}");
+
+        t.resize(48, 16).await;
+        t.step().await;
+        let after_second = t.screen();
+        let top_after_second = after_second.lines().next().unwrap_or("").trim().to_string();
+        assert_eq!(
+            top_before, top_after_second,
+            "consecutive narrow resizes must not drift a pinned short-line block:\n{after_second}"
+        );
     })
     .await;
 }

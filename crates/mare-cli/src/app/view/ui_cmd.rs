@@ -216,6 +216,11 @@ impl App {
                 };
                 b.apply(patch);
                 self.blocks.push(b);
+                if let Some(fs) = self.fullscreen.as_mut()
+                    && fs.is_scrolled_up()
+                {
+                    fs.unseen_output = true;
+                }
             }
             UiCmd::BlockUpdate { id, patch } => {
                 if let Some(index) = self.blocks.iter().rposition(|block| block.id == id) {
@@ -229,6 +234,7 @@ impl App {
                         || patch.title.is_some()
                         || patch.kind.is_some()
                         || (patch.expanded.is_some() && block.effective_expanded(self.expand_all, self.show_reasoning));
+                    let adds_visible_output = visible_change || patch.append.as_deref().is_some_and(|s| !s.is_empty());
                     let replaces_partial = block.partial > 0 && replaces_layout;
                     block.apply(patch);
                     if replaces_partial {
@@ -236,6 +242,12 @@ impl App {
                         // rows. Replay prior history and keep this entire component live.
                         block.partial = 0;
                         block.sc = Default::default();
+                    }
+                    if adds_visible_output
+                        && let Some(fs) = self.fullscreen.as_mut()
+                        && fs.is_scrolled_up()
+                    {
+                        fs.unseen_output = true;
                     }
                     if index < self.committed || replaces_partial {
                         self.transcript.invalidate_cache();
@@ -283,6 +295,11 @@ impl App {
                     sc: Default::default(),
                     reasoning_cache: None,
                 });
+                if let Some(fs) = self.fullscreen.as_mut()
+                    && fs.is_scrolled_up()
+                {
+                    fs.unseen_output = true;
+                }
             }
             UiCmd::Clear => {
                 self.bump_ui_feedback();

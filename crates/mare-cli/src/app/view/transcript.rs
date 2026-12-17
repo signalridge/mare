@@ -1270,7 +1270,7 @@ impl App {
                 let _ = std::fmt::Write::write_fmt(&mut s, format_args!("\x1b[{};{}H\x1b[?25h", r + 1, c + 1));
                 self.transcript.cursor = Some((r as u16, c as u16));
             }
-            None if self.transcript.cursor.is_some() => {
+            None if full || self.transcript.cursor.is_some() => {
                 s.push_str("\x1b[?25l");
                 self.transcript.cursor = None;
             }

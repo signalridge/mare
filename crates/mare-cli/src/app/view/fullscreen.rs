@@ -13,9 +13,10 @@ const MAX_EXTERNAL_LINES: usize = 2000;
 pub(in crate::app) enum ScrollPos {
     #[default]
     FollowBottom,
-    /// Anchored to `(block_idx, row_in_block)` so streaming and width resize keep the reading spot.
-    Pinned { block_idx: usize, row_in_block: usize },
-    /// Fallback absolute row offset when anchored before the first block (e.g. external output).
+    /// Anchored to `(block_idx, row_in_block, block_len)` so streaming and width resize keep the
+    /// reading spot without jumping when a block's height doesn't change.
+    Pinned { block_idx: usize, row_in_block: usize, block_len: usize },
+    /// Fallback absolute row offset when anchored before/between blocks (e.g. external output).
     PinnedTop { row: usize },
 }
 
@@ -26,6 +27,7 @@ struct FullscreenBlockCache {
     theme: Theme,
     expand_all: bool,
     show_reasoning: bool,
+    expand_key: Option<String>,
     ext_len: usize,
     blocks: usize,
     prefix: std::sync::Arc<Vec<Line>>,
@@ -98,15 +100,7 @@ impl FullscreenState {
         !matches!(self.scroll, ScrollPos::FollowBottom)
     }
 
-    pub(in crate::app) fn on_resize(&mut self, new_width: usize) {
-        let old_w = self.last_width;
-        if old_w > 0
-            && new_width > 0
-            && old_w != new_width
-            && let ScrollPos::Pinned { row_in_block, .. } = &mut self.scroll
-        {
-            *row_in_block = (*row_in_block * old_w) / new_width;
-        }
+    pub(in crate::app) fn on_resize(&mut self) {
         self.cache = None;
         self.pending_reflow_emit = true;
         self.invalidate_frame();
@@ -114,28 +108,46 @@ impl FullscreenState {
 
     fn anchor_for_top(&self, top: usize) -> ScrollPos {
         for &(block_idx, start, len) in &self.last_ranges {
-            if top >= start && top < start + len.max(1) {
-                return ScrollPos::Pinned { block_idx, row_in_block: top - start };
-            }
-            if start > top {
-                return ScrollPos::Pinned { block_idx, row_in_block: 0 };
+            if len > 0 && top >= start && top < start + len {
+                return ScrollPos::Pinned { block_idx, row_in_block: top - start, block_len: len };
             }
         }
         ScrollPos::PinnedTop { row: top }
     }
 
-    fn resolve_top(&mut self, ranges: &[(usize, usize, usize)], total: usize, viewport_h: usize) -> usize {
+    fn resolve_top(
+        &mut self,
+        ranges: &[(usize, usize, usize)],
+        total: usize,
+        viewport_h: usize,
+        width: usize,
+    ) -> usize {
         let max_top = total.saturating_sub(viewport_h);
         let top = match self.scroll {
             ScrollPos::FollowBottom => {
                 self.unseen_output = false;
                 max_top
             }
-            ScrollPos::Pinned { block_idx, row_in_block } => {
+            ScrollPos::Pinned { block_idx, row_in_block, block_len } => {
+                let width_changed = self.last_width > 0 && self.last_width != width;
                 let raw = ranges
                     .iter()
                     .find(|&&(idx, _, _)| idx == block_idx)
-                    .map(|&(_, start, len)| start + row_in_block.min(len.saturating_sub(1)))
+                    .map(|&(_, start, new_len)| {
+                        let resolved_row = if width_changed && block_len > 0 && new_len != block_len {
+                            let scaled = (row_in_block * new_len) / block_len;
+                            self.scroll = ScrollPos::Pinned { block_idx, row_in_block: scaled, block_len: new_len };
+                            scaled
+                        } else {
+                            if new_len != block_len {
+                                let clamped = row_in_block.min(new_len.saturating_sub(1));
+                                self.scroll =
+                                    ScrollPos::Pinned { block_idx, row_in_block: clamped, block_len: new_len };
+                            }
+                            row_in_block
+                        };
+                        start + resolved_row.min(new_len.saturating_sub(1))
+                    })
                     .unwrap_or(self.last_top);
                 raw.min(max_top)
             }
@@ -372,6 +384,7 @@ impl App {
 
         // 4. Render cached finished blocks + live suffix blocks into the top transcript viewport.
         let theme_gen = mare_shared::style::theme_gen();
+        let expand_key = self.editor_action_key("toggle-expand");
         let committed = self.committed.min(self.blocks.len());
         let (prefix, suffix, all_ranges, total, top, unseen, scrolled_up) = {
             let _vp = mare_tui::image::viewport_rows(viewport_h.max(1));
@@ -384,6 +397,7 @@ impl App {
                     || c.theme != **theme
                     || c.expand_all != self.expand_all
                     || c.show_reasoning != self.show_reasoning
+                    || c.expand_key != expand_key
                     || c.ext_len != ext_len
                     || c.blocks > committed
             });
@@ -395,6 +409,7 @@ impl App {
                     theme: (**theme).clone(),
                     expand_all: self.expand_all,
                     show_reasoning: self.show_reasoning,
+                    expand_key: expand_key.clone(),
                     ext_len,
                     blocks: 0,
                     prefix: Default::default(),
@@ -420,7 +435,7 @@ impl App {
                     prefix.push(Line::empty());
                 }
                 let start = prefix.len();
-                prefix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, None));
+                prefix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, expand_key.as_deref()));
                 ranges.push((idx, start, prefix.len() - start));
             }
             c.blocks = committed;
@@ -434,15 +449,12 @@ impl App {
                     suffix.push(Line::empty());
                 }
                 let start = prefix.len() + suffix.len();
-                suffix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, None));
+                suffix.extend(b.render(w, theme, frame, self.expand_all, self.show_reasoning, expand_key.as_deref()));
                 all_ranges.push((idx, start, (prefix.len() + suffix.len()) - start));
             }
             push_ext(&mut suffix, self.blocks.len(), true);
             let total = prefix.len() + suffix.len();
-            if fs.is_scrolled_up() && total > fs.last_total_rows {
-                fs.unseen_output = true;
-            }
-            let top = fs.resolve_top(&all_ranges, total, viewport_h);
+            let top = fs.resolve_top(&all_ranges, total, viewport_h, w);
             fs.last_top = top;
             fs.last_viewport_h = viewport_h;
             fs.last_total_rows = total;

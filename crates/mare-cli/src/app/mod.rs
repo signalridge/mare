@@ -523,9 +523,12 @@ impl App {
         self.ui.width.store(lw, std::sync::atomic::Ordering::Relaxed);
         self.ui.height.store(rows, std::sync::atomic::Ordering::Relaxed);
         if let Some(fs) = self.fullscreen.as_mut() {
-            fs.on_resize(lw as usize);
+            fs.on_resize();
             self.renderer.width = cols as usize;
             self.renderer.height = (rows as usize).max(1);
+            if self.select.active() {
+                self.leave_select_mode();
+            }
         } else if self.transcript.is_open() {
             self.renderer.width = cols as usize;
             self.renderer.height = (rows as usize).max(1);

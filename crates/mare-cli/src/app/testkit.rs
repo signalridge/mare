@@ -588,6 +588,17 @@ impl Vt {
         self.app.fullscreen.as_ref().and_then(|fs| fs.jump_pill_rect).map(|(r, c0, _)| (r as u16, c0 as u16))
     }
 
+    /// Push captured external stdout/stderr lines into fullscreen state at the current block count.
+    pub fn push_fullscreen_external_lines(&mut self, lines: &[&str]) {
+        if let Some(fs) = self.app.fullscreen.as_mut() {
+            let anchor = self.app.blocks.len();
+            for line in lines {
+                fs.external_lines.push((anchor, mare_shared::style::Line::raw(*line)));
+            }
+            fs.invalidate_cache();
+        }
+    }
+
     /// Run a keymap action as its key would.
     pub fn action(&mut self, a: &str) {
         self.app.run_action(a);
