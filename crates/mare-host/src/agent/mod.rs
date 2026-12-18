@@ -1755,19 +1755,24 @@ fn narrow_resume_spec_from_opts(raw_spec: &mut serde_json::Value, opts: &serde_j
         }
         spec_obj.insert("approval_policy_ceilings".into(), serde_json::Value::Array(ceilings));
     }
+    let mut effective_policy = spec_obj
+        .get("approval_policy")
+        .filter(|v| !v.is_null())
+        .or_else(|| {
+            spec_obj.get("config").and_then(|c| c.pointer("/plugins/approvals/policy")).filter(|v| !v.is_null())
+        })
+        .cloned();
     if let Some(opts_policy) = opts.get("approval_policy").and_then(serde_json::Value::as_str) {
-        let existing = spec_obj.get("approval_policy").and_then(serde_json::Value::as_str);
+        let existing = effective_policy.as_ref().and_then(serde_json::Value::as_str);
         if opts_policy == "never"
-            || (opts_policy == "untrusted"
-                && (spec_obj.get("approval_policy").is_none_or(serde_json::Value::is_null) || existing == Some("ask")))
+            || (opts_policy == "untrusted" && (effective_policy.is_none() || existing == Some("ask")))
         {
-            spec_obj.insert("approval_policy".into(), serde_json::json!(opts_policy));
+            effective_policy = Some(serde_json::json!(opts_policy));
         }
     }
-    if let Some(narrowed) = inheritance::narrow_child_approval_policy(
-        spec_obj.get("approval_policy").filter(|v| !v.is_null()).cloned(),
-        spec_obj.get("approval_policy_ceilings"),
-    ) {
+    if let Some(narrowed) =
+        inheritance::narrow_child_approval_policy(effective_policy, spec_obj.get("approval_policy_ceilings"))
+    {
         spec_obj.insert("approval_policy".into(), narrowed);
     }
     if let Some(perm_cfg) = opts.pointer("/config/plugins/permissions")
@@ -3927,5 +3932,42 @@ mod tests {
         );
         assert_eq!(ask_raw["approval_policy"], "untrusted");
         assert_eq!(ask_raw["approval_policy_ceilings"], serde_json::json!(["untrusted"]));
+    }
+
+    #[test]
+    fn narrow_resume_spec_from_opts_does_not_widen_nested_never_policy_to_untrusted() {
+        let mut raw = serde_json::json!({
+            "approval_policy_ceilings": ["untrusted"],
+            "config": {
+                "plugins": {
+                    "approvals": {
+                        "policy": "never"
+                    }
+                }
+            }
+        });
+        narrow_resume_spec_from_opts(&mut raw, &serde_json::json!({}));
+        let policy = raw.get("approval_policy").and_then(serde_json::Value::as_str);
+        assert!(
+            matches!(policy, None | Some("never")),
+            "nested never policy must not be widened to untrusted on empty resume opts: {raw}"
+        );
+
+        let mut raw_with_opts = serde_json::json!({
+            "approval_policy_ceilings": ["untrusted"],
+            "config": {
+                "plugins": {
+                    "approvals": {
+                        "policy": "never"
+                    }
+                }
+            }
+        });
+        narrow_resume_spec_from_opts(&mut raw_with_opts, &serde_json::json!({ "approval_policy": "untrusted" }));
+        let policy_with_opts = raw_with_opts.get("approval_policy").and_then(serde_json::Value::as_str);
+        assert!(
+            matches!(policy_with_opts, None | Some("never")),
+            "nested never policy must not be widened by untrusted resume opts: {raw_with_opts}"
+        );
     }
 }

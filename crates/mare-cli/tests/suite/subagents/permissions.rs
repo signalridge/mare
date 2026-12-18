@@ -2590,3 +2590,75 @@ async fn resuming_persisted_explore_subagent_from_disk_keeps_non_interactive_app
     })
     .await
 }
+
+/// Regression: resuming a `general` subagent started with `approval_policy_ceilings = { "untrusted" }`
+/// and nested `config.plugins.approvals.policy = "never"` (no top-level `approval_policy`) under a
+/// default `ask` parent must not widen its approval policy to `"untrusted"`: write/escalation
+/// attempts on the resumed child must be denied deterministically with 0 parent approval popups.
+#[tokio::test]
+async fn resuming_general_subagent_keeps_nested_never_approval_policy_under_untrusted_ceiling() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_echo_tool_result_provider(&env);
+        let target = env.cwd.join("resumed-nested-never-should-not-exist.txt");
+
+        let mut b = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "unused" }]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "auto" } } }))
+            .args(json!({ "no_session": true }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "TARGET_PATH", target.to_string_lossy().to_string());
+
+        let (status, asks_json, out_text): (String, String, String) = eval(
+            &h,
+            r#"
+            ASKS = {}
+            mare.ui.connected = function() return true end
+            mare.ui.approve = function(o)
+                ASKS[#ASKS + 1] = tostring(o and o.reason or "")
+                return "allow"
+            end
+            mare.ui.input = function() return nil end
+            local svc = C.cordis:get("subagent")
+            local c = mare.subagent.start({
+                type = "general",
+                prompt = "turn 1",
+                model = "echotr/m",
+                approval_policy_ceilings = { "untrusted" },
+                config = {
+                    plugins = {
+                        approvals = { policy = "never" },
+                    },
+                },
+            })
+            local cid = c:subagent_id()
+            local r1 = svc:wait(cid, { timeout_ms = 15000 })
+            assert(r1.status == "completed", tostring(r1.error or r1.status))
+            svc:resume(cid, "ESCALATE:" .. TARGET_PATH)
+            local r2 = svc:wait(cid, { timeout_ms = 15000 })
+            return tostring(r2.status), mare.json.encode(mare.json.array(ASKS)), tostring(r2.text or "")
+            "#,
+        )
+        .await;
+        assert_eq!(status, "completed");
+        let asks: Vec<Value> = serde_json::from_str(&asks_json).unwrap();
+        assert!(
+            asks.is_empty(),
+            "resumed child with nested approvals.policy=never must deny escalation with 0 parent approval popups: {asks:?}"
+        );
+        let tr: Vec<Value> = serde_json::from_str(&out_text).unwrap();
+        assert_eq!(tr.len(), 1, "{tr:?}");
+        assert_eq!(
+            tr[0]["is_error"], true,
+            "resumed child with nested approvals.policy=never must deterministically deny escalation: {tr:?}"
+        );
+        assert!(!target.exists(), "resumed child with nested approvals.policy=never must not create write target");
+        h.shutdown().await;
+    })
+    .await
+}
