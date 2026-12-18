@@ -244,7 +244,7 @@ pub(super) fn narrow_child_approval_policy(
     if has_never {
         return Some(serde_json::Value::String("never".into()));
     }
-    if has_untrusted && requested.as_ref().and_then(serde_json::Value::as_str).is_none_or(|s| s == "ask") {
+    if has_untrusted && requested.as_ref().is_none_or(|v| v.is_null() || v.as_str() == Some("ask")) {
         return Some(serde_json::Value::String("untrusted".into()));
     }
     requested
@@ -563,6 +563,14 @@ mod tests {
             Some(&serde_json::json!(["untrusted", "never"])),
         );
         assert_eq!(narrowed_never, Some(serde_json::json!("never")));
+
+        let granular = serde_json::json!({ "mode": "granular", "categories": { "tool": true, "sandbox": false } });
+        let preserved_granular =
+            narrow_child_approval_policy(Some(granular.clone()), Some(&serde_json::json!(["untrusted"])));
+        assert_eq!(preserved_granular, Some(granular.clone()));
+        let narrowed_granular_never =
+            narrow_child_approval_policy(Some(granular), Some(&serde_json::json!(["untrusted", "never"])));
+        assert_eq!(narrowed_granular_never, Some(serde_json::json!("never")));
 
         let lua = Lua::new();
         let bad_schema = validate_and_resolve_history_model(
