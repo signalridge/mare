@@ -226,7 +226,7 @@ fn set_plugin_config_leaf(config: &mut serde_json::Value, plugin: &str, key: &st
     }
 }
 
-pub(super) fn narrow_child_approval_policy(
+fn narrow_child_approval_policy(
     requested: Option<serde_json::Value>,
     ceilings: Option<&serde_json::Value>,
 ) -> Option<serde_json::Value> {

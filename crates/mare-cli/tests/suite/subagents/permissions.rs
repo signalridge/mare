@@ -2662,3 +2662,100 @@ async fn resuming_general_subagent_keeps_nested_never_approval_policy_under_untr
     })
     .await
 }
+
+/// Regression: when the parent has configured `plugins.approvals.policy = "never"`, switches its
+/// live policy to `"ask"` (e.g. via `/approval ask`), and starts a `general` subagent with
+/// `approval_policy_ceilings = { "untrusted" }` and no explicit child `approval_policy`, both the
+/// initial run and an in-memory resume must keep the inherited configured `"never"` policy rather
+/// than synthesizing `approval_policy = "untrusted"` before parent config inheritance.
+#[tokio::test]
+async fn resuming_general_subagent_keeps_inherited_never_policy_when_parent_live_policy_is_ask() {
+    local(async {
+        let env = TestEnv::new().await;
+        install_echo_tool_result_provider(&env);
+        let target_start = env.cwd.join("inherited-never-start-should-not-exist.txt");
+        let target_resume = env.cwd.join("inherited-never-resume-should-not-exist.txt");
+
+        let mut b = env
+            .host()
+            .builtins(SUBAGENT_BUILTINS)
+            .user_plugins()
+            .faux(json!([{ "text": "unused" }]))
+            .config(json!({
+                "plugins": {
+                    "permissions": { "enabled": true, "preset": "auto" },
+                    "approvals": { "policy": "never" }
+                }
+            }))
+            .args(json!({ "no_session": true }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "TARGET_START", target_start.to_string_lossy().to_string());
+        global(&h, "TARGET_RESUME", target_resume.to_string_lossy().to_string());
+
+        let (start_status, start_asks_json, start_out, resume_status, resume_asks_json, resume_out): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            ASKS = {}
+            mare.ui.connected = function() return true end
+            mare.ui.approve = function(o)
+                ASKS[#ASKS + 1] = tostring(o and o.reason or "")
+                return "allow"
+            end
+            mare.ui.input = function() return nil end
+            C.cordis:get("approvals"):set("ask")
+            local svc = C.cordis:get("subagent")
+            local c = mare.subagent.start({
+                type = "general",
+                prompt = "ESCALATE:" .. TARGET_START,
+                model = "echotr/m",
+                approval_policy_ceilings = { "untrusted" },
+            })
+            local cid = c:subagent_id()
+            local r1 = svc:wait(cid, { timeout_ms = 15000 })
+            local asks1 = mare.json.encode(mare.json.array(ASKS))
+            ASKS = {}
+            svc:resume(cid, "ESCALATE:" .. TARGET_RESUME)
+            local r2 = svc:wait(cid, { timeout_ms = 15000 })
+            local asks2 = mare.json.encode(mare.json.array(ASKS))
+            return tostring(r1.status), asks1, tostring(r1.text or ""), tostring(r2.status), asks2, tostring(r2.text or "")
+            "#,
+        )
+        .await;
+        assert_eq!(start_status, "completed");
+        let start_asks: Vec<Value> = serde_json::from_str(&start_asks_json).unwrap();
+        assert!(start_asks.is_empty(), "initial start must keep inherited never policy: {start_asks:?}");
+        let start_tr: Vec<Value> = serde_json::from_str(&start_out).unwrap();
+        assert_eq!(start_tr.len(), 1, "{start_tr:?}");
+        assert_eq!(start_tr[0]["is_error"], true, "initial start must deterministically deny escalation: {start_tr:?}");
+        assert!(!target_start.exists(), "initial start must not create write target");
+
+        assert_eq!(resume_status, "completed");
+        let resume_asks: Vec<Value> = serde_json::from_str(&resume_asks_json).unwrap();
+        assert!(
+            resume_asks.is_empty(),
+            "in-memory resume must keep inherited never policy with 0 parent approval popups: {resume_asks:?}"
+        );
+        let resume_tr: Vec<Value> = serde_json::from_str(&resume_out).unwrap();
+        assert_eq!(resume_tr.len(), 2, "{resume_tr:?}");
+        assert_eq!(
+            resume_tr[1]["is_error"], true,
+            "in-memory resume must deterministically deny escalation: {resume_tr:?}"
+        );
+        assert!(
+            resume_tr[1]["text"].as_str().is_some_and(|t| t.contains("approval policy never")),
+            "in-memory resume must deny via approval policy never: {resume_tr:?}"
+        );
+        assert!(!target_resume.exists(), "in-memory resume must not create write target");
+        h.shutdown().await;
+    })
+    .await
+}
