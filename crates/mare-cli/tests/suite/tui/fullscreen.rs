@@ -330,6 +330,38 @@ async fn fullscreen_resize_keeps_short_line_block_pinned_without_jumping() {
 }
 
 #[tokio::test]
+async fn fullscreen_ascii_height_resize_does_not_falsely_show_new_output() {
+    local(async {
+        let mut t = Term::with(
+            json!([{ "text": long_reply("ascii", 32) }]),
+            json!({ "icons": "ascii", "terminal": { "alternate_screen": "always" } }),
+            80,
+            16,
+        )
+        .await;
+        t.submit("list").await;
+        t.idle().await;
+        t.until("ascii tail visible", |s| s.contains("ascii-line-32")).await;
+
+        for _ in 0..6 {
+            t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
+        }
+        t.vt.dismiss_notices();
+        t.step().await;
+        assert!(t.vt.fullscreen_scrolled_up());
+        let before = t.screen();
+        assert!(!before.contains("New output"), "scroll-up alone must not show New output:\n{before}");
+
+        t.resize(80, 17).await;
+        t.step().await;
+        t.step().await;
+        let after = t.screen();
+        assert!(!after.contains("New output"), "ASCII height-only resize must not falsely show New output:\n{after}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn inline_fallback_opt_out_stays_off_alternate_screen() {
     local(async {
         let mut t = Term::with(json!([]), json!({ "terminal": { "alternate_screen": "never" } }), 80, 16).await;

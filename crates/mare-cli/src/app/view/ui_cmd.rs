@@ -234,7 +234,19 @@ impl App {
                         || patch.title.is_some()
                         || patch.kind.is_some()
                         || (patch.expanded.is_some() && block.effective_expanded(self.expand_all, self.show_reasoning));
-                    let adds_visible_output = visible_change || patch.append.as_deref().is_some_and(|s| !s.is_empty());
+                    let adds_visible_output = patch
+                        .node
+                        .as_ref()
+                        .is_some_and(|n| block.node.as_ref().is_none_or(|cur| !node_content_eq(cur, n)))
+                        || patch.markdown.as_deref().is_some_and(|m| block.md.as_ref().map(|sm| sm.text()) != Some(m))
+                        || patch.title.as_deref().is_some_and(|t| block.title.as_deref() != Some(t))
+                        || patch.kind.as_deref().is_some_and(|k| k != block.kind)
+                        || (block.effective_expanded(self.expand_all, self.show_reasoning)
+                            && patch
+                                .expanded
+                                .as_ref()
+                                .is_some_and(|e| block.expanded.as_ref().is_none_or(|cur| !node_content_eq(cur, e))))
+                        || patch.append.as_deref().is_some_and(|s| !s.is_empty());
                     let replaces_partial = block.partial > 0 && replaces_layout;
                     block.apply(patch);
                     if replaces_partial {
@@ -738,5 +750,75 @@ fn native_notification(protocol: &str) -> bool {
                 && crate::terminal::detect(&|k| std::env::var(k).ok()) != crate::terminal::TermKind::WindowsTerminal
         }
         _ => false,
+    }
+}
+
+/// Compare two [`Node`] trees by visible content, ignoring ephemeral IDs (`doc_id`, `image_id`)
+/// that are regenerated when Lua rebuilds an otherwise identical node on resize.
+fn node_content_eq(a: &Node, b: &Node) -> bool {
+    let mut a = a;
+    while let Node::Shared(inner) = a {
+        a = inner;
+    }
+    let mut b = b;
+    while let Node::Shared(inner) = b {
+        b = inner;
+    }
+    match (a, b) {
+        (Node::Markdown { text: a, .. }, Node::Markdown { text: b, .. }) => a == b,
+        (
+            Node::PresentedMarkdown { text: ta, blocks: ba, .. },
+            Node::PresentedMarkdown { text: tb, blocks: bb, .. },
+        ) => {
+            ta == tb
+                && ba.len() == bb.len()
+                && ba.iter().zip(bb.iter()).all(|((ka, va), (kb, vb))| ka == kb && node_content_eq(va, vb))
+        }
+        (Node::Lines(a), Node::Lines(b)) | (Node::Row(a), Node::Row(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| node_content_eq(x, y))
+        }
+        (Node::Indent { first: fa, rest: ra, child: ca }, Node::Indent { first: fb, rest: rb, child: cb }) => {
+            fa == fb && ra == rb && node_content_eq(ca, cb)
+        }
+        (
+            Node::Image { resource: ra, fallback: fa, path: pa, bytes: ba, max_rows: mra, max_cols: mca, .. },
+            Node::Image { resource: rb, fallback: fb, path: pb, bytes: bb, max_rows: mrb, max_cols: mcb, .. },
+        ) => {
+            ra == rb
+                && pa == pb
+                && ba == bb
+                && mra == mrb
+                && mca == mcb
+                && match (fa, fb) {
+                    (Some(x), Some(y)) => node_content_eq(x, y),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        (Node::Protect { priority: pa, child: ca }, Node::Protect { priority: pb, child: cb }) => {
+            pa == pb && node_content_eq(ca, cb)
+        }
+        (Node::Frames { frames: fa, ms: ma, still: sa }, Node::Frames { frames: fb, ms: mb, still: sb }) => {
+            ma == mb
+                && node_content_eq(sa, sb)
+                && fa.len() == fb.len()
+                && fa.iter().zip(fb.iter()).all(|(x, y)| node_content_eq(x, y))
+        }
+        (
+            Node::Clip { max: ma, tail: ta, omitted: oa, child: ca },
+            Node::Clip { max: mb, tail: tb, omitted: ob, child: cb },
+        ) => ma == mb && ta == tb && oa == ob && node_content_eq(ca, cb),
+        (Node::DiffFold { max: ma, child: ca }, Node::DiffFold { max: mb, child: cb }) => {
+            ma == mb && node_content_eq(ca, cb)
+        }
+        (
+            Node::Block { title: ta, footer: fa, border_style: sa, border: ba, child: ca },
+            Node::Block { title: tb, footer: fb, border_style: sb, border: bb, child: cb },
+        ) => ta == tb && fa == fb && sa == sb && ba == bb && node_content_eq(ca, cb),
+        (
+            Node::Split { left: la, right: ra, ratio: rta, stack_below: sba },
+            Node::Split { left: lb, right: rb, ratio: rtb, stack_below: sbb },
+        ) => rta == rtb && sba == sbb && node_content_eq(la, lb) && node_content_eq(ra, rb),
+        _ => a == b,
     }
 }
