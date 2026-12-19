@@ -573,6 +573,11 @@ impl Vt {
         self.app.select.active()
     }
 
+    /// The currently highlighted selection text before mouse release.
+    pub fn selection_text(&self) -> Option<String> {
+        self.app.select.text(self.app.width)
+    }
+
     /// Whether the app is running in fullscreen alternate-screen mode.
     pub fn is_fullscreen(&self) -> bool {
         self.app.is_fullscreen()

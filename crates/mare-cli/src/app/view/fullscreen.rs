@@ -473,20 +473,6 @@ impl App {
             screen.push(Line::empty());
         }
 
-        // Jump-to-bottom pill on the bottom row of the transcript viewport when scrolled up.
-        let mut pill_rect = None;
-        if scrolled_up && viewport_h >= 1 {
-            let pill = self.jump_pill_line(unseen, w, theme);
-            let pw = pill.width();
-            let x = w.saturating_sub(pw) / 2;
-            let pill_row = viewport_h - 1;
-            screen[pill_row] = overlay_line(&screen[pill_row], x, &pill);
-            pill_rect = Some((pill_row, x, x + pw));
-        }
-        if let Some(fs) = self.fullscreen.as_mut() {
-            fs.jump_pill_rect = pill_rect;
-        }
-
         let emit_reflow = self.fullscreen.as_mut().is_some_and(|fs| std::mem::take(&mut fs.pending_reflow_emit));
         if emit_reflow {
             self.emit("ui/reflow", serde_json::json!({ "rows": total, "preserved": true }));
@@ -500,6 +486,28 @@ impl App {
         editor_top += viewport_h;
         status_row = status_row.map(|r| r + viewport_h);
         cursor = cursor.map(|(r, c)| (r + viewport_h, c));
+
+        // Capture a clean pre-overlay screen copy for drag-selection copying so floating chrome
+        // (jump pill, notice toasts, which-key) is never copied into clipboard text.
+        let mut clean_screen = screen.clone();
+        clean_screen.truncate(screen_h);
+        while clean_screen.len() < screen_h {
+            clean_screen.push(Line::empty());
+        }
+
+        // Jump-to-bottom pill on the bottom row of the transcript viewport when scrolled up.
+        let mut pill_rect = None;
+        if scrolled_up && viewport_h >= 1 {
+            let pill = self.jump_pill_line(unseen, w, theme);
+            let pw = pill.width();
+            let x = w.saturating_sub(pw) / 2;
+            let pill_row = viewport_h - 1;
+            screen[pill_row] = overlay_line(&screen[pill_row], x, &pill);
+            pill_rect = Some((pill_row, x, x + pw));
+        }
+        if let Some(fs) = self.fullscreen.as_mut() {
+            fs.jump_pill_rect = pill_rect;
+        }
 
         // 6. Overlays in fixed z-order: notices < modal < which-key.
         let set = frame::BorderSet::for_theme(&theme.border, &theme.icons);
@@ -579,8 +587,8 @@ impl App {
             screen.push(Line::empty());
         }
 
-        // 7. Always keep a clean pre-highlight screen copy for drag-selection copying.
-        let drawn = screen.clone();
+        // 7. Record the pre-overlay screen for drag-selection copying. While dragging, render from
+        //    the frozen pre-overlay snapshot so the highlighted text matches what will be copied.
         if let Some(sel) = self.select.sel {
             if let Some((snap, _, _)) = self
                 .select
@@ -594,7 +602,7 @@ impl App {
                 highlight_selection(&mut screen, a, b, w);
             }
         }
-        self.select.record(drawn, 1, w);
+        self.select.record(clean_screen, 1, w);
 
         // 8. Per-row ANSI diff write to the alternate screen.
         let color = self.renderer.color;

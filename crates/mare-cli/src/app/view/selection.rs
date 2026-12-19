@@ -162,7 +162,7 @@ impl SelectMode {
     }
 
     /// The selected text, when something is selected.
-    fn text(&self, width: usize) -> Option<String> {
+    pub(in crate::app) fn text(&self, width: usize) -> Option<String> {
         let (a, b) = self.sel.and_then(|s| s.range())?;
         let (live, w) = match self.drag_snapshot.as_ref() {
             Some((l, _, sw)) => (l.as_slice(), if *sw > 0 { *sw } else { width }),
