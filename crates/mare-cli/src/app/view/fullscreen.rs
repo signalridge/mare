@@ -624,7 +624,7 @@ impl App {
                 let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\x1b[{};{}H\x1b[?25h", r + 1, c + 1));
                 fs.cursor = Some((r as u16, c as u16));
             }
-            None if fs.cursor.is_some() => {
+            None if full || fs.cursor.is_some() => {
                 out.push_str("\x1b[?25l");
                 fs.cursor = None;
             }

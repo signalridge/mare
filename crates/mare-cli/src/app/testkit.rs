@@ -593,6 +593,18 @@ impl Vt {
         self.app.fullscreen.as_ref().and_then(|fs| fs.jump_pill_rect).map(|(r, c0, _)| (r as u16, c0 as u16))
     }
 
+    /// Run any pending debounced reflow to completion and report whether inline replay was staged.
+    pub fn flush_reflow_and_has_inline_replay(&mut self) -> bool {
+        let later = app_now() + Duration::from_secs(5);
+        while let Some(due) = self.app.reflow.take_due(later, self.app.width) {
+            match due {
+                mare_tui::reflow::Due::Rebuild => self.app.rebuild_history_from_reflow(),
+                mare_tui::reflow::Due::Repaint => self.app.renderer.stage_erase(),
+            }
+        }
+        self.app.renderer.pending_replay_trigger().is_some()
+    }
+
     /// Push captured external stdout/stderr lines into fullscreen state at the current block count.
     pub fn push_fullscreen_external_lines(&mut self, lines: &[&str]) {
         if let Some(fs) = self.app.fullscreen.as_mut() {
