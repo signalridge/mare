@@ -3,6 +3,11 @@
 Shown once after an update (`mare.o.news = false` turns it off). Newest first; one section per
 version, `## <version>`.
 
+## 1.2.1
+
+- Add fullscreen alternate-screen TUI mode with a top scrollable transcript viewport and a permanently pinned bottom composer (`terminal.alternate_screen = "auto"`, opt out with `--no-alt-screen` or `"never"`), including anchor-based scroll preservation, mouse wheel scrolling, clickable `↓ Back to bottom` / `↓ New output` jump pill, and clean drag-select copy that excludes floating notices and jump chrome (`#1106`, `#1107`).
+- Run built-in read-only subagents (`explore` and `plan`) non-interactively (`approval_policy = "never"` across start and disk/in-memory resume) so they enforce the OS read-only sandbox deterministically without forwarding approval popups to the parent session (`#1105`).
+
 ## 1.1.3
 
 - Reject stale `edit`/`write` commits via `expected_hash` SHA-256 verification before replacement or truncation (`#1089`), and preserve structured `ReplaceError` error codes across the Rust-to-Lua edit boundary (`#1092`).
