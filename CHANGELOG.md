@@ -2,6 +2,13 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.2.1](https://github.com/signalridge/mare/compare/v1.2.0...v1.2.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** restore contents: write on SLSA provenance caller job ([#1108](https://github.com/signalridge/mare/issues/1108)) ([615d0de](https://github.com/signalridge/mare/commit/615d0dee3a54d6f9595947badf66094add29d5b5))
+
 ## [1.2.0](https://github.com/signalridge/mare/compare/v1.1.3...v1.2.0) (2026-12-19)
 
 
