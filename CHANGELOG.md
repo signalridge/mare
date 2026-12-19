@@ -2,6 +2,20 @@
 
 All notable changes to mare will be documented in this file.
 
+## [1.2.0](https://github.com/signalridge/mare/compare/v1.1.3...v1.2.0) (2026-12-19)
+
+
+### Features
+
+* **tui:** fullscreen alternate-screen viewport with pinned bottom composer ([#1106](https://github.com/signalridge/mare/issues/1106)) ([a0cbbeb](https://github.com/signalridge/mare/commit/a0cbbeb9c592fa63bdf91248be61ade5cc2380aa))
+
+
+### Bug Fixes
+
+* **ci:** fix Windows zip verify extraction and SLSA provenance upload ([#1100](https://github.com/signalridge/mare/issues/1100)) ([3af7a48](https://github.com/signalridge/mare/commit/3af7a48690dafe704123a37b782baf9acb40e3e5))
+* **subagent:** make read-only subagents non-interactive (no parent approval popups) ([#1105](https://github.com/signalridge/mare/issues/1105)) ([e21b9aa](https://github.com/signalridge/mare/commit/e21b9aaf42d53c7652ec0083ca1d830e3bcd3452))
+* **tui:** fullscreen drag-selection overlay exclusion, reflow guard, and full-redraw cursor hide ([#1107](https://github.com/signalridge/mare/issues/1107)) ([6766b69](https://github.com/signalridge/mare/commit/6766b69954b8eb34c1b1e61ec988b36cfc07e607))
+
 ## [1.1.3](https://github.com/signalridge/mare/compare/v1.1.2...v1.1.3) (2026-12-15)
 
 
