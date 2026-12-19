@@ -362,6 +362,85 @@ async fn fullscreen_ascii_height_resize_does_not_falsely_show_new_output() {
 }
 
 #[tokio::test]
+async fn fullscreen_drag_selection_excludes_floating_notices_and_jump_pill() {
+    local(async {
+        let mut t = Term::fullscreen(json!([{ "text": long_reply("copy", 32) }]), 90, 18).await;
+        t.submit("show lines").await;
+        t.idle().await;
+        t.until("tail visible", |s| s.contains("copy-line-32")).await;
+
+        // Scroll up so the jump-to-bottom pill sits on the bottom viewport row, and push a
+        // floating notice toast (matching the post-copy clipboard confirmation toast).
+        for _ in 0..6 {
+            t.vt.mouse(MouseEventKind::ScrollUp, 10, 4);
+        }
+        t.vt.push_aged_notice("Selection sent to the terminal clipboard", std::time::Duration::ZERO);
+        t.step().await;
+
+        let before = t.screen();
+        assert!(before.contains("Back to bottom"), "jump pill must be rendered while scrolled up:\n{before}");
+        assert!(before.contains("Selection sent"), "floating notice toast must be rendered on the viewport:\n{before}");
+
+        let (pill_row, _) = t.vt.fullscreen_jump_pill_pos().expect("jump pill rect must be recorded");
+        // Drag across the full viewport from row 0 through the row carrying the jump pill
+        // (spanning the floating notice toast on the right side as well).
+        t.vt.mouse(MouseEventKind::Down(MouseButton::Left), 0, 0);
+        t.vt.mouse(MouseEventKind::Drag(MouseButton::Left), 89, pill_row);
+        t.step().await;
+
+        let selected = t.vt.selection_text().expect("active drag must produce selection text");
+        assert!(selected.contains("copy-line-"), "selection should still capture transcript lines:\n{selected}");
+        assert!(
+            !selected.contains("Selection sent") && !selected.contains("╭─"),
+            "drag-selection must not copy floating notice toast text or borders:\n{selected}"
+        );
+        assert!(
+            !selected.contains("Back to bottom"),
+            "drag-selection must not copy the floating jump-to-bottom pill:\n{selected}"
+        );
+
+        t.vt.mouse(MouseEventKind::Up(MouseButton::Left), 89, pill_row);
+        t.step().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fullscreen_skips_inline_reflow_and_hides_cursor_on_full_redraw_without_input() {
+    local(async {
+        let mut t = Term::fullscreen(json!([{ "text": long_reply("reflow", 24) }]), 80, 16).await;
+        t.submit("show").await;
+        t.idle().await;
+        t.until("tail visible", |s| s.contains("reflow-line-24")).await;
+
+        // Trigger a reflow invalidation in fullscreen mode (`Ctrl+O` toggle-expand) and ensure
+        // inline `rebuild_history_with_mode` stays a no-op (never staging an inline replay).
+        t.vt.action("toggle-expand");
+        t.step().await;
+        assert!(
+            !t.vt.flush_reflow_and_has_inline_replay(),
+            "fullscreen mode must not stage an inline scrollback replay on toggle-expand"
+        );
+        t.step().await;
+        assert!(t.screen().contains("reflow-line-24"), "fullscreen viewport must stay intact after toggle-expand");
+
+        // Open a cursorless info modal (`/help`), force a full redraw (which resets `fs.cursor`
+        // to `None`), and verify the full redraw still emits DECRST 25 (`\x1b[?25l`) so a
+        // cursor left visible by a prior shell/editor handoff is hidden.
+        t.submit("/help").await;
+        t.until("help modal visible", |s| s.contains("Help") || s.contains("Shortcuts") || s.contains("Commands"))
+            .await;
+        // Simulate a shell/editor handoff leaving the hardware cursor visible before full redraw.
+        t.parser.process(b"\x1b[?25h");
+        assert!(!t.parser.screen().hide_cursor(), "precondition: cursor starts visible");
+        t.vt.action("redraw");
+        t.step().await;
+        assert!(t.parser.screen().hide_cursor(), "full redraw with cursor=None must hide terminal cursor");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn inline_fallback_opt_out_stays_off_alternate_screen() {
     local(async {
         let mut t = Term::with(json!([]), json!({ "terminal": { "alternate_screen": "never" } }), 80, 16).await;

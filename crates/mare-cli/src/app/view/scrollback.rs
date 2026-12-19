@@ -205,6 +205,9 @@ impl App {
     }
 
     fn rebuild_history_with_mode(&mut self, trigger: mare_tui::reflow::RebuildTrigger) {
+        if self.is_fullscreen() {
+            return;
+        }
         // Merge any un-flushed staged replay's trigger priority before computing `preserve_scrollback`
         // so a lower-priority debounced rebuild never downgrades a pending Force replay.
         let trigger = self.renderer.pending_replay_trigger().map_or(trigger, |staged| staged.max(trigger));

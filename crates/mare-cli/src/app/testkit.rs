@@ -573,6 +573,11 @@ impl Vt {
         self.app.select.active()
     }
 
+    /// The currently highlighted selection text before mouse release.
+    pub fn selection_text(&self) -> Option<String> {
+        self.app.select.text(self.app.width)
+    }
+
     /// Whether the app is running in fullscreen alternate-screen mode.
     pub fn is_fullscreen(&self) -> bool {
         self.app.is_fullscreen()
@@ -586,6 +591,18 @@ impl Vt {
     /// Screen `(row, col)` inside the fullscreen jump-to-bottom pill when visible.
     pub fn fullscreen_jump_pill_pos(&self) -> Option<(u16, u16)> {
         self.app.fullscreen.as_ref().and_then(|fs| fs.jump_pill_rect).map(|(r, c0, _)| (r as u16, c0 as u16))
+    }
+
+    /// Run any pending debounced reflow to completion and report whether inline replay was staged.
+    pub fn flush_reflow_and_has_inline_replay(&mut self) -> bool {
+        let later = app_now() + Duration::from_secs(5);
+        while let Some(due) = self.app.reflow.take_due(later, self.app.width) {
+            match due {
+                mare_tui::reflow::Due::Rebuild => self.app.rebuild_history_from_reflow(),
+                mare_tui::reflow::Due::Repaint => self.app.renderer.stage_erase(),
+            }
+        }
+        self.app.renderer.pending_replay_trigger().is_some()
     }
 
     /// Push captured external stdout/stderr lines into fullscreen state at the current block count.
