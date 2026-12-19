@@ -48,6 +48,8 @@ mare.subagent = {}
 ---@field tools? string[]
 ---@field permission? string
 ---@field permission_ceiling? string
+---@field approval_policy? string
+---@field approval_policy_ceilings? string[]
 ---@field config? table
 ---@field tool_ceiling_denied? string[]
 

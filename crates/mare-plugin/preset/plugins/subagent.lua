@@ -3,6 +3,8 @@
 -- and delivers completion notices to the parent agent via `ctx.agent:notify`.
 
 local EFFORT_ENUM = { "off", "minimal", "low", "medium", "high", "xhigh", "max" }
+local READ_ONLY_SANDBOX_NOTE =
+	"You run in a non-interactive read-only sandbox (no file writes, temp directories, or network; operations requiring approval are denied automatically). Do not retry denied write or escalation calls—report the limitation instead."
 local VALID_EFFORTS = {}
 for _, e in ipairs(EFFORT_ENUM) do
 	VALID_EFFORTS[e] = true
@@ -979,8 +981,18 @@ return {
 				resolved.effort = def.effort
 			end
 			if types.is_read_only(type_name) then
+				if type(resolved.system) == "string" and resolved.system ~= "" then
+					resolved.system = resolved.system .. " " .. READ_ONLY_SANDBOX_NOTE
+				end
 				resolved.permission = "read-only"
 				resolved.permission_ceiling = "read-only"
+				resolved.approval_policy = "never"
+				resolved.approval_policy_ceilings = type(resolved.approval_policy_ceilings) == "table"
+						and resolved.approval_policy_ceilings
+					or {}
+				if not table.find(resolved.approval_policy_ceilings, "never") then
+					resolved.approval_policy_ceilings[#resolved.approval_policy_ceilings + 1] = "never"
+				end
 				resolved.config = type(resolved.config) == "table" and resolved.config or {}
 				resolved.config.plugins = type(resolved.config.plugins) == "table" and resolved.config.plugins or {}
 				resolved.config.plugins.permissions = type(resolved.config.plugins.permissions) == "table"
@@ -1346,6 +1358,13 @@ return {
 				if types.is_read_only(target_type) then
 					resume_opts.permission = "read-only"
 					resume_opts.permission_ceiling = "read-only"
+					resume_opts.approval_policy = "never"
+					resume_opts.approval_policy_ceilings = type(resume_opts.approval_policy_ceilings) == "table"
+							and resume_opts.approval_policy_ceilings
+						or {}
+					if not table.find(resume_opts.approval_policy_ceilings, "never") then
+						resume_opts.approval_policy_ceilings[#resume_opts.approval_policy_ceilings + 1] = "never"
+					end
 					resume_opts.config = {
 						plugins = {
 							permissions = { enabled = true, preset = "read-only" },
